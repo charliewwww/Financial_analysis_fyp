@@ -123,3 +123,16 @@ class TestResolvePredictions:
 
         assert resolved == 2
         assert calls == ["NVDA"]  # cached across both rows
+
+    @pytest.mark.asyncio
+    async def test_backfill_copies_the_card_signal_onto_a_blank_direction(self, db):
+        old = datetime.now(timezone.utc) - timedelta(days=8)
+        cid = await _insert_signal_card(db, created_at=old, ticker="NVDA")
+        pid = await _insert_prediction(
+            db, signal_card_id=cid, ticker="NVDA", ai_direction=None, price_at_report=500.0
+        )
+
+        filled = await pred_repo.backfill_missing_directions(db)
+        assert filled == 1
+        rows = await pred_repo.list_for_signal_card(db, cid)
+        assert next(r for r in rows if r.id == pid).ai_direction == "BULLISH"

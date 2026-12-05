@@ -83,3 +83,9 @@ def test_rule_based_tie_holds() -> None:
     assert verdict.action == "HOLD"
     assert verdict.agreement == "split"
     assert "unavailable" not in verdict.deciding_reason.lower()
+
+
+def test_rule_based_all_neutral_abstains() -> None:
+    analysts = [_analyst("NEUTRAL", 4), _analyst("NEUTRAL", 2)]
+    verdict = _rule_based_verdict("AAPL", analysts, "2026-01-01T00:00:00+00:00")
+    assert verdict.action == "NO_EDGE"

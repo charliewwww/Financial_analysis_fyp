@@ -40,7 +40,10 @@ _DDL = [
         finished_at TEXT,
         signal_card_id INTEGER,
         node_executions TEXT,
-        user_email  TEXT
+        user_email  TEXT,
+        llm_prompt_tokens INTEGER,
+        llm_completion_tokens INTEGER,
+        llm_model TEXT
     )
     """,
     """
@@ -83,6 +86,18 @@ _DDL = [
         ai_predicted_change TEXT,
         ai_reasoning       TEXT,
         ai_risk            TEXT,
+        probability_up     REAL,
+        expected_move_pct  REAL,
+        horizon_days       INTEGER,
+        target_price       REAL,
+        stop_price         REAL,
+        model              TEXT,
+        prompt_version     TEXT,
+        benchmark_ticker   TEXT,
+        benchmark_return_5d REAL,
+        excess_return_5d   REAL,
+        realized_vol_5d    REAL,
+        resolution_status  TEXT,
         user_email         TEXT
     )
     """,
@@ -106,6 +121,17 @@ _DDL = [
         actual_change_1w REAL,
         checked_at       TEXT,
         verdict_correct  INTEGER,
+        horizon_days     INTEGER,
+        probability_up   REAL,
+        expected_move_pct REAL,
+        target_price     REAL,
+        stop_price       REAL,
+        price_at_verdict_at TEXT,
+        benchmark_ticker TEXT,
+        benchmark_return_5d REAL,
+        excess_return_5d REAL,
+        resolution_status TEXT,
+        horizons         TEXT,
         created_at       TEXT NOT NULL
     )
     """,
@@ -243,6 +269,75 @@ _DDL = [
         requested_at TEXT NOT NULL,
         decided_at   TEXT,
         decided_by   TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS run_stage_metrics (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id              TEXT NOT NULL,
+        node_name           TEXT NOT NULL,
+        started_at          TEXT,
+        finished_at         TEXT,
+        duration_seconds    REAL,
+        slot_wait_ms        INTEGER,
+        prompt_tokens       INTEGER,
+        completion_tokens   INTEGER,
+        retries             INTEGER,
+        model               TEXT,
+        thinking_effort     TEXT,
+        finish_reason       TEXT,
+        outcome             TEXT,
+        error_class         TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS run_stats (
+        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id              TEXT NOT NULL UNIQUE,
+        articles_by_source  TEXT,
+        relevance_mix       TEXT,
+        retrieval_hits      INTEGER,
+        retrieval_scores    TEXT,
+        same_ticker_share   REAL,
+        sufficiency         TEXT,
+        refetch_count       INTEGER,
+        reanalyze_count     INTEGER,
+        validation_status   TEXT,
+        signal              TEXT,
+        duration_seconds    REAL,
+        cost_usd            REAL,
+        created_at          TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS pipeline_batches (
+        id                TEXT PRIMARY KEY,
+        user_email        TEXT,
+        status            TEXT NOT NULL,
+        skip_hours        INTEGER,
+        cancel_requested  INTEGER NOT NULL DEFAULT 0,
+        stock_count       INTEGER,
+        done_count        INTEGER,
+        failed_count      INTEGER,
+        skipped_count     INTEGER,
+        eta_seconds       INTEGER,
+        spend_usd         REAL,
+        preflight         TEXT,
+        digest            TEXT,
+        error             TEXT,
+        created_at        TEXT NOT NULL,
+        finished_at       TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS pipeline_batch_items (
+        id        INTEGER PRIMARY KEY AUTOINCREMENT,
+        batch_id  TEXT NOT NULL,
+        ticker    TEXT NOT NULL,
+        status    TEXT NOT NULL,
+        error     TEXT,
+        run_ids   TEXT,
+        horizons  TEXT
     )
     """,
 ]

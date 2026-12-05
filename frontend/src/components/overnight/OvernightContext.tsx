@@ -38,11 +38,14 @@ export interface OvernightConfig {
   model?: string;
   /** Pause between cycles in loop mode (ms). */
   cycleDelayMs: number;
+  /** Shown in the dock instead of the default overnight heading. */
+  label?: string;
 }
 
 export interface OvernightStatus {
   running: boolean;
   mode: OvernightMode | null;
+  label: string | null;
   tickers: string[];
   currentTicker: string | null;
   currentIndex: number;
@@ -68,6 +71,7 @@ const POLL_INTERVAL_MS = 4_000;
 const IDLE_STATUS: OvernightStatus = {
   running: false,
   mode: null,
+  label: null,
   tickers: [],
   currentTicker: null,
   currentIndex: 0,
@@ -210,6 +214,7 @@ export function OvernightProvider({ children }: { children: React.ReactNode }) {
       const next: OvernightStatus = {
         running: true,
         mode: config.mode,
+        label: config.label ?? null,
         tickers,
         currentTicker: null,
         currentIndex: 0,
@@ -256,6 +261,7 @@ export function OvernightProvider({ children }: { children: React.ReactNode }) {
       setStatus({
         running: true,
         mode: config.mode,
+        label: config.label ?? null,
         tickers: config.tickers,
         currentTicker: null,
         currentIndex: 0,

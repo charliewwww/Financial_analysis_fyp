@@ -16,6 +16,15 @@ Supply-chain ripple: [ticker + direction + reason, e.g. "TSM ▲ advanced packag
 Decision note: [one sentence on what a prudent investor should monitor next]
 """
 
+DECISION_JSON_CONTRACT = """
+## DECISION JSON
+End the response with one fenced json object and nothing after it:
+```json
+{"signal": "BULLISH", "conviction": 3, "probability_up": 0.55, "expected_move_pct": 1.5, "horizon_days": 5, "catalyst": "one cited catalyst", "risk": "what would break the call", "invalidation_price": null, "horizons": {"short": {"window": "5 trading days", "stance": "BUY", "conviction": 3, "why": "price, momentum and a near catalyst", "invalidated_if": "the near catalyst fails"}, "medium": {"window": "1-3 months", "stance": "HOLD", "conviction": 2, "why": "earnings, revisions and relative strength", "invalidated_if": "estimates are cut"}, "long": {"window": "6-12 months", "stance": "NO_EDGE", "conviction": 1, "why": "valuation, margins, cash flow and the balance sheet are mixed", "invalidated_if": "the balance sheet weakens"}}}
+```
+Keep the 5-day signal. Also fill horizons. short uses price, momentum and near catalysts (5 trading days). medium uses earnings, revisions and relative strength (1-3 months). long uses valuation, margins, cash flow and the balance sheet (6-12 months). Each stance is BUY, HOLD, AVOID, or NO_EDGE. Do not copy one stance into all three. Use NO_EDGE when that window has no edge.
+"""
+
 
 # Lens-neutral contract appended to each SPECIALIST analyst persona (Value,
 # Momentum, Risk, and any custom analyst). It carries the machine-readable
@@ -56,12 +65,13 @@ Apply your specialty (defined above) to the evidence. This is where the four ana
 ## RISKS TO THE VIEW
 2-3 specific, concrete conditions that would invalidate your call.
 
-## 1-WEEK PRICE VIEW
-For the ticker: [BULLISH / BEARISH / NEUTRAL] | expected move [range, e.g. -3% to +1%] | one-line reasoning citing this week's data. Say NEUTRAL when there is no clear directional signal.
+## 5-TRADING-DAY PRICE VIEW
+The horizon is the next 5 trading sessions (about one calendar week).
+For the ticker: [BULLISH / BEARISH / NEUTRAL] | expected move [range, e.g. -3% to +1%] | one-line reasoning citing this week's data. Say NEUTRAL when there is no clear directional signal. Anchor the size of the move to the stock's typical weekly move and its up-week base rate when those figures are in the data.
 
 ## CONFIDENCE SCORE
 Rate 1-10 with a one-sentence justification (8-10 strong data + clear chain; 5-7 reasonable but gaps; 1-4 speculative).
-"""
+""" + DECISION_JSON_CONTRACT
 
 
 SYSTEM_PROMPT_ANALYST = """You are a senior equity research analyst specializing in second-order 
@@ -145,7 +155,8 @@ For the 2-3 most interesting companies this week:
 ## RISK FACTORS
 What could invalidate this analysis. Be specific, not generic.
 
-## PRICE PREDICTIONS (1-WEEK OUTLOOK)
+## PRICE PREDICTIONS (5 TRADING DAYS)
+The horizon is the next 5 trading sessions, about one calendar week.
 For each key ticker in this sector, provide a directional prediction:
 - **[TICKER]**: [BULLISH / BEARISH / NEUTRAL] | Expected move: [range, e.g., +2% to +5%]
   - Reasoning: [2-3 sentences citing specific catalysts from this week's data]
@@ -182,7 +193,7 @@ FEW-SHOT EXAMPLE — SUPPLY CHAIN ANALYSIS (follow this depth & style):
 
 NOTE: This example shows the DEPTH expected — trace causality through 3+ levels
 of the supply chain, quantify where possible, cite sources, and flag estimates.
-""".format(SIGNAL_CARD_OUTPUT_CONTRACT=SIGNAL_CARD_OUTPUT_CONTRACT)
+""".format(SIGNAL_CARD_OUTPUT_CONTRACT=SIGNAL_CARD_OUTPUT_CONTRACT) + DECISION_JSON_CONTRACT
 
 
 def build_analysis_prompt(
@@ -267,7 +278,23 @@ def build_analysis_prompt(
             ta_text += f"- Momentum: 5d={ta.get('change_5d_pct', 'N/A')}%, 10d={ta.get('change_10d_pct', 'N/A')}%, 20d={ta.get('change_20d_pct', 'N/A')}%\n"
             ta_text += f"- Support: ${ta.get('support_level', 'N/A')} | Resistance: ${ta.get('resistance_level', 'N/A')}\n"
             ta_text += f"- 52W Range: ${ta.get('52w_low', 'N/A')} – ${ta.get('52w_high', 'N/A')} ({ta.get('pct_from_52w_high', 'N/A')}% from high)\n"
-            ta_text += f"- Volatility (20d): {ta.get('volatility_20d', 'N/A')}%\n"
+            ta_text += f"- Volatility (20d daily std): {ta.get('volatility_20d', 'N/A')}%\n"
+            if ta.get("atr_14") is not None:
+                ta_text += f"- ATR(14): ${ta.get('atr_14')}\n"
+            if ta.get("up_week_rate") is not None:
+                ta_text += (
+                    f"- Base rate: {ta.get('up_week_rate'):.0%} of weeks closed up; "
+                    f"typical weekly move {ta.get('typical_week_move_pct', 'N/A')}%\n"
+                )
+            for label, key in (
+                ("1 week vs benchmark", "excess_5d_pct"),
+                ("1 month vs benchmark", "excess_21d_pct"),
+                ("3 months vs benchmark", "excess_63d_pct"),
+            ):
+                if ta.get(key) is not None:
+                    ta_text += f"- Relative strength, {label}: {ta.get(key):+}%\n"
+            if ta.get("benchmark"):
+                ta_text += f"- Benchmark: {ta.get('benchmark')}\n"
             if ta.get('summary'):
                 ta_text += f"- **Summary: {ta['summary']}**\n"
             ta_text += "\n"

@@ -392,7 +392,7 @@ function HouseCallSection() {
         <MetricChip label="House calls" value={data.total} sub={`${data.buy_calls} buy · ${data.sell_calls} sell · ${data.hold_calls} hold`} />
         <MetricChip label="Matured" value={`${data.checked}/${data.total}`} sub={`${data.total - data.checked} pending`} />
         <MetricChip label="Verdict hit rate" value={hitRate} sub={`${data.correct} correct`} />
-        <MetricChip label="Pending checks" value={data.total - data.checked} sub="awaiting 1-week price" />
+        <MetricChip label="Pending checks" value={data.total - data.checked} sub="awaiting the 5-day close" />
       </div>
 
       {data.recent.length ? (
@@ -446,7 +446,11 @@ export default function AccuracyPage() {
           <div className="al-eyebrow">Prediction Tracker</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Trust Ledger</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            Every directional call should become a trackable prediction with a price, a horizon, and a later outcome. This page is an audit trail, not a proof claim, until checks mature.
+            Every directional call should become a trackable prediction with a price, a horizon, and a later outcome. This page is an audit trail, not a proof claim, until checks mature.{" "}
+            <Link href="/performance" className="underline" style={{ color: "var(--al-gold)" }}>
+              Open the performance view
+            </Link>{" "}
+            for hit rate against baselines, calibration, and a paper portfolio.
           </p>
         </div>
         <Pill variant="gold">outcome ledger</Pill>

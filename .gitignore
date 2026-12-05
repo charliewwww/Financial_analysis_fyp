@@ -1,4 +1,5 @@
 venv/
+e2e-proof/node_modules/
 __pycache__/
 *.pyc
 .env

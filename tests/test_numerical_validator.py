@@ -146,7 +146,26 @@ class TestStricterThresholds:
         discreps = [c for c in result.checks if c.status == "DISCREPANCY"]
         verified = [c for c in result.checks if c.status == "VERIFIED"]
         if len(discreps) >= 1 and len(verified) >= 1:
-            assert result.status == "PASSED WITH WARNINGS"
+            assert result.status == "FAILED"
+            assert result.hard_discrepancy_count >= 1
+
+    def test_unlike_money_and_margin_stay_unchecked(self):
+        analysis = (
+            "NVDA revenue is $19M. "
+            "NVDA gross margin is 80.0%. "
+            "NVDA trades at $130.00."
+        )
+        prices = [{
+            "ticker": "NVDA",
+            "price": 130.0,
+            "revenue_ttm": 12.45e9,
+            "profit_margin": 0.25,
+            "gross_margin": 0.75,
+        }]
+        result = validate_numbers(analysis, prices, [])
+        by_text = {c.claim_text: c.status for c in result.checks}
+        assert any(status == "UNCHECKED" for text, status in by_text.items() if "19" in text or "margin" in text.lower() or "80" in text)
+        assert result.status != "FAILED"
 
     def test_soft_fundamental_discrepancies_do_not_hard_fail(self):
         analysis = (

@@ -88,12 +88,13 @@ class TestFetchNode:
     """Verify fetch_node populates state from all five data sources."""
 
     @patch("workflows.nodes.rag_is_available", return_value=False)
+    @patch("workflows.nodes._fetch_market_context", return_value=[])
     @patch("workflows.nodes._fetch_macro", return_value=_FAKE_MACRO)
     @patch("workflows.nodes._fetch_filings", return_value=_FAKE_FILINGS)
     @patch("workflows.nodes._fetch_technicals", return_value=_FAKE_TECHNICALS)
     @patch("workflows.nodes._fetch_prices", return_value=_FAKE_PRICES)
     @patch("workflows.nodes._fetch_news", return_value=_FAKE_ARTICLES)
-    def test_populates_all_fields(self, m_news, m_prices, m_tech, m_fil, m_macro, m_rag):
+    def test_populates_all_fields(self, m_news, m_prices, m_tech, m_fil, m_macro, m_ctx, m_rag):
         state = _sector_state()
         result = fetch_node(state)
 
@@ -105,6 +106,7 @@ class TestFetchNode:
         assert result.fetch_metadata["total_articles"] == 5
 
     @patch("workflows.nodes.rag_is_available", return_value=False)
+    @patch("workflows.nodes._fetch_market_context", return_value=[])
     @patch("workflows.nodes._fetch_macro", return_value={})
     @patch("workflows.nodes._fetch_filings", return_value=[])
     @patch("workflows.nodes._fetch_technicals", return_value=[])
@@ -118,12 +120,13 @@ class TestFetchNode:
         assert result.prices == []
 
     @patch("workflows.nodes.rag_is_available", return_value=False)
+    @patch("workflows.nodes._fetch_market_context", return_value=[])
     @patch("workflows.nodes._fetch_macro", side_effect=RuntimeError("API down"))
     @patch("workflows.nodes._fetch_filings", return_value=[])
     @patch("workflows.nodes._fetch_technicals", return_value=[])
     @patch("workflows.nodes._fetch_prices", return_value=_FAKE_PRICES)
     @patch("workflows.nodes._fetch_news", return_value=_FAKE_ARTICLES)
-    def test_partial_failure_continues(self, m_news, m_prices, m_tech, m_fil, m_macro, m_rag):
+    def test_partial_failure_continues(self, m_news, m_prices, m_tech, m_fil, m_macro, m_ctx, m_rag):
         """If one source crashes, others still populate the state."""
         state = _sector_state()
         result = fetch_node(state)
@@ -133,6 +136,7 @@ class TestFetchNode:
         assert result.macro_data == {}
 
     @patch("workflows.nodes.rag_is_available", return_value=False)
+    @patch("workflows.nodes._fetch_market_context", return_value=[])
     @patch("workflows.nodes._fetch_macro", return_value=_FAKE_MACRO)
     @patch("workflows.nodes._fetch_filings", return_value=[])
     @patch("workflows.nodes._fetch_technicals", return_value=[])
@@ -173,6 +177,18 @@ class TestSummarizeNode:
         assert result.news_summary != ""
         assert len(result.summary_bullet_points) >= 3
         mock_llm.assert_called_once()
+
+    @patch("workflows.nodes.call_llm_fast", side_effect=RuntimeError("Model returned an empty answer"))
+    def test_model_error_continues_with_headlines(self, _mock_llm):
+        state = _sector_state(
+            articles=[
+                Article(title="NVIDIA raises guidance", source="Reuters", link="http://x",
+                        published="2024-01-15", raw_summary="text")
+            ],
+        )
+        result = summarize_node(state)
+        assert "headlines" in result.news_summary
+        assert "NVIDIA raises guidance" in result.news_summary
 
     def test_no_articles_returns_default(self):
         """Empty articles → default summary without LLM call."""
@@ -413,8 +429,8 @@ class TestValidateNode:
         )
         result = validate_node(state)
         assert result.validation_status == "PASSED WITH WARNINGS"
-        assert result.validation_retry_count == 2
-        assert any("publishing as warnings" in issue for issue in result.validation_issues)
+        assert result.validation_retry_count == 1
+        assert not any("publishing as warnings" in issue for issue in result.validation_issues)
 
     @patch("workflows.nodes.call_llm")
     def test_numeric_failure_after_retry_becomes_warning(self, mock_llm):
@@ -445,6 +461,17 @@ class TestValidateNode:
         result = validate_node(state)
         assert result.validation_status == "PASSED WITH WARNINGS"
         assert any("DISCREPANCY" in iss for iss in result.validation_issues)
+
+    @patch("workflows.nodes.call_llm", side_effect=RuntimeError("Model returned an empty answer"))
+    def test_model_error_continues_with_the_number_check(self, _mock_llm):
+        state = _sector_state(
+            analysis_text="NVDA trades at $130.00.",
+            prices=_FAKE_PRICES,
+            technicals=_FAKE_TECHNICALS,
+        )
+        result = validate_node(state)
+        assert result.validation_status in ("PASSED", "PASSED WITH WARNINGS")
+        assert "number check" in result.validation_text
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -496,6 +523,21 @@ class TestParsePredictions:
         assert preds[0]["ticker"] == "NVDA"
         assert preds[0]["direction"] == "BULLISH"
         assert "data-center" in preds[0]["reasoning"].lower()
+
+    def test_parses_hong_kong_and_dotted_tickers(self):
+        text = (
+            "## PRICE PREDICTIONS\n"
+            "**0700.HK**: BULLISH | Expected move: +2% to +4%\n"
+            "- Reasoning: Games growth\n"
+            "- Key risk: Regulation\n"
+            "**BRK.B**: NEUTRAL | Expected move: -1% to +1%\n"
+            "- Reasoning: No catalyst\n"
+            "- Key risk: Rate shock\n"
+        )
+        preds = _parse_predictions(text, ["0700.HK", "BRK.B"])
+        assert [p["ticker"] for p in preds] == ["0700.HK", "BRK.B"]
+        assert preds[0]["direction"] == "BULLISH"
+        assert preds[1]["direction"] == "NEUTRAL"
 
     def test_parses_bracket_bold_format(self):
         """Real LLM output format: *   **[LITE]**: **BEARISH** | Expected move: ..."""

@@ -1,0 +1,251 @@
+"""Shared horizon and scoring rules for analyst calls and house verdicts.
+
+Every directional call is judged on the next 5 trading sessions (about one
+calendar week). A call is only scored once that exact close exists. NEUTRAL
+and HOLD use a volatility-adjusted band when we know the stock's typical
+5-session range, and a fixed ±2% band otherwise.
+"""
+
+from __future__ import annotations
+
+import math
+
+HORIZON_TRADING_DAYS = 5
+# 5 trading sessions are usually 7 calendar days, and longer across holidays.
+HORIZON_CALENDAR_DAYS = 7
+FRESH_CARD_DAYS = 7
+DEFAULT_NEUTRAL_BAND_PCT = 2.0
+PROMPT_VERSION = "2026-11-27-h5"
+MIN_MEANINGFUL_SAMPLES = 30
+
+_UP = {"BULLISH", "BUY", "LONG"}
+_DOWN = {"BEARISH", "SELL", "SHORT", "AVOID"}
+_FLAT = {"NEUTRAL", "HOLD"}
+_ABSTAIN = {"NO_EDGE", "ABSTAIN", "INSUFFICIENT"}
+
+HORIZON_WINDOWS = {"short": 5, "medium": 63, "long": 252}
+_ROLE_WEIGHTS = {
+    "value": {"short": 0.5, "medium": 1.0, "long": 3.0},
+    "momentum": {"short": 3.0, "medium": 1.0, "long": 0.5},
+    "risk": {"short": 1.0, "medium": 3.0, "long": 1.0},
+    "supply": {"short": 1.0, "medium": 3.0, "long": 1.0},
+}
+_STANCE_SCORE = {"BUY": 1.0, "AVOID": -1.0, "HOLD": 0.0}
+
+
+def benchmark_for(ticker: str) -> str:
+    """Index a call is judged against. Hong Kong names use the Hang Seng."""
+    return "^HSI" if str(ticker or "").upper().endswith(".HK") else "SPY"
+
+
+def market_of(ticker: str) -> str:
+    return "hk" if str(ticker or "").upper().endswith(".HK") else "us"
+
+
+def neutral_band(realized_vol_pct: float | None, horizon_days: int = HORIZON_TRADING_DAYS) -> float:
+    """NEUTRAL/HOLD is correct inside half a typical move, capped.
+
+    The cap is 3 percent at 5 trading days and scales with the square root
+    of the window, so a noisy vol print cannot call an 8 percent drop flat.
+    """
+    days = max(1, int(horizon_days or HORIZON_TRADING_DAYS))
+    cap = 3.0 * math.sqrt(days / float(HORIZON_TRADING_DAYS))
+    if realized_vol_pct is None or realized_vol_pct <= 0:
+        base = DEFAULT_NEUTRAL_BAND_PCT
+    else:
+        base = max(0.5, 0.5 * float(realized_vol_pct))
+    return round(min(base, cap), 4)
+
+
+def _role_key(name: str) -> str:
+    text = (name or "").lower()
+    if "value" in text:
+        return "value"
+    if "momentum" in text:
+        return "momentum"
+    if "risk" in text:
+        return "risk"
+    if "supply" in text:
+        return "supply"
+    return "other"
+
+
+def combine_horizon_stances(analysts: list[dict]) -> dict:
+    """House call per horizon. Analysts with no stance for that window abstain.
+
+    Value weighs most on long, Momentum on short, Risk and Supply Chain on
+    medium. A scored hit rate for that horizon scales the weight. NO_EDGE
+    does not vote.
+    """
+    windows = {
+        "short": "5 trading days",
+        "medium": "1-3 months",
+        "long": "6-12 months",
+    }
+    out: dict = {}
+    for key, days in HORIZON_WINDOWS.items():
+        weighted = 0.0
+        weight_sum = 0.0
+        holds = 0
+        votes = 0
+        for analyst in analysts:
+            block = (analyst.get("horizons") or {}).get(key) or {}
+            stance = str(block.get("stance") or "").strip().upper()
+            if stance not in _STANCE_SCORE:
+                continue
+            role = _role_key(str(analyst.get("name") or ""))
+            weight = _ROLE_WEIGHTS.get(role, {}).get(key, 1.0)
+            rates = analyst.get("hit_rates") or {}
+            hit_rate = rates.get(days)
+            if hit_rate is None:
+                hit_rate = rates.get(str(days))
+            if hit_rate is None:
+                hit_rate = analyst.get("hit_rate")
+            if isinstance(hit_rate, (int, float)):
+                weight *= 0.5 + float(hit_rate)
+            weighted += weight * _STANCE_SCORE[stance]
+            weight_sum += weight
+            votes += 1
+            if stance == "HOLD":
+                holds += 1
+        if weight_sum <= 0 or votes == 0:
+            out[key] = {
+                "stance": "NO_EDGE",
+                "conviction": 1,
+                "why": "No analyst stated a call for this horizon.",
+                "invalidated_if": "",
+                "window": windows[key],
+            }
+            continue
+        score = weighted / weight_sum
+        if score > 0.35:
+            stance = "BUY"
+        elif score < -0.35:
+            stance = "AVOID"
+        elif holds:
+            stance = "HOLD"
+        else:
+            stance = "NO_EDGE"
+        conviction = 2 if abs(score) < 0.6 else 3 if abs(score) < 0.85 else 4
+        out[key] = {
+            "stance": stance,
+            "conviction": conviction,
+            "why": f"Weighted analyst stances for the {windows[key]} window.",
+            "invalidated_if": "The evidence those analysts named stops holding.",
+            "window": windows[key],
+        }
+    return out
+
+
+def is_correct(direction: str | None, change_pct: float, *, band: float = DEFAULT_NEUTRAL_BAND_PCT) -> bool | None:
+    """Whether a call matched the realised move.
+
+    Returns None for an abstention (NO_EDGE) or an unrecognised direction so
+    sitting out is not counted as a hit.
+    """
+    label = str(direction or "").strip().upper()
+    if label in _ABSTAIN or not label:
+        return None
+    if label in _UP:
+        return change_pct > 0
+    if label in _DOWN:
+        return change_pct < 0
+    if label in _FLAT:
+        return abs(change_pct) < band
+    return None
+
+
+def strategy_return(direction: str | None, change_pct: float) -> float | None:
+    """Percent return of following the call. Flat calls earn 0. Abstentions are skipped."""
+    label = str(direction or "").strip().upper()
+    if label in _ABSTAIN or not label:
+        return None
+    if label in _UP:
+        return change_pct
+    if label in _DOWN:
+        return -change_pct
+    if label in _FLAT:
+        return 0.0
+    return None
+
+
+def wilson_interval(correct: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilson score interval for a hit rate, as fractions in [0, 1]."""
+    if n <= 0:
+        return (0.0, 0.0)
+    p = correct / n
+    z2 = z * z
+    denom = 1 + z2 / n
+    centre = (p + z2 / (2 * n)) / denom
+    margin = z * math.sqrt((p * (1 - p) + z2 / (4 * n)) / n) / denom
+    return (max(0.0, centre - margin), min(1.0, centre + margin))
+
+
+def binomial_p_value(correct: int, n: int, p0: float = 0.5) -> float:
+    """Two-sided p-value against a coin-flip (or other) baseline."""
+    if n <= 0:
+        return 1.0
+    try:
+        from scipy.stats import binomtest
+
+        return float(binomtest(int(correct), int(n), p0).pvalue)
+    except Exception:
+        mean = n * p0
+        var = n * p0 * (1 - p0)
+        if var <= 0:
+            return 1.0
+        z = (abs(correct - mean) - 0.5) / math.sqrt(var)
+        return float(math.erfc(z / math.sqrt(2)))
+
+
+def brier_score(pairs: list[tuple[float, int]]) -> float | None:
+    """Mean squared error of predicted P(up) against the realised up/down outcome."""
+    if not pairs:
+        return None
+    total = 0.0
+    for probability, outcome in pairs:
+        p = min(1.0, max(0.0, float(probability)))
+        total += (p - outcome) ** 2
+    return round(total / len(pairs), 4)
+
+
+def _ranks(values: list[float]) -> list[float]:
+    order = sorted(range(len(values)), key=lambda i: values[i])
+    ranks = [0.0] * len(values)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        average = (i + j) / 2 + 1
+        for k in range(i, j + 1):
+            ranks[order[k]] = average
+        i = j + 1
+    return ranks
+
+
+def information_coefficient(predicted: list[float], actual: list[float]) -> float | None:
+    """Spearman rank correlation between the expected move and the realised move."""
+    n = min(len(predicted), len(actual))
+    if n < 3:
+        return None
+    xs = _ranks(predicted[:n])
+    ys = _ranks(actual[:n])
+    mean_x = sum(xs) / n
+    mean_y = sum(ys) / n
+    num = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
+    den_x = math.sqrt(sum((x - mean_x) ** 2 for x in xs))
+    den_y = math.sqrt(sum((y - mean_y) ** 2 for y in ys))
+    if den_x == 0 or den_y == 0:
+        return None
+    return round(num / (den_x * den_y), 4)
+
+
+def median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return round(ordered[mid], 4)
+    return round((ordered[mid - 1] + ordered[mid]) / 2, 4)

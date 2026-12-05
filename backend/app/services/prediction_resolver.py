@@ -7,9 +7,10 @@ prediction whose parent signal/report is at least ``min_age_days`` old, it
 fetches the current price and records it as the realised ~1-week outcome, then
 ``update_actual_price`` computes directional correctness.
 
-Approach matches the verdict resolver: a prediction roughly one week old is
-scored against the price *now* as a proxy for "one week later". The price fetch
-is injected so the resolver is unit-testable without network access.
+A prediction is scored on the close 5 trading sessions after it was made, not
+on whatever the price happens to be when the checker runs. The price fetch is
+injected so the resolver is unit-testable without network access. A fetcher
+that only accepts the ticker (the unit-test shape) is still supported.
 
 This is the engine behind the Track Record page: it is what turns a confident
 directional call into a verified hit or miss over time.
@@ -19,30 +20,39 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.db.repositories import predictions as pred_repo
+from app.services.horizon import HORIZON_CALENDAR_DAYS, HORIZON_TRADING_DAYS
 
 logger = logging.getLogger(__name__)
 
-# A prediction must be at least this old before its 1-week outcome is meaningful.
-_RESOLVE_AFTER_DAYS = 7
+# A 5-trading-day window is mature after 7 calendar days, longer across holidays.
+_RESOLVE_AFTER_DAYS = HORIZON_CALENDAR_DAYS
 
-PriceFetcher = Callable[[str], float | None]
+PriceFetcher = Callable[..., Any]
 
 
-def _default_price_fetcher(ticker: str) -> float | None:
-    """Fetch the latest close from Yahoo Finance (blocking)."""
-    from data_sources.yahoo_finance import get_stock_snapshot  # type: ignore[import]
+def _default_price_fetcher(ticker: str, as_of: datetime | None = None, horizon_days: int = HORIZON_TRADING_DAYS) -> Any:
+    """Close `horizon_days` sessions after `as_of`, or the live price when undated."""
+    if as_of is None:
+        from data_sources.yahoo_finance import get_stock_snapshot  # type: ignore[import]
 
-    snapshot = get_stock_snapshot(ticker)
-    if snapshot.get("error"):
+        snapshot = get_stock_snapshot(ticker)
+        if snapshot.get("error"):
+            return None
+        price = snapshot.get("price")
+        if isinstance(price, (int, float)) and price > 0:
+            return {"price": float(price), "resolution_status": "legacy_spot"}
         return None
-    price = snapshot.get("price")
-    return float(price) if isinstance(price, (int, float)) and price > 0 else None
+    from data_sources.price_horizon import close_at_horizon  # type: ignore[import]
+
+    outcome = close_at_horizon(ticker, as_of, trading_days=int(horizon_days or HORIZON_TRADING_DAYS))
+    return outcome
 
 
 def _age_days(value: Any) -> float | None:
@@ -63,6 +73,44 @@ def _age_days(value: Any) -> float | None:
     return (datetime.now(timezone.utc) - created).total_seconds() / 86400.0
 
 
+def _invoke_fetcher(fetch: PriceFetcher, ticker: str, as_of: datetime | None, horizon_days: int = HORIZON_TRADING_DAYS) -> Any:
+    """Call a 3-arg horizon fetcher, then a 2-arg one, then a 1-arg test double."""
+    try:
+        return fetch(ticker, as_of, horizon_days)
+    except TypeError:
+        try:
+            return fetch(ticker, as_of)
+        except TypeError:
+            return fetch(ticker)
+
+
+def _needed_age_days(horizon_days: int | None, floor: float) -> float:
+    """5-day calls keep the existing wait. Longer windows scale from that week."""
+    days = int(horizon_days or HORIZON_TRADING_DAYS)
+    if days <= HORIZON_TRADING_DAYS:
+        return floor
+    return max(floor, float(math.ceil(days * HORIZON_CALENDAR_DAYS / HORIZON_TRADING_DAYS)))
+
+
+def _as_outcome(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if isinstance(value, (int, float)) and value > 0:
+        return {"price": float(value)}
+    if isinstance(value, dict):
+        price = value.get("price") if value.get("price") is not None else value.get("price_after")
+        if isinstance(price, (int, float)) and price > 0:
+            return {**value, "price": float(price)}
+    return {}
+
+
+def _cache_key(ticker: str, as_of: datetime | None, horizon_days: int) -> str:
+    if as_of is None:
+        return f"{ticker}|{horizon_days}"
+    moment = as_of.astimezone(timezone.utc) if as_of.tzinfo else as_of.replace(tzinfo=timezone.utc)
+    return f"{ticker}|{moment.date().isoformat()}|{horizon_days}"
+
+
 async def resolve_predictions(
     db: AsyncConnection,
     *,
@@ -70,44 +118,67 @@ async def resolve_predictions(
     min_age_days: float = _RESOLVE_AFTER_DAYS,
 ) -> int:
     """
-    Resolve every due, unchecked prediction against its actual ~1-week price.
+    Resolve every due, unchecked prediction against the close 5 trading days later.
 
     Predictions whose parent signal/report is younger than ``min_age_days`` are
-    skipped (their outcome has not matured). Predictions with no known source
-    date (legacy rows) are resolved, since they are by definition old.
+    skipped. Predictions with no known source date (legacy rows) are resolved.
+    When the horizon bar is not in history yet, the row stays unchecked.
 
     Returns the number of predictions scored.
     """
+    await pred_repo.backfill_missing_directions(db)
     fetch = price_fetcher or _default_price_fetcher
     unchecked = await pred_repo.list_unchecked(db)
 
-    # Cache one price per ticker for this batch — avoids redundant network hits
-    # when several analysts predicted the same name on the same day.
-    price_cache: dict[str, float | None] = {}
+    # One lookup per ticker per entry date. Same-day calls share a close.
+    price_cache: dict[str, dict[str, Any]] = {}
     resolved = 0
 
     for row in unchecked:
-        age = _age_days(row.get("source_date"))
-        if age is not None and age < min_age_days:
+        source_date = row.get("source_date")
+        age = _age_days(source_date)
+        try:
+            horizon_days = int(row.get("horizon_days") or HORIZON_TRADING_DAYS)
+        except (TypeError, ValueError):
+            horizon_days = HORIZON_TRADING_DAYS
+        if age is not None and age < _needed_age_days(horizon_days, min_age_days):
             continue
         ticker = str(row.get("ticker") or "").upper()
         if not ticker:
             continue
-
-        if ticker not in price_cache:
+        as_of = source_date if isinstance(source_date, datetime) else None
+        if as_of is None and isinstance(source_date, str):
             try:
-                price_cache[ticker] = await asyncio.to_thread(fetch, ticker)
+                as_of = datetime.fromisoformat(source_date)
+            except ValueError:
+                as_of = None
+
+        key = _cache_key(ticker, as_of, horizon_days)
+        if key not in price_cache:
+            try:
+                price_cache[key] = _as_outcome(
+                    await asyncio.to_thread(_invoke_fetcher, fetch, ticker, as_of, horizon_days)
+                )
             except Exception:  # pragma: no cover - network is best-effort
                 logger.exception(
                     "Price fetch failed while resolving prediction %s", row.get("id")
                 )
-                price_cache[ticker] = None
+                price_cache[key] = {}
 
-        price = price_cache[ticker]
-        if price is None:
+        outcome = price_cache[key]
+        price = outcome.get("price")
+        if not isinstance(price, (int, float)):
             continue
 
-        await pred_repo.update_actual_price(db, int(row["id"]), price)
+        extras = {
+            "benchmark_ticker": outcome.get("benchmark_ticker"),
+            "benchmark_return_5d": outcome.get("benchmark_return_pct"),
+            "excess_return_5d": outcome.get("excess_return_pct"),
+            "realized_vol_5d": outcome.get("realized_vol_pct"),
+            "horizon_days": horizon_days,
+            "resolution_status": outcome.get("resolution_status") or "resolved",
+        }
+        await pred_repo.update_actual_price(db, int(row["id"]), float(price), extras=extras)
         resolved += 1
 
     return resolved

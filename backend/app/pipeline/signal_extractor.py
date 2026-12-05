@@ -120,6 +120,36 @@ def extract_conviction(text: str) -> int:
     return 3
 
 
+def conviction_was_stated(text: str) -> bool:
+    """True when the write-up gives an explicit 1–5 conviction."""
+    return _CONVICTION_RE.search(text or "") is not None
+
+
+_MEDIA_RE = re.compile(
+    r"\b(social[-\s]?media|rumou?r|hype|sentiment|upgrade|narrative|buzz)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_signal_type(
+    *,
+    analysis_text: str,
+    key_catalyst: str,
+    one_line: str,
+    filings: list[Any],
+    articles: list[Any],
+    technicals: list[Any],
+    anomaly_alerts: list[Any],
+) -> str:
+    """FUNDAMENTAL_SHIFT when a filing is in hand, else media vs technical."""
+    if filings:
+        return "FUNDAMENTAL_SHIFT"
+    blob = " ".join([analysis_text or "", key_catalyst or "", one_line or ""])
+    if articles and _MEDIA_RE.search(blob):
+        return "MEDIA_NARRATIVE"
+    return "TECHNICAL_ONLY"
+
+
 def _clean_line(line: str) -> str:
     return re.sub(r"\s+", " ", line.strip("# -*_`>\t ")).strip()
 
@@ -344,6 +374,47 @@ def build_numerical_claims(state: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _slim_nodes(node_execs: list[Any]) -> list[dict[str, Any]]:
+    slim = []
+    for node in node_execs or []:
+        if hasattr(node, "to_dict"):
+            data = node.to_dict()
+        elif isinstance(node, dict):
+            data = node
+        else:
+            continue
+        slim.append({
+            "node_name": data.get("node_name"),
+            "started_at": data.get("started_at"),
+            "finished_at": data.get("finished_at"),
+            "duration_seconds": data.get("duration_seconds"),
+            "status": data.get("status"),
+            "error": data.get("error"),
+            "slot_wait_ms": data.get("slot_wait_ms") or 0,
+            "prompt_tokens": data.get("llm_prompt_tokens") or data.get("prompt_tokens") or 0,
+            "completion_tokens": data.get("llm_completion_tokens") or data.get("completion_tokens") or 0,
+            "retries": data.get("retries") or 0,
+            "model": data.get("llm_model") or data.get("model") or "",
+            "thinking_effort": data.get("thinking_effort") or "",
+            "finish_reason": data.get("finish_reason") or "",
+            "outcome": data.get("outcome") or "",
+            "error_class": data.get("error_class") or "",
+            "decision": data.get("decision"),
+        })
+    return slim
+
+
+def _horizons_from_state(data: dict[str, Any]) -> dict[str, Any]:
+    existing = data.get("horizons")
+    if isinstance(existing, dict) and existing:
+        return existing
+    try:
+        from utils.structured_call import extract_horizons
+    except Exception:
+        return {}
+    return extract_horizons(str(data.get("analysis_text") or ""))
+
+
 def build_raw_pipeline_state(state: Any) -> dict[str, Any]:
     """Keep the investor-facing evidence needed by the signal detail page."""
     if hasattr(state, "to_dict"):
@@ -386,6 +457,8 @@ def build_raw_pipeline_state(state: Any) -> dict[str, Any]:
         "confidence_breakdown": data.get("confidence_breakdown") or {},
         "confidence_score": data.get("confidence_score") or 0,
         "rag_metadata": data.get("rag_metadata") or {},
+        "horizons": _horizons_from_state(data),
+        "node_executions": _slim_nodes(node_execs),
         # Token accounting so the UI can show input/output usage and cost.
         "total_llm_prompt_tokens": int(data.get("total_llm_prompt_tokens") or 0),
         "total_llm_completion_tokens": int(data.get("total_llm_completion_tokens") or 0),
@@ -414,6 +487,26 @@ def cap_confidence_for_missing_evidence(
     return confidence
 
 
+def _mention_ratio(articles: list[Any], ticker: str) -> float | None:
+    if not articles:
+        return None
+    needle = ticker.upper().split(".")[0]
+    if not needle:
+        return None
+    hits = 0
+    for article in articles:
+        if isinstance(article, dict):
+            blob = f"{article.get('title', '')} {article.get('summary', '')} {article.get('relevance', '')}"
+        else:
+            blob = (
+                f"{getattr(article, 'title', '')} {getattr(article, 'raw_summary', '')} "
+                f"{getattr(article, 'relevance_tag', '')}"
+            )
+        if needle in blob.upper():
+            hits += 1
+    return hits / len(articles)
+
+
 def from_pipeline_state(
     *,
     state: Any,
@@ -427,18 +520,42 @@ def from_pipeline_state(
     Pure — safe to call from a worker thread.
     """
     text = getattr(state, "analysis_text", "") or ""
+    from utils.structured_call import extract_structured_call
+
+    structured = extract_structured_call(text)
     one_line = extract_one_line(text)
-    key_catalyst = extract_catalyst(text)
-    key_risk = extract_risk(text)
+    key_catalyst = structured.get("catalyst") or extract_catalyst(text)
+    key_risk = structured.get("risk") or extract_risk(text)
     sources = build_sources(getattr(state, "articles", []) or [])
     raw_confidence = float(getattr(state, "confidence_score", 0) or 0.0) / 10.0
+    signal = structured.get("signal") or extract_signal(text)
+    stated = "conviction" in structured or conviction_was_stated(text)
+    conviction = structured.get("conviction") or extract_conviction(text)
+    articles = getattr(state, "articles", []) or []
+    filings = getattr(state, "filings", []) or []
+    technicals = getattr(state, "technicals", []) or []
+    anomaly_alerts = getattr(state, "anomaly_alerts", []) or []
+    ratio = _mention_ratio(articles, ticker)
+    if ratio is not None and len(articles) >= 5 and ratio < 0.2:
+        conviction = min(int(conviction), 2)
+    raw_state = build_raw_pipeline_state(state)
+    raw_state["conviction_stated"] = stated
+    signal_type = classify_signal_type(
+        analysis_text=text,
+        key_catalyst=key_catalyst,
+        one_line=one_line,
+        filings=filings,
+        articles=articles,
+        technicals=technicals,
+        anomaly_alerts=anomaly_alerts,
+    )
     return SignalCardDraft(
         ticker=ticker,
         run_id=run_id,
         agent_id=agent_id,
         user_email=user_email,
-        signal=extract_signal(text),
-        conviction=extract_conviction(text),
+        signal=signal,
+        conviction=conviction,
         one_line=one_line,
         key_catalyst=key_catalyst,
         key_risk=key_risk,
@@ -449,6 +566,7 @@ def from_pipeline_state(
             key_risk=key_risk,
             sources=sources,
         ),
+        signal_type=signal_type,
         validation_score=normalize_validation_status(
             getattr(state, "validation_status", "")
         ),
@@ -459,5 +577,5 @@ def from_pipeline_state(
             "sector_id": getattr(state, "sector_id", ""),
             "sector_name": getattr(state, "sector_name", ""),
         },
-        raw_pipeline_state=build_raw_pipeline_state(state),
+        raw_pipeline_state=raw_state,
     )

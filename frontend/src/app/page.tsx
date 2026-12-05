@@ -93,7 +93,7 @@ const FEATURES = [
     href: "/accuracy",
     tag: "Verified",
     description:
-      "Every signal is checked against the real price one week later. See verified hit rates by signal type.",
+      "Every signal is checked against the close 5 trading days later. See verified hit rates by signal type.",
     cta: "See accuracy",
   },
   {

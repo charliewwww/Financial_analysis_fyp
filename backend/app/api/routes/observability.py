@@ -1,0 +1,122 @@
+"""Operator view of stage time, cost, retrieval and accuracy."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import Response
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.core.auth import CurrentUser
+from app.db.engine import get_db
+
+router = APIRouter(prefix="/observability", tags=["observability"])
+DB = Annotated[AsyncConnection, Depends(get_db)]
+
+
+def _loads(value: Any) -> Any:
+    if isinstance(value, (dict, list)):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return None
+    return None
+
+
+@router.get("/summary")
+async def observability_summary(db: DB, user: CurrentUser) -> dict[str, Any]:
+    del user
+    stages = (
+        await db.execute(
+            text(
+                """
+                SELECT node_name,
+                       COUNT(*) AS n,
+                       AVG(duration_seconds) AS avg_seconds,
+                       AVG(slot_wait_ms) AS avg_slot_wait_ms,
+                       SUM(COALESCE(prompt_tokens, 0)) AS prompt_tokens,
+                       SUM(COALESCE(completion_tokens, 0)) AS completion_tokens,
+                       SUM(CASE WHEN COALESCE(error_class, '') != '' OR outcome = 'error' THEN 1 ELSE 0 END) AS failures
+                FROM run_stage_metrics
+                GROUP BY node_name
+                ORDER BY avg_seconds DESC
+                """
+            )
+        )
+    ).mappings().all()
+    stats_rows = (
+        await db.execute(text("SELECT * FROM run_stats ORDER BY id DESC LIMIT 300"))
+    ).mappings().all()
+    refetch = 0
+    articles = []
+    shares = []
+    hits = []
+    for row in stats_rows:
+        refetch += int(row["refetch_count"] or 0)
+        mix = _loads(row["articles_by_source"]) or {}
+        if isinstance(mix, dict):
+            articles.append(sum(int(v or 0) for v in mix.values()))
+        if row["same_ticker_share"] is not None:
+            shares.append(float(row["same_ticker_share"]))
+        if row["retrieval_hits"] is not None:
+            hits.append(int(row["retrieval_hits"]))
+    accuracy = (
+        await db.execute(
+            text(
+                """
+                SELECT COALESCE(horizon_days, 5) AS horizon_days,
+                       ai_direction AS direction,
+                       COUNT(*) AS n,
+                       SUM(CASE WHEN prediction_correct = 1 THEN 1 ELSE 0 END) AS correct
+                FROM predictions
+                WHERE prediction_correct IS NOT NULL
+                GROUP BY COALESCE(horizon_days, 5), ai_direction
+                """
+            )
+        )
+    ).mappings().all()
+    return {
+        "stages": [dict(row) for row in stages],
+        "runs": len(stats_rows),
+        "refetch_count": refetch,
+        "refetch_rate": round(refetch / len(stats_rows), 4) if stats_rows else None,
+        "articles_per_card": round(sum(articles) / len(articles), 2) if articles else None,
+        "avg_retrieval_hits": round(sum(hits) / len(hits), 2) if hits else None,
+        "avg_same_ticker_share": round(sum(shares) / len(shares), 4) if shares else None,
+        "accuracy": [dict(row) for row in accuracy],
+        "empty": not stages and not stats_rows,
+    }
+
+
+async def _csv_response(db: AsyncConnection, table: str, filename: str) -> Response:
+    rows = (await db.execute(text(f"SELECT * FROM {table} ORDER BY id"))).mappings().all()
+    buffer = io.StringIO()
+    fields = list(rows[0].keys()) if rows else ["id"]
+    writer = csv.DictWriter(buffer, fieldnames=fields)
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: row[key] for key in fields})
+    return Response(
+        content=buffer.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/stage-metrics.csv")
+async def stage_metrics_csv(db: DB, user: CurrentUser) -> Response:
+    del user
+    return await _csv_response(db, "run_stage_metrics", "run_stage_metrics.csv")
+
+
+@router.get("/run-stats.csv")
+async def run_stats_csv(db: DB, user: CurrentUser) -> Response:
+    del user
+    return await _csv_response(db, "run_stats", "run_stats.csv")

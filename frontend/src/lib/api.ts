@@ -442,6 +442,33 @@ export function fetchMarketSectorCatalog(market: string): Promise<MarketSectorCa
   return apiFetch(`/markets/sector-catalog?market=${encodeURIComponent(market)}`);
 }
 
+export interface QuoteRow {
+  ticker: string;
+  sectors: string[];
+  price: number | null;
+  change_1d_pct: number | null;
+  change_1w_pct: number | null;
+  volume: number | null;
+  error: string | null;
+}
+
+export interface MarketQuotesResponse {
+  market: { id: string; name: string; currency: string };
+  scanned_at: number;
+  count: number;
+  rows: QuoteRow[];
+}
+
+/** Compact prices for every tracked ticker in a market. No LLM. */
+export function fetchMarketQuotes(
+  market: string,
+  opts: { refresh?: boolean } = {},
+): Promise<MarketQuotesResponse> {
+  const qs = new URLSearchParams({ market });
+  if (opts.refresh) qs.set("refresh", "true");
+  return apiFetch(`/markets/quotes?${qs.toString()}`, { timeoutMs: 90_000 });
+}
+
 
 export interface SupplyChainSummary {
   id: string;
@@ -621,6 +648,201 @@ export function fetchAblation(): Promise<Record<string, unknown>> {
   return apiFetch("/evaluations/ablation");
 }
 
+export interface PerformanceBreakdown {
+  key: string;
+  n: number;
+  correct: number;
+  hit_rate: number | null;
+}
+
+export interface PerformanceCall {
+  id: number;
+  source: string;
+  ticker: string;
+  agent_name: string | null;
+  direction: string | null;
+  conviction: number | null;
+  change_pct: number | null;
+  excess_return_pct: number | null;
+  correct: boolean | null;
+  created_at: string | null;
+  signal_card_id: number | null;
+  market: string;
+}
+
+export interface OutcomeBadge {
+  status: "pending" | "hit" | "miss" | "unscored";
+  return_pct: number | null;
+  direction: string | null;
+  source: string;
+  signal_card_id: number | null;
+}
+
+export interface PerformanceReport {
+  horizon_trading_days: number | null;
+  meaningful_min: number;
+  meaningful: boolean;
+  counts: { calls: number; scored: number; pending: number; correct: number };
+  hit_rate: number | null;
+  wilson_low: number | null;
+  wilson_high: number | null;
+  p_value_vs_coin: number | null;
+  significant: boolean;
+  avg_followed_return_pct: number | null;
+  median_followed_return_pct: number | null;
+  avg_excess_followed_pct: number | null;
+  baselines: {
+    coin_flip: number;
+    always_up: number | null;
+    momentum: number | null;
+    benchmark_avg_pct: number | null;
+  };
+  brier_score: number | null;
+  information_coefficient: number | null;
+  calibration: { bucket: string; n: number; avg_predicted: number; actual_up_rate: number }[];
+  by_agent: PerformanceBreakdown[];
+  by_source: PerformanceBreakdown[];
+  by_market: PerformanceBreakdown[];
+  equity_curve: { date: string | null; equity: number }[];
+  max_drawdown_pct: number;
+  sharpe: number | null;
+  turnover: number;
+  cost_per_correct_usd: number | null;
+  estimated_cost_usd: number | null;
+  alerts: string[];
+  latest: Record<string, OutcomeBadge>;
+  calls: PerformanceCall[];
+}
+
+export function fetchPerformance(params: {
+  market?: string;
+  source?: string;
+  agent?: string;
+  date_from?: string;
+  date_to?: string;
+  horizon?: string;
+} = {}): Promise<PerformanceReport> {
+  const query = new URLSearchParams();
+  if (params.market) query.set("market", params.market);
+  if (params.source && params.source !== "all") query.set("source", params.source);
+  if (params.agent) query.set("agent", params.agent);
+  if (params.date_from) query.set("date_from", params.date_from);
+  if (params.date_to) query.set("date_to", params.date_to);
+  if (params.horizon && params.horizon !== "all") query.set("horizon", params.horizon);
+  const suffix = query.toString() ? `?${query}` : "";
+  return apiFetch(`/evaluations/performance${suffix}`);
+}
+
+export function resolveOutcomes(): Promise<{
+  predictions_resolved: number;
+  verdicts_resolved: number;
+  lessons_updated: boolean;
+}> {
+  return apiFetch("/evaluations/resolve", { method: "POST", timeoutMs: 120_000 });
+}
+
 export function fetchDetailedAccuracy(): Promise<Record<string, unknown>> {
   return apiFetch("/evaluations/accuracy-detailed");
+}
+
+export interface BatchPreflight {
+  stocks: number;
+  analysts: number;
+  runs: number;
+  eta_seconds: number;
+  estimated_cost_usd: number | null;
+  note: string;
+  exempt_from_daily_quota: boolean;
+  exempt_from_active_cap: boolean;
+}
+
+export interface PipelineBatchView {
+  id: string;
+  status: string;
+  stock_count: number;
+  done_count: number;
+  failed_count: number;
+  skipped_count: number;
+  eta_seconds: number | null;
+  spend_usd: number | null;
+  preflight: BatchPreflight;
+  digest: { ticker: string; horizon: string; from: string | null; to: string; kind: string }[];
+  failures: { ticker: string; error: string }[];
+}
+
+export function previewBatch(body: {
+  tickers: string[];
+  agent_ids?: number[];
+  cost_per_run?: number | null;
+  skip_if_recent_hours?: number;
+}): Promise<BatchPreflight> {
+  return apiFetch("/pipeline/batches/preview", {
+    method: "POST",
+    body: JSON.stringify(withLlmCreds(body)),
+  });
+}
+
+export function createBatch(body: {
+  tickers: string[];
+  agent_ids?: number[];
+  skip_if_recent_hours?: number;
+  cost_per_run?: number | null;
+}): Promise<PipelineBatchView> {
+  return apiFetch("/pipeline/batches", {
+    method: "POST",
+    body: JSON.stringify(withLlmCreds(body)),
+  });
+}
+
+export function fetchBatch(id: string): Promise<PipelineBatchView> {
+  return apiFetch(`/pipeline/batches/${id}`);
+}
+
+export function cancelBatch(id: string): Promise<PipelineBatchView> {
+  return apiFetch(`/pipeline/batches/${id}/cancel`, { method: "POST" });
+}
+
+export function retryBatch(id: string): Promise<PipelineBatchView> {
+  return apiFetch(`/pipeline/batches/${id}/retry`, {
+    method: "POST",
+    body: JSON.stringify(withLlmCreds({})),
+  });
+}
+
+export interface ObservabilitySummary {
+  stages: {
+    node_name: string;
+    n: number;
+    avg_seconds: number | null;
+    avg_slot_wait_ms: number | null;
+    prompt_tokens: number | null;
+    completion_tokens: number | null;
+    failures: number | null;
+  }[];
+  runs: number;
+  refetch_count: number;
+  refetch_rate: number | null;
+  articles_per_card: number | null;
+  avg_retrieval_hits: number | null;
+  avg_same_ticker_share: number | null;
+  accuracy: { horizon_days: number; direction: string | null; n: number; correct: number }[];
+  empty: boolean;
+}
+
+export function fetchObservability(): Promise<ObservabilitySummary> {
+  return apiFetch("/observability/summary");
+}
+
+export async function downloadObservabilityCsv(path: string, filename: string): Promise<void> {
+  const res = await fetch(`${V1}${path}`, {
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("The CSV could not be downloaded.");
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
 }

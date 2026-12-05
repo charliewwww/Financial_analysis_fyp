@@ -232,6 +232,9 @@ class TestE2ERefetchLoop:
             summarize, reflect_sufficient,
         ]
         mock_llm.side_effect = [analyze, validate]
+        # The first fetch has no price, so the sufficiency judge asks for one wider pass.
+        mock_externals["prices"].side_effect = [[], _FAKE_PRICES]
+        mock_externals["tech"].side_effect = [[], _FAKE_TECHNICALS]
 
         state = _run_sector_graph(_SECTOR_ID, _SECTOR)
 

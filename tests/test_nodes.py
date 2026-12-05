@@ -7,7 +7,13 @@ Conditional edges are pure logic on PipelineState fields.
 
 import pytest
 from models.state import PipelineState, Article
-from workflows.nodes import score_node, should_refetch, should_reanalyze, _truncate_prompt
+from workflows.nodes import (
+    judge_data_sufficiency,
+    score_node,
+    should_refetch,
+    should_reanalyze,
+    _truncate_prompt,
+)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -119,12 +125,21 @@ class TestShouldRefetch:
         assert should_refetch(state) == "analyze"
 
     def test_insufficient_with_retries_loops(self):
-        """Insufficient + retries available → loop back to fetch."""
+        """Insufficient + a wider search still available → loop back to fetch."""
         state = PipelineState()
         state.data_sufficiency = "insufficient"
         state.fetch_retry_count = 1
         state.max_fetch_retries = 2
+        state.fetch_metadata = {"widen_on_refetch": True}
         assert should_refetch(state) == "fetch"
+
+    def test_insufficient_without_widen_does_not_refetch(self):
+        """A thin card is not a second pass unless the search can still widen."""
+        state = PipelineState()
+        state.data_sufficiency = "insufficient"
+        state.fetch_retry_count = 0
+        state.max_fetch_retries = 2
+        assert should_refetch(state) == "analyze"
 
     def test_insufficient_exhausted_retries(self):
         """Insufficient but no retries left → proceed to analyze anyway."""
@@ -132,15 +147,34 @@ class TestShouldRefetch:
         state.data_sufficiency = "insufficient"
         state.fetch_retry_count = 3
         state.max_fetch_retries = 2
+        state.fetch_metadata = {"widen_on_refetch": True}
         assert should_refetch(state) == "analyze"
 
     def test_edge_case_retry_equals_max(self):
-        """When retry_count == max_retries, one more loop is allowed."""
+        """When retry_count == max_retries, one more widened loop is allowed."""
         state = PipelineState()
         state.data_sufficiency = "insufficient"
         state.fetch_retry_count = 1
         state.max_fetch_retries = 1
+        state.fetch_metadata = {"widen_on_refetch": True}
         assert should_refetch(state) == "fetch"
+
+    def test_price_and_fundamentals_are_enough_without_many_articles(self):
+        state = PipelineState(sector_tickers=["NVDA"], articles=[
+            Article(title="one", source="x", link="http://x", published="2026-01-01", raw_summary="x"),
+        ])
+        state.prices = [{"ticker": "NVDA", "price": 130.0, "market_cap": 3.2e12}]
+        state.technicals = [{"ticker": "NVDA", "rsi_14": 55.0}]
+        verdict, _reason = judge_data_sufficiency(state)
+        assert verdict == "sufficient"
+
+    def test_missing_price_is_insufficient(self):
+        state = PipelineState(sector_tickers=["NVDA"], articles=[
+            Article(title="one", source="x", link="http://x", published="2026-01-01", raw_summary="x"),
+        ])
+        state.prices = []
+        verdict, _reason = judge_data_sufficiency(state)
+        assert verdict == "insufficient"
 
 
 # ═══════════════════════════════════════════════════════════════════

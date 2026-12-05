@@ -66,6 +66,8 @@ def get_stock_snapshot(ticker: str, as_of_date: str | None = None) -> dict:
                 "forward_pe": info.get("forwardPE"),
                 "revenue_ttm": info.get("totalRevenue"),
                 "profit_margin": info.get("profitMargins"),
+                "gross_margin": info.get("grossMargins"),
+                "operating_margin": info.get("operatingMargins"),
                 "eps_ttm": info.get("trailingEps"),
                 "52w_high": info.get("fiftyTwoWeekHigh"),
                 "52w_low": info.get("fiftyTwoWeekLow"),
@@ -84,6 +86,99 @@ def get_stock_snapshot(ticker: str, as_of_date: str | None = None) -> dict:
                 _time.sleep(_YFINANCE_RETRY_DELAY * (attempt + 1))
 
     return {"ticker": ticker, "error": str(last_err)}
+
+
+def quote_from_closes(
+    ticker: str,
+    closes: pd.Series | None,
+    volumes: pd.Series | None = None,
+) -> dict:
+    """Compact quote from a close series: last price, 1-day and 1-week change."""
+    clean = closes.dropna() if closes is not None else pd.Series(dtype=float)
+    if clean.empty:
+        return {
+            "ticker": ticker,
+            "price": None,
+            "change_1d_pct": None,
+            "change_1w_pct": None,
+            "volume": None,
+            "error": "No price data",
+        }
+    price = float(clean.iloc[-1])
+
+    def _chg(bars_back: int) -> float | None:
+        if len(clean) <= bars_back:
+            return None
+        past = float(clean.iloc[-(bars_back + 1)])
+        if past == 0:
+            return None
+        return round((price / past - 1) * 100, 2)
+
+    volume = None
+    if volumes is not None:
+        vols = volumes.dropna()
+        if not vols.empty and not pd.isna(vols.iloc[-1]):
+            volume = int(vols.iloc[-1])
+    return {
+        "ticker": ticker,
+        "price": round(price, 2),
+        "change_1d_pct": _chg(1),
+        "change_1w_pct": _chg(5),
+        "volume": volume,
+        "error": None,
+    }
+
+
+def _download_field(frame: pd.DataFrame, ticker: str, field: str, single: bool) -> pd.Series:
+    if frame is None or frame.empty:
+        return pd.Series(dtype=float)
+    columns = frame.columns
+    if isinstance(columns, pd.MultiIndex):
+        if (ticker, field) in columns:
+            return frame[(ticker, field)]
+        if (field, ticker) in columns:
+            return frame[(field, ticker)]
+        return pd.Series(dtype=float)
+    if single and field in columns:
+        return frame[field]
+    return pd.Series(dtype=float)
+
+
+def get_quote_board(tickers: list[str]) -> list[dict]:
+    """One batched price download for a ticker list. No per-name fundamentals."""
+    symbols: list[str] = []
+    seen: set[str] = set()
+    for raw in tickers:
+        ticker = (raw or "").strip().upper()
+        if ticker and ticker not in seen:
+            seen.add(ticker)
+            symbols.append(ticker)
+    if not symbols:
+        return []
+    try:
+        frame = yf.download(
+            symbols[0] if len(symbols) == 1 else symbols,
+            period="1mo",
+            auto_adjust=True,
+            progress=False,
+            threads=True,
+            group_by="ticker",
+        )
+    except Exception as exc:
+        logger.warning("Quote board download failed: %s", exc)
+        return [
+            {**quote_from_closes(ticker, None), "error": str(exc)}
+            for ticker in symbols
+        ]
+    single = len(symbols) == 1
+    return [
+        quote_from_closes(
+            ticker,
+            _download_field(frame, ticker, "Close", single),
+            _download_field(frame, ticker, "Volume", single),
+        )
+        for ticker in symbols
+    ]
 
 
 def get_sector_prices(tickers: list[str]) -> list[dict]:

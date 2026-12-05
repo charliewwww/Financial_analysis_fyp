@@ -22,24 +22,21 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from agents.llm_client import call_llm_fast
 from app.db.repositories import chief_strategist_memory as memory_repo
 from app.db.repositories import chief_verdicts as verdict_repo
+from app.services.horizon import HORIZON_CALENDAR_DAYS, HORIZON_TRADING_DAYS
+from app.services.prediction_resolver import _as_outcome, _invoke_fetcher
 
 logger = logging.getLogger(__name__)
 
-# A verdict must be at least this old before its 1-week outcome is meaningful.
-_RESOLVE_AFTER_DAYS = 7
+_RESOLVE_AFTER_DAYS = HORIZON_CALENDAR_DAYS
 
-PriceFetcher = Callable[[str], float | None]
+PriceFetcher = Callable[..., Any]
 
 
-def _default_price_fetcher(ticker: str) -> float | None:
-    """Fetch the latest close from Yahoo Finance (blocking)."""
-    from data_sources.yahoo_finance import get_stock_snapshot  # type: ignore[import]
+def _default_price_fetcher(ticker: str, as_of: datetime | None = None) -> Any:
+    """Close 5 trading sessions after the verdict, or the live price when undated."""
+    from app.services.prediction_resolver import _default_price_fetcher as fetch
 
-    snapshot = get_stock_snapshot(ticker)
-    if snapshot.get("error"):
-        return None
-    price = snapshot.get("price")
-    return float(price) if isinstance(price, (int, float)) and price > 0 else None
+    return fetch(ticker, as_of)
 
 
 def _verdict_age_days(created_at: Any) -> float | None:
@@ -75,20 +72,36 @@ async def resolve_chief_verdicts(
 
     resolved = 0
     for row in unchecked:
-        age = _verdict_age_days(row.get("created_at"))
+        created = row.get("created_at")
+        age = _verdict_age_days(created)
         if age is not None and age < min_age_days:
             continue
         ticker = str(row.get("ticker") or "").upper()
         if not ticker:
             continue
+        as_of = created if isinstance(created, datetime) else None
+        if as_of is None and isinstance(created, str):
+            try:
+                as_of = datetime.fromisoformat(created)
+            except ValueError:
+                as_of = None
         try:
-            price = await asyncio.to_thread(fetch, ticker)
+            outcome = _as_outcome(await asyncio.to_thread(_invoke_fetcher, fetch, ticker, as_of))
         except Exception:  # pragma: no cover - network is best-effort
             logger.exception("Price fetch failed while resolving verdict %s", row.get("id"))
-            price = None
-        if price is None:
+            outcome = {}
+        price = outcome.get("price")
+        if not isinstance(price, (int, float)):
             continue
-        await verdict_repo.update_actual_price(db, int(row["id"]), price)
+        extras = {
+            "benchmark_ticker": outcome.get("benchmark_ticker"),
+            "benchmark_return_5d": outcome.get("benchmark_return_pct"),
+            "excess_return_5d": outcome.get("excess_return_pct"),
+            "realized_vol_5d": outcome.get("realized_vol_pct"),
+            "horizon_days": HORIZON_TRADING_DAYS,
+            "resolution_status": outcome.get("resolution_status") or "resolved",
+        }
+        await verdict_repo.update_actual_price(db, int(row["id"]), float(price), extras=extras)
         resolved += 1
 
     return resolved
@@ -142,6 +155,7 @@ async def refresh_chief_lessons(
         return None
 
     prompt = _build_lessons_prompt(resolved)
+    lessons = ""
     try:
         lessons = await asyncio.to_thread(
             call_llm_fast,
@@ -154,9 +168,17 @@ async def refresh_chief_lessons(
         )
     except Exception:  # pragma: no cover - best-effort
         logger.exception("Chief Strategist self-refine LLM call failed")
-        return None
+        lessons = ""
 
     lessons = (lessons or "").strip()
+    hit = accuracy.hit_rate
+    hit_text = f"{hit:.0%}" if isinstance(hit, float) else "n/a"
+    measured = (
+        f"Measured track record: {hit_text} hit rate over {len(resolved)} resolved "
+        "house calls, scored on the close 5 trading days later. NO_EDGE abstentions "
+        "are not wins. Weight an analyst only after that analyst has a scored sample."
+    )
+    lessons = f"{measured}\n{lessons}".strip()
     if not lessons:
         return None
 
@@ -181,7 +203,9 @@ async def run_resolution(
     resolved = await resolve_chief_verdicts(
         db, price_fetcher=price_fetcher, min_age_days=min_age_days
     )
-    lessons: str | None = None
+    lessons_updated = False
     if refresh_lessons:
-        lessons = await refresh_chief_lessons(db)
-    return {"resolved": resolved, "lessons_updated": lessons is not None}
+        for email in await verdict_repo.distinct_user_emails(db):
+            notes = await refresh_chief_lessons(db, email)
+            lessons_updated = lessons_updated or notes is not None
+    return {"resolved": resolved, "lessons_updated": lessons_updated}

@@ -46,7 +46,7 @@ export function OvernightDock() {
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         <Moon className="size-4" style={{ color: "var(--al-gold)" }} aria-hidden />
         <span className="text-xs font-semibold">
-          Overnight {status.mode === "loop" ? "loop" : "run"} active
+          {status.label ?? `Overnight ${status.mode === "loop" ? "loop" : "run"} active`}
         </span>
         <button
           type="button"

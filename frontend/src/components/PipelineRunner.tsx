@@ -11,7 +11,6 @@ import {
   FileText,
   Loader2,
   Radio,
-  ShieldCheck,
 } from "lucide-react";
 
 import { fetchRun, fetchSectors, sseStreamUrl, triggerRun } from "@/lib/api";
@@ -37,6 +36,7 @@ import {
   type TopologyNodeState,
 } from "@/components/PipelineTopology";
 import { cn } from "@/lib/utils";
+import { formatLiveSpend } from "@/lib/token-cost";
 
 const STATUS_COLOR: Record<RunStatus, string> = {
   pending: "bg-zinc-100 text-zinc-700 border-zinc-300 dark:bg-zinc-500/20 dark:text-zinc-300 dark:border-zinc-500/30",
@@ -317,6 +317,22 @@ function StreamView({ runId }: StreamViewProps) {
   const timing = run ? runTimingLabel(run) : nodes.length ? "Receiving live events" : "Connecting to worker";
   const elapsed = run ? elapsedRunSeconds(run) : null;
   const signalCardId = run?.signal_card_id;
+  const spend = formatLiveSpend(run ?? {});
+  const stageKey = run?.current_node ?? "";
+  const [stageSeenAt, setStageSeenAt] = useState<number | null>(null);
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    setStageSeenAt(Date.now());
+  }, [runId, stageKey]);
+  useEffect(() => {
+    if (effectiveStatus !== "running") return;
+    const timer = setInterval(() => setClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [effectiveStatus]);
+  const stageFor =
+    effectiveStatus === "running" && stageSeenAt != null
+      ? formatDuration(Math.max(0, Math.floor((clock - stageSeenAt) / 1000)))
+      : null;
 
   return (
     <div className="space-y-5">
@@ -349,7 +365,11 @@ function StreamView({ runId }: StreamViewProps) {
           <RunMetric
             label="Current stage"
             value={run ? currentStageLabel(run) : activeStage?.label ?? "Starting"}
-            detail={activeStage?.description ?? "Waiting for the first pipeline event"}
+            detail={
+              stageFor
+                ? `${activeStage?.description ?? "Working"} · ${stageFor} on this stage`
+                : activeStage?.description ?? "Waiting for the first pipeline event"
+            }
             icon={<Activity className="size-3.5" aria-hidden />}
           />
           <RunMetric
@@ -359,10 +379,10 @@ function StreamView({ runId }: StreamViewProps) {
             icon={<Clock className="size-3.5" aria-hidden />}
           />
           <RunMetric
-            label="Trust gate"
-            value={effectiveStatus === "completed" ? "Ready" : effectiveStatus === "failed" ? "Blocked" : "In progress"}
-            detail="Claims are validated before a signal card is published"
-            icon={<ShieldCheck className="size-3.5" aria-hidden />}
+            label="API cost"
+            value={spend.label}
+            detail={spend.detail}
+            icon={<Activity className="size-3.5" aria-hidden />}
           />
           <RunMetric
             label="Progress"

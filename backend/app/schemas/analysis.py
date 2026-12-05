@@ -215,6 +215,7 @@ class SignalCardSchema(BaseModel):
     # True when the model explicitly stated a conviction; False when the
     # value is the pipeline's default-3 fallback (UI shows "not stated").
     conviction_stated: bool = True
+    horizons: dict = Field(default_factory=dict)
 
     # ── Signal classification (Phase 2 — field present from Phase 1) ─
     # FUNDAMENTAL_SHIFT | MEDIA_NARRATIVE | TECHNICAL_ONLY
@@ -306,7 +307,12 @@ class ChiefVerdictResponse(BaseModel):
     """The Chief Strategist's single house call across all analysts for a ticker."""
 
     ticker: str
-    action: Literal["BUY", "SELL", "HOLD"]
+    action: Literal["BUY", "SELL", "HOLD", "NO_EDGE"]
+    probability_up: float | None = None
+    expected_move_pct: float | None = None
+    horizon_days: int = 5
+    target_price: float | None = None
+    stop_price: float | None = None
     conviction: int = Field(ge=1, le=5)
     deciding_reason: str = ""
     summary: str = ""
@@ -315,6 +321,7 @@ class ChiefVerdictResponse(BaseModel):
     risk_assessment: str = ""
     analysts: list[ChiefVerdictAnalystView] = Field(default_factory=list)
     generated_at: str = ""
+    horizons: dict = Field(default_factory=dict)
 
 
 class ChiefVerdictRecord(BaseModel):
@@ -349,5 +356,6 @@ class ChiefVerdictAccuracy(BaseModel):
     buy_calls: int = 0
     sell_calls: int = 0
     hold_calls: int = 0
+    no_edge_calls: int = 0
     recent: list[ChiefVerdictRecord] = Field(default_factory=list)
 

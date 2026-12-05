@@ -32,6 +32,7 @@ import {
   hasTokenUsage,
 } from "@/lib/token-cost";
 import type { Prediction, Signal, SignalCard } from "@/types/api";
+import { HorizonCard } from "@/components/HorizonCalls";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -439,6 +440,8 @@ export default function SignalDetailPage() {
         </div>
       </header>
 
+      <HorizonCard horizons={card.horizons} title="Call by horizon" />
+
       {parsed.thesis ? (
         <section className="al-thesis-banner rounded-r-[var(--al-radius-card)]">
           <div className="al-thesis-banner-label">Thesis</div>
@@ -520,7 +523,7 @@ export default function SignalDetailPage() {
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="al-eyebrow">Signal predictions</div>
-              <h2 className="text-xl">One-week directional calls</h2>
+              <h2 className="text-xl">5-trading-day calls</h2>
             </div>
             <Pill variant="gold">{predictions.length} calls</Pill>
           </div>

@@ -40,7 +40,8 @@ from utils.prompts import (
     build_analysis_prompt,
     build_validation_prompt,
 )
-from config.settings import REASONING_MODEL, FAST_MODEL, MAX_PROMPT_CHARS
+from config.settings import REASONING_MODEL, FAST_MODEL, MAX_PROMPT_CHARS, NEWS_MAX_AGE_DAYS
+from data_sources.shared_fetch import cached_call
 from database.reports_db import save_report_from_state
 from utils.numerical_validator import validate_numbers
 from utils.anomaly_detection import detect_anomalies
@@ -197,19 +198,48 @@ def _truncate_prompt(prompt: str, max_chars: int = MAX_PROMPT_CHARS) -> str:
 # Pulls raw data from all external sources (RSS, Yahoo, SEC, TA)
 # ═══════════════════════════════════════════════════════════════════
 
+def _public_model_error(exc: Exception) -> str:
+    """A short reason safe to show on the run card."""
+    text = " ".join(str(exc).split())
+    lowered = text.lower()
+    if any(secret in lowered for secret in ("sk-", "api_key", "bearer ")):
+        return "the model provider rejected the request"
+    if len(text) > 160:
+        text = text[:157] + "..."
+    return text or exc.__class__.__name__
+
+
+def _query_rag_bounded(**kwargs) -> dict:
+    """Cap the vector lookup so analyze does not sit on a hung store."""
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rag")
+    future = pool.submit(rag_query, **kwargs)
+    try:
+        return future.result(timeout=20)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def _fetch_news(sector_dict: dict) -> list[dict]:
-    """Thread target: fetch RSS news articles."""
-    return fetch_news_for_sector(sector_dict)
+    """Thread target: fetch RSS news articles, shared across analysts for 30 minutes."""
+    tickers = tuple(sorted(str(t).upper() for t in sector_dict.get("tickers") or []))
+    key = (
+        tickers,
+        bool(sector_dict.get("widen_search")),
+        int(sector_dict.get("news_max_age_days") or 0),
+    )
+    return cached_call("news", key, lambda: fetch_news_for_sector(sector_dict))
 
 
 def _fetch_prices(tickers: list[str]) -> list[dict]:
-    """Thread target: fetch Yahoo Finance prices."""
-    return get_sector_prices(tickers)
+    """Thread target: fetch Yahoo Finance prices, shared across analysts."""
+    key = tuple(sorted(str(t).upper() for t in tickers))
+    return cached_call("prices", key, lambda: get_sector_prices(list(tickers)))
 
 
 def _fetch_technicals(tickers: list[str]) -> list[dict]:
-    """Thread target: compute technical indicators."""
-    return compute_sector_technicals(tickers)
+    """Thread target: compute technical indicators, shared across analysts."""
+    key = tuple(sorted(str(t).upper() for t in tickers))
+    return cached_call("technicals", key, lambda: compute_sector_technicals(list(tickers)))
 
 
 def _fetch_filings(tickers: list[str]) -> list[dict]:
@@ -231,6 +261,13 @@ def _fetch_macro() -> dict:
     return get_macro_snapshot()
 
 
+def _fetch_market_context(tickers: list[str]) -> list[dict]:
+    """Thread target: earnings dates, rating changes and estimate revisions."""
+    from data_sources.market_context import context_for_tickers
+
+    return context_for_tickers(tickers)
+
+
 def fetch_node(state: PipelineState) -> PipelineState:
     """
     Fetch all raw data for the sector — concurrently.
@@ -247,7 +284,9 @@ def fetch_node(state: PipelineState) -> PipelineState:
     """
     sector_dict = _state_to_sector_dict(state)
 
-    # On re-fetch, broaden the keyword list so we actually get NEW data
+    # On re-fetch, widen the search: longer window, company-name query, broader keywords.
+    # At most one widen. A second insufficient verdict does not fetch again.
+    widening = state.fetch_retry_count > 0 and not (state.fetch_metadata or {}).get("widened")
     if state.fetch_retry_count > 0:
         extra_keywords = state.sector_name.lower().split()
         extra_keywords += state.sector_description.lower().split()[:10]
@@ -258,23 +297,31 @@ def fetch_node(state: PipelineState) -> PipelineState:
         broadened = [kw for kw in extra_keywords if kw not in existing and len(kw) > 3]
         sector_dict["keywords"] = list(sector_dict.get("keywords", [])) + broadened[:15]
         logger.info("Re-fetch: broadened keywords (+%d terms)", len(broadened[:15]))
+    if widening:
+        sector_dict["widen_search"] = True
+        sector_dict["news_max_age_days"] = int(NEWS_MAX_AGE_DAYS) * 2
+        logger.info("Re-fetch: widening news window to %s days", sector_dict["news_max_age_days"])
 
     # ── Launch all fetches concurrently ───────────────────────────
-    logger.info("Starting concurrent data fetch (5 sources)...")
-    with ThreadPoolExecutor(max_workers=5, thread_name_prefix="fetch") as pool:
+    # shutdown(wait=False): a source that ignores the 120s timeout must not
+    # keep this stage parked until that thread happens to return.
+    logger.info("Starting concurrent data fetch (6 sources)...")
+    pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="fetch")
+    try:
         fut_news = pool.submit(_fetch_news, sector_dict)
         fut_prices = pool.submit(_fetch_prices, state.sector_tickers)
         fut_technicals = pool.submit(_fetch_technicals, state.sector_tickers)
         fut_filings = pool.submit(_fetch_filings, state.sector_tickers)
         fut_macro = pool.submit(_fetch_macro)
+        fut_context = pool.submit(_fetch_market_context, state.sector_tickers)
 
-        # Wait for all and collect results (exceptions propagate on .result())
         futures = {
             "news": fut_news,
             "prices": fut_prices,
             "technicals": fut_technicals,
             "filings": fut_filings,
             "macro": fut_macro,
+            "context": fut_context,
         }
         results = {}
         for name, fut in futures.items():
@@ -282,7 +329,9 @@ def fetch_node(state: PipelineState) -> PipelineState:
                 results[name] = fut.result(timeout=120)
             except Exception as exc:
                 logger.error("Concurrent fetch '%s' failed: %s", name, exc)
-                results[name] = [] if name != "macro" else {}
+                results[name] = [] if name not in {"macro"} else {}
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     # ── Record results into state with NodeRunner logging ─────────
     with NodeRunner(state, "fetch_news") as node:
@@ -302,11 +351,19 @@ def fetch_node(state: PipelineState) -> PipelineState:
             )
             for a in raw_articles
         ]
-        state.fetch_metadata = {
+        prior = dict(state.fetch_metadata or {})
+        if widening:
+            prior["widened"] = True
+            prior["widen_on_refetch"] = False
+        article_stats = getattr(fetch_news_for_sector, "last_stats", None) or {}
+        prior.update({
             "total_articles": len(state.articles),
             "sources": list(set(a.source for a in state.articles)),
             "source_counts": _count_by_source(state.articles),
-        }
+        })
+        if article_stats:
+            prior["article_stats"] = dict(article_stats)
+        state.fetch_metadata = prior
         node.decision = f"fetched_{len(state.articles)}_articles"
 
     with NodeRunner(state, "fetch_prices") as node:
@@ -346,6 +403,12 @@ def fetch_node(state: PipelineState) -> PipelineState:
         else:
             logger.info("Partial — some indicators failed")
         node.decision = meta.get("api_status", "unknown")
+
+    with NodeRunner(state, "fetch_context") as node:
+        node.input_keys = ["sector_tickers"]
+        node.output_keys = ["market_context"]
+        state.market_context = results.get("context") or []
+        node.decision = f"{len(state.market_context)}_tickers"
 
     # ── Ingest into vector DB (best-effort, after all data collected) ──
     with NodeRunner(state, "ingest_vectordb") as node:
@@ -427,11 +490,23 @@ def summarize_node(state: PipelineState) -> PipelineState:
         node.llm_user_prompt = user_prompt
         node.llm_system_prompt = SYSTEM_PROMPT_SUMMARIZER[:200]  # Truncated for storage
 
-        response = call_llm_fast(
-            prompt=user_prompt,
-            system_prompt=SYSTEM_PROMPT_SUMMARIZER,
-            **_lf_kwargs(state, "summarize"),
-        )
+        try:
+            response = call_llm_fast(
+                prompt=user_prompt,
+                system_prompt=SYSTEM_PROMPT_SUMMARIZER,
+                **_lf_kwargs(state, "summarize"),
+            )
+        except Exception as exc:
+            logger.warning("Summarize model failed; continuing with headlines: %s", exc)
+            headlines = [
+                f"- [{article.source}] {article.title}"
+                for article in state.articles[:10]
+            ]
+            response = (
+                "The news summary model did not finish. "
+                "Continuing with the headlines already fetched.\n"
+                + "\n".join(headlines)
+            )
 
         node.llm_raw_response = response
 
@@ -480,6 +555,61 @@ REASONING: [1-2 sentences explaining your verdict]
 """
 
 
+def _has_fundamentals(price: dict) -> bool:
+    return any(price.get(key) for key in (
+        "market_cap", "pe_ratio", "forward_pe", "revenue_ttm", "profit_margin",
+    ))
+
+
+def judge_data_sufficiency(state: PipelineState) -> tuple[str, str]:
+    """Decide sufficiency from the data the analyst actually uses.
+
+    Price, technicals and fundamentals are the core. A thin article count
+    does not make the card insufficient. A refetch happens only when price
+    is missing, and only once, when the search can still be widened.
+    """
+    prices = {
+        str(row.get("ticker") or "").upper(): row
+        for row in state.prices
+        if isinstance(row, dict) and not row.get("error") and row.get("price")
+    }
+    technicals = {
+        str(row.get("ticker") or "").upper()
+        for row in state.technicals
+        if isinstance(row, dict) and not row.get("error")
+    }
+    focus = [str(t).upper() for t in state.sector_tickers] or list(prices)
+    priced = [ticker for ticker in focus if ticker in prices]
+    if not priced:
+        return "insufficient", "Price data is missing, so the analyst cannot make a call."
+    full = 0
+    partial = 0
+    for ticker in priced:
+        has_tech = ticker in technicals
+        has_fund = _has_fundamentals(prices[ticker])
+        if has_tech and has_fund:
+            full += 1
+        elif has_tech or has_fund:
+            partial += 1
+    articles = len(state.articles)
+    if full >= 1 and articles >= 1:
+        return (
+            "sufficient",
+            "Price, technicals and fundamentals are present, with at least one article.",
+        )
+    if full >= 1:
+        return (
+            "marginal",
+            "Core market data is present. News is thin, so this is not a refetch.",
+        )
+    if partial >= 1:
+        return (
+            "marginal",
+            "Price plus either technicals or fundamentals is enough to continue.",
+        )
+    return "insufficient", "Prices arrived without technicals or fundamentals."
+
+
 def reflect_node(state: PipelineState) -> PipelineState:
     """
     Evaluate data sufficiency. If insufficient AND retries remain,
@@ -518,24 +648,28 @@ def reflect_node(state: PipelineState) -> PipelineState:
         node.llm_user_prompt = data_inventory
         node.llm_system_prompt = SYSTEM_PROMPT_REFLECTOR[:200]
 
-        response = call_llm_fast(
-            prompt=data_inventory,
-            system_prompt=SYSTEM_PROMPT_REFLECTOR,
-            **_lf_kwargs(state, "reflect"),
-        )
+        try:
+            response = call_llm_fast(
+                prompt=data_inventory,
+                system_prompt=SYSTEM_PROMPT_REFLECTOR,
+                **_lf_kwargs(state, "reflect"),
+            )
+        except Exception as exc:
+            logger.warning("Coverage check model failed; continuing: %s", exc)
+            response = (
+                "VERDICT: MARGINAL\n"
+                "GAPS: coverage check skipped\n"
+                "REASONING: The coverage model did not finish, so this run "
+                "continues with the evidence already fetched.\n"
+            )
 
         node.llm_raw_response = response
 
-        # Parse the verdict
-        response_upper = response.upper()
-        if "INSUFFICIENT" in response_upper:
-            state.data_sufficiency = "insufficient"
-        elif "MARGINAL" in response_upper:
-            state.data_sufficiency = "marginal"
-        else:
-            state.data_sufficiency = "sufficient"
-
-        state.sufficiency_reasoning = response
+        # The model still writes a note. The verdict itself comes from the
+        # data the analyst needs, so a thin headline count cannot force a refetch.
+        judged, why = judge_data_sufficiency(state)
+        state.data_sufficiency = judged
+        state.sufficiency_reasoning = f"{why}\n\nModel note:\n{response}"
 
         # Extract gaps
         gaps = []
@@ -554,6 +688,10 @@ def reflect_node(state: PipelineState) -> PipelineState:
         # persists it. Conditional edge functions must be read-only.
         if state.data_sufficiency == "insufficient":
             state.fetch_retry_count += 1
+            meta = dict(state.fetch_metadata or {})
+            if not meta.get("widened"):
+                meta["widen_on_refetch"] = True
+            state.fetch_metadata = meta
 
         # Print the reflection result
         icon = {"sufficient": "✅", "marginal": "⚠️", "insufficient": "❌"}.get(
@@ -626,12 +764,23 @@ def analyze_node(state: PipelineState) -> PipelineState:
                 "exclude_run_id": state.run_id,
             })
 
-            rag_result = rag_query(
-                sector_id=state.sector_id,
-                query_texts=queries,
-                exclude_run_id=state.run_id,  # Don't retrieve our own current data
-                n_results=5,
-            )
+            try:
+                rag_result = _query_rag_bounded(
+                    sector_id=state.sector_id,
+                    query_texts=queries,
+                    exclude_run_id=state.run_id,  # Don't retrieve our own current data
+                    n_results=5,
+                    tickers=list(state.sector_tickers),
+                )
+            except Exception as exc:
+                logger.warning("RAG query skipped so analyze can continue: %s", exc)
+                rag_result = {
+                    "news": [],
+                    "filings": [],
+                    "analyses": [],
+                    "total_results": 0,
+                    "query_time_seconds": 0.0,
+                }
             state.rag_context = format_rag_context(rag_result, max_chars=4000)
             state.rag_metadata = {
                 "total_results": rag_result.get("total_results", 0),
@@ -639,6 +788,9 @@ def analyze_node(state: PipelineState) -> PipelineState:
                 "news_hits": len(rag_result.get("news", [])),
                 "filing_hits": len(rag_result.get("filings", [])),
                 "analysis_hits": len(rag_result.get("analyses", [])),
+                "duplicates_dropped": rag_result.get("duplicates_dropped", 0),
+                "same_ticker_share": rag_result.get("same_ticker_share"),
+                "scores": rag_result.get("scores") or [],
             }
 
             # Log top similarity scores for Langfuse visibility
@@ -681,6 +833,11 @@ def analyze_node(state: PipelineState) -> PipelineState:
         macro_text = format_macro_for_prompt(state.macro_data)
         if macro_text:
             prompt = f"{macro_text}\n\n---\n\n{prompt}"
+
+        from data_sources.market_context import format_market_context
+        context_text = format_market_context(getattr(state, "market_context", None))
+        if context_text:
+            prompt = f"{context_text}\n\n---\n\n{prompt}"
 
         # Inject anomaly alerts if any unusual signals detected
         anomaly_report = detect_anomalies(state.technicals)
@@ -752,14 +909,25 @@ def analyze_node(state: PipelineState) -> PipelineState:
         node.llm_system_prompt = system_prompt[:200]
 
         logger.info("Reasoning about %s...", state.sector_name)
-        response = call_llm(
-            prompt=prompt,
-            system_prompt=system_prompt,
-            model=state.model_override or None,
-            temperature=0.3,
-            max_tokens=4096,
-            **_lf_kwargs(state, "analyze"),
-        )
+        try:
+            response = _sample_analysis(
+                prompt,
+                system_prompt,
+                state.model_override or None,
+                _lf_kwargs(state, "analyze"),
+            )
+        except Exception as exc:
+            logger.warning("Analyst model failed: %s", exc)
+            raise RuntimeError(
+                "Analyst step stopped: "
+                f"{_public_model_error(exc)}. "
+                "The run ended here instead of sitting on this stage. Start it again."
+            ) from exc
+        if not (response or "").strip():
+            raise RuntimeError(
+                "Analyst step stopped: the model returned an empty answer. "
+                "The run ended here instead of sitting on this stage. Start it again."
+            )
 
         node.llm_raw_response = response
         state.analysis_text = response
@@ -838,14 +1006,22 @@ def validate_node(state: PipelineState) -> PipelineState:
         node.llm_system_prompt = SYSTEM_PROMPT_VALIDATOR[:200]
 
         logger.info("Layer 2: LLM reasoning check...")
-        response = call_llm(
-            prompt=prompt,
-            system_prompt=SYSTEM_PROMPT_VALIDATOR,
-            model=state.model_override or None,
-            temperature=0.1,
-            max_tokens=2048,
-            **_lf_kwargs(state, "validate"),
-        )
+        try:
+            response = call_llm(
+                prompt=prompt,
+                system_prompt=SYSTEM_PROMPT_VALIDATOR,
+                model=state.model_override or None,
+                temperature=0.1,
+                max_tokens=2048,
+                **_lf_kwargs(state, "validate"),
+            )
+        except Exception as exc:
+            logger.warning("Validation model failed; continuing with the number check: %s", exc)
+            response = (
+                "STATUS: WARNING\n"
+                "The reasoning check did not finish. This run continues "
+                "using the number check only.\n"
+            )
 
         node.llm_raw_response = response
 
@@ -906,11 +1082,11 @@ def validate_node(state: PipelineState) -> PipelineState:
 
         # Overall status — programmatic numbers are objective truth
         if programmatic_status == "FAILED":
-            # Numbers are objectively wrong — must retry to fix them
+            # A confident price or recent-move miss is the only reason to write again.
             state.validation_status = "FAILED"
         elif llm_status == "FAILED" or has_reasoning_flaws:
-            # LLM found critical reasoning flaws — retry
-            state.validation_status = "FAILED"
+            # The model's own critique does not start a second analyst pass.
+            state.validation_status = "PASSED WITH WARNINGS"
         elif "WARNING" in programmatic_status or "WARNING" in llm_status:
             state.validation_status = "PASSED WITH WARNINGS"
         elif programmatic_status == "PASSED" and llm_status == "PASSED":
@@ -1188,9 +1364,12 @@ def should_refetch(state: PipelineState) -> str:
     mutations made in conditional edge functions. The retry counter
     is incremented inside reflect_node instead.
     """
+    meta = state.fetch_metadata or {}
+    can_widen = bool(meta.get("widen_on_refetch")) and not meta.get("widened")
     if (state.data_sufficiency == "insufficient"
+        and can_widen
         and state.fetch_retry_count <= state.max_fetch_retries):
-        logger.info("Data insufficient — re-fetching (attempt %d/%d)...",
+        logger.info("Data insufficient — widening the search (attempt %d/%d)...",
                     state.fetch_retry_count, state.max_fetch_retries)
         return "fetch"
     if state.data_sufficiency == "insufficient":
@@ -1280,7 +1459,7 @@ def _parse_predictions(analysis_text: str, tickers: list[str]) -> list[dict]:
             section_lines.append(line)
 
     if not section_lines:
-        return predictions
+        return _predictions_from_structured(analysis_text, tickers)
 
     current = None
     for line in section_lines:
@@ -1293,7 +1472,7 @@ def _parse_predictions(analysis_text: str, tickers: list[str]) -> list[dict]:
         #   *   **[LITE]**: **BEARISH** | Expected move: -3% to -6%
         #   - **NVDA** : BULLISH | Expected move: +5%
         ticker_match = re.match(
-            r'^[-*\s]*\*{0,2}\[?([A-Z]{1,5})\]?\*{0,2}\s*:\s*\*{0,2}(BULLISH|BEARISH|NEUTRAL)\*{0,2}',
+            r'^[-*\s]*\*{0,2}\[?([A-Z]{1,5}(?:\.[A-Z]{1,2})?|\d{1,5}\.HK)\]?\*{0,2}\s*:\s*\*{0,2}(BULLISH|BEARISH|NEUTRAL)\*{0,2}',
             stripped, re.IGNORECASE
         )
         if ticker_match:
@@ -1332,4 +1511,75 @@ def _parse_predictions(analysis_text: str, tickers: list[str]) -> list[dict]:
     if current:
         predictions.append(current)
 
-    return predictions
+    if predictions:
+        return predictions
+    return _predictions_from_structured(analysis_text, tickers)
+
+
+def _sample_analysis(prompt: str, system_prompt: str, model: str | None, lf_kwargs: dict) -> str:
+    """One reasoning call by default. Set ANALYSIS_SAMPLES=3 to take a majority vote.
+
+    Extra samples are off unless asked for, because each one is a paid model call.
+    """
+    import os
+
+    from utils.structured_call import extract_structured_call
+
+    try:
+        samples = int(os.environ.get("ANALYSIS_SAMPLES", "1") or "1")
+    except ValueError:
+        samples = 1
+    samples = max(1, min(samples, 3))
+    responses = [
+        call_llm(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            model=model,
+            temperature=0.2 if samples > 1 else 0.3,
+            max_tokens=4096,
+            thinking_effort="high",
+            **lf_kwargs,
+        )
+        for _ in range(samples)
+    ]
+    if len(responses) == 1:
+        return responses[0]
+    votes = []
+    for text in responses:
+        parsed = extract_structured_call(text)
+        signal = parsed.get("signal")
+        if not signal:
+            match = re.search(r"\b(BULLISH|BEARISH|NEUTRAL)\b", text, re.IGNORECASE)
+            signal = match.group(1).upper() if match else "NEUTRAL"
+        votes.append(signal)
+    winner = max(set(votes), key=votes.count)
+    for text, signal in zip(responses, votes):
+        if signal == winner:
+            logger.info("Analysis sample vote %s -> %s", votes, winner)
+            return text
+    return responses[0]
+
+
+def _predictions_from_structured(analysis_text: str, tickers: list[str]) -> list[dict]:
+    """Use the decision JSON when the PRICE PREDICTIONS section is missing.
+
+    Applied only when the run is about a single ticker, so a sector essay is
+    not copied onto every name in the basket.
+    """
+    from utils.structured_call import extract_structured_call
+
+    parsed = extract_structured_call(analysis_text)
+    if not parsed.get("signal") or len(tickers) != 1:
+        return []
+    expected = parsed.get("expected_move_pct")
+    return [{
+        "ticker": str(tickers[0]).upper(),
+        "direction": parsed["signal"],
+        "predicted_change": f"{expected:+.2f}%" if isinstance(expected, (int, float)) else "",
+        "reasoning": parsed.get("catalyst") or "",
+        "key_risk": parsed.get("risk") or "",
+        "probability_up": parsed.get("probability_up"),
+        "expected_move_pct": expected,
+        "horizon_days": parsed.get("horizon_days") or 5,
+        "invalidation_price": parsed.get("invalidation_price"),
+    }]

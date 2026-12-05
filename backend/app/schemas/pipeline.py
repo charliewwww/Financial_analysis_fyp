@@ -191,6 +191,9 @@ class PipelineRunSchema(BaseModel):
     finished_at: str | None = None
     signal_card_id: int | None = None
     node_executions: list[NodeExecutionSchema] = Field(default_factory=list)
+    llm_prompt_tokens: int | None = None
+    llm_completion_tokens: int | None = None
+    llm_model: str | None = None
 
 
 # ── Status / List ──────────────────────────────────────────────────
@@ -213,6 +216,9 @@ class RunSummary(BaseModel):
     current_node: str | None = None
     error: str | None = None
     signal_card_id: int | None = None
+    llm_prompt_tokens: int | None = None
+    llm_completion_tokens: int | None = None
+    llm_model: str | None = None
 
 
 # ── SSE Streaming ──────────────────────────────────────────────────

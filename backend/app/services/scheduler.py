@@ -16,8 +16,10 @@ Wired into the FastAPI lifespan (see app.main). Disabled in tests via
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from fastapi import FastAPI
 
@@ -60,7 +62,13 @@ async def _safe_reap() -> None:
         engine = get_engine()
         async with engine.begin() as db:
             reaped = await signal_repo.fail_stale_runs(
-                db, older_than_minutes=settings.stale_run_timeout_minutes
+                db,
+                older_than_minutes=settings.stale_run_timeout_minutes,
+                reason=(
+                    "This run sat on one stage longer than "
+                    f"{settings.stale_run_timeout_minutes} minutes, so it was stopped. "
+                    "Start it again."
+                ),
             )
         if reaped:
             logger.info("Reaped %d stale pipeline run(s) as failed.", reaped)
@@ -75,13 +83,17 @@ def start_scheduler(app: FastAPI) -> None:
         return
 
     scheduler = AsyncIOScheduler(timezone="UTC")
+    # Daily at 06:15 UTC, and once immediately. The API restarts at sign-in, so a
+    # job whose first fire is 24 hours after start would often never run.
     scheduler.add_job(
         _safe_cycle,
-        trigger=IntervalTrigger(hours=settings.resolution_interval_hours),
+        trigger=CronTrigger(hour=6, minute=15, timezone="UTC"),
         id=_JOB_ID,
+        next_run_time=datetime.now(timezone.utc),
         replace_existing=True,
         coalesce=True,
         max_instances=1,
+        misfire_grace_time=3600,
     )
     scheduler.add_job(
         _safe_reap,
@@ -94,7 +106,7 @@ def start_scheduler(app: FastAPI) -> None:
     scheduler.start()
     app.state.scheduler = scheduler
     logger.info(
-        "Outcome-resolution scheduler started (every %sh).",
+        "Outcome-resolution scheduler started (at startup, then daily at 06:15 UTC; interval setting %sh is unused).",
         settings.resolution_interval_hours,
     )
 

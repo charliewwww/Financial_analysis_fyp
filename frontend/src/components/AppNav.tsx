@@ -6,9 +6,13 @@ import { usePathname } from "next/navigation";
 const NAV_LINKS = [
   { href: "/", label: "Home" },
   { href: "/tickers", label: "Stocks" },
+  { href: "/list", label: "List" },
   { href: "/supply-chain", label: "Supply Chain" },
   { href: "/agents", label: "Analysts" },
   { href: "/accuracy", label: "Track Record" },
+  { href: "/performance", label: "Performance" },
+  { href: "/spend", label: "Spend" },
+  { href: "/observability", label: "Observability" },
   { href: "/settings", label: "Settings" },
 ];
 

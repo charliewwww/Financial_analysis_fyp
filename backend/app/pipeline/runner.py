@@ -179,6 +179,14 @@ async def _offer(q: asyncio.Queue, event: "SSEEvent | None") -> None:
 # DB helper — async update callable from the background thread
 # ══════════════════════════════════════════════════════════════════
 
+async def _persist_metrics(run_id: str, nodes: list[Any], stats: dict[str, Any]) -> None:
+    from app.db.engine import get_engine
+    from app.services.run_metrics import persist_run_metrics
+
+    async with get_engine().begin() as conn:
+        await persist_run_metrics(conn, run_id, nodes, stats)
+
+
 async def _db_update(run_id: str, **kwargs: Any) -> None:
     """Open a fresh async connection and update the pipeline_runs row."""
     from app.db.engine import get_engine
@@ -188,8 +196,27 @@ async def _db_update(run_id: str, **kwargs: Any) -> None:
         await repo.update_run_status(conn, run_id, **kwargs)
 
 
-def _prediction_rows_from_state(state: Any) -> list[dict[str, Any]]:
-    """Build prediction rows from the legacy PipelineState price snapshots."""
+def _prediction_rows_from_state(state: Any, primary_ticker: str | None = None) -> list[dict[str, Any]]:
+    """Build prediction rows from the legacy PipelineState price snapshots.
+
+    When the model skips the PRICE PREDICTIONS section, the primary ticker
+    inherits the signal card's direction so the row can still be scored.
+    """
+    from app.pipeline.signal_extractor import extract_signal
+    from app.services.horizon import HORIZON_TRADING_DAYS, HORIZON_WINDOWS, PROMPT_VERSION
+    from utils.structured_call import extract_horizons, extract_structured_call, midpoint_pct
+
+    text = getattr(state, "analysis_text", "") or ""
+    structured = extract_structured_call(text)
+    horizons = extract_horizons(text) or (getattr(state, "horizons", None) or {})
+    fallback_signal = structured.get("signal") or (extract_signal(text) if text else None)
+    primary = str(primary_ticker or "").upper()
+    try:
+        from agents.llm_client import REASONING_MODEL
+    except Exception:
+        REASONING_MODEL = ""
+    model = getattr(state, "model_override", "") or REASONING_MODEL
+
     ai_predictions = getattr(state, "ai_predictions", None) or []
     ai_by_ticker = {
         str(pred.get("ticker", "")).upper(): pred
@@ -205,14 +232,55 @@ def _prediction_rows_from_state(state: Any) -> list[dict[str, Any]]:
         if not ticker:
             continue
         ai = ai_by_ticker.get(ticker, {})
+        direction = ai.get("direction")
+        if not direction and ticker == primary:
+            direction = fallback_signal
+        expected = ai.get("expected_move_pct")
+        if expected is None and ticker == primary:
+            expected = structured.get("expected_move_pct")
+        predicted_text = ai.get("predicted_change") or ai.get("predicted_change_pct")
+        if expected is None:
+            expected = midpoint_pct(predicted_text)
+        if ticker == primary and horizons:
+            for key, days in HORIZON_WINDOWS.items():
+                block = horizons.get(key) or {}
+                stance = block.get("stance")
+                if not stance:
+                    continue
+                rows.append({
+                    "ticker": ticker,
+                    "price_at_report": price.get("price"),
+                    "change_1w_at_report": price.get("change_1w_pct"),
+                    "ai_direction": stance,
+                    "ai_predicted_change": predicted_text if key == "short" else None,
+                    "ai_reasoning": block.get("why") or structured.get("catalyst"),
+                    "ai_risk": block.get("invalidated_if") or structured.get("risk"),
+                    "probability_up": structured.get("probability_up") if key == "short" else None,
+                    "expected_move_pct": expected if key == "short" else None,
+                    "horizon_days": days,
+                    "stop_price": structured.get("invalidation_price") if key == "short" else None,
+                    "model": model,
+                    "prompt_version": PROMPT_VERSION,
+                })
+            continue
         rows.append({
             "ticker": ticker,
             "price_at_report": price.get("price"),
             "change_1w_at_report": price.get("change_1w_pct"),
-            "ai_direction": ai.get("direction"),
-            "ai_predicted_change": ai.get("predicted_change") or ai.get("predicted_change_pct"),
-            "ai_reasoning": ai.get("reasoning"),
-            "ai_risk": ai.get("key_risk") or ai.get("risk_level"),
+            "ai_direction": direction,
+            "ai_predicted_change": predicted_text,
+            "ai_reasoning": ai.get("reasoning") or (structured.get("catalyst") if ticker == primary else None),
+            "ai_risk": ai.get("key_risk") or ai.get("risk_level") or (structured.get("risk") if ticker == primary else None),
+            "probability_up": ai.get("probability_up") if ai.get("probability_up") is not None else (
+                structured.get("probability_up") if ticker == primary else None
+            ),
+            "expected_move_pct": expected,
+            "horizon_days": ai.get("horizon_days") or structured.get("horizon_days") or HORIZON_TRADING_DAYS,
+            "stop_price": ai.get("invalidation_price") or (
+                structured.get("invalidation_price") if ticker == primary else None
+            ),
+            "model": model,
+            "prompt_version": PROMPT_VERSION,
         })
     return rows
 
@@ -234,7 +302,7 @@ async def _persist_card(draft: SignalCardDraft, state: Any | None = None) -> int
             await create_for_signal_card(
                 conn,
                 card_id,
-                _prediction_rows_from_state(state),
+                _prediction_rows_from_state(state, primary_ticker=draft.ticker),
                 user_email=draft.user_email,
             )
         return card_id
@@ -487,7 +555,36 @@ def _execute_pipeline(
         # Lazy imports — executed after _REPO_ROOT is on sys.path
         from config.sectors import SECTORS  # type: ignore[import]
         from workflows.weekly_analysis import run_sector_analysis  # type: ignore[import]
-        from agents.llm_client import llm_credentials_override  # type: ignore[import]
+        from agents.llm_client import (  # type: ignore[import]
+            get_last_model,
+            get_token_meter,
+            llm_credentials_override,
+            reset_token_meter,
+            set_slot_wait_reporter,
+            set_spend_reporter,
+        )
+
+        reset_token_meter()
+
+        def _report(prompt_tokens: int, completion_tokens: int, model: str) -> None:
+            fields: dict[str, Any] = {
+                "status": "running",
+                "llm_prompt_tokens": int(prompt_tokens or 0),
+                "llm_completion_tokens": int(completion_tokens or 0),
+            }
+            if model:
+                fields["llm_model"] = model
+            _db(**fields)
+
+        set_spend_reporter(_report)
+
+        def _waiting(waiting: bool) -> None:
+            if waiting:
+                _db(status="running", current_node="waiting_for_model")
+            elif bridge._node_seq:
+                _db(status="running", current_node=bridge._node_seq[-1])
+
+        set_slot_wait_reporter(_waiting)
 
         sector_cfg = SECTORS.get(sector_id)
         if sector_cfg is None and synthesis:
@@ -598,12 +695,32 @@ def _execute_pipeline(
 
         bridge.finalize_success(result, signal_card_id=card_id)
 
+        prompt_tokens, completion_tokens = get_token_meter()
+        stored_nodes = bridge.node_executions_for_db()
+        if state is not None and getattr(state, "node_executions", None):
+            from app.pipeline.signal_extractor import _slim_nodes
+
+            stored_nodes = _slim_nodes(state.node_executions)
         _db(
             status="completed",
             finished_at=datetime.now(timezone.utc),
-            node_executions=bridge.node_executions_for_db(),
+            node_executions=stored_nodes,
             signal_card_id=card_id,
+            llm_prompt_tokens=int(prompt_tokens or 0),
+            llm_completion_tokens=int(completion_tokens or 0),
+            llm_model=get_last_model() or None,
         )
+        if state is not None:
+            try:
+                from app.services.run_metrics import persist_run_metrics, stats_from_state
+
+                metrics_future = asyncio.run_coroutine_threadsafe(
+                    _persist_metrics(run_id, state.node_executions, stats_from_state(state)),
+                    loop,
+                )
+                metrics_future.result(timeout=30)
+            except Exception:
+                logger.exception("Failed to persist stage metrics for run %s", run_id)
 
         # ── Chief Strategist auto-verdict ─────────────────────────
         # Once the last analyst for this ticker has reported, the desk issues
@@ -622,13 +739,33 @@ def _execute_pipeline(
     except Exception as exc:
         logger.exception("Pipeline run %s failed", run_id)
         bridge.finalize_failure(str(exc))
+        usage: dict[str, Any] = {}
+        try:
+            from agents.llm_client import get_last_model, get_token_meter  # type: ignore[import]
+
+            prompt_tokens, completion_tokens = get_token_meter()
+            usage = {
+                "llm_prompt_tokens": int(prompt_tokens or 0),
+                "llm_completion_tokens": int(completion_tokens or 0),
+                "llm_model": get_last_model() or None,
+            }
+        except Exception:
+            usage = {}
         _db(
             status="failed",
             error=str(exc)[:2000],  # truncate for the DB column
             finished_at=datetime.now(timezone.utc),
+            **usage,
         )
 
     finally:
+        try:
+            from agents.llm_client import set_slot_wait_reporter, set_spend_reporter  # type: ignore[import]
+
+            set_spend_reporter(None)
+            set_slot_wait_reporter(None)
+        except Exception:
+            pass
         # Always send sentinel so the SSE generator exits cleanly
         q = _queues.get(run_id)
         if q is not None:

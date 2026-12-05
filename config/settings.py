@@ -73,7 +73,24 @@ NUMERICAL_TOLERANCE_PCT = 5.0  # Tightened: 5% catches real errors while allowin
 # Exponential backoff for transient API errors (rate-limit, timeout, 5xx)
 LLM_MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "3"))
 LLM_RETRY_BASE_DELAY = float(os.getenv("LLM_RETRY_BASE_DELAY", "2.0"))  # seconds
-_DEFAULT_LLM_MAX_CONCURRENCY = "1" if LLM_PROVIDER == "ollama" else "3"
+def default_llm_max_concurrency(provider: str, reasoning_model: str, fast_model: str) -> int:
+    """How many model calls may run at once when the env does not say.
+
+    Ollama is one local model. DeepSeek (the desk default, including the
+    OpenRouter model id) allows a much wider queue than the old cap of 3,
+    which dropped the fourth analyst of a stock.
+    """
+    blob = f"{provider} {reasoning_model} {fast_model}".lower()
+    if (provider or "").lower() == "ollama":
+        return 1
+    if (provider or "").lower() == "deepseek" or "deepseek" in blob:
+        return 24
+    return 3
+
+
+_DEFAULT_LLM_MAX_CONCURRENCY = str(
+    default_llm_max_concurrency(LLM_PROVIDER, REASONING_MODEL, FAST_MODEL)
+)
 LLM_MAX_CONCURRENCY = max(1, int(os.getenv("LLM_MAX_CONCURRENCY", _DEFAULT_LLM_MAX_CONCURRENCY)))
 
 # Confidence score range

@@ -159,3 +159,34 @@ class TestGetPriceHistory:
         result = get_price_history("FAIL")
         assert isinstance(result, pd.DataFrame)
         assert result.empty
+
+
+class TestQuoteBoard:
+    def test_quote_from_closes_day_and_week(self):
+        from data_sources.yahoo_finance import quote_from_closes
+
+        closes = pd.Series([100.0, 110.0, 120.0, 90.0, 100.0, 105.0])
+        volumes = pd.Series([1.0, 2.0, 3.0, 4.0, 5.0, 2_500_000.0])
+        quote = quote_from_closes("NVDA", closes, volumes)
+        assert quote["price"] == 105.0
+        assert quote["change_1d_pct"] == 5.0
+        assert quote["change_1w_pct"] == 5.0
+        assert quote["volume"] == 2_500_000
+        assert quote["error"] is None
+
+    def test_quote_from_closes_empty(self):
+        from data_sources.yahoo_finance import quote_from_closes
+
+        quote = quote_from_closes("MISS", pd.Series(dtype=float))
+        assert quote["price"] is None
+        assert quote["error"] == "No price data"
+
+    def test_download_field_reads_ticker_level(self):
+        from data_sources.yahoo_finance import _download_field
+
+        frame = pd.DataFrame({
+            ("NVDA", "Close"): [10.0, 11.0],
+            ("AAPL", "Close"): [20.0, 21.0],
+        })
+        series = _download_field(frame, "AAPL", "Close", single=False)
+        assert list(series) == [20.0, 21.0]

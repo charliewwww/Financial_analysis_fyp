@@ -66,6 +66,7 @@ export interface SignalCard {
   llm_prompt_tokens?: number;
   llm_completion_tokens?: number;
   llm_model?: string;
+  horizons?: HorizonMap;
   created_at: string;
   status: string;
 }
@@ -113,9 +114,23 @@ export interface ChiefVerdictAnalystView {
   one_line: string;
 }
 
+export interface HorizonCall {
+  stance: "BUY" | "HOLD" | "AVOID" | "NO_EDGE" | string;
+  conviction?: number;
+  why?: string;
+  invalidated_if?: string;
+  window?: string;
+}
+
+export type HorizonMap = {
+  short?: HorizonCall;
+  medium?: HorizonCall;
+  long?: HorizonCall;
+};
+
 export interface ChiefVerdict {
   ticker: string;
-  action: "BUY" | "SELL" | "HOLD";
+  action: "BUY" | "SELL" | "HOLD" | "NO_EDGE";
   conviction: number;
   deciding_reason: string;
   summary: string;
@@ -124,6 +139,7 @@ export interface ChiefVerdict {
   risk_assessment: string;
   analysts: ChiefVerdictAnalystView[];
   generated_at: string;
+  horizons?: HorizonMap;
 }
 
 export interface ChiefVerdictRecord {
@@ -213,6 +229,9 @@ export interface PipelineRun {
   finished_at: string | null;
   signal_card_id: number | null;
   node_executions: NodeExecution[];
+  llm_prompt_tokens?: number | null;
+  llm_completion_tokens?: number | null;
+  llm_model?: string | null;
 }
 
 export interface RunSummary {
@@ -228,6 +247,9 @@ export interface RunSummary {
   current_node?: string | null;
   error?: string | null;
   signal_card_id: number | null;
+  llm_prompt_tokens?: number | null;
+  llm_completion_tokens?: number | null;
+  llm_model?: string | null;
 }
 
 export interface RunRequest {

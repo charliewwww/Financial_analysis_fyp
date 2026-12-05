@@ -10,10 +10,25 @@ These indicators are:
 3. Used for future anomaly detection (Z-score volume spikes)
 """
 
+import time
+
 import pandas as pd
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from data_sources.yahoo_finance import get_price_history
+
+_HISTORY_CACHE: dict[str, tuple[float, pd.DataFrame]] = {}
+_HISTORY_TTL_SECONDS = 120.0
+
+
+def _cached_history(ticker: str, period: str = "1y") -> pd.DataFrame:
+    now = time.time()
+    hit = _HISTORY_CACHE.get(ticker)
+    if hit and now - hit[0] < _HISTORY_TTL_SECONDS:
+        return hit[1]
+    frame = get_price_history(ticker, period=period)
+    _HISTORY_CACHE[ticker] = (now, frame)
+    return frame
 
 import logging
 logger = logging.getLogger(__name__)
@@ -95,6 +110,7 @@ def compute_technicals(ticker: str, as_of_date: str | None = None) -> dict:
             # ── Volatility ──────────────────────────────────────
             "volatility_20d": round(float(close.pct_change().rolling(20).std().iloc[-1] * 100), 2) if len(close) >= 21 else None,
         }
+        result.update(_horizon_context(ticker, hist, close))
 
         # Add a human-readable summary line
         result["summary"] = _generate_ta_summary(result)
@@ -129,6 +145,53 @@ def compute_sector_technicals(tickers: list[str]) -> list[dict]:
 
 
 # ── Indicator Calculations ─────────────────────────────────────────
+
+def _horizon_context(ticker: str, hist: pd.DataFrame, close: pd.Series) -> dict:
+    """ATR, up-week base rate, and return versus SPY or the Hang Seng."""
+    extra: dict = {}
+    try:
+        if {"High", "Low"}.issubset(hist.columns) and len(close) >= 15:
+            prev = close.shift(1)
+            tr = pd.concat(
+                [
+                    hist["High"] - hist["Low"],
+                    (hist["High"] - prev).abs(),
+                    (hist["Low"] - prev).abs(),
+                ],
+                axis=1,
+            ).max(axis=1)
+            atr = tr.rolling(14).mean().iloc[-1]
+            if not pd.isna(atr):
+                extra["atr_14"] = round(float(atr), 2)
+        if isinstance(close.index, pd.DatetimeIndex) and len(close) >= 30:
+            weekly = close.resample("W").last().pct_change().dropna()
+            if not weekly.empty:
+                extra["up_week_rate"] = round(float((weekly > 0).mean()), 4)
+                extra["typical_week_move_pct"] = round(float(weekly.abs().median() * 100), 2)
+        symbol = ticker.upper()
+        bench = "^HSI" if symbol.endswith(".HK") else "SPY"
+        extra["benchmark"] = bench
+        if symbol not in {"SPY", "^HSI", "^GSPC"}:
+            bhist = _cached_history(bench, period="1y")
+            if bhist is not None and not bhist.empty and "Close" in bhist.columns:
+                bclose = bhist["Close"].dropna()
+
+                def _excess(n: int) -> float | None:
+                    if len(close) <= n or len(bclose) <= n:
+                        return None
+                    s0, s1 = float(close.iloc[-(n + 1)]), float(close.iloc[-1])
+                    b0, b1 = float(bclose.iloc[-(n + 1)]), float(bclose.iloc[-1])
+                    if s0 == 0 or b0 == 0:
+                        return None
+                    return round(((s1 / s0) - (b1 / b0)) * 100, 2)
+
+                extra["excess_5d_pct"] = _excess(5)
+                extra["excess_21d_pct"] = _excess(21)
+                extra["excess_63d_pct"] = _excess(63)
+    except Exception as exc:
+        logger.info("Horizon context skipped for %s: %s", ticker, exc)
+    return extra
+
 
 def _compute_rsi(close: pd.Series, period: int = 14) -> float | None:
     """RSI: 0-100. Above 70 = overbought, below 30 = oversold."""

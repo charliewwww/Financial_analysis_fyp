@@ -28,11 +28,13 @@ const MODEL_PRICES: Array<[match: string, price: ModelPrice]> = [
   ["ollama", { inputPerM: 0, outputPerM: 0 }],
   ["llama3.1", { inputPerM: 0, outputPerM: 0 }],
   ["qwen2.5", { inputPerM: 0, outputPerM: 0 }],
-  // DeepSeek (default production provider).
-  ["deepseek-v4-pro", { inputPerM: 0.55, outputPerM: 2.19 }],
-  ["deepseek-v4-flash", { inputPerM: 0.27, outputPerM: 1.1 }],
-  ["deepseek-chat", { inputPerM: 0.27, outputPerM: 1.1 }],
-  ["deepseek", { inputPerM: 0.27, outputPerM: 1.1 }],
+  // DeepSeek official API, cache-miss off-peak (peak hours are about 2x).
+  // deepseek-flash is V4.1 Flash. More specific ids must come first.
+  ["deepseek-v4-pro", { inputPerM: 0.66, outputPerM: 1.98 }],
+  ["deepseek-v4-flash", { inputPerM: 0.15, outputPerM: 0.6 }],
+  ["deepseek-flash", { inputPerM: 0.15, outputPerM: 0.6 }],
+  ["deepseek-chat", { inputPerM: 0.15, outputPerM: 0.6 }],
+  ["deepseek", { inputPerM: 0.15, outputPerM: 0.6 }],
   // OpenAI.
   ["gpt-4o-mini", { inputPerM: 0.15, outputPerM: 0.6 }],
   ["gpt-4o", { inputPerM: 2.5, outputPerM: 10 }],
@@ -105,6 +107,149 @@ export function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0";
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   return n.toLocaleString("en-US");
+}
+
+export interface SpendSource {
+  id: number;
+  ticker: string;
+  created_at: string;
+  llm_prompt_tokens?: number | null;
+  llm_completion_tokens?: number | null;
+  llm_model?: string | null;
+}
+
+export interface SpendLine {
+  id: number;
+  ticker: string;
+  createdAt: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number | null;
+  recorded: boolean;
+}
+
+export interface SpendSummary {
+  lines: SpendLine[];
+  recordedRuns: number;
+  unrecordedRuns: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  /** Sum of estimates for runs whose model has a price. 0 when none do. */
+  estimatedCostUsd: number;
+  hasUnknownPrice: boolean;
+}
+
+/** Roll signal cards into a newest-first spend ledger. */
+export function summarizeSpend(cards: SpendSource[]): SpendSummary {
+  const lines = cards
+    .map((card) => {
+      const usage = computeTokenUsage(card);
+      return {
+        id: card.id,
+        ticker: card.ticker,
+        createdAt: card.created_at,
+        model: usage.model,
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        totalTokens: usage.totalTokens,
+        estimatedCostUsd: usage.estimatedCostUsd,
+        recorded: usage.totalTokens > 0,
+      };
+    })
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : b.id - a.id));
+
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let estimatedCostUsd = 0;
+  let recordedRuns = 0;
+  let hasUnknownPrice = false;
+  for (const line of lines) {
+    if (!line.recorded) continue;
+    recordedRuns += 1;
+    promptTokens += line.promptTokens;
+    completionTokens += line.completionTokens;
+    if (line.estimatedCostUsd == null) hasUnknownPrice = true;
+    else estimatedCostUsd += line.estimatedCostUsd;
+  }
+
+  return {
+    lines,
+    recordedRuns,
+    unrecordedRuns: lines.length - recordedRuns,
+    promptTokens,
+    completionTokens,
+    totalTokens: promptTokens + completionTokens,
+    estimatedCostUsd,
+    hasUnknownPrice,
+  };
+}
+
+export interface LiveSpend {
+  label: string;
+  detail: string;
+  hasUsage: boolean;
+  estimatedCostUsd: number | null;
+}
+
+/** One running or finished analysis, for the progress dock and run page. */
+export function formatLiveSpend(input: {
+  llm_prompt_tokens?: number | null;
+  llm_completion_tokens?: number | null;
+  llm_model?: string | null;
+}): LiveSpend {
+  const usage = computeTokenUsage(input);
+  if (!hasTokenUsage(usage)) {
+    return {
+      label: "Pending",
+      detail: "Shows after the first model step finishes",
+      hasUsage: false,
+      estimatedCostUsd: null,
+    };
+  }
+  return {
+    label: formatCostUsd(usage.estimatedCostUsd),
+    detail: `${formatTokens(usage.promptTokens)} in · ${formatTokens(usage.completionTokens)} out${usage.model ? ` · ${usage.model}` : ""}`,
+    hasUsage: true,
+    estimatedCostUsd: usage.estimatedCostUsd,
+  };
+}
+
+/** Sum of several runs on the analysis board. */
+export function formatBatchSpend(
+  runs: Array<{
+    llm_prompt_tokens?: number | null;
+    llm_completion_tokens?: number | null;
+    llm_model?: string | null;
+  }>
+): LiveSpend {
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let estimatedCostUsd = 0;
+  let priced = false;
+  let hasUsage = false;
+  for (const run of runs) {
+    const usage = computeTokenUsage(run);
+    if (!hasTokenUsage(usage)) continue;
+    hasUsage = true;
+    promptTokens += usage.promptTokens;
+    completionTokens += usage.completionTokens;
+    if (usage.estimatedCostUsd != null) {
+      priced = true;
+      estimatedCostUsd += usage.estimatedCostUsd;
+    }
+  }
+  if (!hasUsage) {
+    return formatLiveSpend({});
+  }
+  return {
+    label: priced ? formatCostUsd(estimatedCostUsd) : "n/a",
+    detail: `${formatTokens(promptTokens + completionTokens)} tokens · estimate`,
+    hasUsage: true,
+    estimatedCostUsd: priced ? estimatedCostUsd : null,
+  };
 }
 
 /** Format an estimated cost. Tiny non-zero costs show more precision. */

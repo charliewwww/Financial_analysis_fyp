@@ -151,7 +151,7 @@ class Settings(BaseSettings):
     # runs are failed; a periodic sweep also fails any run that has been
     # in-flight longer than this many minutes (a hung worker safety net).
     stale_run_timeout_minutes: int = Field(
-        default=30,
+        default=20,
         ge=1,
         le=1440,
         description="Fail runs still in-flight after this many minutes.",

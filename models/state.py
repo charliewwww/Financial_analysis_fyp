@@ -64,6 +64,14 @@ class NodeExecution:
     decision: str | None = None             # e.g. "sufficient", "insufficient", "flaws_found"
     decision_reason: str | None = None      # Why the decision was made
 
+    # Stage meter. Defaults keep older saved traces loadable.
+    slot_wait_ms: int = 0
+    retries: int = 0
+    thinking_effort: str = ""
+    finish_reason: str = ""
+    outcome: str = ""
+    error_class: str = ""
+
     def to_dict(self) -> dict:
         return asdict(self)
 
@@ -129,6 +137,7 @@ class PipelineState:
     technicals: list[dict] = field(default_factory=list)        # RSI, MACD, Bollinger, etc.
     filings: list[dict] = field(default_factory=list)           # SEC EDGAR filings
     macro_data: dict = field(default_factory=dict)              # FRED macroeconomic indicators
+    market_context: list = field(default_factory=list)         # Earnings, revisions, positioning
     fetch_metadata: dict = field(default_factory=dict)          # Feed success/failure counts
 
     # ── Node 2: Summarize ─────────────────────────────────────────
@@ -220,6 +229,21 @@ class PipelineState:
 
 # ── Helper: timed node execution context manager ──────────────────
 
+def _llm_meter_snapshot() -> tuple[int, int, str]:
+    """Thread-local token meter, or zeros if the client isn't importable."""
+    try:
+        from agents.llm_client import get_last_model, get_token_meter
+    except Exception:
+        return 0, 0, ""
+    prompt, completion = get_token_meter()
+    return int(prompt or 0), int(completion or 0), get_last_model()
+
+
+def _llm_meter_tokens() -> tuple[int, int]:
+    prompt, completion, _model = _llm_meter_snapshot()
+    return prompt, completion
+
+
 class NodeRunner:
     """
     Context manager that creates a NodeExecution record and times it.
@@ -237,11 +261,18 @@ class NodeRunner:
         self.state = state
         self.node = NodeExecution(node_name=node_name)
         self._start_time = 0.0
+        self._meter_prompt, self._meter_completion = _llm_meter_tokens()
 
     def __enter__(self) -> NodeExecution:
         self._start_time = time.time()
+        self._meter_prompt, self._meter_completion = _llm_meter_tokens()
         self.node.started_at = datetime.now(timezone.utc).isoformat()
         self.node.status = "running"
+        try:
+            from agents.llm_client import begin_stage_meter
+            begin_stage_meter()
+        except Exception:
+            pass
         return self.node
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -253,6 +284,31 @@ class NodeRunner:
             self.node.error = str(exc_val)
         else:
             self.node.status = "completed"
+
+        # Nodes rarely stamp token counts themselves. The client keeps a
+        # thread-local meter, so the difference across this block is this
+        # node's bill. Skip when the node already recorded its own counts.
+        if self.node.llm_prompt_tokens == 0 and self.node.llm_completion_tokens == 0:
+            prompt, completion, model = _llm_meter_snapshot()
+            self.node.llm_prompt_tokens = max(0, prompt - self._meter_prompt)
+            self.node.llm_completion_tokens = max(0, completion - self._meter_completion)
+            if not self.node.llm_model and model:
+                self.node.llm_model = model
+
+        try:
+            from agents.llm_client import stage_meter
+            meter = stage_meter()
+        except Exception:
+            meter = {}
+        if meter:
+            self.node.slot_wait_ms = int(meter.get("slot_wait_ms") or 0)
+            self.node.retries = int(meter.get("retries") or 0)
+            self.node.thinking_effort = str(meter.get("thinking_effort") or "")
+            self.node.finish_reason = str(meter.get("finish_reason") or "")
+            self.node.outcome = str(meter.get("outcome") or "")
+            self.node.error_class = str(meter.get("error_class") or "")
+            if not self.node.llm_model and meter.get("model"):
+                self.node.llm_model = str(meter.get("model"))
 
         self.state.node_executions.append(self.node)
 

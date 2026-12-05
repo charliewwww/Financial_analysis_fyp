@@ -15,6 +15,9 @@ import requests
 from datetime import datetime, timedelta, timezone
 from config.settings import MAX_ARTICLES_PER_FEED, NEWS_MAX_AGE_DAYS
 
+# Each ticker should have at least this many articles before Google News is skipped.
+MIN_PER_TICKER = 5
+
 logger = logging.getLogger(__name__)
 
 # Timeout per feed in seconds — if a feed doesn't respond in this time, skip it
@@ -72,12 +75,11 @@ def fetch_news_for_sector(sector: dict) -> list[dict]:
     Returns:
         List of article dicts sorted by date (newest first)
     """
-    MIN_ARTICLES = 10  # Minimum articles before we consider coverage sufficient
-    MIN_PER_TICKER = 2  # Each ticker should have at least this many articles
-
     keywords = [kw.lower() for kw in sector.get("keywords", [])]
     tickers = [t.upper() for t in sector.get("tickers", [])]
-    cutoff = datetime.now(timezone.utc) - timedelta(days=NEWS_MAX_AGE_DAYS)
+    max_age_days = int(sector.get("news_max_age_days") or NEWS_MAX_AGE_DAYS)
+    widen = bool(sector.get("widen_search"))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
 
     all_articles = []
 
@@ -102,12 +104,13 @@ def fetch_news_for_sector(sector: dict) -> list[dict]:
     ticker_coverage = _count_per_ticker(all_articles, tickers)
     for ticker in tickers:
         existing_count = ticker_coverage.get(ticker, 0)
-        if existing_count >= MIN_PER_TICKER:
+        # US wires rarely cover a Hong Kong name, so always query the HK edition.
+        if existing_count >= MIN_PER_TICKER and not ticker.endswith(".HK") and not widen:
             logger.debug("%s already has %d articles — skipping Google News", ticker, existing_count)
             continue
         needed = MIN_PER_TICKER - existing_count
         google_articles = _fetch_google_news_for_ticker(ticker)
-        all_articles.extend(google_articles[:max(needed, 3)])
+        all_articles.extend(google_articles[:max(needed, 8)])
         if google_articles:
             logger.info("%s: +%d articles from Google News (had %d from general feeds)",
                         ticker, len(google_articles[:max(needed, 3)]), existing_count)
@@ -136,10 +139,64 @@ def fetch_news_for_sector(sector: dict) -> list[dict]:
         filtered.append(a)
 
     # Sort by date (newest first), deduplicate by title
+    before_dedup = len(filtered)
     filtered = _deduplicate(filtered)
     filtered.sort(key=lambda a: a["published"], reverse=True)
-
+    _expand_short_articles(filtered)
+    google = 0
+    ticker_tagged = 0
+    for article in filtered:
+        source = f"{article.get('source') or ''} {article.get('aggregator') or ''}".lower()
+        if "google" in source:
+            google += 1
+        if "ticker" in str(article.get("relevance") or ""):
+            ticker_tagged += 1
+    fetch_news_for_sector.last_stats = {
+        "articles": len(filtered),
+        "google": google,
+        "rss": max(0, len(filtered) - google),
+        "dropped_stale": max(0, len(all_articles) - before_dedup),
+        "ticker_tagged": ticker_tagged,
+        "keyword_tagged": max(0, len(filtered) - ticker_tagged),
+        "widened": widen,
+        "max_age_days": max_age_days,
+    }
     return filtered
+
+
+def _expand_short_articles(articles: list[dict], limit: int = 5) -> None:
+    """Fill in a short RSS blurb with the page text for the first few items.
+
+    Skipped under pytest so unit tests stay offline. Failures are ignored.
+    """
+    import os
+
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    filled = 0
+    for article in articles:
+        if filled >= limit:
+            return
+        summary = article.get("summary") or ""
+        link = article.get("link") or ""
+        if len(summary) >= 280 or not link.startswith("http"):
+            continue
+        try:
+            from bs4 import BeautifulSoup
+
+            response = requests.get(
+                link,
+                timeout=3,
+                headers={"User-Agent": "MarketPulse/1.0 (research; dev@local)"},
+            )
+            if response.status_code != 200 or not response.text:
+                continue
+            text = " ".join(BeautifulSoup(response.text, "html.parser").stripped_strings)
+            if len(text) > len(summary) + 40:
+                article["summary"] = text[:1200]
+                filled += 1
+        except Exception:
+            continue
 
 
 def fetch_all_news() -> list[dict]:
@@ -312,16 +369,63 @@ def _count_per_ticker(articles: list[dict], tickers: list[str]) -> dict[str, int
     return counts
 
 
+def _title_tokens(title: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", (title or "").lower()))
+
+
 def _deduplicate(articles: list[dict]) -> list[dict]:
-    """Remove duplicate articles by title (keep first occurrence)."""
-    seen = set()
+    """Drop exact title repeats and near-copies of the same headline.
+
+    Near-copy detection only runs on titles with at least four words, so short
+    distinct headlines are kept.
+    """
+    seen_exact: set[str] = set()
+    seen_tokens: list[set[str]] = []
     unique = []
     for article in articles:
-        key = article["title"].lower().strip()
-        if key not in seen:
-            seen.add(key)
-            unique.append(article)
+        title = article.get("title") or ""
+        key = title.lower().strip()
+        if key in seen_exact:
+            continue
+        tokens = _title_tokens(title)
+        if len(tokens) >= 4 and any(
+            prev and len(tokens & prev) / min(len(tokens), len(prev)) >= 0.8
+            for prev in seen_tokens
+        ):
+            continue
+        seen_exact.add(key)
+        seen_tokens.append(tokens)
+        unique.append(article)
     return unique
+
+
+def _google_news_queries(ticker: str) -> list[tuple[str, str]]:
+    """(url, label) pairs. Hong Kong names use HK editions, not the US feed."""
+    from urllib.parse import quote
+
+    symbol = ticker.upper()
+    if symbol.endswith(".HK"):
+        code = symbol.split(".")[0]
+        bare = code.lstrip("0") or code
+        searches = [
+            (f"{symbol} OR {bare} 股份", "zh-HK", "HK", "HK:zh-Hant"),
+            (f"{symbol} stock OR HKEX", "en-HK", "HK", "HK:en"),
+        ]
+    else:
+        searches = [(f"{symbol} stock", "en-US", "US", "US:en")]
+        from utils.numerical_validator import company_name_for
+
+        company = company_name_for(symbol)
+        if company and company.upper() != symbol:
+            searches.append((f"{company} stock", "en-US", "US", "US:en"))
+    urls = []
+    for query, hl, gl, ceid in searches:
+        url = (
+            "https://news.google.com/rss/search?q="
+            f"{quote(query)}&hl={hl}&gl={gl}&ceid={ceid}"
+        )
+        urls.append((url, f"Google News ({symbol})"))
+    return urls
 
 
 def _fetch_google_news_for_ticker(ticker: str) -> list[dict]:
@@ -330,25 +434,23 @@ def _fetch_google_news_for_ticker(ticker: str) -> list[dict]:
 
     Google News provides RSS feeds for any search query. This ensures
     even niche tickers (LITE, COHR, CIENA) get news coverage when
-    general financial feeds don't mention them.
+    general financial feeds don't mention them. HK tickers are queried
+    in the Hong Kong edition.
     """
-    from urllib.parse import quote
-    query = quote(f"{ticker} stock")
-    url = f"https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en"
-
+    articles = []
     try:
-        feed = _fetch_feed_with_timeout(url, f"Google News ({ticker})")
-        if not feed:
-            return []
-
-        articles = []
-        for entry in feed.entries[:5]:  # Cap at 5 per ticker
-            article = _parse_entry(entry, f"Google News ({ticker})")
-            if article:
-                article["relevance"] = f"ticker-search:{ticker}"
-                articles.append(article)
-
-        return articles
+        for url, label in _google_news_queries(ticker):
+            feed = _fetch_feed_with_timeout(url, label)
+            if not feed:
+                continue
+            for entry in feed.entries[:5]:
+                article = _parse_entry(entry, label)
+                if article:
+                    article["relevance"] = f"ticker-search:{ticker}"
+                    articles.append(article)
+            if len(articles) >= 10:
+                break
+        return articles[:10]
     except Exception as e:
         logger.warning("Google News (%s): %s", ticker, e)
-        return []
+        return articles[:10]

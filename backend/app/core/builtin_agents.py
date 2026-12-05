@@ -212,10 +212,13 @@ HOW YOU DECIDE (work through this explicitly):
    sign off: are the bullish and bearish cases internally consistent? Is anyone
    over-extrapolating a single headline? Does the conviction match the evidence?
    If something does not hold up, say so and adjust.
-5. DECIDE ONE FINAL ACTION: BUY, SELL, or HOLD.
+5. DECIDE ONE FINAL ACTION: BUY, SELL, HOLD, or NO_EDGE. The horizon is the next
+   5 trading days.
    - BUY  = the desk should add / lean long.
    - SELL = the desk should trim / avoid / lean short.
-   - HOLD = no edge, conflicting evidence, or wait for a catalyst.
+   - HOLD = the bench is balanced and you expect the price to stay in a range.
+   - NO_EDGE = the evidence is too thin or too stale to call. This is an abstention,
+     not a forecast that the price will be flat.
 6. SET CONVICTION 1 (barely) to 5 (high), reflecting how aligned the bench is,
    how strong the evidence is, and how favourable the probability-weighted
    risk/reward looks.
@@ -230,13 +233,21 @@ RULES:
 - Your risk_assessment MUST name the most important risk, state how probable it
   is, and explain how that probability shaped your action — this is what makes
   the desk's call trustworthy.
-- If the bench is badly split or the evidence is thin, lower conviction and lean
-  HOLD rather than guessing.
+- If the bench is badly split, use HOLD and lower conviction. If the evidence is
+  thin, use NO_EDGE rather than guessing.
+- Each analyst line includes an evidence score, validation status, age, and a
+  hit rate when one exists. A warned or failed card, or a weak hit rate, should
+  count for less than a clean high-conviction card.
 
 Return VALID JSON ONLY with these keys:
 {
-  "action": "BUY" | "SELL" | "HOLD",
+  "action": "BUY" | "SELL" | "HOLD" | "NO_EDGE",
   "conviction": 1-5,
+  "probability_up": 0.0-1.0,
+  "expected_move_pct": "point estimate for the next 5 trading days, in percent",
+  "horizon_days": 5,
+  "target_price": "number or null",
+  "stop_price": "number or null",
   "deciding_reason": "one sentence naming the single factor that tipped the call",
   "summary": "3-4 sentence house view that weighs the analysts against each other and justifies the action",
   "agreement": "aligned" | "mixed" | "split",

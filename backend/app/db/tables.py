@@ -72,6 +72,10 @@ pipeline_runs = Table(
 
     # Multi-tenancy: who triggered this run.
     Column("user_email", Text),
+    # Live DeepSeek (or other model) usage, updated as each call returns.
+    Column("llm_prompt_tokens", Integer),
+    Column("llm_completion_tokens", Integer),
+    Column("llm_model", Text),
 
     Index("ix_pipeline_runs_run_id", "run_id"),
     Index("ix_pipeline_runs_ticker", "ticker"),
@@ -170,6 +174,20 @@ predictions = Table(
     Column("ai_reasoning", Text),
     Column("ai_risk", Text),                # low | medium | high
 
+    # Structured call + exact-horizon outcome. Nullable so older rows still load.
+    Column("probability_up", Float),
+    Column("expected_move_pct", Float),
+    Column("horizon_days", Integer),
+    Column("target_price", Float),
+    Column("stop_price", Float),
+    Column("model", Text),
+    Column("prompt_version", Text),
+    Column("benchmark_ticker", Text),
+    Column("benchmark_return_5d", Float),
+    Column("excess_return_5d", Float),
+    Column("realized_vol_5d", Float),
+    Column("resolution_status", Text),
+
     # Multi-tenancy: inherited from the parent signal_card / report.
     Column("user_email", Text),
 
@@ -220,6 +238,17 @@ chief_verdicts = Table(
     Column("actual_change_1w", Float),
     Column("checked_at", TIMESTAMP(timezone=True)),
     Column("verdict_correct", Boolean),
+    Column("horizon_days", Integer),
+    Column("probability_up", Float),
+    Column("expected_move_pct", Float),
+    Column("target_price", Float),
+    Column("stop_price", Float),
+    Column("price_at_verdict_at", TIMESTAMP(timezone=True)),
+    Column("benchmark_ticker", Text),
+    Column("benchmark_return_5d", Float),
+    Column("excess_return_5d", Float),
+    Column("resolution_status", Text),
+    Column("horizons", JSONB),
 
     Column("created_at", TIMESTAMP(timezone=True), nullable=False),
 
@@ -533,9 +562,179 @@ access_requests = Table(
 )
 
 
+# ── run_stage_metrics / run_stats ─────────────────────────────────
+# Per-stage timing and one row of run quality. The names-only
+# pipeline_runs.node_executions list does not keep duration.
+
+run_stage_metrics = Table(
+    "run_stage_metrics",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("run_id", Text, nullable=False),
+    Column("node_name", Text, nullable=False),
+    Column("started_at", Text),
+    Column("finished_at", Text),
+    Column("duration_seconds", Float),
+    Column("slot_wait_ms", Integer),
+    Column("prompt_tokens", Integer),
+    Column("completion_tokens", Integer),
+    Column("retries", Integer),
+    Column("model", Text),
+    Column("thinking_effort", Text),
+    Column("finish_reason", Text),
+    Column("outcome", Text),
+    Column("error_class", Text),
+    Index("ix_run_stage_metrics_run_id", "run_id"),
+)
+
+run_stats = Table(
+    "run_stats",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("run_id", Text, nullable=False, unique=True),
+    Column("articles_by_source", Text),
+    Column("relevance_mix", Text),
+    Column("retrieval_hits", Integer),
+    Column("retrieval_scores", Text),
+    Column("same_ticker_share", Float),
+    Column("sufficiency", Text),
+    Column("refetch_count", Integer),
+    Column("reanalyze_count", Integer),
+    Column("validation_status", Text),
+    Column("signal", Text),
+    Column("duration_seconds", Float),
+    Column("cost_usd", Float),
+    Column("created_at", Text, nullable=False),
+)
+
+pipeline_batches = Table(
+    "pipeline_batches",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("user_email", Text),
+    Column("status", Text, nullable=False),
+    Column("skip_hours", Integer),
+    Column("cancel_requested", Integer, nullable=False, server_default="0"),
+    Column("stock_count", Integer),
+    Column("done_count", Integer),
+    Column("failed_count", Integer),
+    Column("skipped_count", Integer),
+    Column("eta_seconds", Integer),
+    Column("spend_usd", Float),
+    Column("preflight", Text),
+    Column("digest", Text),
+    Column("error", Text),
+    Column("created_at", Text, nullable=False),
+    Column("finished_at", Text),
+    Index("ix_pipeline_batches_user", "user_email"),
+)
+
+pipeline_batch_items = Table(
+    "pipeline_batch_items",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("batch_id", Text, nullable=False),
+    Column("ticker", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("error", Text),
+    Column("run_ids", Text),
+    Column("horizons", Text),
+    Index("ix_pipeline_batch_items_batch", "batch_id"),
+)
+
+
 # ══════════════════════════════════════════════════════════════════
 # DDL HELPER
 # ══════════════════════════════════════════════════════════════════
+
+_PREDICTION_OUTCOME_COLUMNS = {
+    "probability_up": "REAL",
+    "expected_move_pct": "REAL",
+    "horizon_days": "INTEGER",
+    "target_price": "REAL",
+    "stop_price": "REAL",
+    "model": "TEXT",
+    "prompt_version": "TEXT",
+    "benchmark_ticker": "TEXT",
+    "benchmark_return_5d": "REAL",
+    "excess_return_5d": "REAL",
+    "realized_vol_5d": "REAL",
+    "resolution_status": "TEXT",
+}
+
+_VERDICT_OUTCOME_COLUMNS = {
+    "horizon_days": "INTEGER",
+    "probability_up": "REAL",
+    "expected_move_pct": "REAL",
+    "target_price": "REAL",
+    "stop_price": "REAL",
+    "price_at_verdict_at": "TEXT",
+    "benchmark_ticker": "TEXT",
+    "benchmark_return_5d": "REAL",
+    "excess_return_5d": "REAL",
+    "resolution_status": "TEXT",
+    "horizons": "TEXT",
+}
+
+_STAGE_METRIC_COLUMNS = {
+    "started_at": "TEXT",
+    "finished_at": "TEXT",
+    "duration_seconds": "REAL",
+    "slot_wait_ms": "INTEGER",
+    "prompt_tokens": "INTEGER",
+    "completion_tokens": "INTEGER",
+    "retries": "INTEGER",
+    "model": "TEXT",
+    "thinking_effort": "TEXT",
+    "finish_reason": "TEXT",
+    "outcome": "TEXT",
+    "error_class": "TEXT",
+}
+
+_RUN_STATS_COLUMNS = {
+    "articles_by_source": "TEXT",
+    "relevance_mix": "TEXT",
+    "retrieval_hits": "INTEGER",
+    "retrieval_scores": "TEXT",
+    "same_ticker_share": "REAL",
+    "sufficiency": "TEXT",
+    "refetch_count": "INTEGER",
+    "reanalyze_count": "INTEGER",
+    "validation_status": "TEXT",
+    "signal": "TEXT",
+    "duration_seconds": "REAL",
+    "cost_usd": "REAL",
+}
+
+_POSTGRES_TYPES = {
+    "REAL": "DOUBLE PRECISION",
+    "INTEGER": "INTEGER",
+    "TEXT": "TEXT",
+}
+
+
+async def _add_missing_columns(conn, table: str, columns: dict[str, str], *, postgres: bool) -> None:
+    """Add outcome columns to a database that was created before this schema."""
+    if postgres:
+        for name, kind in columns.items():
+            if name == "horizons":
+                pg_type = "JSONB"
+            elif name == "price_at_verdict_at":
+                pg_type = "TIMESTAMPTZ"
+            else:
+                pg_type = _POSTGRES_TYPES[kind]
+            await conn.execute(text(
+                f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {pg_type}"
+            ))
+        return
+    existing = {
+        row[1]
+        for row in (await conn.execute(text(f"PRAGMA table_info({table})"))).all()
+    }
+    for name, kind in columns.items():
+        if name not in existing:
+            await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {kind}"))
+
 
 async def create_all_tables(engine) -> None:
     """
@@ -567,7 +766,10 @@ async def create_all_tables(engine) -> None:
                 finished_at     TEXT,
                 signal_card_id  INTEGER,
                 node_executions TEXT,
-                user_email      TEXT
+                user_email      TEXT,
+                llm_prompt_tokens INTEGER,
+                llm_completion_tokens INTEGER,
+                llm_model       TEXT
             )""",
             """CREATE TABLE IF NOT EXISTS signal_cards (
                 id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -606,6 +808,18 @@ async def create_all_tables(engine) -> None:
                 ai_predicted_change TEXT,
                 ai_reasoning        TEXT,
                 ai_risk             TEXT,
+                probability_up      REAL,
+                expected_move_pct   REAL,
+                horizon_days        INTEGER,
+                target_price        REAL,
+                stop_price          REAL,
+                model               TEXT,
+                prompt_version      TEXT,
+                benchmark_ticker    TEXT,
+                benchmark_return_5d REAL,
+                excess_return_5d    REAL,
+                realized_vol_5d     REAL,
+                resolution_status   TEXT,
                 user_email          TEXT
             )""",
             """CREATE TABLE IF NOT EXISTS chief_verdicts (
@@ -627,7 +841,79 @@ async def create_all_tables(engine) -> None:
                 actual_change_1w REAL,
                 checked_at       TEXT,
                 verdict_correct  INTEGER,
+                horizon_days     INTEGER,
+                probability_up   REAL,
+                expected_move_pct REAL,
+                target_price     REAL,
+                stop_price       REAL,
+                price_at_verdict_at TEXT,
+                benchmark_ticker TEXT,
+                benchmark_return_5d REAL,
+                excess_return_5d REAL,
+                resolution_status TEXT,
+                horizons         TEXT,
                 created_at       TEXT NOT NULL
+            )""",
+            """CREATE TABLE IF NOT EXISTS run_stage_metrics (
+                id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id              TEXT NOT NULL,
+                node_name           TEXT NOT NULL,
+                started_at          TEXT,
+                finished_at         TEXT,
+                duration_seconds    REAL,
+                slot_wait_ms        INTEGER,
+                prompt_tokens       INTEGER,
+                completion_tokens   INTEGER,
+                retries             INTEGER,
+                model               TEXT,
+                thinking_effort     TEXT,
+                finish_reason       TEXT,
+                outcome             TEXT,
+                error_class         TEXT
+            )""",
+            """CREATE TABLE IF NOT EXISTS run_stats (
+                id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id              TEXT NOT NULL UNIQUE,
+                articles_by_source  TEXT,
+                relevance_mix       TEXT,
+                retrieval_hits      INTEGER,
+                retrieval_scores    TEXT,
+                same_ticker_share   REAL,
+                sufficiency         TEXT,
+                refetch_count       INTEGER,
+                reanalyze_count     INTEGER,
+                validation_status   TEXT,
+                signal              TEXT,
+                duration_seconds    REAL,
+                cost_usd            REAL,
+                created_at          TEXT NOT NULL
+            )""",
+            """CREATE TABLE IF NOT EXISTS pipeline_batches (
+                id                TEXT PRIMARY KEY,
+                user_email        TEXT,
+                status            TEXT NOT NULL,
+                skip_hours        INTEGER,
+                cancel_requested  INTEGER NOT NULL DEFAULT 0,
+                stock_count       INTEGER,
+                done_count        INTEGER,
+                failed_count      INTEGER,
+                skipped_count     INTEGER,
+                eta_seconds       INTEGER,
+                spend_usd         REAL,
+                preflight         TEXT,
+                digest            TEXT,
+                error             TEXT,
+                created_at        TEXT NOT NULL,
+                finished_at       TEXT
+            )""",
+            """CREATE TABLE IF NOT EXISTS pipeline_batch_items (
+                id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_id  TEXT NOT NULL,
+                ticker    TEXT NOT NULL,
+                status    TEXT NOT NULL,
+                error     TEXT,
+                run_ids   TEXT,
+                horizons  TEXT
             )""",
             """CREATE TABLE IF NOT EXISTS chief_strategist_memory (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -758,6 +1044,16 @@ async def create_all_tables(engine) -> None:
                 await conn.execute(text("ALTER TABLE pipeline_runs ADD COLUMN agent_id INTEGER"))
             if "agent_name" not in existing:
                 await conn.execute(text("ALTER TABLE pipeline_runs ADD COLUMN agent_name TEXT"))
+            await _add_missing_columns(
+                conn,
+                "pipeline_runs",
+                {
+                    "llm_prompt_tokens": "INTEGER",
+                    "llm_completion_tokens": "INTEGER",
+                    "llm_model": "TEXT",
+                },
+                postgres=False,
+            )
             # Idempotent column adds for user_details (existing local dev DBs).
             ud_cols = {
                 row[1]
@@ -778,6 +1074,10 @@ async def create_all_tables(engine) -> None:
             }
             if "user_email" not in agents_cols:
                 await conn.execute(text("ALTER TABLE agents ADD COLUMN user_email TEXT"))
+            await _add_missing_columns(conn, "predictions", _PREDICTION_OUTCOME_COLUMNS, postgres=False)
+            await _add_missing_columns(conn, "chief_verdicts", _VERDICT_OUTCOME_COLUMNS, postgres=False)
+            await _add_missing_columns(conn, "run_stage_metrics", _STAGE_METRIC_COLUMNS, postgres=False)
+            await _add_missing_columns(conn, "run_stats", _RUN_STATS_COLUMNS, postgres=False)
     else:
         async with engine.begin() as conn:
             await conn.run_sync(metadata.create_all, checkfirst=True)
@@ -807,4 +1107,18 @@ async def create_all_tables(engine) -> None:
                     "THEN ALTER TABLE agents ADD CONSTRAINT uq_agents_owner_name "
                     "UNIQUE (user_email, name); END IF; END $$;"
                 )
+            )
+            await _add_missing_columns(conn, "predictions", _PREDICTION_OUTCOME_COLUMNS, postgres=True)
+            await _add_missing_columns(conn, "chief_verdicts", _VERDICT_OUTCOME_COLUMNS, postgres=True)
+            await _add_missing_columns(conn, "run_stage_metrics", _STAGE_METRIC_COLUMNS, postgres=True)
+            await _add_missing_columns(conn, "run_stats", _RUN_STATS_COLUMNS, postgres=True)
+            await _add_missing_columns(
+                conn,
+                "pipeline_runs",
+                {
+                    "llm_prompt_tokens": "INTEGER",
+                    "llm_completion_tokens": "INTEGER",
+                    "llm_model": "TEXT",
+                },
+                postgres=True,
             )

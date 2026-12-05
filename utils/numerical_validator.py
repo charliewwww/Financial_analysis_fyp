@@ -24,12 +24,13 @@ from dataclasses import dataclass, field
 from config.settings import NUMERICAL_TOLERANCE_PCT
 
 
+# Only a confident miss on the price or a recent percent change may fail the
+# card and trigger a second analyst pass. RSI, margins and dollar figures that
+# do not match a like field are warnings or left unchecked.
 HARD_FAILURE_CLAIM_TYPES = {
     "price",
     "change_1w_pct",
     "change_1m_pct",
-    "rsi",
-    "macd",
 }
 
 
@@ -165,20 +166,15 @@ def validate_numbers(
         if c.claim_type in HARD_FAILURE_CLAIM_TYPES
         and c.status in ("VERIFIED", "DISCREPANCY")
     ]
-    hard_discrepancy_ratio = (
-        result.hard_discrepancy_count / len(hard_checkable)
-        if hard_checkable else 0.0
-    )
     if result.discrepancy_count == 0 and result.verified_count > 0:
         result.status = "PASSED"
         result.summary = f"All {result.verified_count} checkable claims verified within {tolerance_pct}% tolerance."
-    elif result.hard_discrepancy_count and (
-        result.hard_discrepancy_count >= 2 or hard_discrepancy_ratio > 0.5
-    ):
-        # Direct market data is objectively wrong — genuine concern.
+    elif result.hard_discrepancy_count:
+        # One confident miss on price or a recent percent change is enough
+        # to ask the analyst to look again.
         result.status = "FAILED"
         result.summary = (
-            f"{result.hard_discrepancy_count}/{len(hard_checkable)} direct market-data claims "
+            f"{result.hard_discrepancy_count}/{len(hard_checkable)} price or recent-move claims "
             f"deviate beyond {tolerance_pct}% tolerance. "
             f"{result.discrepancy_count} total discrepancies found."
         )
@@ -269,16 +265,17 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
                 except ValueError:
                     continue
 
-                # Adjust for B/T/M suffixes
+                # Adjust for B/T/M suffixes, then keep the figure only when the
+                # sentence names the same kind of number.
                 if claim_type == "market_cap_or_revenue":
-                    claim_type = "market_cap"
                     value *= 1e9
+                    claim_type = _money_kind(line)
                 elif claim_type == "market_cap_trillion":
-                    claim_type = "market_cap"
                     value *= 1e12
+                    claim_type = _money_kind(line)
                 elif claim_type == "revenue_million":
-                    claim_type = "revenue"
                     value *= 1e6
+                    claim_type = _money_kind(line)
 
                 # For bare prices, check context to classify
                 if claim_type == "price":
@@ -413,14 +410,87 @@ _TICKER_COMPANY_NAMES: dict[str, list[str]] = {
 
 # ── Claim verification ────────────────────────────────────────────
 
+def company_name_for(ticker: str) -> str:
+    """First public company name for a ticker, or empty when we do not know it."""
+    names = _TICKER_COMPANY_NAMES.get(str(ticker or "").upper(), [])
+    return names[0] if names else ""
+
+
+def _money_kind(line: str) -> str:
+    """Name the dollar figure only when the sentence names the same thing."""
+    lower = line.lower()
+    revenue = any(word in lower for word in ("revenue", "sales", "top line", "top-line"))
+    cap = any(word in lower for word in ("market cap", "market capitalization", "valuation"))
+    if revenue and not cap:
+        return "revenue"
+    if cap and not revenue:
+        return "market_cap"
+    return "money_unspecified"
+
+
+def _margin_kind(text: str) -> str:
+    lower = text.lower()
+    if "gross" in lower:
+        return "gross"
+    if "operating" in lower:
+        return "operating"
+    if "net" in lower or "profit" in lower:
+        return "net"
+    return "unspecified"
+
+
+def _as_percent(value: float | None) -> float | None:
+    if value is None:
+        return None
+    number = float(value)
+    if abs(number) <= 1.5:
+        return number * 100
+    return number
+
+
+def _leave_unchecked(claim: ClaimCheck, note: str) -> None:
+    claim.status = "UNCHECKED"
+    claim.actual_value = None
+    claim.deviation_pct = None
+    claim.note = note
+
+
+def _check_unspecified_money(claim: ClaimCheck, real_data: dict, tolerance_pct: float) -> None:
+    """Verify only when one field is the same figure. Otherwise leave it unchecked."""
+    matches: list[tuple[float, float, str]] = []
+    for key, label in (("revenue_ttm", "revenue"), ("market_cap", "market_cap")):
+        actual = real_data.get(key)
+        if not isinstance(actual, (int, float)) or actual == 0:
+            continue
+        ratio = abs(claim.claimed_value) / abs(float(actual))
+        if ratio > 10 or ratio < 0.1:
+            continue
+        deviation = abs((claim.claimed_value - float(actual)) / abs(float(actual))) * 100
+        if deviation <= tolerance_pct:
+            matches.append((deviation, float(actual), label))
+    if not matches:
+        _leave_unchecked(claim, "Could not match this figure to revenue or market cap")
+        return
+    deviation, actual, label = min(matches, key=lambda item: item[0])
+    claim.claim_type = label
+    claim.actual_value = actual
+    claim.deviation_pct = round(deviation, 4)
+    claim.status = "VERIFIED"
+    claim.note = "Matched the only field within tolerance"
+
+
 def _check_claim(
     claim: ClaimCheck,
     real_data: dict,
     ta_data: dict,
     tolerance_pct: float,
 ):
-    """Compare a single claim against real data."""
+    """Compare a single claim against real data of the same kind."""
     actual = None
+
+    if claim.claim_type == "money_unspecified":
+        _check_unspecified_money(claim, real_data, tolerance_pct)
+        return
 
     if claim.claim_type == "price":
         actual = real_data.get("price")
@@ -433,9 +503,15 @@ def _check_claim(
     elif claim.claim_type == "pe_ratio":
         actual = real_data.get("pe_ratio")
     elif claim.claim_type == "margin":
-        actual = real_data.get("profit_margin")
-        if actual is not None:
-            actual = actual * 100  # Convert from 0.25 to 25.0 for comparison
+        kind = _margin_kind(claim.claim_text)
+        if kind == "unspecified":
+            _leave_unchecked(claim, "Margin type was not named, so it was not compared")
+            return
+        field = {"gross": "gross_margin", "operating": "operating_margin", "net": "profit_margin"}[kind]
+        if real_data.get(field) is None:
+            _leave_unchecked(claim, f"No {kind} margin on the snapshot")
+            return
+        actual = _as_percent(real_data.get(field))
     elif claim.claim_type == "revenue":
         actual = real_data.get("revenue_ttm")
     elif claim.claim_type == "rsi":
@@ -449,6 +525,12 @@ def _check_claim(
         claim.status = "UNCHECKED"
         claim.note = f"No {claim.claim_type} data available for {claim.ticker}"
         return
+
+    if claim.claim_type in {"market_cap", "revenue"} and actual not in (0, 0.0):
+        ratio = abs(float(claim.claimed_value)) / abs(float(actual))
+        if ratio > 10 or ratio < 0.1:
+            _leave_unchecked(claim, "The figure is a different scale, so it was left unchecked")
+            return
 
     claim.actual_value = actual
 

@@ -7,7 +7,14 @@ No real API calls — all OpenAI interactions are mocked.
 import pytest
 from unittest.mock import MagicMock, patch
 import agents.llm_client as llm_client
-from agents.llm_client import call_llm, call_llm_fast, check_llm_health, LLMHealthCheckError
+from agents.llm_client import (
+    call_llm,
+    call_llm_fast,
+    check_llm_health,
+    LLMHealthCheckError,
+    set_call_extra_body,
+    set_spend_reporter,
+)
 
 
 def _mock_chat_response(content: str = "Test response"):
@@ -46,8 +53,8 @@ class TestCallLLM:
                (call_args[1].get("temperature") == 0.5 if len(call_args) > 1 else True)
 
     @patch("agents.llm_client._get_client")
-    def test_handles_empty_response(self, mock_get_client):
-        """call_llm should handle None content gracefully."""
+    def test_empty_response_stops_instead_of_returning_blank(self, mock_get_client, monkeypatch):
+        """A blank answer is retried, then raised, so a stage cannot continue on nothing."""
         mock_choice = MagicMock()
         mock_choice.message.content = None
         mock_response = MagicMock()
@@ -58,9 +65,90 @@ class TestCallLLM:
         mock_client = MagicMock()
         mock_client.chat.completions.create.return_value = mock_response
         mock_get_client.return_value = mock_client
+        monkeypatch.setattr(llm_client, "LLM_MAX_RETRIES", 1)
+        monkeypatch.setattr(llm_client, "_retry_delay", lambda attempt, exc=None: 0)
 
-        result = call_llm("prompt", "system")
-        assert result == ""
+        with pytest.raises(RuntimeError, match="empty answer"):
+            call_llm("prompt", "system")
+        assert mock_client.chat.completions.create.call_count == 2
+
+    @patch("agents.llm_client._get_client")
+    def test_deepseek_thinking_is_off_unless_the_caller_set_it(self, mock_get_client):
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = _mock_chat_response("ok")
+        mock_get_client.return_value = mock_client
+
+        call_llm("prompt", "system", model="deepseek-flash")
+        assert mock_client.chat.completions.create.call_args.kwargs["extra_body"] == {
+            "thinking": {"type": "disabled"}
+        }
+
+        set_call_extra_body({"thinking": {"type": "enabled"}})
+        try:
+            call_llm("prompt", "system", model="deepseek-flash")
+            assert mock_client.chat.completions.create.call_args.kwargs["extra_body"] == {
+                "thinking": {"type": "enabled"}
+            }
+        finally:
+            set_call_extra_body(None)
+
+    @patch("agents.llm_client._get_client")
+    def test_analyst_can_request_high_thinking_effort(self, mock_get_client):
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = _mock_chat_response("thesis")
+        mock_get_client.return_value = mock_client
+
+        call_llm(
+            "prompt",
+            "system",
+            model="deepseek-flash",
+            thinking_effort="high",
+            max_tokens=4096,
+        )
+        kwargs = mock_client.chat.completions.create.call_args.kwargs
+        assert kwargs["reasoning_effort"] == "high"
+        assert kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
+        assert kwargs["max_tokens"] >= 16000
+        assert kwargs["timeout"] == llm_client.HIGH_THINKING_TIMEOUT
+
+    @patch("agents.llm_client._get_client")
+    def test_spend_reporter_sees_the_running_total(self, mock_get_client):
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = _mock_chat_response("ok")
+        mock_get_client.return_value = mock_client
+        seen: list[tuple[int, int, str]] = []
+        llm_client.reset_token_meter()
+        set_spend_reporter(lambda prompt, completion, model: seen.append((prompt, completion, model)))
+        try:
+            call_llm("prompt", "system", model="deepseek-flash")
+        finally:
+            set_spend_reporter(None)
+        assert seen == [(100, 50, "deepseek-flash")]
+
+    def test_slot_wait_does_not_fail_the_run(self, monkeypatch):
+        """Waiting for a slot is visible and does not raise after the old 90s cap."""
+        seen: list[bool] = []
+
+        class BusyThenFree:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def acquire(self, timeout: float) -> bool:
+                self.calls += 1
+                return self.calls >= 3
+
+            def release(self) -> None:
+                pass
+
+        monkeypatch.setattr(llm_client, "_llm_slots", BusyThenFree())
+        monkeypatch.setattr(llm_client, "LLM_SLOT_WAIT_SECONDS", 0)
+        llm_client.set_slot_wait_reporter(seen.append)
+        try:
+            with llm_client._llm_slot("deepseek-flash"):
+                pass
+        finally:
+            llm_client.set_slot_wait_reporter(None)
+        assert seen == [True, False]
 
     @patch("agents.llm_client._get_client")
     def test_uses_global_llm_slot(self, mock_get_client, monkeypatch):
@@ -84,6 +172,15 @@ class TestCallLLM:
 
         assert result == "slot response"
         assert events == ["acquire:1.0", "release"]
+
+
+def test_deepseek_default_concurrency_is_wide():
+    from config.settings import default_llm_max_concurrency
+
+    assert default_llm_max_concurrency("deepseek", "deepseek-flash", "deepseek-flash") == 24
+    assert default_llm_max_concurrency("openrouter", "deepseek/deepseek-v4-flash", "deepseek-flash") == 24
+    assert default_llm_max_concurrency("ollama", "llama", "llama") == 1
+    assert default_llm_max_concurrency("openrouter", "openai/gpt-4o", "openai/gpt-4o-mini") == 3
 
 
 class TestCallLLMFast:

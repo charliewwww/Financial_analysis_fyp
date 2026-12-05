@@ -49,6 +49,7 @@ import {
 import { useOvernight, OVERNIGHT_DEFAULT_CYCLE_DELAY_MS } from "@/components/overnight/OvernightContext";
 import { sortAgents } from "@/lib/agent-catalog";
 import { useMarket, marketForTicker } from "@/lib/market-context";
+import { HorizonCard } from "@/components/HorizonCalls";
 import { SectorPulse } from "@/components/SectorPulse";
 import {
   PIPELINE_STAGES,
@@ -63,6 +64,7 @@ import {
   type PipelineStageId,
 } from "@/lib/pipeline-progress";
 import { PipelineTopology, type TopologyNodeState } from "@/components/PipelineTopology";
+import { formatBatchSpend, formatLiveSpend } from "@/lib/token-cost";
 import {
   buildTickerTrustSummary,
   consensusLabel,
@@ -642,6 +644,7 @@ function ChiefVerdictPanel({ ticker, totalAgents }: { ticker: string; totalAgent
 
       {data ? (
         <div className="mt-5 space-y-4">
+          <HorizonCard horizons={data.horizons} title="House call by horizon" />
           <div className="flex flex-wrap items-center gap-2">
             <Pill variant={actionVariant} className="text-sm">{data.action}</Pill>
             <Pill variant="gray">conviction {data.conviction}/5</Pill>
@@ -1094,7 +1097,12 @@ function ProgressPanel({
         <MetricChip label="Current node" value={runProgress.currentStageLabel} sub={runProgress.currentStageDetail} className="min-w-full" />
         <MetricChip label="ETA" value={runProgress.etaLabel} sub={runProgress.etaDetail} className="min-w-full" />
         <MetricChip label="Reports ready" value={`${runProgress.reportsReady}/${runProgress.total}`} sub="published signal cards" className="min-w-full" />
-        <MetricChip label="Sync" value={isSyncing ? "Polling" : "Current"} sub="3s backend status refresh" className="min-w-full" />
+        <MetricChip
+          label="API cost"
+          value={formatBatchSpend(runs ?? []).label}
+          sub={isSyncing ? "Refreshing usage" : formatBatchSpend(runs ?? []).detail}
+          className="min-w-full"
+        />
       </div>
 
       <div className="h-2 overflow-hidden rounded-full bg-muted">
@@ -1150,6 +1158,9 @@ function ProgressPanel({
               </div>
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
                 <span>{issue?.title ?? stage?.output ?? "Waiting for backend tracker"}</span>
+                <span className="font-medium tabular-nums" style={{ color: "var(--al-gold)" }}>
+                  {run ? formatLiveSpend(run).label : "Pending"}
+                </span>
                 <span>{run ? runTimingLabel(run) : "Queued"}</span>
               </div>
             </article>
@@ -1820,7 +1831,11 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
           <div className="al-eyebrow">Evidence-gated stock view</div>
           <h1 className="text-3xl md:text-4xl">Stocks</h1>
           <p className="mt-2 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            Start with one ticker. MarketPulse shows the market read, the analyst split, and what evidence is still missing before a soft recommendation is allowed.
+            Start with one ticker. MarketPulse shows the market read, the analyst split, and what evidence is still missing before a soft recommendation is allowed.{" "}
+            <Link href="/list" className="font-semibold underline underline-offset-2" style={{ color: "var(--al-gold)" }}>
+              Open the full list
+            </Link>
+            .
           </p>
         </div>
 
@@ -2189,6 +2204,10 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
         ) : (
           <>
             {/* 3 — Decision read */}
+            <HorizonCard
+              horizons={liveCards.find((card) => card.horizons)?.horizons}
+              title="Analyst call by horizon"
+            />
             <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
               <VerdictPanel ticker={visibleTicker} mode={decisionMode} setMode={setDecisionMode} trust={trust} liveCards={liveCards} totalAgents={agentItems.length} />
             </div>

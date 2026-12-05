@@ -7,11 +7,18 @@ simple. The frontend calls them lazily from the Accuracy → "Ablation" tab.
 from __future__ import annotations
 
 from dataclasses import asdict, is_dataclass
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.core.auth import CurrentUser
+from app.db.engine import get_db
 from app.pipeline import runner as _runner  # noqa: F401 — sys.path patch
+from app.services import accuracy_resolver, prediction_resolver
+from app.services.performance import build_performance
+
+DB = Annotated[AsyncConnection, Depends(get_db)]
 
 router = APIRouter(tags=["evaluations"])
 
@@ -56,3 +63,45 @@ async def get_detailed_accuracy() -> dict:
         ) from exc
     stats = get_prediction_stats()
     return _to_dict(stats)
+
+
+@router.get(
+    "/evaluations/performance",
+    summary="Hit rate, calibration and a paper portfolio of followed calls",
+)
+async def get_performance(
+    db: DB,
+    user: CurrentUser,
+    market: str | None = Query(default=None, description="us | hk"),
+    source: str = Query(default="all", description="all | analyst | house"),
+    agent: str | None = Query(default=None),
+    date_from: str | None = Query(default=None, description="YYYY-MM-DD"),
+    date_to: str | None = Query(default=None, description="YYYY-MM-DD"),
+    horizon: str | None = Query(default="all", description="5 | 63 | 252 | all"),
+) -> dict[str, Any]:
+    return await build_performance(
+        db,
+        user_email=user,
+        market=market,
+        source=source,
+        agent=agent,
+        date_from=date_from,
+        date_to=date_to,
+        horizon=horizon,
+    )
+
+
+@router.post(
+    "/evaluations/resolve",
+    summary="Score due calls against the close 5 trading days later",
+)
+async def resolve_now(db: DB, user: CurrentUser) -> dict[str, Any]:
+    """Backfill missing directions, then score predictions and house verdicts."""
+    del user  # auth gate; resolution itself is global for this local desk
+    predictions_resolved = await prediction_resolver.resolve_predictions(db)
+    verdicts = await accuracy_resolver.run_resolution(db)
+    return {
+        "predictions_resolved": predictions_resolved,
+        "verdicts_resolved": int(verdicts.get("resolved", 0)),
+        "lessons_updated": bool(verdicts.get("lessons_updated", False)),
+    }

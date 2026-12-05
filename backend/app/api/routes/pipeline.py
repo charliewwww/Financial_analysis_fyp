@@ -27,8 +27,10 @@ from datetime import datetime, timezone
 from typing import AsyncGenerator
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from typing import Annotated
 
@@ -643,3 +645,213 @@ async def stream_run(run_id: str, db: DB, user: CurrentUser) -> EventSourceRespo
             runner.drop_queue(run_id)
 
     return EventSourceResponse(_live_stream())
+
+
+class BatchCreateRequest(BaseModel):
+    tickers: list[str] = Field(default_factory=list)
+    agent_ids: list[int] | None = None
+    skip_if_recent_hours: int = Field(default=12, ge=0, le=168)
+    cost_per_run: float | None = None
+    api_key: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    dry_run: bool = False
+
+
+def _batch_view(record: dict) -> dict:
+    return {
+        "id": record.get("id"),
+        "status": record.get("status"),
+        "stock_count": record.get("stock_count") or 0,
+        "done_count": record.get("done_count") or 0,
+        "failed_count": record.get("failed_count") or 0,
+        "skipped_count": record.get("skipped_count") or 0,
+        "eta_seconds": record.get("eta_seconds"),
+        "spend_usd": record.get("spend_usd"),
+        "preflight": record.get("preflight") or {},
+        "digest": record.get("digest") or [],
+        "failures": record.get("failures") or [],
+        "items": record.get("items") or [],
+    }
+
+
+async def _execute_batch(batch_id: str, user: str, body: dict) -> None:
+    """Launch queued stocks eight at a time. Does not apply the daily quota."""
+    from app.db.engine import get_engine
+    from app.services import batches as batch_svc
+
+    async with get_engine().begin() as conn:
+        record = await batch_svc.get_batch(conn, batch_id)
+        agents = await _resolve_fanout_agents(conn, body.get("agent_ids"), user)
+    queued = [item for item in (record.get("items") or []) if item.get("status") == "queued"]
+
+    async def cancelled() -> bool:
+        async with get_engine().begin() as conn:
+            return await batch_svc.cancel_requested(conn, batch_id)
+
+    async def work(item: dict) -> None:
+        ticker = str(item["ticker"])
+        if await cancelled():
+            async with get_engine().begin() as conn:
+                await batch_svc.mark_item(conn, batch_id, ticker, status="cancelled", error="Cancelled before start")
+            return
+        try:
+            async with get_engine().begin() as conn:
+                sector_id = _infer_sector_id(ticker) or "general"
+                await batch_svc.mark_item(conn, batch_id, ticker, status="running")
+                result = await _launch_agent_fanout(
+                    db=conn,
+                    user=user,
+                    ticker=ticker,
+                    sector_id=sector_id,
+                    agents=agents,
+                    dry_run=bool(body.get("dry_run")),
+                    max_fetch_retries=1,
+                    max_validation_retries=1,
+                    model_override=str(body.get("model") or ""),
+                    llm_api_key=str(body.get("api_key") or ""),
+                    llm_base_url=str(body.get("base_url") or ""),
+                    llm_model=str(body.get("model") or ""),
+                )
+            run_ids = [run.run_id for run in result.runs]
+            horizons = await _horizons_after_runs(run_ids)
+            async with get_engine().begin() as conn:
+                await batch_svc.mark_item(
+                    conn, batch_id, ticker, status="completed", run_ids=run_ids, horizons=horizons,
+                )
+        except Exception as exc:
+            async with get_engine().begin() as conn:
+                await batch_svc.mark_item(
+                    conn, batch_id, ticker, status="failed", error=str(exc)[:300],
+                )
+
+    await batch_svc.run_bounded(queued, work, limit=batch_svc.STOCKS_AT_A_TIME, cancelled=cancelled)
+    async with get_engine().begin() as conn:
+        latest = await batch_svc.get_batch(conn, batch_id)
+        previous = await batch_svc.previous_stances(conn, user, batch_id)
+        current = {
+            item["ticker"]: item["horizons"]
+            for item in latest.get("items") or []
+            if item.get("horizons")
+        }
+        digest = batch_svc.stance_changes(previous, current)
+        status_name = "cancelled" if await batch_svc.cancel_requested(conn, batch_id) else "completed"
+        await batch_svc.refresh_counts(conn, batch_id, status=status_name, digest=digest)
+
+
+async def _horizons_after_runs(run_ids: list[str]) -> dict:
+    """Read S/M/L stances once the runs leave the queue. Empty when they are still going."""
+    if not run_ids:
+        return {}
+    from app.db.engine import get_engine
+
+    deadline = asyncio.get_event_loop().time() + 20 * 60
+    status_sql = text(
+        "SELECT status FROM pipeline_runs WHERE run_id IN :ids"
+    ).bindparams(bindparam("ids", expanding=True))
+    while True:
+        async with get_engine().begin() as conn:
+            rows = (await conn.execute(status_sql, {"ids": run_ids})).mappings().all()
+        pending = [row for row in rows if row["status"] in {"pending", "running"}]
+        if not pending or asyncio.get_event_loop().time() >= deadline:
+            break
+        await asyncio.sleep(5)
+    card_sql = text(
+        "SELECT raw_pipeline_state FROM signal_cards WHERE run_id = :run_id ORDER BY id DESC LIMIT 1"
+    )
+    async with get_engine().begin() as conn:
+        for run_id in run_ids:
+            raw = (await conn.execute(card_sql, {"run_id": run_id})).scalar()
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except json.JSONDecodeError:
+                    raw = None
+            if isinstance(raw, dict) and raw.get("horizons"):
+                return raw["horizons"]
+    return {}
+
+
+@router.post("/batches/preview", summary="Time and cost before a batch, without starting it")
+async def preview_batch(body: BatchCreateRequest, user: CurrentUser) -> dict:
+    del user
+    analysts = len(body.agent_ids or []) or 4
+    stocks = len({t.strip().upper() for t in body.tickers if t.strip()})
+    return batch_preflight(stocks, analysts, body.cost_per_run)
+
+
+def batch_preflight(stocks: int, analysts: int, cost_per_run: float | None) -> dict:
+    from app.services.batches import preflight
+
+    return preflight(stocks, analysts, cost_per_run=cost_per_run)
+
+
+@router.post("/batches", status_code=status.HTTP_202_ACCEPTED, summary="Scan many stocks on the server")
+async def create_pipeline_batch(
+    body: BatchCreateRequest,
+    user: CurrentUser,
+    background: BackgroundTasks,
+) -> dict:
+    """Start a batch. This path does not call the daily quota or the 60-run cap."""
+    from app.db.engine import get_engine
+    from app.services.batches import create_batch
+
+    if not body.tickers:
+        raise HTTPException(status_code=400, detail="Choose at least one stock.")
+    async with get_engine().begin() as conn:
+        record = await create_batch(
+            conn,
+            user_email=user,
+            tickers=body.tickers,
+            agent_ids=body.agent_ids or [],
+            skip_hours=body.skip_if_recent_hours,
+            cost_per_run=body.cost_per_run,
+        )
+    background.add_task(_execute_batch, record["id"], user, body.model_dump())
+    return _batch_view(record)
+
+
+@router.get("/batches/{batch_id}", summary="Batch progress, failures, spend and digest")
+async def get_pipeline_batch(batch_id: str, user: CurrentUser) -> dict:
+    from app.db.engine import get_engine
+    from app.services.batches import get_batch
+
+    del user
+    async with get_engine().begin() as conn:
+        record = await get_batch(conn, batch_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Batch not found.")
+    return _batch_view(record)
+
+
+@router.post("/batches/{batch_id}/cancel", summary="Stop stocks that have not started")
+async def cancel_pipeline_batch(batch_id: str, user: CurrentUser) -> dict:
+    from app.db.engine import get_engine
+    from app.services.batches import get_batch, request_cancel
+
+    del user
+    async with get_engine().begin() as conn:
+        await request_cancel(conn, batch_id)
+        record = await get_batch(conn, batch_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Batch not found.")
+    return _batch_view(record)
+
+
+@router.post("/batches/{batch_id}/retry", summary="Queue the failed stocks again")
+async def retry_pipeline_batch(
+    batch_id: str,
+    user: CurrentUser,
+    background: BackgroundTasks,
+    body: BatchCreateRequest | None = None,
+) -> dict:
+    from app.db.engine import get_engine
+    from app.services.batches import get_batch, retry_failed
+
+    async with get_engine().begin() as conn:
+        await retry_failed(conn, batch_id)
+        record = await get_batch(conn, batch_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Batch not found.")
+    background.add_task(_execute_batch, batch_id, user, (body.model_dump() if body else {}))
+    return _batch_view(record)

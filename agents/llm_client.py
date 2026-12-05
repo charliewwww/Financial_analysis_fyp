@@ -17,6 +17,7 @@ Observability:
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time as _time
 import random as _random
@@ -40,12 +41,31 @@ else:
 
 logger = logging.getLogger(__name__)
 
-# Timeout for LLM calls (seconds). Free-tier reasoning models can be slow.
-LLM_TIMEOUT = 180  # 3 minutes max per call
+# One model call. Fast steps (summary, coverage) stay inside this.
+# The analyst step uses a longer ceiling because high thinking effort
+# writes a chain of thought before the answer.
+LLM_TIMEOUT = 120
+HIGH_THINKING_TIMEOUT = 300
+# High effort counts reasoning tokens against max_tokens. 4k is not enough
+# for the thought plus the write-up, and an empty answer is what that looks like.
+HIGH_THINKING_MIN_TOKENS = 16000
+# Kept so older logs and tests can still read it. Waiting for a slot does not
+# stop the run after this many seconds. The 20-minute stale-run reaper is the
+# backstop when a call never gets a slot.
+LLM_SLOT_WAIT_SECONDS = float(os.getenv("LLM_SLOT_WAIT_SECONDS", "90"))
+_MAX_RETRY_DELAY = 20.0
 
 # Global provider/GPU gate. Pipeline workers may be high so sector jobs can
 # queue in the background, but actual inference must respect the bottleneck.
 _llm_slots = threading.BoundedSemaphore(LLM_MAX_CONCURRENCY)
+
+_STAGE_COUNTERS = (
+    "slot_wait_ms",
+    "prompt_tokens",
+    "completion_tokens",
+    "reasoning_tokens",
+    "retries",
+)
 
 
 # ── Graceful cancellation ──────────────────────────────────────────
@@ -83,20 +103,77 @@ def _check_cancelled():
         raise PipelineCancelled("Pipeline cancelled by user")
 
 
+def begin_stage_meter() -> None:
+    """Start a per-node tally of slot wait, tokens, retries and finish reason."""
+    _call_opts.stage = {name: 0 for name in _STAGE_COUNTERS}
+    _call_opts.stage.update({
+        "model": "",
+        "thinking_effort": "",
+        "finish_reason": "",
+        "outcome": "ok",
+        "error_class": "",
+    })
+
+
+def stage_meter() -> dict:
+    stage = getattr(_call_opts, "stage", None)
+    return dict(stage) if isinstance(stage, dict) else {}
+
+
+def _stage_add(**kwargs) -> None:
+    stage = getattr(_call_opts, "stage", None)
+    if not isinstance(stage, dict):
+        return
+    for key, value in kwargs.items():
+        if key in _STAGE_COUNTERS:
+            stage[key] = int(stage.get(key) or 0) + int(value or 0)
+        elif value not in (None, ""):
+            stage[key] = value
+
+
+def set_slot_wait_reporter(reporter) -> None:
+    """Call reporter(True) when this thread starts waiting, reporter(False) when it gets a slot."""
+    _call_opts.slot_reporter = reporter
+
+
+def _report_slot_wait(waiting: bool) -> None:
+    reporter = getattr(_call_opts, "slot_reporter", None)
+    if reporter is None:
+        return
+    try:
+        reporter(waiting)
+    except Exception:
+        logger.debug("Slot-wait reporter failed", exc_info=True)
+
+
 @contextmanager
 def _llm_slot(model: str):
-    """Wait for one provider/GPU inference slot, with cancellation checks."""
-    waited = False
-    while not _llm_slots.acquire(timeout=1.0):
-        waited = True
+    """Wait for one provider slot. Waiting is visible and does not fail the run.
+
+    A high-thinking call can hold a slot for minutes. The fourth analyst used
+    to die at 90 seconds. Cancellation still interrupts the wait. A run that
+    never gets a slot is stopped by the 20-minute stale-run reaper, not here.
+    """
+    start = _time.monotonic()
+    announced = False
+    while True:
         _check_cancelled()
-        logger.info(
-            "Waiting for LLM slot (%s max concurrent calls via %s)...",
-            LLM_MAX_CONCURRENCY,
-            LLM_PROVIDER,
-        )
-    if waited:
-        logger.info("Acquired LLM slot for %s", model)
+        if _llm_slots.acquire(timeout=1.0):
+            break
+        if not announced:
+            announced = True
+            _report_slot_wait(True)
+            logger.info(
+                "Waiting for LLM slot (%s max concurrent calls via %s)...",
+                LLM_MAX_CONCURRENCY,
+                LLM_PROVIDER,
+            )
+    waited_ms = int((_time.monotonic() - start) * 1000)
+    if announced:
+        _report_slot_wait(False)
+    if waited_ms:
+        _stage_add(slot_wait_ms=waited_ms)
+        logger.info("Acquired LLM slot for %s after %dms", model, waited_ms)
     try:
         yield
     finally:
@@ -229,11 +306,10 @@ def _forced_model() -> str | None:
     return creds.model if creds else None
 
 
-# ── Per-thread call instrumentation (used by the backtest) ────────
-# Lets a caller (a) inject provider-specific create() options such as
-# DeepSeek's {"thinking": {"type": "disabled"}} and (b) meter token usage
-# across a batch of calls. Both are thread-local and default to inert, so
-# normal pipeline / live runs are completely unaffected.
+# ── Per-thread call instrumentation ───────────────────────────────
+# A caller can still inject provider options. Live DeepSeek calls disable
+# thinking unless that caller already set an extra body. Token totals can
+# be reported as each call returns so the run screen shows a price.
 _call_opts = threading.local()
 
 
@@ -245,6 +321,40 @@ def get_call_extra_body() -> dict | None:
     return getattr(_call_opts, "extra_body", None)
 
 
+def model_call_options(model: str | None, thinking_effort: str | None = None) -> dict:
+    """Provider options for one chat completion.
+
+    A caller that set an extra body (the backtest turns thinking off) wins.
+    Otherwise DeepSeek thinking stays off, unless this call asks for an effort.
+    ``high`` is the analyst step. Summaries stay off so they stay fast.
+    """
+    caller = get_call_extra_body()
+    if caller:
+        return {"extra_body": caller}
+    if "deepseek" not in (model or "").lower():
+        return {}
+    if thinking_effort in ("low", "high", "max"):
+        return {
+            "reasoning_effort": thinking_effort,
+            "extra_body": {"thinking": {"type": "enabled"}},
+        }
+    return {"extra_body": {"thinking": {"type": "disabled"}}}
+
+
+def _thinking_enabled(options: dict) -> bool:
+    body = options.get("extra_body") or {}
+    thinking = body.get("thinking") if isinstance(body, dict) else None
+    return isinstance(thinking, dict) and thinking.get("type") == "enabled"
+
+
+def set_spend_reporter(reporter) -> None:
+    """Call reporter(prompt_tokens, completion_tokens, model) after each call.
+
+    The reporter is thread-local. Pass None to clear it when the run ends.
+    """
+    _call_opts.reporter = reporter
+
+
 def reset_token_meter() -> None:
     _call_opts.prompt_tokens = 0
     _call_opts.completion_tokens = 0
@@ -253,10 +363,30 @@ def reset_token_meter() -> None:
 def add_to_token_meter(prompt_tokens: int, completion_tokens: int) -> None:
     _call_opts.prompt_tokens = getattr(_call_opts, "prompt_tokens", 0) + (prompt_tokens or 0)
     _call_opts.completion_tokens = getattr(_call_opts, "completion_tokens", 0) + (completion_tokens or 0)
+    reporter = getattr(_call_opts, "reporter", None)
+    if reporter is None:
+        return
+    try:
+        reporter(
+            getattr(_call_opts, "prompt_tokens", 0),
+            getattr(_call_opts, "completion_tokens", 0),
+            get_last_model(),
+        )
+    except Exception:
+        logger.debug("Token spend reporter failed", exc_info=True)
+
+
+def remember_model(model: str | None) -> None:
+    if model:
+        _call_opts.last_model = model
 
 
 def get_token_meter() -> tuple[int, int]:
     return getattr(_call_opts, "prompt_tokens", 0), getattr(_call_opts, "completion_tokens", 0)
+
+
+def get_last_model() -> str:
+    return str(getattr(_call_opts, "last_model", "") or "")
 
 
 
@@ -267,12 +397,14 @@ _RETRYABLE_ERRORS = (
     "rate limit",         # space-separated variant
     "429",                # HTTP 429 status code in error string
     "timeout",
+    "timed out",
     "502",
     "503",
     "504",
     "overloaded",
     "connection",
     "empty choices",
+    "empty answer",
     "has no len",
     "expecting value",    # malformed JSON from API (transient)
     "json",               # JSONDecodeError variants
@@ -298,7 +430,8 @@ def _retry_delay(attempt: int, exc: Exception | None = None) -> float:
         logger.info("Rate-limit detected — using extended backoff (base=%.0fs)", base)
     delay = base * (2 ** attempt)
     jitter = delay * 0.25 * (2 * _random.random() - 1)  # ±25%
-    return delay + jitter
+    # A rate-limit pause used to grow to a minute and look like a frozen stage.
+    return max(0.0, min(_MAX_RETRY_DELAY, delay + jitter))
 
 
 # ── Health check ──────────────────────────────────────────────────
@@ -335,23 +468,27 @@ def check_llm_health(timeout: int = 15) -> bool:
         # tokens" from the max_tokens budget before producing visible output.
         # A trivial prompt may use ~70-100 reasoning tokens, so we need
         # max_tokens >> expected content length.
+        health_kwargs: dict = dict(
+            model=FAST_MODEL,
+            messages=[{"role": "user", "content": "Reply with exactly: OK"}],
+            max_tokens=300,
+            temperature=0,
+        )
+        health_kwargs.update(model_call_options(FAST_MODEL))
         with _llm_slot(FAST_MODEL):
-            response = client.chat.completions.create(
-                model=FAST_MODEL,
-                messages=[{"role": "user", "content": "Reply with exactly: OK"}],
-                max_tokens=300,
-                temperature=0,
-            )
+            response = client.chat.completions.create(**health_kwargs)
         content = (response.choices[0].message.content or "").strip()
         if not content:
             # One retry — sometimes the model needs a nudge
+            retry_kwargs: dict = dict(
+                model=FAST_MODEL,
+                messages=[{"role": "user", "content": "Say hello"}],
+                max_tokens=500,
+                temperature=0.5,
+            )
+            retry_kwargs.update(model_call_options(FAST_MODEL))
             with _llm_slot(FAST_MODEL):
-                response = client.chat.completions.create(
-                    model=FAST_MODEL,
-                    messages=[{"role": "user", "content": "Say hello"}],
-                    max_tokens=500,
-                    temperature=0.5,
-                )
+                response = client.chat.completions.create(**retry_kwargs)
             content = (response.choices[0].message.content or "").strip()
         if not content:
             raise LLMHealthCheckError(
@@ -385,6 +522,7 @@ def call_llm(
     langfuse_name: str | None = None,
     langfuse_metadata: dict | None = None,
     langfuse_trace_id: str | None = None,
+    thinking_effort: str | None = None,
 ) -> str:
     """
     Send a prompt to the LLM and return the response text.
@@ -423,47 +561,87 @@ def call_llm(
         if langfuse_trace_id:
             lf_kwargs["trace_id"] = langfuse_trace_id
 
+    options = model_call_options(model, thinking_effort)
+    thinking_on = _thinking_enabled(options)
+    budget = max(max_tokens, HIGH_THINKING_MIN_TOKENS) if thinking_on else max_tokens
+    # Two tries when the model is thinking. More than that looks like a stuck stage.
+    max_attempts = 2 if thinking_on else LLM_MAX_RETRIES + 1
+    effort_label = thinking_effort if thinking_on else ""
+    _stage_add(model=model, thinking_effort=effort_label or "off")
+
     last_exc: Exception | None = None
-    for attempt in range(LLM_MAX_RETRIES + 1):
+    for attempt in range(max_attempts):
         _check_cancelled()  # bail out before making the API call
         try:
-            logger.info("Calling %s...%s", model, f" (retry {attempt})" if attempt else "")
+            logger.info(
+                "Calling %s%s...%s",
+                model,
+                " (thinking high)" if thinking_on else "",
+                f" (retry {attempt})" if attempt else "",
+            )
             _create_kwargs = dict(
                 model=model,
                 messages=messages,
                 temperature=temperature,
-                max_tokens=max_tokens,
+                max_tokens=budget,
                 **lf_kwargs,
+                **options,
             )
-            _extra = get_call_extra_body()
-            if _extra:
-                _create_kwargs["extra_body"] = _extra
+            if thinking_on:
+                _create_kwargs["timeout"] = HIGH_THINKING_TIMEOUT
             with _llm_slot(model):
                 response = client.chat.completions.create(**_create_kwargs)
             _check_cancelled()  # bail out if cancelled while waiting
             # Guard against None choices (some models / Langfuse wrapper)
             if not response.choices:
                 raise RuntimeError("Model returned empty choices — possibly overloaded")
-            content = response.choices[0].message.content or ""
-            # Log token usage if available
+            message = response.choices[0].message
+            content = message.content or ""
+            finish = getattr(response.choices[0], "finish_reason", None)
+            remember_model(model)
+            reasoning_tokens = 0
             if response.usage:
                 add_to_token_meter(response.usage.prompt_tokens, response.usage.completion_tokens)
                 reasoning = ""
-                if hasattr(response.usage, 'completion_tokens_details') and response.usage.completion_tokens_details:
-                    rt = getattr(response.usage.completion_tokens_details, 'reasoning_tokens', 0)
+                if hasattr(response.usage, "completion_tokens_details") and response.usage.completion_tokens_details:
+                    rt = getattr(response.usage.completion_tokens_details, "reasoning_tokens", 0) or 0
+                    reasoning_tokens = int(rt)
                     if rt:
                         reasoning = f" (reasoning: {rt})"
-                logger.info("Tokens: %d in → %d out%s", response.usage.prompt_tokens,
-                            response.usage.completion_tokens, reasoning)
+                _stage_add(
+                    prompt_tokens=response.usage.prompt_tokens or 0,
+                    completion_tokens=response.usage.completion_tokens or 0,
+                    reasoning_tokens=reasoning_tokens,
+                    finish_reason=str(finish or ""),
+                    model=model,
+                    outcome="ok",
+                )
+                logger.info(
+                    "Tokens: %d in → %d out%s",
+                    response.usage.prompt_tokens,
+                    response.usage.completion_tokens,
+                    reasoning,
+                )
+            else:
+                _stage_add(finish_reason=str(finish or ""), model=model, outcome="ok")
+            if finish in ("insufficient_system_resource", "aborted"):
+                raise RuntimeError(f"Model overloaded ({finish})")
+            if not content.strip():
+                # Reasoning used the whole budget and no answer was left.
+                if finish == "length" and budget < 32000:
+                    budget = min(32000, budget * 2)
+                raise RuntimeError("Model returned an empty answer")
             return content
         except PipelineCancelled:
             raise
         except Exception as e:
             last_exc = e
-            if attempt < LLM_MAX_RETRIES and _is_retryable(e):
+            _stage_add(outcome="error", error_class=type(e).__name__)
+            if attempt < max_attempts - 1 and _is_retryable(e):
+                _stage_add(retries=1)
                 delay = _retry_delay(attempt, e)
                 logger.warning("LLM call failed (attempt %d/%d): %s — retrying in %.1fs",
-                               attempt + 1, LLM_MAX_RETRIES + 1, e, delay)
+                               attempt + 1, max_attempts, e, delay)
                 # Interruptible sleep — wakes up if cancellation is requested
                 if _cancel_event.wait(timeout=delay):
                     raise PipelineCancelled("Pipeline cancelled during retry wait") from e
@@ -482,6 +660,7 @@ def call_llm_with_metadata(
     langfuse_name: str | None = None,
     langfuse_metadata: dict | None = None,
     langfuse_trace_id: str | None = None,
+    thinking_effort: str | None = None,
 ) -> LLMResponse:
     """
     Same as call_llm but returns a structured LLMResponse with metadata.
@@ -513,18 +692,27 @@ def call_llm_with_metadata(
         try:
             logger.info("Calling %s (%s) [with metadata]...%s", model, LLM_PROVIDER,
                         f" (retry {attempt})" if attempt else "")
+            meta_kwargs: dict = dict(
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                **lf_kwargs,
+            )
+            meta_kwargs.update(model_call_options(model, thinking_effort))
             with _llm_slot(model):
-                response = client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    **lf_kwargs,
-                )
+                response = client.chat.completions.create(**meta_kwargs)
             _check_cancelled()
+            if not response.choices:
+                raise RuntimeError("Model returned empty choices — possibly overloaded")
             content = response.choices[0].message.content or ""
+            remember_model(model)
             prompt_tokens = response.usage.prompt_tokens if response.usage else 0
             completion_tokens = response.usage.completion_tokens if response.usage else 0
+            if response.usage:
+                add_to_token_meter(prompt_tokens, completion_tokens)
+            if not content.strip():
+                raise RuntimeError("Model returned an empty answer")
             if response.usage:
                 reasoning = ""
                 if hasattr(response.usage, 'completion_tokens_details') and response.usage.completion_tokens_details:
@@ -580,4 +768,5 @@ def call_llm_fast(
         langfuse_name=langfuse_name,
         langfuse_metadata=langfuse_metadata,
         langfuse_trace_id=langfuse_trace_id,
+        thinking_effort="disabled",
     )

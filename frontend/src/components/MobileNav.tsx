@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Menu, X } from "lucide-react";
@@ -8,9 +9,13 @@ import { Menu, X } from "lucide-react";
 const NAV_LINKS = [
   { href: "/", label: "Home" },
   { href: "/tickers", label: "Stocks" },
+  { href: "/list", label: "List" },
   { href: "/supply-chain", label: "Supply Chain" },
   { href: "/agents", label: "Analysts" },
   { href: "/accuracy", label: "Track Record" },
+  { href: "/performance", label: "Performance" },
+  { href: "/spend", label: "Spend" },
+  { href: "/observability", label: "Observability" },
   { href: "/settings", label: "Settings" },
 ];
 
@@ -62,17 +67,22 @@ export function MobileNav() {
         <Menu className="size-5" aria-hidden />
       </button>
 
-      {open && (
-        <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="Navigation">
+      {open &&
+        createPortal(
+        <div className="fixed inset-0 z-[80] md:hidden" role="dialog" aria-modal="true" aria-label="Navigation">
           {/* Backdrop */}
-          <div
-            className="absolute inset-0 bg-black/40 backdrop-blur-sm"
+          <button
+            type="button"
+            aria-label="Close navigation menu"
+            className="absolute inset-0 bg-black/50"
             onClick={() => setOpen(false)}
           />
-          {/* Drawer */}
+          {/* Drawer. Portaled to body so the header's backdrop-blur does not
+              trap position:fixed and let the links spill onto the page. */}
           <nav
             id="mobile-nav-drawer"
-            className="absolute right-0 top-0 flex h-full w-72 max-w-[85vw] flex-col gap-1 border-l border-border bg-background p-4 shadow-xl"
+            className="absolute inset-y-0 right-0 flex h-dvh w-[min(18rem,86vw)] flex-col gap-1 overflow-y-auto border-l border-border p-4 shadow-2xl"
+            style={{ background: "var(--background)" }}
           >
             <div className="mb-2 flex items-center justify-between">
               <span className="font-heading font-extrabold tracking-tight text-base">
@@ -106,7 +116,8 @@ export function MobileNav() {
               );
             })}
           </nav>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

@@ -394,10 +394,36 @@ def write_report(results_a: list[dict], results_b: list[dict], stamp: str) -> Pa
 
 # ── Main ───────────────────────────────────────────────────────────
 
+def _parse_every(text: str) -> int:
+    raw = (text or "7d").strip().lower().rstrip("d")
+    try:
+        step = int(raw)
+    except ValueError:
+        step = 7
+    return max(1, step)
+
+
+def _build_cutoffs(date_from: str, date_to: str, every: str) -> list[str]:
+    from datetime import timedelta
+
+    step = _parse_every(every)
+    cursor = datetime.fromisoformat(date_from)
+    end = datetime.fromisoformat(date_to)
+    dates: list[str] = []
+    while cursor <= end:
+        dates.append(cursor.date().isoformat())
+        cursor += timedelta(days=step)
+    return dates or [date_from]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--smoke", action="store_true", help="Run a single cell to validate the machinery.")
     ap.add_argument("--skip-b", action="store_true", help="Skip Part B.")
+    ap.add_argument("--tickers", default="", help="Comma-separated tickers, e.g. NVDA,0700.HK")
+    ap.add_argument("--from", dest="date_from", default="", help="First cutoff YYYY-MM-DD")
+    ap.add_argument("--to", dest="date_to", default="", help="Last cutoff YYYY-MM-DD")
+    ap.add_argument("--every", default="7d", help="Step between cutoffs, e.g. 7d")
     args = ap.parse_args()
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -405,8 +431,14 @@ def main() -> None:
     raw_path = OUT_DIR / f"backtest_raw_{stamp}.json"
 
     models = MODELS[:1] if args.smoke else MODELS
-    tickers = TICKERS[:1] if args.smoke else TICKERS
-    cutoffs = CUTOFFS[:1] if args.smoke else CUTOFFS
+    if args.tickers.strip():
+        tickers = [(item.strip().upper(), item.strip().upper(), "custom") for item in args.tickers.split(",") if item.strip()]
+    else:
+        tickers = TICKERS[:1] if args.smoke else TICKERS
+    if args.date_from and args.date_to:
+        cutoffs = _build_cutoffs(args.date_from, args.date_to, args.every)
+    else:
+        cutoffs = CUTOFFS[:1] if args.smoke else CUTOFFS
 
     results_a: list[dict] = []
     total = len(models) * len(tickers) * len(cutoffs)

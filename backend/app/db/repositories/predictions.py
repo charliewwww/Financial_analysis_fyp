@@ -17,11 +17,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import case, func, insert, select, update
+from sqlalchemy import case, func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.db.tables import predictions, reports, signal_cards
 from app.schemas.reports import AccuracyStats, PredictionSchema
+from app.services.horizon import is_correct, neutral_band
 
 
 def _row_to_prediction(r: Any) -> PredictionSchema:
@@ -90,6 +91,13 @@ async def create_for_signal_card(
                 ai_predicted_change=row.get("ai_predicted_change"),
                 ai_reasoning=row.get("ai_reasoning"),
                 ai_risk=row.get("ai_risk"),
+                probability_up=row.get("probability_up"),
+                expected_move_pct=row.get("expected_move_pct"),
+                horizon_days=row.get("horizon_days"),
+                target_price=row.get("target_price"),
+                stop_price=row.get("stop_price"),
+                model=row.get("model"),
+                prompt_version=row.get("prompt_version"),
                 user_email=user_email,
             )
             .returning(predictions.c.id)
@@ -121,6 +129,7 @@ async def list_unchecked(db: AsyncConnection) -> list[dict]:
                 predictions.c.signal_card_id,
                 predictions.c.report_id,
                 predictions.c.ai_direction,
+                predictions.c.horizon_days,
                 source_date,
             )
             .select_from(
@@ -144,8 +153,122 @@ async def list_unchecked(db: AsyncConnection) -> list[dict]:
 
 # ── Mutations ──────────────────────────────────────────────────────
 
+async def backfill_missing_directions(db: AsyncConnection) -> int:
+    """Copy the parent signal card's direction onto predictions that have none.
+
+    Older runs saved a price without a BULLISH/BEARISH/NEUTRAL label, so the
+    track record could never score them. Only the card's own ticker is filled
+    in, so a sector write-up is not stamped onto every name in the basket.
+    """
+    result = await db.execute(
+        text(
+            """
+            UPDATE predictions
+            SET ai_direction = (
+                SELECT signal_cards.signal
+                FROM signal_cards
+                WHERE signal_cards.id = predictions.signal_card_id
+                  AND UPPER(signal_cards.ticker) = UPPER(predictions.ticker)
+                  AND signal_cards.signal IS NOT NULL
+                  AND signal_cards.signal != ''
+            )
+            WHERE (ai_direction IS NULL OR TRIM(ai_direction) = '')
+              AND signal_card_id IS NOT NULL
+              AND EXISTS (
+                SELECT 1 FROM signal_cards
+                WHERE signal_cards.id = predictions.signal_card_id
+                  AND UPPER(signal_cards.ticker) = UPPER(predictions.ticker)
+                  AND signal_cards.signal IS NOT NULL
+                  AND signal_cards.signal != ''
+              )
+            """
+        )
+    )
+    return int(result.rowcount or 0)
+
+
+async def hit_rates_by_agent(
+    db: AsyncConnection, user_email: str | None = None
+) -> dict[int, dict[str, float | int | None]]:
+    """Scored hit rate per analyst. Callers should ignore rows with a tiny n."""
+    scope = _user_scope(user_email)
+    query = (
+        select(
+            signal_cards.c.agent_id,
+            func.count(predictions.c.id).label("n"),
+            func.count(case((predictions.c.prediction_correct == True, 1))).label("correct"),  # noqa: E712
+        )
+        .select_from(
+            predictions.join(signal_cards, predictions.c.signal_card_id == signal_cards.c.id)
+        )
+        .where(predictions.c.prediction_correct.isnot(None))
+        .where(signal_cards.c.agent_id.isnot(None))
+        .group_by(signal_cards.c.agent_id)
+    )
+    if scope is not None:
+        query = query.where(scope)
+    rates: dict[int, dict[str, float | int | None]] = {}
+    for row in (await db.execute(query)).mappings().all():
+        n = int(row["n"] or 0)
+        correct = int(row["correct"] or 0)
+        rates[int(row["agent_id"])] = {
+            "n": n,
+            "correct": correct,
+            "hit_rate": round(correct / n, 4) if n else None,
+        }
+    return rates
+
+
+async def hit_rates_by_agent_horizon(
+    db: AsyncConnection, user_email: str | None = None
+) -> dict[int, dict[int, dict[str, float | int | None]]]:
+    """Scored hit rate per analyst and horizon_days."""
+    scope = _user_scope(user_email)
+    query = (
+        select(
+            signal_cards.c.agent_id,
+            predictions.c.horizon_days,
+            func.count(predictions.c.id).label("n"),
+            func.count(case((predictions.c.prediction_correct == True, 1))).label("correct"),  # noqa: E712
+        )
+        .select_from(
+            predictions.join(signal_cards, predictions.c.signal_card_id == signal_cards.c.id)
+        )
+        .where(predictions.c.prediction_correct.isnot(None))
+        .where(signal_cards.c.agent_id.isnot(None))
+        .group_by(signal_cards.c.agent_id, predictions.c.horizon_days)
+    )
+    if scope is not None:
+        query = query.where(scope)
+    rates: dict[int, dict[int, dict[str, float | int | None]]] = {}
+    for row in (await db.execute(query)).mappings().all():
+        n = int(row["n"] or 0)
+        correct = int(row["correct"] or 0)
+        days = int(row["horizon_days"] or 5)
+        rates.setdefault(int(row["agent_id"]), {})[days] = {
+            "n": n,
+            "correct": correct,
+            "hit_rate": round(correct / n, 4) if n else None,
+        }
+    return rates
+
+
+_OUTCOME_FIELDS = (
+    "benchmark_ticker",
+    "benchmark_return_5d",
+    "excess_return_5d",
+    "realized_vol_5d",
+    "horizon_days",
+    "resolution_status",
+)
+
+
 async def update_actual_price(
-    db: AsyncConnection, prediction_id: int, actual_price: float
+    db: AsyncConnection,
+    prediction_id: int,
+    actual_price: float,
+    *,
+    extras: dict | None = None,
 ) -> None:
     """
     Record the actual price 1 week after the signal.
@@ -159,6 +282,7 @@ async def update_actual_price(
             select(
                 predictions.c.price_at_report,
                 predictions.c.ai_direction,
+                predictions.c.horizon_days,
             ).where(predictions.c.id == prediction_id)
         )
     ).mappings().first()
@@ -176,28 +300,41 @@ async def update_actual_price(
             ((actual_price - price_at_report) / price_at_report) * 100, 2
         )
 
-    # Directional accuracy: did the AI call the direction right?
+    extra = extras or {}
+    vol = extra.get("realized_vol_5d")
+    horizon_days = extra.get("horizon_days") or row.get("horizon_days") or 5
+    try:
+        horizon_days = int(horizon_days)
+    except (TypeError, ValueError):
+        horizon_days = 5
+    band = neutral_band(vol if isinstance(vol, (int, float)) else None, horizon_days)
     prediction_correct: bool | None = None
     if ai_direction and actual_change is not None:
-        direction_upper = ai_direction.upper()
-        if direction_upper == "BULLISH" and actual_change > 0:
-            prediction_correct = True
-        elif direction_upper == "BEARISH" and actual_change < 0:
-            prediction_correct = True
-        elif direction_upper == "NEUTRAL" and abs(actual_change) < 2:
-            prediction_correct = True
-        else:
-            prediction_correct = False
+        prediction_correct = is_correct(ai_direction, actual_change, band=band)
+
+    values: dict[str, Any] = {
+        "price_1w_later": actual_price,
+        "actual_change_1w": actual_change,
+        "checked_at": now,
+        "prediction_correct": prediction_correct,
+        "resolution_status": extra.get("resolution_status") or "resolved",
+    }
+    for key in _OUTCOME_FIELDS:
+        if key == "resolution_status":
+            continue
+        if extra.get(key) is not None:
+            values[key] = extra[key]
+    if (
+        values.get("excess_return_5d") is None
+        and actual_change is not None
+        and isinstance(extra.get("benchmark_return_5d"), (int, float))
+    ):
+        values["excess_return_5d"] = round(actual_change - float(extra["benchmark_return_5d"]), 4)
 
     await db.execute(
         update(predictions)
         .where(predictions.c.id == prediction_id)
-        .values(
-            price_1w_later=actual_price,
-            actual_change_1w=actual_change,
-            checked_at=now,
-            prediction_correct=prediction_correct,
-        )
+        .values(**values)
     )
 
 

@@ -245,6 +245,10 @@ export function currentStageLabel(run: PipelineRun | null | undefined): string {
   if (status === "pending") return "Queued";
   if (status === "completed") return "Report ready";
   if (status === "failed") return "Needs review";
+  const node = (run.current_node || "").toLowerCase();
+  if (node.includes("waiting_for_model") || node.includes("waiting for a model")) {
+    return "Waiting for a model slot";
+  }
   return currentPipelineStage(run)?.label ?? "Starting pipeline";
 }
 
@@ -273,6 +277,18 @@ export function classifyPipelineError(error: string | null | undefined): {
     return {
       title: "LLM authentication failed",
       detail: "The model provider rejected the request. Check the API key or switch to local Ollama, then rerun.",
+    };
+  }
+  if (
+    lower.includes("empty answer") ||
+    lower.includes("queue was full") ||
+    lower.includes("analyst step stopped") ||
+    lower.includes("sat on one stage") ||
+    lower.includes("timed out")
+  ) {
+    return {
+      title: "That stage stopped",
+      detail: sanitizeError(error),
     };
   }
   if (lower.includes("validation failed")) {

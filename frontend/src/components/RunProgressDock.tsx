@@ -10,7 +10,7 @@
  */
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2, CheckCircle2, AlertCircle, Minus, ArrowRight } from "lucide-react";
 import { fetchRuns } from "@/lib/api";
@@ -21,6 +21,7 @@ import {
   estimateRemainingSeconds,
   formatDuration,
 } from "@/lib/pipeline-progress";
+import { formatBatchSpend, formatLiveSpend } from "@/lib/token-cost";
 
 // The dock polls the lightweight list endpoint (RunSummary), but the
 // pipeline-progress helpers reason over the richer PipelineRun shape. A
@@ -60,6 +61,7 @@ export function RunProgressDock() {
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
   const [minimized, setMinimized] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const stageSeen = useRef(new Map<string, { node: string; at: number }>());
 
   const runs = useQuery({
     queryKey: ["runs", "dock"],
@@ -132,6 +134,18 @@ export function RunProgressDock() {
         ? `~${formatDuration(remainingSeconds)} left`
         : "Estimating finish"
       : null;
+  const batchSpend = formatBatchSpend(visible);
+  const costLabel = batchSpend.hasUsage ? `est. ${batchSpend.label}` : running > 0 ? "cost pending" : null;
+
+  function stageSeconds(run: RunSummary): number | null {
+    if (run.status !== "running" || !run.current_node) return null;
+    const prev = stageSeen.current.get(run.run_id);
+    if (!prev || prev.node !== run.current_node) {
+      stageSeen.current.set(run.run_id, { node: run.current_node, at: now });
+      return 0;
+    }
+    return Math.max(0, Math.floor((now - prev.at) / 1000));
+  }
 
   const headline =
     running > 0
@@ -196,6 +210,11 @@ export function RunProgressDock() {
             {etaLabel}
           </span>
         )}
+        {costLabel && (
+          <span className="text-[10px] font-semibold tabular-nums" style={{ color: "var(--al-gold)" }}>
+            {costLabel}
+          </span>
+        )}
         <button
           type="button"
           onClick={() => setMinimized(true)}
@@ -220,6 +239,8 @@ export function RunProgressDock() {
 
         <ul className="max-h-40 space-y-1 overflow-y-auto">
           {visible.slice(0, 6).map((run) => {
+            const spend = formatLiveSpend(run);
+            const onStage = stageSeconds(run);
             const label = (
               <>
                 <span
@@ -231,13 +252,17 @@ export function RunProgressDock() {
                 <span className="truncate text-muted-foreground">
                   {run.agent_name ?? "Analyst"}
                   {run.status === "running" && run.current_node ? ` · ${run.current_node}` : ""}
+                  {onStage != null ? ` · ${formatDuration(onStage)}` : ""}
                   {run.status === "failed" ? " · failed" : ""}
                   {run.status === "completed" ? " · ready" : ""}
+                </span>
+                <span className="ml-auto shrink-0 tabular-nums font-medium" style={{ color: "var(--al-gold)" }}>
+                  {spend.hasUsage ? spend.label : run.status === "running" ? "…" : ""}
                 </span>
               </>
             );
             return (
-              <li key={run.run_id} className="text-[11px]">
+              <li key={run.run_id} className="text-[11px]" title={run.error ?? spend.detail}>
                 {run.status === "completed" && run.signal_card_id != null ? (
                   <Link
                     href={`/signals/${run.signal_card_id}`}

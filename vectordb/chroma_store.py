@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -174,12 +175,21 @@ def ingest_articles(
         if len(doc.strip()) < 20:
             continue  # Skip empty articles
 
+        tag = ""
+        if hasattr(article, "relevance_tag"):
+            tag = getattr(article, "relevance_tag", "") or ""
+        elif isinstance(article, dict):
+            tag = article.get("relevance") or article.get("relevance_tag") or ""
+        ticker_match = re.search(r"ticker(?:-search)?:([A-Za-z0-9.\-]+)", str(tag))
+        ticker = ticker_match.group(1).upper() if ticker_match else ""
         meta = {
             "source": source[:100],
             "published": published[:20],
             "sector_id": sector_id,
             "run_id": run_id,
             "link": link[:500],
+            "title": (title or "")[:180],
+            "ticker": ticker,
             "ingested_at": datetime.now(timezone.utc).isoformat()[:19],
             "doc_type": "news",
         }
@@ -315,11 +325,25 @@ def ingest_analysis(
 # QUERY: Retrieve relevant historical context
 # ═══════════════════════════════════════════════════════════════════
 
+def _ingested_within_hours(meta: dict, hours: float) -> bool:
+    raw = str((meta or {}).get("ingested_at") or "")
+    if not raw:
+        return False
+    try:
+        stamp = datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - stamp).total_seconds() < hours * 3600
+
+
 def query_relevant_context(
     sector_id: str,
     query_texts: list[str],
     exclude_run_id: str | None = None,
     n_results: int = DEFAULT_N_RESULTS,
+    tickers: list[str] | None = None,
 ) -> dict:
     """
     Query all collections for context relevant to the current analysis.
@@ -350,8 +374,10 @@ def query_relevant_context(
         "query_time_seconds": 0.0,
     }
 
-    # Build the where filter for sector
-    where_filter = {"sector_id": sector_id}
+    # Query by ticker. A named sector is used only when no ticker was given.
+    # "general" is not a sector filter — it used to mix other companies in.
+    where_filter = retrieval_where(sector_id, tickers)
+    wanted = [str(t).upper() for t in (tickers or []) if t]
 
     # Query each collection
     for col_name, result_key, meta_extractor in [
@@ -364,11 +390,14 @@ def query_relevant_context(
             if collection is None or collection.count() == 0:
                 continue
 
-            query_result = collection.query(
-                query_texts=query_texts,
-                n_results=min(n_results, collection.count()),
-                where=where_filter,
-            )
+            ask = min(max(n_results * 4, n_results), collection.count())
+            query_kwargs = {
+                "query_texts": query_texts,
+                "n_results": ask,
+            }
+            if where_filter:
+                query_kwargs["where"] = where_filter
+            query_result = collection.query(**query_kwargs)
 
             # Flatten results across query texts
             seen_ids = set()
@@ -382,6 +411,10 @@ def query_relevant_context(
                     # Skip current run's own documents
                     meta = batch_metas[j] if j < len(batch_metas) else {}
                     if exclude_run_id and meta.get("run_id") == exclude_run_id:
+                        continue
+                    # Same-board analysts should not see each other's write-ups
+                    # from the last 12 hours. Older notes stay available.
+                    if result_key == "analyses" and _ingested_within_hours(meta, 12):
                         continue
 
                     # Deduplicate across queries
@@ -403,10 +436,22 @@ def query_relevant_context(
             logger.warning("ChromaDB query error on %s: %s", col_name, e)
             continue
 
-    # Sort each result list by similarity (best first)
+    # Sort each result list by similarity (best first), then drop other
+    # companies, weak matches and duplicate headlines.
+    dropped = 0
     for key in ["news", "filings", "analyses"]:
-        result[key].sort(key=lambda x: x.get("score", 0), reverse=True)
+        kept, dups = filter_retrieved_hits(result[key], tickers=wanted, kind=key)
+        result[key] = kept
+        dropped += dups
 
+    news = result["news"]
+    if news and wanted:
+        same = sum(1 for hit in news if str(hit.get("ticker") or "").upper() in set(wanted))
+        result["same_ticker_share"] = round(same / len(news), 3)
+    else:
+        result["same_ticker_share"] = None
+    result["duplicates_dropped"] = dropped
+    result["scores"] = [hit.get("score") for hit in news]
     result["total_results"] = sum(len(result[k]) for k in ["news", "filings", "analyses"])
     result["query_time_seconds"] = round(time.time() - start, 2)
 
@@ -433,7 +478,7 @@ def format_rag_context(context: dict, max_chars: int = 4000) -> str:
     analyses = context.get("analyses", [])
     if analyses:
         lines.append("\n### Previous Analysis Insights")
-        for a in analyses[:3]:  # Top 3
+        for a in analyses[:2]:  # At most two past analyses
             chunk = a.get("text", "")[:800]
             if chars_used + len(chunk) > max_chars:
                 break
@@ -543,10 +588,14 @@ def _empty_context() -> dict:
 
 
 def _extract_news_meta(text: str, meta: dict, score: float) -> dict:
+    title = meta.get("title") or (text.split("\n", 1)[0] if text else "")
     return {
         "text": text,
+        "title": title,
         "source": meta.get("source", ""),
         "published": meta.get("published", ""),
+        "link": meta.get("link", ""),
+        "ticker": meta.get("ticker", ""),
         "score": score,
     }
 
@@ -565,10 +614,142 @@ def _extract_filing_meta(text: str, meta: dict, score: float) -> dict:
 def _extract_analysis_meta(text: str, meta: dict, score: float) -> dict:
     return {
         "text": text,
+        "title": (text or "").split("\n", 1)[0][:180],
         "run_id": meta.get("run_id", ""),
+        "ticker": meta.get("ticker", ""),
+        "link": meta.get("link", ""),
         "confidence": meta.get("confidence_score", ""),
         "score": score,
     }
+
+
+_GENERAL_SECTORS = {"", "general", "unknown", "uncategorized"}
+SIMILARITY_FLOOR = 0.45
+MAX_STORED_ANALYSES = 2
+
+
+def retrieval_where(sector_id: str, tickers: list[str] | None) -> dict | None:
+    """Ticker filter first. Sector filter only for a named sector with no ticker."""
+    clean = [str(t).upper() for t in (tickers or []) if t]
+    if clean:
+        if len(clean) == 1:
+            return {"ticker": clean[0]}
+        return {"ticker": {"$in": clean}}
+    if (sector_id or "").strip().lower() in _GENERAL_SECTORS:
+        return None
+    return {"sector_id": sector_id}
+
+
+def filter_retrieved_hits(
+    hits: list[dict],
+    *,
+    tickers: list[str] | None,
+    kind: str = "news",
+    floor: float = SIMILARITY_FLOOR,
+    max_analyses: int = MAX_STORED_ANALYSES,
+) -> tuple[list[dict], int]:
+    """Keep the right ticker, drop weak scores and duplicate link or title.
+
+    Returns (kept, duplicates_dropped).
+    """
+    wanted = {str(t).upper() for t in (tickers or []) if t}
+    ordered = sorted(hits or [], key=lambda hit: float(hit.get("score") or 0), reverse=True)
+    kept: list[dict] = []
+    seen_links: set[str] = set()
+    seen_titles: set[str] = set()
+    dropped = 0
+    analyses = 0
+    for hit in ordered:
+        score = float(hit.get("score") or 0)
+        if score < floor:
+            continue
+        ticker = str(hit.get("ticker") or "").upper()
+        if wanted and ticker not in wanted:
+            continue
+        if kind == "analyses" and analyses >= max_analyses:
+            continue
+        link = str(hit.get("link") or "").strip().lower()
+        title = str(hit.get("title") or hit.get("text") or "").strip().lower()[:180]
+        if link and link in seen_links:
+            dropped += 1
+            continue
+        if title and title in seen_titles:
+            dropped += 1
+            continue
+        if link:
+            seen_links.add(link)
+        if title:
+            seen_titles.add(title)
+        if kind == "analyses":
+            analyses += 1
+        kept.append(hit)
+    return kept, dropped
+
+
+def _tickers_mentioned(text: str) -> set[str]:
+    from utils.numerical_validator import _TICKER_COMPANY_NAMES
+
+    found: set[str] = set()
+    blob = text or ""
+    upper = blob.upper()
+    for ticker, names in _TICKER_COMPANY_NAMES.items():
+        if re.search(rf"\b{re.escape(ticker)}\b", blob):
+            found.add(ticker)
+        for name in names:
+            if len(name) >= 4 and name.upper() in upper:
+                found.add(ticker)
+    return found
+
+
+def retag_general_news(path: str | None = None) -> int:
+    """Stamp a ticker on news chunks stored under sector 'general'.
+
+    A chunk is updated only when the title, or else the document, names
+    exactly one known company. The store is not deleted.
+    """
+    if not CHROMADB_AVAILABLE:
+        return 0
+    client = None
+    if path:
+        import chromadb
+
+        client = chromadb.PersistentClient(path=path)
+        try:
+            collection = client.get_collection(COL_NEWS)
+        except Exception:
+            return 0
+    else:
+        collection = _get_collection(COL_NEWS)
+    if collection is None:
+        return 0
+    try:
+        data = collection.get(where={"sector_id": "general"}, include=["documents", "metadatas"])
+    except Exception:
+        logger.warning("Could not read general news chunks for retag", exc_info=True)
+        return 0
+    ids = data.get("ids") or []
+    docs = data.get("documents") or []
+    metas = data.get("metadatas") or []
+    updated = 0
+    new_ids = []
+    new_metas = []
+    for doc_id, doc, meta in zip(ids, docs, metas):
+        meta = dict(meta or {})
+        if meta.get("ticker"):
+            continue
+        title = str(meta.get("title") or (doc or "").split("\n", 1)[0])
+        found = _tickers_mentioned(title)
+        if len(found) != 1:
+            found = _tickers_mentioned(doc or "")
+        if len(found) != 1:
+            continue
+        meta["ticker"] = next(iter(found))
+        new_ids.append(doc_id)
+        new_metas.append(meta)
+        updated += 1
+    if new_ids:
+        collection.update(ids=new_ids, metadatas=new_metas)
+    return updated
 
 
 def _split_into_chunks(

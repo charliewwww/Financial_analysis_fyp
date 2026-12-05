@@ -15,7 +15,17 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from pathlib import Path
+
 from config.settings import DATABASE_PATH
+
+
+def _stats_db_path() -> str:
+    """Prefer the FastAPI database. The legacy reports.db does not hold live cards."""
+    live = Path(__file__).resolve().parents[1] / "backend" / "dev.db"
+    if live.exists():
+        return str(live)
+    return DATABASE_PATH
 
 
 # ── Result data structures ────────────────────────────────────────
@@ -83,7 +93,7 @@ def get_prediction_stats() -> PredictionStats:
     """
     stats = PredictionStats()
 
-    conn = sqlite3.connect(DATABASE_PATH)
+    conn = sqlite3.connect(_stats_db_path())
     conn.row_factory = sqlite3.Row
 
     try:
@@ -98,9 +108,13 @@ def get_prediction_stats() -> PredictionStats:
 
         # Only predictions that have BOTH ai_direction AND were verified
         verified_rows = conn.execute(
-            """SELECT p.*, r.sector_name, r.confidence_score, r.created_at as report_date
+            """SELECT p.*,
+                      COALESCE(r.sector_name, json_extract(s.sector_context, '$.sector_name'), 'Unknown') AS sector_name,
+                      COALESCE(r.confidence_score, s.confidence) AS confidence_score,
+                      COALESCE(s.created_at, r.created_at) AS report_date
                FROM predictions p
-               JOIN reports r ON p.report_id = r.id
+               LEFT JOIN signal_cards s ON p.signal_card_id = s.id
+               LEFT JOIN reports r ON p.report_id = r.id
                WHERE p.price_1w_later IS NOT NULL
                  AND p.ai_direction IS NOT NULL
                  AND p.ai_direction != ''"""

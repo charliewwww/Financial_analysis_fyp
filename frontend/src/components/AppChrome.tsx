@@ -43,14 +43,14 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-full flex-col">
       <header className="sticky top-0 z-40 border-b border-border bg-background/80 backdrop-blur">
-        <nav className="mx-auto flex max-w-7xl items-center gap-6 px-4 py-3">
+        <nav className="mx-auto flex max-w-7xl items-center gap-2 px-3 py-2.5 sm:gap-4 sm:px-4 sm:py-3">
           <Link
             href="/"
-            className="flex items-center gap-2 mr-4"
+            className="flex min-w-0 items-center gap-2 sm:mr-2"
             aria-label="MarketPulse — Today"
           >
             <BrandMark size={24} aria-hidden />
-            <span className="font-heading font-extrabold tracking-tight text-base">
+            <span className="truncate font-heading font-extrabold tracking-tight text-base">
               MarketPulse
             </span>
           </Link>

@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.db.tables import chief_verdicts
 from app.schemas.analysis import ChiefVerdictAccuracy, ChiefVerdictRecord
+from app.services.horizon import is_correct, neutral_band
 
 
 def _user_scope(user_email: str | None):
@@ -96,8 +97,21 @@ async def create(db: AsyncConnection, values: dict[str, Any]) -> int:
     return result.scalar_one()
 
 
+async def distinct_user_emails(db: AsyncConnection) -> list[str | None]:
+    """Every owner who has a house verdict, plus the shared (NULL) lessons row."""
+    rows = (await db.execute(select(chief_verdicts.c.user_email).distinct())).all()
+    emails: list[str | None] = [row[0] for row in rows]
+    if None not in emails:
+        emails.append(None)
+    return emails
+
+
 async def update_actual_price(
-    db: AsyncConnection, verdict_id: int, actual_price: float
+    db: AsyncConnection,
+    verdict_id: int,
+    actual_price: float,
+    *,
+    extras: dict | None = None,
 ) -> None:
     """
     Record the actual price 1 week after the verdict and score it.
@@ -111,6 +125,7 @@ async def update_actual_price(
             select(
                 chief_verdicts.c.price_at_verdict,
                 chief_verdicts.c.action,
+                chief_verdicts.c.horizon_days,
             ).where(chief_verdicts.c.id == verdict_id)
         )
     ).mappings().first()
@@ -128,24 +143,48 @@ async def update_actual_price(
             ((actual_price - price_at_verdict) / price_at_verdict) * 100, 2
         )
 
+    extra = extras or {}
+    vol = extra.get("realized_vol_5d")
+    horizon_days = extra.get("horizon_days") or row.get("horizon_days") or 5
+    try:
+        horizon_days = int(horizon_days)
+    except (TypeError, ValueError):
+        horizon_days = 5
+    band = neutral_band(vol if isinstance(vol, (int, float)) else None, horizon_days)
     verdict_correct: bool | None = None
-    if actual_change is not None:
-        if action == "BUY":
-            verdict_correct = actual_change > 0
-        elif action == "SELL":
-            verdict_correct = actual_change < 0
-        else:  # HOLD
-            verdict_correct = abs(actual_change) < 2
+    status = "resolved"
+    if action == "NO_EDGE":
+        # Abstaining is not a hit. Store the move, leave the score empty.
+        status = "unscored"
+    elif actual_change is not None:
+        verdict_correct = is_correct(action, actual_change, band=band)
+
+    values: dict[str, Any] = {
+        "price_1w_later": actual_price,
+        "actual_change_1w": actual_change,
+        "checked_at": now,
+        "verdict_correct": verdict_correct,
+        "resolution_status": extra.get("resolution_status") or status,
+    }
+    for key in (
+        "benchmark_ticker",
+        "benchmark_return_5d",
+        "excess_return_5d",
+        "horizon_days",
+    ):
+        if extra.get(key) is not None:
+            values[key] = extra[key]
+    if (
+        values.get("excess_return_5d") is None
+        and actual_change is not None
+        and isinstance(extra.get("benchmark_return_5d"), (int, float))
+    ):
+        values["excess_return_5d"] = round(actual_change - float(extra["benchmark_return_5d"]), 4)
 
     await db.execute(
         update(chief_verdicts)
         .where(chief_verdicts.c.id == verdict_id)
-        .values(
-            price_1w_later=actual_price,
-            actual_change_1w=actual_change,
-            checked_at=now,
-            verdict_correct=verdict_correct,
-        )
+        .values(**values)
     )
 
 
@@ -223,11 +262,16 @@ async def get_accuracy(
     rows = (await db.execute(base)).mappings().all()
 
     total = len(rows)
-    checked = sum(1 for r in rows if r["price_1w_later"] is not None)
-    correct = sum(1 for r in rows if bool(r["verdict_correct"]))
+    scored = [
+        r for r in rows
+        if r["price_1w_later"] is not None and (r["action"] or "").upper() != "NO_EDGE"
+    ]
+    checked = len(scored)
+    correct = sum(1 for r in scored if r["verdict_correct"] in (True, 1))
     buy_calls = sum(1 for r in rows if (r["action"] or "").upper() == "BUY")
     sell_calls = sum(1 for r in rows if (r["action"] or "").upper() == "SELL")
     hold_calls = sum(1 for r in rows if (r["action"] or "").upper() == "HOLD")
+    no_edge_calls = sum(1 for r in rows if (r["action"] or "").upper() == "NO_EDGE")
     hit_rate = round(correct / checked, 4) if checked else None
 
     recent_q = select(chief_verdicts).order_by(
@@ -248,5 +292,6 @@ async def get_accuracy(
         buy_calls=buy_calls,
         sell_calls=sell_calls,
         hold_calls=hold_calls,
+        no_edge_calls=no_edge_calls,
         recent=[_row_to_record(r) for r in recent_rows],
     )

@@ -94,6 +94,7 @@ def _row_to_signal_card(r: Any) -> SignalCardSchema:
     d["llm_model"] = str(raw_state.get("llm_model") or "")
     # Legacy rows lack this flag → default True (treat their conviction as stated).
     d["conviction_stated"] = bool(raw_state.get("conviction_stated", True))
+    d["horizons"] = raw_state.get("horizons") or {}
 
     # Deserialize JSONB → typed sub-schemas
     d["numerical_claims"] = [
@@ -167,6 +168,9 @@ async def update_run_status(
     node_executions: list[dict] | None = None,
     started_at: datetime | None = None,
     finished_at: datetime | None = None,
+    llm_prompt_tokens: int | None = None,
+    llm_completion_tokens: int | None = None,
+    llm_model: str | None = None,
 ) -> None:
     """
     Update a pipeline run's status and optional metadata fields.
@@ -187,6 +191,12 @@ async def update_run_status(
         values["started_at"] = started_at
     if finished_at is not None:
         values["finished_at"] = finished_at
+    if llm_prompt_tokens is not None:
+        values["llm_prompt_tokens"] = llm_prompt_tokens
+    if llm_completion_tokens is not None:
+        values["llm_completion_tokens"] = llm_completion_tokens
+    if llm_model:
+        values["llm_model"] = llm_model
 
     stmt = update(pipeline_runs).where(pipeline_runs.c.run_id == run_id)
     if status in ("pending", "running"):
@@ -244,6 +254,9 @@ async def list_runs(
         pipeline_runs.c.current_node,
         pipeline_runs.c.error,
         pipeline_runs.c.signal_card_id,
+        pipeline_runs.c.llm_prompt_tokens,
+        pipeline_runs.c.llm_completion_tokens,
+        pipeline_runs.c.llm_model,
     ).order_by(pipeline_runs.c.created_at.desc())
 
     count_q = select(func.count()).select_from(pipeline_runs)
