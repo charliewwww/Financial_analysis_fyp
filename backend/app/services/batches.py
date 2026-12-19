@@ -1,8 +1,10 @@
 """Server-side scan of many stocks.
 
-The list used to walk one stock at a time in the browser. This queue runs
-about eight stocks at once, skips names scanned in the last 12 hours when
-asked, and does not consult the daily quota of 25 or the 60-run cap.
+Every queued stock starts. Only model calls take a slot from the LLM pool
+(24 for DeepSeek). Fetching news and prices does not. Pipelines that need a
+model call wait for a free slot. The batch does not consult the daily quota
+of 25 or the 60-run cap, and it skips names scanned in the last 12 hours
+when asked.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 from uuid import uuid4
@@ -19,9 +22,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.db.tables import pipeline_batch_items, pipeline_batches
 
+# Kept so a caller can still bound a test. A real batch passes len(items).
 STOCKS_AT_A_TIME = 8
+# Same default as config.settings for DeepSeek. Env overrides both.
+LLM_POOL = max(1, int(os.getenv("LLM_MAX_CONCURRENCY", "24")))
 SKIP_HOURS = 12
-SECONDS_PER_STOCK = 180
+# One long model call, used only to estimate the wait. Non-model work is not in this number.
+SECONDS_PER_MODEL_CALL = 90
 
 _STANCE_RANK = {"AVOID": 0, "HOLD": 1, "NO_EDGE": 1, "BUY": 2}
 _CHANGE_ORDER = {"downgrade": 0, "upgrade": 1, "change": 2, "new": 3}
@@ -31,26 +38,28 @@ def preflight(
     stock_count: int,
     analyst_count: int,
     *,
-    seconds_per_stock: int = SECONDS_PER_STOCK,
+    seconds_per_model_call: int = SECONDS_PER_MODEL_CALL,
     cost_per_run: float | None = None,
 ) -> dict[str, Any]:
     """Time and cost line before a batch starts. The batch is cap-exempt."""
     stocks = max(0, int(stock_count))
     analysts = max(0, int(analyst_count))
     runs = stocks * analysts
-    waves = math.ceil(stocks / STOCKS_AT_A_TIME) if stocks else 0
+    waves = math.ceil(runs / LLM_POOL) if runs else 0
     return {
         "stocks": stocks,
         "analysts": analysts,
         "runs": runs,
-        "eta_seconds": waves * seconds_per_stock,
+        "eta_seconds": waves * seconds_per_model_call,
         "estimated_cost_usd": None if cost_per_run is None else round(cost_per_run * runs, 4),
-        "in_flight_cap": STOCKS_AT_A_TIME,
+        "in_flight_cap": LLM_POOL,
+        "llm_pool": LLM_POOL,
         "exempt_from_daily_quota": True,
         "exempt_from_active_cap": True,
         "note": (
             "This batch does not use the daily quota of 25 or the 60 active-run cap. "
-            f"At most {STOCKS_AT_A_TIME} stocks run at once."
+            f"Up to {LLM_POOL} model calls run at once. "
+            "Fetching news and prices does not use that pool, and other pipelines wait for a free call."
         ),
     }
 
@@ -346,6 +355,18 @@ async def mark_item(
     )
 
 
+def _eta_for_queued(record: dict[str, Any], queued: int) -> int:
+    """Rough wait from the model pool. Stocks still fetching are not a wave of their own."""
+    if queued <= 0:
+        return 0
+    plan = record.get("preflight") or {}
+    try:
+        analysts = max(1, int(plan.get("analysts") or 1))
+    except (TypeError, ValueError):
+        analysts = 1
+    return math.ceil((queued * analysts) / LLM_POOL) * SECONDS_PER_MODEL_CALL
+
+
 async def refresh_counts(conn: AsyncConnection, batch_id: str, *, status: str | None = None, digest: list | None = None) -> None:
     record = await get_batch(conn, batch_id)
     items = record.get("items") or []
@@ -357,7 +378,7 @@ async def refresh_counts(conn: AsyncConnection, batch_id: str, *, status: str | 
         "done_count": done,
         "failed_count": failed,
         "skipped_count": skipped,
-        "eta_seconds": math.ceil(queued / STOCKS_AT_A_TIME) * SECONDS_PER_STOCK if queued else 0,
+        "eta_seconds": _eta_for_queued(record, queued),
     }
     if digest is not None:
         values["digest"] = json.dumps(digest)

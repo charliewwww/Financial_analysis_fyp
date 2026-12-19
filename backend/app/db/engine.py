@@ -67,14 +67,31 @@ def init_engine() -> AsyncEngine:
     db_url = _normalize_async_db_url(settings.database_url)
     is_sqlite = db_url.startswith("sqlite")
     kwargs: dict = {"echo": False}
-    if not is_sqlite:
+    if is_sqlite:
+        # Many pipelines write while they wait on the model pool.
+        kwargs["connect_args"] = {"timeout": 30}
+    else:
         kwargs.update(
             pool_size=5,
             max_overflow=10,
             pool_pre_ping=True,
         )
     _engine = create_async_engine(db_url, **kwargs)
+    if is_sqlite and ":memory:" not in db_url:
+        _enable_sqlite_wal(_engine)
     return _engine
+
+
+def _enable_sqlite_wal(engine: AsyncEngine) -> None:
+    """Let readers and writers share the file while a long scan is in flight."""
+    from sqlalchemy import event
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _pragmas(dbapi_conn, _record) -> None:
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.close()
 
 
 def get_engine() -> AsyncEngine:

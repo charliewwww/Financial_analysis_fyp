@@ -21,7 +21,7 @@ import {
   estimateRemainingSeconds,
   formatDuration,
 } from "@/lib/pipeline-progress";
-import { formatBatchSpend, formatLiveSpend } from "@/lib/token-cost";
+import { formatBatchSpend } from "@/lib/token-cost";
 
 // The dock polls the lightweight list endpoint (RunSummary), but the
 // pipeline-progress helpers reason over the richer PipelineRun shape. A
@@ -65,7 +65,7 @@ export function RunProgressDock() {
 
   const runs = useQuery({
     queryKey: ["runs", "dock"],
-    queryFn: () => fetchRuns({ page: 1, page_size: 20 }),
+    queryFn: () => fetchRuns({ page: 1, page_size: 48 }),
     retry: false,
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? [];
@@ -147,12 +147,15 @@ export function RunProgressDock() {
     return Math.max(0, Math.floor((now - prev.at) / 1000));
   }
 
+  const stocksRunning = new Set(active.map((run) => run.ticker)).size;
   const headline =
-    running > 0
-      ? `Analyzing — ${running} run${running === 1 ? "" : "s"} active`
-      : failed > 0 && done === 0
-        ? `${failed} run${failed === 1 ? "" : "s"} failed`
-        : `${done} run${done === 1 ? "" : "s"} ready`;
+    stocksRunning > 1
+      ? `${stocksRunning} stocks running at once`
+      : running > 0
+        ? `Analyzing — ${running} run${running === 1 ? "" : "s"} active`
+        : failed > 0 && done === 0
+          ? `${failed} run${failed === 1 ? "" : "s"} failed`
+          : `${done} run${done === 1 ? "" : "s"} ready`;
 
   const statusTint: Record<RunStatus, string> = {
     pending: "var(--al-gold)",
@@ -237,45 +240,41 @@ export function RunProgressDock() {
           />
         </div>
 
-        <ul className="max-h-40 space-y-1 overflow-y-auto">
-          {visible.slice(0, 6).map((run) => {
-            const spend = formatLiveSpend(run);
-            const onStage = stageSeconds(run);
-            const label = (
-              <>
-                <span
-                  className="inline-block size-1.5 shrink-0 rounded-full"
-                  style={{ background: statusTint[run.status] }}
-                  aria-hidden
-                />
-                <span className="font-mono font-semibold">{run.ticker}</span>
-                <span className="truncate text-muted-foreground">
-                  {run.agent_name ?? "Analyst"}
-                  {run.status === "running" && run.current_node ? ` · ${run.current_node}` : ""}
-                  {onStage != null ? ` · ${formatDuration(onStage)}` : ""}
-                  {run.status === "failed" ? " · failed" : ""}
-                  {run.status === "completed" ? " · ready" : ""}
-                </span>
-                <span className="ml-auto shrink-0 tabular-nums font-medium" style={{ color: "var(--al-gold)" }}>
-                  {spend.hasUsage ? spend.label : run.status === "running" ? "…" : ""}
-                </span>
-              </>
-            );
-            return (
-              <li key={run.run_id} className="text-[11px]" title={run.error ?? spend.detail}>
-                {run.status === "completed" && run.signal_card_id != null ? (
-                  <Link
-                    href={`/signals/${run.signal_card_id}`}
-                    className="flex items-center gap-2 rounded-md px-1 py-0.5 hover:bg-muted"
-                  >
-                    {label}
-                  </Link>
-                ) : (
-                  <div className="flex items-center gap-2 px-1 py-0.5">{label}</div>
-                )}
-              </li>
-            );
-          })}
+        <ul className="max-h-52 space-y-1 overflow-y-auto">
+          {Array.from(
+            visible.reduce((map, run) => {
+              const rows = map.get(run.ticker) ?? [];
+              rows.push(run);
+              map.set(run.ticker, rows);
+              return map;
+            }, new Map<string, RunSummary[]>()),
+          )
+            .slice(0, 12)
+            .map(([ticker, rows]) => {
+              const activeRows = rows.filter((run) => run.status === "pending" || run.status === "running");
+              const failedRows = rows.filter((run) => run.status === "failed");
+              const current = activeRows[0] ?? rows[0];
+              const onStage = current ? stageSeconds(current) : null;
+              return (
+                <li key={ticker} className="flex items-center gap-2 px-1 py-0.5 text-[11px]">
+                  <span
+                    className="inline-block size-1.5 shrink-0 rounded-full"
+                    style={{ background: statusTint[current?.status ?? "running"] }}
+                    aria-hidden
+                  />
+                  <span className="font-mono font-semibold">{ticker}</span>
+                  <span className="truncate text-muted-foreground">
+                    {activeRows.length
+                      ? `${activeRows.length} analyst${activeRows.length === 1 ? "" : "s"}`
+                      : failedRows.length
+                        ? `${failedRows.length} failed`
+                        : "ready"}
+                    {current?.status === "running" && current.current_node ? ` · ${current.current_node}` : ""}
+                    {onStage != null ? ` · ${formatDuration(onStage)}` : ""}
+                  </span>
+                </li>
+              );
+            })}
         </ul>
 
         <Link

@@ -33,6 +33,11 @@ import { withLlmCreds } from "@/lib/llm-creds";
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const V1 = `${BASE}/api/v1`;
 
+/** Cached company mark. The server stores the file so the list does not fetch it again. */
+export function logoUrl(ticker: string): string {
+  return `${V1}/logos/${encodeURIComponent(ticker)}`;
+}
+
 /** Default per-request timeout. Long enough for normal reads, short enough to fail fast. */
 const DEFAULT_TIMEOUT_MS = 45_000;
 
@@ -756,10 +761,17 @@ export interface BatchPreflight {
   exempt_from_active_cap: boolean;
 }
 
+export interface BatchItemView {
+  ticker: string;
+  status: string;
+  error?: string | null;
+}
+
 export interface PipelineBatchView {
   id: string;
   status: string;
   stock_count: number;
+  running_count: number;
   done_count: number;
   failed_count: number;
   skipped_count: number;
@@ -768,6 +780,7 @@ export interface PipelineBatchView {
   preflight: BatchPreflight;
   digest: { ticker: string; horizon: string; from: string | null; to: string; kind: string }[];
   failures: { ticker: string; error: string }[];
+  items: BatchItemView[];
 }
 
 export function previewBatch(body: {

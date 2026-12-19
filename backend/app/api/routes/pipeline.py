@@ -659,24 +659,43 @@ class BatchCreateRequest(BaseModel):
 
 
 def _batch_view(record: dict) -> dict:
+    items = record.get("items") or []
+
+    def _count(status: str) -> int:
+        return sum(1 for item in items if item.get("status") == status)
+
+    running = _count("running")
+    queued = _count("queued")
+    done = _count("completed") if items else int(record.get("done_count") or 0)
+    failed = _count("failed") if items else int(record.get("failed_count") or 0)
+    skipped = _count("skipped") if items else int(record.get("skipped_count") or 0)
     return {
         "id": record.get("id"),
         "status": record.get("status"),
-        "stock_count": record.get("stock_count") or 0,
-        "done_count": record.get("done_count") or 0,
-        "failed_count": record.get("failed_count") or 0,
-        "skipped_count": record.get("skipped_count") or 0,
+        "stock_count": record.get("stock_count") or len(items),
+        "running_count": running,
+        "done_count": done,
+        "failed_count": failed,
+        "skipped_count": skipped,
+        "queued_count": queued,
         "eta_seconds": record.get("eta_seconds"),
         "spend_usd": record.get("spend_usd"),
         "preflight": record.get("preflight") or {},
         "digest": record.get("digest") or [],
         "failures": record.get("failures") or [],
-        "items": record.get("items") or [],
+        "items": [
+            {
+                "ticker": item.get("ticker"),
+                "status": item.get("status"),
+                "error": item.get("error"),
+            }
+            for item in items
+        ],
     }
 
 
 async def _execute_batch(batch_id: str, user: str, body: dict) -> None:
-    """Launch queued stocks eight at a time. Does not apply the daily quota."""
+    """Start every queued stock. Model calls share the LLM pool. Does not apply the daily quota."""
     from app.db.engine import get_engine
     from app.services import batches as batch_svc
 
@@ -725,7 +744,7 @@ async def _execute_batch(batch_id: str, user: str, body: dict) -> None:
                     conn, batch_id, ticker, status="failed", error=str(exc)[:300],
                 )
 
-    await batch_svc.run_bounded(queued, work, limit=batch_svc.STOCKS_AT_A_TIME, cancelled=cancelled)
+    await batch_svc.run_bounded(queued, work, limit=max(1, len(queued)), cancelled=cancelled)
     async with get_engine().begin() as conn:
         latest = await batch_svc.get_batch(conn, batch_id)
         previous = await batch_svc.previous_stances(conn, user, batch_id)

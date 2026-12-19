@@ -57,13 +57,14 @@ class Settings(BaseSettings):
 
     # ── Pipeline execution ───────────────────────────────────────
     # The legacy analysis pipeline is blocking and runs in a thread pool.
-    # A full sector board can be 10 tickers x 4 analysts, so the default
-    # allows that product workflow to run in one wave instead of queuing.
+    # Model calls are limited by the LLM pool (24 for DeepSeek) and only
+    # while a call is in flight. This pool is much wider so fetching, and
+    # waiting for a free model call, is not capped by the thread count.
     pipeline_max_workers: int = Field(
-        default=48,
+        default=512,
         ge=1,
-        le=128,
-        description="Maximum concurrent blocking pipeline runs.",
+        le=1024,
+        description="Maximum concurrent blocking pipeline runs. Model calls are limited separately.",
     )
 
     # A single client must not be able to flood the thread pool. A full sector

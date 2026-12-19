@@ -1,6 +1,7 @@
 """Batch queue behaviour. No model calls and no 92-name scan."""
 
 import asyncio
+import math
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -28,7 +29,10 @@ def test_preflight_and_stance_order():
     plan = preflight(10, 4, cost_per_run=0.2)
     assert plan["runs"] == 40
     assert plan["exempt_from_daily_quota"] is True
-    assert plan["in_flight_cap"] == 8
+    assert plan["eta_seconds"] == math.ceil(plan["runs"] / plan["llm_pool"]) * 90
+    assert plan["in_flight_cap"] == plan["llm_pool"]
+    assert "model calls" in plan["note"]
+    assert "8 stocks" not in plan["note"]
     changes = stance_changes(
         {"NVDA": {"short": {"stance": "BUY"}, "medium": {"stance": "HOLD"}}},
         {

@@ -10,21 +10,21 @@ import {
   cancelBatch,
   createBatch,
   fetchAgents,
-  fetchBatch,
   fetchMarketQuotes,
   fetchPerformance,
   fetchRun,
   fetchSignals,
   fetchWatchlist,
+  logoUrl,
   previewBatch,
   removeFromWatchlist,
   retryBatch,
   triggerBoardRun,
-  type PipelineBatchView,
   type OutcomeBadge,
   type QuoteRow,
 } from "@/lib/api";
 import { useMarket } from "@/lib/market-context";
+import { BatchProgress, batchStatusFor, useActiveBatch } from "@/components/BatchProgress";
 import { HorizonBadges } from "@/components/HorizonCalls";
 import { Pill, type PillVariant } from "@/components/primitives";
 import {
@@ -124,7 +124,7 @@ export function ListBoard() {
   const [sort, setSort] = useState<SortKey>("1d");
   const [confirmScanAll, setConfirmScanAll] = useState(false);
   const [skipRecent, setSkipRecent] = useState(true);
-  const [batchId, setBatchId] = useState<string | null>(null);
+  const { batchId, batch, remember } = useActiveBatch();
   const [scanning, setScanning] = useState<Record<string, string[]>>({});
   const [scanError, setScanError] = useState<string | null>(null);
 
@@ -300,15 +300,6 @@ export function ListBoard() {
       }),
     enabled: confirmScanAll && visible.length > 0,
   });
-  const batch = useQuery({
-    queryKey: ["pipeline-batch", batchId],
-    queryFn: () => fetchBatch(batchId as string),
-    enabled: Boolean(batchId),
-    refetchInterval: (query) => {
-      const status = query.state.data?.status;
-      return status === "completed" || status === "cancelled" || status === "failed" ? false : 4000;
-    },
-  });
   const batchRunning = Boolean(batch.data && !["completed", "cancelled", "failed"].includes(batch.data.status));
 
   function startScanAll() {
@@ -321,7 +312,7 @@ export function ListBoard() {
       cost_per_run: costPerRun,
     })
       .then((created) => {
-        setBatchId(created.id);
+        remember(created.id);
         setConfirmScanAll(false);
       })
       .catch((error: unknown) => {
@@ -340,7 +331,7 @@ export function ListBoard() {
           <h1 className="text-3xl md:text-4xl">Stock list</h1>
           <p className="mt-2 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
             Every name MarketPulse already tracks, in one compact list. Tap the heart to save a favourite.
-            The scan button runs your analysts on that stock. Scan all queues the list on the server, about eight stocks at a time.
+            The scan button runs your analysts on that stock. Scan all starts the list together. Only model calls share a pool of 24; the rest of each pipeline does not take a slot.
           </p>
         </div>
         <div className="flex gap-2">
@@ -384,7 +375,7 @@ export function ListBoard() {
           <p className="mt-1 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
             {preview.data
               ? `${preview.data.note} About ${Math.ceil((preview.data.eta_seconds || 0) / 60)} minutes, ${preview.data.runs} runs.`
-              : `This queues ${scanAllRuns} analyst runs, about eight stocks at a time.`}{" "}
+              : `This queues ${scanAllRuns} analyst runs. Up to 24 model calls run at once.`}{" "}
             {preview.data?.estimated_cost_usd != null
               ? `Estimated cost about ${formatCostUsd(preview.data.estimated_cost_usd)}.`
               : scanAllCost == null
@@ -414,7 +405,9 @@ export function ListBoard() {
         </section>
       ) : null}
 
-      {batch.data ? <BatchPanel batch={batch.data} onRetry={() => batchId && void retryBatch(batchId)} /> : null}
+      {batch.data ? (
+        <BatchProgress batch={batch.data} onRetry={() => batchId && void retryBatch(batchId)} />
+      ) : null}
 
       {scanError ? (
         <p className="rounded-xl border border-border px-3 py-2 text-sm text-red-600 dark:text-red-400">
@@ -492,11 +485,13 @@ export function ListBoard() {
               <QuoteLine
                 key={row.ticker}
                 row={row}
+                batchStatus={batchStatusFor(batch.data, row.ticker)}
                 signal={latest.get(row.ticker)}
                 outcome={outcomes.data?.latest?.[row.ticker]}
                 favourite={favourites.has(row.ticker)}
                 onToggleFavourite={() => toggleFavourite.mutate(row.ticker)}
                 scanning={
+                  batchStatusFor(batch.data, row.ticker) === "running" ||
                   Boolean(scanning[row.ticker]) ||
                   queueTicker === row.ticker ||
                   (scanOne.isPending && scanOne.variables === row.ticker)
@@ -567,9 +562,42 @@ function SortChip({
   );
 }
 
+const logoMemory = new Map<string, string | null>();
+const logoLoads = new Map<string, Promise<string | null>>();
+
+function loadLogo(ticker: string): Promise<string | null> {
+  if (logoMemory.has(ticker)) return Promise.resolve(logoMemory.get(ticker) ?? null);
+  const pending = logoLoads.get(ticker);
+  if (pending) return pending;
+  const next = fetch(logoUrl(ticker))
+    .then((res) => (res.ok ? res.blob() : null))
+    .then((blob) => {
+      const url = blob && blob.size > 0 ? URL.createObjectURL(blob) : null;
+      logoMemory.set(ticker, url);
+      return url;
+    })
+    .catch(() => {
+      logoMemory.set(ticker, null);
+      return null;
+    })
+    .finally(() => logoLoads.delete(ticker));
+  logoLoads.set(ticker, next);
+  return next;
+}
+
 function CompanyLogo({ ticker }: { ticker: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
+  const cached = logoMemory.get(ticker);
+  const [src, setSrc] = useState<string | null>(cached ?? null);
+  useEffect(() => {
+    let gone = false;
+    void loadLogo(ticker).then((url) => {
+      if (!gone) setSrc(url);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [ticker]);
+  if (!src) {
     return (
       <span
         aria-hidden
@@ -581,57 +609,13 @@ function CompanyLogo({ ticker }: { ticker: string }) {
   }
   return (
     <img
-      src={`https://financialmodelingprep.com/image-stock/${encodeURIComponent(ticker)}.png`}
-      referrerPolicy="no-referrer"
+      src={src}
       alt=""
-      width={24}
-      height={24}
-      loading="lazy"
-      className="size-6 shrink-0 rounded-md border border-border bg-white object-contain p-0.5"
-      onError={() => setFailed(true)}
+      className="size-6 shrink-0 rounded-md border border-border bg-white object-contain"
     />
   );
 }
 
-function BatchPanel({ batch, onRetry }: { batch: PipelineBatchView; onRetry: () => void }) {
-  const done = batch.done_count + batch.skipped_count;
-  const active = batch.status === "queued" || batch.status === "running";
-  const eta = batch.eta_seconds == null ? "—" : `${Math.max(1, Math.ceil(batch.eta_seconds / 60))} min`;
-  const changes = Array.isArray(batch.digest) ? batch.digest : [];
-  return (
-    <section className="space-y-2 rounded-xl border border-border px-3 py-2 text-sm">
-      <p>
-        Batch {done} of {batch.stock_count} done
-        {batch.failed_count ? `, ${batch.failed_count} failed` : ""}
-        {active ? ` · about ${eta} left` : ` · ${batch.status}`}.
-        {batch.spend_usd != null ? ` Spend about ${formatCostUsd(batch.spend_usd)}.` : ""}
-      </p>
-      {batch.failures.length ? (
-        <ul className="space-y-1">
-          {batch.failures.map((item) => (
-            <li key={item.ticker}>
-              {item.ticker}: {item.error || "failed"}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {changes.length ? (
-        <ul className="space-y-1">
-          {changes.slice(0, 8).map((change) => (
-            <li key={`${change.ticker}-${change.horizon}`}>
-              {change.kind} {change.ticker} {change.horizon}: {change.from || "new"} → {change.to}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {batch.failed_count > 0 && !active ? (
-        <button type="button" className="rounded-full border px-3 py-1" onClick={onRetry}>
-          Retry failed
-        </button>
-      ) : null}
-    </section>
-  );
-}
 
 function OutcomeMark({ outcome }: { outcome?: OutcomeBadge }) {
   if (!outcome) return null;
@@ -702,6 +686,7 @@ function RowActions({
 
 function QuoteLine({
   row,
+  batchStatus,
   signal,
   outcome,
   favourite,
@@ -710,6 +695,7 @@ function QuoteLine({
   onScan,
 }: {
   row: QuoteRow;
+  batchStatus: string | null;
   signal?: SignalCard;
   outcome?: OutcomeBadge;
   favourite: boolean;
@@ -727,6 +713,11 @@ function QuoteLine({
           <span className="flex min-w-0 items-center gap-2 sm:w-32 sm:shrink-0">
             <CompanyLogo ticker={row.ticker} />
             <span className="truncate font-semibold tracking-tight">{row.ticker}</span>
+            {batchStatus === "running" || batchStatus === "queued" ? (
+              <span className="shrink-0 text-[10px] font-semibold uppercase" style={{ color: "var(--al-gold)" }}>
+                {batchStatus}
+              </span>
+            ) : null}
           </span>
           <span className="hidden min-w-0 flex-1 truncate text-xs sm:block" style={{ color: "var(--al-on-surface-muted)" }}>
             {row.sectors.join(" · ") || "—"}

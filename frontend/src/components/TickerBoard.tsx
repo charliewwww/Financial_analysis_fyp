@@ -42,10 +42,12 @@ import {
   fetchWatchlist,
   addToWatchlist,
   removeFromWatchlist,
+  createBatch,
   triggerBoardRun,
   triggerSectorSynthesis,
   type MarketSectorCatalogItem,
 } from "@/lib/api";
+import { BatchProgress, useActiveBatch } from "@/components/BatchProgress";
 import { useOvernight, OVERNIGHT_DEFAULT_CYCLE_DELAY_MS } from "@/components/overnight/OvernightContext";
 import { sortAgents } from "@/lib/agent-catalog";
 import { useMarket, marketForTicker } from "@/lib/market-context";
@@ -1753,35 +1755,27 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["watchlist"] }),
   });
 
+  const { batch, remember } = useActiveBatch();
+
   const runFavourites = useMutation({
     onMutate: () => setActiveRuns([]),
     mutationFn: async () => {
       const tickers = visibleFavouriteTickers;
       if (!tickers.length) throw new Error("Add a ticker to My Favourites first.");
-      const model = selectedModel || undefined;
       const enabledAgentIds = agentItems
         .filter((agent) => !disabledAgentIds.has(agent.id))
         .map((agent) => agent.id);
       if (!enabledAgentIds.length) throw new Error("Enable at least one analyst to run the board.");
       const agentIds = disabledAgentIds.size ? enabledAgentIds : undefined;
-      const responses: RunFanoutResponse[] = [];
-      for (const symbol of tickers) {
-        responses.push(await triggerBoardRun({ ticker: symbol, agent_ids: agentIds, model }));
-      }
-      return responses;
+      return createBatch({
+        tickers,
+        agent_ids: agentIds,
+        skip_if_recent_hours: 0,
+      });
     },
-    onSuccess: (data) => {
-      const launchedRuns = data.flatMap((item) =>
-        item.runs.map((run) => ({
-          runId: run.run_id,
-          agentId: run.agent_id,
-          agentName: run.agent_name,
-          ticker: item.ticker,
-        }))
-      );
-      setActiveRuns(launchedRuns);
+    onSuccess: (created) => {
+      remember(created.id);
       queryClient.invalidateQueries({ queryKey: ["runs"] });
-      queryClient.invalidateQueries({ queryKey: ["signals"] });
     },
     onError: () => setActiveRuns([]),
   });
@@ -1815,10 +1809,19 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     const enabledAgentIds = agentItems
       .filter((agent) => !disabledAgentIds.has(agent.id))
       .map((agent) => agent.id);
+    const agentIds = disabledAgentIds.size ? enabledAgentIds : undefined;
+    if (mode === "once" && cleaned.length > 1) {
+      void createBatch({
+        tickers: cleaned,
+        agent_ids: agentIds,
+        skip_if_recent_hours: 0,
+      }).then((created) => remember(created.id));
+      return;
+    }
     overnight.start({
       mode,
       tickers: cleaned,
-      agentIds: disabledAgentIds.size ? enabledAgentIds : undefined,
+      agentIds,
       model: selectedModel || undefined,
       cycleDelayMs: OVERNIGHT_DEFAULT_CYCLE_DELAY_MS,
     });
@@ -1993,7 +1996,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
             disabled={runFavourites.isPending || boardRun.isPending || agents.isLoading || !agentItems.length}
           >
             <Users data-icon="inline-start" className="size-4" aria-hidden />
-            {runFavourites.isPending ? "Launching…" : `Run all ${visibleFavouriteTickers.length}`}
+            {runFavourites.isPending ? "Launching…" : `Run all ${visibleFavouriteTickers.length} at once`}
           </Button>
           {runFavourites.isError ? (
             <span className="w-full text-xs text-amber-600 dark:text-amber-400">
@@ -2002,6 +2005,8 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
           ) : null}
         </section>
       ) : null}
+
+      {batch.data ? <BatchProgress batch={batch.data} /> : null}
 
       {scope === "ticker" ? (
         <section className="al-glass flex flex-wrap items-center gap-3 p-3">

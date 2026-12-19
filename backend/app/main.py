@@ -157,6 +157,7 @@ from app.api.routes import (  # noqa: E402
     agents,
     auth,
     evaluations,
+    logos,
     markets,
     observability,
     pipeline,
@@ -177,6 +178,7 @@ app.include_router(pipeline.router, prefix="/api/v1")
 app.include_router(agents.router, prefix="/api/v1")
 app.include_router(users.router, prefix="/api/v1")
 app.include_router(sectors.router, prefix="/api/v1")
+app.include_router(logos.router, prefix="/api/v1")
 app.include_router(markets.router, prefix="/api/v1")
 app.include_router(supply_chain.router, prefix="/api/v1")
 app.include_router(system.router, prefix="/api/v1")
