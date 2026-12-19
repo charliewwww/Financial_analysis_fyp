@@ -4,6 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 
 import { downloadObservabilityCsv, fetchObservability } from "@/lib/api";
 import { ErrorState } from "@/components/StateMessage";
+import { HubSubNav } from "@/components/HubSubNav";
+import { SYSTEM_SUB_NAV } from "@/lib/hub-nav";
 import { Skeleton } from "@/components/ui/skeleton";
 
 function num(value: number | null | undefined, digits = 1): string {
@@ -31,6 +33,7 @@ export default function ObservabilityPage() {
   const data = report.data;
   return (
     <div className="space-y-6">
+      <HubSubNav items={SYSTEM_SUB_NAV} ariaLabel="System navigation" />
       <header>
         <div className="al-eyebrow">Operator</div>
         <h1 className="mt-1 text-3xl md:text-4xl">Observability</h1>
@@ -42,17 +45,17 @@ export default function ObservabilityPage() {
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          className="rounded-full border px-3 py-1 text-sm"
+          className="al-chip-btn"
           onClick={() => downloadObservabilityCsv("/observability/stage-metrics.csv", "run_stage_metrics.csv")}
         >
-          Export stage metrics
+          Export stage metrics CSV
         </button>
         <button
           type="button"
-          className="rounded-full border px-3 py-1 text-sm"
+          className="al-chip-btn"
           onClick={() => downloadObservabilityCsv("/observability/run-stats.csv", "run_stats.csv")}
         >
-          Export run stats
+          Export run stats CSV
         </button>
       </div>
       {data.empty ? (

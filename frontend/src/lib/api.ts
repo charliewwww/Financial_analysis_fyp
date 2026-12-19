@@ -687,8 +687,24 @@ export interface PerformanceReport {
   horizon_trading_days: number | null;
   meaningful_min: number;
   meaningful: boolean;
-  counts: { calls: number; scored: number; pending: number; correct: number };
+  counts: {
+    calls: number;
+    scored: number;
+    pending: number;
+    correct: number;
+    directional_scored?: number;
+    directional_correct?: number;
+    neutral_scored?: number;
+    neutral_correct?: number;
+    abstained?: number;
+  };
   hit_rate: number | null;
+  directional_hit_rate?: number | null;
+  directional_wilson_low?: number | null;
+  directional_wilson_high?: number | null;
+  directional_p_value?: number | null;
+  neutral_hit_rate?: number | null;
+  coverage_rate?: number | null;
   wilson_low: number | null;
   wilson_high: number | null;
   p_value_vs_coin: number | null;

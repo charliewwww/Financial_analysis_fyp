@@ -10,6 +10,8 @@ import type { ReportSummary } from "@/types/api";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
 import { Pill, type PillVariant } from "@/components/primitives";
+import { HubSubNav } from "@/components/HubSubNav";
+import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { useMarket, MARKET_LABELS } from "@/lib/market-context";
 
 const PAGE_SIZE = 15;
@@ -38,7 +40,7 @@ function ReportRow({ report }: { report: ReportSummary }) {
   return (
     <Link
       href={`/reports/${report.id}`}
-      className="grid grid-cols-[1fr_auto] items-center gap-3 rounded-xl border px-4 py-3 transition hover:-translate-y-0.5 sm:grid-cols-[minmax(0,1fr)_120px_120px_150px]"
+      className="al-row-interactive grid grid-cols-[1fr_auto] items-center gap-3 rounded-xl border px-4 py-3 sm:grid-cols-[minmax(0,1fr)_120px_120px_150px]"
       style={{ borderColor: "var(--al-outline)" }}
     >
       <div className="min-w-0">
@@ -82,6 +84,7 @@ export default function ReportsPage() {
 
   return (
     <div className="space-y-6">
+      <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
       <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div>
           <div className="al-eyebrow">Report archive</div>

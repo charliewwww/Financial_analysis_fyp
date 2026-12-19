@@ -8,11 +8,12 @@ import { fetchSignals } from "@/lib/api";
 import type { Signal, SignalCard } from "@/types/api";
 import { useMarket, MARKET_LABELS } from "@/lib/market-context";
 import { SignalCardItem } from "@/components/SignalCard";
+import { HubSubNav } from "@/components/HubSubNav";
+import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { formatClock, formatDateTime } from "@/lib/format";
-import { cn } from "@/lib/utils";
 
 const SIGNALS: Signal[] = ["BULLISH", "BEARISH", "NEUTRAL"];
 const VIEW_KEY = "marketpulse-signals-view";
@@ -46,7 +47,7 @@ function SignalRow({ card }: { card: SignalCard }) {
   return (
     <Link
       href={`/signals/${card.id}`}
-      className="grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-3 rounded-lg border px-3 py-2.5 transition hover:-translate-y-0.5"
+      className="al-row-interactive grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-3 rounded-xl border px-3.5 py-2.5"
       style={{ borderColor: "var(--al-outline)" }}
     >
       <div className="flex items-center gap-2">
@@ -115,6 +116,7 @@ export default function SignalsPage() {
 
   return (
     <div className="space-y-6">
+      <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
       <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div>
           <div className="al-eyebrow">Evidence library</div>
@@ -158,16 +160,14 @@ export default function SignalsPage() {
           {MARKET_LABELS[market].short} · {data?.total ?? "—"} cards · {activeFilter} · page {page}/{totalPages}
           {dataUpdatedAt ? <span aria-live="polite"> · updated {formatClock(dataUpdatedAt)}</span> : null}
         </span>
-        <div className="flex items-center gap-1 rounded-md border border-border p-0.5">
+        <div className="flex items-center gap-1 rounded-full border border-border p-1">
           <button
             type="button"
             onClick={() => setViewMode("cards")}
             aria-pressed={view === "cards"}
+            data-active={view === "cards"}
             title="Card view"
-            className={cn(
-              "inline-flex items-center gap-1 rounded px-2 py-1 text-xs transition",
-              view === "cards" ? "bg-[var(--al-gold)] text-[var(--al-gold-on)]" : "text-muted-foreground hover:text-foreground"
-            )}
+            className="al-chip-btn"
           >
             <LayoutGrid className="size-3.5" aria-hidden /> Cards
           </button>
@@ -175,11 +175,9 @@ export default function SignalsPage() {
             type="button"
             onClick={() => setViewMode("compact")}
             aria-pressed={view === "compact"}
+            data-active={view === "compact"}
             title="Compact list"
-            className={cn(
-              "inline-flex items-center gap-1 rounded px-2 py-1 text-xs transition",
-              view === "compact" ? "bg-[var(--al-gold)] text-[var(--al-gold-on)]" : "text-muted-foreground hover:text-foreground"
-            )}
+            className="al-chip-btn"
           >
             <List className="size-3.5" aria-hidden /> Compact
           </button>

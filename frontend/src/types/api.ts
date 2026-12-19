@@ -32,6 +32,14 @@ export interface SignalSource {
   title: string;
   domain: string;
   summary?: string;
+  id?: string | null;
+  source_type?: string | null;
+  section_path?: string | null;
+  page_number?: number | null;
+  quote?: string | null;
+  retrieval_method?: string | null;
+  published?: string | null;
+  verified?: boolean | null;
 }
 
 export interface SignalCard {
@@ -77,6 +85,13 @@ export interface RagMetadata {
   news_hits?: number;
   filing_hits?: number;
   analysis_hits?: number;
+  retrieval_mode?: string;
+  page_index_hits?: number;
+  hybrid_hits?: number;
+  memory_hits?: number;
+  second_hop_triggers?: number;
+  same_ticker_share?: number | null;
+  citation_grounding_rate?: number | null;
 }
 
 export interface SignalChatTurn {

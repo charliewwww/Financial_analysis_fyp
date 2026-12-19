@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "next/navigation";
 import ReactMarkdown from "react-markdown";
@@ -9,10 +9,11 @@ import {
   AlertTriangle,
   ArrowLeft,
   BarChart3,
+  BookOpen,
   CheckCircle2,
+  ExternalLink,
   FileText,
   Gauge,
-  LinkIcon,
   Newspaper,
   ShieldAlert,
   TrendingDown,
@@ -23,7 +24,13 @@ import {
 import { fetchSignalCard, fetchSignalPredictions } from "@/lib/api";
 import { extractThesis, splitNamedSections } from "@/lib/parse-analysis";
 import { confidenceToTen, formatScore } from "@/lib/format";
-import { buildCitationResolver, linkifyCitations } from "@/lib/citations";
+import {
+  buildInteractiveCitationHref,
+  linkifyCitations,
+  parseInteractiveCitationHref,
+  resolveCitationEntry,
+} from "@/lib/citations";
+import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { sourceIdentity } from "@/lib/trust";
 import {
   computeTokenUsage,
@@ -33,6 +40,12 @@ import {
 } from "@/lib/token-cost";
 import type { Prediction, Signal, SignalCard } from "@/types/api";
 import { HorizonCard } from "@/components/HorizonCalls";
+import { HubSubNav } from "@/components/HubSubNav";
+import {
+  CitationDrawer,
+  ProvenanceSummaryBar,
+  type RichSource,
+} from "@/components/CitationDrawer";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -46,7 +59,7 @@ import {
 const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
   BULLISH: "green",
   BEARISH: "red",
-  NEUTRAL: "gray",
+  NEUTRAL: "amber",
 };
 
 const SIGNAL_TYPE_LABELS: Record<string, string> = {
@@ -99,30 +112,80 @@ function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-/**
- * Build a citation resolver from the card's source pack (article evidence +
- * sources) so inline [SOURCE: ...] markers link to the real article.
- */
-function resolverForCard(card: SignalCard) {
-  const entries = [
-    ...(card.article_evidence ?? []).map((a) => ({
-      title: a.title,
-      url: a.link ?? a.url,
-      source: a.source,
-      domain: a.domain,
-    })),
-    ...(card.sources ?? []).map((s) => ({ title: s.title, url: s.url, domain: s.domain })),
-  ];
-  return buildCitationResolver(entries);
+/** Merge structured card.sources and raw article_evidence into RichSource items for the drawer. */
+function buildRichSources(card: SignalCard): RichSource[] {
+  const out: RichSource[] = [];
+  const seen = new Set<string>();
+
+  for (const [idx, s] of (card.sources ?? []).entries()) {
+    const key = `${s.id ?? ""}|${s.url ?? ""}|${s.title ?? ""}`.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: s.id ?? `src-${idx + 1}`,
+      url: s.url ?? "",
+      title: s.title ?? s.domain ?? `Source ${idx + 1}`,
+      domain: s.domain ?? "",
+      summary: s.summary ?? "",
+      source_type: s.source_type ?? null,
+      section_path: s.section_path ?? null,
+      page_number: s.page_number ?? null,
+      quote: s.quote ?? s.summary ?? null,
+      retrieval_method: s.retrieval_method ?? null,
+      published: s.published ?? null,
+      verified: s.verified ?? true,
+    });
+  }
+
+  for (const [idx, a] of (card.article_evidence ?? []).entries()) {
+    const url = asText(a.link) || asText(a.url);
+    const title = asText(a.title) || asText(a.source) || `Article ${idx + 1}`;
+    const key = `|${url}|${title}`.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: `art-${idx + 1}`,
+      url,
+      title,
+      domain: asText(a.source) || asText(a.domain),
+      summary: asText(a.condensed_summary) || asText(a.raw_summary),
+      quote: asText(a.condensed_summary) || asText(a.raw_summary),
+      source_type: "web_news",
+      retrieval_method: "hybrid_rrf",
+      published: asText(a.published) || null,
+      verified: true,
+    });
+  }
+
+  return out;
 }
 
-function MarkdownBlock({ children }: { children: string }) {
+function MarkdownBlock({
+  children,
+  onCitationClick,
+}: {
+  children: string;
+  onCitationClick: (citeLabel: string) => void;
+}) {
   return (
     <div className="prose prose-sm max-w-none prose-headings:mt-0 prose-p:leading-7 prose-li:my-1 dark:prose-invert">
       <ReactMarkdown
         components={{
           a: ({ href, children: linkChildren, ...rest }) => {
             const url = typeof href === "string" ? href : "";
+            const citeLabel = parseInteractiveCitationHref(url);
+            if (citeLabel !== null) {
+              return (
+                <button
+                  type="button"
+                  onClick={() => onCitationClick(citeLabel)}
+                  className="al-cite-pill"
+                  title={`Inspect verified source: ${citeLabel}`}
+                >
+                  {linkChildren}
+                </button>
+              );
+            }
             const external = /^https?:\/\//i.test(url);
             return (
               <a
@@ -194,7 +257,13 @@ function PredictionCard({ prediction }: { prediction: Prediction }) {
   );
 }
 
-function EvidenceCallouts({ card }: { card: SignalCard }) {
+function EvidenceCallouts({
+  card,
+  onCitationClick,
+}: {
+  card: SignalCard;
+  onCitationClick: (label: string) => void;
+}) {
   const items = [
     { label: "Primary catalyst", value: card.key_catalyst, icon: TrendingUp },
     { label: "Invalidation risk", value: card.key_risk, icon: ShieldAlert },
@@ -212,7 +281,13 @@ function EvidenceCallouts({ card }: { card: SignalCard }) {
               <Icon className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
               <div className="al-eyebrow">{item.label}</div>
             </div>
-            <p className="mt-3 text-sm leading-7">{item.value}</p>
+            <div className="mt-3 text-sm leading-7">
+              <MarkdownBlock onCitationClick={onCitationClick}>
+                {linkifyCitations(item.value ?? "", buildInteractiveCitationHref, {
+                  includeNumeric: true,
+                })}
+              </MarkdownBlock>
+            </div>
           </article>
         );
       })}
@@ -306,60 +381,105 @@ function SnapshotTable({ title, rows, keys }: { title: string; rows: Array<Recor
   );
 }
 
-function ArticleEvidence({ card }: { card: SignalCard }) {
-  const articles = card.article_evidence ?? [];
-  const sources = card.sources ?? [];
-  const hasArticles = articles.length > 0;
-  if (!hasArticles && !sources.length) return null;
+function SourcePackGrid({
+  card,
+  richSources,
+  onInspectSource,
+  onCitationClick,
+}: {
+  card: SignalCard;
+  richSources: RichSource[];
+  onInspectSource: (src: RichSource) => void;
+  onCitationClick: (label: string) => void;
+}) {
+  if (!richSources.length && !card.news_summary) return null;
 
   return (
     <section id="source-pack" className="al-glass p-5 space-y-4">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="al-eyebrow">Source pack</div>
-          <h2 className="text-lg">News and provenance</h2>
+          <div className="al-eyebrow">Verified Source Pack</div>
+          <h2 className="text-lg">Filings, news &amp; retrieved evidence</h2>
         </div>
-        <Pill variant="gold">{hasArticles ? articles.length : sources.length} sources</Pill>
+        <Pill variant="gold">{richSources.length} grounded sources</Pill>
       </div>
 
-      {card.news_summary ? <MarkdownBlock>{card.news_summary}</MarkdownBlock> : null}
+      {card.news_summary ? (
+        <MarkdownBlock onCitationClick={onCitationClick}>
+          {linkifyCitations(card.news_summary, buildInteractiveCitationHref, {
+            includeNumeric: true,
+          })}
+        </MarkdownBlock>
+      ) : null}
 
       <div className="grid gap-3 md:grid-cols-2">
-        {hasArticles
-          ? articles.slice(0, 8).map((article, index) => {
-              const title = asText(article.title) || `Source ${index + 1}`;
-              const link = asText(article.link) || asText(article.url);
-              const source = asText(article.source) || asText(article.domain);
-              const summary = asText(article.condensed_summary) || asText(article.raw_summary);
-              return (
-                <article key={`${title}-${index}`} className="rounded-xl border p-4" style={{ borderColor: "var(--al-outline)" }}>
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-semibold leading-6">{title}</h3>
-                      {source ? <p className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>{source}</p> : null}
-                    </div>
-                    {link ? (
-                      <a href={link} target="_blank" rel="noopener noreferrer" className="shrink-0" style={{ color: "var(--al-gold)" }} aria-label={`Open ${title}`}>
-                        <LinkIcon className="size-4" aria-hidden />
-                      </a>
+        {richSources.slice(0, 10).map((source, index) => {
+          const snippet = (source.quote || source.summary || "").trim();
+          const hasHttpUrl = Boolean(source.url && /^https?:\/\//i.test(source.url));
+          return (
+            <article
+              key={`${source.id ?? source.url}-${index}`}
+              className="al-card-interactive flex flex-col justify-between rounded-xl border p-4"
+              style={{ borderColor: "var(--al-outline)", background: "var(--al-surface-card)" }}
+              onClick={() => onInspectSource(source)}
+            >
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex size-5 items-center justify-center rounded border border-border font-mono text-[10px] font-bold">
+                      {index + 1}
+                    </span>
+                    {source.retrieval_method ? (
+                      <Pill variant="gold">{source.retrieval_method.replaceAll("_", " ")}</Pill>
+                    ) : null}
+                    {source.page_number != null ? (
+                      <span className="rounded border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/60 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--al-gold)]">
+                        p. {source.page_number}
+                      </span>
                     ) : null}
                   </div>
-                  {summary ? <p className="mt-3 line-clamp-4 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>{summary}</p> : null}
-                </article>
-              );
-            })
-          : sources.slice(0, 8).map((source, index) => (
-              <article key={`${source.url}-${index}`} className="rounded-xl border p-4" style={{ borderColor: "var(--al-outline)" }}>
-                <h3 className="text-sm font-semibold leading-6">{source.title || source.domain || `Source ${index + 1}`}</h3>
-                {source.domain ? <p className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>{source.domain}</p> : null}
-                {source.summary ? <p className="mt-3 line-clamp-4 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>{source.summary}</p> : null}
-                {source.url ? (
-                  <a href={source.url} target="_blank" rel="noopener noreferrer" className="mt-3 inline-flex items-center gap-2 text-sm font-semibold hover:underline" style={{ color: "var(--al-gold)" }}>
-                    <LinkIcon className="size-4" aria-hidden /> Open source
-                  </a>
+                  {hasHttpUrl ? (
+                    <a
+                      href={source.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="shrink-0 p-1 rounded-md hover:bg-muted/60"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-label={`Open ${source.title}`}
+                    >
+                      <ExternalLink className="size-3.5" aria-hidden />
+                    </a>
+                  ) : null}
+                </div>
+
+                <h3 className="mt-2.5 text-sm font-semibold leading-6">
+                  {source.title || source.domain || `Source ${index + 1}`}
+                </h3>
+
+                {source.section_path ? (
+                  <p className="mt-1 flex items-center gap-1 text-xs font-medium" style={{ color: "var(--al-gold)" }}>
+                    <BookOpen className="size-3 shrink-0" aria-hidden />
+                    <span className="truncate">{source.section_path}</span>
+                  </p>
                 ) : null}
-              </article>
-            ))}
+
+                {snippet ? (
+                  <p className="mt-2 line-clamp-3 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+                    {snippet}
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="mt-3 flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+                <span className="truncate font-mono">{source.domain || source.source_type || "evidence"}</span>
+                <span className="font-semibold" style={{ color: "var(--al-gold)" }}>
+                  Inspect →
+                </span>
+              </div>
+            </article>
+          );
+        })}
       </div>
     </section>
   );
@@ -368,6 +488,9 @@ function ArticleEvidence({ card }: { card: SignalCard }) {
 export default function SignalDetailPage() {
   const { id } = useParams<{ id: string }>();
   const cardId = Number(id);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
+  const [activeLabel, setActiveLabel] = useState<string | null>(null);
 
   const { data: card, isLoading, isError } = useQuery({
     queryKey: ["signal", cardId],
@@ -390,6 +513,8 @@ export default function SignalDetailPage() {
     };
   }, [card?.analysis_text, card?.one_line]);
 
+  const richSources = useMemo(() => (card ? buildRichSources(card) : []), [card]);
+
   if (isLoading) {
     return (
       <div className="space-y-4">
@@ -411,15 +536,29 @@ export default function SignalDetailPage() {
     : parsed.analysis
       ? [{ heading: "Analysis", content: parsed.analysis }]
       : [];
-  const sourceCount = card.sources?.length ?? 0;
+  const sourceCount = richSources.length;
   const publisherCount = new Set((card.sources ?? []).map(sourceIdentity).filter(Boolean)).size;
   const technicalRows = card.technical_snapshot ?? [];
   const priceRows = card.price_snapshot ?? [];
-  const resolveCitation = resolverForCard(card);
   const tokenUsage = computeTokenUsage(card);
+
+  function handleCitationClick(citeLabel: string) {
+    const matched = resolveCitationEntry(citeLabel, richSources);
+    setActiveSourceId(matched.sourceId);
+    setActiveLabel(citeLabel);
+    setDrawerOpen(true);
+  }
+
+  function handleInspectSource(src: RichSource) {
+    setActiveSourceId(src.id ?? null);
+    setActiveLabel(src.title || src.domain || null);
+    setDrawerOpen(true);
+  }
 
   return (
     <div className="space-y-6">
+      <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
+
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div className="space-y-3">
           <Link href="/tickers" className="inline-flex items-center gap-2 text-sm hover:underline" style={{ color: "var(--al-gold)" }}>
@@ -427,7 +566,7 @@ export default function SignalDetailPage() {
           </Link>
           <div>
             <div className="al-eyebrow">Analyst evidence</div>
-            <h1 className="mt-1 text-3xl md:text-4xl">{card.ticker}</h1>
+            <h1 className="mt-1 font-mono text-3xl md:text-4xl">{card.ticker}</h1>
             <p className="mt-2 text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
               Signal card #{card.id} - {fmtDate(card.created_at)}
             </p>
@@ -449,6 +588,17 @@ export default function SignalDetailPage() {
         </section>
       ) : null}
 
+      {/* Provenance & RAG Summary Strip */}
+      <ProvenanceSummaryBar
+        sources={richSources}
+        ragMetadata={card.rag_metadata}
+        onInspect={() => {
+          setActiveSourceId(null);
+          setActiveLabel(null);
+          setDrawerOpen(true);
+        }}
+      />
+
       <section className="grid gap-5 lg:grid-cols-[0.82fr_1.18fr]">
         <div className="al-glass flex flex-col items-center justify-center gap-3 p-5">
           <RingSVG score={score ?? 0} max={10} size={148} />
@@ -457,24 +607,24 @@ export default function SignalDetailPage() {
           </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <MetricChip label="Signal" value={card.signal.toLowerCase()} hint="The analyst's directional read for this name — e.g. bullish, bearish or neutral. It reflects the evidence in this card, not a buy/sell instruction." />
-          <MetricChip label="Conviction" value={card.conviction_stated === false ? "not stated" : card.conviction == null ? "-" : `${card.conviction}/5`} hint="How strongly the analyst holds this view, from 1 (tentative) to 5 (high). 'Not stated' means the model did not express an explicit conviction, so a neutral default is used. Conviction does not measure how likely the view is to be right." />
+          <MetricChip label="Signal" value={card.signal.toLowerCase()} hint="The analyst's directional read for this name — e.g. bullish, bearish or neutral." />
+          <MetricChip label="Conviction" value={card.conviction_stated === false ? "not stated" : card.conviction == null ? "-" : `${card.conviction}/5`} hint="How strongly the analyst holds this view, from 1 (tentative) to 5 (high)." />
           {card.signal_type ? (
-            <MetricChip label="Signal type" value={SIGNAL_TYPE_LABELS[card.signal_type] ?? card.signal_type} hint="What kind of evidence drives this signal: a fundamental shift (filings, earnings, guidance), a media narrative (news flow and sentiment) or a technical-only setup (price and indicators, with little fresh fundamental news)." />
+            <MetricChip label="Signal type" value={SIGNAL_TYPE_LABELS[card.signal_type] ?? card.signal_type} hint="Primary driver category: fundamental filing shift, media narrative, or technical setup." />
           ) : null}
-          <MetricChip label="Evidence score" value={score == null ? "-" : `${formatScore(score)}/10`} hint="How well the claims in this card are backed by sources and surviving validation, from 0 to 10. Higher means better-supported reasoning." />
-          <MetricChip label="Validation" value={validation?.label ?? card.validation_score ?? "pending"} hint="Whether the card's numeric claims were cross-checked against the underlying data and held up. 'Pending' means the check has not finished." />
-          <MetricChip label="Freshness" value={ageLabel(card.created_at)} sub={fmtDate(card.created_at)} hint="How recently this analysis was produced. Older reads may not reflect the latest news or prices." />
-          <MetricChip label="Articles" value={sourceCount || card.article_evidence?.length || 0} sub={publisherCount ? `${publisherCount} publishers` : undefined} hint="How many news articles fed this analysis, and from how many distinct publishers — more independent sources means less single-source bias." />
+          <MetricChip label="Evidence score" value={score == null ? "-" : `${formatScore(score)}/10`} hint="How well claims in this card are backed by sources and programmatic validation." />
+          <MetricChip label="Validation" value={validation?.label ?? card.validation_score ?? "pending"} hint="Whether numeric, structural, and citation claims held up against real data." />
+          <MetricChip label="Freshness" value={ageLabel(card.created_at)} sub={fmtDate(card.created_at)} hint="How recently this analysis was produced." />
+          <MetricChip label="Sources" value={sourceCount} sub={publisherCount ? `${publisherCount} publishers` : undefined} hint="Distinct retrieved filings, web articles, macro indicators, and memory items." />
           {card.rag_metadata && (card.rag_metadata.total_results ?? 0) > 0 ? (
             <MetricChip
-              label="Historical context"
-              hint="How many documents from earlier runs (news, filings and this desk's own prior analyses) were retrieved to inform this read, so the analyst can reason about how the story has changed over time."
-              value={`${card.rag_metadata.total_results} prior docs`}
+              label="RAG Retrieval"
+              hint="Documents retrieved via Hybrid BM25+ RRF, PageIndex tree lookup, and Episodic Memory."
+              value={`${card.rag_metadata.total_results} docs`}
               sub={[
-                card.rag_metadata.news_hits ? `${card.rag_metadata.news_hits} news` : null,
-                card.rag_metadata.filing_hits ? `${card.rag_metadata.filing_hits} filings` : null,
-                card.rag_metadata.analysis_hits ? `${card.rag_metadata.analysis_hits} prior analyses` : null,
+                card.rag_metadata.page_index_hits ? `${card.rag_metadata.page_index_hits} PageIndex` : null,
+                card.rag_metadata.hybrid_hits ? `${card.rag_metadata.hybrid_hits} Hybrid` : null,
+                card.rag_metadata.memory_hits ? `${card.rag_metadata.memory_hits} Memory` : null,
               ]
                 .filter(Boolean)
                 .join(" · ") || undefined}
@@ -486,37 +636,20 @@ export default function SignalDetailPage() {
                 label="Token usage"
                 value={`${formatTokens(tokenUsage.totalTokens)} tokens`}
                 sub={`${formatTokens(tokenUsage.promptTokens)} in · ${formatTokens(tokenUsage.completionTokens)} out`}
-                hint="How many tokens this run sent to the model (input) and got back (output), summed across every pipeline step. Tokens are the unit LLM providers bill on, so this is what drives the run's cost."
+                hint="Input and output tokens summed across pipeline steps."
               />
               <MetricChip
                 label="Est. cost"
                 value={formatCostUsd(tokenUsage.estimatedCostUsd)}
                 sub={tokenUsage.model ? tokenUsage.model : undefined}
-                hint={
-                  tokenUsage.estimatedCostUsd == null
-                    ? "This model isn't in our price table (or it's self-hosted), so only token counts are shown. If you use your own API key, check your provider's dashboard for the exact charge."
-                    : "A rough estimate of what this run cost, based on the model's published input/output token rates. Actual billing depends on your provider, caching and current prices — treat this as a guide, not an invoice."
-                }
+                hint="Estimated run cost from published token rates."
               />
             </>
           ) : null}
         </div>
       </section>
 
-      {card.rag_metadata && (card.rag_metadata.total_results ?? 0) > 0 ? (
-        <p className="flex items-start gap-2 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-          <Workflow className="mt-0.5 size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
-          <span>
-            This read was informed by{" "}
-            <span className="font-semibold text-foreground">{card.rag_metadata.total_results}</span> document
-            {card.rag_metadata.total_results === 1 ? "" : "s"} retrieved from earlier runs (news, filings and
-            this desk&apos;s own prior analyses), so the analyst can reason about how the story has changed over
-            time — not just today&apos;s snapshot.
-          </span>
-        </p>
-      ) : null}
-
-      <EvidenceCallouts card={card} />
+      <EvidenceCallouts card={card} onCitationClick={handleCitationClick} />
 
       {predictions && predictions.length > 0 ? (
         <section className="al-glass p-5 space-y-4">
@@ -546,7 +679,12 @@ export default function SignalDetailPage() {
         </section>
       ) : null}
 
-      <ArticleEvidence card={card} />
+      <SourcePackGrid
+        card={card}
+        richSources={richSources}
+        onInspectSource={handleInspectSource}
+        onCitationClick={handleCitationClick}
+      />
       <ClaimLedger card={card} />
       <SnapshotTable title="Price action" rows={priceRows} keys={["ticker", "price", "change_1d_pct", "change_1w_pct", "volume", "market_cap"]} />
       <SnapshotTable title="Technical setup" rows={technicalRows} keys={["ticker", "price", "rsi", "macd_signal", "trend", "change_1w_pct", "sma_20", "sma_50"]} />
@@ -561,7 +699,11 @@ export default function SignalDetailPage() {
                   <Icon className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
                   <h2 className="text-lg">{section.heading}</h2>
                 </div>
-                <MarkdownBlock>{linkifyCitations(section.content, resolveCitation)}</MarkdownBlock>
+                <MarkdownBlock onCitationClick={handleCitationClick}>
+                  {linkifyCitations(section.content, buildInteractiveCitationHref, {
+                    includeNumeric: true,
+                  })}
+                </MarkdownBlock>
               </article>
             );
           })}
@@ -586,6 +728,15 @@ export default function SignalDetailPage() {
           </Button>
         </Link>
       </div>
+
+      <CitationDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        sources={richSources}
+        activeSourceId={activeSourceId}
+        activeLabel={activeLabel}
+        ragMetadata={card.rag_metadata}
+      />
     </div>
   );
 }

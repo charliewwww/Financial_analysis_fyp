@@ -92,3 +92,9 @@ jobs:
       - name: Run Vitest suite
         working-directory: frontend
         run: npm test
+
+      - name: Verify Next.js production build & TypeScript types
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_URL: "http://127.0.0.1:8000"
+        run: npm run build

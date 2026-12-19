@@ -10,15 +10,21 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import Link from "next/link";
-import { Minus, TrendingDown, TrendingUp } from "lucide-react";
+import { ArrowUpRight, Minus, TrendingDown, TrendingUp } from "lucide-react";
 import { formatDateTime } from "@/lib/format";
 
 const SIGNAL_COLORS: Record<string, string> = {
   BULLISH:
-    "bg-emerald-500/10 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20",
-  BEARISH: "bg-red-500/10 text-red-400 border-red-500/30 hover:bg-red-500/20",
+    "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 group-hover:bg-emerald-500/15",
+  BEARISH: "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30 group-hover:bg-red-500/15",
   NEUTRAL:
-    "bg-amber-500/10 text-amber-400 border-amber-500/30 hover:bg-amber-500/20",
+    "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30 group-hover:bg-amber-500/15",
+};
+
+const SIGNAL_ACCENT: Record<string, string> = {
+  BULLISH: "bg-emerald-500/75",
+  BEARISH: "bg-red-500/75",
+  NEUTRAL: "bg-amber-500/60",
 };
 
 const SIGNAL_ICON: Record<string, typeof TrendingUp> = {
@@ -67,15 +73,24 @@ interface SignalCardProps {
 
 export function SignalCardItem({ card }: SignalCardProps) {
   const colorClass = SIGNAL_COLORS[card.signal] ?? SIGNAL_COLORS["NEUTRAL"];
+  const accentClass = SIGNAL_ACCENT[card.signal] ?? SIGNAL_ACCENT["NEUTRAL"];
   const SignalIcon = SIGNAL_ICON[card.signal] ?? Minus;
 
   return (
-    <Link href={`/signals/${card.id}`} className="block group">
-      <Card className="h-full transition-colors hover:border-foreground/30">
-        <CardHeader className="pb-2">
+    <Link href={`/signals/${card.id}`} className="block group focus-visible:outline-none">
+      <Card className="al-card-interactive relative h-full border border-border/80 bg-card/90 pt-0 group-focus-visible:ring-2 group-focus-visible:ring-[var(--al-gold)]/50">
+        <div className={`h-1 w-full ${accentClass} transition-opacity group-hover:opacity-100`} aria-hidden />
+        <CardHeader className="pb-2 pt-3">
           <div className="flex items-start justify-between gap-2">
-            <CardTitle className="text-lg font-bold">{card.ticker}</CardTitle>
-            <Badge variant="outline" className={colorClass}>
+            <div className="flex items-center gap-1.5">
+              <CardTitle className="font-mono text-lg font-extrabold tracking-tight">{card.ticker}</CardTitle>
+              <ArrowUpRight
+                className="size-3.5 opacity-0 -translate-x-0.5 transition-all duration-150 group-hover:opacity-100 group-hover:translate-x-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+            </div>
+            <Badge variant="outline" className={`transition-colors ${colorClass}`}>
               <SignalIcon className="mr-1 size-3" aria-hidden />
               {card.signal}
             </Badge>
