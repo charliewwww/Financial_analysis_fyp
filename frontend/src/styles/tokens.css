@@ -36,14 +36,15 @@
   --al-bearish: #dc2626;
   --al-neutral: #64748b;
 
-  --al-shadow-premium: 0 20px 50px rgba(0, 0, 0, 0.05);
-  --al-shadow-glass: 0 8px 32px 0 rgba(31, 38, 135, 0.04);
-  --al-shadow-gold: 0 10px 30px rgba(184, 134, 11, 0.20);
-  --al-shadow-gold-hi: 0 15px 40px rgba(184, 134, 11, 0.30);
+  --al-shadow-premium: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 28px -8px rgba(15, 23, 42, 0.07);
+  --al-shadow-hover: 0 4px 12px rgba(15, 23, 42, 0.06), 0 16px 36px -10px rgba(184, 134, 11, 0.14);
+  --al-shadow-glass: 0 6px 24px 0 rgba(31, 38, 135, 0.04);
+  --al-shadow-gold: 0 4px 14px rgba(184, 134, 11, 0.22);
+  --al-shadow-gold-hi: 0 8px 24px rgba(184, 134, 11, 0.34);
 
-  --al-radius-card: 1.25rem;
+  --al-radius-card: 1.125rem;
   --al-radius-pill: 9999px;
-  --al-radius-chip: 0.85rem;
+  --al-radius-chip: 0.75rem;
   --al-bar-track: #f1f5f9;
 }
 
@@ -54,7 +55,7 @@
   --al-gold-on: #1a1305;
 
   --al-surface: #0f172a;
-  --al-surface-card: rgba(30, 41, 59, 0.82);
+  --al-surface-card: rgba(30, 41, 59, 0.78);
   --al-surface-elevated: #1e293b;
   --al-on-surface: #e2e8f0;
   --al-on-surface-muted: #94a3b8;
@@ -77,33 +78,133 @@
   --al-bearish: #ef4444;
   --al-neutral: #94a3b8;
 
-  --al-shadow-premium: 0 20px 50px rgba(0, 0, 0, 0.30);
-  --al-shadow-glass: 0 8px 32px 0 rgba(0, 0, 0, 0.20);
-  --al-shadow-gold: 0 10px 30px rgba(212, 175, 55, 0.25);
-  --al-shadow-gold-hi: 0 15px 40px rgba(212, 175, 55, 0.35);
+  --al-shadow-premium: 0 1px 2px rgba(0, 0, 0, 0.25), 0 12px 32px -10px rgba(0, 0, 0, 0.42);
+  --al-shadow-hover: 0 6px 18px rgba(0, 0, 0, 0.35), 0 18px 36px -12px rgba(212, 175, 55, 0.16);
+  --al-shadow-glass: 0 8px 28px 0 rgba(0, 0, 0, 0.22);
+  --al-shadow-gold: 0 4px 16px rgba(212, 175, 55, 0.24);
+  --al-shadow-gold-hi: 0 10px 28px rgba(212, 175, 55, 0.36);
   --al-bar-track: #1e293b;
 }
 
 @layer components {
   .al-glass {
     background: var(--al-surface-card);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
     border: 1px solid var(--al-outline);
     border-radius: var(--al-radius-card);
     box-shadow: var(--al-shadow-premium);
+    transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .al-card-interactive {
+    cursor: pointer;
+    transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 160ms ease;
+  }
+
+  .al-card-interactive:hover {
+    border-color: color-mix(in srgb, var(--al-gold) 45%, var(--al-outline));
+    box-shadow: var(--al-shadow-hover);
+    transform: translateY(-2px);
+  }
+
+  .al-card-interactive:active {
+    transform: translateY(0px) scale(0.992);
+  }
+
+  .al-row-interactive {
+    cursor: pointer;
+    transition: background-color 140ms ease,
+      border-color 140ms ease,
+      transform 140ms ease;
+  }
+
+  .al-row-interactive:hover {
+    background: var(--al-hover);
+    border-color: color-mix(in srgb, var(--al-gold) 40%, var(--al-outline));
+  }
+
+  .al-chip-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.35rem 0.8rem;
+    border-radius: var(--al-radius-pill);
+    border: 1px solid var(--al-outline);
+    background: var(--al-surface-card);
+    color: var(--al-on-surface-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+    transition: all 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .al-chip-btn:hover {
+    border-color: color-mix(in srgb, var(--al-gold) 50%, var(--al-outline));
+    color: var(--al-on-surface);
+    background: var(--al-hover);
+  }
+
+  .al-chip-btn:active {
+    transform: scale(0.97);
+  }
+
+  .al-chip-btn[data-active="true"] {
+    background: linear-gradient(135deg, var(--al-gold) 0%, var(--al-gold-light) 100%);
+    border-color: transparent;
+    color: var(--al-gold-on);
+    box-shadow: var(--al-shadow-gold);
+  }
+
+  .al-cite-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 1px 7px;
+    margin: 0 2px;
+    border-radius: 6px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.45;
+    vertical-align: baseline;
+    cursor: pointer;
+    background: color-mix(in srgb, var(--al-gold) 12%, transparent);
+    color: var(--al-gold);
+    border: 1px solid color-mix(in srgb, var(--al-gold) 28%, transparent);
+    text-decoration: none;
+    transition: all 140ms ease;
+  }
+
+  .al-cite-pill:hover {
+    background: color-mix(in srgb, var(--al-gold) 22%, transparent);
+    border-color: color-mix(in srgb, var(--al-gold) 55%, transparent);
+    transform: translateY(-0.5px);
   }
 
   .al-gold-gradient {
     background: linear-gradient(135deg, var(--al-gold) 0%, var(--al-gold-light) 100%);
     color: var(--al-gold-on);
     box-shadow: var(--al-shadow-gold);
-    transition: box-shadow 200ms ease, transform 200ms ease;
+    cursor: pointer;
+    transition: box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+      filter 160ms ease;
   }
 
   .al-gold-gradient:hover {
     box-shadow: var(--al-shadow-gold-hi);
+    filter: brightness(1.04);
     transform: translateY(-1px);
+  }
+
+  .al-gold-gradient:active {
+    transform: translateY(0px) scale(0.98);
   }
 
   .al-pill {

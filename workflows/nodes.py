@@ -44,10 +44,16 @@ from config.settings import REASONING_MODEL, FAST_MODEL, MAX_PROMPT_CHARS, NEWS_
 from data_sources.shared_fetch import cached_call
 from database.reports_db import save_report_from_state
 from utils.numerical_validator import validate_numbers
+from utils.output_quality import check_output_quality
+from utils.citation_grounder import CitationRegistry, ground_and_verify_citations
 from utils.anomaly_detection import detect_anomalies
+from vectordb.agentic_rag import format_agentic_evidence_for_prompt, run_agentic_rag
+from vectordb.memory_store import AgentMemoryStore, EpisodicMemory
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
+import os
 import re
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +213,23 @@ def _public_model_error(exc: Exception) -> str:
     if len(text) > 160:
         text = text[:157] + "..."
     return text or exc.__class__.__name__
+
+
+def _get_memory_store() -> AgentMemoryStore | None:
+    """Return persistent AgentMemoryStore (or None if disabled/unavailable)."""
+    if os.getenv("DISABLE_AGENT_MEMORY", "").strip().lower() in ("1", "true", "yes"):
+        return None
+    try:
+        custom_path = os.getenv("MARKETPULSE_MEMORY_PATH", "").strip()
+        if custom_path:
+            return AgentMemoryStore(Path(custom_path))
+        if os.getenv("PYTEST_CURRENT_TEST"):
+            return None
+        from config.settings import DATA_DIR
+        return AgentMemoryStore(Path(DATA_DIR) / "agent_memory.json")
+    except Exception as exc:
+        logger.debug("AgentMemoryStore unavailable: %s", exc)
+        return None
 
 
 def _query_rag_bounded(**kwargs) -> dict:
@@ -737,20 +760,22 @@ def analyze_node(state: PipelineState) -> PipelineState:
         if a.used_in_analysis
     ]
 
-    # ── Query vector store for historical context ────────────────
+    # ── Query vector store + Multi-Hop Agentic Hybrid RAG + PageIndex + Memory ──
     with NodeRunner(state, "rag_query") as node:
-        node.input_keys = ["sector_id", "sector_keywords", "sector_tickers"]
-        node.output_keys = ["rag_context", "rag_metadata"]
-        if getattr(state, "as_of_date", ""):
-            # Skip RAG in backtest mode: the store may hold analyses/news created
-            # AFTER the cutoff, which would be lookahead.
-            state.rag_context = ""
-            state.rag_metadata = {}
-            logger.info("RAG query skipped (backtest / point-in-time mode)")
-            node.decision = "skipped_backtest"
+        node.input_keys = ["sector_id", "sector_keywords", "sector_tickers", "articles", "filings"]
+        node.output_keys = ["rag_context", "rag_metadata", "evidence_items"]
+        as_of = getattr(state, "as_of_date", "") or ""
+        dense_hits: list[dict] = []
+        chroma_context = ""
+        chroma_meta: dict = {}
+
+        if as_of:
+            # Skip ChromaDB in backtest mode (Chroma may hold post-cutoff docs).
+            # Offline Agentic Hybrid RAG + PageIndex + PIT Memory still runs safely
+            # below with strict `as_of_date <= cutoff` zero-lookahead isolation.
+            logger.info("ChromaDB dense query skipped (backtest / point-in-time mode)")
         elif rag_is_available():
             logger.info("Querying vector store for historical context...")
-            # Build diverse queries: sector name, key tickers, keywords
             queries = [
                 f"{state.sector_name} supply chain analysis",
                 " ".join(state.sector_tickers[:5]),
@@ -768,7 +793,7 @@ def analyze_node(state: PipelineState) -> PipelineState:
                 rag_result = _query_rag_bounded(
                     sector_id=state.sector_id,
                     query_texts=queries,
-                    exclude_run_id=state.run_id,  # Don't retrieve our own current data
+                    exclude_run_id=state.run_id,
                     n_results=5,
                     tickers=list(state.sector_tickers),
                 )
@@ -781,8 +806,11 @@ def analyze_node(state: PipelineState) -> PipelineState:
                     "total_results": 0,
                     "query_time_seconds": 0.0,
                 }
-            state.rag_context = format_rag_context(rag_result, max_chars=4000)
-            state.rag_metadata = {
+            chroma_context = format_rag_context(rag_result, max_chars=2500)
+            for item in (rag_result.get("news") or []):
+                if isinstance(item, dict):
+                    dense_hits.append(item)
+            chroma_meta = {
                 "total_results": rag_result.get("total_results", 0),
                 "query_time_seconds": rag_result.get("query_time_seconds", 0),
                 "news_hits": len(rag_result.get("news", [])),
@@ -792,8 +820,6 @@ def analyze_node(state: PipelineState) -> PipelineState:
                 "same_ticker_share": rag_result.get("same_ticker_share"),
                 "scores": rag_result.get("scores") or [],
             }
-
-            # Log top similarity scores for Langfuse visibility
             all_scores = (
                 [r.get("score", 0) for r in rag_result.get("news", [])]
                 + [r.get("score", 0) for r in rag_result.get("filings", [])]
@@ -801,23 +827,59 @@ def analyze_node(state: PipelineState) -> PipelineState:
             )
             if span:
                 span.update(output={
-                    **state.rag_metadata,
+                    **chroma_meta,
                     "top_score": round(max(all_scores), 3) if all_scores else 0,
                     "min_score": round(min(all_scores), 3) if all_scores else 0,
-                    "context_chars": len(state.rag_context),
+                    "context_chars": len(chroma_context),
                 })
                 span.end()
-            if state.rag_context:
-                logger.info("Found %d relevant docs (%.1fs)",
-                            rag_result['total_results'], rag_result['query_time_seconds'])
-            else:
-                logger.info("No prior-run context yet (historical context builds after each run)")
-            node.decision = f"{rag_result.get('total_results', 0)}_results"
         else:
-            state.rag_context = ""
-            state.rag_metadata = {}
-            logger.info("RAG query: skipped (chromadb not installed)")
-            node.decision = "unavailable"
+            logger.info("Vector store: unavailable (running offline Hybrid + PageIndex + Memory)")
+
+        # Run deterministic Multi-Hop Agentic Hybrid RAG + PageIndex + PIT Memory
+        primary_ticker = (state.sector_tickers[0] if state.sector_tickers else "").strip().upper()
+        agentic_context = ""
+        agentic_stats: dict = {}
+        try:
+            mem_store = _get_memory_store()
+            bundle = run_agentic_rag(
+                primary_ticker or state.sector_name,
+                sector_name=state.sector_name,
+                sector_keywords=list(state.sector_keywords or []),
+                articles=list(state.articles or []),
+                filings=list(state.filings or []),
+                dense_hits=dense_hits,
+                memory_store=mem_store,
+                agent_name=state.agent_name or None,
+                as_of_date=as_of,
+                max_items=12,
+            )
+            state.evidence_items = list(bundle.evidence_items)
+            agentic_stats = dict(bundle.stats)
+            agentic_context = format_agentic_evidence_for_prompt(bundle, max_chars=4000)
+        except Exception as exc:
+            logger.warning("Agentic Hybrid RAG fallback: %s", exc)
+            state.evidence_items = []
+
+        # Combine Chroma historical context (if any) + Agentic Hybrid/PageIndex evidence pack
+        combined_rag_parts = [p for p in (agentic_context, chroma_context) if p]
+        state.rag_context = "\n\n".join(combined_rag_parts)
+        total_agentic = int(agentic_stats.get("total_items") or 0)
+        state.rag_metadata = {
+            **chroma_meta,
+            "retrieval_mode": "agentic_hybrid_pageindex",
+            "total_results": max(int(chroma_meta.get("total_results") or 0), total_agentic),
+            "page_index_hits": int(agentic_stats.get("page_index") or 0),
+            "hybrid_hits": int(agentic_stats.get("hybrid_rrf") or 0),
+            "memory_hits": int(agentic_stats.get("episodic_memory") or 0) + int(agentic_stats.get("semantic_memory") or 0),
+            "second_hop_triggers": int(agentic_stats.get("second_hop_triggers") or 0),
+            "same_ticker_share": (
+                agentic_stats.get("same_ticker_share")
+                if agentic_stats.get("same_ticker_share") is not None
+                else chroma_meta.get("same_ticker_share")
+            ),
+        }
+        node.decision = f"{state.rag_metadata['total_results']}_results_agentic"
 
     with NodeRunner(state, "analyze") as node:
         node.input_keys = ["articles", "prices", "technicals", "filings", "macro_data", "news_summary", "rag_context"]
@@ -980,7 +1042,70 @@ def validate_node(state: PipelineState) -> PipelineState:
                     len(num_result.checks), num_result.verified_count,
                     num_result.discrepancy_count, num_result.unchecked_count)
 
-        node.decision = f"{num_result.verified_count}ok_{num_result.discrepancy_count}err"
+        # Deterministic structural quality gate (repetition loops, horizon copy-paste,
+        # contradictory invalidation price, missing citations) — zero LLM calls.
+        entry_price = None
+        valid_price_rows = [
+            p for p in state.prices
+            if isinstance(p, dict) and not p.get("error") and p.get("price") is not None
+        ]
+        if len(valid_price_rows) == 1:
+            try:
+                entry_price = float(valid_price_rows[0]["price"])
+            except (TypeError, ValueError):
+                entry_price = None
+        quality_report = check_output_quality(
+            analysis_text=state.analysis_text,
+            entry_price=entry_price,
+        )
+        if quality_report.issues:
+            programmatic_issues.extend(quality_report.issue_messages())
+            quality_md = quality_report.to_markdown()
+            if quality_md:
+                programmatic_report = f"{programmatic_report}\n\n{quality_md}"
+            if quality_report.has_hard_failure:
+                programmatic_status = "FAILED"
+            elif quality_report.has_warnings and programmatic_status == "PASSED":
+                programmatic_status = "PASSED WITH WARNINGS"
+
+        # Verified citation grounding audit across web, PageIndex filings, prices, FRED, and memory
+        try:
+            cite_audit = ground_and_verify_citations(
+                state.analysis_text,
+                articles=state.articles,
+                filings=state.filings,
+                prices=state.prices,
+                technicals=state.technicals,
+                macro_data=state.macro_data,
+                evidence_items=state.evidence_items,
+            )
+            state.citation_audit = {
+                "total_markers": cite_audit.total_markers,
+                "verified_count": cite_audit.verified_count,
+                "unverified_count": cite_audit.unverified_count,
+                "grounding_rate": cite_audit.grounding_rate,
+                "unverified_labels": list(cite_audit.unverified_labels),
+                "referenced_sources": list(cite_audit.referenced_sources),
+            }
+            rag_meta = dict(state.rag_metadata or {})
+            if cite_audit.grounding_rate is not None:
+                rag_meta["citation_grounding_rate"] = round(cite_audit.grounding_rate, 4)
+            state.rag_metadata = rag_meta
+            if cite_audit.unverified_count > 0:
+                unv_sample = ", ".join(cite_audit.unverified_labels[:3])
+                programmatic_issues.append(
+                    f"⚠️ Citation grounding: {cite_audit.unverified_count}/{cite_audit.total_markers} "
+                    f"citation(s) could not be matched to retrieved sources ({unv_sample})."
+                )
+                cite_md = cite_audit.to_markdown()
+                if cite_md:
+                    programmatic_report = f"{programmatic_report}\n\n{cite_md}"
+                if programmatic_status == "PASSED":
+                    programmatic_status = "PASSED WITH WARNINGS"
+        except Exception as exc:
+            logger.debug("Citation grounding audit skipped: %s", exc)
+
+        node.decision = f"{num_result.verified_count}ok_{num_result.discrepancy_count}err_{len(quality_report.issues)}q"
 
     # ── Layer 2: LLM reasoning quality check ─────────────────────
     with NodeRunner(state, "validate_reasoning") as node:
@@ -1337,6 +1462,33 @@ def save_node(state: PipelineState) -> PipelineState:
         state.report_id = save_report_from_state(state)
         node.decision = f"report_id={state.report_id}"
         logger.info("Report #%s saved to database", state.report_id)
+
+        # Record live Episodic Memory snapshot (best-effort; skipped during backtests)
+        try:
+            mem_store = _get_memory_store()
+            if mem_store is not None and state.sector_tickers and state.analysis_text:
+                from utils.structured_call import extract_structured_call
+                parsed_call = extract_structured_call(state.analysis_text)
+                mem_store.add_episode(
+                    EpisodicMemory(
+                        memory_id=f"ep-{state.run_id or state.report_id}-{state.sector_tickers[0]}",
+                        ticker=state.sector_tickers[0],
+                        agent_name=state.agent_name or "Supply Chain Analyst",
+                        created_at=(state.created_at or "")[:19],
+                        signal=str(parsed_call.get("signal") or "NEUTRAL"),
+                        conviction=int(parsed_call.get("conviction") or 3),
+                        thesis=str(parsed_call.get("thesis") or state.analysis_text[:240]),
+                        catalyst=str(parsed_call.get("catalyst") or ""),
+                        invalidation=str(parsed_call.get("risk") or ""),
+                        source_refs=[
+                            str(s.get("id") or s.get("title") or "")
+                            for s in (state.citation_audit.get("referenced_sources") or [])[:5]
+                            if isinstance(s, dict)
+                        ],
+                    )
+                )
+        except Exception as exc:
+            logger.debug("Episodic memory save skipped: %s", exc)
 
     # ── Purge old reports (keep predictions) ──────────────────────
     try:

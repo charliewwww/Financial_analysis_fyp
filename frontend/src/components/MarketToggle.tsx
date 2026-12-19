@@ -30,8 +30,8 @@ export function MarketToggle() {
             title={MARKET_LABELS[m].name}
             className={
               active
-                ? "rounded-full px-2.5 py-1 font-semibold text-foreground shadow-sm transition-colors"
-                : "rounded-full px-2.5 py-1 text-muted-foreground hover:text-foreground transition-colors"
+                ? "cursor-pointer rounded-full px-2.5 py-1 font-semibold text-foreground shadow-sm transition-all duration-150"
+                : "cursor-pointer rounded-full px-2.5 py-1 text-muted-foreground transition-all duration-150 hover:bg-muted/60 hover:text-foreground active:scale-95"
             }
             style={active ? { background: "var(--al-gold)", color: "#1a1206" } : undefined}
           >

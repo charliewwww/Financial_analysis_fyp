@@ -52,6 +52,7 @@ import { useOvernight, OVERNIGHT_DEFAULT_CYCLE_DELAY_MS } from "@/components/ove
 import { sortAgents } from "@/lib/agent-catalog";
 import { useMarket, marketForTicker } from "@/lib/market-context";
 import { HorizonCard } from "@/components/HorizonCalls";
+import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
 import { SectorPulse } from "@/components/SectorPulse";
 import {
   PIPELINE_STAGES,
@@ -2093,7 +2094,8 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
                 setDraftTicker(item);
                 setTicker(item);
               }}
-              className={cn("rounded-full border border-border px-3 py-1 text-xs font-semibold transition-colors hover:bg-muted/40", item === visibleTicker && "bg-muted text-foreground")}
+              data-active={item === visibleTicker}
+              className="al-chip-btn font-mono"
             >
               {item}
             </button>
@@ -2161,6 +2163,38 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
 
         {scope === "ticker" ? (
           <>
+            {liveCards.length > 0 ? (
+              <AnalystDebateStrip
+                ticker={visibleTicker}
+                agreement={
+                  trust.posture === "MIXED"
+                    ? "mixed"
+                    : trust.analystAgreement.total > 0 &&
+                        trust.analystAgreement.agreeing === trust.analystAgreement.total
+                      ? "aligned"
+                      : undefined
+                }
+                dissent={
+                  trust.posture === "MIXED"
+                    ? `${trust.analystAgreement.detail} — inspect each specialist card below to weigh catalyst vs risk.`
+                    : undefined
+                }
+                analysts={agentItems
+                  .map((agent) => {
+                    const card = byAgent.get(agent.id);
+                    if (!card) return null;
+                    return {
+                      agent_id: agent.id,
+                      agent_name: agent.name,
+                      signal: card.signal,
+                      conviction: card.conviction_stated === false ? null : card.conviction,
+                      one_line: card.one_line,
+                      card_id: card.id,
+                    };
+                  })
+                  .filter((item): item is NonNullable<typeof item> => item !== null)}
+              />
+            ) : null}
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
                 <div className="al-eyebrow">Analyst lanes</div>

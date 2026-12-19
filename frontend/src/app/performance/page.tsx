@@ -9,6 +9,8 @@ import { fetchPerformance, resolveOutcomes, type PerformanceBreakdown, type Perf
 import { useMarket } from "@/lib/market-context";
 import { ErrorState } from "@/components/StateMessage";
 import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
+import { HubSubNav } from "@/components/HubSubNav";
+import { PERFORMANCE_SUB_NAV } from "@/lib/hub-nav";
 import { Skeleton } from "@/components/ui/skeleton";
 
 function pct(value: number | null | undefined, digits = 1): string {
@@ -95,6 +97,7 @@ export default function PerformancePage() {
 
   return (
     <div className="space-y-6">
+      <HubSubNav items={PERFORMANCE_SUB_NAV} ariaLabel="Performance navigation" />
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div>
           <div className="al-eyebrow">Evaluation</div>
@@ -114,8 +117,7 @@ export default function PerformancePage() {
           type="button"
           onClick={() => resolve.mutate()}
           disabled={resolve.isPending}
-          className="rounded-full px-4 py-2 text-sm font-semibold"
-          style={{ background: "var(--al-gold)", color: "#1a1408" }}
+          className="al-gold-gradient rounded-full px-5 py-2 text-sm font-semibold disabled:opacity-60"
         >
           {resolve.isPending ? "Scoring…" : "Resolve now"}
         </button>
@@ -141,12 +143,8 @@ export default function PerformancePage() {
             key={value}
             type="button"
             onClick={() => setHorizon(value)}
-            className="rounded-full border px-3 py-1 text-xs"
-            style={{
-              borderColor: "var(--al-outline)",
-              background: horizon === value ? "var(--al-gold)" : "transparent",
-              color: horizon === value ? "#1a1408" : "inherit",
-            }}
+            data-active={horizon === value}
+            className="al-chip-btn"
           >
             {label}
           </button>
@@ -156,12 +154,8 @@ export default function PerformancePage() {
             key={item}
             type="button"
             onClick={() => setSource(item)}
-            className="rounded-full border px-3 py-1 text-xs"
-            style={{
-              borderColor: "var(--al-outline)",
-              background: source === item ? "var(--al-gold)" : "transparent",
-              color: source === item ? "#1a1408" : "inherit",
-            }}
+            data-active={source === item}
+            className="al-chip-btn capitalize"
           >
             {item}
           </button>
@@ -203,8 +197,28 @@ export default function PerformancePage() {
         </p>
       ))}
 
-      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <MetricChip label="Hit rate" value={pct(data.hit_rate)} sub={`${data.counts.correct}/${data.counts.scored} scored`} />
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+        <MetricChip
+          label="Active Dir. Hit"
+          hint="Hit rate on active directional BUY/SELL/BULLISH/BEARISH calls only — excludes flat HOLD/NEUTRAL and NO_EDGE abstentions."
+          value={pct(data.directional_hit_rate ?? data.hit_rate)}
+          sub={
+            data.counts.directional_scored != null
+              ? `${data.counts.directional_correct ?? 0}/${data.counts.directional_scored} active`
+              : `${data.counts.correct}/${data.counts.scored} scored`
+          }
+        />
+        <MetricChip
+          label="Coverage"
+          hint="Share of resolved calls where the analyst took an active directional view vs holding or abstaining."
+          value={pct(data.coverage_rate, 0)}
+          sub={
+            data.counts.abstained
+              ? `${data.counts.abstained} NO_EDGE · ${data.counts.neutral_scored ?? 0} hold`
+              : `${data.counts.neutral_scored ?? 0} range-bound`
+          }
+        />
+        <MetricChip label="Overall Hit" value={pct(data.hit_rate)} sub={`${data.counts.correct}/${data.counts.scored} total`} />
         <MetricChip
           label="95% interval"
           value={data.wilson_low == null ? "—" : `${pct(data.wilson_low, 0)}–${pct(data.wilson_high, 0)}`}
@@ -292,7 +306,7 @@ export default function PerformancePage() {
             data.calls.map((call) => {
               const result = resultPill(call);
               const inner = (
-                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl border px-3 py-2" style={{ borderColor: "var(--al-outline)" }}>
+                <div className="al-row-interactive grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: "var(--al-outline)" }}>
                   <div className="min-w-0">
                     <div className="font-mono text-sm font-semibold">{call.ticker}</div>
                     <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>

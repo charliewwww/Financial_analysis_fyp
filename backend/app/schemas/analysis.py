@@ -175,12 +175,20 @@ class SupplyChainImpactSchema(BaseModel):
 
 
 class SignalSourceSchema(BaseModel):
-    """A cited source backing the signal."""
+    """A cited source backing the signal, with optional PageIndex / RAG provenance."""
 
-    url: str
+    url: str = ""
     title: str = ""
     domain: str = ""   # e.g. "reuters.com" — derived from url by the pipeline
     summary: str = ""
+    id: str | None = None
+    source_type: str | None = None       # web | filing | market_data | macro | memory
+    section_path: str | None = None      # e.g. "Item 7 > Management Discussion & Analysis"
+    page_number: int | None = None       # PageIndex page anchor
+    quote: str | None = None             # Verbatim supporting snippet
+    retrieval_method: str | None = None  # hybrid_rrf | page_index | episodic_memory | live_snapshot
+    published: str | None = None
+    verified: bool | None = None
 
 
 class SignalCardSchema(BaseModel):

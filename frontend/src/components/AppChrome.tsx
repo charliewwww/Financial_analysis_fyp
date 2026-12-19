@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { AppNav } from "@/components/AppNav";
+import { CommandPalette } from "@/components/CommandPalette";
 import { MobileNav } from "@/components/MobileNav";
 import { MarketToggle } from "@/components/MarketToggle";
 import { FloatingEvidenceChat } from "@/components/FloatingEvidenceChat";
@@ -42,15 +43,15 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-full flex-col">
-      <header className="sticky top-0 z-40 border-b border-border bg-background/80 backdrop-blur">
+      <header className="sticky top-0 z-40 border-b border-border/80 bg-background/85 backdrop-blur-md">
         <nav className="mx-auto flex max-w-7xl items-center gap-2 px-3 py-2.5 sm:gap-4 sm:px-4 sm:py-3">
           <Link
             href="/"
-            className="flex min-w-0 items-center gap-2 sm:mr-2"
-            aria-label="MarketPulse — Today"
+            className="group flex min-w-0 items-center gap-2 sm:mr-2 cursor-pointer"
+            aria-label="MarketPulse — Desk"
           >
             <BrandMark size={24} aria-hidden />
-            <span className="truncate font-heading font-extrabold tracking-tight text-base">
+            <span className="truncate font-heading font-extrabold tracking-tight text-base transition-colors group-hover:text-[var(--al-gold)]">
               MarketPulse
             </span>
           </Link>
@@ -60,6 +61,7 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="ml-auto flex items-center gap-2">
+            <CommandPalette />
             <MarketToggle />
             <UserMenu />
             <MobileNav />

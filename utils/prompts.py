@@ -22,7 +22,7 @@ End the response with one fenced json object and nothing after it:
 ```json
 {"signal": "BULLISH", "conviction": 3, "probability_up": 0.55, "expected_move_pct": 1.5, "horizon_days": 5, "catalyst": "one cited catalyst", "risk": "what would break the call", "invalidation_price": null, "horizons": {"short": {"window": "5 trading days", "stance": "BUY", "conviction": 3, "why": "price, momentum and a near catalyst", "invalidated_if": "the near catalyst fails"}, "medium": {"window": "1-3 months", "stance": "HOLD", "conviction": 2, "why": "earnings, revisions and relative strength", "invalidated_if": "estimates are cut"}, "long": {"window": "6-12 months", "stance": "NO_EDGE", "conviction": 1, "why": "valuation, margins, cash flow and the balance sheet are mixed", "invalidated_if": "the balance sheet weakens"}}}
 ```
-Keep the 5-day signal. Also fill horizons. short uses price, momentum and near catalysts (5 trading days). medium uses earnings, revisions and relative strength (1-3 months). long uses valuation, margins, cash flow and the balance sheet (6-12 months). Each stance is BUY, HOLD, AVOID, or NO_EDGE. Do not copy one stance into all three. Use NO_EDGE when that window has no edge.
+Keep the 5-day signal. Also fill horizons. short uses price, momentum and near catalysts (5 trading days). medium uses earnings, revisions and relative strength (1-3 months). long uses valuation, margins, cash flow and the balance sheet (6-12 months). Each stance is BUY, HOLD, AVOID, or NO_EDGE. Do not copy one stance or rationale across all three windows. Use NO_EDGE when that window has no edge. When setting invalidation_price, verify it does not contradict the current price (strictly below current price for BULLISH, strictly above for BEARISH).
 """
 
 
@@ -33,10 +33,11 @@ Keep the 5-day signal. Also fill horizons. short uses price, momentum and near c
 # lens; this defines the contract and the discipline so the four analysts can
 # legitimately disagree instead of converging on one template.
 SHARED_OUTPUT_CONTRACT = f"""EVIDENCE & NUMBER RULES
-1. Cite every factual claim inline with [SOURCE: ...]. If you have no source, write "unverified" — never invent data.
+1. Cite every factual claim inline with a specific [SOURCE: ...] tag naming the actual provider or series (e.g., [SOURCE: Yahoo Finance OHLCV/Technicals], [SOURCE: FRED DGS10], [SOURCE: SEC NVDA 10-Q], or the exact news publisher) rather than vague labels like [SOURCE: Technical Analysis] or [SOURCE: FRED]. If you have no source, write "unverified" — never invent data.
 2. Use only numbers that appear in the provided data sections. Never reproduce a precise figure from memory; if you must infer one, label it [ESTIMATE]. This keeps the numbers in the report exact and checkable.
 3. Be explicit about uncertainty. An honest "unclear" beats a confident guess.
 4. Reach YOUR OWN verdict from YOUR lens. Do not soften into a generic consensus — if your lens disagrees with the obvious narrative, say so and explain why. Two honest analysts looking at the same week should often disagree.
+5. Verify every invalidation trigger against today's snapshot BEFORE writing it. Never write an invalidation condition that is already breached by current data (e.g., do not write "10Y yield > 4.55%" when the 10Y yield is already 4.55%).
 
 FORMATTING DISCIPLINE
 - Write in plain, direct prose with short paragraphs. Do not write a wall of text.
@@ -67,7 +68,11 @@ Apply your specialty (defined above) to the evidence. This is where the four ana
 
 ## 5-TRADING-DAY PRICE VIEW
 The horizon is the next 5 trading sessions (about one calendar week).
-For the ticker: [BULLISH / BEARISH / NEUTRAL] | expected move [range, e.g. -3% to +1%] | one-line reasoning citing this week's data. Say NEUTRAL when there is no clear directional signal. Anchor the size of the move to the stock's typical weekly move and its up-week base rate when those figures are in the data.
+For the ticker: [BULLISH / BEARISH / NEUTRAL] | expected move [range, e.g. -3% to +1%] | one-line reasoning citing this week's data.
+- Pick BULLISH when the directional edge favors a positive 5-session close (probability_up >= 0.56).
+- Pick BEARISH when the directional edge favors a negative 5-session close (probability_up <= 0.44).
+- Pick NEUTRAL ONLY when you expect range-bound consolidation inside the stock's typical weekly volatility band — and set `horizons.short.stance` to `NO_EDGE` if evidence is too conflicting to justify an active trade (never over-use NEUTRAL as a default hedge).
+- Anchor expected_move_pct to the stock's typical weekly move and realized 5d volatility band when shown in QUANTITATIVE REGIME ANCHORS.
 
 ## CONFIDENCE SCORE
 Rate 1-10 with a one-sentence justification (8-10 strong data + clear chain; 5-7 reasonable but gaps; 1-4 speculative).
@@ -79,7 +84,10 @@ supply-chain reasoning. Your job is to analyze a sector and produce a weekly
 investment research report.
 
 CRITICAL RULES:
-1. EVERY factual claim MUST cite a source using [SOURCE: ...] format. 
+1. EVERY factual claim MUST cite a specific source using [SOURCE: ...] format naming
+   the concrete provider/series (e.g., [SOURCE: Yahoo Finance OHLCV/Technicals],
+   [SOURCE: FRED DGS10], [SOURCE: SEC NVDA 10-Q], or the exact news outlet) rather
+   than generic labels like [SOURCE: Technical Analysis] or [SOURCE: FRED].
    If you don't have a source, say "unverified" — NEVER make up data.
 2. Think in SUPPLY CHAINS. Don't just say "Company X benefits from trend Y." 
    Trace the FULL causal chain: upstream cause → direct impact → downstream 
@@ -91,6 +99,10 @@ CRITICAL RULES:
 4. Be HONEST about uncertainty. If the data is conflicting or insufficient, 
    say so. A confident wrong answer is worse than an honest "unclear."
 5. Always consider what could INVALIDATE your thesis — not just what supports it.
+   Verify every invalidation threshold against today's snapshot BEFORE writing it:
+   never set a trigger that is already met (e.g., "10Y yield > 4.55%" when 10Y is
+   already 4.55%), and ensure invalidation_price is strictly below current price
+   for BULLISH calls or strictly above for BEARISH calls.
 6. When MACROECONOMIC DATA is provided, connect it to your sector analysis:
    - How do current interest rates affect capex decisions in this supply chain?
    - Does inflation pressure squeeze or expand margins for key players?
@@ -313,6 +325,37 @@ def build_analysis_prompt(
     from data_sources.sec_edgar import format_filings_for_prompt
     filings_text = format_filings_for_prompt(filings) if filings else "## RECENT SEC FILINGS\nNo recent filings data available.\n"
 
+    # Quantitative regime anchor summary (helps calibrate direction & expected move)
+    regime_lines = ["## QUANTITATIVE REGIME ANCHORS"]
+    if technicals:
+        for ta in technicals:
+            if ta.get("error"):
+                continue
+            tk = ta.get("ticker", "?")
+            px = ta.get("current_price")
+            sma50 = ta.get("sma_50")
+            vol20 = ta.get("volatility_20d")
+            rsi = ta.get("rsi_14")
+            ex5 = ta.get("excess_5d_pct")
+            ex21 = ta.get("excess_21d_pct")
+            parts = [f"- {tk}:"]
+            if isinstance(px, (int, float)) and isinstance(sma50, (int, float)) and sma50 > 0:
+                dist = (px - sma50) / sma50 * 100.0
+                parts.append(f"trend {dist:+.1f}% vs SMA50")
+            if isinstance(rsi, (int, float)):
+                zone = "overbought" if rsi > 70 else ("oversold" if rsi < 30 else "neutral-band")
+                parts.append(f"RSI {rsi:.1f} ({zone})")
+            if isinstance(vol20, (int, float)) and vol20 > 0:
+                band_5d = round(min(3.0, max(0.5, 0.5 * vol20 * (5 ** 0.5))), 2)
+                parts.append(f"est. 5d vol ~{vol20 * (5 ** 0.5):.1f}% (neutral band ±{band_5d:.1f}%)")
+            if isinstance(ex5, (int, float)):
+                parts.append(f"5d rel. strength {ex5:+.1f}%")
+            if isinstance(ex21, (int, float)):
+                parts.append(f"1m rel. strength {ex21:+.1f}%")
+            if len(parts) > 1:
+                regime_lines.append(" | ".join(parts))
+    regime_text = "\n".join(regime_lines) + "\n" if len(regime_lines) > 1 else ""
+
     # Assemble the full prompt
     prompt = f"""Analyze the **{sector['name']}** sector for this week's report.
 
@@ -324,7 +367,7 @@ def build_analysis_prompt(
 {prices_text}
 ---
 {ta_text}
----
+{("---\n" + regime_text) if regime_text else ""}---
 {chain_text}
 ---
 {filings_text}
@@ -334,12 +377,13 @@ Using ALL the data above (including technical indicators and SEC filing content)
 comprehensive weekly analysis report following the exact format specified in your instructions.
 
 Remember:
-- Cite sources for EVERY factual claim using [SOURCE: feed name / Yahoo Finance / SEC / Technical Analysis]
+- Cite sources for EVERY factual claim using specific provider/series tags (e.g., [SOURCE: Yahoo Finance OHLCV/Technicals], [SOURCE: FRED DGS10], [SOURCE: SEC <ticker> 10-Q], or the exact news publisher)
 - Trace supply chain effects to at least the SECOND order
 - Include specific numbers from the stock data AND technical indicators
 - Reference technical signals (RSI, MACD, volume anomalies) when they support or contradict your thesis
 - When SEC filing text is available, reference management's own commentary (MD&A, Risk Factors)
   to support or challenge your thesis — cite as [SOURCE: SEC <ticker> 10-K] etc.
+- Verify every invalidation condition is NOT already breached by today's data
 - Be honest about what you DON'T know
 """
     return prompt

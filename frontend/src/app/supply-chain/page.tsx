@@ -15,6 +15,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { SupplyChainGraph } from "@/components/SupplyChainGraph";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
 import { MetricChip, Pill } from "@/components/primitives";
+import { HubSubNav } from "@/components/HubSubNav";
+import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { cn } from "@/lib/utils";
 import { useMarket, MARKET_LABELS } from "@/lib/market-context";
 
@@ -364,6 +366,7 @@ export default function SupplyChainPage() {
 
   return (
     <div className="space-y-5">
+      <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div>
           <div className="al-eyebrow">Supply Chain Intelligence</div>
@@ -432,7 +435,7 @@ export default function SupplyChainPage() {
                   key={company.ticker}
                   type="button"
                   onClick={() => setSelectedCompany(company.ticker)}
-                  className={cn("min-w-[160px] rounded-xl border px-3 py-2 text-left transition", activeCompany?.ticker === company.ticker && "shadow-sm")}
+                  className={cn("al-card-interactive min-w-[160px] rounded-xl border px-3 py-2 text-left", activeCompany?.ticker === company.ticker && "shadow-sm")}
                   style={{
                     borderColor: activeCompany?.ticker === company.ticker ? "var(--al-gold)" : "var(--al-outline)",
                     background: activeCompany?.ticker === company.ticker ? "rgba(200,169,81,0.10)" : "transparent",

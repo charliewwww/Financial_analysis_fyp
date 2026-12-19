@@ -89,3 +89,48 @@ def test_rule_based_all_neutral_abstains() -> None:
     analysts = [_analyst("NEUTRAL", 4), _analyst("NEUTRAL", 2)]
     verdict = _rule_based_verdict("AAPL", analysts, "2026-01-01T00:00:00+00:00")
     assert verdict.action == "NO_EDGE"
+
+
+# ── build_metrics_lessons ──────────────────────────────────────────
+
+
+def test_build_metrics_lessons_low_n_caveat_and_calibration_warnings() -> None:
+    from app.services.accuracy_resolver import build_metrics_lessons
+
+    summary = {
+        "meaningful_min": 30,
+        "counts": {"scored": 12},
+        "hit_rate": 0.50,
+        "wilson_low": 0.25,
+        "wilson_high": 0.75,
+        "p_value_vs_coin": 1.0,
+        "avg_excess_followed_pct": -0.45,
+        "baselines": {"coin_flip": 0.5, "always_up": 0.58, "momentum": 0.55},
+        "brier_score": 0.29,
+        "by_agent": [
+            {"key": "Value Analyst", "n": 6, "correct": 4, "hit_rate": 0.6667},
+            {"key": "Momentum Analyst", "n": 6, "correct": 2, "hit_rate": 0.3333},
+        ],
+        "by_conviction": [
+            {"key": "5", "n": 4, "correct": 1, "hit_rate": 0.25},
+            {"key": "3", "n": 8, "correct": 5, "hit_rate": 0.625},
+        ],
+        "by_market": [
+            {"key": "us", "n": 6, "correct": 4, "hit_rate": 0.6667},
+            {"key": "hk", "n": 6, "correct": 2, "hit_rate": 0.3333},
+        ],
+    }
+    text = build_metrics_lessons(summary)
+    assert "low-N sample (n=12 < 30)" in text
+    assert "Value Analyst" in text
+    assert "Momentum Analyst" in text
+    assert "Conviction calibration warning" in text
+    assert "Brier score" in text
+    assert "Market split" in text
+
+
+def test_build_metrics_lessons_empty_returns_empty() -> None:
+    from app.services.accuracy_resolver import build_metrics_lessons
+
+    assert build_metrics_lessons({"counts": {"scored": 0}}) == ""
+    assert build_metrics_lessons(None) == ""

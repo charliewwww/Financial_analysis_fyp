@@ -12,6 +12,8 @@ import { useMarket, MARKET_LABELS } from "@/lib/market-context";
 import { MetricChip, Pill } from "@/components/primitives";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
 import { ReportTable } from "@/components/ReportTable";
+import { HubSubNav } from "@/components/HubSubNav";
+import { DESK_SUB_NAV } from "@/lib/hub-nav";
 import { Skeleton } from "@/components/ui/skeleton";
 
 function pct(value: number | null): string {
@@ -208,6 +210,7 @@ export default function SectorsPage() {
 
   return (
     <div className="space-y-6">
+      <HubSubNav items={DESK_SUB_NAV} ariaLabel="Desk navigation" />
       <header className="space-y-2">
         <div className="al-eyebrow">Sector research · {MARKET_LABELS[market].name}</div>
         <h1 className="text-3xl md:text-4xl">Sectors</h1>
@@ -218,16 +221,13 @@ export default function SectorsPage() {
         </p>
       </header>
 
-      <div role="tablist" aria-label="Sector views" className="inline-flex rounded-full border border-border p-0.5 text-sm">
+      <div role="tablist" aria-label="Sector views" className="inline-flex gap-1 rounded-full border border-border p-1 text-sm">
         <button
           role="tab"
           aria-selected={tab === "pulse"}
           onClick={() => setTab("pulse")}
-          className={
-            tab === "pulse"
-              ? "rounded-full bg-muted px-3 py-1.5 font-medium text-foreground shadow-sm"
-              : "rounded-full px-3 py-1.5 text-muted-foreground hover:text-foreground"
-          }
+          data-active={tab === "pulse"}
+          className="al-chip-btn"
         >
           Sector pulse
         </button>
@@ -235,11 +235,8 @@ export default function SectorsPage() {
           role="tab"
           aria-selected={tab === "archive"}
           onClick={() => setTab("archive")}
-          className={
-            tab === "archive"
-              ? "rounded-full bg-muted px-3 py-1.5 font-medium text-foreground shadow-sm"
-              : "rounded-full px-3 py-1.5 text-muted-foreground hover:text-foreground"
-          }
+          data-active={tab === "archive"}
+          className="al-chip-btn"
         >
           Archive
         </button>

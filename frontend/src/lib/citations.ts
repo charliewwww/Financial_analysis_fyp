@@ -1,55 +1,174 @@
 /**
  * Inline citation helpers.
  *
- * Analyst prose carries `[SOURCE: ...]` markers. These utilities turn those
- * markers into clickable links that resolve to the real article URL when we can
- * match it in the card/report source pack, and otherwise fall back to the
- * on-page source-pack anchor so every citation is at least navigable.
+ * Analyst prose carries `[SOURCE: ...]` markers and numbered `[1]` / `[2]`
+ * evidence indices. These utilities turn markers into interactive citation
+ * links that either resolve directly to a matched source URL or emit an
+ * internal `#cite:...` href intercepted by the Signal Detail page to open
+ * the slide-over Citation & PageIndex Provenance Drawer.
  */
 
-interface CitationEntry {
+export interface CitationEntry {
+  id?: unknown;
   title?: unknown;
   url?: unknown;
   link?: unknown;
   source?: unknown;
   domain?: unknown;
+  section_path?: unknown;
+  page_number?: unknown;
+  verified?: unknown;
+}
+
+export interface ResolvedCitationMatch {
+  label: string;
+  sourceId: string | null;
+  url: string | null;
+  verified: boolean;
 }
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+export function resolveCitationEntry(
+  cite: string,
+  entries: CitationEntry[],
+): ResolvedCitationMatch {
+  const cleanLabel = cite.trim().replace(/\s+/g, " ");
+  const list = entries ?? [];
+  if (!cleanLabel || list.length === 0) {
+    return { label: cleanLabel, sourceId: null, url: null, verified: false };
+  }
+
+  // 1. Exact numeric index match (`[1]`, `1`, `S1`)
+  const numMatch = cleanLabel.match(/^S?(\d+)$/i);
+  if (numMatch) {
+    const idx = Number(numMatch[1]) - 1;
+    if (idx >= 0 && idx < list.length) {
+      const target = list[idx];
+      return {
+        label: cleanLabel,
+        sourceId: asText(target.id) || `src-${idx}`,
+        url: asText(target.url) || asText(target.link) || null,
+        verified: target.verified !== false,
+      };
+    }
+  }
+
+  const needle = cleanLabel.toLowerCase();
+  for (let idx = 0; idx < list.length; idx += 1) {
+    const entry = list[idx];
+    const fields = [
+      asText(entry.id),
+      asText(entry.title),
+      asText(entry.source),
+      asText(entry.domain),
+      asText(entry.section_path),
+    ]
+      .filter(Boolean)
+      .map((f) => f.toLowerCase());
+
+    if (fields.some((f) => needle.includes(f) || f.includes(needle))) {
+      return {
+        label: cleanLabel,
+        sourceId: asText(entry.id) || `src-${idx}`,
+        url: asText(entry.url) || asText(entry.link) || null,
+        verified: entry.verified !== false,
+      };
+    }
+  }
+
+  // Token overlap fallback for compound labels like "SEC NVDA 10-Q · p.14"
+  const tokens = needle
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+
+  if (tokens.length > 0) {
+    let bestIdx = -1;
+    let bestScore = 0;
+    for (let idx = 0; idx < list.length; idx += 1) {
+      const entry = list[idx];
+      const hay = [
+        asText(entry.title),
+        asText(entry.source),
+        asText(entry.domain),
+        asText(entry.section_path),
+      ]
+        .join(" ")
+        .toLowerCase();
+      const hits = tokens.filter((t) => hay.includes(t)).length;
+      const ratio = hits / tokens.length;
+      if (hits >= 1 && ratio > bestScore) {
+        bestScore = ratio;
+        bestIdx = idx;
+      }
+    }
+    if (bestIdx >= 0 && bestScore >= 0.4) {
+      const target = list[bestIdx];
+      return {
+        label: cleanLabel,
+        sourceId: asText(target.id) || `src-${bestIdx}`,
+        url: asText(target.url) || asText(target.link) || null,
+        verified: target.verified !== false,
+      };
+    }
+  }
+
+  return { label: cleanLabel, sourceId: null, url: null, verified: false };
+}
+
 export function buildCitationResolver(
   entries: CitationEntry[],
   anchor = "#source-pack",
 ): (cite: string) => string {
-  const index: Array<{ needle: string; url: string }> = [];
-  const add = (value: unknown, url: string) => {
-    const text = asText(value).toLowerCase();
-    if (text && url) index.push({ needle: text, url });
-  };
-  for (const entry of entries ?? []) {
-    const url = asText(entry.url) || asText(entry.link);
-    if (!url) continue;
-    add(entry.title, url);
-    add(entry.source, url);
-    add(entry.domain, url);
-  }
+  const list = entries ?? [];
   return (cite: string) => {
-    const needle = cite.trim().toLowerCase();
-    if (needle) {
-      const hit = index.find((e) => needle.includes(e.needle) || e.needle.includes(needle));
-      if (hit) return hit.url;
-    }
+    const match = resolveCitationEntry(cite, list);
+    if (match.url) return match.url;
     return anchor;
   };
 }
 
-/** Replace inline `[SOURCE: x]` markers with clickable markdown links. */
-export function linkifyCitations(markdown: string, resolve: (cite: string) => string): string {
+/**
+ * Build a drawer-aware resolver returning `#cite:<encoded-label>` URIs so
+ * Markdown links can open the CitationDrawer directly on click.
+ */
+export function buildInteractiveCitationHref(cite: string): string {
+  const clean = cite.trim().replace(/\s+/g, " ");
+  return `#cite:${encodeURIComponent(clean)}`;
+}
+
+/** Decode a `#cite:<encoded-label>` URI back to the raw citation label, or null. */
+export function parseInteractiveCitationHref(href: string): string | null {
+  if (!href.startsWith("#cite:")) return null;
+  try {
+    return decodeURIComponent(href.slice("#cite:".length));
+  } catch {
+    return href.slice("#cite:".length);
+  }
+}
+
+/**
+ * Replace inline `[SOURCE: x]` markers (and standalone numeric `[1]` badges
+ * not immediately followed by `(` markdown link syntax) with clickable markdown links.
+ */
+export function linkifyCitations(
+  markdown: string,
+  resolve: (cite: string) => string,
+  options?: { includeNumeric?: boolean },
+): string {
   if (!markdown) return markdown;
-  return markdown.replace(/\[SOURCE:\s*([^\]]+)\]/gi, (_match, cite: string) => {
+  let result = markdown.replace(/\[SOURCE:\s*([^\]]+)\]/gi, (_match, cite: string) => {
     const label = cite.trim().replace(/\s+/g, " ");
-    return `[↗ ${label}](${resolve(cite)})`;
+    return `[↗ ${label}](${resolve(label)})`;
   });
+
+  if (options?.includeNumeric) {
+    result = result.replace(/(?<!\]|\[)\[(\d{1,2})\](?!\()/g, (_match, num: string) => {
+      return `[↗ [${num}]](${resolve(num)})`;
+    });
+  }
+  return result;
 }

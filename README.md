@@ -2,14 +2,16 @@
 
 > Multi-agent financial intelligence, hybrid RAG, and point-in-time LLM evaluation platform supporting US and Hong Kong equities.
 
+[![CI](https://github.com/charliewwww/Financial_analysis_fyp/actions/workflows/ci.yml/badge.svg)](https://github.com/charliewwww/Financial_analysis_fyp/actions/workflows/ci.yml)
+![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/Orchestration-LangGraph-1C3C3C)
 ![ChromaDB](https://img.shields.io/badge/RAG-ChromaDB-FF6F00)
-![Tests](https://img.shields.io/badge/Frontend_Tests-135%20Passing-2EA043)
+![Tests](https://img.shields.io/badge/Tests-Python%20%2B%20Vitest%20%2B%20Next.js%20Build-2EA043)
 
-MarketPulse orchestrates four independent specialist LLM analysts (**Value**, **Momentum**, **Risk**, and **Supply Chain**) with ticker-scoped RAG, numerical anti-hallucination validation, multi-horizon structured calls (**Short 5d / Medium 1–3m / Long 6–12m**), and an automated point-in-time evaluation engine that scores calls against naive market baselines rather than relying on unverified LLM prose.
+MarketPulse orchestrates four independent specialist LLM analysts (**Value**, **Momentum**, **Risk**, and **Supply Chain**) with **Multi-Hop Agentic Hybrid RAG (BM25+ & Dense RRF)**, **hierarchical PageIndex filing navigation**, **zero-lookahead Episodic & Semantic Agent Memory**, **verified citation grounding**, numerical/structural anti-hallucination validation, multi-horizon structured calls (**Short 5d / Medium 1–3m / Long 6–12m**), and an automated point-in-time evaluation engine that separates active directional hit rates from holds and abstentions.
 
 *Disclaimer: MarketPulse is an engineering and research platform — model outputs are not financial advice.*
 
@@ -23,14 +25,17 @@ MarketPulse orchestrates four independent specialist LLM analysts (**Value**, **
 - **Server-Side Parallel Batch Engine**
   - Decouples I/O fetching from LLM inference: only model calls acquire concurrency slots (default pool of **24** slots for DeepSeek, **512** worker threads for price/news fetching), allowing full watchlist scans (`Scan all`) to run server-side without browser polling loops or queue timeouts.
   - Hardened with **SQLite WAL mode + 30s busy timeout** (and PostgreSQL async support in production), live **SSE progress docking** grouped by ticker, and a **disk-cached company logo service** with 7-day negative caching.
-- **Ticker-Scoped RAG & Anti-Hallucination Guardrails**
-  - ChromaDB retrieval filtered by ticker metadata with deduplication and similarity floors, preventing cross-ticker contamination in general-sector queries.
-  - Automated **numerical validator** (`utils/numerical_validator.py`) cross-checks numeric claims against live price/technical source snapshots (`>5%` tolerance flagging) alongside LLM-as-judge reasoning validation.
-- **White-Box Observability & Honest Track Record (`/observability`, `/performance`, `/spend`)**
-  - Per-stage latency, token usage, slot wait time, and estimated USD cost tracked per run with CSV export.
-  - Automated point-in-time outcome resolver supporting both **US (`SPY`)** and **Hong Kong `.HK` (`^HSI`)** tickers at exact trading-day horizons, complete with volatility-adjusted neutral bands, Brier calibration, naive baselines (always-bullish, momentum, coin flip), Wilson confidence intervals, and paper-portfolio tracking.
+- **Agentic Hybrid RAG, PageIndex & Zero-Lookahead Agent Memory**
+  - **Hybrid BM25+ & Dense Vector RRF** (`vectordb/hybrid_retriever.py`) fuses exact ticker/CJK bigram lexical search (`0700.HK`, `騰訊`, `DGS10`) with dense semantic retrieval, canonical URL/title deduplication, recency decay, and strict `published <= as_of_date` filtering (**100% Recall@3 / 0.935 MRR** across 18 multi-regime queries vs 83.3% / 0.844 Dense-Only).
+  - **Hierarchical PageIndex** (`vectordb/page_index.py`) parses SEC 10-K/10-Q & HKEX filings into navigable section/page trees with exact section breadcrumbs and verbatim page quotes (**5/5 Top-1 exact page accuracy**).
+  - **Multi-Tier Agent Memory** (`vectordb/memory_store.py`) persists episodic thesis/outcome history and durable semantic facts with strict zero-lookahead isolation (`created_at <= as_of_date` and masking of unsettled outcomes before BM25+ ranking; **6/6 adversarial PIT probes passing**).
+  - **Verified Citation Grounder & Anti-Hallucination Guardrails** (`utils/citation_grounder.py`, `utils/numerical_validator.py`, `utils/output_quality.py`) verify inline `[1]` and `[SOURCE: ...]` citations across filings, web news, market data, FRED macro, and memory, catch repetition loops/horizon copy-paste/invalidation contradictions, and separate spot prices from technical levels (`SMA20/50/200`, `52W`, `RSI(14)`, `forward P/E`).
+- **Streamlined 5-Hub Research Workspace & Interactive Provenance UI**
+  - Consolidated navigation into **5 clear hubs** (**Desk · Research · Performance · Analysts · System**) with contextual sub-navigation bars, a global **`⌘K` Command Palette**, side-by-side **Specialist Debate Matrix**, and a slide-over **Evidence & PageIndex Citation Drawer** highlighting exact filing section paths, page badges, and quotes.
+- **White-Box Observability & Honest Directional Track Record (`/performance`, `/accuracy`, `/observability`)**
+  - Separates **Active Directional Hit Rate** (`BUY`/`SELL`/`BULLISH`/`BEARISH`) and **Coverage %** from range-bound holds (`HOLD`/`NEUTRAL`) and explicit abstentions (`NO_EDGE`), using exact 5-trading-day closes, volatility-adjusted neutral bands, Wilson 95% confidence intervals, Brier calibration, naive baselines (`SPY` & `^HSI`), and deterministic Chief Strategist calibration lessons.
 - **Local-First & Multi-Provider Inference**
-  - Supports local **Ollama** models, **DeepSeek**, and **OpenRouter** with configurable reasoning vs. fast models and zero-cost `dry_run: true` batch testing.
+  - Supports local **Ollama** models, **DeepSeek**, **Gemini** (OpenAI-compatible endpoint), and **OpenRouter** with a `DISABLE_DEEPSEEK=1` spend kill-switch and zero-cost `dry_run: true` batch testing.
 
 ---
 
@@ -78,7 +83,7 @@ To avoid leaking future information during model evaluation, `evals/run_backtest
 
 > **Honest Interpretation:** Against a ~33% three-class random baseline (`BULLISH / BEARISH / NEUTRAL`), 7–9 graded runs per model is **statistically underpowered with no detectable directional edge**. Instead of cherry-picking wins, this benchmark surfaced three concrete engineering bottlenecks — double analyst passes, noisy number-check warnings, and cross-ticker sector retrieval — which drove the December 2026 pipeline redesign documented in [PLAN_EXPERIENCE_2026-12.md](PLAN_EXPERIENCE_2026-12.md) and [TODO_ACCURACY_AND_PREDICTIONS.md](TODO_ACCURACY_AND_PREDICTIONS.md).
 >
-> Full per-run traces and raw JSON sidecars live in [`evals/backtest_results/`](evals/backtest_results/).
+> Full per-run traces and raw JSON sidecars live in [`evals/backtest_results/`](evals/backtest_results/), the offline validation upgrade replay lives in [`evals/overnight_upgrade_report.md`](evals/overnight_upgrade_report.md), the 24-query Hybrid RAG / PageIndex / Zero-Lookahead Memory benchmark lives in [`evals/rag_memory_benchmark.md`](evals/rag_memory_benchmark.md), and the v2 architecture evaluation (`Gemini Helium (Medium)` vs July 9 baseline) lives in [`evals/v2_architecture_eval_report.md`](evals/v2_architecture_eval_report.md).
 
 ---
 
@@ -90,11 +95,14 @@ backend/        FastAPI routes, async SQLAlchemy tables/repositories, batch engi
 frontend/       Next.js 16 UI (/list, /tickers, /signals, /performance, /observability,
                 /spend, /supply-chain, /agents, /reports), TanStack Query hooks, 135 Vitest tests
 workflows/      LangGraph pipeline nodes (fetch → summarize → reflect → RAG → analyze → validate → score)
-agents/         Specialist analyst prompts, numerical/reasoning validators, multi-provider LLM client
+agents/         Specialist analyst prompts, multi-provider LLM client (Ollama/DeepSeek/Gemini/OpenRouter)
+utils/          Numerical validator, deterministic output quality gate, prompt templates, structured JSON parser
 data_sources/   Yahoo Finance prices/technicals/earnings, US/HK news RSS, SEC EDGAR, FRED macro
-vectordb/       ChromaDB store wrapper with ticker-scoped metadata filtering
+vectordb/       ChromaDB store wrapper with ticker-scoped metadata filtering & canonical deduplication
 evals/          Point-in-time backtest CLI, LLM-as-judge, ablation studies, saved benchmark reports
-tests/          Core pipeline, retrieval filter, horizon math, and validator unit tests
+scripts/        Zero-cost demo seeder (seed_demo.py) & maintenance utilities
+tests/          Core pipeline, retrieval precision, output quality, FRED macro, and validator unit tests
+app.py / ui/    Legacy Streamlit prototype (kept for backward compatibility; Next.js + FastAPI is primary)
 e2e-proof/      Automated Playwright E2E verification scripts (desktop, mobile, batches, logos)
 ```
 
@@ -102,9 +110,27 @@ e2e-proof/      Automated Playwright E2E verification scripts (desktop, mobile, 
 
 ## Quick Start
 
-### Prerequisites
+### Option A — Docker Compose (Fastest)
+
+```bash
+docker compose up --build
+```
+
+Backend API runs on `http://127.0.0.1:8000` (OpenAPI docs at `/api/docs`), frontend runs on `http://127.0.0.1:3000`, and SQLite + ChromaDB persist in `./data/`.
+
+### Option B — Zero-Cost Seeded Demo (No LLM API Key Required)
+
+Populate US (`NVDA`, `MSFT`, `LLY`) and Hong Kong (`0700.HK`, `9988.HK`, `1299.HK`) watchlist items, multi-horizon specialist cards, weighted House Verdicts, resolved 5-day track-record outcomes, and observability stage metrics locally:
+
+```bash
+python scripts/seed_demo.py --db-url sqlite+aiosqlite:///./dev.db
+```
+
+### Option C — Local Development (Python 3.12 + Node.js 20+)
+
+#### Prerequisites
 - **Python 3.12** (recommended) and **Node.js 20+**
-- Local **Ollama** server *or* an API key for **DeepSeek** / **OpenRouter**
+- Local **Ollama** server *or* an API key for **DeepSeek** / **Gemini** / **OpenRouter**
 - **SQLite** works out of the box locally (WAL enabled automatically); **PostgreSQL** is supported for multi-user deployments
 
 ### 1. Configure Environment

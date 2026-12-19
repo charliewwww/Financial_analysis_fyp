@@ -358,6 +358,52 @@ def build_sources(articles: list[Any]) -> list[dict[str, Any]]:
     return out
 
 
+def build_enriched_sources(state: Any) -> list[dict[str, Any]]:
+    """Prefer verified citation-grounded sources (with PageIndex & retrieval metadata),
+    merging any remaining article sources for backward compatibility."""
+    audit = getattr(state, "citation_audit", None)
+    referenced = audit.get("referenced_sources") if isinstance(audit, dict) else None
+    out: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+
+    if isinstance(referenced, list) and referenced:
+        for item in referenced[:12]:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "")
+            title = str(item.get("title") or "")
+            sec = str(item.get("section_path") or "")
+            key = f"{url}|{title}|{sec}".lower()
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            out.append({
+                "id": item.get("id"),
+                "url": url,
+                "title": title,
+                "domain": _clean_domain(str(item.get("domain") or "")),
+                "summary": str(item.get("summary") or item.get("quote") or ""),
+                "source_type": item.get("source_type"),
+                "section_path": item.get("section_path"),
+                "page_number": item.get("page_number"),
+                "quote": item.get("quote"),
+                "retrieval_method": item.get("retrieval_method"),
+                "published": item.get("published"),
+                "verified": item.get("verified", True),
+            })
+
+    for fallback in build_sources(getattr(state, "articles", []) or []):
+        key = f"{fallback.get('url', '')}|{fallback.get('title', '')}|".lower()
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        out.append(fallback)
+        if len(out) >= 12:
+            break
+
+    return out
+
+
 def build_numerical_claims(state: Any) -> list[dict[str, Any]]:
     """Reshape validate-node issues into the canonical claim shape."""
     issues = getattr(state, "validation_issues", None) or []
@@ -457,6 +503,8 @@ def build_raw_pipeline_state(state: Any) -> dict[str, Any]:
         "confidence_breakdown": data.get("confidence_breakdown") or {},
         "confidence_score": data.get("confidence_score") or 0,
         "rag_metadata": data.get("rag_metadata") or {},
+        "evidence_items": data.get("evidence_items") or [],
+        "citation_audit": data.get("citation_audit") or {},
         "horizons": _horizons_from_state(data),
         "node_executions": _slim_nodes(node_execs),
         # Token accounting so the UI can show input/output usage and cost.
@@ -526,7 +574,7 @@ def from_pipeline_state(
     one_line = extract_one_line(text)
     key_catalyst = structured.get("catalyst") or extract_catalyst(text)
     key_risk = structured.get("risk") or extract_risk(text)
-    sources = build_sources(getattr(state, "articles", []) or [])
+    sources = build_enriched_sources(state)
     raw_confidence = float(getattr(state, "confidence_score", 0) or 0.0) / 10.0
     signal = structured.get("signal") or extract_signal(text)
     stated = "conviction" in structured or conviction_was_stated(text)

@@ -3,6 +3,9 @@
 import { useEffect, useState } from "react";
 import { KeyRound, Save, Trash2, Eye, EyeOff } from "lucide-react";
 
+import { HubSubNav } from "@/components/HubSubNav";
+import { SYSTEM_SUB_NAV } from "@/lib/hub-nav";
+
 import {
   EMPTY_LLM_CREDS,
   readLlmCreds,
@@ -38,8 +41,9 @@ export default function SettingsPage() {
   }
 
   return (
-    <main className="mx-auto max-w-2xl px-4 py-8">
-      <header className="mb-6 flex items-center gap-3">
+    <main className="mx-auto max-w-2xl space-y-6 px-4 py-4">
+      <HubSubNav items={SYSTEM_SUB_NAV} ariaLabel="System navigation" />
+      <header className="flex items-center gap-3">
         <KeyRound className="h-6 w-6" style={{ color: "var(--al-gold)" }} />
         <div>
           <h1 className="text-xl font-semibold">Your API Keys &amp; Model</h1>
@@ -134,8 +138,7 @@ export default function SettingsPage() {
           <button
             type="button"
             onClick={handleSave}
-            className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold"
-            style={{ background: "var(--al-gold)", color: "var(--al-gold-on)" }}
+            className="al-gold-gradient inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold"
           >
             <Save className="h-4 w-4" />
             Save
@@ -143,8 +146,7 @@ export default function SettingsPage() {
           <button
             type="button"
             onClick={handleClear}
-            className="inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium"
-            style={{ borderColor: "var(--al-outline)" }}
+            className="al-chip-btn rounded-xl px-4 py-2 text-sm"
           >
             <Trash2 className="h-4 w-4" />
             Clear

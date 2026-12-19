@@ -153,10 +153,12 @@ class PipelineState:
     fetch_retry_count: int = 0              # How many times we looped back to Fetch
     max_fetch_retries: int = 1              # Max loops before proceeding anyway
 
-    # ── RAG Context ───────────────────────────────────────────────
-    # Historical context retrieved from ChromaDB vector store
+    # ── RAG Context & Grounded Evidence ───────────────────────────
+    # Historical context retrieved from Hybrid + PageIndex + Memory store
     rag_context: str = ""                   # Formatted text injected into analysis prompt
-    rag_metadata: dict = field(default_factory=dict)  # Query stats (results count, timing)
+    rag_metadata: dict = field(default_factory=dict)  # Query stats (results count, timing, mode)
+    evidence_items: list[dict] = field(default_factory=list)  # Canonical numbered sources for grounding
+    citation_audit: dict = field(default_factory=dict)        # Verified citation grounding audit report
 
     # ── Node 4: Analysis / Reasoning ──────────────────────────────
     # The main LLM analysis output

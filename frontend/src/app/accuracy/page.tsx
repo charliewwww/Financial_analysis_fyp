@@ -10,6 +10,8 @@ import type { ChiefVerdictRecord, Prediction, ReportDetail, Signal, SignalTypeBr
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/StateMessage";
 import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
+import { HubSubNav } from "@/components/HubSubNav";
+import { PERFORMANCE_SUB_NAV } from "@/lib/hub-nav";
 import { useMarket, marketForTicker, MARKET_LABELS } from "@/lib/market-context";
 
 const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
@@ -441,6 +443,7 @@ export default function AccuracyPage() {
 
   return (
     <div className="space-y-6">
+      <HubSubNav items={PERFORMANCE_SUB_NAV} ariaLabel="Performance navigation" />
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div>
           <div className="al-eyebrow">Prediction Tracker</div>
