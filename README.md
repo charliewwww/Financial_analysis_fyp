@@ -1,173 +1,202 @@
 # MarketPulse
 
-> Multi-agentic financial intelligence platform — FYP by Wong Tsz Hei Charlie (57141182)
+> Multi-agent financial intelligence, hybrid RAG, and point-in-time LLM evaluation platform supporting US and Hong Kong equities.
 
-A market intelligence system that performs second-order supply-chain reasoning on live
-financial data, classifies signals as `FUNDAMENTAL_SHIFT / MEDIA_NARRATIVE / TECHNICAL_ONLY`,
-and self-improves its prediction methodology through a structured LLM-as-judge feedback loop.
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)
+![LangGraph](https://img.shields.io/badge/Orchestration-LangGraph-1C3C3C)
+![ChromaDB](https://img.shields.io/badge/RAG-ChromaDB-FF6F00)
+![Tests](https://img.shields.io/badge/Frontend_Tests-135%20Passing-2EA043)
+
+MarketPulse orchestrates four independent specialist LLM analysts (**Value**, **Momentum**, **Risk**, and **Supply Chain**) with ticker-scoped RAG, numerical anti-hallucination validation, multi-horizon structured calls (**Short 5d / Medium 1–3m / Long 6–12m**), and an automated point-in-time evaluation engine that scores calls against naive market baselines rather than relying on unverified LLM prose.
+
+*Disclaimer: MarketPulse is an engineering and research platform — model outputs are not financial advice.*
+
+---
+
+## Key Engineering Highlights
+
+- **Multi-Horizon Structured Calls & Weighted House Verdict**
+  - Each specialist analyst emits validated Pydantic JSON across **Short (5 trading days)**, **Medium (1–3 months)**, and **Long (6–12 months)** horizons with explicit `BUY / HOLD / AVOID / NO_EDGE` stances, conviction, catalysts, and invalidation triggers.
+  - A Chief Strategist aggregates independent specialist cards into a **House Verdict**, weighting analysts by historical track record and discounting stale or warning-flagged cards.
+- **Server-Side Parallel Batch Engine**
+  - Decouples I/O fetching from LLM inference: only model calls acquire concurrency slots (default pool of **24** slots for DeepSeek, **512** worker threads for price/news fetching), allowing full watchlist scans (`Scan all`) to run server-side without browser polling loops or queue timeouts.
+  - Hardened with **SQLite WAL mode + 30s busy timeout** (and PostgreSQL async support in production), live **SSE progress docking** grouped by ticker, and a **disk-cached company logo service** with 7-day negative caching.
+- **Ticker-Scoped RAG & Anti-Hallucination Guardrails**
+  - ChromaDB retrieval filtered by ticker metadata with deduplication and similarity floors, preventing cross-ticker contamination in general-sector queries.
+  - Automated **numerical validator** (`utils/numerical_validator.py`) cross-checks numeric claims against live price/technical source snapshots (`>5%` tolerance flagging) alongside LLM-as-judge reasoning validation.
+- **White-Box Observability & Honest Track Record (`/observability`, `/performance`, `/spend`)**
+  - Per-stage latency, token usage, slot wait time, and estimated USD cost tracked per run with CSV export.
+  - Automated point-in-time outcome resolver supporting both **US (`SPY`)** and **Hong Kong `.HK` (`^HSI`)** tickers at exact trading-day horizons, complete with volatility-adjusted neutral bands, Brier calibration, naive baselines (always-bullish, momentum, coin flip), Wilson confidence intervals, and paper-portfolio tracking.
+- **Local-First & Multi-Provider Inference**
+  - Supports local **Ollama** models, **DeepSeek**, and **OpenRouter** with configurable reasoning vs. fast models and zero-cost `dry_run: true` batch testing.
 
 ---
 
 ## Architecture
 
-```
-┌──────────────────────────────────────────────────────┐
-│  Next.js 16 (App Router)  ←→  FastAPI 0.115          │
-│  TanStack Query v5             SQLAlchemy Core 2.0    │
-│  Cloudflare Access (auth)      PostgreSQL + ChromaDB  │
-└──────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    UI["Next.js 16 Frontend<br/>Watchlist · Signals · /performance · /observability"] <--> API["FastAPI 0.115 Async API<br/>OAuth / Cloudflare Access · SSE Progress"]
+
+    API --> BATCH["Server-Side Batch Engine<br/>512 I/O Threads · Model-Slot Pool (24)"]
+    BATCH --> FETCH["Live Data Connectors<br/>Yahoo Finance · RSS · Google News (US/HK)<br/>SEC EDGAR · FRED Macro"]
+    FETCH --> CHROMA["ChromaDB Vector Store<br/>Ticker-Scoped Hybrid Retrieval"]
+
+    CHROMA --> GRAPH["LangGraph Analyst Pipeline<br/>Value · Momentum · Risk · Supply Chain"]
+    GRAPH --> GUARD["Validation Gate<br/>Numerical Cross-Check (>5%) + LLM-as-Judge"]
+    GUARD --> HOUSE["Chief Strategist<br/>3-Horizon Calls (S/M/L) + House Verdict"]
+
+    HOUSE --> DB[("PostgreSQL / SQLite (WAL)<br/>Signals · Predictions · Stage Metrics")]
+    DB --> EVAL["Point-in-Time Resolver & Backtester<br/>US (SPY) & HK (^HSI) · Baselines · Brier"]
 ```
 
-| Layer | Technology |
-|---|---|
-| Frontend | Next.js 16, TanStack Query v5, Tailwind CSS |
-| Backend API | FastAPI 0.115, Pydantic v2, SQLAlchemy Core (async) |
-| Database | PostgreSQL (prod) · SQLite (tests) |
-| Vector store | ChromaDB — RAG context retrieved and injected into the analyze node (news + filings + the desk's own prior analyses) |
-| LLM | GLM-4.7-Flash via Ollama (local, prod) · DeepSeek-V4-Flash via OpenRouter (dev) — configurable per provider |
-| Authentication | Cloudflare Access — identity via `Cf-Access-Authenticated-User-Email` header |
-| Pipeline orchestration | LangGraph nodes (`workflows/nodes.py`) |
+### Tech Stack
+
+| Layer | Technologies |
+| --- | --- |
+| **Frontend** | Next.js 16 (App Router), React, TypeScript, TanStack Query v5, Tailwind CSS, Vitest |
+| **Backend** | FastAPI 0.115, Pydantic v2, SQLAlchemy Core 2.0 (async), APScheduler, SSE |
+| **AI / Orchestration** | LangGraph, ChromaDB (RAG), Ollama (local) / DeepSeek / OpenRouter |
+| **Data & Benchmarks** | Yahoo Finance (`yfinance`), Google News (`en-US`, `en-HK`, `zh-HK`), RSS, SEC EDGAR, FRED |
+| **Storage & Security** | PostgreSQL (prod) / SQLite WAL (local), Google OAuth (HttpOnly cookies) / Cloudflare Access, row-level multi-tenancy |
 
 ---
 
-## Project Layout
+## Point-in-Time Multi-LLM Benchmark
 
-```
-backend/        FastAPI app, SQLAlchemy tables, repositories, routes, tests
-frontend/       Next.js 16 app, TanStack Query hooks, Vitest tests
-agents/         LLM agent implementations (analyst, validator, llm_client)
-workflows/      LangGraph pipeline nodes (ticker_pipeline, weekly_analysis)
-data_sources/   Live data connectors (Yahoo Finance, SEC EDGAR, FRED, RSS)
-vectordb/       ChromaDB store wrapper
-config/         Sector maps, supply chain data, settings
-evals/          LLM-as-judge evaluation framework and ablation studies
+To avoid leaking future information during model evaluation, `evals/run_backtest.py` freezes price/technical history to each cutoff date, filters vector-store news strictly to `published <= cutoff`, excludes non-reconstructable live feeds (SEC/FRED), and never writes to the live database.
+
+### 27-Run No-Lookahead Matrix (`NVDA`, `TSLA`, `LLY` × 3 Cutoffs — `2026-07-09`)
+
+| Model | Runs | Directional Accuracy (7d) | Avg Reasoning Depth (1–5) | Avg Latency | Avg Tokens / Run | Avg Cost / Run |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **DeepSeek V4 Pro** | 8 | 28.6% (2/7) | 4.00 | 238.4 s | 22,793 | `$0.01255` |
+| **DeepSeek V4 Flash** | 9 | 22.2% (2/9) | 4.00 | 75.7 s | 18,914 | `$0.00324` |
+| **Gemma 4 31B** *(OpenRouter)* | 9 | 37.5% (3/8) | 3.33 | 144.1 s | 17,071 | `$0.00278` |
+
+> **Honest Interpretation:** Against a ~33% three-class random baseline (`BULLISH / BEARISH / NEUTRAL`), 7–9 graded runs per model is **statistically underpowered with no detectable directional edge**. Instead of cherry-picking wins, this benchmark surfaced three concrete engineering bottlenecks — double analyst passes, noisy number-check warnings, and cross-ticker sector retrieval — which drove the December 2026 pipeline redesign documented in [PLAN_EXPERIENCE_2026-12.md](PLAN_EXPERIENCE_2026-12.md) and [TODO_ACCURACY_AND_PREDICTIONS.md](TODO_ACCURACY_AND_PREDICTIONS.md).
+>
+> Full per-run traces and raw JSON sidecars live in [`evals/backtest_results/`](evals/backtest_results/).
+
+---
+
+## Project Structure
+
+```text
+backend/        FastAPI routes, async SQLAlchemy tables/repositories, batch engine,
+                logo cache, horizon math, performance & prediction resolvers, pytest suite
+frontend/       Next.js 16 UI (/list, /tickers, /signals, /performance, /observability,
+                /spend, /supply-chain, /agents, /reports), TanStack Query hooks, 135 Vitest tests
+workflows/      LangGraph pipeline nodes (fetch → summarize → reflect → RAG → analyze → validate → score)
+agents/         Specialist analyst prompts, numerical/reasoning validators, multi-provider LLM client
+data_sources/   Yahoo Finance prices/technicals/earnings, US/HK news RSS, SEC EDGAR, FRED macro
+vectordb/       ChromaDB store wrapper with ticker-scoped metadata filtering
+evals/          Point-in-time backtest CLI, LLM-as-judge, ablation studies, saved benchmark reports
+tests/          Core pipeline, retrieval filter, horizon math, and validator unit tests
+e2e-proof/      Automated Playwright E2E verification scripts (desktop, mobile, batches, logos)
 ```
 
 ---
 
-## Running Locally
+## Quick Start
 
 ### Prerequisites
-- Python 3.11+ with the project `venv` activated
-- Node.js 20+
-- PostgreSQL (or set `DATABASE_URL` to a SQLite path for quick dev)
-- Ollama running locally with `glm4:flash` pulled, or an OpenRouter API key
+- **Python 3.12** (recommended) and **Node.js 20+**
+- Local **Ollama** server *or* an API key for **DeepSeek** / **OpenRouter**
+- **SQLite** works out of the box locally (WAL enabled automatically); **PostgreSQL** is supported for multi-user deployments
 
-### Environment
+### 1. Configure Environment
 
-Copy `.env.example` to `.env` and set:
+Copy `.env.example` to `.env`:
 
-```
-DATABASE_URL=postgresql+asyncpg://user:pass@localhost/marketpulse
-OPENROUTER_API_KEY=sk-...          # or leave blank to use local Ollama
-AUTH_BYPASS_EMAIL=dev@local         # bypass Cloudflare header during local dev
-                                    # !! remove this in production !!
+```bash
+cp .env.example .env
 ```
 
-### Backend
+Minimal local configuration (`.env`):
 
-```powershell
-# from repo root
-venv\Scripts\Activate.ps1
+```env
+LLM_PROVIDER=deepseek               # or "ollama" / "openrouter"
+DEEPSEEK_API_KEY=your_key_here      # omit if using local Ollama
+DATABASE_URL=sqlite+aiosqlite:///./dev.db
+CHROMA_DB_PATH=./chroma_db
+APP_ENV=development
+AUTH_BYPASS_EMAIL=dev@local         # local dev only — remove in production
+```
+
+Frontend environment (`frontend/.env.local`):
+
+```env
+NEXT_PUBLIC_API_URL=http://localhost:8000
+```
+
+### 2. Install & Run Backend
+
+```bash
+python -m venv .venv
+# Linux / macOS:
+source .venv/bin/activate
+# Windows PowerShell:
+# .\.venv\Scripts\Activate.ps1
+
+pip install -r requirements.txt
+pip install -r backend/requirements.txt
+
 cd backend
-python -m uvicorn app.main:app --reload --port 8000
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-API docs available at `http://localhost:8000/docs`.
+Interactive OpenAPI docs: `http://127.0.0.1:8000/docs`
 
-### Frontend
+### 3. Install & Run Frontend
 
-```powershell
+```bash
 cd frontend
 npm install
-npm run dev    # → http://localhost:3000
+npm run dev -- --hostname 127.0.0.1 --port 3000
+```
+
+Open `http://127.0.0.1:3000`. *(Tip: Pass `dry_run: true` to batch scan endpoints to test pipeline queueing and progress UI with zero LLM API spend.)*
+
+---
+
+## Running Tests & Evaluations
+
+```bash
+# Core pipeline, retrieval, horizon & validator tests (from repo root)
+pytest tests/ -v
+
+# Backend API, batch engine & logo cache tests
+cd backend && PYTHONPATH=. pytest tests/ -v
+
+# Frontend unit & component tests (135 passing)
+cd frontend && npm test
+
+# Point-in-time backtest CLI
+python -m evals.run_backtest --tickers NVDA,TSLA,LLY --from 2026-06-01 --to 2026-06-30 --every 7d
 ```
 
 ---
 
-## Tests
+## Key API Endpoints
 
-### Backend & root (pytest)
-
-```powershell
-cd backend
-$env:PYTHONPATH = "C:\path\to\fyp\backend"
-..\venv\Scripts\python.exe -m pytest tests/ -v
-```
-
-> Note: run `backend/tests` and the repo-root `tests/` in separate invocations —
-> mixing both in one `pytest` run triggers an `ImportPathMismatchError`.
-
-### Frontend — 135 / 135
-
-```powershell
-cd frontend
-npm test
-```
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/v1/pipeline/batches` | Queue parallel server-side batch scan across watchlist tickers (`dry_run` supported) |
+| `GET` | `/api/v1/pipeline/batches/{id}` | Poll batch status, per-ticker states, ETA, and spend |
+| `POST` | `/api/v1/pipeline/trigger` | Trigger a single-ticker multi-analyst run |
+| `GET` | `/api/v1/signals/` | List multi-horizon signal cards scoped to the authenticated user |
+| `GET` | `/api/v1/evaluations/performance` | Hit rate vs. baselines, Brier calibration, horizon breakdowns, paper portfolio |
+| `GET` | `/api/v1/observability/` | Per-stage timing, slot wait, retrieval quality, and CSV export |
+| `GET` | `/api/v1/logos/{ticker}` | Disk-cached company logo with 7-day negative caching |
 
 ---
 
-## API Routes
+## Technical Design Notes
 
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/api/v1/signals/` | List signal cards (scoped to current user) |
-| `GET` | `/api/v1/signals/{id}` | Get one signal card |
-| `GET` | `/api/v1/signals/latest` | Latest signal for a ticker |
-| `GET` | `/api/v1/reports/` | List reports (scoped to current user) |
-| `GET` | `/api/v1/reports/{id}` | Get one report |
-| `POST` | `/api/v1/pipeline/trigger` | Trigger pipeline run |
-| `GET` | `/api/v1/pipeline/runs` | List pipeline runs (scoped to current user) |
-| `GET` | `/api/v1/pipeline/runs/{id}` | Get one run |
-| `GET` | `/api/v1/users/me` | Get current user's profile |
-| `PATCH` | `/api/v1/users/me` | Update profile (username, saved sectors, preferences) |
-
----
-
-## Multi-Tenancy
-
-Authentication is handled by Cloudflare Access. Every request carries a
-`Cf-Access-Authenticated-User-Email` header that the backend extracts via the
-`get_current_user` dependency (`backend/app/core/auth.py`).
-
-All data rows in `signal_cards`, `pipeline_runs`, `reports`, `watchlist`, and `annotations`
-carry a `user_email` column. Repository list/get methods filter by that column so users only
-see their own data. Legacy rows (pre-auth, `user_email IS NULL`) remain visible to all users.
-
-A `user_details` table holds optional profile data: `username`, `saved_sectors` (JSONB),
-and `preferences` (JSONB). The profile is created on first login via `get_or_create`.
-
----
-
-## Roadmap
-
-See [MASTER_PLAN.md](MASTER_PLAN.md) for the canonical, phased build plan and the
-honest current-state assessment. (`PRODUCT_ROADMAP.md` is retained as a historical record.)
-
-| Phase | Status |
-|---|---|
-| Platform foundation (FastAPI + Next.js + PostgreSQL) | ✅ Complete |
-| Multi-tenancy & user profiles | ✅ Complete |
-| RAG context wired into the analyze node (ChromaDB) | ✅ Complete |
-| Trust & UX hardening (disclaimers, error boundary, mobile nav, cold-start guide) | 🟡 In progress |
-| Phase 1 — Core Signal Engine (structured JSON output, upstream validation) | 🔲 Next |
-| Phase 2 — Credibility Layer (signal-type classification, backtester) | 🔲 Planned |
-| Phase 3 — Skill-Based Agent Builder | 🔲 Planned |
-| Phase 4 — Academic Validation & Commercial Pitch | 🔲 Planned |
-
----
-
-## Documentation
-
-| Doc | Purpose |
-|---|---|
-| [MASTER_PLAN.md](MASTER_PLAN.md) | Canonical product plan, roadmap, and honest current-state assessment |
-| [UX_FINDINGS.md](UX_FINDINGS.md) | UX backlog with severity ratings and fix order |
-| [docs/ARCHITECTURE_DIAGRAM.md](docs/ARCHITECTURE_DIAGRAM.md) | Deployment & data-flow diagrams |
-| [backend/BACKEND_OVERVIEW.md](backend/BACKEND_OVERVIEW.md) | Backend architecture walkthrough |
-| [frontend/FRONTEND_OVERVIEW.md](frontend/FRONTEND_OVERVIEW.md) | Frontend architecture walkthrough |
-
-## License
-
-Academic Final-Year Project — not currently licensed for external redistribution.
-
+- [PLAN_EXPERIENCE_2026-12.md](PLAN_EXPERIENCE_2026-12.md) — Empirical audit of 366 live runs and the redesign for 3-horizon calls, parallel server-side batches, ticker-scoped retrieval, and white-box observability.
+- [TODO_ACCURACY_AND_PREDICTIONS.md](TODO_ACCURACY_AND_PREDICTIONS.md) — Prediction resolution bugs fixed, Hong Kong (`.HK` / `^HSI`) support, calibration metrics, and remaining roadmap items.
+- [MASTER_PLAN.md](MASTER_PLAN.md) — Architecture evolution and milestone history.
+- [UX_FINDINGS.md](UX_FINDINGS.md) — UX audit and prioritization log.

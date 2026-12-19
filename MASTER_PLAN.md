@@ -1,7 +1,7 @@
 # MarketPulse — Master Plan
 
 > **Status:** Living document · **Last updated:** 2026-05-31
-> **Owner:** Wong Tsz Hei Charlie (57141182)
+> **Owner:** Charlie Wong
 > **One-liner:** A fast, real-data market-intelligence platform that tells a retail investor *"is this news real or noise — and what should I do?"*, backed by transparent, validated reasoning and second-order supply-chain insight.
 
 > ℹ️ **Naming note:** The official product name is **MarketPulse**. The app UI, FastAPI backend, agents, and frontend branding now say *MarketPulse*. A few residual *"Alpha Lens"* / *"Supply Chain Alpha"* strings remain in code comments, CLI banners, and the legacy Streamlit stack — see [Action Items](#7-action-items) item 3.
