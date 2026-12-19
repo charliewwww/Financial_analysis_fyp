@@ -209,8 +209,9 @@ class TestCallLLMFast:
 
 class TestCheckLLMHealth:
     @patch("agents.llm_client.OpenAI")
-    def test_healthy_llm(self, mock_openai_cls):
+    def test_healthy_llm(self, mock_openai_cls, monkeypatch):
         """Health check should pass when LLM responds."""
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "test-offline-key")
         mock_client = MagicMock()
         mock_client.chat.completions.create.return_value = _mock_chat_response("pong")
         mock_openai_cls.return_value = mock_client
@@ -219,11 +220,24 @@ class TestCheckLLMHealth:
         check_llm_health()
 
     @patch("agents.llm_client.OpenAI")
-    def test_unhealthy_llm(self, mock_openai_cls):
+    def test_unhealthy_llm(self, mock_openai_cls, monkeypatch):
         """Health check should raise LLMHealthCheckError on failure."""
+        monkeypatch.setattr(llm_client, "LLM_API_KEY", "test-offline-key")
         mock_client = MagicMock()
         mock_client.chat.completions.create.side_effect = Exception("Connection refused")
         mock_openai_cls.return_value = mock_client
 
         with pytest.raises(LLMHealthCheckError):
             check_llm_health()
+
+
+def test_disable_deepseek_kill_switch_blocks_calls(monkeypatch):
+    """DISABLE_DEEPSEEK=1 must block both call_llm and call_llm_with_metadata."""
+    monkeypatch.setenv("DISABLE_DEEPSEEK", "1")
+    with llm_client.llm_credentials_override(
+        api_key="sk-test", base_url="https://api.deepseek.com", model="deepseek-chat"
+    ):
+        with pytest.raises(RuntimeError, match="DISABLE_DEEPSEEK"):
+            call_llm("hello")
+        with pytest.raises(RuntimeError, match="DISABLE_DEEPSEEK"):
+            llm_client.call_llm_with_metadata("hello")

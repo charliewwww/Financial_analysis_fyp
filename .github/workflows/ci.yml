@@ -34,7 +34,7 @@ jobs:
 
       - name: Run root unit test suite
         env:
-          DISABLE_DEEPSEEK: "1"
+          DEEPSEEK_API_KEY: ""
           LANGFUSE_ENABLED: "false"
         run: pytest tests/ -m "not integration" -v
 
