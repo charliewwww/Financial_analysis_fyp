@@ -232,11 +232,14 @@ _PATTERNS = [
     (r'\b(?:monthly|1-month|one.month)\s+(?:change|return|move|gain|loss)\s*(?:of|:)?\s*([+-]?\d{1,3}\.\d{1,2})%', "change_1m_pct"),
     # P/E ratio patterns — anchored with word boundary and slash/label so
     # unrelated prose like "type 1 diabetes" never matches "pe 1".
+    (r'(?:\bforward\s+P/E\b|\bforward\s+PE\b)\s*(?:ratio\s*)?(?::|of|=|at|is)?\s*(\d{1,4}(?:\.\d{1,2})?)(?!\d|\.\d)', "forward_pe"),
+    (r'\b(\d{1,4}(?:\.\d{1,2})?)x\s*forward\s+(?:P/E|PE(?:\s+(?:ratio|multiple))?)\b', "forward_pe"),
     (r'(?:\bP/E\b|\bPE\s+(?:ratio|multiple|of)\b|\bPE\s*[:=])\s*(?:ratio\s*)?(?::|of|=|at|is)?\s*(\d{1,4}(?:\.\d{1,2})?)(?!\d|\.\d)', "pe_ratio"),
-    (r'\b(\d{1,4}(?:\.\d{1,2})?)x\s*(?:forward\s+)?(?:P/E|PE\s+(?:ratio|multiple))\b', "pe_ratio"),
-    # RSI patterns — optional (14) period requires balanced parentheses so
-    # "RSI (47.1)" and "RSI 66.4" never lose their leading digit.
-    (r'\bRSI(?:\s*\(\d{1,2}\))?\s*(?::|of|=|is\s+at|is|at)?\s*\(?(\d{1,3}(?:\.\d{1,2})?)(?!\d|\.\d)\)?', "rsi"),
+    (r'\b(\d{1,4}(?:\.\d{1,2})?)x\s*(?:trailing\s+)?(?:P/E|PE\s+(?:ratio|multiple))\b', "pe_ratio"),
+    # RSI patterns — handle "RSI(14) is neutral at 54.6", "RSI(14) is **71.4**",
+    # "RSI (47.1)", and "RSI 66.4" without ever capturing the "14" period label!
+    (r'\bRSI\s*(?:\(\s*14\s*\)|-14)\s*(?:[:=]|(?:is|at|of|near|around|stands|weakened|rose|fell|reset|cleanly|dropped|climbed|to|neutral|overbought|oversold|reading|\*{1,2})[\s\*]*){1,5}(\d{1,3}(?:\.\d{1,2})?)(?!\d|\.\d)', "rsi"),
+    (r'\bRSI(?!\s*\(\s*14\s*\))\s*(?::|of|=|is\s+at|is|at)?\s*\(?(\d{1,3}(?:\.\d{1,2})?)(?!\d|\.\d)\)?', "rsi"),
     # MACD patterns
     (r'\bMACD\s*(?:signal|line)?\s*(?::|of|=|is|at)?\s*([+-]?\d{1,3}(?:\.\d{1,2})?)(?!\d|\.\d)', "macd"),
     # margin: 25.3% or margin of 25%
@@ -796,6 +799,8 @@ def _check_claim(
         actual = real_data.get("change_1m_pct")
     elif claim.claim_type == "market_cap":
         actual = real_data.get("market_cap")
+    elif claim.claim_type == "forward_pe":
+        actual = real_data.get("forward_pe")
     elif claim.claim_type == "pe_ratio":
         actual = real_data.get("pe_ratio")
     elif claim.claim_type == "margin":
@@ -839,8 +844,13 @@ def _check_claim(
     else:
         claim.deviation_pct = ((claim.claimed_value - actual) / abs(actual)) * 100
 
-    # Verdict
-    if abs(claim.deviation_pct) <= tolerance_pct:
+    # Verdict — allow 0.15 percentage-point rounding tolerance on small return figures
+    # (e.g., actual +0.34% reported as +0.3% is 0.04pp rounding, not an 11.8% error).
+    pct_rounding_ok = (
+        claim.claim_type in ("change_1w_pct", "change_1m_pct")
+        and abs(claim.claimed_value - actual) <= 0.15
+    )
+    if abs(claim.deviation_pct) <= tolerance_pct or pct_rounding_ok:
         claim.status = "VERIFIED"
         claim.note = "Within tolerance"
     else:

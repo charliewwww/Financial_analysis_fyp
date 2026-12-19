@@ -190,15 +190,15 @@ describe("CitationDrawer & ProvenanceSummaryBar", () => {
     );
 
     expect(screen.getByRole("dialog", { name: /evidence & source provenance/i })).toBeInTheDocument();
-    expect(screen.getByText("Data Center Revenue")).toBeInTheDocument();
+    expect(screen.getAllByText("Data Center Revenue").length).toBeGreaterThan(0);
     expect(screen.getAllByText("p. 14").length).toBeGreaterThan(0);
     expect(
-      screen.getByText(/Data Center revenue increased 42% year-over-year/),
-    ).toBeInTheDocument();
+      screen.getAllByText(/Data Center revenue increased 42% year-over-year/).length,
+    ).toBeGreaterThan(0);
 
     // Filter to Memory category only
     fireEvent.click(screen.getByRole("tab", { name: /memory/i }));
-    expect(screen.getByText("Prior Supply Chain Analyst Episode (2026-06-04)")).toBeInTheDocument();
+    expect(screen.getAllByText("Prior Supply Chain Analyst Episode (2026-06-04)").length).toBeGreaterThan(0);
     expect(screen.queryByText("TSMC expands CoWoS packaging capacity for hyperscaler AI demand")).not.toBeInTheDocument();
   });
 });

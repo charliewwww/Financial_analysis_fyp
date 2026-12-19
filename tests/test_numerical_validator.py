@@ -325,3 +325,23 @@ class TestOvernightRegressionFixes:
         assert bad.status == "FAILED"
         assert bad.hard_discrepancy_count == 1
 
+    def test_rsi_14_period_label_forward_pe_and_small_pct_rounding(self):
+        analysis = (
+            "NVDA trades at $204.87 (1W: +0.3%) with a 29.8x forward P/E; "
+            "RSI(14) is neutral at 54.6 and LLY RSI(14) is **71.4 (OVERBOUGHT)**."
+        )
+        prices = [
+            {"ticker": "NVDA", "price": 204.87, "change_1w_pct": 0.34, "pe_ratio": 34.2, "forward_pe": 29.8},
+            {"ticker": "LLY", "price": 1160.95},
+        ]
+        technicals = [
+            {"ticker": "NVDA", "rsi_14": 54.6},
+            {"ticker": "LLY", "rsi_14": 71.4},
+        ]
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        rsi_vals = {c.ticker: c.claimed_value for c in result.checks if c.claim_type == "rsi"}
+        assert rsi_vals == {"NVDA": 54.6, "LLY": 71.4}
+
+
