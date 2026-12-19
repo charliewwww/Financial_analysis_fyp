@@ -19,6 +19,7 @@ from app.services.horizon import (
     MIN_MEANINGFUL_SAMPLES,
     binomial_p_value,
     brier_score,
+    directional_breakdown,
     information_coefficient,
     market_of,
     median,
@@ -241,6 +242,8 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
             "signal_card_id": call.get("signal_card_id"),
         }
 
+    dir_stats = directional_breakdown(calls)
+
     return {
         "horizon_trading_days": 5,
         "meaningful_min": MIN_MEANINGFUL_SAMPLES,
@@ -250,8 +253,19 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
             "scored": n,
             "pending": len(pending),
             "correct": correct_n,
+            "directional_scored": dir_stats["directional_scored"],
+            "directional_correct": dir_stats["directional_correct"],
+            "neutral_scored": dir_stats["neutral_scored"],
+            "neutral_correct": dir_stats["neutral_correct"],
+            "abstained": dir_stats["abstained"],
         },
         "hit_rate": None if hit is None else round(hit, 4),
+        "directional_hit_rate": dir_stats["directional_hit_rate"],
+        "directional_wilson_low": dir_stats["directional_wilson_low"],
+        "directional_wilson_high": dir_stats["directional_wilson_high"],
+        "directional_p_value": dir_stats["directional_p_value"],
+        "neutral_hit_rate": dir_stats["neutral_hit_rate"],
+        "coverage_rate": dir_stats["coverage_rate"],
         "wilson_low": None if low is None else round(low, 4),
         "wilson_high": None if high is None else round(high, 4),
         "p_value_vs_coin": None if p_value is None else round(p_value, 4),

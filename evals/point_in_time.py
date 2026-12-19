@@ -114,34 +114,78 @@ def fetch_point_in_time(tickers: list[str], sector_dict: dict, as_of_date: str) 
     }
 
 
-def forward_return(ticker: str, as_of_date: str, days: int = 7,
-                   neutral_band_pct: float = 1.0) -> dict | None:
+def forward_return(
+    ticker: str,
+    as_of_date: str,
+    days: int = 7,
+    neutral_band_pct: float | None = None,
+    trading_days: int = 5,
+) -> dict | None:
     """The ACTUAL outcome: % price change from the cutoff close to the close
-    ~`days` calendar days later (the 'following week'). Used to grade the AI's
-    predicted direction. Returns None if data is unavailable."""
+    `trading_days` trading sessions later (default 5 trading days, falling back
+    to `days` calendar days when near the end of available history).
+
+    When ``neutral_band_pct`` is omitted, uses the same volatility-adjusted
+    neutral band as production ``backend/app/services/horizon.py`` (half a
+    typical 5-session realized move, clamped to [0.5%, 3.0%]), instead of a
+    naive fixed ±1% band that penalises high-beta stocks.
+    """
+    import math
     import yfinance as yf
     import pandas as pd
 
     try:
-        start = pd.Timestamp(as_of_date) - pd.Timedelta(days=7)
-        end = pd.Timestamp(as_of_date) + pd.Timedelta(days=days + 10)
+        start = pd.Timestamp(as_of_date) - pd.Timedelta(days=45)
+        end = pd.Timestamp(as_of_date) + pd.Timedelta(days=max(days, trading_days * 2) + 12)
         hist = yf.Ticker(ticker).history(start=start.date().isoformat(), end=end.date().isoformat())
         if hist.empty:
             return None
         cutoff = pd.Timestamp(as_of_date).date()
-        target = cutoff + timedelta(days=days)
         at = hist[hist.index.date <= cutoff]
-        after = hist[hist.index.date <= target]
-        if at.empty or after.empty:
+        if at.empty:
             return None
+
+        # Prefer exact trading-day horizon (5 trading sessions), falling back to calendar days
+        after_strict = hist[hist.index.date > cutoff]
+        if trading_days > 0 and len(after_strict) >= trading_days:
+            settled_row = after_strict.iloc[trading_days - 1]
+            settled_date = str(after_strict.index[trading_days - 1].date())
+            p1 = float(settled_row["Close"])
+            horizon_used = trading_days
+        else:
+            target = cutoff + timedelta(days=days)
+            after = hist[hist.index.date <= target]
+            if after.empty:
+                return None
+            p1 = float(after["Close"].iloc[-1])
+            settled_date = str(after.index[-1].date())
+            horizon_used = days
+
         p0 = float(at["Close"].iloc[-1])
-        p1 = float(after["Close"].iloc[-1])
         if p0 == 0:
             return None
+
+        # Trailing 20-day realized 5-session volatility (strictly <= cutoff, zero lookahead)
+        realized_vol_5d: float | None = None
+        closes = at["Close"].dropna()
+        if len(closes) >= 6:
+            daily_rets = closes.pct_change().dropna().tail(20)
+            if len(daily_rets) >= 5:
+                daily_std = float(daily_rets.std())
+                if not math.isnan(daily_std) and daily_std > 0:
+                    realized_vol_5d = round(daily_std * math.sqrt(max(1, horizon_used)) * 100.0, 2)
+
+        if neutral_band_pct is None:
+            cap = 3.0 * math.sqrt(max(1, horizon_used) / 5.0)
+            base = 2.0 if not realized_vol_5d else max(0.5, 0.5 * realized_vol_5d)
+            band = round(min(base, cap), 2)
+        else:
+            band = float(neutral_band_pct)
+
         change = (p1 - p0) / p0 * 100.0
-        if change > neutral_band_pct:
+        if change > band:
             direction = "BULLISH"
-        elif change < -neutral_band_pct:
+        elif change < -band:
             direction = "BEARISH"
         else:
             direction = "NEUTRAL"
@@ -152,8 +196,10 @@ def forward_return(ticker: str, as_of_date: str, days: int = 7,
             "price_after": round(p1, 2),
             "change_pct": round(change, 2),
             "actual_direction": direction,
-            "settled_on": str(after.index[-1].date()),
-            "horizon_days": days,
+            "settled_on": settled_date,
+            "horizon_days": horizon_used,
+            "realized_vol_5d": realized_vol_5d,
+            "neutral_band_pct": band,
         }
     except Exception as e:
         logger.warning("forward_return failed for %s @ %s: %s", ticker, as_of_date, e)

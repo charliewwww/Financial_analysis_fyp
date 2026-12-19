@@ -316,7 +316,9 @@ def summarize_statistical_rigor(results_a: list[dict], models: list[dict] | None
         MIN_MEANINGFUL_SAMPLES,
         binomial_p_value,
         brier_score,
+        directional_breakdown,
         information_coefficient,
+        is_directional,
         median,
         strategy_return,
         wilson_interval,
@@ -334,6 +336,20 @@ def summarize_statistical_rigor(results_a: list[dict], models: list[dict] | None
         hit_rate = round(hits / n, 4) if n else None
         w_low, w_high = wilson_interval(hits, n) if n else (None, None)
         p_val = binomial_p_value(hits, n) if n else None
+
+        # Separate active directional calls (BULLISH/BEARISH) from NEUTRAL/NO_EDGE
+        dir_calls = [
+            {
+                "direction": r.get("predicted_direction"),
+                "change_pct": float(r["actual"]["change_pct"]),
+                "correct": (
+                    (str(r.get("predicted_direction") or "").upper() in {"BULLISH", "BUY"} and float(r["actual"]["change_pct"]) > 0)
+                    or (str(r.get("predicted_direction") or "").upper() in {"BEARISH", "SELL"} and float(r["actual"]["change_pct"]) < 0)
+                ) if is_directional(r.get("predicted_direction")) else r.get("hit"),
+            }
+            for r in graded
+        ]
+        dir_bd = directional_breakdown(dir_calls)
 
         followed: list[float] = []
         brier_pairs: list[tuple[float, int]] = []
@@ -369,6 +385,10 @@ def summarize_statistical_rigor(results_a: list[dict], models: list[dict] | None
             "graded": n,
             "hits": hits,
             "hit_rate": hit_rate,
+            "directional_graded": dir_bd["directional_scored"],
+            "directional_hits": dir_bd["directional_correct"],
+            "directional_hit_rate": dir_bd["directional_hit_rate"],
+            "coverage_rate": dir_bd["coverage_rate"],
             "wilson_low": None if w_low is None else round(w_low, 4),
             "wilson_high": None if w_high is None else round(w_high, 4),
             "p_value_vs_coin": None if p_val is None else round(p_val, 4),
@@ -459,18 +479,19 @@ def write_report(
     A(f"> Sample-size threshold: `n >= {overall['meaningful_min']}` for statistical significance. "
       f"Current total graded runs: `n = {overall['graded']}` "
       f"({'meaningful' if overall['meaningful'] else 'low-N — directional only'}).\n")
-    A("| Cohort | Graded | Hit Rate | 95% Wilson CI | p vs 50% Coin | Always-Up | Avg Strategy Ret | Brier | IC | Clean Pass |")
-    A("|---|---|---|---|---|---|---|---|---|---|")
+    A("| Cohort | Graded | Active Dir. Hit | Coverage | Overall Hit | 95% Wilson CI | p vs Coin | Always-Up | Strategy Ret | Brier | Clean Pass |")
+    A("|---|---|---|---|---|---|---|---|---|---|---|")
     for cohort_label, st in [("Overall", overall)] + [(v["label"], v) for v in rigor["by_model"].values()]:
+        dhr = f"{st['directional_hit_rate']:.1%} ({st['directional_hits']}/{st['directional_graded']})" if st["directional_hit_rate"] is not None else "n/a"
+        cov = f"{st['coverage_rate']:.0%}" if st["coverage_rate"] is not None else "n/a"
         hr = f"{st['hit_rate']:.1%}" if st["hit_rate"] is not None else "n/a"
         ci = f"[{st['wilson_low']:.1%}, {st['wilson_high']:.1%}]" if st["wilson_low"] is not None else "n/a"
         pv = f"{st['p_value_vs_coin']:.3f}" if st["p_value_vs_coin"] is not None else "n/a"
         au = f"{st['always_up_baseline']:.1%}" if st["always_up_baseline"] is not None else "n/a"
         sr = f"{st['avg_followed_return_pct']:+.2f}%" if st["avg_followed_return_pct"] is not None else "n/a"
         br = f"{st['brier_score']:.3f}" if st["brier_score"] is not None else "n/a"
-        ic = f"{st['information_coefficient']:+.3f}" if st["information_coefficient"] is not None else "n/a"
         cp = f"{st['clean_validation_pass_rate']:.0%}" if st["clean_validation_pass_rate"] is not None else "n/a"
-        A(f"| {cohort_label} | {st['graded']} | {hr} | {ci} | {pv} | {au} | {sr} | {br} | {ic} | {cp} |")
+        A(f"| {cohort_label} | {st['graded']} | {dhr} | {cov} | {hr} | {ci} | {pv} | {au} | {sr} | {br} | {cp} |")
 
     # Per-ticker directional tables
     A("\n## Part A — prediction accuracy by ticker\n")

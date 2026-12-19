@@ -68,7 +68,11 @@ Apply your specialty (defined above) to the evidence. This is where the four ana
 
 ## 5-TRADING-DAY PRICE VIEW
 The horizon is the next 5 trading sessions (about one calendar week).
-For the ticker: [BULLISH / BEARISH / NEUTRAL] | expected move [range, e.g. -3% to +1%] | one-line reasoning citing this week's data. Say NEUTRAL when there is no clear directional signal. Anchor the size of the move to the stock's typical weekly move and its up-week base rate when those figures are in the data.
+For the ticker: [BULLISH / BEARISH / NEUTRAL] | expected move [range, e.g. -3% to +1%] | one-line reasoning citing this week's data.
+- Pick BULLISH when the directional edge favors a positive 5-session close (probability_up >= 0.56).
+- Pick BEARISH when the directional edge favors a negative 5-session close (probability_up <= 0.44).
+- Pick NEUTRAL ONLY when you expect range-bound consolidation inside the stock's typical weekly volatility band — and set `horizons.short.stance` to `NO_EDGE` if evidence is too conflicting to justify an active trade (never over-use NEUTRAL as a default hedge).
+- Anchor expected_move_pct to the stock's typical weekly move and realized 5d volatility band when shown in QUANTITATIVE REGIME ANCHORS.
 
 ## CONFIDENCE SCORE
 Rate 1-10 with a one-sentence justification (8-10 strong data + clear chain; 5-7 reasonable but gaps; 1-4 speculative).
@@ -321,6 +325,37 @@ def build_analysis_prompt(
     from data_sources.sec_edgar import format_filings_for_prompt
     filings_text = format_filings_for_prompt(filings) if filings else "## RECENT SEC FILINGS\nNo recent filings data available.\n"
 
+    # Quantitative regime anchor summary (helps calibrate direction & expected move)
+    regime_lines = ["## QUANTITATIVE REGIME ANCHORS"]
+    if technicals:
+        for ta in technicals:
+            if ta.get("error"):
+                continue
+            tk = ta.get("ticker", "?")
+            px = ta.get("current_price")
+            sma50 = ta.get("sma_50")
+            vol20 = ta.get("volatility_20d")
+            rsi = ta.get("rsi_14")
+            ex5 = ta.get("excess_5d_pct")
+            ex21 = ta.get("excess_21d_pct")
+            parts = [f"- {tk}:"]
+            if isinstance(px, (int, float)) and isinstance(sma50, (int, float)) and sma50 > 0:
+                dist = (px - sma50) / sma50 * 100.0
+                parts.append(f"trend {dist:+.1f}% vs SMA50")
+            if isinstance(rsi, (int, float)):
+                zone = "overbought" if rsi > 70 else ("oversold" if rsi < 30 else "neutral-band")
+                parts.append(f"RSI {rsi:.1f} ({zone})")
+            if isinstance(vol20, (int, float)) and vol20 > 0:
+                band_5d = round(min(3.0, max(0.5, 0.5 * vol20 * (5 ** 0.5))), 2)
+                parts.append(f"est. 5d vol ~{vol20 * (5 ** 0.5):.1f}% (neutral band ±{band_5d:.1f}%)")
+            if isinstance(ex5, (int, float)):
+                parts.append(f"5d rel. strength {ex5:+.1f}%")
+            if isinstance(ex21, (int, float)):
+                parts.append(f"1m rel. strength {ex21:+.1f}%")
+            if len(parts) > 1:
+                regime_lines.append(" | ".join(parts))
+    regime_text = "\n".join(regime_lines) + "\n" if len(regime_lines) > 1 else ""
+
     # Assemble the full prompt
     prompt = f"""Analyze the **{sector['name']}** sector for this week's report.
 
@@ -332,7 +367,7 @@ def build_analysis_prompt(
 {prices_text}
 ---
 {ta_text}
----
+{("---\n" + regime_text) if regime_text else ""}---
 {chain_text}
 ---
 {filings_text}

@@ -2,7 +2,10 @@
 
 from app.services.horizon import (
     combine_horizon_stances,
+    directional_breakdown,
+    is_abstain,
     is_correct,
+    is_directional,
     neutral_band,
     strategy_return,
     wilson_interval,
@@ -88,3 +91,26 @@ def test_combine_horizon_stances_synthesizes_weighted_rationale() -> None:
     assert "Free cash flow yield" in house["long"]["why"]
     assert "55%" in house["long"]["invalidated_if"]
     assert house["medium"]["stance"] == "NO_EDGE"
+
+
+def test_directional_breakdown_separates_active_calls_from_neutral_and_abstain() -> None:
+    assert is_directional("BULLISH") is True
+    assert is_directional("AVOID") is True
+    assert is_directional("NEUTRAL") is False
+    assert is_abstain("NO_EDGE") is True
+
+    calls = [
+        {"direction": "BULLISH", "change_pct": 3.2, "correct": True},
+        {"direction": "BEARISH", "change_pct": -2.5, "correct": True},
+        {"direction": "BULLISH", "change_pct": -1.8, "correct": False},
+        {"direction": "NEUTRAL", "change_pct": 5.0, "correct": False},
+        {"direction": "NO_EDGE", "change_pct": 4.0, "correct": None},
+    ]
+    bd = directional_breakdown(calls)
+    assert bd["directional_scored"] == 3
+    assert bd["directional_correct"] == 2
+    assert bd["directional_hit_rate"] == round(2 / 3, 4)
+    assert bd["neutral_scored"] == 1
+    assert bd["neutral_correct"] == 0
+    assert bd["abstained"] == 1
+    assert bd["coverage_rate"] == round(3 / 5, 4)

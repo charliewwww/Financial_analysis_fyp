@@ -153,6 +153,21 @@ def combine_horizon_stances(analysts: list[dict]) -> dict:
     return out
 
 
+def is_directional(direction: str | None) -> bool:
+    """True for active directional calls (BULLISH/BUY/BEARISH/SELL/AVOID)."""
+    return str(direction or "").strip().upper() in (_UP | _DOWN)
+
+
+def is_abstain(direction: str | None) -> bool:
+    """True when the analyst explicitly abstained (NO_EDGE / ABSTAIN)."""
+    return str(direction or "").strip().upper() in _ABSTAIN
+
+
+def is_flat(direction: str | None) -> bool:
+    """True for explicit range-bound calls (NEUTRAL / HOLD)."""
+    return str(direction or "").strip().upper() in _FLAT
+
+
 def is_correct(direction: str | None, change_pct: float, *, band: float = DEFAULT_NEUTRAL_BAND_PCT) -> bool | None:
     """Whether a call matched the realised move.
 
@@ -169,6 +184,47 @@ def is_correct(direction: str | None, change_pct: float, *, band: float = DEFAUL
     if label in _FLAT:
         return abs(change_pct) < band
     return None
+
+
+def directional_breakdown(calls: list[dict]) -> dict:
+    """Separate active directional hit rate from range-bound (NEUTRAL/HOLD) and NO_EDGE abstentions.
+
+    Prevents abstentions or over-hedged NEUTRAL calls from distorting true
+    directional accuracy while keeping coverage % completely transparent.
+    """
+    dir_scored = [
+        c for c in calls
+        if is_directional(c.get("direction")) and c.get("correct") is not None and c.get("change_pct") is not None
+    ]
+    flat_scored = [
+        c for c in calls
+        if is_flat(c.get("direction")) and c.get("correct") is not None and c.get("change_pct") is not None
+    ]
+    abstained = [
+        c for c in calls
+        if is_abstain(c.get("direction"))
+    ]
+    dir_n = len(dir_scored)
+    dir_hits = sum(1 for c in dir_scored if c["correct"])
+    flat_n = len(flat_scored)
+    flat_hits = sum(1 for c in flat_scored if c["correct"])
+    abstained_n = len(abstained)
+    denom = dir_n + flat_n + abstained_n
+    w_lo, w_hi = wilson_interval(dir_hits, dir_n) if dir_n else (None, None)
+    p_val = binomial_p_value(dir_hits, dir_n) if dir_n else None
+    return {
+        "directional_scored": dir_n,
+        "directional_correct": dir_hits,
+        "directional_hit_rate": round(dir_hits / dir_n, 4) if dir_n else None,
+        "directional_wilson_low": None if w_lo is None else round(w_lo, 4),
+        "directional_wilson_high": None if w_hi is None else round(w_hi, 4),
+        "directional_p_value": None if p_val is None else round(p_val, 4),
+        "neutral_scored": flat_n,
+        "neutral_correct": flat_hits,
+        "neutral_hit_rate": round(flat_hits / flat_n, 4) if flat_n else None,
+        "abstained": abstained_n,
+        "coverage_rate": round(dir_n / denom, 4) if denom else None,
+    }
 
 
 def strategy_return(direction: str | None, change_pct: float) -> float | None:
