@@ -211,7 +211,7 @@ def get_macro_snapshot() -> dict[str, Any]:
         try:
             series = fred.get_series(
                 config["series_id"],
-                observation_start=(datetime.now() - timedelta(days=400)).strftime("%Y-%m-%d"),
+                observation_start=(datetime.now() - timedelta(days=500)).strftime("%Y-%m-%d"),
             )
 
             # Drop NaN values and get recent data
@@ -223,10 +223,17 @@ def get_macro_snapshot() -> dict[str, Any]:
             latest_value = float(series.iloc[-1])
             latest_date = series.index[-1].strftime("%Y-%m-%d")
 
-            # For CPI, compute year-over-year percentage change
-            if config.get("yoy") and len(series) >= 13:
-                current = series.iloc[-1]
-                year_ago = series.iloc[-13]  # 12 months back (monthly data)
+            # For CPI, compute year-over-year percentage change.
+            # NEVER return a raw index level (e.g. ~334) labelled as "% YoY".
+            if config.get("yoy"):
+                if len(series) < 13:
+                    errors.append(f"{key}: insufficient observations ({len(series)} < 13) for YoY calculation")
+                    continue
+                current = float(series.iloc[-1])
+                year_ago = float(series.iloc[-13])  # 12 months back (monthly data)
+                if year_ago == 0:
+                    errors.append(f"{key}: zero year-ago base value")
+                    continue
                 yoy_change = ((current - year_ago) / year_ago) * 100
                 latest_value = round(yoy_change, 2)
 
@@ -236,10 +243,11 @@ def get_macro_snapshot() -> dict[str, Any]:
             trend = "unknown"
 
             if len(series) >= 2:
-                if config.get("yoy") and len(series) >= 14:
-                    prev_current = series.iloc[-2]
-                    prev_year_ago = series.iloc[-14]
-                    previous_value = round(((prev_current - prev_year_ago) / prev_year_ago) * 100, 2)
+                if config.get("yoy"):
+                    if len(series) >= 14 and float(series.iloc[-14]) != 0:
+                        prev_current = float(series.iloc[-2])
+                        prev_year_ago = float(series.iloc[-14])
+                        previous_value = round(((prev_current - prev_year_ago) / prev_year_ago) * 100, 2)
                 else:
                     previous_value = float(series.iloc[-2])
 
@@ -331,7 +339,9 @@ def format_macro_for_prompt(macro_data: dict[str, Any]) -> str:
         if change is not None:
             change_str = f" ({change:+.2f} from previous)"
 
-        lines.append(f"### {name}")
+        series_id = config.get("series_id", "")
+        id_suffix = f" [FRED: {series_id}]" if series_id else ""
+        lines.append(f"### {name}{id_suffix}")
         lines.append(f"- **Current: {value}{unit}** {icon} Trend: {trend}{change_str}")
         lines.append(f"- Date: {data.get('date', 'N/A')}")
 

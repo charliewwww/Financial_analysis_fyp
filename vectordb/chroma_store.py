@@ -640,6 +640,37 @@ def retrieval_where(sector_id: str, tickers: list[str] | None) -> dict | None:
     return {"sector_id": sector_id}
 
 
+def _canonical_link(url: str) -> str:
+    """Normalize article URLs by stripping tracking query parameters and fragments."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    parts = urlsplit(raw)
+    if not parts.scheme or not parts.netloc:
+        return raw.lower()
+    kept_q = sorted(
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if not k.lower().startswith(("utm_", "at_"))
+        and k.lower() not in {"fbclid", "gclid", "oc", "cmpid", "mc_cid", "mc_eid"}
+    )
+    path = parts.path.rstrip("/") or "/"
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, urlencode(kept_q), ""))
+
+
+def _canonical_title(text: str) -> str:
+    """Normalize headline text by stripping trailing publisher suffixes and punctuation."""
+    raw = str(text or "").split("\n", 1)[0].strip().lower()
+    if not raw:
+        return ""
+    # Strip syndicated publisher suffixes like " - Reuters" or " | CNBC"
+    raw = re.sub(r"\s+[-|—]\s+[^-|—]{2,45}$", "", raw)
+    raw = re.sub(r"[^\w\u4e00-\u9fff]+", " ", raw)
+    return " ".join(raw.split())[:180]
+
+
 def filter_retrieved_hits(
     hits: list[dict],
     *,
@@ -668,8 +699,8 @@ def filter_retrieved_hits(
             continue
         if kind == "analyses" and analyses >= max_analyses:
             continue
-        link = str(hit.get("link") or "").strip().lower()
-        title = str(hit.get("title") or hit.get("text") or "").strip().lower()[:180]
+        link = _canonical_link(hit.get("link") or "")
+        title = _canonical_title(hit.get("title") or hit.get("text") or "")
         if link and link in seen_links:
             dropped += 1
             continue
@@ -696,7 +727,8 @@ def _tickers_mentioned(text: str) -> set[str]:
         if re.search(rf"\b{re.escape(ticker)}\b", blob):
             found.add(ticker)
         for name in names:
-            if len(name) >= 4 and name.upper() in upper:
+            is_cjk = bool(re.search(r"[\u4e00-\u9fff]", name))
+            if (is_cjk and len(name) >= 2 and name in blob) or (len(name) >= 4 and name.upper() in upper):
                 found.add(ticker)
     return found
 

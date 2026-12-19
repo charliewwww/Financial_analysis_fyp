@@ -370,7 +370,14 @@ def _count_per_ticker(articles: list[dict], tickers: list[str]) -> dict[str, int
 
 
 def _title_tokens(title: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9]+", (title or "").lower()))
+    text = (title or "").lower()
+    tokens = set(re.findall(r"[a-z0-9]+", text))
+    # Also emit CJK character bigrams so Chinese headlines deduplicate accurately
+    cjk_runs = re.findall(r"[\u4e00-\u9fff]{2,}", text)
+    for run in cjk_runs:
+        for idx in range(len(run) - 1):
+            tokens.add(run[idx : idx + 2])
+    return tokens
 
 
 def _deduplicate(articles: list[dict]) -> list[dict]:
@@ -405,11 +412,18 @@ def _google_news_queries(ticker: str) -> list[tuple[str, str]]:
 
     symbol = ticker.upper()
     if symbol.endswith(".HK"):
+        from utils.numerical_validator import company_names_for
+
         code = symbol.split(".")[0]
         bare = code.lstrip("0") or code
+        names = company_names_for(symbol)
+        zh_names = [n for n in names if re.search(r"[\u4e00-\u9fff]", n)]
+        en_names = [n for n in names if not re.search(r"[\u4e00-\u9fff]", n)]
+        zh_query = f"{zh_names[0]} OR {symbol} OR {bare} 股份" if zh_names else f"{symbol} OR {bare} 股份"
+        en_query = f"{en_names[0]} OR {symbol} HKEX" if en_names else f"{symbol} stock OR HKEX"
         searches = [
-            (f"{symbol} OR {bare} 股份", "zh-HK", "HK", "HK:zh-Hant"),
-            (f"{symbol} stock OR HKEX", "en-HK", "HK", "HK:en"),
+            (zh_query, "zh-HK", "HK", "HK:zh-Hant"),
+            (en_query, "en-HK", "HK", "HK:en"),
         ]
     else:
         searches = [(f"{symbol} stock", "en-US", "US", "US:en")]
