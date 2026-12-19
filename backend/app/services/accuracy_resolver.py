@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from agents.llm_client import call_llm_fast
 from app.db.repositories import chief_strategist_memory as memory_repo
 from app.db.repositories import chief_verdicts as verdict_repo
-from app.services.horizon import HORIZON_CALENDAR_DAYS, HORIZON_TRADING_DAYS
+from app.services.horizon import HORIZON_CALENDAR_DAYS, HORIZON_TRADING_DAYS, MIN_MEANINGFUL_SAMPLES
 from app.services.prediction_resolver import _as_outcome, _invoke_fetcher
 
 logger = logging.getLogger(__name__)
@@ -107,12 +107,144 @@ async def resolve_chief_verdicts(
     return resolved
 
 
-def _build_lessons_prompt(records: list[Any]) -> str:
-    lines: list[str] = [
+def build_metrics_lessons(summary: dict[str, Any] | None) -> str:
+    """Turn a ``performance.summarize()`` dict into grounded calibration bullets.
+
+    Pure and deterministic (zero LLM calls). Enforces honest low-N caveats when
+    ``scored < MIN_MEANINGFUL_SAMPLES`` so small samples never masquerade as
+    statistically significant alpha.
+    """
+    if not isinstance(summary, dict):
+        return ""
+    counts = summary.get("counts") or {}
+    scored = int(counts.get("scored") or 0)
+    if scored <= 0:
+        return ""
+
+    min_n = int(summary.get("meaningful_min") or MIN_MEANINGFUL_SAMPLES)
+    hit_rate = summary.get("hit_rate")
+    w_low = summary.get("wilson_low")
+    w_high = summary.get("wilson_high")
+    p_val = summary.get("p_value_vs_coin")
+    baselines = summary.get("baselines") or {}
+
+    bullets: list[str] = []
+
+    # 1. Headline hit rate + Wilson CI + sample-size caveat
+    hit_txt = f"{float(hit_rate):.0%}" if isinstance(hit_rate, (int, float)) else "n/a"
+    ci_txt = (
+        f" (95% Wilson CI {float(w_low):.0%}–{float(w_high):.0%})"
+        if isinstance(w_low, (int, float)) and isinstance(w_high, (int, float))
+        else ""
+    )
+    p_txt = f", p={float(p_val):.3f} vs coin flip" if isinstance(p_val, (int, float)) else ""
+    sample_note = (
+        f"statistically meaningful sample (n={scored} >= {min_n})"
+        if scored >= min_n
+        else f"low-N sample (n={scored} < {min_n}) — treat weights as directional, not proven edge"
+    )
+    bullets.append(
+        f"- Overall 5-day track record: {hit_txt}{ci_txt}{p_txt}; {sample_note}."
+    )
+
+    # 2. Baseline comparison (always-up, momentum, excess return)
+    base_parts: list[str] = ["coin flip 50%"]
+    always_up = baselines.get("always_up")
+    if isinstance(always_up, (int, float)):
+        base_parts.append(f"always-up {float(always_up):.0%}")
+    momentum = baselines.get("momentum")
+    if isinstance(momentum, (int, float)):
+        base_parts.append(f"momentum {float(momentum):.0%}")
+    excess = summary.get("avg_excess_followed_pct")
+    excess_txt = f"; avg excess return {float(excess):+.2f}%" if isinstance(excess, (int, float)) else ""
+    bullets.append(f"- Baselines: {', '.join(base_parts)}{excess_txt}.")
+
+    # 3. Per-analyst reliability (require >= 5 calls before advising weight shifts)
+    strong_agents: list[str] = []
+    weak_agents: list[str] = []
+    for row in summary.get("by_agent") or []:
+        n_agent = int(row.get("n") or 0)
+        rate = row.get("hit_rate")
+        name = str(row.get("key") or "Analyst")
+        if n_agent < 5 or not isinstance(rate, (int, float)):
+            continue
+        if float(rate) >= 0.60:
+            strong_agents.append(f"{name} ({float(rate):.0%}, n={n_agent})")
+        elif float(rate) < 0.50:
+            weak_agents.append(f"{name} ({float(rate):.0%}, n={n_agent})")
+    if strong_agents:
+        bullets.append(f"- Stronger analysts (n>=5): {', '.join(strong_agents[:3])}.")
+    if weak_agents:
+        bullets.append(
+            f"- Underperforming analysts (n>=5, <50%): {', '.join(weak_agents[:3])} — "
+            "require corroborating evidence before letting them drive a directional call."
+        )
+
+    # 4. Conviction calibration (detect overconfident 4/5 calls)
+    high_hits = 0
+    high_n = 0
+    low_hits = 0
+    low_n = 0
+    for row in summary.get("by_conviction") or []:
+        try:
+            conv = int(row.get("key"))
+        except (TypeError, ValueError):
+            continue
+        n_c = int(row.get("n") or 0)
+        c_hits = int(row.get("correct") or 0)
+        if conv >= 4:
+            high_n += n_c
+            high_hits += c_hits
+        elif conv <= 3:
+            low_n += n_c
+            low_hits += c_hits
+    if high_n >= 3:
+        high_rate = high_hits / high_n
+        low_rate = (low_hits / low_n) if low_n else None
+        if high_rate < 0.50 or (low_rate is not None and high_rate + 0.10 < low_rate):
+            bullets.append(
+                f"- Conviction calibration warning: high-conviction (4-5) calls hit "
+                f"{high_rate:.0%} (n={high_n}); cap conviction at 3 unless catalysts and "
+                "technicals clearly align."
+            )
+
+    # 5. Probability calibration (Brier score > 0.25 is worse than a constant 50% guess)
+    brier = summary.get("brier_score")
+    if isinstance(brier, (int, float)) and float(brier) > 0.25:
+        bullets.append(
+            f"- Probability calibration: Brier score is {float(brier):.3f} (>0.25 coin-flip baseline); "
+            "pull extreme probability_up estimates closer to 0.50."
+        )
+
+    # 6. Market split (US vs HK accuracy gap)
+    by_market = {
+        str(row.get("key") or "").lower(): row
+        for row in (summary.get("by_market") or [])
+        if int(row.get("n") or 0) >= 3 and isinstance(row.get("hit_rate"), (int, float))
+    }
+    if "us" in by_market and "hk" in by_market:
+        us_r = float(by_market["us"]["hit_rate"])
+        hk_r = float(by_market["hk"]["hit_rate"])
+        if abs(us_r - hk_r) >= 0.15:
+            bullets.append(
+                f"- Market split: US {us_r:.0%} (n={by_market['us']['n']}) vs "
+                f"HK {hk_r:.0%} (n={by_market['hk']['n']}) — apply tighter edge filters in the weaker market."
+            )
+
+    return "\n".join(bullets)
+
+
+def _build_lessons_prompt(records: list[Any], metrics_block: str = "") -> str:
+    lines: list[str] = []
+    if metrics_block.strip():
+        lines.append("MEASURED PERFORMANCE SUMMARY (deterministic, do not contradict):")
+        lines.append(metrics_block.strip())
+        lines.append("")
+    lines.extend([
         "Here is the Chief Strategist's recent resolved track record "
         "(each line: action, conviction, ticker, actual 1-week move, outcome):",
         "",
-    ]
+    ])
     for r in records:
         outcome = "CORRECT" if r.verdict_correct else "WRONG"
         change = (
@@ -154,7 +286,18 @@ async def refresh_chief_lessons(
     if len(resolved) < min_samples:
         return None
 
-    prompt = _build_lessons_prompt(resolved)
+    # Gather deterministic performance metrics so calibration notes are anchored
+    # to Wilson CIs, naive baselines, analyst hit rates, and conviction sizing.
+    metrics_block = ""
+    try:
+        from app.services.performance import build_performance
+
+        perf_summary = await build_performance(db, user_email=user_email)
+        metrics_block = build_metrics_lessons(perf_summary)
+    except Exception:  # pragma: no cover - metrics enrichment is best-effort
+        logger.debug("Performance metrics enrichment skipped for chief lessons", exc_info=True)
+
+    prompt = _build_lessons_prompt(resolved, metrics_block=metrics_block)
     lessons = ""
     try:
         lessons = await asyncio.to_thread(
@@ -178,7 +321,12 @@ async def refresh_chief_lessons(
         "house calls, scored on the close 5 trading days later. NO_EDGE abstentions "
         "are not wins. Weight an analyst only after that analyst has a scored sample."
     )
-    lessons = f"{measured}\n{lessons}".strip()
+    sections = [measured]
+    if metrics_block:
+        sections.append(metrics_block)
+    if lessons:
+        sections.append(lessons)
+    lessons = "\n".join(sections).strip()
     if not lessons:
         return None
 

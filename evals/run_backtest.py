@@ -53,6 +53,8 @@ from models.state import PipelineState  # noqa: E402
 
 DEEPSEEK_BASE = "https://api.deepseek.com"
 OPENROUTER_BASE = "https://openrouter.ai/api/v1"
+GEMINI_BASE = os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+OLLAMA_BASE = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
 
 # DeepSeek V4 defaults to (slow) thinking mode; disable it so the batch is
 # tractable and the latency/cost comparison is apples-to-apples with Gemma
@@ -67,8 +69,51 @@ MODELS = [
     {"id": "deepseek-v4-flash",   "label": "DeepSeek V4 Flash",     "key_env": "DEEPSEEK_API_KEY",   "base": DEEPSEEK_BASE,   "in": 0.14,  "out": 0.28, "extra_body": DEEPSEEK_THINKING_OFF},
     {"id": "google/gemma-4-31b-it", "label": "Gemma 4 31B (OpenRouter)", "key_env": "OPENROUTER_API_KEY", "base": OPENROUTER_BASE, "in": 0.12,  "out": 0.35, "extra_body": None},
 ]
+
+PROVIDER_MODELS: dict[str, list[dict]] = {
+    "ollama": [
+        {
+            "id": os.getenv("OLLAMA_MODEL", "qwen2.5:14b"),
+            "label": f"Ollama ({os.getenv('OLLAMA_MODEL', 'qwen2.5:14b')})",
+            "key_env": "OLLAMA_API_KEY",
+            "base": OLLAMA_BASE,
+            "in": 0.0,
+            "out": 0.0,
+            "extra_body": None,
+        },
+    ],
+    "gemini": [
+        {
+            "id": os.getenv("GEMINI_REASONING_MODEL", "gemini-2.5-flash"),
+            "label": f"Gemini ({os.getenv('GEMINI_REASONING_MODEL', 'gemini-2.5-flash')})",
+            "key_env": "GEMINI_API_KEY",
+            "base": GEMINI_BASE,
+            "in": 0.15,
+            "out": 0.60,
+            "extra_body": None,
+        },
+    ],
+}
+
 # Fixed, independent judge for reasoning-depth (same for all candidates).
-JUDGE = {"id": "deepseek-v4-pro", "key_env": "DEEPSEEK_API_KEY", "base": DEEPSEEK_BASE, "extra_body": DEEPSEEK_THINKING_OFF}
+JUDGE: dict | None = {"id": "deepseek-v4-pro", "key_env": "DEEPSEEK_API_KEY", "base": DEEPSEEK_BASE, "extra_body": DEEPSEEK_THINKING_OFF}
+
+JUDGE_PRESETS: dict[str, dict | None] = {
+    "deepseek": JUDGE,
+    "ollama": {
+        "id": os.getenv("OLLAMA_MODEL", "qwen2.5:14b"),
+        "key_env": "OLLAMA_API_KEY",
+        "base": OLLAMA_BASE,
+        "extra_body": None,
+    },
+    "gemini": {
+        "id": os.getenv("GEMINI_FAST_MODEL", "gemini-2.5-flash"),
+        "key_env": "GEMINI_API_KEY",
+        "base": GEMINI_BASE,
+        "extra_body": None,
+    },
+    "none": None,
+}
 
 TICKERS = [
     ("NVDA", "NVIDIA", "Semiconductors / AI"),
@@ -122,7 +167,7 @@ def node_path(state) -> list[dict]:
 
 def run_cell(model: dict, ticker: str, company: str, sector_name: str, cutoff: str) -> dict:
     sector = make_sector(ticker, company, sector_name)
-    key = os.getenv(model["key_env"], "")
+    key = os.getenv(model["key_env"], "") or ("ollama" if "11434" in model["base"] else "")
     rec: dict = {
         "model": model["id"], "model_label": model["label"],
         "ticker": ticker, "company": company, "sector": sector_name, "cutoff": cutoff,
@@ -168,16 +213,18 @@ def run_cell(model: dict, ticker: str, company: str, sector_name: str, cutoff: s
     rec["node_path"] = node_path(state)
     rec["cost_usd"] = cost_usd(model, rec["prompt_tokens"], rec["completion_tokens"])
 
-    # Reasoning depth via fixed independent judge
-    try:
-        with llm_credentials_override(api_key=os.getenv(JUDGE["key_env"], ""), base_url=JUDGE["base"], model=JUDGE["id"]):
-            set_call_extra_body(JUDGE.get("extra_body"))
-            judge = run_llm_judge(state)
-            set_call_extra_body(None)
-        rec["judge"] = judge
-        rec["reasoning_depth_1to5"] = judge_depth_1to5(judge)
-    except Exception as e:
-        rec["judge_error"] = str(e)
+    # Reasoning depth via fixed independent judge (skipped when JUDGE is None)
+    if JUDGE is not None:
+        try:
+            judge_key = os.getenv(JUDGE["key_env"], "") or ("ollama" if "11434" in JUDGE["base"] else "")
+            with llm_credentials_override(api_key=judge_key, base_url=JUDGE["base"], model=JUDGE["id"]):
+                set_call_extra_body(JUDGE.get("extra_body"))
+                judge = run_llm_judge(state)
+                set_call_extra_body(None)
+            rec["judge"] = judge
+            rec["reasoning_depth_1to5"] = judge_depth_1to5(judge)
+        except Exception as e:
+            rec["judge_error"] = str(e)
 
     # Actual outcome the following week
     fwd = forward_return(ticker, cutoff, days=7)
@@ -210,7 +257,7 @@ PART_B_PROMPT = (
 
 
 def run_part_b(model: dict) -> dict:
-    key = os.getenv(model["key_env"], "")
+    key = os.getenv(model["key_env"], "") or ("ollama" if "11434" in model["base"] else "")
     rec = {"model": model["id"], "model_label": model["label"]}
     t0 = time.time()
     try:
@@ -227,14 +274,16 @@ def run_part_b(model: dict) -> dict:
         rec["cost_usd"] = cost_usd(model, pin, pout)
         rec["output"] = (content or "")[:4000]
         # Reasoning depth on the fixed-prompt output
-        st = PipelineState(sector_name="NVDA fixed-prompt", sector_tickers=["NVDA"])
-        st.analysis_text = content or ""
-        with llm_credentials_override(api_key=os.getenv(JUDGE["key_env"], ""), base_url=JUDGE["base"], model=JUDGE["id"]):
-            set_call_extra_body(JUDGE.get("extra_body"))
-            judge = run_part_b_judge(st)
-            set_call_extra_body(None)
-        rec["reasoning_depth_1to5"] = judge_depth_1to5(judge)
-        rec["judge"] = judge
+        if JUDGE is not None:
+            st = PipelineState(sector_name="NVDA fixed-prompt", sector_tickers=["NVDA"])
+            st.analysis_text = content or ""
+            judge_key = os.getenv(JUDGE["key_env"], "") or ("ollama" if "11434" in JUDGE["base"] else "")
+            with llm_credentials_override(api_key=judge_key, base_url=JUDGE["base"], model=JUDGE["id"]):
+                set_call_extra_body(JUDGE.get("extra_body"))
+                judge = run_part_b_judge(st)
+                set_call_extra_body(None)
+            rec["reasoning_depth_1to5"] = judge_depth_1to5(judge)
+            rec["judge"] = judge
     except Exception as e:
         set_call_extra_body(None)
         rec["error"] = str(e)
@@ -256,9 +305,99 @@ def _avg(nums: list) -> float | None:
     return round(sum(nums) / len(nums), 2) if nums else None
 
 
-def summarise(results_a: list[dict]) -> dict:
+def summarize_statistical_rigor(results_a: list[dict], models: list[dict] | None = None) -> dict:
+    """Compute Wilson CIs, binomial p-values, Brier/IC, and naive baselines
+    using the same statistical engine as ``backend/app/services/horizon.py``.
+    """
+    backend_dir = str(ROOT / "backend")
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
+    from app.services.horizon import (
+        MIN_MEANINGFUL_SAMPLES,
+        binomial_p_value,
+        brier_score,
+        information_coefficient,
+        median,
+        strategy_return,
+        wilson_interval,
+    )
+    from utils.structured_call import extract_structured_call, midpoint_pct
+
+    def _stats_for(cells: list[dict]) -> dict:
+        valid = [r for r in cells if "error" not in r]
+        graded = [
+            r for r in valid
+            if r.get("hit") is not None and isinstance((r.get("actual") or {}).get("change_pct"), (int, float))
+        ]
+        n = len(graded)
+        hits = sum(1 for r in graded if r["hit"])
+        hit_rate = round(hits / n, 4) if n else None
+        w_low, w_high = wilson_interval(hits, n) if n else (None, None)
+        p_val = binomial_p_value(hits, n) if n else None
+
+        followed: list[float] = []
+        brier_pairs: list[tuple[float, int]] = []
+        ic_pred: list[float] = []
+        ic_actual: list[float] = []
+        always_up_hits = 0
+        always_up_n = 0
+        clean_pass = sum(1 for r in valid if (r.get("validation_status") or "").upper() == "PASSED")
+
+        for r in graded:
+            change = float(r["actual"]["change_pct"])
+            direction = str(r.get("predicted_direction") or "").upper()
+            if direction in {"BULLISH", "BEARISH", "BUY", "SELL"}:
+                always_up_n += 1
+                if change > 0:
+                    always_up_hits += 1
+            signed = strategy_return(direction, change)
+            if signed is not None:
+                followed.append(signed)
+            structured = extract_structured_call(r.get("analysis_full") or "")
+            prob = structured.get("probability_up")
+            if isinstance(prob, (int, float)):
+                brier_pairs.append((float(prob), 1 if change > 0 else 0))
+            expected = structured.get("expected_move_pct")
+            if expected is None:
+                expected = midpoint_pct(r.get("predicted_change"))
+            if isinstance(expected, (int, float)):
+                ic_pred.append(float(expected))
+                ic_actual.append(change)
+
+        return {
+            "runs": len(valid),
+            "graded": n,
+            "hits": hits,
+            "hit_rate": hit_rate,
+            "wilson_low": None if w_low is None else round(w_low, 4),
+            "wilson_high": None if w_high is None else round(w_high, 4),
+            "p_value_vs_coin": None if p_val is None else round(p_val, 4),
+            "meaningful_min": MIN_MEANINGFUL_SAMPLES,
+            "meaningful": n >= MIN_MEANINGFUL_SAMPLES,
+            "significant": bool(p_val is not None and p_val < 0.05 and n >= MIN_MEANINGFUL_SAMPLES),
+            "always_up_baseline": round(always_up_hits / always_up_n, 4) if always_up_n else None,
+            "avg_followed_return_pct": round(sum(followed) / len(followed), 4) if followed else None,
+            "median_followed_return_pct": median(followed),
+            "brier_score": brier_score(brier_pairs),
+            "information_coefficient": information_coefficient(ic_pred, ic_actual),
+            "clean_validation_pass_rate": round(clean_pass / len(valid), 4) if valid else None,
+        }
+
+    active_models = models or MODELS
+    by_model = {}
+    for m in active_models:
+        m_cells = [r for r in results_a if r.get("model") == m["id"]]
+        if m_cells:
+            by_model[m["id"]] = {"label": m["label"], **_stats_for(m_cells)}
+    return {
+        "overall": _stats_for(results_a),
+        "by_model": by_model,
+    }
+
+
+def summarise(results_a: list[dict], models: list[dict] | None = None) -> dict:
     by_model: dict[str, dict] = {}
-    for m in MODELS:
+    for m in (models or MODELS):
         cells = [r for r in results_a if r["model"] == m["id"] and "error" not in r]
         graded = [r for r in cells if r.get("hit") is not None]
         hits = [r for r in graded if r["hit"]]
@@ -277,15 +416,22 @@ def summarise(results_a: list[dict]) -> dict:
     return by_model
 
 
-def write_report(results_a: list[dict], results_b: list[dict], stamp: str) -> Path:
-    summ = summarise(results_a)
+def write_report(
+    results_a: list[dict],
+    results_b: list[dict],
+    stamp: str,
+    models: list[dict] | None = None,
+) -> Path:
+    active_models = models or MODELS
+    summ = summarise(results_a, active_models)
+    rigor = summarize_statistical_rigor(results_a, active_models)
     md: list[str] = []
     A = md.append
 
-    A(f"# Model Backtest — DeepSeek V4 Pro vs V4 Flash vs Gemma-4-31B\n")
+    A(f"# Model Backtest — {' vs '.join(m['label'] for m in active_models)}\n")
     A(f"> Generated: {datetime.now().isoformat(timespec='seconds')}  ")
-    A(f"> Point-in-time backtest · 3 models × {len(TICKERS)} tickers × {len(CUTOFFS)} cutoffs = "
-      f"{len(MODELS) * len(TICKERS) * len(CUTOFFS)} runs, plus a controlled Part B.\n")
+    A(f"> Point-in-time backtest · {len(active_models)} model(s) × {len(TICKERS)} tickers × {len(CUTOFFS)} cutoffs = "
+      f"{len(active_models) * len(TICKERS) * len(CUTOFFS)} runs, plus a controlled Part B.\n")
 
     A("## Methodology\n")
     A("For each **(model, ticker, cutoff)** the REAL analysis pipeline was run frozen to the "
@@ -296,30 +442,48 @@ def write_report(results_a: list[dict], results_b: list[dict], stamp: str) -> Pa
     A("- **No DB writes** — backtest runs never touch the live database or vector store.\n")
     A("- The model's **predicted direction** is graded against the **actual close ~7 calendar days later** "
       "(BULLISH >+1%, BEARISH <−1%, else NEUTRAL).\n")
-    A("- **Reasoning depth** scored 1–5 by a fixed independent LLM judge (deepseek-v4-pro).\n")
-    A("- **Cost** = tokens × published price (DeepSeek cache-miss input; Gemma via OpenRouter).\n")
+    A("- **Reasoning depth** scored 1–5 by a fixed independent LLM judge (when enabled).\n")
+    A("- **Cost** = tokens × published price.\n")
 
     A("\n## Executive summary\n")
     A("| Model | Runs | Dir. accuracy | Avg reasoning depth (1–5) | Avg speed (s) | Avg tokens/run | Total cost | Avg cost/run |")
     A("|---|---|---|---|---|---|---|---|")
-    for m in MODELS:
+    for m in active_models:
         s = summ[m["id"]]
         acc = f"{s['hit_rate']}% ({s['hits']}/{s['graded']})" if s["hit_rate"] is not None else "n/a"
         A(f"| {s['label']} | {s['runs']} | {acc} | {s['avg_depth']} | {s['avg_wall']} | "
           f"{int(s['avg_tok']) if s['avg_tok'] else 'n/a'} | ${s['total_cost']} | ${s['avg_cost']} |")
 
+    A("\n## Statistical Rigor & Baseline Comparison\n")
+    overall = rigor["overall"]
+    A(f"> Sample-size threshold: `n >= {overall['meaningful_min']}` for statistical significance. "
+      f"Current total graded runs: `n = {overall['graded']}` "
+      f"({'meaningful' if overall['meaningful'] else 'low-N — directional only'}).\n")
+    A("| Cohort | Graded | Hit Rate | 95% Wilson CI | p vs 50% Coin | Always-Up | Avg Strategy Ret | Brier | IC | Clean Pass |")
+    A("|---|---|---|---|---|---|---|---|---|---|")
+    for cohort_label, st in [("Overall", overall)] + [(v["label"], v) for v in rigor["by_model"].values()]:
+        hr = f"{st['hit_rate']:.1%}" if st["hit_rate"] is not None else "n/a"
+        ci = f"[{st['wilson_low']:.1%}, {st['wilson_high']:.1%}]" if st["wilson_low"] is not None else "n/a"
+        pv = f"{st['p_value_vs_coin']:.3f}" if st["p_value_vs_coin"] is not None else "n/a"
+        au = f"{st['always_up_baseline']:.1%}" if st["always_up_baseline"] is not None else "n/a"
+        sr = f"{st['avg_followed_return_pct']:+.2f}%" if st["avg_followed_return_pct"] is not None else "n/a"
+        br = f"{st['brier_score']:.3f}" if st["brier_score"] is not None else "n/a"
+        ic = f"{st['information_coefficient']:+.3f}" if st["information_coefficient"] is not None else "n/a"
+        cp = f"{st['clean_validation_pass_rate']:.0%}" if st["clean_validation_pass_rate"] is not None else "n/a"
+        A(f"| {cohort_label} | {st['graded']} | {hr} | {ci} | {pv} | {au} | {sr} | {br} | {ic} | {cp} |")
+
     # Per-ticker directional tables
     A("\n## Part A — prediction accuracy by ticker\n")
     for tk, company, sec in TICKERS:
         A(f"\n### {tk} — {company} ({sec})\n")
-        A("| Cutoff | Actual next-wk | " + " | ".join(m["label"] for m in MODELS) + " |")
-        A("|---|---|" + "|".join(["---"] * len(MODELS)) + "|")
+        A("| Cutoff | Actual next-wk | " + " | ".join(m["label"] for m in active_models) + " |")
+        A("|---|---|" + "|".join(["---"] * len(active_models)) + "|")
         for cut in CUTOFFS:
             fwd = next((r.get("actual") for r in results_a
                         if r["ticker"] == tk and r["cutoff"] == cut and r.get("actual")), None)
             actual_txt = f"{fwd['actual_direction']} ({fwd['change_pct']:+.1f}%)" if fwd else "n/a"
             cells_txt = []
-            for m in MODELS:
+            for m in active_models:
                 r = next((x for x in results_a if x["model"] == m["id"] and x["ticker"] == tk and x["cutoff"] == cut), None)
                 if not r or "error" in r:
                     cells_txt.append("error")
@@ -349,7 +513,7 @@ def write_report(results_a: list[dict], results_b: list[dict], stamp: str) -> Pa
     for tk, company, sec in TICKERS:
         for cut in CUTOFFS:
             A(f"\n### {tk} @ {cut}\n")
-            for m in MODELS:
+            for m in active_models:
                 r = next((x for x in results_a if x["model"] == m["id"] and x["ticker"] == tk and x["cutoff"] == cut), None)
                 if not r:
                     continue
@@ -380,10 +544,9 @@ def write_report(results_a: list[dict], results_b: list[dict], stamp: str) -> Pa
     A("\n## Caveats\n")
     A("- **News coverage varies by ticker**: the vector store is AI/semiconductor-heavy, so NVDA has "
       "the richest point-in-time news; TSLA/LLY lean more on technicals. Coverage counts are shown per run.\n")
-    A("- **Judge self-preference**: the reasoning-depth judge is deepseek-v4-pro, one of the candidates; "
-      "treat depth as indicative. Directional accuracy is objective and judge-independent.\n")
+    A("- **Small-sample statistics**: 95% Wilson CIs and p-values vs 50% coin flip are reported above; "
+      "treat any cohort with `n < 30` as directional rather than statistically significant.\n")
     A("- **No filings/macro as-of**: excluded to avoid lookahead; analyses are news+price+technical driven.\n")
-    A("- **Pricing**: DeepSeek cache-miss input rate used (cache hits would be cheaper). Gemma via OpenRouter.\n")
     A(f"\n---\n*Raw data (full prompts, responses, tokens): `{OUT_DIR.name}/backtest_raw_{stamp}.json`*\n")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -417,6 +580,7 @@ def _build_cutoffs(date_from: str, date_to: str, every: str) -> list[str]:
 
 
 def main() -> None:
+    global JUDGE
     ap = argparse.ArgumentParser()
     ap.add_argument("--smoke", action="store_true", help="Run a single cell to validate the machinery.")
     ap.add_argument("--skip-b", action="store_true", help="Skip Part B.")
@@ -424,13 +588,44 @@ def main() -> None:
     ap.add_argument("--from", dest="date_from", default="", help="First cutoff YYYY-MM-DD")
     ap.add_argument("--to", dest="date_to", default="", help="Last cutoff YYYY-MM-DD")
     ap.add_argument("--every", default="7d", help="Step between cutoffs, e.g. 7d")
+    ap.add_argument(
+        "--provider",
+        choices=("default", "deepseek", "ollama", "gemini"),
+        default="default",
+        help="Model provider preset (default runs DeepSeek + Gemma comparison).",
+    )
+    ap.add_argument(
+        "--judge-provider",
+        choices=("default", "deepseek", "ollama", "gemini", "none"),
+        default="default",
+        help="LLM judge provider (use 'none' to skip LLM judge calls).",
+    )
     args = ap.parse_args()
+
+    disable_ds = os.getenv("DISABLE_DEEPSEEK", "").strip().lower() in ("1", "true", "yes")
+    if args.provider in ("default", "deepseek") and disable_ds:
+        raise RuntimeError(
+            "DISABLE_DEEPSEEK is set. Pass --provider ollama or --provider gemini "
+            "(and --judge-provider none|ollama|gemini) to run without DeepSeek."
+        )
+
+    if args.provider in PROVIDER_MODELS:
+        selected_models = PROVIDER_MODELS[args.provider]
+    elif args.provider == "deepseek":
+        selected_models = [m for m in MODELS if "deepseek" in m["id"]]
+    else:
+        selected_models = MODELS
+
+    if args.judge_provider != "default":
+        JUDGE = JUDGE_PRESETS[args.judge_provider]
+    elif args.provider in ("ollama", "gemini"):
+        JUDGE = JUDGE_PRESETS[args.provider]
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     raw_path = OUT_DIR / f"backtest_raw_{stamp}.json"
 
-    models = MODELS[:1] if args.smoke else MODELS
+    models = selected_models[:1] if args.smoke else selected_models
     if args.tickers.strip():
         tickers = [(item.strip().upper(), item.strip().upper(), "custom") for item in args.tickers.split(",") if item.strip()]
     else:
@@ -461,7 +656,12 @@ def main() -> None:
             results_b.append(run_part_b(m))
             raw_path.write_text(json.dumps({"part_a": results_a, "part_b": results_b}, indent=2, default=str), encoding="utf-8")
 
-    md_path = write_report(results_a, results_b, stamp)
+    rigor = summarize_statistical_rigor(results_a, models)
+    raw_path.write_text(
+        json.dumps({"part_a": results_a, "part_b": results_b, "statistical_rigor": rigor}, indent=2, default=str),
+        encoding="utf-8",
+    )
+    md_path = write_report(results_a, results_b, stamp, models=models)
     print(f"\nReport:  {md_path}")
     print(f"Raw:     {raw_path}")
 

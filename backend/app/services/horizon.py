@@ -88,12 +88,14 @@ def combine_horizon_stances(analysts: list[dict]) -> dict:
         weight_sum = 0.0
         holds = 0
         votes = 0
+        contributors: list[tuple[float, str, str, str, str]] = []
         for analyst in analysts:
             block = (analyst.get("horizons") or {}).get(key) or {}
             stance = str(block.get("stance") or "").strip().upper()
             if stance not in _STANCE_SCORE:
                 continue
-            role = _role_key(str(analyst.get("name") or ""))
+            name = str(analyst.get("name") or "").strip() or "Analyst"
+            role = _role_key(name)
             weight = _ROLE_WEIGHTS.get(role, {}).get(key, 1.0)
             rates = analyst.get("hit_rates") or {}
             hit_rate = rates.get(days)
@@ -108,6 +110,15 @@ def combine_horizon_stances(analysts: list[dict]) -> dict:
             votes += 1
             if stance == "HOLD":
                 holds += 1
+            contributors.append(
+                (
+                    weight,
+                    stance,
+                    name,
+                    str(block.get("why") or "").strip(),
+                    str(block.get("invalidated_if") or "").strip(),
+                )
+            )
         if weight_sum <= 0 or votes == 0:
             out[key] = {
                 "stance": "NO_EDGE",
@@ -127,11 +138,16 @@ def combine_horizon_stances(analysts: list[dict]) -> dict:
         else:
             stance = "NO_EDGE"
         conviction = 2 if abs(score) < 0.6 else 3 if abs(score) < 0.85 else 4
+        # Synthesize rationale and invalidation from highest-weighted matching analysts
+        aligned = [c for c in contributors if c[1] == stance] or contributors
+        aligned.sort(key=lambda row: row[0], reverse=True)
+        why_parts = [f"{name}: {reason}" for _w, _s, name, reason, _inv in aligned if reason][:2]
+        inv_parts = [inv for _w, _s, _n, _r, inv in aligned if inv][:1]
         out[key] = {
             "stance": stance,
             "conviction": conviction,
-            "why": f"Weighted analyst stances for the {windows[key]} window.",
-            "invalidated_if": "The evidence those analysts named stops holding.",
+            "why": " ".join(why_parts) if why_parts else f"Weighted analyst stances for the {windows[key]} window.",
+            "invalidated_if": inv_parts[0] if inv_parts else "The evidence those analysts named stops holding.",
             "window": windows[key],
         }
     return out

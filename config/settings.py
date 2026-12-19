@@ -31,6 +31,12 @@ OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
 DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 
+# ── LLM (Google Gemini — OpenAI-compatible endpoint) ──────────────
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_BASE_URL = os.getenv(
+    "GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"
+)
+
 # ── Model Selection ─────────────────────────────────
 # GLM-4.7-Flash: fast, free on both OpenRouter and Ollama.
 # Same model on both providers — ensures identical behavior.
@@ -39,6 +45,11 @@ if LLM_PROVIDER == "ollama":
     LLM_API_KEY = "ollama"  # Ollama doesn't need a real key
     REASONING_MODEL = os.getenv("REASONING_MODEL", "glm4")
     FAST_MODEL = os.getenv("FAST_MODEL", "glm4")
+elif LLM_PROVIDER == "gemini":
+    LLM_BASE_URL = GEMINI_BASE_URL
+    LLM_API_KEY = GEMINI_API_KEY
+    REASONING_MODEL = os.getenv("REASONING_MODEL", "gemini-2.5-pro")
+    FAST_MODEL = os.getenv("FAST_MODEL", "gemini-2.5-flash")
 elif LLM_PROVIDER == "deepseek":
     LLM_BASE_URL = DEEPSEEK_BASE_URL
     LLM_API_KEY = DEEPSEEK_API_KEY

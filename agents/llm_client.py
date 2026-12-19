@@ -542,8 +542,18 @@ def call_llm(
         On error, raises an exception instead of silently returning
         an error string (which would get saved as the "analysis").
     """
-    client = _active_client()
     model = model or _forced_model() or REASONING_MODEL
+
+    # Safety kill-switch: allow tests / offline runs to guarantee zero DeepSeek spend.
+    if os.getenv("DISABLE_DEEPSEEK", "").strip().lower() in {"1", "true", "yes"}:
+        creds = _active_creds()
+        active_base = str((creds.base_url if creds and creds.base_url else LLM_BASE_URL) or "").lower()
+        if "deepseek" in active_base or "deepseek" in str(model).lower():
+            raise RuntimeError(
+                "DeepSeek LLM calls are blocked because DISABLE_DEEPSEEK is enabled."
+            )
+
+    client = _active_client()
 
     messages = []
     if system_prompt:
@@ -669,8 +679,18 @@ def call_llm_with_metadata(
     Langfuse kwargs (optional):
         langfuse_name, langfuse_metadata, langfuse_trace_id
     """
-    client = _active_client()
     model = model or _forced_model() or REASONING_MODEL
+
+    # Safety kill-switch: allow tests / offline runs to guarantee zero DeepSeek spend.
+    if os.getenv("DISABLE_DEEPSEEK", "").strip().lower() in {"1", "true", "yes"}:
+        creds = _active_creds()
+        active_base = str((creds.base_url if creds and creds.base_url else LLM_BASE_URL) or "").lower()
+        if "deepseek" in active_base or "deepseek" in str(model).lower():
+            raise RuntimeError(
+                "DeepSeek LLM calls are blocked because DISABLE_DEEPSEEK is enabled."
+            )
+
+    client = _active_client()
 
     messages = []
     if system_prompt:

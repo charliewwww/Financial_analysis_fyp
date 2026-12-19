@@ -1,6 +1,12 @@
 """Scoring rules shared by analyst calls and house verdicts."""
 
-from app.services.horizon import is_correct, neutral_band, strategy_return, wilson_interval
+from app.services.horizon import (
+    combine_horizon_stances,
+    is_correct,
+    neutral_band,
+    strategy_return,
+    wilson_interval,
+)
 
 
 def test_up_and_down_calls() -> None:
@@ -41,3 +47,44 @@ def test_strategy_return() -> None:
 
 def test_wilson_empty() -> None:
     assert wilson_interval(0, 0) == (0.0, 0.0)
+
+
+def test_combine_horizon_stances_synthesizes_weighted_rationale() -> None:
+    analysts = [
+        {
+            "name": "Momentum Analyst",
+            "hit_rates": {5: 0.7},
+            "horizons": {
+                "short": {
+                    "stance": "BUY",
+                    "why": "Breakout above 50-day SMA on 1.8x volume.",
+                    "invalidated_if": "Closes back below $120 support.",
+                },
+                "long": {"stance": "NO_EDGE"},
+            },
+        },
+        {
+            "name": "Value Analyst",
+            "hit_rates": {252: 0.65},
+            "horizons": {
+                "short": {
+                    "stance": "HOLD",
+                    "why": "Near-term multiple is stretched.",
+                    "invalidated_if": "Forward P/E expands past 40x.",
+                },
+                "long": {
+                    "stance": "BUY",
+                    "why": "Free cash flow yield compounds at 18% annually.",
+                    "invalidated_if": "Gross margin falls under 55%.",
+                },
+            },
+        },
+    ]
+    house = combine_horizon_stances(analysts)
+    assert house["short"]["stance"] == "BUY"
+    assert "Momentum Analyst:" in house["short"]["why"]
+    assert "$120" in house["short"]["invalidated_if"]
+    assert house["long"]["stance"] == "BUY"
+    assert "Free cash flow yield" in house["long"]["why"]
+    assert "55%" in house["long"]["invalidated_if"]
+    assert house["medium"]["stance"] == "NO_EDGE"
