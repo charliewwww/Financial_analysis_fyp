@@ -4,6 +4,9 @@ node_modules/
 frontend/node_modules/
 frontend/.next/
 frontend/.env.local
+frontend/.wrangler/
+.wrangler/
+*.tsbuildinfo
 e2e-proof/node_modules/
 __pycache__/
 *.pyc
@@ -15,6 +18,7 @@ __pycache__/
 .vscode/
 .streamlit/
 chroma_db/
+data/
 scripts/scratch/
 docs/
 DEPLOYMENT.md
