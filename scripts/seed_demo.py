@@ -252,6 +252,71 @@ DEMO_TICKERS: list[dict[str, Any]] = [
 ]
 
 
+def _make_demo_sources(ticker: str, item: dict[str, Any], catalyst: str, agent_name: str) -> list[dict[str, Any]]:
+    is_hk = ticker.endswith(".HK")
+    filing_title = f"{ticker} Interim Results Filing (HKEX)" if is_hk else f"{ticker} Form 10-Q (SEC EDGAR)"
+    filing_domain = "hkexnews.hk" if is_hk else "sec.gov"
+    filing_url = (
+        f"https://www1.hkexnews.hk/search/titlesearch.xhtml?stock={ticker.split('.')[0]}"
+        if is_hk
+        else f"https://www.sec.gov/edgar/browse/?ticker={ticker}"
+    )
+    return [
+        {
+            "id": f"src-{ticker}-filing",
+            "url": filing_url,
+            "title": filing_title,
+            "domain": filing_domain,
+            "source_type": "sec_filing",
+            "section_path": "Part I > Item 2 — MD&A > Segment Operating Performance"
+            if not is_hk
+            else "Management Discussion & Analysis > Core Segment Revenue",
+            "page_number": 14 if not is_hk else 8,
+            "quote": catalyst,
+            "summary": f"Primary filing disclosure supporting {ticker} operating momentum and margin visibility.",
+            "retrieval_method": "page_index",
+            "published": "2026-06-05",
+            "verified": True,
+        },
+        {
+            "id": f"src-{ticker}-news",
+            "url": f"https://finance.yahoo.com/quote/{ticker}",
+            "title": f"{ticker} Market & Institutional Flow Update",
+            "domain": "finance.yahoo.com",
+            "source_type": "web_news",
+            "quote": f"{ticker} trading at {item['price_entry']:.2f} vs 50-day SMA {item['sma_50']:.2f} (RSI {item['rsi']:.1f}).",
+            "summary": f"Hybrid RRF web news and price/technical telemetry snapshot for {ticker}.",
+            "retrieval_method": "hybrid_rrf",
+            "published": "2026-06-11",
+            "verified": True,
+        },
+        {
+            "id": f"src-{ticker}-macro",
+            "url": "https://fred.stlouisfed.org/series/DGS10",
+            "title": "FRED 10-Year Treasury Yield (DGS10) & Benchmark Regime",
+            "domain": "fred.stlouisfed.org",
+            "source_type": "fred_macro",
+            "quote": f"Benchmark {item['benchmark']} 5d move {item['bench_ret']:+.2f}%; rate-sensitive multiple check applied.",
+            "summary": "Macro discount-rate and index benchmark anchor.",
+            "retrieval_method": "live_snapshot",
+            "published": "2026-06-11",
+            "verified": True,
+        },
+        {
+            "id": f"src-{ticker}-memory",
+            "url": "",
+            "title": f"Prior {agent_name} Episode — {ticker}",
+            "domain": "agent_memory",
+            "source_type": "episodic_memory",
+            "quote": f"Zero-lookahead episodic recall: prior thesis discipline requires explicit invalidation vs SMA50 ({item['sma_50']:.2f}).",
+            "summary": "Point-in-time episodic memory recalled strictly prior to cutoff.",
+            "retrieval_method": "episodic_memory",
+            "published": "2026-05-28",
+            "verified": True,
+        },
+    ]
+
+
 def _make_horizons(s_stance: str, m_stance: str, l_stance: str, conv: int, thesis: str, risk: str) -> dict[str, Any]:
     return {
         "short": {
@@ -391,17 +456,32 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                     prob_up = 0.66 if signal == "BULLISH" else (0.34 if signal == "BEARISH" else 0.50)
                     exp_move = 2.6 if signal == "BULLISH" else (-2.4 if signal == "BEARISH" else 0.3)
 
+                    demo_sources = _make_demo_sources(ticker, item, catalyst, agent_name)
                     raw_state = {
                         "analysis_text": (
                             f"## SIGNAL CARD\nSignal: {signal}\nConviction: {conviction}/5\n"
                             f"One-line thesis: {one_line}\n\n"
-                            f"## THESIS\n{one_line}\n\n"
-                            f"## KEY CATALYST\n{catalyst}\n\n"
-                            f"## RISKS TO THE VIEW\n{risk}\n"
+                            f"## THESIS\n{one_line} [1]\n\n"
+                            f"## KEY CATALYST\n{catalyst} [2]\n\n"
+                            f"## RISKS TO THE VIEW\n{risk} [3]\n\n"
+                            f"## MEMORY & CALIBRATION\nPrior {agent_name} regime review checked against SMA50 ({item['sma_50']:.2f}) [4].\n"
                         ),
                         "news_summary": catalyst,
                         "data_sufficiency": "sufficient",
-                        "sufficiency_reasoning": "Price, technicals, fundamentals, and recent news present.",
+                        "sufficiency_reasoning": "Price, technicals, fundamentals, PageIndex filings, and episodic memory present.",
+                        "rag_metadata": {
+                            "retrieval_mode": "agentic_hybrid_pageindex",
+                            "total_results": 4,
+                            "news_hits": 1,
+                            "filing_hits": 1,
+                            "analysis_hits": 1,
+                            "page_index_hits": 1,
+                            "hybrid_hits": 1,
+                            "memory_hits": 1,
+                            "second_hop_triggers": 1 if ticker.endswith(".HK") else 0,
+                            "same_ticker_share": 1.0,
+                            "citation_grounding_rate": 1.0,
+                        },
                         "prices": [{
                             "ticker": ticker,
                             "price": item["price_entry"],
@@ -446,7 +526,7 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                             signal_type="FUNDAMENTAL_SHIFT" if agent_name == "Value Analyst" else "MEDIA_NARRATIVE",
                             validation_score="PASSED",
                             supply_chain_impact=[],
-                            sources=[{"url": "https://finance.yahoo.com", "title": f"{ticker} Market Data", "domain": "finance.yahoo.com"}],
+                            sources=demo_sources,
                             numerical_claims=[],
                             sector_context={"sector_id": item["sector_id"]},
                             raw_pipeline_state=raw_state,
