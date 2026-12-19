@@ -2166,7 +2166,14 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
             {liveCards.length > 0 ? (
               <AnalystDebateStrip
                 ticker={visibleTicker}
-                agreement={trust.analystAgreement.label}
+                agreement={
+                  trust.posture === "MIXED"
+                    ? "mixed"
+                    : trust.analystAgreement.total > 0 &&
+                        trust.analystAgreement.agreeing === trust.analystAgreement.total
+                      ? "aligned"
+                      : undefined
+                }
                 dissent={
                   trust.posture === "MIXED"
                     ? `${trust.analystAgreement.detail} — inspect each specialist card below to weigh catalyst vs risk.`
