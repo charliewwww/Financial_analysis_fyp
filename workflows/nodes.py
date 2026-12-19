@@ -44,6 +44,7 @@ from config.settings import REASONING_MODEL, FAST_MODEL, MAX_PROMPT_CHARS, NEWS_
 from data_sources.shared_fetch import cached_call
 from database.reports_db import save_report_from_state
 from utils.numerical_validator import validate_numbers
+from utils.output_quality import check_output_quality
 from utils.anomaly_detection import detect_anomalies
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
@@ -980,7 +981,33 @@ def validate_node(state: PipelineState) -> PipelineState:
                     len(num_result.checks), num_result.verified_count,
                     num_result.discrepancy_count, num_result.unchecked_count)
 
-        node.decision = f"{num_result.verified_count}ok_{num_result.discrepancy_count}err"
+        # Deterministic structural quality gate (repetition loops, horizon copy-paste,
+        # contradictory invalidation price, missing citations) — zero LLM calls.
+        entry_price = None
+        valid_price_rows = [
+            p for p in state.prices
+            if isinstance(p, dict) and not p.get("error") and p.get("price") is not None
+        ]
+        if len(valid_price_rows) == 1:
+            try:
+                entry_price = float(valid_price_rows[0]["price"])
+            except (TypeError, ValueError):
+                entry_price = None
+        quality_report = check_output_quality(
+            analysis_text=state.analysis_text,
+            entry_price=entry_price,
+        )
+        if quality_report.issues:
+            programmatic_issues.extend(quality_report.issue_messages())
+            quality_md = quality_report.to_markdown()
+            if quality_md:
+                programmatic_report = f"{programmatic_report}\n\n{quality_md}"
+            if quality_report.has_hard_failure:
+                programmatic_status = "FAILED"
+            elif quality_report.has_warnings and programmatic_status == "PASSED":
+                programmatic_status = "PASSED WITH WARNINGS"
+
+        node.decision = f"{num_result.verified_count}ok_{num_result.discrepancy_count}err_{len(quality_report.issues)}q"
 
     # ── Layer 2: LLM reasoning quality check ─────────────────────
     with NodeRunner(state, "validate_reasoning") as node:

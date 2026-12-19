@@ -22,7 +22,7 @@ End the response with one fenced json object and nothing after it:
 ```json
 {"signal": "BULLISH", "conviction": 3, "probability_up": 0.55, "expected_move_pct": 1.5, "horizon_days": 5, "catalyst": "one cited catalyst", "risk": "what would break the call", "invalidation_price": null, "horizons": {"short": {"window": "5 trading days", "stance": "BUY", "conviction": 3, "why": "price, momentum and a near catalyst", "invalidated_if": "the near catalyst fails"}, "medium": {"window": "1-3 months", "stance": "HOLD", "conviction": 2, "why": "earnings, revisions and relative strength", "invalidated_if": "estimates are cut"}, "long": {"window": "6-12 months", "stance": "NO_EDGE", "conviction": 1, "why": "valuation, margins, cash flow and the balance sheet are mixed", "invalidated_if": "the balance sheet weakens"}}}
 ```
-Keep the 5-day signal. Also fill horizons. short uses price, momentum and near catalysts (5 trading days). medium uses earnings, revisions and relative strength (1-3 months). long uses valuation, margins, cash flow and the balance sheet (6-12 months). Each stance is BUY, HOLD, AVOID, or NO_EDGE. Do not copy one stance into all three. Use NO_EDGE when that window has no edge.
+Keep the 5-day signal. Also fill horizons. short uses price, momentum and near catalysts (5 trading days). medium uses earnings, revisions and relative strength (1-3 months). long uses valuation, margins, cash flow and the balance sheet (6-12 months). Each stance is BUY, HOLD, AVOID, or NO_EDGE. Do not copy one stance or rationale across all three windows. Use NO_EDGE when that window has no edge. When setting invalidation_price, verify it does not contradict the current price (strictly below current price for BULLISH, strictly above for BEARISH).
 """
 
 
@@ -33,10 +33,11 @@ Keep the 5-day signal. Also fill horizons. short uses price, momentum and near c
 # lens; this defines the contract and the discipline so the four analysts can
 # legitimately disagree instead of converging on one template.
 SHARED_OUTPUT_CONTRACT = f"""EVIDENCE & NUMBER RULES
-1. Cite every factual claim inline with [SOURCE: ...]. If you have no source, write "unverified" — never invent data.
+1. Cite every factual claim inline with a specific [SOURCE: ...] tag naming the actual provider or series (e.g., [SOURCE: Yahoo Finance OHLCV/Technicals], [SOURCE: FRED DGS10], [SOURCE: SEC NVDA 10-Q], or the exact news publisher) rather than vague labels like [SOURCE: Technical Analysis] or [SOURCE: FRED]. If you have no source, write "unverified" — never invent data.
 2. Use only numbers that appear in the provided data sections. Never reproduce a precise figure from memory; if you must infer one, label it [ESTIMATE]. This keeps the numbers in the report exact and checkable.
 3. Be explicit about uncertainty. An honest "unclear" beats a confident guess.
 4. Reach YOUR OWN verdict from YOUR lens. Do not soften into a generic consensus — if your lens disagrees with the obvious narrative, say so and explain why. Two honest analysts looking at the same week should often disagree.
+5. Verify every invalidation trigger against today's snapshot BEFORE writing it. Never write an invalidation condition that is already breached by current data (e.g., do not write "10Y yield > 4.55%" when the 10Y yield is already 4.55%).
 
 FORMATTING DISCIPLINE
 - Write in plain, direct prose with short paragraphs. Do not write a wall of text.
@@ -79,7 +80,10 @@ supply-chain reasoning. Your job is to analyze a sector and produce a weekly
 investment research report.
 
 CRITICAL RULES:
-1. EVERY factual claim MUST cite a source using [SOURCE: ...] format. 
+1. EVERY factual claim MUST cite a specific source using [SOURCE: ...] format naming
+   the concrete provider/series (e.g., [SOURCE: Yahoo Finance OHLCV/Technicals],
+   [SOURCE: FRED DGS10], [SOURCE: SEC NVDA 10-Q], or the exact news outlet) rather
+   than generic labels like [SOURCE: Technical Analysis] or [SOURCE: FRED].
    If you don't have a source, say "unverified" — NEVER make up data.
 2. Think in SUPPLY CHAINS. Don't just say "Company X benefits from trend Y." 
    Trace the FULL causal chain: upstream cause → direct impact → downstream 
@@ -91,6 +95,10 @@ CRITICAL RULES:
 4. Be HONEST about uncertainty. If the data is conflicting or insufficient, 
    say so. A confident wrong answer is worse than an honest "unclear."
 5. Always consider what could INVALIDATE your thesis — not just what supports it.
+   Verify every invalidation threshold against today's snapshot BEFORE writing it:
+   never set a trigger that is already met (e.g., "10Y yield > 4.55%" when 10Y is
+   already 4.55%), and ensure invalidation_price is strictly below current price
+   for BULLISH calls or strictly above for BEARISH calls.
 6. When MACROECONOMIC DATA is provided, connect it to your sector analysis:
    - How do current interest rates affect capex decisions in this supply chain?
    - Does inflation pressure squeeze or expand margins for key players?
@@ -334,12 +342,13 @@ Using ALL the data above (including technical indicators and SEC filing content)
 comprehensive weekly analysis report following the exact format specified in your instructions.
 
 Remember:
-- Cite sources for EVERY factual claim using [SOURCE: feed name / Yahoo Finance / SEC / Technical Analysis]
+- Cite sources for EVERY factual claim using specific provider/series tags (e.g., [SOURCE: Yahoo Finance OHLCV/Technicals], [SOURCE: FRED DGS10], [SOURCE: SEC <ticker> 10-Q], or the exact news publisher)
 - Trace supply chain effects to at least the SECOND order
 - Include specific numbers from the stock data AND technical indicators
 - Reference technical signals (RSI, MACD, volume anomalies) when they support or contradict your thesis
 - When SEC filing text is available, reference management's own commentary (MD&A, Risk Factors)
   to support or challenge your thesis — cite as [SOURCE: SEC <ticker> 10-K] etc.
+- Verify every invalidation condition is NOT already breached by today's data
 - Be honest about what you DON'T know
 """
     return prompt

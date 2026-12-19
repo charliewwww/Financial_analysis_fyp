@@ -230,3 +230,98 @@ class TestContextWindowTickerMatching:
         result = validate_numbers(analysis, prices, [])
         pe_checks = [c for c in result.checks if c.claim_type == "pe_ratio"]
         assert len(pe_checks) >= 1
+
+
+class TestOvernightRegressionFixes:
+    """Regression suite covering real failure modes found in the 27-run backtest."""
+
+    def test_trillion_and_billion_never_backtrack_into_spot_price(self):
+        analysis = (
+            "NVDA has a $4.94T market cap, TSLA sits at $1.48 trillion, "
+            "and LLY trades at a $1.08T market cap with $22.39B quarterly revenue."
+        )
+        prices = [
+            {"ticker": "NVDA", "price": 204.12, "market_cap": 4.94e12},
+            {"ticker": "TSLA", "price": 394.06, "market_cap": 1.48e12},
+            {"ticker": "LLY", "price": 1215.83, "market_cap": 1.08e12},
+        ]
+        result = validate_numbers(analysis, prices, [])
+        assert not any(c.claim_type == "price" for c in result.checks)
+        assert result.hard_discrepancy_count == 0
+        assert result.status == "PASSED"
+
+    def test_market_cap_delta_not_flagged_as_total_market_cap(self):
+        analysis = (
+            "NVDA suffered a $1 trillion market cap decline from peak, "
+            "leaving its current $4.94T market cap well below highs. "
+            "A 20% move represents ~$217B in market value."
+        )
+        prices = [{"ticker": "NVDA", "price": 204.12, "market_cap": 4.944e12}]
+        result = validate_numbers(analysis, prices, [])
+        assert result.discrepancy_count == 0
+        assert any(c.claim_type == "market_cap" and c.status == "VERIFIED" for c in result.checks)
+        assert any(c.claim_type == "money_delta" and c.status == "UNCHECKED" for c in result.checks)
+
+    def test_technical_price_levels_verified_against_ta_not_spot_price(self):
+        analysis = (
+            "NVDA trades at $204.12, holding below the 50-day SMA ($209.52). "
+            "Support sits at $192.53 and resistance at $220.00, within its "
+            "52-week low of $162.85 and 52-week high of $235.74."
+        )
+        prices = [{"ticker": "NVDA", "price": 204.12}]
+        technicals = [{
+            "ticker": "NVDA",
+            "sma_50": 209.52,
+            "support_level": 192.53,
+            "resistance_level": 220.00,
+            "52w_low": 162.85,
+            "52w_high": 235.74,
+        }]
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        verified_types = {c.claim_type for c in result.checks if c.status == "VERIFIED"}
+        assert {"price", "sma_50", "support_level", "resistance_level", "week_52_low", "week_52_high"} <= verified_types
+
+    def test_rsi_parenthesized_and_bare_preserve_leading_digits(self):
+        analysis = "TSLA shows neutral RSI (47.1) while LLY momentum sits at RSI 66.4."
+        prices = [
+            {"ticker": "TSLA", "price": 394.06},
+            {"ticker": "LLY", "price": 1215.83},
+        ]
+        technicals = [
+            {"ticker": "TSLA", "rsi_14": 47.1},
+            {"ticker": "LLY", "rsi_14": 66.4},
+        ]
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        rsi_vals = {c.ticker: c.claimed_value for c in result.checks if c.claim_type == "rsi"}
+        assert rsi_vals == {"TSLA": 47.1, "LLY": 66.4}
+
+    def test_type_1_diabetes_does_not_match_pe_ratio(self):
+        analysis = "LLY runs Phase 3 studies in type 1 diabetes and type 2 diabetes."
+        prices = [{"ticker": "LLY", "price": 1215.83, "pe_ratio": 43.9}]
+        result = validate_numbers(analysis, prices, [])
+        assert not any(c.claim_type == "pe_ratio" for c in result.checks)
+        assert result.status == "PASSED"
+
+    def test_hk_currency_comma_prices_and_cjk_company_aliases(self):
+        from utils.numerical_validator import company_names_for
+
+        assert "騰訊" in company_names_for("0700.HK")
+        ok = validate_numbers(
+            "騰訊 (0700.HK) trades at HK$388.40 and Eli Lilly (LLY) trades at $1,215.83.",
+            [{"ticker": "0700.HK", "price": 388.40}, {"ticker": "LLY", "price": 1215.83}],
+            [],
+        )
+        assert ok.status == "PASSED"
+        assert ok.verified_count == 2
+
+        bad = validate_numbers(
+            "騰訊 (0700.HK) trades at HK$620.00.",
+            [{"ticker": "0700.HK", "price": 388.40}],
+            [],
+        )
+        assert bad.status == "FAILED"
+        assert bad.hard_discrepancy_count == 1
+
