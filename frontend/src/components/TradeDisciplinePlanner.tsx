@@ -281,6 +281,28 @@ function readFreshPlannerRegimeCache(): api.MarketRegimeResponse | null {
   return plannerRegimeCache.data;
 }
 
+const FX_CACHE_TTL_MS = 10 * 60 * 1000;
+
+interface PlannerFxCacheEntry {
+  rate: number;
+  fetchedAt: number;
+}
+
+let plannerFxCache: PlannerFxCacheEntry | null = null;
+
+export function clearTradePlannerFxCache(): void {
+  plannerFxCache = null;
+}
+
+function readFreshPlannerFxRate(): number | null {
+  if (!plannerFxCache) return null;
+  if (Date.now() - plannerFxCache.fetchedAt > FX_CACHE_TTL_MS) {
+    plannerFxCache = null;
+    return null;
+  }
+  return plannerFxCache.rate;
+}
+
 const PLANNER_REGIME_FALLBACK_LABELS: Record<api.MarketRegimeLabel, string> = {
   risk_on: "Risk-On",
   neutral: "Neutral",
@@ -568,6 +590,36 @@ function fmtCash(value: number, prefix: string): string {
     minimumFractionDigits: hasCents ? 2 : 0,
     maximumFractionDigits: 2,
   })}`;
+}
+
+function fmtWholeCash(value: number, prefix: "$" | "HK$"): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  return `${prefix}${Math.round(Math.abs(value)).toLocaleString("en-US")}`;
+}
+
+function formatPlannerFxEquiv(
+  plan: ComputedTradePlan,
+  fxRate: number | null,
+): string | null {
+  if (
+    fxRate == null ||
+    !isPositiveFinite(fxRate) ||
+    plan.isEntryInvalid ||
+    !isPositiveFinite(plan.positionCost)
+  ) {
+    return null;
+  }
+  if (plan.currencyPrefix === "$") {
+    const posHkd = plan.positionCost * fxRate;
+    const lossHkd = plan.actualMaxLoss * fxRate;
+    return `HKD Equiv ≈ ${fmtWholeCash(posHkd, "HK$")} position · ${fmtWholeCash(lossHkd, "HK$")} max loss (@ ${fxRate.toFixed(2)} USD/HKD)`;
+  }
+  if (plan.currencyPrefix === "HK$") {
+    const posUsd = plan.positionCost / fxRate;
+    const lossUsd = plan.actualMaxLoss / fxRate;
+    return `USD Equiv ≈ ${fmtWholeCash(posUsd, "$")} position · ${fmtWholeCash(lossUsd, "$")} max loss (@ ${fxRate.toFixed(2)} USD/HKD)`;
+  }
+  return null;
 }
 
 function anchorDisplayLabel(anchor: TradeEntryAnchor): string {
@@ -1063,6 +1115,88 @@ export function buildBrokerOrderPlanText(
   return lines.join("\n");
 }
 
+export interface SingleTradeTicketInput {
+  ticker: string;
+  consensusSignal: TradeConsensusSignal;
+  direction?: "LONG" | "SHORT";
+  plan: ComputedTradePlan;
+  flightCheck: PreTradeFlightCheckResult;
+  fxRate?: number | null;
+}
+
+function formatStanceTitle(signal: TradeConsensusSignal): string {
+  if (signal === "BULLISH") return "Bullish";
+  if (signal === "BEARISH") return "Bearish";
+  if (signal === "MIXED") return "Mixed";
+  return "Neutral";
+}
+
+export function buildSingleTradeTicketMarkdown(
+  input: SingleTradeTicketInput,
+): string {
+  const { plan, flightCheck } = input;
+  const symbol = input.ticker.trim().toUpperCase() || "TICKER";
+  const side: "LONG" | "SHORT" =
+    input.direction ?? (input.consensusSignal === "BEARISH" ? "SHORT" : "LONG");
+  const stance = formatStanceTitle(input.consensusSignal);
+  const p = plan.currencyPrefix;
+
+  const entryText = `${fmtPrice(plan.entryPrice, p)} (${plan.anchorLabel})`;
+  const stopText = plan.isEntryInvalid
+    ? `${fmtPrice(plan.stopPrice, p)} (Entry ≤ Stop · ${plan.stopBasisLabel})`
+    : `${fmtPrice(plan.stopPrice, p)} (-${plan.stopPct.toFixed(1)}% · ${plan.stopBasisLabel})`;
+  const target1Text = plan.isEntryInvalid
+    ? `${fmtPrice(plan.baseTarget, p)} (+${plan.basePct.toFixed(1)}%)`
+    : `${fmtPrice(plan.baseTarget, p)} (+${plan.basePct.toFixed(1)}% · ${plan.rrBase.toFixed(1)}:1 R:R)`;
+  const sizeText =
+    plan.boardLotSize != null && plan.boardLots != null
+      ? `${plan.shares.toLocaleString("en-US")} shares (${formatLotsLabel(plan.boardLots)} · ${plan.boardLotSize.toLocaleString("en-US")} sh/lot)`
+      : `${plan.shares.toLocaleString("en-US")} shares`;
+  const notionalText = `${fmtCash(plan.positionCost, p)} (${plan.allocationPct.toFixed(1)}% of ${fmtCash(plan.accountSize, p)})`;
+  const riskText = `-${fmtCash(plan.actualMaxLoss, p)} (${plan.actualRiskPct.toFixed(1)}% of account · ${formatRiskPctText(plan.riskPct)}% cap)`;
+
+  const flightBase =
+    flightCheck.verdict === "clear"
+      ? `${flightCheck.passedCount}/${flightCheck.totalCount} Clear`
+      : `${flightCheck.passedCount}/${flightCheck.totalCount} · ${flightCheck.cautionCount} Caution`;
+  const cautionLabels = flightCheck.checks
+    .filter((check) => check.status === "caution")
+    .map((check) => check.label);
+  const flightSummary =
+    cautionLabels.length > 0
+      ? `${flightBase} (${cautionLabels.join(", ")})`
+      : flightBase;
+
+  const lines: string[] = [
+    `# MarketPulse Trade Ticket — ${symbol} (${side} · ${stance})`,
+    "",
+    "| Field | Value |",
+    "| --- | --- |",
+    `| Entry Price | ${entryText} |`,
+    `| Hard Stop | ${stopText} |`,
+    `| Target 1 | ${target1Text} |`,
+    `| Position Size | ${sizeText} |`,
+    `| Position Notional | ${notionalText} |`,
+    `| Max Risk | ${riskText} |`,
+    `| Pre-Trade Flight Check | ${flightSummary} |`,
+  ];
+
+  const fxRate = input.fxRate ?? null;
+  const fxEquivText = formatPlannerFxEquiv(plan, fxRate);
+  if (fxEquivText) {
+    lines.push(`| FX Reference | ${fxEquivText} |`);
+  } else if (fxRate != null && isPositiveFinite(fxRate)) {
+    lines.push(`| FX Reference | 1 USD = ${fxRate.toFixed(2)} HKD (USD/HKD) |`);
+  }
+
+  lines.push(
+    "",
+    "> Generated by MarketPulse · Set limit & stop orders before market open · Not financial advice.",
+  );
+
+  return lines.join("\n");
+}
+
 function resolveArmedEntryAlert(
   plan: ComputedTradePlan,
   sma20: number | null,
@@ -1160,6 +1294,8 @@ export function TradeDisciplinePlanner({
   }>({ ticker, anchor: "spot" });
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copiedTicket, setCopiedTicket] = useState(false);
+  const copyTicketTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loggedToJournal, setLoggedToJournal] = useState(false);
   const journalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [catalystState, setCatalystState] = useState<{
@@ -1169,6 +1305,9 @@ export function TradeDisciplinePlanner({
   } | null>(null);
   const [regimeData, setRegimeData] = useState<api.MarketRegimeResponse | null>(
     () => readFreshPlannerRegimeCache(),
+  );
+  const [fxRate, setFxRate] = useState<number | null>(() =>
+    readFreshPlannerFxRate(),
   );
   const allAlerts = useLevelAlerts();
   const journalEntries = useTradeJournal();
@@ -1186,6 +1325,7 @@ export function TradeDisciplinePlanner({
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (copyTicketTimerRef.current) clearTimeout(copyTicketTimerRef.current);
       if (journalTimerRef.current) clearTimeout(journalTimerRef.current);
     };
   }, []);
@@ -1384,6 +1524,66 @@ export function TradeDisciplinePlanner({
     activeAnchor,
   ]);
 
+  const hasSizedPosition =
+    plan != null && !plan.isEntryInvalid && plan.positionCost > 0;
+
+  useEffect(() => {
+    if (!hasSizedPosition) return;
+    const cached = readFreshPlannerFxRate();
+    if (cached != null) {
+      let cancelled = false;
+      void Promise.resolve(cached).then((rate) => {
+        if (!cancelled) {
+          setFxRate((prev) => (prev === rate ? prev : rate));
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let fetcher: typeof api.fetchMarketFx | undefined;
+    try {
+      if ("fetchMarketFx" in api && typeof api.fetchMarketFx === "function") {
+        fetcher = api.fetchMarketFx;
+      }
+    } catch {
+      return;
+    }
+    if (!fetcher) return;
+
+    let cancelled = false;
+    let request: Promise<api.MarketFxResponse> | undefined;
+    try {
+      request = fetcher();
+    } catch {
+      return;
+    }
+    if (!request || typeof request.then !== "function") return;
+
+    void Promise.resolve(request)
+      .then((res) => {
+        if (
+          cancelled ||
+          !res ||
+          typeof res.rate !== "number" ||
+          !Number.isFinite(res.rate) ||
+          res.rate <= 0
+        ) {
+          return;
+        }
+        plannerFxCache = { rate: res.rate, fetchedAt: Date.now() };
+        setFxRate(res.rate);
+      })
+      .catch(() => {
+        /* fail silently — omit FX caption when endpoint is unavailable */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasSizedPosition]);
+
   const hkexRecoveryActions = useMemo<HkexRecoveryAction[]>(() => {
     if (!plan || !plan.isBelowOneLot || !isPositiveFinite(spot)) {
       return [];
@@ -1511,6 +1711,7 @@ export function TradeDisciplinePlanner({
 
   if (!plan || !flightCheck) return null;
 
+  const fxEquivCaption = formatPlannerFxEquiv(plan, fxRate);
   const hasSma20 = isPositiveFinite(sma20);
   const hasSma50 = isPositiveFinite(sma50);
   const inputDisplayValue =
@@ -1587,6 +1788,24 @@ export function TradeDisciplinePlanner({
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => {
       setCopied(false);
+    }, 2000);
+  }
+
+  async function handleCopyTradeTicket() {
+    if (!plan || !flightCheck) return;
+    const text = buildSingleTradeTicketMarkdown({
+      ticker,
+      consensusSignal,
+      plan,
+      flightCheck,
+      fxRate,
+    });
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopiedTicket(true);
+    if (copyTicketTimerRef.current) clearTimeout(copyTicketTimerRef.current);
+    copyTicketTimerRef.current = setTimeout(() => {
+      setCopiedTicket(false);
     }, 2000);
   }
 
@@ -2399,6 +2618,21 @@ export function TradeDisciplinePlanner({
                 </tbody>
               </table>
             </div>
+
+            {fxEquivCaption ? (
+              <div
+                data-testid="planner-fx-equiv"
+                className="min-w-0 max-w-full border-t px-3.5 py-2 font-mono text-[11px] leading-snug tabular-nums sm:px-4"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  color: "var(--al-on-surface-muted)",
+                }}
+              >
+                <span className="block min-w-0 whitespace-normal break-words">
+                  {fxEquivCaption}
+                </span>
+              </div>
+            ) : null}
           </div>
 
           {/* 4-Point Pre-Trade Flight Check Strip */}
@@ -2542,6 +2776,32 @@ export function TradeDisciplinePlanner({
                   <>
                     <Bell className="size-3.5 shrink-0" aria-hidden="true" />
                     <span>Arm Level Alerts</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="planner-copy-ticket-btn"
+                onClick={() => void handleCopyTradeTicket()}
+                className="al-chip-btn al-print-hide print:hidden max-w-full px-3 py-1.5 text-xs"
+                style={
+                  copiedTicket
+                    ? {
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                      }
+                    : undefined
+                }
+              >
+                {copiedTicket ? (
+                  <span>✓ Copied ticket</span>
+                ) : (
+                  <>
+                    <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Copy Ticket</span>
                   </>
                 )}
               </button>

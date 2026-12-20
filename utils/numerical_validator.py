@@ -717,6 +717,57 @@ _TECH_PRICE_PATTERNS: list[tuple[str, str]] = [
     (r'\bresistance\b', "resistance_level"),
 ]
 
+_SPECIFIC_TECH_LABELS: frozenset[str] = frozenset({
+    "sma_20",
+    "sma_50",
+    "sma_200",
+    "week_52_high",
+    "week_52_low",
+})
+
+_GENERIC_LEVEL_LABELS: frozenset[str] = frozenset({
+    "support_level",
+    "resistance_level",
+})
+
+# Words between a specific indicator (e.g. "50-day SMA") and a generic role
+# ("support"/"resistance") that signal movement toward a DIFFERENT level rather
+# than the indicator itself acting as support/resistance (e.g. "broke below its
+# 50-day SMA to test key support at $119.22").
+_LEVEL_TRANSITION_WORDS: frozenset[str] = frozenset({
+    # Directional / sequential / contrast connectors
+    "to", "before", "until", "till", "ahead", "than", "but", "yet",
+    "unless", "except", "despite", "amid", "amidst", "between", "through",
+    "across", "past", "behind", "near", "around", "off", "without",
+    # Action / approach verbs separating two levels
+    "test", "tests", "testing", "retest", "retests", "retesting",
+    "face", "faces", "facing", "eye", "eyes", "eyeing",
+    "approach", "approaches", "approaching",
+    "challenge", "challenges", "challenging",
+    "confront", "confronts", "confronting",
+    "hit", "hits", "hitting", "reach", "reaches", "reaching",
+    "target", "targets", "targeting", "nears", "nearing",
+    "head", "heads", "heading", "move", "moves", "moving",
+    "push", "pushes", "pushing", "pull", "pulls", "pulling",
+    "fall", "falls", "falling", "drop", "drops", "dropping",
+    "rise", "rises", "rising", "rally", "rallies", "rallying",
+    "slide", "slides", "sliding", "climb", "climbs", "climbing",
+    "break", "breaks", "breaking", "reclaim", "reclaims", "reclaiming",
+    "leave", "leaves", "leaving", "open", "opens", "opening",
+    "expose", "exposes", "exposing", "unlock", "unlocks", "unlocking",
+})
+
+
+def _is_same_level_phrase(between: str) -> bool:
+    """True when text between a specific indicator and support/resistance stays in the same role phrase."""
+    cleaned = re.sub(r'[\*_`()/:–—]+', ' ', between).strip()
+    if not cleaned:
+        return True
+    tokens = [tok.strip("-,.") for tok in cleaned.split() if tok.strip("-,.")]
+    if len(tokens) > 6:
+        return False
+    return not any(tok in _LEVEL_TRANSITION_WORDS for tok in tokens)
+
 _POST_PRICE_LEVEL_PATTERNS: list[tuple[str, str]] = [
     (r'\bprice\s+target\b', "price_level"),
     (r'\btarget\b', "price_level"),
@@ -790,6 +841,32 @@ _INTRODUCES_NEXT_PRICE_RE = re.compile(
     r'(?:\s*(?::|=|\(|at\b|of\b|near\b|around\b|circa\b))?'
     r'\s*(?:the\s+)?(?:roughly\s+|about\s+|approximately\s+|~)?\s*'
     r'(?:[\*_`]+)?\s*(?:hk)?\$\d',
+    re.IGNORECASE,
+)
+
+# Bridges connecting a generic post-positional role ("resistance"/"support") to a
+# specific indicator describing the SAME price level (e.g. "$173.92 resistance at 50-day SMA",
+# "$139.31 (support / 20-day SMA)", "$139.31 support (20-day SMA)").
+_POST_GENERIC_TO_SPECIFIC_BRIDGE_RE = re.compile(
+    r'^\s*'
+    r'(?:[\*_`]+)?'
+    r'(?:\s+(?:level|zone|line|band|area|mark|floor|ceiling)\b)?'
+    r'\s*'
+    r'(?:'
+        r'\b(?:at|on|of|from|via)\s+(?:the\s+|its\s+)?'
+        r'|[/\-–—:]\s*(?:the\s+|its\s+)?'
+    r')'
+    r'(?:[\*_`]+)?',
+    re.IGNORECASE,
+)
+
+_POST_GENERIC_PAREN_OPEN_RE = re.compile(
+    r'^\s*(?:[\*_`]+)?(?:\s+(?:level|zone|line|band|area|mark|floor|ceiling)\b)?\s*\(\s*(?:the\s+|its\s+)?(?:[\*_`]+)?',
+    re.IGNORECASE,
+)
+
+_POST_PAREN_CLOSE_ONLY_RE = re.compile(
+    r'^\s*(?:[\*_`]+)?(?:\s+(?:support|resistance|level|zone|line|band)\b)?\s*\)',
     re.IGNORECASE,
 )
 
@@ -875,8 +952,7 @@ def _match_post_positional(
         search_slice,
     )
 
-    best_pos = 10**9
-    best_label: str | None = None
+    valid_matches: list[tuple[int, int, str]] = []
     max_prefix_words = 3 if is_paren else 2
 
     for pat, label in patterns:
@@ -898,9 +974,49 @@ def _match_post_positional(
             if _INTRODUCES_NEXT_PRICE_RE.match(tail[abs_end:]):
                 continue
 
-            if m.start() < best_pos:
-                best_pos = m.start()
-                best_label = label
+            valid_matches.append((m.start(), m.end(), label))
+
+    if not valid_matches:
+        return None
+
+    _, best_end, best_label = min(valid_matches, key=lambda item: item[0])
+
+    # When a generic role ("support"/"resistance") matches inside the same
+    # post-positional qualifier as a specific indicator (SMA / 52W high/low),
+    # prefer the specific indicator so dynamic moving-average support/resistance
+    # is verified against that indicator instead of static 60-day support/resistance.
+    if best_label in _GENERIC_LEVEL_LABELS:
+        specific_valid = [item for item in valid_matches if item[2] in _SPECIFIC_TECH_LABELS]
+        if specific_valid:
+            return min(specific_valid, key=lambda item: item[0])[2]
+
+        after_gen = tail[slice_offset + best_end:]
+        bridge_match = _POST_GENERIC_TO_SPECIFIC_BRIDGE_RE.match(after_gen)
+        if bridge_match is None and is_paren:
+            bridge_match = re.match(r'^\s*,\s*(?:the\s+|its\s+)?(?:[\*_`]+)?', after_gen)
+        if bridge_match is not None:
+            rest = after_gen[bridge_match.end():]
+            for pat, label in patterns:
+                if label not in _SPECIFIC_TECH_LABELS:
+                    continue
+                spec_m = re.match(pat, rest)
+                if spec_m is not None and not _INTRODUCES_NEXT_PRICE_RE.match(rest[spec_m.end():]):
+                    return label
+
+        paren_open = _POST_GENERIC_PAREN_OPEN_RE.match(after_gen) if not is_paren else None
+        if paren_open is not None:
+            rest = after_gen[paren_open.end():]
+            for pat, label in patterns:
+                if label not in _SPECIFIC_TECH_LABELS:
+                    continue
+                spec_m = re.match(pat, rest)
+                if spec_m is not None:
+                    after_spec = rest[spec_m.end():]
+                    if (
+                        _POST_PAREN_CLOSE_ONLY_RE.match(after_spec)
+                        and not _INTRODUCES_NEXT_PRICE_RE.match(after_spec)
+                    ):
+                        return label
 
     return best_label
 
@@ -977,12 +1093,35 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     before_masked = re.sub(r'\bpath\s+of\s+least\s+resistance\b', ' ', tech_before)
     best_before_pos = -1
     best_before_type: str | None = None
+    best_before_match: re.Match[str] | None = None
+    best_specific_pos = -1
+    best_specific_type: str | None = None
+    best_specific_match: re.Match[str] | None = None
     for pat, label in _TECH_PRICE_PATTERNS:
         for m in re.finditer(pat, before_masked):
             if m.end() > best_before_pos:
                 best_before_pos = m.end()
                 best_before_type = label
+                best_before_match = m
+            if label in _SPECIFIC_TECH_LABELS and m.end() > best_specific_pos:
+                best_specific_pos = m.end()
+                best_specific_type = label
+                best_specific_match = m
     if best_before_type is not None:
+        if (
+            best_before_type in _GENERIC_LEVEL_LABELS
+            and best_specific_type is not None
+            and best_specific_match is not None
+            and best_before_match is not None
+            and _is_same_level_phrase(
+                before_masked[best_specific_match.end():best_before_match.start()]
+            )
+        ):
+            return best_specific_type
+        if best_before_type in _GENERIC_LEVEL_LABELS:
+            post_specific = _match_post_positional(raw_after, _TECH_PRICE_PATTERNS)
+            if post_specific in _SPECIFIC_TECH_LABELS:
+                return post_specific
         return best_before_type
 
     # Otherwise check ONLY direct post-positional technical qualifiers AFTER this price

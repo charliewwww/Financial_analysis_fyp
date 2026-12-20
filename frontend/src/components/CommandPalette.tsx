@@ -384,10 +384,23 @@ const WORKSPACE_ITEMS: Omit<LinkCommandItem, "kind">[] = [
     id: "hub-tickers",
     group: "workspaces",
     label: "Stocks & Decision Desk",
-    subtitle: "Multi-analyst verdicts, debate & live runs",
+    subtitle: "Multi-analyst verdicts, 4-point flight check, trade plan & live runs",
     badge: "Hub",
     href: "/tickers",
-    keywords: ["stocks", "tickers", "decision", "verdict", "analyze", "board"],
+    keywords: [
+      "stocks",
+      "tickers",
+      "decision",
+      "verdict",
+      "analyze",
+      "board",
+      "trade plan",
+      "flight check",
+      "ticket",
+      "起飛檢查",
+      "落盤",
+      "交易計劃",
+    ],
     icon: Compass,
   },
   {
@@ -456,7 +469,8 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
   {
     id: "workflow-trade-journal",
     label: "Trade Journal · 交易日記",
-    subtitle: "Recorded entries, realized P&L & post-trade lessons · 交易紀錄與持倉覆盤",
+    subtitle:
+      "Recorded entries, USD/HKD FX exposure, realized P&L & lessons · 交易紀錄、匯率與持倉覆盤",
     badge: "Journal",
     href: "/profile#trade-journal",
     keywords: [
@@ -466,17 +480,22 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
       "pnl",
       "p&l",
       "lessons",
+      "fx",
+      "usdhkd",
+      "usd/hkd",
       "日記",
       "交易日記",
       "交易紀錄",
       "持倉",
+      "匯率",
     ],
     icon: BookOpen,
   },
   {
     id: "workflow-ticket-allocator",
     label: "Portfolio Ticket Allocator · 倉位計算",
-    subtitle: "Position sizing, board lots, portfolio heat & gap shock stress test",
+    subtitle:
+      "Position sizing, board lots, USD/HKD FX lens, portfolio heat & gap shock stress test",
     badge: "Sizing",
     href: "/list",
     keywords: [
@@ -488,16 +507,22 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
       "stress test",
       "sizing",
       "portfolio",
+      "ticket",
+      "fx",
+      "usdhkd",
+      "usd/hkd",
       "倉位",
       "一手",
       "風險",
+      "匯率",
     ],
     icon: Calculator,
   },
   {
     id: "workflow-upcoming-catalysts",
     label: "Upcoming Catalysts & Commute Brief · 業績日曆",
-    subtitle: "Earnings countdowns, ex-dividend watch & morning commute brief",
+    subtitle:
+      "60s morning commute brief, print sheet, earnings countdowns & ex-dividend watch",
     badge: "Catalysts",
     href: "/#commute-brief",
     keywords: [
@@ -506,7 +531,12 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
       "catalyst",
       "catalysts",
       "commute",
+      "commute brief",
       "morning brief",
+      "print sheet",
+      "print",
+      "列印",
+      "晨間簡報",
       "業績",
       "派息",
       "日曆",
@@ -1562,11 +1592,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
               role="dialog"
               aria-modal="true"
               aria-label="Command palette"
-              className={cn(
-                "w-full max-w-xl overflow-hidden rounded-2xl border",
-                "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
-                "shadow-[var(--al-shadow-premium)]",
-              )}
+              className="w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e]"
+              style={{ opacity: 1, isolation: "isolate" }}
             >
               {/* Gold accent top hairline */}
               <div
@@ -1889,7 +1916,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
               </div>
 
               {/* Sleek bottom Keyboard Hint Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-2 text-[11px] text-[var(--al-on-surface-muted)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2 text-[11px] text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#0f172a]">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="inline-flex items-center gap-1">
                     <kbd className="rounded border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--al-on-surface)]">

@@ -31,8 +31,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildBrokerOrderPlanText,
+  buildSingleTradeTicketMarkdown,
   clearPlannerCatalystCache,
   clearPlannerRegimeCache,
+  clearTradePlannerFxCache,
   computeTradePlan,
   evaluatePreTradeFlightCheck,
   getHkexBoardLotSize,
@@ -60,6 +62,7 @@ vi.mock("@/lib/api", () => ({
   fetchMe: vi.fn(),
   fetchMarkets: vi.fn(),
   fetchMarketCatalysts: vi.fn(),
+  fetchMarketFx: vi.fn(),
   fetchMarketRegime: vi.fn(),
   fetchMarketSectorCatalog: vi.fn(),
   fetchModelCatalog: vi.fn(),
@@ -94,12 +97,14 @@ beforeEach(() => {
   window.localStorage.clear();
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
+  clearTradePlannerFxCache();
 });
 
 afterEach(() => {
   cleanup();
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
+  clearTradePlannerFxCache();
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -1158,6 +1163,252 @@ describe("TradeDisciplinePlanner", () => {
     expect(screen.getByTestId("planner-flight-check-lot")).toHaveTextContent(
       "Below 1 HKEX lot",
     );
+  });
+
+  it("renders Cross-Border FX Equivalent Caption (planner-fx-equiv) for US (HKD Equiv) and HKEX (USD Equiv), caches 10m, and omits silently on failure or 0 size", async () => {
+    const api = await import("@/lib/api");
+
+    vi.mocked(api.fetchMarketFx).mockResolvedValue({
+      pair: "USDHKD",
+      rate: 7.78,
+      inverse_rate: 1 / 7.78,
+      as_of: "2026-12-20T12:00:00Z",
+      source: "yfinance",
+      cached: false,
+    });
+
+    // 1. US ticker (NVDA): $5,000 position × 7.78 = HK$38,900 · $250 max loss × 7.78 = HK$1,945
+    const usView = renderPlanner();
+    const usFxCaption = await screen.findByTestId("planner-fx-equiv");
+    expect(usFxCaption).toHaveTextContent(
+      "HKD Equiv ≈ HK$38,900 position · HK$1,945 max loss (@ 7.78 USD/HKD)",
+    );
+    expect(api.fetchMarketFx).toHaveBeenCalledTimes(1);
+    usView.unmount();
+
+    // 2. HKEX ticker (0700.HK) reuses the 10-min module FX cache without re-fetching:
+    //    HK$52,000 / 7.78 = $6,684 · HK$2,500 / 7.78 = $321
+    const hkView = renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+      rsi14: 56,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 90,
+    });
+    const hkFxCaption = screen.getByTestId("planner-fx-equiv");
+    expect(hkFxCaption).toHaveTextContent(
+      "USD Equiv ≈ $6,684 position · $321 max loss (@ 7.78 USD/HKD)",
+    );
+    expect(api.fetchMarketFx).toHaveBeenCalledTimes(1);
+
+    // Switching to HK$100k drops position below 1 HKEX lot (positionCost = 0) -> hides FX caption
+    const presetGroup = screen.getByRole("group", { name: /account size presets/i });
+    fireEvent.click(within(presetGroup).getByRole("button", { name: "HK$100k" }));
+    expect(screen.queryByTestId("planner-fx-equiv")).not.toBeInTheDocument();
+    hkView.unmount();
+
+    // 3. Rejected fetchMarketFx fails silently and omits planner-fx-equiv
+    clearTradePlannerFxCache();
+    vi.mocked(api.fetchMarketFx).mockRejectedValueOnce(new Error("FX feed offline"));
+    const failedView = renderPlanner();
+    await waitFor(() => {
+      expect(api.fetchMarketFx).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByTestId("planner-fx-equiv")).not.toBeInTheDocument();
+    failedView.unmount();
+
+    // 4. Invalid rate (<= 0) is also ignored silently
+    clearTradePlannerFxCache();
+    vi.mocked(api.fetchMarketFx).mockResolvedValueOnce({
+      pair: "USDHKD",
+      rate: 0,
+      inverse_rate: 0,
+      as_of: "2026-12-20T12:00:00Z",
+      source: "fallback",
+      cached: false,
+    });
+    renderPlanner();
+    await waitFor(() => {
+      expect(api.fetchMarketFx).toHaveBeenCalledTimes(3);
+    });
+    expect(screen.queryByTestId("planner-fx-equiv")).not.toBeInTheDocument();
+  });
+
+  it("copies broker-ready Trade Ticket Markdown via planner-copy-ticket-btn (print:hidden) with Entry/Stop/Target, Shares/Lots, Flight Check, FX Reference, and 2s emerald confirmation", async () => {
+    const api = await import("@/lib/api");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    // Pure helper unit checks (US Clear with FX vs BEARISH SHORT without FX)
+    const usPlan = computeTradePlan({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      spot: 200,
+      sma20: 195,
+      sma50: 192,
+      support: 190,
+      resistance: 220,
+      rsi14: 54.2,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 88,
+      accountSize: 25_000,
+      riskPct: 1,
+      entryAnchor: "sma20",
+    });
+    const clearFlight = evaluatePreTradeFlightCheck({
+      hasValidStop: true,
+      stopDistancePct: usPlan.stopPct,
+      rr: usPlan.rrBase,
+      daysToEarnings: 66,
+      regime: "risk_on",
+      vixLevel: 16.5,
+    });
+    const usTicketMd = buildSingleTradeTicketMarkdown({
+      ticker: "NVDA",
+      consensusSignal: "BULLISH",
+      plan: usPlan,
+      flightCheck: clearFlight,
+      fxRate: 7.78,
+    });
+    expect(usTicketMd).toContain("# MarketPulse Trade Ticket — NVDA (LONG · Bullish)");
+    expect(usTicketMd).toContain("| Entry Price | $195.00 (20d SMA) |");
+    expect(usTicketMd).toContain("| Hard Stop | $190.00 (-2.6% · Technical support) |");
+    expect(usTicketMd).toContain("| Target 1 | $220.00 (+12.8% · 5.0:1 R:R) |");
+    expect(usTicketMd).toContain("| Position Size | 50 shares |");
+    expect(usTicketMd).toContain("| Position Notional | $9,750 (39.0% of $25,000) |");
+    expect(usTicketMd).toContain("| Max Risk | -$250 (1.0% of account · 1.0% cap) |");
+    expect(usTicketMd).toContain("| Pre-Trade Flight Check | 4/4 Clear |");
+    expect(usTicketMd).toContain(
+      "| FX Reference | HKD Equiv ≈ HK$75,855 position · HK$1,945 max loss (@ 7.78 USD/HKD) |",
+    );
+    expect(usTicketMd).toContain(
+      "> Generated by MarketPulse · Set limit & stop orders before market open · Not financial advice.",
+    );
+
+    const bearishTicketMd = buildSingleTradeTicketMarkdown({
+      ticker: "TSLA",
+      consensusSignal: "BEARISH",
+      plan: usPlan,
+      flightCheck: clearFlight,
+      fxRate: null,
+    });
+    expect(bearishTicketMd).toContain("# MarketPulse Trade Ticket — TSLA (SHORT · Bearish)");
+    expect(bearishTicketMd).not.toContain("FX Reference");
+
+    // Interactive HKEX planner test with live Catalyst + Regime + FX loaded
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [
+        {
+          ticker: "0700.HK",
+          earnings_date: "2026-12-24",
+          days_to_earnings: 4,
+          is_earnings_estimate: true,
+          eps_estimate_avg: 6.25,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+      ],
+    });
+    vi.mocked(api.fetchMarketRegime).mockResolvedValue({
+      as_of: "2026-12-20T12:00:00Z",
+      regime: "risk_off",
+      regime_label: "Risk-Off",
+      regime_note: "Elevated volatility.",
+      vix_level: 27.4,
+      indices: [],
+    });
+    vi.mocked(api.fetchMarketFx).mockResolvedValue({
+      pair: "USDHKD",
+      rate: 7.78,
+      inverse_rate: 1 / 7.78,
+      as_of: "2026-12-20T12:00:00Z",
+      source: "yfinance",
+      cached: false,
+    });
+
+    renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+      rsi14: 58,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 90,
+    });
+
+    // Wait for FX, catalyst, and regime telemetry to settle before copying ticket
+    await screen.findByTestId("planner-fx-equiv");
+    await waitFor(() => {
+      expect(screen.getByTestId("planner-flight-check-verdict")).toHaveTextContent(
+        "Flight Check: 2/4 · 2 Caution",
+      );
+    });
+
+    const copyTicketBtn = screen.getByTestId("planner-copy-ticket-btn");
+    expect(copyTicketBtn).toHaveClass("al-chip-btn");
+    expect(copyTicketBtn).toHaveClass("print:hidden");
+    expect(copyTicketBtn).toHaveTextContent("Copy Ticket");
+
+    vi.useFakeTimers();
+
+    await act(async () => {
+      fireEvent.click(copyTicketBtn);
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedTicket = writeText.mock.calls[0][0] as string;
+    expect(copiedTicket).toContain(
+      "# MarketPulse Trade Ticket — 0700.HK (LONG · Bullish)",
+    );
+    expect(copiedTicket).toContain("| Entry Price | HK$520.00 (Spot) |");
+    expect(copiedTicket).toContain("| Hard Stop | HK$495.00 (-4.8% · 50d SMA floor) |");
+    expect(copiedTicket).toContain("| Target 1 | HK$570.00 (+9.6% · 2.0:1 R:R) |");
+    expect(copiedTicket).toContain("| Position Size | 100 shares (1 lot · 100 sh/lot) |");
+    expect(copiedTicket).toContain("| Position Notional | HK$52,000 (20.8% of HK$250,000) |");
+    expect(copiedTicket).toContain("| Max Risk | -HK$2,500 (1.0% of account · 1.0% cap) |");
+    expect(copiedTicket).toContain(
+      "| Pre-Trade Flight Check | 2/4 · 2 Caution (Earnings in 4d, Risk-Off · VIX 27.4) |",
+    );
+    expect(copiedTicket).toContain(
+      "| FX Reference | USD Equiv ≈ $6,684 position · $321 max loss (@ 7.78 USD/HKD) |",
+    );
+    expect(copiedTicket).toContain(
+      "> Generated by MarketPulse · Set limit & stop orders before market open · Not financial advice.",
+    );
+
+    // Emerald confirmation holds for 2s then cleanly reverts
+    expect(copyTicketBtn).toHaveTextContent("✓ Copied ticket");
+    expect(copyTicketBtn).toHaveStyle({
+      backgroundColor: "var(--al-green-bg)",
+      color: "var(--al-green-fg)",
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(copyTicketBtn).toHaveTextContent("✓ Copied ticket");
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(copyTicketBtn).toHaveTextContent("Copy Ticket");
   });
 });
 

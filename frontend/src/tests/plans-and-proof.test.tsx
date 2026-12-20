@@ -497,6 +497,12 @@ describe("PlansPage (/plans)", () => {
       name: /What unlocks with Pro Commuter/i,
     });
     expect(modal).toBeInTheDocument();
+    const modalSurface = modal.querySelector<HTMLElement>(":scope > div");
+    expect(modalSurface).not.toBeNull();
+    expect(modalSurface!.className).toContain("bg-white");
+    expect(modalSurface!.className).toContain("dark:bg-[#161e2e]");
+    expect(modalSurface!.className).not.toContain("al-glass");
+    expect(modalSurface!.className).not.toContain("backdrop-blur");
     expect(
       within(modal).getByText(/no payment details required/i),
     ).toBeInTheDocument();
@@ -877,6 +883,79 @@ describe("PlansPage (/plans)", () => {
       Object.defineProperty(navigator, "clipboard", {
         configurable: true,
         value: originalClipboard,
+      });
+    }
+  });
+
+  it("reliably flips Copy Executive Brief to Copied brief with emerald pill styling and cleans up timers when clipboard.writeText rejects and execCommand returns false", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const writeTextMock = vi
+      .fn()
+      .mockRejectedValue(new Error("Write permission denied"));
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const originalExecCommand = document.execCommand;
+    const execCommandMock = vi.fn().mockReturnValue(false);
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      writable: true,
+      value: execCommandMock,
+    });
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      const { unmount } = renderWithProviders(<PlansPage />);
+
+      vi.useFakeTimers();
+
+      const copyBtn = screen.getByTestId("plans-copy-pitch-btn");
+      expect(copyBtn).toHaveTextContent("Copy Executive Brief");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      expect(execCommandMock).toHaveBeenCalledWith("copy");
+      expect(copyBtn).toHaveTextContent("Copied brief");
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Confirmation resets cleanly after 2 seconds
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Executive Brief");
+
+      // Re-click and unmount mid-timer to verify clean timeout cleanup
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+      expect(copyBtn).toHaveTextContent("Copied brief");
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      errorSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+      Object.defineProperty(document, "execCommand", {
+        configurable: true,
+        writable: true,
+        value: originalExecCommand,
       });
     }
   });

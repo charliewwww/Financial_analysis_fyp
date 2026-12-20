@@ -23,7 +23,11 @@ import re
 import time
 import requests
 from bs4 import BeautifulSoup
-from config.settings import SEC_EDGAR_EMAIL, SEC_EDGAR_BASE_URL
+from config.settings import (
+    DEFAULT_SEC_EDGAR_EMAIL,
+    SEC_EDGAR_EMAIL,
+    SEC_EDGAR_BASE_URL,
+)
 
 import logging
 logger = logging.getLogger(__name__)
@@ -103,10 +107,23 @@ SEC_EDUCATION_LINK = "https://www.investor.gov/introduction-investing/general-re
 # RATE LIMITING & HTTP
 # ═══════════════════════════════════════════════════════════════════
 
-HEADERS = {
-    "User-Agent": f"FYP-Financial-Analyzer/1.0 ({SEC_EDGAR_EMAIL})",
-    "Accept-Encoding": "gzip, deflate",
-}
+SEC_USER_AGENT_PRODUCT = "MarketPulse-Research/1.0"
+
+
+def _resolve_edgar_email() -> str:
+    """Return configured SEC EDGAR contact email, falling back to the compliant default."""
+    return (SEC_EDGAR_EMAIL or "").strip() or DEFAULT_SEC_EDGAR_EMAIL
+
+
+def _sec_headers() -> dict[str, str]:
+    """Build SEC-compliant request headers dynamically so overrides take effect immediately."""
+    return {
+        "User-Agent": f"{SEC_USER_AGENT_PRODUCT} ({_resolve_edgar_email()})",
+        "Accept-Encoding": "gzip, deflate",
+    }
+
+
+HEADERS = _sec_headers()
 
 import threading
 
@@ -134,7 +151,7 @@ def _sec_get(url: str, timeout: int = 15) -> requests.Response:
         timeout=timeout,
         max_retries=2,
         backoff_base=1.0,
-        headers=HEADERS,
+        headers=_sec_headers(),
         label="SEC EDGAR",
     )
 
@@ -188,9 +205,6 @@ def get_company_filings_by_ticker(
     Returns list of filing dicts with metadata fields:
     - company, ticker, type, date, description, url, accession_number, cik
     """
-    if not SEC_EDGAR_EMAIL:
-        return [{"error": "SEC_EDGAR_EMAIL not set in .env — needed for SEC API access"}]
-
     lookup = _lookup_cik(ticker)
     if not lookup:
         return [{"error": f"Ticker {ticker} not found in SEC database"}]
@@ -615,9 +629,6 @@ def search_filings(company_name: str, filing_type: str = "", max_results: int = 
         List of filing dicts with:
         - company, type, date, description, url
     """
-    if not SEC_EDGAR_EMAIL:
-        return [{"error": "SEC_EDGAR_EMAIL not set in .env — needed for SEC API access"}]
-
     _rate_limit()
 
     # Dynamic date range: last 2 years → today (never expires)
@@ -639,7 +650,7 @@ def search_filings(company_name: str, filing_type: str = "", max_results: int = 
             timeout=15,
             max_retries=2,
             backoff_base=1.0,
-            headers=HEADERS,
+            headers=_sec_headers(),
             label=f"SEC search ({company_name})",
             params=params,
         )

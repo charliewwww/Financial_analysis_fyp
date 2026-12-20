@@ -673,6 +673,142 @@ class TestDirectionalQualifierScoping:
         )
 
 
+class TestDynamicIndicatorSupportResistanceDisambiguation:
+    """Cycle 47A regressions from live NVDA Card #35 dynamic SMA support/resistance."""
+
+    @staticmethod
+    def _nvda_snapshot():
+        prices = [{"ticker": "NVDA", "price": 145.20}]
+        technicals = [
+            {
+                "ticker": "NVDA",
+                "current_price": 145.20,
+                "sma_20": 139.31,
+                "sma_50": 173.92,
+                "sma_200": 128.50,
+                "support_level": 119.22,
+                "resistance_level": 182.40,
+                "52w_low": 108.13,
+                "52w_high": 212.19,
+            }
+        ]
+        return prices, technicals
+
+    def test_sma20_support_phrase_verifies_as_sma20(self):
+        """Card #35 live phrase: 'SMA20 support at $139.31' -> sma_20 VERIFIED."""
+        prices, technicals = self._nvda_snapshot()
+        analysis = "NVDA rebounded off SMA20 support at $139.31 on improving volume."
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        assert any(
+            c.ticker == "NVDA"
+            and c.claim_type == "sma_20"
+            and round(c.claimed_value, 2) == 139.31
+            and c.status == "VERIFIED"
+            for c in result.checks
+        )
+
+    def test_20day_sma_acting_as_near_term_support_verifies_as_sma20(self):
+        prices, technicals = self._nvda_snapshot()
+        analysis = "NVDA 20-day SMA acting as near-term support ($139.31)."
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        assert any(
+            c.ticker == "NVDA"
+            and c.claim_type == "sma_20"
+            and round(c.claimed_value, 2) == 139.31
+            and c.status == "VERIFIED"
+            for c in result.checks
+        )
+
+    def test_50day_sma_resistance_verifies_as_sma50(self):
+        prices, technicals = self._nvda_snapshot()
+        analysis = "NVDA faces 50-day SMA resistance of $173.92."
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        assert any(
+            c.ticker == "NVDA"
+            and c.claim_type == "sma_50"
+            and round(c.claimed_value, 2) == 173.92
+            and c.status == "VERIFIED"
+            for c in result.checks
+        )
+
+    def test_post_positional_sma_support_alongside_static_support(self):
+        prices, technicals = self._nvda_snapshot()
+        analysis = "NVDA holds $139.31 (20-day SMA support) while key support sits at $119.22."
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in result.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("NVDA", "sma_20", 139.31) in verified
+        assert ("NVDA", "support_level", 119.22) in verified
+
+    def test_post_positional_bare_and_bridge_dynamic_indicator_qualifiers(self):
+        prices, technicals = self._nvda_snapshot()
+        analysis = (
+            "NVDA holds $139.31 SMA20 support and faces $173.92 resistance at 50-day SMA.\n"
+            "NVDA also eyes $212.19 (52-week high resistance) above $108.13 (52-week low support).\n"
+            "NVDA found dynamic support at 20-day SMA ($139.31).\n"
+        )
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in result.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("NVDA", "sma_20", 139.31) in verified
+        assert ("NVDA", "sma_50", 173.92) in verified
+        assert ("NVDA", "week_52_high", 212.19) in verified
+        assert ("NVDA", "week_52_low", 108.13) in verified
+
+    def test_static_support_without_indicator_still_flags_discrepancy(self):
+        """Contrast guardrail: hallucinated static support without SMA mention MUST fail."""
+        prices, technicals = self._nvda_snapshot()
+        for analysis in (
+            "NVDA key support sits at $139.31.",
+            "NVDA static support at $139.31.",
+        ):
+            result = validate_numbers(analysis, prices, technicals)
+            assert result.discrepancy_count == 1
+            assert any(
+                c.ticker == "NVDA"
+                and c.claim_type == "support_level"
+                and round(c.claimed_value, 2) == 139.31
+                and c.status == "DISCREPANCY"
+                for c in result.checks
+            )
+
+    def test_separate_sma_and_static_support_levels_preserve_exact_labels(self):
+        """Adjacent SMA and static support levels in the same sentence stay distinct."""
+        prices, technicals = self._nvda_snapshot()
+        analysis = (
+            "NVDA 20-day SMA is $139.31 above key support at $119.22.\n"
+            "NVDA support at $119.22 below the 20-day SMA of $139.31.\n"
+            "NVDA broke below its 50-day SMA to test key support at $119.22.\n"
+        )
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in result.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("NVDA", "sma_20", 139.31) in verified
+        assert ("NVDA", "support_level", 119.22) in verified
+
+
+
 
 
 

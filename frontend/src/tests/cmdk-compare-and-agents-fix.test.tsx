@@ -46,6 +46,7 @@ import {
   parsePairCompareQuery,
   resolveBilingualTickerAlias,
 } from "@/components/CommandPalette";
+import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
 import { AgentGallery } from "@/components/AgentGallery";
 
 function MarketObserver() {
@@ -599,6 +600,111 @@ describe("CommandPalette instant head-to-head pair compare", () => {
         within(dialog).queryByText(new RegExp(`Analyze ${shortTerm.toUpperCase()}`, "i")),
       ).not.toBeInTheDocument();
     }
+  });
+
+  it("matches bilingual fx/匯率/usdhkd, flight check/起飛檢查/ticket/落盤, and print sheet/列印/晨間簡報 without empty-state clutter or duplicate routes", () => {
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<CommandPalette />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // Solid opaque surface in light & dark mode (zero backdrop-blur / al-glass on dialog)
+    expect(dialog.className).toContain("bg-white");
+    expect(dialog.className).toContain("dark:bg-[#161e2e]");
+    expect(dialog.className).not.toContain("backdrop-blur");
+    expect(dialog.className).not.toContain("al-glass");
+
+    // Empty query remains uncluttered (no Workflows group rendered)
+    expect(within(dialog).queryByRole("group", { name: "Workflows" })).not.toBeInTheDocument();
+
+    // 1. fx / 匯率 / usdhkd -> finds both Trade Journal (/profile#trade-journal) & Portfolio Allocator (/list)
+    for (const term of ["fx", "匯率", "usdhkd"]) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      const hrefs = options.map((opt) => opt.getAttribute("href"));
+      expect(hrefs).toContain("/profile#trade-journal");
+      expect(hrefs).toContain("/list");
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${term.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+
+    // 2. flight check / 起飛檢查 / 落盤 -> Decision Desk & Trade Plan (/tickers) as top selected hit
+    for (const term of ["flight check", "起飛檢查", "落盤"]) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      expect(options[0]).toHaveTextContent("Stocks & Decision Desk");
+      expect(options[0]).toHaveAttribute("href", "/tickers");
+      expect(options[0]).toHaveAttribute("aria-selected", "true");
+      expect(options.filter((opt) => opt.getAttribute("href") === "/tickers")).toHaveLength(1);
+    }
+
+    // "ticket" matches Decision Desk (/tickers) & Portfolio Ticket Allocator (/list) with zero duplicates or bogus ticker
+    fireEvent.change(input, { target: { value: "ticket" } });
+    const ticketOptions = within(dialog).getAllByRole("option");
+    const ticketHrefs = ticketOptions.map((opt) => opt.getAttribute("href"));
+    expect(ticketHrefs).toContain("/tickers");
+    expect(ticketHrefs).toContain("/list");
+    expect(new Set(ticketHrefs).size).toBe(ticketHrefs.length);
+    expect(within(dialog).queryByText(/Analyze TICKET/i)).not.toBeInTheDocument();
+
+    // 3. print sheet / 列印 / 晨間簡報 -> 60-Second Commute Brief (/#commute-brief), zero duplicate routes
+    for (const term of ["print sheet", "列印", "晨間簡報"]) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      expect(options[0]).toHaveTextContent("Upcoming Catalysts & Commute Brief · 業績日曆");
+      expect(options[0]).toHaveAttribute("href", "/#commute-brief");
+      expect(options[0]).toHaveAttribute("aria-selected", "true");
+      expect(
+        options.filter((opt) => opt.getAttribute("href") === "/#commute-brief"),
+      ).toHaveLength(1);
+      expect(options.filter((opt) => opt.getAttribute("href") === "/")).toHaveLength(0);
+    }
+
+    // Short "print" token never generates bogus "Analyze PRINT" ticker option
+    fireEvent.change(input, { target: { value: "print" } });
+    expect(within(dialog).queryByText(/Analyze PRINT/i)).not.toBeInTheDocument();
+  });
+});
+
+// ── KeyboardShortcutsModal Solid Opaque Cheat-Sheet ──────────────────────────
+
+describe("KeyboardShortcutsModal solid opaque cheat-sheet", () => {
+  it("renders all 7 current power-user shortcuts on a solid dark-mode-safe modal and closes on Escape", () => {
+    render(<KeyboardShortcutsModal />);
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    expect(modal).toBeInTheDocument();
+    expect(modal.className).toContain("bg-white");
+    expect(modal.className).toContain("dark:bg-[#161e2e]");
+    expect(modal.className).toContain("max-w-[calc(100vw-1.5rem)]");
+    expect(modal.className).not.toContain("backdrop-blur");
+    expect(modal.className).not.toContain("al-glass");
+
+    const list = within(modal).getByRole("list", { name: /available keyboard shortcuts/i });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(list).getByText(/NVDA vs 0700\.HK/i)).toBeInTheDocument();
+    expect(within(list).getByText(/plus Commute Brief \(\/\)/i)).toBeInTheDocument();
+    expect(within(list).getByText(/Blitz mode/i)).toBeInTheDocument();
+    expect(within(list).getByText(/HKT daily sync/i)).toBeInTheDocument();
+    expect(within(list).getByText(/Step Previous \/ Next Covered Stock/i)).toBeInTheDocument();
+    expect(within(list).getByText(/Keyboard Shortcuts Cheat-Sheet/i)).toBeInTheDocument();
+    expect(within(list).getByText(/Close Active Drawer, Modal, or Popover/i)).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
   });
 });
 

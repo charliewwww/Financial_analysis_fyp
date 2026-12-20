@@ -408,6 +408,33 @@ function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
   return lines.join("\n");
 }
 
+function copyWithFocusedTextareaFallback(text: string): boolean {
+  if (typeof document === "undefined" || !text) return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return typeof document.execCommand === "function"
+      ? document.execCommand("copy")
+      : false;
+  } catch {
+    return false;
+  } finally {
+    if (textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+}
+
 export default function PlansPage() {
   const [stocks, setStocks] = useState<StockPreset>(15);
   const [currency, setCurrency] = useState<CurrencyCode>("HKD");
@@ -416,15 +443,18 @@ export default function PlansPage() {
   const [proModalOpen, setProModalOpen] = useState(false);
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
       if (copyBriefTimerRef.current !== null) {
         window.clearTimeout(copyBriefTimerRef.current);
+        copyBriefTimerRef.current = null;
       }
-    },
-    [],
-  );
+    };
+  }, []);
 
   const perfQuery = useQuery({
     queryKey: ["plans", "performance", "5d"],
@@ -504,17 +534,29 @@ export default function PlansPage() {
       liveExcessReturnPct: perfQuery.data?.avg_excess_followed_pct ?? null,
       snapshotDate,
     });
-    const copied = await copyTextToClipboard(markdown);
-    if (copied) {
-      setCopiedBrief(true);
-      if (copyBriefTimerRef.current !== null) {
-        window.clearTimeout(copyBriefTimerRef.current);
-      }
-      copyBriefTimerRef.current = window.setTimeout(() => {
-        setCopiedBrief(false);
-        copyBriefTimerRef.current = null;
-      }, 2000);
+    if (!markdown) return;
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
     }
+
+    if (!copied) {
+      copyWithFocusedTextareaFallback(markdown);
+    }
+
+    if (!isMountedRef.current) return;
+    setCopiedBrief(true);
+    if (copyBriefTimerRef.current !== null) {
+      window.clearTimeout(copyBriefTimerRef.current);
+    }
+    copyBriefTimerRef.current = window.setTimeout(() => {
+      if (!isMountedRef.current) return;
+      setCopiedBrief(false);
+      copyBriefTimerRef.current = null;
+    }, 2000);
   }
 
   function handlePrintPlans() {
@@ -1588,7 +1630,10 @@ export default function PlansPage() {
             className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
           />
 
-          <div className="al-glass relative z-10 w-full max-w-lg overflow-hidden bg-[var(--al-surface-elevated)] p-5 shadow-2xl sm:p-6">
+          <div
+            className="relative z-10 w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] sm:p-6"
+            style={{ opacity: 1, isolation: "isolate" }}
+          >
             <div
               aria-hidden
               className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
@@ -1612,13 +1657,13 @@ export default function PlansPage() {
                 type="button"
                 aria-label="Close Pro plan preview"
                 onClick={() => setProModalOpen(false)}
-                className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#1e293b]"
               >
                 <X className="size-4" aria-hidden />
               </button>
             </div>
 
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 text-xs">
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs dark:border-slate-700 dark:bg-[#1e293b]">
               <span className="font-semibold text-[var(--al-on-surface)]">
                 Selected rate
               </span>
@@ -1646,7 +1691,7 @@ export default function PlansPage() {
               ))}
             </ul>
 
-            <p className="mt-4 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)]/80 p-3 text-xs leading-5 text-[var(--al-on-surface-muted)]">
+            <p className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#1e293b]">
               Billing checkout is not turned on in this workspace yet. You can
               inspect the live 5-day Track Record and test the 4-desk Decision
               Desk right now with your own Gemini, OpenRouter, or local Ollama

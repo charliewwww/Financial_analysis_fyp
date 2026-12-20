@@ -25,7 +25,7 @@ interface ShortcutEntry {
   separator?: "/";
   title: string;
   detail: string;
-  scope: "Global" | "/signals · /list" | "Drawers" | "30s Brief";
+  scope: "Global" | "/ · /list · /signals" | "30s Blitz · HKT" | "30s Drawer";
   accent?: boolean;
 }
 
@@ -34,8 +34,9 @@ const SHORTCUT_ENTRIES: readonly ShortcutEntry[] = [
     id: "command-palette",
     keys: ["⌘K", "Ctrl+K"],
     separator: "/",
-    title: "Command Palette & Pair Compare",
-    detail: "Search US/HKEX stocks (NVDA, 騰訊, 0700.HK) or compare pairs (NVDA vs MSFT · 騰訊 vs 阿里)",
+    title: "Bilingual Ticker, Pair Compare & Workflow Palette",
+    detail:
+      "Search US/HKEX tickers (NVDA, 騰訊, 0700.HK), bilingual workflows, or pairs (NVDA vs 0700.HK · NVDA vs MSFT)",
     scope: "Global",
     accent: true,
   },
@@ -43,46 +44,50 @@ const SHORTCUT_ENTRIES: readonly ShortcutEntry[] = [
     id: "signals-step",
     keys: ["J", "K"],
     separator: "/",
-    title: "Row Navigation",
-    detail: "Step down / up rows in Library (/signals) & Watchlist (/list)",
-    scope: "/signals · /list",
+    title: "Move Down / Up",
+    detail:
+      "Step down / up rows in Library (/signals) & Watchlist (/list), plus Commute Brief (/)",
+    scope: "/ · /list · /signals",
   },
   {
     id: "signals-inspect",
     keys: ["I"],
-    title: "Quick-Inspect & 30s Brief",
-    detail: "Open Quick-Inspect (/signals) or 30s Instant Brief (/list) on focused row",
-    scope: "/signals · /list",
+    title: "30s Instant Thesis Pulse Drawer (Blitz)",
+    detail:
+      "Open Quick-Inspect (/signals) or 30s Instant Brief (/list) & Commute Brief (/) in Blitz mode",
+    scope: "/ · /list · /signals",
+  },
+  {
+    id: "commute-blitz-review",
+    keys: ["R"],
+    title: "Mark Reviewed (HKT Sync) & Advance",
+    detail:
+      "Mark stock reviewed & auto-advance inside 30s Instant Brief (Commute Blitz) · HKT daily sync",
+    scope: "30s Blitz · HKT",
   },
   {
     id: "drawer-step",
     keys: ["←", "→"],
     separator: "/",
-    title: "Blitz & Drawer Stepper",
+    title: "Step Previous / Next Covered Stock",
     detail: "Step Prev / Next stock inside 30s Instant Brief & Quick-Inspect Drawers",
-    scope: "Drawers",
-  },
-  {
-    id: "commute-blitz-review",
-    keys: ["R"],
-    title: "Mark Reviewed & Advance",
-    detail: "Mark stock reviewed & auto-advance inside 30s Instant Brief (Commute Blitz)",
-    scope: "30s Brief",
-  },
-  {
-    id: "escape-dismiss",
-    keys: ["Esc"],
-    title: "Dismiss Active Surface",
-    detail: "Close any open drawer, modal, or clear keyboard focus / compare picks",
-    scope: "Global",
+    scope: "30s Drawer",
   },
   {
     id: "toggle-cheatsheet",
     keys: ["?"],
-    title: "Keyboard Shortcuts Guide",
-    detail: "Toggle this Keyboard Shortcuts guide",
+    title: "Keyboard Shortcuts Cheat-Sheet",
+    detail: "Toggle this Keyboard Shortcuts guide & cheat-sheet",
     scope: "Global",
     accent: true,
+  },
+  {
+    id: "escape-dismiss",
+    keys: ["Esc"],
+    title: "Close Active Drawer, Modal, or Popover",
+    detail:
+      "Close any open drawer, modal, or clear keyboard focus, popover, or compare picks",
+    scope: "Global",
   },
 ] as const;
 
@@ -231,7 +236,7 @@ export function KeyboardShortcutsModal({
   if (!isClient || !isOpen) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-x-hidden p-3 sm:p-4">
       {/* Separate backdrop button with blur so the solid modal surface never uses backdrop-filter */}
       <button
         type="button"
@@ -247,7 +252,7 @@ export function KeyboardShortcutsModal({
         aria-modal="true"
         aria-labelledby="keyboard-shortcuts-title"
         data-testid="keyboard-shortcuts-modal"
-        className="relative z-10 w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e]"
+        className="relative z-10 w-full min-w-0 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-slate-200 bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e] sm:max-w-2xl"
         style={{ opacity: 1, isolation: "isolate" }}
       >
         {/* Warm-gold editorial hairline */}
@@ -286,7 +291,7 @@ export function KeyboardShortcutsModal({
               "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700",
               "bg-slate-50 text-[var(--al-on-surface-muted)] transition-colors duration-150 dark:bg-[#1e293b]",
               "hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#161e2e]",
             )}
           >
             <X className="size-4" aria-hidden />
@@ -311,8 +316,8 @@ export function KeyboardShortcutsModal({
                     : "",
                 )}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 break-words font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
                     {entry.scope}
                   </span>
                   <div className="flex shrink-0 flex-wrap items-center gap-1">
@@ -332,7 +337,7 @@ export function KeyboardShortcutsModal({
                   </div>
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
+                  <div className="break-words text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
                     {entry.title}
                   </div>
                   <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
