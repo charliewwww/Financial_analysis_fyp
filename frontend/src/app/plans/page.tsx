@@ -7,7 +7,9 @@ import {
   ArrowRight,
   BellRing,
   Briefcase,
+  CalendarClock,
   Check,
+  ClipboardCheck,
   Clock,
   Copy,
   Cpu,
@@ -127,6 +129,13 @@ const COMPARISON_ROWS: readonly ComparisonRow[] = [
     marketPulse: "Exact lots + 5% heat cap",
   },
   {
+    capability: "Earnings Event Guard & Trade Journal",
+    manual: "Manual",
+    genericAi: "—",
+    terminal: "Enterprise",
+    marketPulse: "Live Guard + P&L Journal",
+  },
+  {
     capability: "On-Demand Structured Institutional Tear-Sheet Dossier",
     manual: "3+ hrs per stock",
     genericAi: "Unstructured prose",
@@ -153,7 +162,7 @@ const STARTER_FEATURES: readonly string[] = [
 const PRO_FEATURES: readonly string[] = [
   "Unlimited 60-Second US+HKEX Commute Briefs",
   "On-Demand Stage-2 Institutional Tear-Sheet Dossiers & Audit Proof",
-  "Watchlist Concentration Guard",
+  "Live Earnings Event-Risk Guard, Overnight Gap Stress Test & Trade Journal",
   "1-Click PDF/Markdown Tear-Sheet Export",
   "Managed Cloud Inference Credits (zero API setup)",
 ];
@@ -178,10 +187,10 @@ interface HkUsCapability {
 const HK_US_EDGE_CAPABILITIES: readonly HkUsCapability[] = [
   {
     id: "hkex-board-lots",
-    metricBadge: "100 / 200 / 400 sh/lot",
+    metricBadge: "100–1,000 sh/lot",
     title: "Authentic HKEX Board-Lot Sizing",
     proof:
-      "Auto-rounds 0700.HK (100 sh/lot), 1299.HK (200), and 0005.HK (400) to valid board lots with 1-click pullback & risk recovery.",
+      "Auto-rounds 0700.HK (100 sh/lot), 1299.HK (200), and 0005.HK (400) across 100–1,000 sh/lot tiers with 1-click pullback & risk recovery.",
     ctaText: "Try on 0700.HK",
     href: "/tickers?ticker=0700.HK",
     icon: Layers,
@@ -197,21 +206,41 @@ const HK_US_EDGE_CAPABILITIES: readonly HkUsCapability[] = [
     icon: Sunrise,
   },
   {
+    id: "earnings-event-guard",
+    metricBadge: "≤ 14d · ½ Risk",
+    title: "Live Earnings & Dividend Event-Risk Guard",
+    proof:
+      "Real-time cached Yahoo Finance earnings dates, consensus EPS, and dividend countdowns with 1-click Halve Risk for Earnings within 14 days.",
+    ctaText: "Check Live Catalysts",
+    href: "/tickers",
+    icon: CalendarClock,
+  },
+  {
     id: "sleep-well-heat-alerts",
-    metricBadge: "≤ 5% Heat Cap",
+    metricBadge: "≤ 5.0% · -3%/-5% Gap",
     title: "Sleep-Well Heat Budget & 1-Click Level Alerts",
     proof:
-      "Cap total overnight stop-loss risk below a 5% Sleep-Well ceiling and arm Entry / Stop / Target alerts straight to the top nav bell.",
+      "Multi-Stock Portfolio Ticket Allocator with 5% Sleep-Well ceiling auto-scaling, -3% / -5% Overnight Gap Stress Test, and 1-click Arm Sized Stops.",
     ctaText: "Inspect Watchlist Risk",
     href: "/list",
     icon: BellRing,
+  },
+  {
+    id: "trade-journal-coach",
+    metricBadge: "Live P&L · CSV",
+    title: "Personal Trade Journal & Live P&L Coach",
+    proof:
+      "1-click plan logging from /tickers & /list, live USD/HKD unrealized P&L tracking, defined-stop discipline score, post-trade lessons, and RFC-4180 CSV export.",
+    ctaText: "Open Trade Journal",
+    href: "/profile#trade-journal",
+    icon: ClipboardCheck,
   },
   {
     id: "local-ollama-audit",
     metricBadge: "$0.00 / board",
     title: "Local $0.00 Ollama + Auditable CSV/JSON Proof",
     proof:
-      "Auto-detects local RTX/Apple Silicon models (qwen3.5:9b, $0.00/board) alongside zero-lookahead 5-day CSV & JSON audit exports.",
+      "Live local qwen3.5:9b ($0.00/board) pulling bilingual HK + global publishers with 100% programmatic HK$/$ numerical verification & 5-day CSV/JSON exports.",
     ctaText: "Verify Track Record",
     href: "/performance",
     icon: Cpu,
@@ -357,9 +386,11 @@ function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
     "",
     "## Core HK & US Investor Capabilities",
     "- **60-Second Commute Brief:** Unified 08:15 HKT US + HKEX Action / Watch / Ignore triage with J/K/I/R keyboard blitz.",
-    "- **HKEX Board-Lot Sizer & 5% Heat Guard:** Authentic HKEX board-lot rounding (0700.HK 100 sh/lot, 1299.HK 200, 0005.HK 400), ≤ 5% Sleep-Well overnight heat cap, and 1-click Entry / Stop / Target level alerts.",
+    "- **Live Earnings & Dividend Event-Risk Guard (`/`, `/tickers`, `/list`):** Real-time cached Yahoo Finance earnings dates, consensus EPS, dividend countdowns, and 1-click `Halve Risk for Earnings` within 14 days.",
+    "- **HKEX Board-Lot Sizer & 5% Heat Guard + Overnight Gap Stress Test (`/list`):** Multi-Stock Portfolio Ticket Allocator with authentic HKEX board-lot rounding (`100–1,000 sh/lot`), automatic `5.0%` Sleep-Well Heat Cap scaling, `-3%` / `-5%` tail-gap drawdown simulation, and 1-click `Arm Sized Stops`.",
+    "- **Personal Trade Journal & Live Unrealized P&L Coach (`/profile#trade-journal`):** 1-click plan logging from `/tickers` & `/list`, live USD/HKD unrealized P&L tracking, defined-stop discipline score, inline post-trade lessons, and RFC-4180 CSV export.",
     "- **4-Desk Citation-Audited Consensus + Stage-2 Initiation Dossier:** Parallel Supply Chain, Momentum, Value, and Risk desks with dissent capture, click-through SEC/HKEX PageIndex quotes, and 1-click PDF/Markdown tear-sheet export.",
-    "- **Zero-Cost Local Ollama Option + Honest Methodology Disclosure:** Auto-detected local models (`qwen3.5:9b`, $0.00/board) or BYO Gemini/OpenRouter keys, public 5d CSV/JSON audit ledgers, and zero vendor lock-in.",
+    "- **Zero-Cost Local Ollama (`$0.00`) + Bilingual HK/US News & Honest Methodology Disclosure:** Live local `qwen3.5:9b` ($0.00/board) pulling bilingual Hong Kong + global publishers with 100% programmatic `HK$`/`$` claim verification, public 5d CSV/JSON audit ledgers, and zero vendor lock-in.",
     "",
     `## Membership Tiers (${input.currency} · ${cadenceLabel})`,
     "| Tier | Price | Billing | Highlights |",
@@ -919,7 +950,7 @@ export default function PlansPage() {
                     </th>
                     <td className="px-3.5 py-3 tabular-nums text-[var(--al-on-surface-muted)]">
                       <span className="inline-flex items-center gap-1.5">
-                        {!row.isCostRow ? (
+                        {!row.isCostRow && row.manual !== "—" ? (
                           <Minus
                             className="size-3 shrink-0 opacity-60"
                             aria-hidden
@@ -930,7 +961,7 @@ export default function PlansPage() {
                     </td>
                     <td className="px-3.5 py-3 tabular-nums text-[var(--al-on-surface-muted)]">
                       <span className="inline-flex items-center gap-1.5">
-                        {!row.isCostRow ? (
+                        {!row.isCostRow && row.genericAi !== "—" ? (
                           <Minus
                             className="size-3 shrink-0 opacity-60"
                             aria-hidden
@@ -941,7 +972,7 @@ export default function PlansPage() {
                     </td>
                     <td className="px-3.5 py-3 tabular-nums text-[var(--al-on-surface-muted)]">
                       <span className="inline-flex items-center gap-1.5">
-                        {!row.isCostRow ? (
+                        {!row.isCostRow && row.terminal !== "—" ? (
                           <Minus
                             className="size-3 shrink-0 opacity-60"
                             aria-hidden
@@ -1002,7 +1033,7 @@ export default function PlansPage() {
           </span>
         </div>
 
-        <div className="grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
           {HK_US_EDGE_CAPABILITIES.map((cap) => {
             const Icon = cap.icon;
             return (

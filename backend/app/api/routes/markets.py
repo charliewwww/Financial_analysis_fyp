@@ -488,12 +488,28 @@ def _normalize_calendar_payload(
     ex_dividend_date = ex_div_dt.isoformat() if ex_div_dt is not None else None
     dividend_date = div_dt.isoformat() if div_dt is not None else None
 
-    upcoming_div_deltas = [
-        (dt - ref_date).days
-        for dt in (ex_div_dt, div_dt)
-        if dt is not None and dt >= ref_date
-    ]
-    days_to_dividend = min(upcoming_div_deltas) if upcoming_div_deltas else None
+    upcoming_div_candidates: list[tuple[int, int, str, date]] = []
+    if ex_div_dt is not None and ex_div_dt >= ref_date:
+        upcoming_div_candidates.append(
+            ((ex_div_dt - ref_date).days, 0, "Ex-Div", ex_div_dt)
+        )
+    if div_dt is not None and div_dt >= ref_date:
+        upcoming_div_candidates.append(
+            ((div_dt - ref_date).days, 1, "Div", div_dt)
+        )
+
+    days_to_dividend: int | None
+    upcoming_dividend_date: str | None
+    upcoming_dividend_label: str | None
+    if upcoming_div_candidates:
+        days_to_dividend, _, upcoming_dividend_label, upcoming_div_dt = min(
+            upcoming_div_candidates
+        )
+        upcoming_dividend_date = upcoming_div_dt.isoformat()
+    else:
+        days_to_dividend = None
+        upcoming_dividend_date = None
+        upcoming_dividend_label = None
 
     if days_to_earnings is not None and 0 <= days_to_earnings <= 7:
         event_risk_level = "imminent"
@@ -516,6 +532,8 @@ def _normalize_calendar_payload(
         "ex_dividend_date": ex_dividend_date,
         "dividend_date": dividend_date,
         "days_to_dividend": days_to_dividend,
+        "upcoming_dividend_date": upcoming_dividend_date,
+        "upcoming_dividend_label": upcoming_dividend_label,
         "event_risk_level": event_risk_level,
     }
 

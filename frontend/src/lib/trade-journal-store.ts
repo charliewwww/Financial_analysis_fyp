@@ -65,6 +65,12 @@ export interface OpenUnrealizedPnl {
   nearTarget: boolean;
 }
 
+export interface AggregatedOpenPnl {
+  usdPnl: number | null;
+  hkdPnl: number | null;
+  openWithQuoteCount: number;
+}
+
 export interface JournalDisciplineStats {
   total: number;
   /** Active plans currently in "planned" or "open" status. */
@@ -461,6 +467,61 @@ export function computeOpenUnrealizedPnl(
     pnlPct,
     nearStop,
     nearTarget,
+  };
+}
+
+/**
+ * Pure computation of aggregated live unrealized P&L across open trades,
+ * strictly separated by currency ("$" vs "HK$") so USD and HKD are never summed together.
+ */
+export function computeAggregatedOpenPnl(
+  entries: readonly TradeJournalEntry[],
+  livePricesByTicker:
+    | Readonly<Record<string, number>>
+    | ReadonlyMap<string, number>,
+): AggregatedOpenPnl {
+  const normalizedPrices = new Map<string, number>();
+  if (livePricesByTicker instanceof Map) {
+    for (const [ticker, price] of livePricesByTicker.entries()) {
+      if (typeof ticker === "string" && isPositiveFinite(price)) {
+        normalizedPrices.set(normalizeTicker(ticker), price);
+      }
+    }
+  } else if (livePricesByTicker && typeof livePricesByTicker === "object") {
+    for (const [ticker, price] of Object.entries(livePricesByTicker)) {
+      if (isPositiveFinite(price)) {
+        normalizedPrices.set(normalizeTicker(ticker), price);
+      }
+    }
+  }
+
+  let usdSum = 0;
+  let hasUsd = false;
+  let hkdSum = 0;
+  let hasHkd = false;
+  let openWithQuoteCount = 0;
+
+  for (const entry of entries) {
+    if (entry.status !== "open") continue;
+    const sym = normalizeTicker(entry.ticker);
+    const livePrice = normalizedPrices.get(sym);
+    const pnl = computeOpenUnrealizedPnl(entry, livePrice);
+    if (!pnl) continue;
+
+    openWithQuoteCount += 1;
+    if (entry.currencyPrefix === "HK$" || sym.endsWith(".HK")) {
+      hkdSum += pnl.pnlAmount;
+      hasHkd = true;
+    } else {
+      usdSum += pnl.pnlAmount;
+      hasUsd = true;
+    }
+  }
+
+  return {
+    usdPnl: hasUsd ? round2(usdSum) : null,
+    hkdPnl: hasHkd ? round2(hkdSum) : null,
+    openWithQuoteCount,
   };
 }
 

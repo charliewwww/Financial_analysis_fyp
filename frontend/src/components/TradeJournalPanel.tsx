@@ -5,6 +5,8 @@ import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
+  Bell,
+  BellRing,
   BookOpen,
   Compass,
   Download,
@@ -16,8 +18,16 @@ import {
 import { Pill, type PillVariant } from "@/components/primitives";
 import * as api from "@/lib/api";
 import {
+  LEVEL_ALERTS_CHANGE_EVENT,
+  LEVEL_ALERTS_STORAGE_KEY,
+  armTickerPlanAlerts,
+  useLevelAlerts,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
+import {
   buildTradeJournalCsv,
   clearTradeJournal,
+  computeAggregatedOpenPnl,
   computeJournalDisciplineStats,
   computeOpenUnrealizedPnl,
   removeTradeJournalEntry,
@@ -114,6 +124,124 @@ function livePnlPillStyle(pnlAmount: number): React.CSSProperties {
     color: "var(--al-on-surface-muted)",
     borderColor: "var(--al-outline)",
   };
+}
+
+function pnlValueColor(pnlAmount: number): string {
+  if (pnlAmount > 0) return "var(--al-green-fg)";
+  if (pnlAmount < 0) return "var(--al-red-fg)";
+  return "var(--al-on-surface-muted)";
+}
+
+function round2(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function normalizeTicker(ticker: string): string {
+  return ticker.trim().toUpperCase();
+}
+
+function canArmJournalStop(entry: TradeJournalEntry): boolean {
+  return (
+    (entry.status === "planned" || entry.status === "open") &&
+    Number.isFinite(entry.stopPrice) &&
+    entry.stopPrice > 0
+  );
+}
+
+function isShortStopEntry(entry: TradeJournalEntry): boolean {
+  return (
+    entry.direction === "SHORT" ||
+    (Number.isFinite(entry.entryPrice) &&
+      entry.entryPrice > 0 &&
+      entry.stopPrice > entry.entryPrice)
+  );
+}
+
+function isEntryStopArmed(
+  entry: TradeJournalEntry,
+  alerts: readonly LevelAlertRule[],
+): boolean {
+  if (!Number.isFinite(entry.stopPrice) || entry.stopPrice <= 0) return false;
+  const sym = normalizeTicker(entry.ticker);
+  const expectedPrice = round2(entry.stopPrice);
+  const expectedDirection = isShortStopEntry(entry) ? "above" : "below";
+  return alerts.some(
+    (rule) =>
+      normalizeTicker(rule.ticker) === sym &&
+      rule.kind === "stop" &&
+      rule.direction === expectedDirection &&
+      Math.abs(rule.price - expectedPrice) < 0.005,
+  );
+}
+
+/**
+ * Upserts a directional-above hard-stop alert for BEARISH / SHORT journal plans into
+ * the shared level-alerts store so short stops (stop > entry) sync live with AppNav & MobileNav.
+ */
+function upsertShortStopAlert(params: {
+  ticker: string;
+  currencyPrefix: string;
+  stopPrice: number;
+  armedSpot: number;
+}): void {
+  if (typeof window === "undefined") return;
+  const sym = normalizeTicker(params.ticker);
+  if (!sym || !Number.isFinite(params.stopPrice) || params.stopPrice <= 0) {
+    return;
+  }
+
+  const roundedStop = round2(params.stopPrice);
+  const roundedSpot =
+    Number.isFinite(params.armedSpot) && params.armedSpot > 0
+      ? round2(params.armedSpot)
+      : undefined;
+  const prefix =
+    params.currencyPrefix.trim() || (sym.endsWith(".HK") ? "HK$" : "$");
+  const shortStopRule: LevelAlertRule = {
+    id: `${sym}:stop`,
+    ticker: sym,
+    kind: "stop",
+    label: "Short Stop",
+    price: roundedStop,
+    direction: "above",
+    currencyPrefix: prefix,
+    createdAt: new Date().toISOString(),
+    ...(roundedSpot != null ? { armedSpot: roundedSpot } : {}),
+  };
+
+  let existing: LevelAlertRule[] = [];
+  try {
+    const raw = window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(parsed)) {
+      existing = parsed as LevelAlertRule[];
+    }
+  } catch {
+    existing = [];
+  }
+
+  const remaining = existing.filter(
+    (rule) =>
+      !(
+        rule &&
+        typeof rule === "object" &&
+        ((typeof rule.id === "string" && rule.id === `${sym}:stop`) ||
+          (typeof rule.ticker === "string" &&
+            normalizeTicker(rule.ticker) === sym &&
+            rule.kind === "stop"))
+      ),
+  );
+
+  try {
+    window.localStorage.setItem(
+      LEVEL_ALERTS_STORAGE_KEY,
+      JSON.stringify([shortStopRule, ...remaining]),
+    );
+    window.dispatchEvent(new Event(LEVEL_ALERTS_CHANGE_EVENT));
+  } catch {
+    /* ignore storage quota / private mode failures */
+  }
 }
 
 function fmtLoggedDate(iso: string): string {
@@ -228,8 +356,8 @@ function LivePnlBadge({
   return (
     <span
       data-testid={testId}
-      title={`Live quote ${fmtPrice(livePrice, entry.currencyPrefix)}`}
-      className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
+      title={`Live quote ${fmtPrice(livePrice, entry.currencyPrefix)} · after-hours quotes may match entry spot`}
+      className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
       style={livePnlPillStyle(livePnl.pnlAmount)}
     >
       <span>
@@ -237,33 +365,98 @@ function LivePnlBadge({
         {fmtSignedPct(livePnl.pnlPct)})
       </span>
       {livePnl.nearStop ? (
-        <span
-          className="rounded-full border px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide"
-          style={{
-            backgroundColor:
-              "color-mix(in srgb, var(--al-bearish) 16%, var(--al-surface-card))",
-            borderColor:
-              "color-mix(in srgb, var(--al-bearish) 42%, transparent)",
-            color: "var(--al-red-fg)",
-          }}
-        >
-          Near stop
-        </span>
+        <>
+          {" "}
+          <span aria-hidden="true" className="opacity-60">
+            ·
+          </span>{" "}
+          <span
+            className="rounded-full border px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide"
+            style={{
+              backgroundColor:
+                "color-mix(in srgb, var(--al-bearish) 16%, var(--al-surface-card))",
+              borderColor:
+                "color-mix(in srgb, var(--al-bearish) 42%, transparent)",
+              color: "var(--al-red-fg)",
+            }}
+          >
+            Near stop
+          </span>
+        </>
       ) : livePnl.nearTarget ? (
-        <span
-          className="rounded-full border px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide"
-          style={{
-            backgroundColor:
-              "color-mix(in srgb, var(--al-bullish) 14%, var(--al-surface-card))",
-            borderColor:
-              "color-mix(in srgb, var(--al-bullish) 38%, transparent)",
-            color: "var(--al-green-fg)",
-          }}
-        >
-          Near target
-        </span>
+        <>
+          {" "}
+          <span aria-hidden="true" className="opacity-60">
+            ·
+          </span>{" "}
+          <span
+            className="rounded-full border px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide"
+            style={{
+              backgroundColor:
+                "color-mix(in srgb, var(--al-bullish) 14%, var(--al-surface-card))",
+              borderColor:
+                "color-mix(in srgb, var(--al-bullish) 38%, transparent)",
+              color: "var(--al-green-fg)",
+            }}
+          >
+            Near target
+          </span>
+        </>
       ) : null}
     </span>
+  );
+}
+
+function JournalArmStopButton({
+  entry,
+  isArmed,
+  testId,
+  onArm,
+}: {
+  entry: TradeJournalEntry;
+  isArmed: boolean;
+  testId: string;
+  onArm: () => void;
+}) {
+  const directionLabel = isShortStopEntry(entry) ? "above" : "below";
+  const formattedStop = fmtPrice(entry.stopPrice, entry.currencyPrefix);
+
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      data-armed={isArmed ? "true" : "false"}
+      aria-pressed={isArmed}
+      onClick={onArm}
+      title={
+        isArmed
+          ? `Hard stop alert armed at ${formattedStop} (${directionLabel})`
+          : `Arm hard stop alert at ${formattedStop} (${directionLabel})`
+      }
+      className="al-chip-btn h-7 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+      style={
+        isArmed
+          ? {
+              borderColor: "var(--al-gold)",
+              backgroundColor:
+                "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+              color: "var(--al-gold)",
+            }
+          : undefined
+      }
+    >
+      {isArmed ? (
+        <>
+          <BellRing className="size-3 shrink-0" aria-hidden="true" />
+          <span>Stop Armed</span>
+        </>
+      ) : (
+        <>
+          <Bell className="size-3 shrink-0" aria-hidden="true" />
+          <span>Arm Stop</span>
+        </>
+      )}
+    </button>
   );
 }
 
@@ -345,6 +538,7 @@ function JournalLessonInput({
 
 export function TradeJournalPanel() {
   const entries = useTradeJournal();
+  const levelAlerts = useLevelAlerts();
   const [filter, setFilter] = useState<JournalFilter>("all");
   const [livePricesByTicker, setLivePricesByTicker] = useState<
     ReadonlyMap<string, number>
@@ -416,6 +610,11 @@ export function TradeJournalPanel() {
     [entries],
   );
 
+  const aggregatedOpenPnl = useMemo(
+    () => computeAggregatedOpenPnl(entries, livePricesByTicker),
+    [entries, livePricesByTicker],
+  );
+
   const counts = useMemo(() => {
     let active = 0;
     let closed = 0;
@@ -450,6 +649,42 @@ export function TradeJournalPanel() {
 
   function handleStatusChange(id: string, value: string) {
     updateTradeJournalStatus(id, value as TradeJournalStatus);
+  }
+
+  function handleArmEntryStop(entry: TradeJournalEntry) {
+    if (!canArmJournalStop(entry)) return;
+    const sym = normalizeTicker(entry.ticker);
+    const prefix =
+      entry.currencyPrefix.trim() || (sym.endsWith(".HK") ? "HK$" : "$");
+
+    if (isShortStopEntry(entry)) {
+      upsertShortStopAlert({
+        ticker: sym,
+        currencyPrefix: prefix,
+        stopPrice: entry.stopPrice,
+        armedSpot: entry.entryPrice,
+      });
+      return;
+    }
+
+    const existingForTicker = levelAlerts.filter(
+      (rule) => normalizeTicker(rule.ticker) === sym,
+    );
+    const existingEntry = existingForTicker.find(
+      (rule) => rule.kind === "entry",
+    );
+    const existingTarget = existingForTicker.find(
+      (rule) => rule.kind === "target",
+    );
+    armTickerPlanAlerts({
+      ticker: sym,
+      currencyPrefix: prefix,
+      entryPrice: existingEntry?.price ?? 0,
+      entryLabel: existingEntry?.label,
+      stopPrice: entry.stopPrice,
+      targetPrice: existingTarget?.price ?? 0,
+      armedSpot: entry.entryPrice,
+    });
   }
 
   const filterOptions: ReadonlyArray<{
@@ -606,6 +841,63 @@ export function TradeJournalPanel() {
               : "Mark closed outcomes"}
           </div>
         </div>
+
+        {aggregatedOpenPnl.openWithQuoteCount > 0 ? (
+          <div
+            data-testid="journal-open-pnl-summary"
+            className="col-span-2 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-2 text-xs lg:col-span-4"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono tabular-nums">
+              <span
+                className="font-sans text-[11px] font-semibold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Open P&amp;L:
+              </span>{" "}
+              {aggregatedOpenPnl.usdPnl != null ? (
+                <span
+                  data-testid="journal-open-pnl-usd"
+                  className="font-bold"
+                  style={{ color: pnlValueColor(aggregatedOpenPnl.usdPnl) }}
+                >
+                  {fmtSignedMoney(aggregatedOpenPnl.usdPnl, "$")}
+                </span>
+              ) : null}
+              {aggregatedOpenPnl.usdPnl != null &&
+              aggregatedOpenPnl.hkdPnl != null ? (
+                <>
+                  {" "}
+                  <span
+                    aria-hidden="true"
+                    className="opacity-60"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    ·
+                  </span>{" "}
+                </>
+              ) : null}
+              {aggregatedOpenPnl.hkdPnl != null ? (
+                <span
+                  data-testid="journal-open-pnl-hkd"
+                  className="font-bold"
+                  style={{ color: pnlValueColor(aggregatedOpenPnl.hkdPnl) }}
+                >
+                  {fmtSignedMoney(aggregatedOpenPnl.hkdPnl, "HK$")}
+                </span>
+              ) : null}
+            </div>{" "}
+            <span
+              className="text-[11px] tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {aggregatedOpenPnl.openWithQuoteCount}{" "}
+              {aggregatedOpenPnl.openWithQuoteCount === 1
+                ? "open trade"
+                : "open trades"}{" "}
+              · live quotes
+            </span>
+          </div>
+        ) : null}
       </div>
 
       {/* Filter Pills */}
@@ -691,6 +983,10 @@ export function TradeJournalPanel() {
             {filteredEntries.map((entry) => {
               const livePrice = livePricesByTicker.get(entry.ticker);
               const livePnl = computeOpenUnrealizedPnl(entry, livePrice);
+              const showArmStop = canArmJournalStop(entry);
+              const stopArmed = showArmStop
+                ? isEntryStopArmed(entry, levelAlerts)
+                : false;
 
               return (
                 <article
@@ -827,28 +1123,38 @@ export function TradeJournalPanel() {
                     ariaLabel={`Mobile post-trade lesson for ${entry.ticker}`}
                   />
 
-                  <div className="flex min-w-0 items-center justify-between gap-2 pt-0.5">
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 pt-0.5">
                     <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
                       {entry.plannedRr != null
                         ? `Planned ${entry.plannedRr.toFixed(1)}:1 R`
                         : "Planned R:R —"}
                     </span>
-                    <select
-                      data-testid={`journal-mobile-status-select-${entry.id}`}
-                      aria-label={`Mobile status for ${entry.ticker}`}
-                      value={entry.status}
-                      onChange={(event) =>
-                        handleStatusChange(entry.id, event.target.value)
-                      }
-                      style={statusSelectStyle(entry.status)}
-                      className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
-                    >
-                      {STATUS_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
+                      {showArmStop ? (
+                        <JournalArmStopButton
+                          entry={entry}
+                          isArmed={stopArmed}
+                          testId={`journal-mobile-arm-stop-btn-${entry.id}`}
+                          onArm={() => handleArmEntryStop(entry)}
+                        />
+                      ) : null}
+                      <select
+                        data-testid={`journal-mobile-status-select-${entry.id}`}
+                        aria-label={`Mobile status for ${entry.ticker}`}
+                        value={entry.status}
+                        onChange={(event) =>
+                          handleStatusChange(entry.id, event.target.value)
+                        }
+                        style={statusSelectStyle(entry.status)}
+                        className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
+                      >
+                        {STATUS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </article>
               );
@@ -886,6 +1192,10 @@ export function TradeJournalPanel() {
                 {filteredEntries.map((entry) => {
                   const livePrice = livePricesByTicker.get(entry.ticker);
                   const livePnl = computeOpenUnrealizedPnl(entry, livePrice);
+                  const showArmStop = canArmJournalStop(entry);
+                  const stopArmed = showArmStop
+                    ? isEntryStopArmed(entry, levelAlerts)
+                    : false;
 
                   return (
                     <tr
@@ -1022,22 +1332,32 @@ export function TradeJournalPanel() {
 
                       {/* Status */}
                       <td className="px-3 py-3">
-                        <select
-                          data-testid={`journal-status-select-${entry.id}`}
-                          aria-label={`Status for ${entry.ticker}`}
-                          value={entry.status}
-                          onChange={(event) =>
-                            handleStatusChange(entry.id, event.target.value)
-                          }
-                          style={statusSelectStyle(entry.status)}
-                          className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
-                        >
-                          {STATUS_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="flex flex-col items-start gap-1.5">
+                          <select
+                            data-testid={`journal-status-select-${entry.id}`}
+                            aria-label={`Status for ${entry.ticker}`}
+                            value={entry.status}
+                            onChange={(event) =>
+                              handleStatusChange(entry.id, event.target.value)
+                            }
+                            style={statusSelectStyle(entry.status)}
+                            className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
+                          >
+                            {STATUS_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          {showArmStop ? (
+                            <JournalArmStopButton
+                              entry={entry}
+                              isArmed={stopArmed}
+                              testId={`journal-arm-stop-btn-${entry.id}`}
+                              onArm={() => handleArmEntryStop(entry)}
+                            />
+                          ) : null}
+                        </div>
                       </td>
 
                       {/* Remove */}

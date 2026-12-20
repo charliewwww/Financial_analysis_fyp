@@ -8,6 +8,9 @@ import {
   Archive,
   ArrowLeftRight,
   ArrowUpRight,
+  BookOpen,
+  Calculator,
+  CalendarClock,
   ClipboardCheck,
   Clock,
   Coins,
@@ -48,7 +51,13 @@ export interface CommandPaletteProps {
   className?: string;
 }
 
-type CommandGroupId = "recent" | "compare" | "workspaces" | "tickers" | "actions";
+type CommandGroupId =
+  | "recent"
+  | "compare"
+  | "workflows"
+  | "workspaces"
+  | "tickers"
+  | "actions";
 type PaletteActionId = "switch-market" | "toggle-theme";
 
 export const RECENT_CMDK_STORAGE_KEY = "marketpulse-recent-cmdk";
@@ -433,15 +442,131 @@ const WORKSPACE_ITEMS: Omit<LinkCommandItem, "kind">[] = [
   },
 ];
 
+export interface WorkflowShortcutDef {
+  id: string;
+  label: string;
+  subtitle: string;
+  badge: string;
+  href: string;
+  keywords: string[];
+  icon: LucideIcon;
+}
+
+const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
+  {
+    id: "workflow-trade-journal",
+    label: "Trade Journal · 交易日記",
+    subtitle: "Recorded entries, realized P&L & post-trade lessons · 交易紀錄與持倉覆盤",
+    badge: "Journal",
+    href: "/profile#trade-journal",
+    keywords: [
+      "journal",
+      "trade journal",
+      "trade",
+      "pnl",
+      "p&l",
+      "lessons",
+      "日記",
+      "交易日記",
+      "交易紀錄",
+      "持倉",
+    ],
+    icon: BookOpen,
+  },
+  {
+    id: "workflow-ticket-allocator",
+    label: "Portfolio Ticket Allocator · 倉位計算",
+    subtitle: "Position sizing, board lots, portfolio heat & gap shock stress test",
+    badge: "Sizing",
+    href: "/list",
+    keywords: [
+      "allocator",
+      "position size",
+      "board lot",
+      "heat",
+      "gap shock",
+      "stress test",
+      "sizing",
+      "portfolio",
+      "倉位",
+      "一手",
+      "風險",
+    ],
+    icon: Calculator,
+  },
+  {
+    id: "workflow-upcoming-catalysts",
+    label: "Upcoming Catalysts & Commute Brief · 業績日曆",
+    subtitle: "Earnings countdowns, ex-dividend watch & morning commute brief",
+    badge: "Catalysts",
+    href: "/#commute-brief",
+    keywords: [
+      "earnings",
+      "dividend",
+      "catalyst",
+      "catalysts",
+      "commute",
+      "morning brief",
+      "業績",
+      "派息",
+      "日曆",
+    ],
+    icon: CalendarClock,
+  },
+  {
+    id: "workflow-sector-rotation",
+    label: "Sector Rotation · 板塊輪動",
+    subtitle: "Cap-weighted breadth, sector leaders & laggards rotation",
+    badge: "Rotation",
+    href: "/sectors",
+    keywords: [
+      "sector",
+      "sectors",
+      "rotation",
+      "leader",
+      "laggard",
+      "板塊",
+      "輪動",
+    ],
+    icon: PieChart,
+  },
+  {
+    id: "workflow-supply-chain-shocks",
+    label: "Supply-Chain Shocks · 供應鏈衝擊",
+    subtitle: "Component bottlenecks, tariff ripple effects & supply shock exposure",
+    badge: "Shocks",
+    href: "/supply-chain",
+    keywords: [
+      "supply chain",
+      "supply-chain",
+      "shock",
+      "shocks",
+      "bottleneck",
+      "tariff",
+      "供應鏈",
+      "衝擊",
+    ],
+    icon: Workflow,
+  },
+];
+
 const GROUP_LABELS: Record<CommandGroupId, string> = {
   recent: "Recent",
   compare: "Head-to-Head Compare",
+  workflows: "Workflows",
   workspaces: "Workspaces",
   tickers: "Quick Tickers (US & HKEX)",
   actions: "Quick Actions",
 };
 
-const GROUP_ORDER: CommandGroupId[] = ["recent", "compare", "workspaces", "tickers", "actions"];
+const GROUP_ORDER: CommandGroupId[] = [
+  "recent",
+  "compare",
+  "workflows",
+  "workspaces",
+  "tickers",
+  "actions",
+];
 
 const TICKER_PATTERN = /^[A-Z0-9]{1,6}(?:\.[A-Z]{1,3})?$/;
 
@@ -1091,8 +1216,24 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       return [...recentCommandItems, ...baseMatched];
     }
 
+    const workflowMatches: LinkCommandItem[] = WORKFLOW_SHORTCUT_ITEMS.map((item) => ({
+      ...item,
+      kind: "link" as const,
+      group: "workflows" as const,
+    })).filter((item) => matchesQuery(item, normalized));
+    const workflowHrefs = new Set(workflowMatches.map((item) => item.href));
+
+    const dedupedBaseMatched = baseMatched.filter(
+      (item) =>
+        !(
+          item.kind === "link" &&
+          item.group === "actions" &&
+          workflowHrefs.has(item.href)
+        ),
+    );
+
     const existingTickers = new Set(
-      baseMatched
+      dedupedBaseMatched
         .map((item) => item.tickerSymbol)
         .filter((sym): sym is string => Boolean(sym)),
     );
@@ -1102,10 +1243,12 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         matchesExtendedTickerAlias(def, normalized),
     ).map(tickerDefToCommandItem);
 
-    const matched = [...baseMatched, ...extendedTickerMatches].sort((a, b) => {
-      if (a.group !== b.group) return 0;
-      return matchPriorityScore(a, normalized) - matchPriorityScore(b, normalized);
-    });
+    const matched = [...workflowMatches, ...dedupedBaseMatched, ...extendedTickerMatches].sort(
+      (a, b) => {
+        if (a.group !== b.group) return 0;
+        return matchPriorityScore(a, normalized) - matchPriorityScore(b, normalized);
+      },
+    );
 
     const pairQuery = parsePairCompareQuery(query);
     if (pairQuery) {

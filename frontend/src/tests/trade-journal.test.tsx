@@ -40,9 +40,15 @@ import * as api from "@/lib/api";
 import type { MarketCatalystItem } from "@/lib/api";
 import { MarketProvider } from "@/lib/market-context";
 import {
+  LEVEL_ALERTS_STORAGE_KEY,
+  clearAllLevelAlerts,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
+import {
   addTradeJournalEntry,
   buildTradeJournalCsv,
   clearTradeJournal,
+  computeAggregatedOpenPnl,
   computeJournalDisciplineStats,
   computeOpenUnrealizedPnl,
   readTradeJournal,
@@ -110,6 +116,7 @@ function renderPlanner(overrides: Partial<TradeDisciplinePlannerProps> = {}) {
 beforeEach(() => {
   window.localStorage.clear();
   clearTradeJournal();
+  clearAllLevelAlerts();
   clearPlannerCatalystCache();
   vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
     as_of: "2026-12-20T00:00:00Z",
@@ -128,6 +135,7 @@ afterEach(() => {
   vi.useRealTimers();
   window.localStorage.clear();
   clearTradeJournal();
+  clearAllLevelAlerts();
   clearPlannerCatalystCache();
   vi.clearAllMocks();
 });
@@ -567,6 +575,174 @@ describe("trade-journal-store (CRUD, KPI stats & RFC-4180 CSV)", () => {
     } finally {
       window.removeEventListener(TRADE_JOURNAL_CHANGE_EVENT, onChange);
     }
+  });
+
+  it("computes aggregated open unrealized P&L strictly separated by USD vs HKD and ignores non-open trades", () => {
+    const entries: TradeJournalEntry[] = [
+      {
+        id: "agg-nvda",
+        createdAt: "2026-12-20T10:00:00Z",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 140,
+        stopPrice: 130,
+        targetPrice: 160,
+        plannedRr: 2,
+        shares: 40,
+        lots: null,
+        lotSize: null,
+        notional: 5600,
+        riskAmount: 400,
+        riskPct: 1,
+        note: "Open USD long",
+        status: "open",
+      },
+      {
+        id: "agg-hk",
+        createdAt: "2026-12-20T10:05:00Z",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 500,
+        stopPrice: 495,
+        targetPrice: 525,
+        plannedRr: 5,
+        shares: 200,
+        lots: 2,
+        lotSize: 100,
+        notional: 100000,
+        riskAmount: 1000,
+        riskPct: 0.5,
+        note: "Open HKEX 2-lot",
+        status: "open",
+      },
+      {
+        id: "agg-planned",
+        createdAt: "2026-12-20T10:10:00Z",
+        ticker: "AAPL",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 200,
+        stopPrice: 190,
+        targetPrice: 220,
+        plannedRr: 2,
+        shares: 50,
+        lots: null,
+        lotSize: null,
+        notional: 10000,
+        riskAmount: 500,
+        riskPct: 1,
+        note: "Planned — must be ignored",
+        status: "planned",
+      },
+      {
+        id: "agg-closed",
+        createdAt: "2026-12-20T10:15:00Z",
+        ticker: "MSFT",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 400,
+        stopPrice: 380,
+        targetPrice: 440,
+        plannedRr: 2,
+        shares: 10,
+        lots: null,
+        lotSize: null,
+        notional: 4000,
+        riskAmount: 200,
+        riskPct: 1,
+        note: "Closed — must be ignored",
+        status: "hit_target",
+      },
+      {
+        id: "agg-missing-quote",
+        createdAt: "2026-12-20T10:20:00Z",
+        ticker: "9988.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 100,
+        stopPrice: 92,
+        targetPrice: 116,
+        plannedRr: 2,
+        shares: 100,
+        lots: 1,
+        lotSize: 100,
+        notional: 10000,
+        riskAmount: 800,
+        riskPct: 1,
+        note: "Open without quote",
+        status: "open",
+      },
+    ];
+
+    // NVDA: (148 - 140) * 40 = +$320.00; 0700.HK: (497 - 500) * 200 = -HK$600.00
+    expect(
+      computeAggregatedOpenPnl(entries, {
+        NVDA: 148,
+        "0700.HK": 497,
+        AAPL: 250,
+        MSFT: 500,
+      }),
+    ).toEqual({
+      usdPnl: 320,
+      hkdPnl: -600,
+      openWithQuoteCount: 2,
+    });
+
+    // Adding a second open USD SHORT trade sums ONLY into usdPnl (never into hkdPnl)
+    const withShortUsd: TradeJournalEntry[] = [
+      ...entries,
+      {
+        id: "agg-short-tsla",
+        createdAt: "2026-12-20T10:25:00Z",
+        ticker: "TSLA",
+        currencyPrefix: "$",
+        direction: "SHORT",
+        stance: "BEARISH",
+        entryPrice: 200,
+        stopPrice: 210,
+        targetPrice: 180,
+        plannedRr: 2,
+        shares: 20,
+        lots: null,
+        lotSize: null,
+        notional: 4000,
+        riskAmount: 200,
+        riskPct: 1,
+        note: "Open SHORT",
+        status: "open",
+      },
+    ];
+    // TSLA SHORT: (200 - 190) * 20 = +$200 -> USD total = +$520, HKD stays -HK$600
+    expect(
+      computeAggregatedOpenPnl(withShortUsd, {
+        NVDA: 148,
+        TSLA: 190,
+        "0700.HK": 497,
+      }),
+    ).toEqual({
+      usdPnl: 520,
+      hkdPnl: -600,
+      openWithQuoteCount: 3,
+    });
+
+    // Empty / non-open / missing quotes -> nulls & 0 count
+    expect(computeAggregatedOpenPnl([], { NVDA: 148 })).toEqual({
+      usdPnl: null,
+      hkdPnl: null,
+      openWithQuoteCount: 0,
+    });
+    expect(computeAggregatedOpenPnl(entries, { AAPL: 250 })).toEqual({
+      usdPnl: null,
+      hkdPnl: null,
+      openWithQuoteCount: 0,
+    });
   });
 });
 
@@ -1048,6 +1224,315 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
     expect(buildTradeJournalCsv(readTradeJournal())).toContain(
       "Waited for 20d SMA pullback before adding size",
     );
+  });
+
+  it("renders clean separator before Near stop, quote-freshness tooltip, and currency-separated journal-open-pnl-summary", async () => {
+    addTradeJournalEntry({
+      id: "qa-nvda",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 140,
+      stopPrice: 130,
+      targetPrice: 160,
+      plannedRr: 2,
+      shares: 40,
+      lots: null,
+      lotSize: null,
+      notional: 5600,
+      riskAmount: 400,
+      riskPct: 1,
+      note: "Open USD trade",
+      status: "open",
+    });
+
+    addTradeJournalEntry({
+      id: "qa-hk-flat",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 341,
+      stopPrice: 336,
+      targetPrice: 365,
+      plannedRr: 4.8,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 34100,
+      riskAmount: 500,
+      riskPct: 0.5,
+      note: "After-hours flat quote near stop",
+      status: "open",
+    });
+
+    addTradeJournalEntry({
+      id: "qa-hk-loss",
+      ticker: "9988.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 100,
+      stopPrice: 94,
+      targetPrice: 112,
+      plannedRr: 2,
+      shares: 200,
+      lots: 2,
+      lotSize: 100,
+      notional: 20000,
+      riskAmount: 1200,
+      riskPct: 0.5,
+      note: "Open HKEX pullback",
+      status: "open",
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+      if (market === "hk") {
+        return {
+          market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+          scanned_at: 1766200000,
+          count: 2,
+          rows: [
+            {
+              ticker: "0700.HK",
+              sectors: ["hk_tech"],
+              price: 341, // 0.0% P&L and within 2% of 336 stop -> Near stop
+              change_1d_pct: 0,
+              change_1w_pct: 0,
+              volume: 10000000,
+              error: null,
+            },
+            {
+              ticker: "9988.HK",
+              sectors: ["hk_tech"],
+              price: 97, // -HK$600.00
+              change_1d_pct: -1.5,
+              change_1w_pct: -2.0,
+              volume: 14000000,
+              error: null,
+            },
+          ],
+        };
+      }
+      return {
+        market: { id: "us", name: "US Equities", currency: "USD" },
+        scanned_at: 1766200000,
+        count: 1,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["ai_semiconductors"],
+            price: 148, // +$320.00
+            change_1d_pct: 2.1,
+            change_1w_pct: 5.4,
+            volume: 45000000,
+            error: null,
+          },
+        ],
+      };
+    });
+
+    render(<TradeJournalPanel />);
+
+    // Clean separator & spacing before Near stop (no concatenated "0.0%)Near stop")
+    const flatHkBadge = await screen.findByTestId("journal-live-pnl-0700.HK");
+    expect(flatHkBadge.textContent).toBe("Live HK$0.00 (0.0%) · Near stop");
+    expect(flatHkBadge.textContent).not.toContain("0.0%)Near stop");
+    expect(flatHkBadge).toHaveAttribute(
+      "title",
+      "Live quote HK$341.00 · after-hours quotes may match entry spot",
+    );
+
+    const mobileFlatHkBadge = screen.getByTestId(
+      "journal-mobile-live-pnl-0700.HK",
+    );
+    expect(mobileFlatHkBadge.textContent).toBe(
+      "Live HK$0.00 (0.0%) · Near stop",
+    );
+    expect(mobileFlatHkBadge).toHaveAttribute(
+      "title",
+      "Live quote HK$341.00 · after-hours quotes may match entry spot",
+    );
+
+    // Aggregated open unrealized P&L KPI summary keeps USD (+$320.00) & HKD (-HK$600.00) separate
+    const summary = await screen.findByTestId("journal-open-pnl-summary");
+    expect(summary).toHaveTextContent("Open P&L: +$320.00 · -HK$600.00");
+    expect(summary).toHaveTextContent("3 open trades");
+    expect(screen.getByTestId("journal-open-pnl-usd")).toHaveTextContent(
+      "+$320.00",
+    );
+    expect(screen.getByTestId("journal-open-pnl-hkd")).toHaveTextContent(
+      "-HK$600.00",
+    );
+  });
+
+  it("arms directional LONG (below) and SHORT (above) stops from Planned/Open journal rows, hides on closed rows, and resets when alerts clear", async () => {
+    addTradeJournalEntry({
+      id: "arm-long",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 140,
+      stopPrice: 130,
+      targetPrice: 160,
+      plannedRr: 2,
+      shares: 40,
+      lots: null,
+      lotSize: null,
+      notional: 5600,
+      riskAmount: 400,
+      riskPct: 1,
+      note: "Open long setup",
+      status: "open",
+    });
+
+    addTradeJournalEntry({
+      id: "arm-short",
+      ticker: "TSLA",
+      currencyPrefix: "$",
+      direction: "SHORT",
+      stance: "BEARISH",
+      entryPrice: 200,
+      stopPrice: 210,
+      targetPrice: 180,
+      plannedRr: 2,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 250,
+      riskPct: 1,
+      note: "Planned bearish breakdown",
+      status: "planned",
+    });
+
+    addTradeJournalEntry({
+      id: "arm-closed",
+      ticker: "AAPL",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 220,
+      stopPrice: 210,
+      targetPrice: 240,
+      plannedRr: 2,
+      shares: 15,
+      lots: null,
+      lotSize: null,
+      notional: 3300,
+      riskAmount: 150,
+      riskPct: 0.6,
+      note: "Already hit target",
+      status: "hit_target",
+    });
+
+    addTradeJournalEntry({
+      id: "arm-skipped",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "NEUTRAL",
+      entryPrice: 520,
+      stopPrice: 495,
+      targetPrice: 570,
+      plannedRr: 2,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 52000,
+      riskAmount: 2500,
+      riskPct: 1,
+      note: "Skipped",
+      status: "skipped",
+    });
+
+    render(<TradeJournalPanel />);
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+    });
+
+    // Closed & skipped rows omit Arm Stop cleanly (desktop & mobile)
+    expect(
+      screen.queryByTestId("journal-arm-stop-btn-arm-closed"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("journal-mobile-arm-stop-btn-arm-closed"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("journal-arm-stop-btn-arm-skipped"),
+    ).not.toBeInTheDocument();
+
+    // Open LONG & Planned SHORT rows render Arm Stop buttons on desktop & mobile
+    const longBtn = screen.getByTestId("journal-arm-stop-btn-arm-long");
+    const longMobileBtn = screen.getByTestId(
+      "journal-mobile-arm-stop-btn-arm-long",
+    );
+    const shortBtn = screen.getByTestId("journal-arm-stop-btn-arm-short");
+    const shortMobileBtn = screen.getByTestId(
+      "journal-mobile-arm-stop-btn-arm-short",
+    );
+
+    expect(longBtn).toHaveTextContent("Arm Stop");
+    expect(longBtn).toHaveAttribute("data-armed", "false");
+    expect(longMobileBtn).toHaveTextContent("Arm Stop");
+    expect(shortBtn).toHaveTextContent("Arm Stop");
+    expect(shortBtn).toHaveAttribute("data-armed", "false");
+    expect(shortMobileBtn).toHaveTextContent("Arm Stop");
+
+    // 1. Click Arm Stop on LONG (NVDA) -> arms direction: "below" with armedSpot: 140
+    fireEvent.click(longBtn);
+
+    expect(longBtn).toHaveTextContent("Stop Armed");
+    expect(longBtn).toHaveAttribute("data-armed", "true");
+    expect(longMobileBtn).toHaveTextContent("Stop Armed");
+    expect(longMobileBtn).toHaveAttribute("data-armed", "true");
+
+    // 2. Click Arm Stop on SHORT (TSLA) -> arms direction: "above" with armedSpot: 200
+    fireEvent.click(shortBtn);
+
+    expect(shortBtn).toHaveTextContent("Stop Armed");
+    expect(shortBtn).toHaveAttribute("data-armed", "true");
+    expect(shortMobileBtn).toHaveTextContent("Stop Armed");
+    expect(shortMobileBtn).toHaveAttribute("data-armed", "true");
+
+    const storedAlerts = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(storedAlerts).toHaveLength(2);
+    expect(storedAlerts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "NVDA:stop",
+          ticker: "NVDA",
+          kind: "stop",
+          direction: "below",
+          price: 130,
+          armedSpot: 140,
+          currencyPrefix: "$",
+        }),
+        expect.objectContaining({
+          id: "TSLA:stop",
+          ticker: "TSLA",
+          kind: "stop",
+          direction: "above",
+          price: 210,
+          armedSpot: 200,
+          currencyPrefix: "$",
+        }),
+      ]),
+    );
+
+    // 3. Clearing alerts resets buttons cleanly back to Arm Stop
+    act(() => {
+      clearAllLevelAlerts();
+    });
+
+    expect(longBtn).toHaveTextContent("Arm Stop");
+    expect(longBtn).toHaveAttribute("data-armed", "false");
+    expect(shortBtn).toHaveTextContent("Arm Stop");
+    expect(shortBtn).toHaveAttribute("data-armed", "false");
   });
 });
 

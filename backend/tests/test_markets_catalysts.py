@@ -29,6 +29,8 @@ EXPECTED_ITEM_KEYS = {
     "ex_dividend_date",
     "dividend_date",
     "days_to_dividend",
+    "upcoming_dividend_date",
+    "upcoming_dividend_label",
     "event_risk_level",
 }
 
@@ -90,6 +92,8 @@ class TestNormalizeCalendarPayload:
         assert item["ex_dividend_date"] == "2026-12-22"
         assert item["dividend_date"] == "2027-01-05"
         assert item["days_to_dividend"] == 2
+        assert item["upcoming_dividend_date"] == "2026-12-22"
+        assert item["upcoming_dividend_label"] == "Ex-Div"
         # Imminent earnings takes precedence over dividend_soon
         assert item["event_risk_level"] == "imminent"
 
@@ -109,6 +113,8 @@ class TestNormalizeCalendarPayload:
         assert item["days_to_earnings"] == 14
         assert item["is_earnings_estimate"] is True
         assert item["days_to_dividend"] is None
+        assert item["upcoming_dividend_date"] is None
+        assert item["upcoming_dividend_label"] is None
         assert item["event_risk_level"] == "approaching"
 
     def test_dividend_soon_nvda_scenario(self):
@@ -137,6 +143,8 @@ class TestNormalizeCalendarPayload:
             "ex_dividend_date": "2026-12-02",
             "dividend_date": "2026-12-23",
             "days_to_dividend": 3,
+            "upcoming_dividend_date": "2026-12-23",
+            "upcoming_dividend_label": "Div",
             "event_risk_level": "dividend_soon",
         }
 
@@ -160,6 +168,8 @@ class TestNormalizeCalendarPayload:
         assert item["ex_dividend_date"] == "2026-05-18"
         assert item["dividend_date"] is None
         assert item["days_to_dividend"] is None
+        assert item["upcoming_dividend_date"] is None
+        assert item["upcoming_dividend_label"] is None
         assert item["event_risk_level"] == "clear"
 
     def test_none_calendar_graceful_fallback(self):
@@ -178,6 +188,8 @@ class TestNormalizeCalendarPayload:
             "ex_dividend_date": None,
             "dividend_date": None,
             "days_to_dividend": None,
+            "upcoming_dividend_date": None,
+            "upcoming_dividend_label": None,
             "event_risk_level": "clear",
         }
 
@@ -210,6 +222,64 @@ class TestNormalizeCalendarPayload:
         assert item["earnings_date"] == "2026-12-27"
         assert item["days_to_earnings"] == 7
         assert item["event_risk_level"] == "imminent"
+
+    def test_upcoming_dividend_picks_earlier_dividend_date_over_later_ex_div(self):
+        today = date(2026, 12, 20)
+        cal = {
+            "Ex-Dividend Date": date(2027, 3, 2),
+            "Dividend Date": date(2026, 12, 24),
+        }
+        item = _normalize_calendar_payload("AAPL", cal, today=today)
+
+        assert item["ex_dividend_date"] == "2027-03-02"
+        assert item["dividend_date"] == "2026-12-24"
+        assert item["days_to_dividend"] == 4
+        assert item["upcoming_dividend_date"] == "2026-12-24"
+        assert item["upcoming_dividend_label"] == "Div"
+        assert item["event_risk_level"] == "dividend_soon"
+
+    def test_upcoming_dividend_same_day_tie_prefers_ex_div(self):
+        today = date(2026, 12, 20)
+        cal = {
+            "Ex-Dividend Date": date(2026, 12, 20),
+            "Dividend Date": date(2026, 12, 20),
+        }
+        item = _normalize_calendar_payload("0005.HK", cal, today=today)
+
+        assert item["days_to_dividend"] == 0
+        assert item["upcoming_dividend_date"] == "2026-12-20"
+        assert item["upcoming_dividend_label"] == "Ex-Div"
+        assert item["event_risk_level"] == "dividend_soon"
+
+    def test_upcoming_dividend_only_ex_div_upcoming_ignores_past_div_date(self):
+        today = date(2026, 12, 20)
+        cal = {
+            "Ex-Dividend Date": date(2026, 12, 25),
+            "Dividend Date": date(2026, 10, 15),
+        }
+        item = _normalize_calendar_payload("1299.HK", cal, today=today)
+
+        assert item["ex_dividend_date"] == "2026-12-25"
+        assert item["dividend_date"] == "2026-10-15"
+        assert item["days_to_dividend"] == 5
+        assert item["upcoming_dividend_date"] == "2026-12-25"
+        assert item["upcoming_dividend_label"] == "Ex-Div"
+        assert item["event_risk_level"] == "dividend_soon"
+
+    def test_upcoming_dividend_none_when_both_dates_in_past(self):
+        today = date(2026, 12, 20)
+        cal = {
+            "Ex-Dividend Date": date(2026, 9, 10),
+            "Dividend Date": date(2026, 10, 1),
+        }
+        item = _normalize_calendar_payload("META", cal, today=today)
+
+        assert item["ex_dividend_date"] == "2026-09-10"
+        assert item["dividend_date"] == "2026-10-01"
+        assert item["days_to_dividend"] is None
+        assert item["upcoming_dividend_date"] is None
+        assert item["upcoming_dividend_label"] is None
+        assert item["event_risk_level"] == "clear"
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -316,15 +386,21 @@ class TestMarketsCatalystsEndpoint:
         nvda, tencent, msft = body["items"]
         assert nvda["days_to_earnings"] == 66
         assert nvda["days_to_dividend"] == 3
+        assert nvda["upcoming_dividend_date"] == (today + timedelta(days=3)).isoformat()
+        assert nvda["upcoming_dividend_label"] == "Div"
         assert nvda["event_risk_level"] == "dividend_soon"
         assert nvda["eps_estimate_avg"] == 2.87
 
         assert tencent["days_to_earnings"] == 87
         assert tencent["days_to_dividend"] is None
+        assert tencent["upcoming_dividend_date"] is None
+        assert tencent["upcoming_dividend_label"] is None
         assert tencent["event_risk_level"] == "clear"
 
         assert msft["days_to_earnings"] == 4
         assert msft["is_earnings_estimate"] is False
+        assert msft["upcoming_dividend_date"] is None
+        assert msft["upcoming_dividend_label"] is None
         assert msft["event_risk_level"] == "imminent"
 
         assert sorted(calls) == ["0700.HK", "MSFT", "NVDA"]
@@ -447,6 +523,8 @@ class TestMarketsCatalystsEndpoint:
             "ex_dividend_date": None,
             "dividend_date": None,
             "days_to_dividend": None,
+            "upcoming_dividend_date": None,
+            "upcoming_dividend_label": None,
             "event_risk_level": "clear",
         }
 

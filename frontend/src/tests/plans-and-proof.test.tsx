@@ -652,9 +652,42 @@ describe("PlansPage (/plans)", () => {
     ).toBeInTheDocument();
     expect(ollamaCard).toHaveTextContent("qwen3.5:9b");
     expect(ollamaCard).toHaveTextContent("$0.00/board");
+    expect(ollamaCard).toHaveTextContent(/bilingual HK \+ global publishers/i);
     expect(
       within(ollamaCard).getByRole("link", { name: /Verify Track Record/i }),
     ).toHaveAttribute("href", "/performance");
+
+    // Card 5: Live Earnings & Dividend Event-Risk Guard
+    const earningsCard = within(edgeStrip).getByTestId(
+      "hk-us-edge-card-earnings-event-guard",
+    );
+    expect(
+      within(earningsCard).getByRole("heading", {
+        name: /Live Earnings & Dividend Event-Risk Guard/i,
+      }),
+    ).toBeInTheDocument();
+    expect(earningsCard).toHaveTextContent(/Halve Risk for Earnings/i);
+    expect(
+      within(earningsCard).getByRole("link", { name: /Check Live Catalysts/i }),
+    ).toHaveAttribute("href", "/tickers");
+
+    // Card 6: Personal Trade Journal & Live P&L Coach
+    const journalCard = within(edgeStrip).getByTestId(
+      "hk-us-edge-card-trade-journal-coach",
+    );
+    expect(
+      within(journalCard).getByRole("heading", {
+        name: /Personal Trade Journal & Live P&L Coach/i,
+      }),
+    ).toBeInTheDocument();
+    expect(journalCard).toHaveTextContent(/RFC-4180 CSV export/i);
+    expect(
+      within(journalCard).getByRole("link", { name: /Open Trade Journal/i }),
+    ).toHaveAttribute("href", "/profile#trade-journal");
+
+    // Sleep-Well Heat Budget card also showcases Overnight Gap Stress Test & Arm Sized Stops
+    expect(heatCard).toHaveTextContent(/Overnight Gap Stress Test/i);
+    expect(heatCard).toHaveTextContent(/Arm Sized Stops/i);
 
     // Comparison Matrix includes HKEX Board-Lot Sizer & Overnight Heat Guard row
     const comparisonSection = screen.getByRole("region", {
@@ -670,6 +703,17 @@ describe("PlansPage (/plans)", () => {
     expect(hkexRow!).toHaveTextContent("Odd-lot guesses");
     expect(hkexRow!).toHaveTextContent("Partial (enterprise setup)");
     expect(hkexRow!).toHaveTextContent("Exact lots + 5% heat cap");
+
+    // Comparison Matrix includes Earnings Event Guard & Trade Journal row
+    const earningsJournalHeader = within(table).getByRole("rowheader", {
+      name: "Earnings Event Guard & Trade Journal",
+    });
+    const earningsJournalRow = earningsJournalHeader.closest("tr");
+    expect(earningsJournalRow).not.toBeNull();
+    expect(earningsJournalRow!).toHaveTextContent("Manual");
+    expect(earningsJournalRow!).toHaveTextContent("—");
+    expect(earningsJournalRow!).toHaveTextContent("Enterprise");
+    expect(earningsJournalRow!).toHaveTextContent("Live Guard + P&L Journal");
   });
 
   it("copies a live Markdown executive brief reflecting active currency/cadence and proof metrics with 2s confirmation, and triggers window.print() via Print / PDF", async () => {
@@ -747,7 +791,11 @@ describe("PlansPage (/plans)", () => {
       expect(hkdMonthlyMd).toContain("+2.40%");
       expect(hkdMonthlyMd).toContain("+1.50%");
       expect(hkdMonthlyMd).toContain("60-Second Commute Brief");
+      expect(hkdMonthlyMd).toContain("Live Earnings & Dividend Event-Risk Guard");
+      expect(hkdMonthlyMd).toContain("Halve Risk for Earnings");
       expect(hkdMonthlyMd).toContain("HKEX Board-Lot Sizer & 5% Heat Guard");
+      expect(hkdMonthlyMd).toContain("Overnight Gap Stress Test");
+      expect(hkdMonthlyMd).toContain("Personal Trade Journal & Live Unrealized P&L Coach");
       expect(hkdMonthlyMd).toContain("Stage-2 Initiation Dossier");
       expect(hkdMonthlyMd).toContain("Local Ollama");
       expect(hkdMonthlyMd).toContain("Honest Methodology Disclosure");

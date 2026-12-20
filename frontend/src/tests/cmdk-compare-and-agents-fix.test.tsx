@@ -430,6 +430,93 @@ describe("CommandPalette instant head-to-head pair compare", () => {
     expect(screen.getByTestId("active-market")).toHaveTextContent("hk");
     expect(screen.queryByRole("dialog", { name: /command palette/i })).not.toBeInTheDocument();
   });
+
+  it("matches bilingual English & Traditional Chinese power-user workflow shortcuts without cluttering the empty query", () => {
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<CommandPalette />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // Empty-query state stays uncluttered (Workflows group appears on keyword match)
+    expect(within(dialog).queryByRole("group", { name: "Workflows" })).not.toBeInTheDocument();
+
+    const workflowQueries: Array<[string, string, string]> = [
+      // Trade Journal · 交易日記 -> /profile#trade-journal
+      ["journal", "Trade Journal · 交易日記", "/profile#trade-journal"],
+      ["trade journal", "Trade Journal · 交易日記", "/profile#trade-journal"],
+      ["pnl", "Trade Journal · 交易日記", "/profile#trade-journal"],
+      ["p&l", "Trade Journal · 交易日記", "/profile#trade-journal"],
+      ["lessons", "Trade Journal · 交易日記", "/profile#trade-journal"],
+      ["日記", "Trade Journal · 交易日記", "/profile#trade-journal"],
+      ["交易日記", "Trade Journal · 交易日記", "/profile#trade-journal"],
+      ["交易紀錄", "Trade Journal · 交易日記", "/profile#trade-journal"],
+      ["持倉", "Trade Journal · 交易日記", "/profile#trade-journal"],
+      // Portfolio Ticket Allocator · 倉位計算 -> /list
+      ["allocator", "Portfolio Ticket Allocator · 倉位計算", "/list"],
+      ["position size", "Portfolio Ticket Allocator · 倉位計算", "/list"],
+      ["board lot", "Portfolio Ticket Allocator · 倉位計算", "/list"],
+      ["heat", "Portfolio Ticket Allocator · 倉位計算", "/list"],
+      ["gap shock", "Portfolio Ticket Allocator · 倉位計算", "/list"],
+      ["stress test", "Portfolio Ticket Allocator · 倉位計算", "/list"],
+      ["倉位", "Portfolio Ticket Allocator · 倉位計算", "/list"],
+      ["一手", "Portfolio Ticket Allocator · 倉位計算", "/list"],
+      ["風險", "Portfolio Ticket Allocator · 倉位計算", "/list"],
+      // Upcoming Catalysts & Commute Brief · 業績日曆 -> /#commute-brief
+      ["earnings", "Upcoming Catalysts & Commute Brief · 業績日曆", "/#commute-brief"],
+      ["dividend", "Upcoming Catalysts & Commute Brief · 業績日曆", "/#commute-brief"],
+      ["catalyst", "Upcoming Catalysts & Commute Brief · 業績日曆", "/#commute-brief"],
+      ["commute", "Upcoming Catalysts & Commute Brief · 業績日曆", "/#commute-brief"],
+      ["morning brief", "Upcoming Catalysts & Commute Brief · 業績日曆", "/#commute-brief"],
+      ["業績", "Upcoming Catalysts & Commute Brief · 業績日曆", "/#commute-brief"],
+      ["派息", "Upcoming Catalysts & Commute Brief · 業績日曆", "/#commute-brief"],
+      ["日曆", "Upcoming Catalysts & Commute Brief · 業績日曆", "/#commute-brief"],
+      // Sector Rotation · 板塊輪動 -> /sectors
+      ["sector", "Sector Rotation · 板塊輪動", "/sectors"],
+      ["rotation", "Sector Rotation · 板塊輪動", "/sectors"],
+      ["leader", "Sector Rotation · 板塊輪動", "/sectors"],
+      ["laggard", "Sector Rotation · 板塊輪動", "/sectors"],
+      ["板塊", "Sector Rotation · 板塊輪動", "/sectors"],
+      ["輪動", "Sector Rotation · 板塊輪動", "/sectors"],
+      // Supply-Chain Shocks · 供應鏈衝擊 -> /supply-chain
+      ["supply chain", "Supply-Chain Shocks · 供應鏈衝擊", "/supply-chain"],
+      ["shock", "Supply-Chain Shocks · 供應鏈衝擊", "/supply-chain"],
+      ["bottleneck", "Supply-Chain Shocks · 供應鏈衝擊", "/supply-chain"],
+      ["tariff", "Supply-Chain Shocks · 供應鏈衝擊", "/supply-chain"],
+      ["供應鏈", "Supply-Chain Shocks · 供應鏈衝擊", "/supply-chain"],
+      ["衝擊", "Supply-Chain Shocks · 供應鏈衝擊", "/supply-chain"],
+    ];
+
+    for (const [term, expectedLabel, expectedHref] of workflowQueries) {
+      fireEvent.change(input, { target: { value: term } });
+      const topOpt = within(dialog).getAllByRole("option")[0];
+      expect(topOpt).toHaveTextContent(expectedLabel);
+      expect(topOpt).toHaveAttribute("href", expectedHref);
+      expect(topOpt).toHaveAttribute("aria-selected", "true");
+    }
+
+    // Short English keywords (pnl, heat, sector, shock, tariff) never generate bogus "Analyze <WORD>" ticker options
+    for (const shortTerm of ["pnl", "heat", "sector", "shock", "tariff"]) {
+      fireEvent.change(input, { target: { value: shortTerm } });
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${shortTerm.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+
+    // Pressing Enter on "交易日記" activates the /profile#trade-journal link and closes the palette cleanly
+    fireEvent.change(input, { target: { value: "交易日記" } });
+    const journalLink = within(dialog).getByRole("option", { name: /Trade Journal · 交易日記/i });
+    expect(journalLink).toHaveAttribute("href", "/profile#trade-journal");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.queryByRole("dialog", { name: /command palette/i })).not.toBeInTheDocument();
+  });
 });
 
 // ── AgentGallery Cycle 10 P1 & P2 Defect Fixes ───────────────────────────────
