@@ -413,9 +413,10 @@ export function FloatingEvidenceChat() {
         type="button"
         ref={triggerRef}
         onClick={openPanel}
+        data-testid="floating-chat-launcher"
         className={cn(
-          "al-gold-gradient fixed bottom-3 right-3 z-50 inline-flex size-11 cursor-pointer items-center justify-center rounded-full border-0 p-0 text-sm font-bold tracking-tight",
-          "sm:bottom-5 sm:right-5 sm:size-auto sm:gap-2 sm:px-4 sm:py-2.5",
+          "al-gold-gradient fixed bottom-4 right-3 z-50 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-0 p-0 text-sm font-bold tracking-tight",
+          "sm:bottom-5 sm:right-5 sm:h-auto sm:w-auto sm:gap-2 sm:px-3.5 sm:py-2",
           "text-[var(--al-gold-on)] ring-1 ring-black/10 shadow-[var(--al-shadow-gold-hi)] transition-all duration-150 active:scale-[0.985] dark:ring-white/15",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         )}
@@ -436,8 +437,8 @@ export function FloatingEvidenceChat() {
       aria-label="MarketPulse evidence chat"
       tabIndex={-1}
       className={cn(
-        "fixed bottom-3 right-3 z-50 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border outline-none sm:bottom-5 sm:right-5",
-        "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] shadow-2xl backdrop-blur-xl",
+        "fixed bottom-4 right-3 z-50 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border outline-none sm:bottom-5 sm:right-5",
+        "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] shadow-2xl",
       )}
       style={{
         width: expanded
@@ -514,7 +515,7 @@ export function FloatingEvidenceChat() {
           minimized && "hidden",
         )}
       >
-        <div className="space-y-3 border-b border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5">
+        <div className="space-y-3 border-b border-[var(--al-outline)] bg-[var(--al-surface)] p-3.5">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="al-eyebrow">Evidence target</div>
@@ -659,7 +660,7 @@ export function FloatingEvidenceChat() {
           ticker={displayTicker}
           compact={!expanded}
           showHeader={false}
-          className="rounded-none border-0 bg-transparent p-3.5 shadow-none"
+          className="rounded-none border-0 bg-transparent p-3.5 shadow-none backdrop-blur-none"
         />
       </div>
     </aside>

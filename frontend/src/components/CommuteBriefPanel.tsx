@@ -32,6 +32,7 @@ const COMMUTE_ROUTINE_EVENT = "marketpulse-commute-routine-change";
 
 export type TriageBucket = "action" | "watch" | "ignore";
 export type TriageFilter = "all" | TriageBucket;
+export type CommuteMarketScope = "active" | "combined";
 
 export interface CommuteRoutineState {
   post_us_close: boolean;
@@ -615,9 +616,17 @@ export function formatCommuteDigestText(
   options: {
     activeFilter: TriageFilter;
     sessions?: MarketSessionSnapshot | null;
+    scope?: CommuteMarketScope;
+    activeMarket?: MarketId;
   },
 ): string {
-  const headerLines = ["MarketPulse Commute Brief · US & HKEX"];
+  const scopeLabel =
+    options.scope === "active"
+      ? options.activeMarket === "hk"
+        ? "HKEX Only"
+        : "US Only"
+      : "US & HKEX";
+  const headerLines = [`MarketPulse Commute Brief · ${scopeLabel}`];
   if (options.sessions) {
     headerLines.push(
       `HKEX: ${options.sessions.hkexLabel} | US Market: ${options.sessions.usLabel} (${options.sessions.hktTime} HKT)`,
@@ -636,10 +645,16 @@ export function formatCommuteDigestText(
       bucketRows.length > 0
         ? bucketRows.map((row) => {
             const namePart = row.displayName ? ` (${row.displayName})` : "";
+            const marketTag =
+              options.scope === "active"
+                ? ""
+                : row.market === "hk"
+                  ? " [HK]"
+                  : " [US]";
             const split = `${row.bullish}B/${row.neutral}H/${row.bearish}S`;
             const evid =
               row.avgEvidencePct != null ? `${row.avgEvidencePct}% evid.` : "—";
-            return `- ${row.ticker}${namePart} · ${row.consensusSignal} · ${split} · ${evid} — ${row.bottomLine}`;
+            return `- ${row.ticker}${namePart}${marketTag} · ${row.consensusSignal} · ${split} · ${evid} — ${row.bottomLine}`;
           })
         : ["- None"];
     return [`${label} (${bucketRows.length})`, ...body].join("\n");
@@ -660,6 +675,8 @@ export function CommuteBriefPanel({
   now,
 }: CommuteBriefPanelProps) {
   const [activeFilter, setActiveFilter] = useState<TriageFilter>("all");
+  const [marketScope, setMarketScope] =
+    useState<CommuteMarketScope>("combined");
   const [copied, setCopied] = useState(false);
   const [routineOpen, setRoutineOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -704,9 +721,17 @@ export function CommuteBriefPanel({
     [routine],
   );
 
-  const rows = useMemo(
+  const allRows = useMemo(
     () => buildCommuteBriefRows(cards, activeMarket, watchlistTickers),
     [cards, activeMarket, watchlistTickers],
+  );
+
+  const rows = useMemo(
+    () =>
+      marketScope === "combined"
+        ? allRows
+        : allRows.filter((row) => row.market === activeMarket),
+    [allRows, marketScope, activeMarket],
   );
 
   const counts = useMemo(() => {
@@ -765,14 +790,14 @@ export function CommuteBriefPanel({
     };
 
     for (const sym of watchlistTickers ?? []) add(sym);
-    for (const row of rows) {
+    for (const row of allRows) {
       if (row.market === activeMarket) add(row.ticker);
     }
     if (out.length === 0) {
       for (const sym of STARTER_FALLBACK[activeMarket]) add(sym);
     }
     return out.slice(0, 8);
-  }, [activeMarket, watchlistTickers, rows]);
+  }, [activeMarket, watchlistTickers, allRows]);
 
   const marketLabel = activeMarket === "hk" ? "HKEX" : "US";
 
@@ -780,6 +805,8 @@ export function CommuteBriefPanel({
     const text = formatCommuteDigestText(visibleRows, {
       activeFilter,
       sessions,
+      scope: marketScope,
+      activeMarket,
     });
     try {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -849,7 +876,10 @@ export function CommuteBriefPanel({
       id: "all",
       label: "All",
       count: counts.all,
-      title: "Show all covered US & HKEX tickers",
+      title:
+        marketScope === "combined"
+          ? "Show all covered US & HKEX tickers"
+          : `Show all covered ${marketLabel} tickers`,
     },
     {
       id: "action",
@@ -890,41 +920,79 @@ export function CommuteBriefPanel({
           </p>
         </div>
 
-        <div
-          className="flex flex-wrap items-center gap-1.5"
-          aria-label="Live HK and US market sessions"
-        >
-          <span
-            data-testid="session-pill-hkex"
-            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]"
+        <div className="flex min-w-0 flex-col gap-2 lg:items-end">
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            aria-label="Live HK and US market sessions"
           >
-            <span className="font-semibold text-[var(--al-on-surface)]">
-              HKEX
-            </span>
-            <span aria-hidden>·</span>
-            <span>{sessions ? sessions.hkexLabel : "Syncing…"}</span>
-          </span>
-
-          <span
-            data-testid="session-pill-us"
-            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]"
-          >
-            <span className="font-semibold text-[var(--al-on-surface)]">
-              US Market
-            </span>
-            <span aria-hidden>·</span>
-            <span>{sessions ? sessions.usLabel : "Syncing…"}</span>
-          </span>
-
-          {sessions ? (
             <span
-              data-testid="session-clock-hkt"
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--al-outline)]/75 bg-transparent px-2.5 py-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]"
+              data-testid="session-pill-hkex"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]"
             >
-              <Clock className="size-3 shrink-0" aria-hidden />
-              {sessions.hktTime} HKT
+              <span className="font-semibold text-[var(--al-on-surface)]">
+                HKEX
+              </span>
+              <span aria-hidden>·</span>
+              <span>{sessions ? sessions.hkexLabel : "Syncing…"}</span>
             </span>
-          ) : null}
+
+            <span
+              data-testid="session-pill-us"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]"
+            >
+              <span className="font-semibold text-[var(--al-on-surface)]">
+                US Market
+              </span>
+              <span aria-hidden>·</span>
+              <span>{sessions ? sessions.usLabel : "Syncing…"}</span>
+            </span>
+
+            {sessions ? (
+              <span
+                data-testid="session-clock-hkt"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--al-outline)]/75 bg-transparent px-2.5 py-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]"
+              >
+                <Clock className="size-3 shrink-0" aria-hidden />
+                {sessions.hktTime} HKT
+              </span>
+            ) : null}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Commute brief market scope"
+            data-testid="commute-scope-toggle"
+            className="inline-flex max-w-full self-start rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-0.5 lg:self-end"
+          >
+            <button
+              type="button"
+              data-testid="commute-scope-active"
+              aria-pressed={marketScope === "active"}
+              onClick={() => setMarketScope("active")}
+              className={cn(
+                "cursor-pointer whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                marketScope === "active"
+                  ? "border-[var(--al-gold)]/55 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
+                  : "border-transparent text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              {activeMarket === "hk" ? "HKEX Only" : "US Only"}
+            </button>
+            <button
+              type="button"
+              data-testid="commute-scope-combined"
+              aria-pressed={marketScope === "combined"}
+              onClick={() => setMarketScope("combined")}
+              className={cn(
+                "cursor-pointer whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                marketScope === "combined"
+                  ? "border-[var(--al-gold)]/55 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
+                  : "border-transparent text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              US + HKEX
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1041,8 +1109,12 @@ export function CommuteBriefPanel({
                         <span className="truncate font-mono text-xs font-extrabold tracking-tight text-[var(--al-on-surface)]">
                           {row.ticker}
                         </span>
-                        <span className="shrink-0 rounded border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                          {row.market === "hk" ? "HKEX" : "US"}
+                        <span
+                          data-testid={`commute-row-market-${row.ticker}`}
+                          title={row.market === "hk" ? "HKEX" : "US"}
+                          className="shrink-0 rounded border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]"
+                        >
+                          {row.market === "hk" ? "HK" : "US"}
                         </span>
                         {row.inWatchlist ? (
                           <Star
@@ -1155,7 +1227,9 @@ export function CommuteBriefPanel({
         ) : (
           <div className="rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/40 px-4 py-5 text-center text-xs leading-5 text-[var(--al-on-surface-muted)]">
             {activeFilter === "all"
-              ? "No covered signals yet — pick any stock above or refresh your watchlist to build today's 60-second brief."
+              ? marketScope === "active" && allRows.length > 0
+                ? `No covered ${marketLabel} signals yet — switch to US + HKEX or refresh your watchlist.`
+                : "No covered signals yet — pick any stock above or refresh your watchlist to build today's 60-second brief."
               : TRIAGE_META[activeFilter].emptyCopy}
           </div>
         )}

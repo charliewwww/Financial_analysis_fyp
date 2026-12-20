@@ -4,7 +4,16 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, FileText, MessageSquareText, X, Zap } from "lucide-react";
+import {
+  Check,
+  Copy,
+  FileText,
+  MessageSquareText,
+  Scale,
+  ShieldCheck,
+  X,
+  Zap,
+} from "lucide-react";
 
 import * as api from "@/lib/api";
 import {
@@ -81,6 +90,74 @@ const TICKER_COMPANY_FALLBACK: Record<string, string> = {
   "0981.HK": "SMIC 中芯國際",
   "9888.HK": "Baidu 百度",
 };
+
+const TOP_PEER_MAP: Record<string, string> = {
+  // US Semiconductors & AI
+  NVDA: "TSM",
+  TSM: "NVDA",
+  AMD: "NVDA",
+  AVGO: "NVDA",
+  INTC: "AMD",
+  ASML: "TSM",
+  MU: "NVDA",
+  // US Mega-Cap Cloud / Tech
+  MSFT: "AMZN",
+  AAPL: "MSFT",
+  AMZN: "MSFT",
+  GOOGL: "META",
+  GOOG: "META",
+  META: "GOOGL",
+  TSLA: "NVDA",
+  NFLX: "META",
+  // US Healthcare & Financials
+  LLY: "NVDA",
+  JPM: "0005.HK",
+  // HKEX Internet / AI / Semis / Financials
+  "0700.HK": "9988.HK",
+  "9988.HK": "0700.HK",
+  "1299.HK": "0005.HK",
+  "0005.HK": "1299.HK",
+  "3690.HK": "0700.HK",
+  "9618.HK": "9988.HK",
+  "1810.HK": "0700.HK",
+  "0981.HK": "TSM",
+  "9888.HK": "0700.HK",
+  "9999.HK": "0700.HK",
+  "1211.HK": "TSLA",
+  "2318.HK": "1299.HK",
+  "0388.HK": "0005.HK",
+  "1398.HK": "0005.HK",
+  "0941.HK": "0700.HK",
+};
+
+export function resolveInstantBriefComparePeer(
+  ticker: string,
+  tickerQueue?: readonly string[],
+): string {
+  const sym = ticker.trim().toUpperCase();
+  const mapped = TOP_PEER_MAP[sym];
+  if (mapped && mapped !== sym) return mapped;
+
+  if (tickerQueue && tickerQueue.length > 1) {
+    const normalized = tickerQueue
+      .map((item) => item.trim().toUpperCase())
+      .filter(Boolean);
+    const idx = normalized.indexOf(sym);
+    if (idx >= 0) {
+      for (let offset = 1; offset < normalized.length; offset += 1) {
+        const candidate = normalized[(idx + offset) % normalized.length];
+        if (candidate && candidate !== sym) return candidate;
+      }
+    }
+    const firstDistinct = normalized.find((item) => item !== sym);
+    if (firstDistinct) return firstDistinct;
+  }
+
+  if (marketForTicker(sym) === "hk") {
+    return sym === "0700.HK" ? "9988.HK" : "0700.HK";
+  }
+  return sym === "NVDA" ? "TSM" : "NVDA";
+}
 
 /**
  * Calm editorial signal palette:
@@ -925,6 +1002,12 @@ export function InstantThesisPulseModal({
   const marketLabel =
     marketForTicker(normalizedTicker) === "hk" ? "HKEX" : "US";
   const deskHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}`;
+  const tradePlanHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}#trade-discipline-planner`;
+  const comparePeer = resolveInstantBriefComparePeer(
+    normalizedTicker,
+    normalizedQueue,
+  );
+  const compareHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}&compare=${encodeURIComponent(comparePeer)}`;
   const dossierHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}#research-dossier-panel`;
 
   async function handleCopyBrief() {
@@ -1512,13 +1595,13 @@ export function InstantThesisPulseModal({
           </section>
         </div>
 
-        {/* Solid Action Footer (3 clear paths) */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5">
-          <div className="flex flex-wrap items-center gap-2">
+        {/* Solid Action Footer (execution, compare, dossier & desk paths) */}
+        <div className="shrink-0 space-y-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={handleAskChat}
-              className="al-chip-btn"
+              className="al-chip-btn shrink-0"
             >
               <MessageSquareText
                 className="size-3.5 shrink-0"
@@ -1529,11 +1612,42 @@ export function InstantThesisPulseModal({
             </button>
 
             <Link
+              href={tradePlanHref}
+              onClick={handleClose}
+              data-testid="instant-brief-trade-plan-link"
+              className={cn(
+                buttonVariants({ variant: "outline", size: "sm" }),
+                "rounded-full px-2.5 text-xs font-semibold",
+              )}
+            >
+              <ShieldCheck
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span>Trade Plan</span>
+            </Link>
+
+            <Link
+              href={compareHref}
+              onClick={handleClose}
+              data-testid="instant-brief-compare-peer-link"
+              title={`Compare ${normalizedTicker} vs ${comparePeer}`}
+              className={cn(
+                buttonVariants({ variant: "outline", size: "sm" }),
+                "max-w-full rounded-full px-2.5 text-xs font-semibold",
+              )}
+            >
+              <Scale className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">Compare vs {comparePeer}</span>
+            </Link>
+
+            <Link
               href={dossierHref}
               onClick={handleClose}
               className={cn(
                 buttonVariants({ variant: "outline", size: "sm" }),
-                "rounded-full px-3 text-xs font-semibold",
+                "rounded-full px-2.5 text-xs font-semibold",
               )}
             >
               <FileText className="size-3.5 shrink-0" aria-hidden="true" />
@@ -1541,13 +1655,15 @@ export function InstantThesisPulseModal({
             </Link>
           </div>
 
-          <Link
-            href={deskHref}
-            onClick={handleClose}
-            className="al-gold-gradient inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-          >
-            <span>Open Full Desk &amp; Trade Plan →</span>
-          </Link>
+          <div className="flex min-w-0 items-center justify-end">
+            <Link
+              href={deskHref}
+              onClick={handleClose}
+              className="al-gold-gradient inline-flex w-full items-center justify-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:w-auto"
+            >
+              <span>Open Full Desk &amp; Trade Plan →</span>
+            </Link>
+          </div>
         </div>
       </aside>
     </div>,

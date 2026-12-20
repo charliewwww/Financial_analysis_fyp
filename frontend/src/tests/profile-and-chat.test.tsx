@@ -9,7 +9,7 @@
  */
 
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -680,5 +680,171 @@ describe("FloatingEvidenceChat (specialist switcher & URL ticker sync)", () => {
     });
     expect(await screen.findByText("Latest 0700.HK card")).toBeInTheDocument();
     expect(screen.getByLabelText("Chat ticker")).toHaveValue("0700.HK");
+  });
+
+  it("uses compact 40x40 icon-only mobile FAB classes with hidden sm:inline label and solid expanded surface", async () => {
+    const { FloatingEvidenceChat } = await import("@/components/FloatingEvidenceChat");
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    const launcher = screen.getByTestId("floating-chat-launcher");
+    expect(launcher).toHaveAttribute("aria-label", "Open Evidence Chat");
+    expect(launcher.className).toContain("h-10");
+    expect(launcher.className).toContain("w-10");
+    expect(launcher.className).toContain("justify-center");
+    expect(launcher.className).toContain("rounded-full");
+    expect(launcher.className).toContain("p-0");
+    expect(launcher.className).toContain("bottom-4");
+    expect(launcher.className).toContain("right-3");
+    expect(launcher.className).toContain("sm:bottom-5");
+    expect(launcher.className).toContain("sm:right-5");
+    expect(launcher.className).toContain("sm:h-auto");
+    expect(launcher.className).toContain("sm:w-auto");
+    expect(launcher.className).toContain("sm:px-3.5");
+    expect(launcher.className).toContain("sm:py-2");
+
+    const labelSpan = within(launcher).getByText("Chat");
+    expect(labelSpan.className).toContain("hidden");
+    expect(labelSpan.className).toContain("sm:inline");
+
+    fireEvent.click(launcher);
+    const dialog = await screen.findByRole("dialog", {
+      name: /marketpulse evidence chat/i,
+    });
+    expect(dialog.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(dialog.className).not.toContain("backdrop-blur");
+  });
+});
+
+// ── SignalEvidenceChat (HKEX Commuter Co-Pilot, Formatting & Cited Copy) ─────
+
+describe("SignalEvidenceChat (HKEX commuter quick-asks & copy cited answer)", () => {
+  it("renders HKEX-tailored quick-ask chips when ticker ends with .HK", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.askSignalEvidence).mockResolvedValue({
+      answer: "Support sits near HK$374.20 with invalidation below HK$365.00.",
+      citations: [],
+      limitations: [],
+      grounded: true,
+      suggested_questions: [],
+    });
+
+    const { SignalEvidenceChat } = await import("@/components/SignalEvidenceChat");
+    renderWithProviders(<SignalEvidenceChat cardId={205} ticker="0700.HK" />);
+
+    const supportChip = screen.getByRole("button", {
+      name: "Key HK$ support & invalidation?",
+    });
+    const southboundChip = screen.getByRole("button", {
+      name: "Southbound & China macro risks?",
+    });
+    expect(supportChip).toBeInTheDocument();
+    expect(southboundChip).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Where do the 4 desks disagree?" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Which claims are verified?" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "What changed?" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(supportChip);
+    await waitFor(() => {
+      expect(api.askSignalEvidence).toHaveBeenCalledWith(
+        205,
+        expect.objectContaining({
+          question: "Key HK$ support & invalidation?",
+        }),
+      );
+    });
+  });
+
+  it("strips raw ** markers, renders bullet list items cleanly, and copies answer + citations to clipboard", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      const api = await import("@/lib/api");
+      const rawAnswer =
+        "**Tencent (0700.HK) key levels:**\n- **Support:** HK$374.20 aligns with 50d SMA\n• **Invalidation:** Daily close below HK$365.00";
+      vi.mocked(api.askSignalEvidence).mockResolvedValue({
+        answer: rawAnswer,
+        citations: [
+          {
+            label: "HKEX Filing",
+            source_type: "source",
+            source: "hkexnews.hk",
+            url: "https://hkexnews.hk/0700",
+            quote: "Buyback pace maintained.",
+          },
+          {
+            label: "Market Snapshot",
+            source_type: "snapshot",
+            source: "Yahoo Finance",
+            url: null,
+            quote: "Spot HK$388.40",
+          },
+        ],
+        limitations: [],
+        grounded: true,
+        suggested_questions: [],
+      });
+
+      const { SignalEvidenceChat } = await import("@/components/SignalEvidenceChat");
+      renderWithProviders(<SignalEvidenceChat cardId={205} ticker="0700.HK" />);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Key HK$ support & invalidation?" }),
+      );
+
+      const copyBtn = await screen.findByTestId("chat-copy-answer-btn");
+      expect(copyBtn).toHaveAttribute("aria-label", "Copy cited answer");
+      expect(copyBtn).toHaveTextContent("Copy");
+
+      // Raw markdown ** markers stripped and bullets rendered as clean list items
+      const log = screen.getByRole("log", { name: /evidence chat messages/i });
+      expect(log.textContent).not.toContain("**");
+      expect(
+        within(log).getByText("Tencent (0700.HK) key levels:"),
+      ).toBeInTheDocument();
+      const listItems = within(log).getAllByRole("listitem");
+      expect(listItems).toHaveLength(2);
+      expect(listItems[0]).toHaveTextContent("Support: HK$374.20 aligns with 50d SMA");
+      expect(listItems[1]).toHaveTextContent(
+        "Invalidation: Daily close below HK$365.00",
+      );
+
+      // Clicking Copy copies ticker-prefixed digest + citations and shows Copied confirmation
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+      const copiedDigest = writeText.mock.calls[0][0] as string;
+      expect(copiedDigest).toContain("[0700.HK] ");
+      expect(copiedDigest).toContain(rawAnswer);
+      expect(copiedDigest).toContain("Sources:");
+      expect(copiedDigest).toContain(
+        "- HKEX Filing: hkexnews.hk https://hkexnews.hk/0700",
+      );
+      expect(copiedDigest).toContain("- Market Snapshot: Yahoo Finance");
+
+      expect(await screen.findByTestId("chat-copy-answer-btn")).toHaveTextContent(
+        "✓ Copied",
+      );
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
   });
 });

@@ -1,10 +1,11 @@
 "use client";
 
 import type { FormEvent } from "react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
   AlertCircle,
+  Copy,
   ExternalLink,
   Loader2,
   MessageSquareText,
@@ -13,17 +14,29 @@ import {
 } from "lucide-react";
 
 import { askSignalEvidence } from "@/lib/api";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import type { SignalChatCitation, SignalChatTurn } from "@/types/api";
 import { Button } from "@/components/ui/button";
 import { Pill } from "@/components/primitives";
 import { cn } from "@/lib/utils";
 
-const DEFAULT_SUGGESTIONS = [
+const US_DEFAULT_SUGGESTIONS = [
   "What changed?",
   "What would invalidate this?",
-  "Which supplier or customer is affected?",
+  "Supply-chain ripple to peers?",
   "Which claims are verified?",
 ];
+
+const HKEX_DEFAULT_SUGGESTIONS = [
+  "Key HK$ support & invalidation?",
+  "Southbound & China macro risks?",
+  "Where do the 4 desks disagree?",
+  "Which claims are verified?",
+];
+
+function isHkTicker(ticker?: string): boolean {
+  return Boolean(ticker?.trim().toUpperCase().endsWith(".HK"));
+}
 
 interface LocalMessage {
   id: string;
@@ -54,6 +67,182 @@ function toHistory(messages: LocalMessage[]): SignalChatTurn[] {
     role: message.role,
     content: message.content,
   }));
+}
+
+type AssistantBlock =
+  | { type: "paragraph"; text: string }
+  | { type: "list"; items: string[] };
+
+function stripBoldMarkers(text: string): string {
+  return text.replace(/\*\*/g, "");
+}
+
+function parseAssistantBlocks(content: string): AssistantBlock[] {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const blocks: AssistantBlock[] = [];
+  let paragraphLines: string[] = [];
+  let listItems: string[] = [];
+
+  const flushParagraph = () => {
+    if (!paragraphLines.length) return;
+    blocks.push({
+      type: "paragraph",
+      text: paragraphLines.join("\n"),
+    });
+    paragraphLines = [];
+  };
+
+  const flushList = () => {
+    if (!listItems.length) return;
+    blocks.push({
+      type: "list",
+      items: listItems,
+    });
+    listItems = [];
+  };
+
+  for (const rawLine of lines) {
+    const bulletMatch = rawLine.match(/^\s*[-•]\s+(.+)$/);
+    if (bulletMatch) {
+      flushParagraph();
+      const cleaned = stripBoldMarkers(bulletMatch[1]).trim();
+      if (cleaned) {
+        listItems.push(cleaned);
+      }
+      continue;
+    }
+
+    if (rawLine.trim() === "") {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+
+    flushList();
+    paragraphLines.push(stripBoldMarkers(rawLine));
+  }
+
+  flushParagraph();
+  flushList();
+
+  return blocks;
+}
+
+function buildCitedAnswerDigest(
+  message: Pick<LocalMessage, "content" | "citations">,
+  ticker?: string,
+): string {
+  const normalizedTicker = ticker?.trim().toUpperCase();
+  const prefix =
+    normalizedTicker && normalizedTicker !== "SIGNAL CARD"
+      ? `[${normalizedTicker}] `
+      : "";
+  const body = `${prefix}${message.content.trim()}`;
+  const citations = message.citations ?? [];
+  if (!citations.length) {
+    return body;
+  }
+
+  const sourceLines = citations.map((citation) => {
+    const label = citation.label.trim();
+    const source = citation.source.trim();
+    const url = citation.url?.trim() ?? "";
+    const detail = [source, url].filter(Boolean).join(" ");
+    if (label && detail) return `- ${label}: ${detail}`;
+    return `- ${label || detail}`;
+  });
+
+  return `${body}\n\nSources:\n${sourceLines.join("\n")}`;
+}
+
+function AssistantMessageBody({ content }: { content: string }) {
+  const blocks = useMemo(() => parseAssistantBlocks(content), [content]);
+  if (!blocks.length) {
+    return <div className="whitespace-pre-wrap">{stripBoldMarkers(content)}</div>;
+  }
+
+  return (
+    <div className="space-y-2">
+      {blocks.map((block, blockIdx) =>
+        block.type === "list" ? (
+          <ul
+            key={`list-${blockIdx}`}
+            className="list-disc space-y-1.5 pl-4 marker:text-[var(--al-gold)]"
+          >
+            {block.items.map((item, itemIdx) => (
+              <li key={`item-${blockIdx}-${itemIdx}`} className="pl-0.5 leading-5">
+                {item}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p key={`p-${blockIdx}`} className="whitespace-pre-wrap">
+            {block.text}
+          </p>
+        ),
+      )}
+    </div>
+  );
+}
+
+function CopyAnswerButton({
+  message,
+  ticker,
+}: {
+  message: LocalMessage;
+  ticker?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  async function handleCopy() {
+    const digest = buildCitedAnswerDigest(message, ticker);
+    const ok = await copyTextToClipboard(digest);
+    if (!ok) return;
+    setCopied(true);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 2000);
+  }
+
+  return (
+    <div className="mt-2.5 flex items-center justify-end border-t border-[var(--al-outline)]/55 pt-2">
+      <button
+        type="button"
+        data-testid="chat-copy-answer-btn"
+        aria-label="Copy cited answer"
+        onClick={handleCopy}
+        className={cn(
+          "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors duration-150",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          copied
+            ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+            : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+        )}
+      >
+        {copied ? (
+          <span>✓ Copied</span>
+        ) : (
+          <>
+            <Copy className="size-3 shrink-0" aria-hidden />
+            <span>Copy</span>
+          </>
+        )}
+      </button>
+    </div>
+  );
 }
 
 function CitationList({ citations }: { citations: SignalChatCitation[] | undefined }) {
@@ -117,7 +306,7 @@ export function SignalEvidenceChat({
   ticker,
   title = "Ask this evidence",
   decisionContext,
-  suggestedQuestions = DEFAULT_SUGGESTIONS,
+  suggestedQuestions,
   className,
   compact = false,
   showHeader = true,
@@ -137,6 +326,13 @@ export function SignalEvidenceChat({
   } | null>(null);
   const disabled = cardId == null;
 
+  const baseSuggestions = useMemo(() => {
+    if (suggestedQuestions !== undefined) {
+      return suggestedQuestions;
+    }
+    return isHkTicker(ticker) ? HKEX_DEFAULT_SUGGESTIONS : US_DEFAULT_SUGGESTIONS;
+  }, [suggestedQuestions, ticker]);
+
   const draft = draftState.cardId === cardId ? draftState.value : "";
   const messages = useMemo(
     () => (messageState.cardId === cardId ? messageState.items : []),
@@ -145,9 +341,9 @@ export function SignalEvidenceChat({
   const suggestions =
     suggestionOverride &&
     suggestionOverride.cardId === cardId &&
-    suggestionOverride.base === suggestedQuestions
+    suggestionOverride.base === baseSuggestions
       ? suggestionOverride.items
-      : suggestedQuestions;
+      : baseSuggestions;
 
   const mutation = useMutation({
     mutationFn: async ({ question, history }: { question: string; history: SignalChatTurn[] }) => {
@@ -176,7 +372,7 @@ export function SignalEvidenceChat({
       if (response.suggested_questions.length) {
         setSuggestionOverride({
           cardId,
-          base: suggestedQuestions,
+          base: baseSuggestions,
           items: response.suggested_questions,
         });
       }
@@ -209,7 +405,12 @@ export function SignalEvidenceChat({
   }
 
   return (
-    <section className={cn("al-glass relative overflow-hidden p-5", className)}>
+    <section
+      className={cn(
+        showHeader ? "al-glass relative overflow-hidden p-5" : "relative overflow-hidden p-5",
+        className,
+      )}
+    >
       {showHeader ? (
         <span
           aria-hidden
@@ -266,9 +467,16 @@ export function SignalEvidenceChat({
                   Grounded response
                 </div>
               ) : null}
-              <div className="whitespace-pre-wrap">{message.content}</div>
+              {message.role === "assistant" ? (
+                <AssistantMessageBody content={message.content} />
+              ) : (
+                <div className="whitespace-pre-wrap">{message.content}</div>
+              )}
               {message.role === "assistant" ? <CitationList citations={message.citations} /> : null}
               {message.role === "assistant" ? <Limitations limitations={message.limitations} /> : null}
+              {message.role === "assistant" ? (
+                <CopyAnswerButton message={message} ticker={ticker} />
+              ) : null}
             </div>
           ))
         ) : (

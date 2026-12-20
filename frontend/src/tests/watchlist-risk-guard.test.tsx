@@ -473,9 +473,10 @@ describe("FloatingEvidenceChat mobile 390x844 FAB polish", () => {
 
     const chatBtn = screen.getByRole("button", { name: /chat/i });
     expect(chatBtn).toHaveAttribute("aria-label", "Open Evidence Chat");
-    expect(chatBtn.className).toContain("size-11");
+    expect(chatBtn.className).toContain("h-10");
+    expect(chatBtn.className).toContain("w-10");
     expect(chatBtn.className).toContain("rounded-full");
-    expect(chatBtn.className).toContain("bottom-3");
+    expect(chatBtn.className).toContain("bottom-4");
     expect(chatBtn.className).toContain("right-3");
     expect(chatBtn.className).toContain("sm:bottom-5");
     expect(chatBtn.className).toContain("sm:right-5");

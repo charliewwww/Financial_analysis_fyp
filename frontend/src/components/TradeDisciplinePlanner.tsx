@@ -4,6 +4,8 @@ import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bell,
+  BellRing,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -14,6 +16,11 @@ import {
 } from "lucide-react";
 
 import { Pill } from "@/components/primitives";
+import {
+  armTickerPlanAlerts,
+  removeTickerAlerts,
+  useLevelAlerts,
+} from "@/lib/level-alerts-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
@@ -662,6 +669,16 @@ export function TradeDisciplinePlanner({
   }>({ ticker, anchor: "spot" });
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const allAlerts = useLevelAlerts();
+  const normalizedTicker = ticker.trim().toUpperCase();
+  const tickerAlerts = useMemo(
+    () =>
+      allAlerts.filter(
+        (rule) => rule.ticker.trim().toUpperCase() === normalizedTicker,
+      ),
+    [allAlerts, normalizedTicker],
+  );
+  const hasArmedAlerts = tickerAlerts.length > 0;
 
   useEffect(() => {
     return () => {
@@ -857,6 +874,21 @@ export function TradeDisciplinePlanner({
 
   function handleAnchorSelect(nextAnchor: TradeEntryAnchor) {
     setAnchorSelection({ ticker, anchor: nextAnchor });
+  }
+
+  function handleToggleLevelAlerts() {
+    if (!plan) return;
+    if (hasArmedAlerts) {
+      removeTickerAlerts(ticker);
+      return;
+    }
+    armTickerPlanAlerts({
+      ticker,
+      currencyPrefix: plan.currencyPrefix,
+      entryPrice: plan.entryPrice,
+      stopPrice: plan.stopPrice,
+      targetPrice: plan.baseTarget,
+    });
   }
 
   async function handleCopyPlan() {
@@ -1558,33 +1590,66 @@ export function TradeDisciplinePlanner({
               Math-only sizing helper — not financial advice.
             </span>
 
-            <button
-              type="button"
-              onClick={handleCopyPlan}
-              className="al-chip-btn al-print-hide print:hidden px-3 py-1.5 text-xs"
-              style={
-                copied
-                  ? {
-                      backgroundColor: "var(--al-green-bg)",
-                      color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-                    }
-                  : undefined
-              }
-            >
-              {copied ? (
-                <>
-                  <Check className="size-3.5" aria-hidden="true" />
-                  <span>Copied plan</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="size-3.5" aria-hidden="true" />
-                  <span>Copy Broker Order Plan</span>
-                </>
-              )}
-            </button>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 al-print-hide print:hidden">
+              <button
+                type="button"
+                data-testid="trade-planner-arm-alerts-btn"
+                aria-pressed={hasArmedAlerts}
+                data-armed={hasArmedAlerts ? "true" : "false"}
+                onClick={handleToggleLevelAlerts}
+                className="al-chip-btn max-w-full px-3 py-1.5 text-xs"
+                style={
+                  hasArmedAlerts
+                    ? {
+                        borderColor: "var(--al-gold)",
+                        backgroundColor:
+                          "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                        color: "var(--al-gold)",
+                      }
+                    : undefined
+                }
+              >
+                {hasArmedAlerts ? (
+                  <>
+                    <BellRing className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{`Alerts Armed (${tickerAlerts.length})`}</span>
+                  </>
+                ) : (
+                  <>
+                    <Bell className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Arm Level Alerts</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopyPlan}
+                className="al-chip-btn max-w-full px-3 py-1.5 text-xs"
+                style={
+                  copied
+                    ? {
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                      }
+                    : undefined
+                }
+              >
+                {copied ? (
+                  <>
+                    <Check className="size-3.5" aria-hidden="true" />
+                    <span>Copied plan</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3.5" aria-hidden="true" />
+                    <span>Copy Broker Order Plan</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </>
       )}

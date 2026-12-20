@@ -6,6 +6,8 @@ import { usePathname } from "next/navigation";
 import {
   Activity,
   BarChart3,
+  Bell,
+  BellRing,
   BookOpen,
   ChevronDown,
   Coins,
@@ -17,9 +19,19 @@ import {
   SlidersHorizontal,
   Sparkles,
   Users,
+  X,
 } from "lucide-react";
 
 import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
+import { fetchMarketQuotes } from "@/lib/api";
+import {
+  clearAllLevelAlerts,
+  evaluateLevelAlerts,
+  removeLevelAlert,
+  useLevelAlerts,
+  type EvaluatedLevelAlert,
+  type LevelAlertKind,
+} from "@/lib/level-alerts-store";
 
 export interface HubNavItem {
   href: string;
@@ -148,23 +160,128 @@ function linkClass(active: boolean, mobile = false): string {
     : `${base} text-muted-foreground hover:bg-muted/55 hover:text-foreground`;
 }
 
+function formatAlertPrice(price: number, prefix: string): string {
+  if (!Number.isFinite(price)) return `${prefix}0.00`;
+  return `${prefix}${price.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function alertKindLabel(kind: LevelAlertKind): string {
+  if (kind === "entry") return "Entry";
+  if (kind === "stop") return "Stop";
+  return "Target";
+}
+
+function alertKindColor(kind: LevelAlertKind): string {
+  if (kind === "stop") return "var(--al-red-fg)";
+  if (kind === "target") return "var(--al-green-fg)";
+  return "var(--al-gold)";
+}
+
+function alertStatusMeta(alert: EvaluatedLevelAlert): {
+  label: string;
+  style: React.CSSProperties;
+} {
+  if (alert.status === "triggered") {
+    if (alert.kind === "stop") {
+      return {
+        label: "Triggered",
+        style: {
+          backgroundColor: "var(--al-red-bg)",
+          color: "var(--al-red-fg)",
+          borderColor: "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
+        },
+      };
+    }
+    return {
+      label: "Triggered",
+      style: {
+        backgroundColor: "var(--al-green-bg)",
+        color: "var(--al-green-fg)",
+        borderColor: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+      },
+    };
+  }
+  if (alert.status === "approaching") {
+    return {
+      label: "≤2% Near",
+      style: {
+        backgroundColor: "var(--al-amber-bg)",
+        color: "var(--al-amber-fg)",
+        borderColor: "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
+      },
+    };
+  }
+  return {
+    label: "Watching",
+    style: {
+      backgroundColor: "var(--al-gray-bg)",
+      color: "var(--al-gray-fg)",
+      borderColor: "var(--al-outline)",
+    },
+  };
+}
+
 export function AppNav({ mobile = false }: { mobile?: boolean }) {
   const pathname = usePathname() || "/";
   const [openedPath, setOpenedPath] = React.useState<string | null>(null);
+  const [alertsOpenedPath, setAlertsOpenedPath] = React.useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
+  const [spotByTicker, setSpotByTicker] = React.useState<ReadonlyMap<string, number>>(
+    () => new Map(),
+  );
+  const [quotesBusy, setQuotesBusy] = React.useState(false);
   const menuRef = React.useRef<HTMLDivElement>(null);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const alertsRef = React.useRef<HTMLDivElement>(null);
+  const alertsTriggerRef = React.useRef<HTMLButtonElement>(null);
+
+  const alerts = useLevelAlerts();
+  const evaluatedAlerts = React.useMemo(
+    () => evaluateLevelAlerts(alerts, spotByTicker),
+    [alerts, spotByTicker],
+  );
+  const alertMarketsKey = React.useMemo(() => {
+    const hasHk = alerts.some((rule) =>
+      rule.ticker.trim().toUpperCase().endsWith(".HK"),
+    );
+    const hasUs = alerts.some(
+      (rule) => !rule.ticker.trim().toUpperCase().endsWith(".HK"),
+    );
+    return `${hasUs ? "us" : ""}:${hasHk ? "hk" : ""}`;
+  }, [alerts]);
 
   const handleShortcutsOpenChange = React.useCallback((next: boolean) => {
-    if (next) setOpenedPath(null);
+    if (next) {
+      setOpenedPath(null);
+      setAlertsOpenedPath(null);
+      setQuotesBusy(false);
+    }
     setShortcutsOpen(next);
   }, []);
 
   const toolsOpen = openedPath === pathname;
+  const alertsOpen = alertsOpenedPath === pathname;
   const toolsActive = isToolsRouteActive(pathname);
   const workspaceTools = TOOLS_NAV_LINKS.filter((item) => item.group === "workspace");
   const systemTools = TOOLS_NAV_LINKS.filter((item) => item.group === "system");
   const planTools = TOOLS_NAV_LINKS.filter((item) => item.group === "plans");
+
+  const hasTriggeredStop = evaluatedAlerts.items.some(
+    (item) => item.status === "triggered" && item.kind === "stop",
+  );
+  const hasActiveAttention =
+    evaluatedAlerts.triggeredCount > 0 || evaluatedAlerts.approachingCount > 0;
+  const badgeCountLabel =
+    evaluatedAlerts.totalCount > 9 ? "9+" : String(evaluatedAlerts.totalCount);
+  const statusDotColor =
+    evaluatedAlerts.triggeredCount > 0
+      ? hasTriggeredStop
+        ? "var(--al-bearish)"
+        : "var(--al-bullish)"
+      : "var(--al-gold)";
 
   // Close dropdown on outside click or Escape (restoring focus to trigger).
   React.useEffect(() => {
@@ -187,6 +304,91 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [toolsOpen]);
+
+  // Close Level Alerts popover on outside click or Escape (restoring focus to bell).
+  React.useEffect(() => {
+    if (!alertsOpen) return;
+    function onDocClick(e: MouseEvent) {
+      if (!alertsRef.current?.contains(e.target as Node)) {
+        setAlertsOpenedPath(null);
+        setQuotesBusy(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setAlertsOpenedPath(null);
+        setQuotesBusy(false);
+        alertsTriggerRef.current?.focus();
+      }
+    }
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [alertsOpen]);
+
+  // Lightweight guarded live-quote fetch ONLY when the popover is open AND alerts are armed.
+  React.useEffect(() => {
+    if (!alertsOpen || alerts.length === 0) return;
+    if (typeof fetchMarketQuotes !== "function") return;
+    const markets: string[] = [];
+    if (alertMarketsKey.includes("us")) markets.push("us");
+    if (alertMarketsKey.includes("hk")) markets.push("hk");
+    if (markets.length === 0) return;
+
+    let cancelled = false;
+    Promise.allSettled(
+      markets.map((market) =>
+        Promise.resolve().then(() => fetchMarketQuotes(market)),
+      ),
+    ).then((results) => {
+      if (cancelled) return;
+      const next = new Map<string, number>();
+      for (const result of results) {
+        if (result.status !== "fulfilled" || !result.value?.rows) continue;
+        for (const row of result.value.rows) {
+          if (
+            row &&
+            typeof row.ticker === "string" &&
+            typeof row.price === "number" &&
+            Number.isFinite(row.price) &&
+            row.price > 0
+          ) {
+            next.set(row.ticker.trim().toUpperCase(), row.price);
+          }
+        }
+      }
+      if (next.size > 0) {
+        setSpotByTicker(next);
+      }
+      setQuotesBusy(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [alertsOpen, alerts.length, alertMarketsKey]);
+
+  const handleToggleTools = () => {
+    setAlertsOpenedPath(null);
+    setQuotesBusy(false);
+    setOpenedPath((prev) => (prev === pathname ? null : pathname));
+  };
+
+  const handleToggleAlerts = () => {
+    setOpenedPath(null);
+    if (alertsOpen) {
+      setAlertsOpenedPath(null);
+      setQuotesBusy(false);
+    } else {
+      setAlertsOpenedPath(pathname);
+      if (alerts.length > 0 && typeof fetchMarketQuotes === "function") {
+        setQuotesBusy(true);
+      }
+    }
+  };
 
   return (
     <>
@@ -220,7 +422,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
           aria-expanded={toolsOpen}
           aria-controls="workspace-tools-menu"
           data-active={toolsActive ? "true" : "false"}
-          onClick={() => setOpenedPath((prev) => (prev === pathname ? null : pathname))}
+          onClick={handleToggleTools}
           className={linkClass(toolsActive || toolsOpen, mobile)}
         >
           <SlidersHorizontal
@@ -392,6 +594,208 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                 ?
               </kbd>
             </button>
+          </div>
+        )}
+      </div>
+
+      {/* Quiet Price Level Alerts Bell + Solid-Surface Popover */}
+      <div className="relative" ref={alertsRef}>
+        <button
+          type="button"
+          ref={alertsTriggerRef}
+          data-testid="nav-alerts-bell"
+          aria-label="Price level alerts"
+          aria-haspopup="dialog"
+          aria-expanded={alertsOpen}
+          aria-controls="nav-level-alerts-popover"
+          title={
+            evaluatedAlerts.totalCount === 0
+              ? "Price level alerts"
+              : `${evaluatedAlerts.totalCount} price level alert${evaluatedAlerts.totalCount === 1 ? "" : "s"} armed`
+          }
+          onClick={handleToggleAlerts}
+          className={
+            alertsOpen
+              ? "inline-flex items-center gap-1.5 rounded-full bg-muted/90 px-2.5 py-1.5 text-foreground shadow-2xs ring-1 ring-border transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
+              : "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-muted-foreground transition-all duration-150 cursor-pointer hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
+          }
+        >
+          {hasActiveAttention ? (
+            <BellRing
+              className="size-3.5 shrink-0 transition-colors"
+              style={{ color: statusDotColor }}
+              aria-hidden
+            />
+          ) : (
+            <Bell
+              className="size-3.5 shrink-0 transition-colors"
+              style={
+                evaluatedAlerts.totalCount > 0 ? { color: "var(--al-gold)" } : undefined
+              }
+              aria-hidden
+            />
+          )}
+
+          {hasActiveAttention && (
+            <span
+              data-testid="nav-alerts-status-dot"
+              className="size-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: statusDotColor }}
+              aria-hidden
+            />
+          )}
+
+          {evaluatedAlerts.totalCount > 0 && (
+            <span
+              data-testid="nav-alerts-badge"
+              className="inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold leading-none tabular-nums"
+              style={{
+                backgroundColor: "var(--al-gold-container)",
+                color: "var(--al-gold)",
+                border: "1px solid color-mix(in srgb, var(--al-gold) 35%, transparent)",
+              }}
+            >
+              {badgeCountLabel}
+            </span>
+          )}
+        </button>
+
+        {alertsOpen && (
+          <div
+            id="nav-level-alerts-popover"
+            role="dialog"
+            aria-label="Price level alerts"
+            data-testid="nav-alerts-popover"
+            className="absolute right-0 mt-2 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-xl z-50"
+          >
+            {/* Subtle warm-gold editorial hairline */}
+            <span
+              aria-hidden="true"
+              className="pointer-events-none block h-[2px] w-full"
+              style={{
+                background:
+                  "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+              }}
+            />
+
+            {/* Header */}
+            <div
+              className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5"
+              style={{ borderColor: "var(--al-outline)" }}
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-bold leading-4 text-[var(--al-on-surface)]">
+                  Price Level Alerts
+                </div>
+                {evaluatedAlerts.totalCount > 0 ? (
+                  <div className="mt-0.5 font-mono text-[10px] leading-3 text-[var(--al-on-surface-muted)] tabular-nums">
+                    {quotesBusy
+                      ? `Checking live quotes · ${evaluatedAlerts.totalCount} armed`
+                      : evaluatedAlerts.triggeredCount > 0
+                        ? `${evaluatedAlerts.triggeredCount} triggered · ${evaluatedAlerts.totalCount} armed`
+                        : evaluatedAlerts.approachingCount > 0
+                          ? `${evaluatedAlerts.approachingCount} near level · ${evaluatedAlerts.totalCount} armed`
+                          : `${evaluatedAlerts.totalCount} armed`}
+                  </div>
+                ) : null}
+              </div>
+
+              {evaluatedAlerts.totalCount > 0 ? (
+                <button
+                  type="button"
+                  data-testid="nav-alerts-clear-all"
+                  onClick={() => {
+                    clearAllLevelAlerts();
+                    setQuotesBusy(false);
+                  }}
+                  className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/60 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  Clear all
+                </button>
+              ) : null}
+            </div>
+
+            {/* Body */}
+            {evaluatedAlerts.items.length === 0 ? (
+              <div className="space-y-2.5 px-3.5 py-4">
+                <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                  No price alerts armed yet. Open any stock&apos;s Sleep-Well Trade Plan to arm Entry, Stop, and Target alerts in one click.
+                </p>
+                <Link
+                  href="/tickers"
+                  onClick={() => setAlertsOpenedPath(null)}
+                  className="inline-flex items-center text-xs font-semibold text-[var(--al-gold)] transition-opacity hover:opacity-85"
+                >
+                  Open Decision Desk →
+                </Link>
+              </div>
+            ) : (
+              <ul
+                aria-label="Armed price level alerts"
+                className="max-h-80 divide-y overflow-y-auto"
+                style={{ borderColor: "var(--al-outline)" }}
+              >
+                {evaluatedAlerts.items.map((alert) => {
+                  const statusMeta = alertStatusMeta(alert);
+                  const kindLabel = alertKindLabel(alert.kind);
+                  const dirSymbol = alert.direction === "below" ? "≤" : "≥";
+                  return (
+                    <li
+                      key={alert.id}
+                      data-testid={`nav-alert-row-${alert.id}`}
+                      className="flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors hover:bg-[var(--al-hover)]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Link
+                            href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}`}
+                            onClick={() => setAlertsOpenedPath(null)}
+                            className="font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] hover:text-[var(--al-gold)]"
+                          >
+                            {alert.ticker}
+                          </Link>
+                          <span
+                            className="text-[11px] font-semibold"
+                            style={{ color: alertKindColor(alert.kind) }}
+                          >
+                            {kindLabel}
+                          </span>
+                          <span className="font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)]">
+                            {`${dirSymbol} ${formatAlertPrice(alert.price, alert.currencyPrefix)}`}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[10px] leading-4 text-[var(--al-on-surface-muted)] tabular-nums">
+                          {alert.spot != null
+                            ? alert.status === "triggered"
+                              ? `Spot ${formatAlertPrice(alert.spot, alert.currencyPrefix)} · level hit`
+                              : `Spot ${formatAlertPrice(alert.spot, alert.currencyPrefix)} · ${alert.distancePct?.toFixed(1)}% away`
+                            : alert.label}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span
+                          data-status={alert.status}
+                          className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold leading-4 whitespace-nowrap"
+                          style={statusMeta.style}
+                        >
+                          {statusMeta.label}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`nav-alert-dismiss-${alert.id}`}
+                          aria-label={`Dismiss ${alert.ticker} ${kindLabel} alert`}
+                          onClick={() => removeLevelAlert(alert.id)}
+                          className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/70 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        >
+                          <X className="size-3.5" aria-hidden />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
         )}
       </div>

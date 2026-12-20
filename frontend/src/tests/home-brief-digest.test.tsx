@@ -1489,4 +1489,303 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     ).not.toBeInTheDocument();
     expect(window.localStorage.getItem(expectedStorageKey)).toBeNull();
   });
+
+  it("toggles CommuteBriefPanel between active market (US Only / HKEX Only) and combined US + HKEX with US/HK row tags and scope-aware Copy 60s Brief", async () => {
+    const api = await import("@/lib/api");
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const cards: SignalCard[] = [
+      // US Action / Review: NVDA
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("NVDA", 3, "NEUTRAL", 3, { confidence: 0.82 }),
+      makeCard("NVDA", 4, "BEARISH", 3, { confidence: 0.8 }),
+      // US Watch Levels: LLY (split)
+      makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("LLY", 2, "BULLISH", 3, { confidence: 0.82 }),
+      makeCard("LLY", 3, "BEARISH", 4, { confidence: 0.84 }),
+      makeCard("LLY", 4, "BEARISH", 3, { confidence: 0.82 }),
+      // US Safe to Ignore: AAPL (neutral)
+      makeCard("AAPL", 1, "NEUTRAL", 2, { confidence: 0.8 }),
+      makeCard("AAPL", 2, "NEUTRAL", 2, { confidence: 0.8 }),
+      // HKEX Action / Review: 0700.HK
+      makeCard("0700.HK", 1, "BULLISH", 4, { confidence: 0.9 }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("0700.HK", 3, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("0700.HK", 4, "NEUTRAL", 3, { confidence: 0.82 }),
+      // HKEX Watch Levels: 9988.HK (split)
+      makeCard("9988.HK", 1, "BULLISH", 3, { confidence: 0.8 }),
+      makeCard("9988.HK", 2, "BEARISH", 3, { confidence: 0.8 }),
+      // HKEX Safe to Ignore: 0005.HK (neutral)
+      makeCard("0005.HK", 1, "NEUTRAL", 2, { confidence: 0.78 }),
+      makeCard("0005.HK", 2, "NEUTRAL", 2, { confidence: 0.78 }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 80,
+    });
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([
+      {
+        id: 1,
+        ticker: "NVDA",
+        notes: null,
+        sector_id: "ai",
+        added_at: "2026-06-15T00:00:00Z",
+      },
+      {
+        id: 2,
+        ticker: "0700.HK",
+        notes: null,
+        sector_id: "hk_internet",
+        added_at: "2026-06-15T00:00:00Z",
+      },
+    ]);
+
+    const { default: HomePage } = await import("@/app/page");
+    renderHomePage(<HomePage />);
+
+    const briefSection = await screen.findByRole("region", {
+      name: /60-second commute brief/i,
+    });
+    await within(briefSection).findByTestId("commute-row-NVDA");
+
+    const scopeToggle = within(briefSection).getByTestId("commute-scope-toggle");
+    const activeScopeBtn = within(scopeToggle).getByTestId("commute-scope-active");
+    const combinedScopeBtn = within(scopeToggle).getByTestId(
+      "commute-scope-combined",
+    );
+
+    expect(activeScopeBtn).toHaveTextContent("US Only");
+    expect(combinedScopeBtn).toHaveTextContent("US + HKEX");
+
+    // 1. Switch to active market only ("US Only") -> filters strictly to US tickers
+    fireEvent.click(activeScopeBtn);
+    expect(activeScopeBtn).toHaveAttribute("aria-pressed", "true");
+    expect(combinedScopeBtn).toHaveAttribute("aria-pressed", "false");
+
+    const triageGroup = within(briefSection).getByRole("group", {
+      name: /action triage buckets/i,
+    });
+    expect(
+      within(triageGroup).getByRole("button", { name: /All 3/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(triageGroup).getByRole("button", { name: /Action \/ Review 1/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(triageGroup).getByRole("button", { name: /Watch Levels 1/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(triageGroup).getByRole("button", { name: /Safe to Ignore 1/i }),
+    ).toBeInTheDocument();
+    expect(within(briefSection).getByTestId("commute-row-NVDA")).toBeInTheDocument();
+    expect(
+      within(briefSection).queryByTestId("commute-row-0700.HK"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      within(briefSection).getByRole("button", { name: /Copy 60s Brief/i }),
+    );
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+    });
+    const usOnlyDigest = writeTextMock.mock.calls[0]?.[0] as string;
+    expect(usOnlyDigest).toContain("MarketPulse Commute Brief · US Only");
+    expect(usOnlyDigest).toContain("NVDA (NVIDIA)");
+    expect(usOnlyDigest).not.toContain("0700.HK");
+
+    // 2. Click US + HKEX -> merges US and HKEX setups across all 3 buckets with US / HK badges
+    fireEvent.click(combinedScopeBtn);
+    expect(combinedScopeBtn).toHaveAttribute("aria-pressed", "true");
+    expect(activeScopeBtn).toHaveAttribute("aria-pressed", "false");
+
+    expect(
+      within(triageGroup).getByRole("button", { name: /All 6/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(triageGroup).getByRole("button", { name: /Action \/ Review 2/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(triageGroup).getByRole("button", { name: /Watch Levels 2/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(triageGroup).getByRole("button", { name: /Safe to Ignore 2/i }),
+    ).toBeInTheDocument();
+
+    expect(within(briefSection).getByTestId("commute-row-NVDA")).toBeInTheDocument();
+    expect(
+      within(briefSection).getByTestId("commute-row-0700.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(briefSection).getByTestId("commute-row-9988.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(briefSection).getByTestId("commute-row-0005.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(briefSection).getByTestId("commute-row-market-NVDA"),
+    ).toHaveTextContent("US");
+    expect(
+      within(briefSection).getByTestId("commute-row-market-0700.HK"),
+    ).toHaveTextContent("HK");
+
+    fireEvent.click(
+      within(briefSection).getByRole("button", {
+        name: /Copy 60s Brief|Copied brief/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(2);
+    });
+    const combinedDigest = writeTextMock.mock.calls[1]?.[0] as string;
+    expect(combinedDigest).toContain("MarketPulse Commute Brief · US & HKEX");
+    expect(combinedDigest).toContain("Action / Review (2)");
+    expect(combinedDigest).toContain("Watch Levels (2)");
+    expect(combinedDigest).toContain("Safe to Ignore (2)");
+    expect(combinedDigest).toContain("NVDA (NVIDIA) [US]");
+    expect(combinedDigest).toContain("0700.HK (Tencent 騰訊) [HK]");
+
+    // 3. Switch active market to HKEX -> active toggle label updates to "HKEX Only" and scopes to HKEX rows
+    const marketSwitch = screen.getByRole("group", {
+      name: /market coverage switch/i,
+    });
+    fireEvent.click(
+      within(marketSwitch).getByRole("button", { name: /HKEX · 3 covered/i }),
+    );
+    expect(activeScopeBtn).toHaveTextContent("HKEX Only");
+
+    fireEvent.click(activeScopeBtn);
+    expect(
+      within(briefSection).getByTestId("commute-row-0700.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(briefSection).queryByTestId("commute-row-NVDA"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      within(briefSection).getByRole("button", {
+        name: /Copy 60s Brief|Copied brief/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(3);
+    });
+    const hkOnlyDigest = writeTextMock.mock.calls[2]?.[0] as string;
+    expect(hkOnlyDigest).toContain("MarketPulse Commute Brief · HKEX Only");
+    expect(hkOnlyDigest).toContain("0700.HK (Tencent 騰訊)");
+    expect(hkOnlyDigest).not.toContain("NVDA");
+  });
+
+  it("renders 1-click Trade Plan anchor and smart Compare Peer links in InstantThesisPulseModal across US, HKEX, and queue-fallback tickers", async () => {
+    const api = await import("@/lib/api");
+    const { resolveInstantBriefComparePeer } = await import(
+      "@/components/InstantThesisPulseModal"
+    );
+
+    const allCards = buildCrossMarketCards();
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: allCards,
+      total: allCards.length,
+      page: 1,
+      page_size: 80,
+    });
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(undefined as never);
+
+    const { default: HomePage } = await import("@/app/page");
+    renderHomePage(<HomePage />);
+
+    const briefSection = await screen.findByRole("region", {
+      name: /60-second commute brief/i,
+    });
+    const nvdaRow = await within(briefSection).findByTestId("commute-row-NVDA");
+
+    // Open NVDA 30s drawer
+    fireEvent.click(
+      within(nvdaRow).getByRole("button", {
+        name: "30s Read for NVDA from commute brief",
+      }),
+    );
+
+    const drawer = screen.getByTestId("instant-brief-drawer");
+    expect(drawer.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(drawer.className).not.toContain("backdrop-blur");
+
+    const nvdaTradePlanLink = within(drawer).getByTestId(
+      "instant-brief-trade-plan-link",
+    );
+    expect(nvdaTradePlanLink).toHaveTextContent("Trade Plan");
+    expect(nvdaTradePlanLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA#trade-discipline-planner",
+    );
+
+    const nvdaCompareLink = within(drawer).getByTestId(
+      "instant-brief-compare-peer-link",
+    );
+    expect(nvdaCompareLink).toHaveTextContent("Compare vs TSM");
+    expect(nvdaCompareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=TSM",
+    );
+
+    // Step to MSFT -> Compare vs AMZN
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+    expect(
+      within(drawer).getByTestId("instant-brief-trade-plan-link"),
+    ).toHaveAttribute("href", "/tickers?ticker=MSFT#trade-discipline-planner");
+    expect(
+      within(drawer).getByTestId("instant-brief-compare-peer-link"),
+    ).toHaveTextContent("Compare vs AMZN");
+    expect(
+      within(drawer).getByTestId("instant-brief-compare-peer-link"),
+    ).toHaveAttribute("href", "/tickers?ticker=MSFT&compare=AMZN");
+
+    // Step to 0700.HK -> Compare vs 9988.HK
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(
+      within(drawer).getByRole("heading", { name: "0700.HK" }),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByTestId("instant-brief-trade-plan-link"),
+    ).toHaveAttribute("href", "/tickers?ticker=0700.HK#trade-discipline-planner");
+    expect(
+      within(drawer).getByTestId("instant-brief-compare-peer-link"),
+    ).toHaveTextContent("Compare vs 9988.HK");
+    expect(
+      within(drawer).getByTestId("instant-brief-compare-peer-link"),
+    ).toHaveAttribute("href", "/tickers?ticker=0700.HK&compare=9988.HK");
+
+    // Step to 9988.HK -> Compare vs 0700.HK, then 1299.HK -> Compare vs 0005.HK
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(
+      within(drawer).getByTestId("instant-brief-compare-peer-link"),
+    ).toHaveAttribute("href", "/tickers?ticker=9988.HK&compare=0700.HK");
+
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(
+      within(drawer).getByTestId("instant-brief-compare-peer-link"),
+    ).toHaveAttribute("href", "/tickers?ticker=1299.HK&compare=0005.HK");
+
+    // Verify deterministic top-peer helper & tickerQueue fallback directly
+    expect(resolveInstantBriefComparePeer("NVDA")).toBe("TSM");
+    expect(resolveInstantBriefComparePeer("AAPL")).toBe("MSFT");
+    expect(resolveInstantBriefComparePeer("LLY")).toBe("NVDA");
+    expect(resolveInstantBriefComparePeer("0005.HK")).toBe("1299.HK");
+    expect(resolveInstantBriefComparePeer("3690.HK")).toBe("0700.HK");
+    expect(resolveInstantBriefComparePeer("0981.HK")).toBe("TSM");
+    expect(resolveInstantBriefComparePeer("PLTR", ["PLTR", "CRWD", "SNOW"])).toBe(
+      "CRWD",
+    );
+  });
 });
