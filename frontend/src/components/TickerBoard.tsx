@@ -3257,6 +3257,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
         <TickerComparePanel
           primaryTicker={visibleTicker}
           primaryCards={enrichedCards}
+          primaryLoading={signals.isLoading && !signals.data}
           agents={agentItems}
           initialPeerTicker={comparePeer}
           onPeerChange={(nextPeer) => {

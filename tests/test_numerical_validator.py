@@ -484,5 +484,195 @@ class TestSingleTickerAttributionAndHKEX:
         assert result.verified_count == 0
 
 
+class TestDirectionalQualifierScoping:
+    """Cycle 35B regressions from live 0700.HK Card #31 directional price scoping."""
+
+    @staticmethod
+    def _tencent_snapshot():
+        prices = [
+            {
+                "ticker": "0700.HK",
+                "price": 341.0,
+                "change_1w_pct": -1.79,
+                "currency": "HKD",
+            }
+        ]
+        technicals = [
+            {
+                "ticker": "0700.HK",
+                "current_price": 341.0,
+                "sma_20": 345.06,
+                "sma_50": 376.66,
+                "support_level": 334.4,
+                "resistance_level": 359.2,
+                "rsi_14": 34.8,
+            }
+        ]
+        return prices, technicals
+
+    def test_card31_bounce_against_immediate_resistance_scoping(self):
+        """Exact Card #31 live line: HK$341.0 is spot price, HK$359.2 is resistance."""
+        prices, technicals = self._tencent_snapshot()
+        analysis = (
+            "Key catalyst: Technical bounce attempt at HK$341.0 against "
+            "immediate resistance at HK$359.2 [SOURCE: TradingView OHLCV/Technicals]"
+        )
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        assert result.hard_discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in result.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("0700.HK", "price", 341.0) in verified
+        assert ("0700.HK", "resistance_level", 359.2) in verified
+
+    def test_card31_trading_below_50day_sma_scoping(self):
+        """HK$341.0 verified as spot price, HK$376.66 verified as sma_50."""
+        prices, technicals = self._tencent_snapshot()
+        analysis = (
+            "The stock is trading at HK$341.0, which is significantly "
+            "below its 50-day SMA of HK$376.66"
+        )
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in result.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("0700.HK", "price", 341.0) in verified
+        assert ("0700.HK", "sma_50", 376.66) in verified
+
+    def test_card31_path_of_least_resistance_toward_support(self):
+        """HK$376.66 is threshold/SMA (not spot/support error), HK$334.4 is support."""
+        prices, technicals = self._tencent_snapshot()
+        analysis = (
+            "until 0700.HK closes decisively above HK$376.66, the path of least "
+            "resistance is down toward the support at HK$334.4"
+        )
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        by_val = {round(c.claimed_value, 2): c for c in result.checks}
+        assert by_val[376.66].claim_type in ("sma_50", "price_level")
+        assert by_val[376.66].status != "DISCREPANCY"
+        assert by_val[334.4].claim_type == "support_level"
+        assert by_val[334.4].status == "VERIFIED"
+
+    def test_card31_range_bound_between_levels_no_discrepancy(self):
+        """Range boundaries in 'between X and Y' must not produce spot-price errors."""
+        prices, technicals = self._tencent_snapshot()
+        analysis = "0700.HK is likely to remain range-bound between HK$334.4 and HK$359.2"
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        assert result.hard_discrepancy_count == 0
+        for c in result.checks:
+            assert c.claim_type == "price_level"
+
+    def test_forward_introducing_qualifiers_never_leak_back_onto_spot_price(self):
+        """Labels introducing a following price without a comma must not misclassify spot."""
+        prices = [
+            {"ticker": "0700.HK", "price": 341.0, "currency": "HKD"},
+            {"ticker": "NVDA", "price": 190.0},
+            {"ticker": "AMD", "price": 145.0},
+        ]
+        technicals = [
+            {
+                "ticker": "0700.HK",
+                "sma_50": 376.66,
+                "support_level": 334.4,
+                "resistance_level": 359.2,
+            },
+            {"ticker": "NVDA", "resistance_level": 210.0},
+            {"ticker": "AMD", "resistance_level": 156.0},
+        ]
+        analysis = (
+            "0700.HK trades at HK$341.0 below its 50-day SMA of HK$376.66.\n"
+            "0700.HK sits at HK$341.0 toward the support at HK$334.4.\n"
+            "0700.HK closed at HK$341.0 (resistance at HK$359.2).\n"
+            "NVDA holds at $190.00 vs resistance $210.00.\n"
+            "AMD trades at $145.00 below resistance at $156.00 against a ceiling at $170.00.\n"
+        )
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in result.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("0700.HK", "price", 341.0) in verified
+        assert ("0700.HK", "sma_50", 376.66) in verified
+        assert ("0700.HK", "support_level", 334.4) in verified
+        assert ("0700.HK", "resistance_level", 359.2) in verified
+        assert ("NVDA", "price", 190.0) in verified
+        assert ("NVDA", "resistance_level", 210.0) in verified
+        assert ("AMD", "price", 145.0) in verified
+        assert ("AMD", "resistance_level", 156.0) in verified
+
+    def test_post_positional_qualifiers_preserved(self):
+        """Direct post-positional labels (parenthetical & 0-2 adj bare) stay classified."""
+        prices = [
+            {"ticker": "0700.HK", "price": 341.0, "currency": "HKD"},
+            {"ticker": "NVDA", "price": 195.0},
+        ]
+        technicals = [
+            {
+                "ticker": "0700.HK",
+                "sma_20": 345.06,
+                "resistance_level": 359.2,
+                "support_level": 334.4,
+            },
+            {
+                "ticker": "NVDA",
+                "resistance_level": 207.20,
+                "support_level": 186.34,
+            },
+        ]
+        analysis = (
+            "0700.HK must reclaim HK$345.06 (20-day SMA) and clear HK$359.2 immediate resistance "
+            "while defending HK$334.4 (key support).\n"
+            "NVDA faces $207.20 resistance above $186.34 support level.\n"
+        )
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in result.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("0700.HK", "sma_20", 345.06) in verified
+        assert ("0700.HK", "resistance_level", 359.2) in verified
+        assert ("0700.HK", "support_level", 334.4) in verified
+        assert ("NVDA", "resistance_level", 207.20) in verified
+        assert ("NVDA", "support_level", 186.34) in verified
+
+    def test_card31_wrong_spot_price_against_resistance_still_hard_fails(self):
+        """A hallucinated spot price before 'against resistance at ...' still hard-fails."""
+        prices, technicals = self._tencent_snapshot()
+        analysis = (
+            "Key catalyst: Technical bounce attempt at HK$520.0 against "
+            "immediate resistance at HK$359.2"
+        )
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "FAILED"
+        assert result.hard_discrepancy_count == 1
+        assert any(
+            c.ticker == "0700.HK" and c.claim_type == "price" and c.status == "DISCREPANCY"
+            for c in result.checks
+        )
+        assert any(
+            c.ticker == "0700.HK" and c.claim_type == "resistance_level" and c.status == "VERIFIED"
+            for c in result.checks
+        )
+
+
+
 
 

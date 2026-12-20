@@ -56,9 +56,9 @@ def fetch_news_for_sector(sector: dict) -> list[dict]:
 
     Strategy:
     1. Scan all general RSS feeds for keyword/ticker matches
-    2. ALWAYS fetch Google News per-ticker for EVERY ticker to ensure
-       each stock has its own dedicated news coverage
-    3. Track per-ticker article counts in metadata
+    2. Enrich under-covered, HKEX, or widened tickers via Yahoo Finance
+       multi-publisher ticker news and per-ticker Google News RSS
+    3. Filter stale articles, deduplicate, and record fetch stats
 
     Returns:
         List of article dicts sorted by date (newest first)
@@ -92,23 +92,55 @@ def fetch_news_for_sector(sector: dict) -> list[dict]:
         for batch_articles in pool.map(_fetch_one, RSS_FEEDS):
             all_articles.extend(batch_articles)
 
-    # ── Pass 2: Per-ticker Google News (ALWAYS runs for every ticker)
-    # This ensures every stock has its own fetched news, even niche ones
-    # that general feeds rarely mention (LITE, COHR, RDW, etc.)
-    logger.info("Fetching per-ticker Google News for %d tickers...", len(tickers))
+    # ── Pass 2: Per-ticker Yahoo Finance News + Google News ──
+    # Ensures every stock has dedicated multi-publisher coverage, especially
+    # HKEX names and niche tickers that general US RSS feeds rarely mention.
+    logger.info("Fetching per-ticker Google News & Yahoo Finance news for %d tickers...", len(tickers))
     ticker_coverage = _count_per_ticker(all_articles, tickers)
+    tickers_to_enrich: list[tuple[str, int]] = []
     for ticker in tickers:
         existing_count = ticker_coverage.get(ticker, 0)
-        # US wires rarely cover a Hong Kong name, so always query the HK edition.
+        # US wires rarely cover a Hong Kong name, so always enrich HKEX tickers.
         if existing_count >= MIN_PER_TICKER and not ticker.endswith(".HK") and not widen:
-            logger.debug("%s already has %d articles — skipping Google News", ticker, existing_count)
+            logger.debug("%s already has %d articles — skipping per-ticker enrichment", ticker, existing_count)
             continue
+        tickers_to_enrich.append((ticker, existing_count))
+
+    def _enrich_one(item: tuple[str, int]) -> list[dict]:
+        ticker, existing_count = item
         needed = MIN_PER_TICKER - existing_count
+        limit = max(needed, 8)
+        enriched: list[dict] = []
+
+        # Yahoo Finance carries richer editorial summaries and canonical publisher URLs,
+        # so append it ahead of Google News redirects before deduplication.
+        yf_articles = _fetch_yfinance_news_for_ticker(ticker, max_items=limit)
+        if yf_articles:
+            chosen_yf = yf_articles[:limit]
+            enriched.extend(chosen_yf)
+            logger.info(
+                "%s: +%d articles from Yahoo Finance News (had %d from general feeds)",
+                ticker,
+                len(chosen_yf),
+                existing_count,
+            )
+
         google_articles = _fetch_google_news_for_ticker(ticker)
-        all_articles.extend(google_articles[:max(needed, 8)])
         if google_articles:
-            logger.info("%s: +%d articles from Google News (had %d from general feeds)",
-                        ticker, len(google_articles[:max(needed, 3)]), existing_count)
+            chosen_google = google_articles[:limit]
+            enriched.extend(chosen_google)
+            logger.info(
+                "%s: +%d articles from Google News (had %d from general feeds)",
+                ticker,
+                len(chosen_google),
+                existing_count,
+            )
+        return enriched
+
+    if tickers_to_enrich:
+        with ThreadPoolExecutor(max_workers=min(4, len(tickers_to_enrich))) as pool:
+            for batch_articles in pool.map(_enrich_one, tickers_to_enrich):
+                all_articles.extend(batch_articles)
 
     # Log final per-ticker coverage
     final_coverage = _count_per_ticker(all_articles, tickers)
@@ -139,17 +171,23 @@ def fetch_news_for_sector(sector: dict) -> list[dict]:
     filtered.sort(key=lambda a: a["published"], reverse=True)
     _expand_short_articles(filtered)
     google = 0
+    yf_count = 0
     ticker_tagged = 0
     for article in filtered:
         source = f"{article.get('source') or ''} {article.get('aggregator') or ''}".lower()
+        aggregator = str(article.get("aggregator") or "").lower()
+        relevance = str(article.get("relevance") or "")
         if "google" in source:
             google += 1
-        if "ticker" in str(article.get("relevance") or ""):
+        elif "yahoo finance news" in aggregator or relevance.startswith("ticker-yf:"):
+            yf_count += 1
+        if "ticker" in relevance:
             ticker_tagged += 1
     fetch_news_for_sector.last_stats = {
         "articles": len(filtered),
         "google": google,
-        "rss": max(0, len(filtered) - google),
+        "yfinance": yf_count,
+        "rss": max(0, len(filtered) - google - yf_count),
         "dropped_stale": max(0, len(all_articles) - before_dedup),
         "ticker_tagged": ticker_tagged,
         "keyword_tagged": max(0, len(filtered) - ticker_tagged),
@@ -414,8 +452,12 @@ def _google_news_queries(ticker: str) -> list[tuple[str, str]]:
         names = company_names_for(symbol)
         zh_names = [n for n in names if re.search(r"[\u4e00-\u9fff]", n)]
         en_names = [n for n in names if not re.search(r"[\u4e00-\u9fff]", n)]
-        zh_query = f"{zh_names[0]} OR {symbol} OR {bare} 股份" if zh_names else f"{symbol} OR {bare} 股份"
-        en_query = f"{en_names[0]} OR {symbol} HKEX" if en_names else f"{symbol} stock OR HKEX"
+        zh_query = f'"{zh_names[0]}" OR {symbol}' if zh_names else f"{symbol} OR {bare} 股份"
+        en_query = (
+            f'"{en_names[0]}" (stock OR earnings OR HKEX OR shares)'
+            if en_names
+            else f'"{symbol}" stock OR HKEX'
+        )
         searches = [
             (zh_query, "zh-HK", "HK", "HK:zh-Hant"),
             (en_query, "en-HK", "HK", "HK:en"),
@@ -463,3 +505,158 @@ def _fetch_google_news_for_ticker(ticker: str) -> list[dict]:
     except Exception as e:
         logger.warning("Google News (%s): %s", ticker, e)
         return articles[:10]
+
+
+def _clean_html_summary(text: object, max_len: int = 500) -> str:
+    """Strip HTML tags or unescape entities and clamp summary length."""
+    if not text:
+        return ""
+    raw = str(text)
+    if "<" in raw and ">" in raw:
+        from bs4 import BeautifulSoup
+
+        raw = BeautifulSoup(raw, "html.parser").get_text()
+    else:
+        import html
+
+        raw = html.unescape(raw)
+    return " ".join(raw.split())[:max_len].strip()
+
+
+def _parse_yfinance_timestamp(value: object) -> str:
+    """Normalize a Yahoo Finance ISO date string or epoch seconds to UTC ISO-8601."""
+    if value is None or value == "" or isinstance(value, bool):
+        return "unknown"
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(value, tz=timezone.utc).isoformat()
+        except (ValueError, OSError, OverflowError):
+            return "unknown"
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return "unknown"
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            else:
+                dt = dt.astimezone(timezone.utc)
+            return dt.isoformat()
+        except (ValueError, TypeError):
+            return "unknown"
+    return "unknown"
+
+
+def _parse_yfinance_news_item(raw_item: dict, ticker: str) -> dict | None:
+    """Parse a yfinance Ticker.news item (nested >=0.2.50 or legacy flat schema)."""
+    if not isinstance(raw_item, dict):
+        return None
+
+    symbol = str(ticker or "").upper()
+    content = raw_item.get("content")
+    if isinstance(content, dict):
+        raw_title = content.get("title")
+        title = raw_title.strip() if isinstance(raw_title, str) else ""
+        if not title:
+            return None
+
+        summary = (
+            _clean_html_summary(content.get("summary"))
+            or _clean_html_summary(content.get("description"))
+        )
+        provider = content.get("provider")
+        provider = provider if isinstance(provider, dict) else {}
+        raw_source = provider.get("displayName")
+        source = (raw_source.strip() if isinstance(raw_source, str) else "") or "Yahoo Finance"
+        raw_source_url = provider.get("url")
+        source_url = raw_source_url.strip() if isinstance(raw_source_url, str) else ""
+
+        canonical = content.get("canonicalUrl")
+        canonical = canonical if isinstance(canonical, dict) else {}
+        click_through = content.get("clickThroughUrl")
+        click_through = click_through if isinstance(click_through, dict) else {}
+        canonical_url = canonical.get("url").strip() if isinstance(canonical.get("url"), str) else ""
+        click_url = click_through.get("url").strip() if isinstance(click_through.get("url"), str) else ""
+        link = canonical_url or click_url
+
+        published = _parse_yfinance_timestamp(content.get("pubDate"))
+        if published == "unknown":
+            published = _parse_yfinance_timestamp(content.get("displayTime"))
+
+        return {
+            "title": title,
+            "summary": summary,
+            "source": source,
+            "aggregator": "Yahoo Finance News",
+            "source_url": source_url,
+            "published": published,
+            "link": link,
+            "relevance": f"ticker-yf:{symbol}",
+        }
+
+    # Legacy flat schema (yfinance < 0.2.50)
+    raw_title = raw_item.get("title")
+    title = raw_title.strip() if isinstance(raw_title, str) else ""
+    if not title:
+        return None
+
+    summary = _clean_html_summary(raw_item.get("summary"))
+    raw_publisher = raw_item.get("publisher")
+    source = (raw_publisher.strip() if isinstance(raw_publisher, str) else "") or "Yahoo Finance"
+    raw_link = raw_item.get("link")
+    link = raw_link.strip() if isinstance(raw_link, str) else ""
+    published = _parse_yfinance_timestamp(raw_item.get("providerPublishTime"))
+
+    return {
+        "title": title,
+        "summary": summary,
+        "source": source,
+        "aggregator": "Yahoo Finance News",
+        "source_url": "",
+        "published": published,
+        "link": link,
+        "relevance": f"ticker-yf:{symbol}",
+    }
+
+
+def _load_yfinance_raw_news(ticker: str) -> list[dict]:
+    """Fetch raw ticker news payloads via yfinance (skipped under pytest)."""
+    import os
+
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return []
+    try:
+        import yfinance as yf
+
+        raw = yf.Ticker(ticker).news
+        return list(raw) if isinstance(raw, (list, tuple)) else []
+    except Exception as e:
+        logger.warning("Yahoo Finance news (%s): %s", ticker, e)
+        return []
+
+
+def _fetch_yfinance_news_for_ticker(ticker: str, max_items: int = 8) -> list[dict]:
+    """Fetch multi-publisher news for a ticker via Yahoo Finance (yfinance).
+
+    Supports both yfinance >= 0.2.50 nested ``content`` dicts and legacy flat dicts.
+    Returns ``[]`` cleanly on failure or in offline pytest runs unless
+    ``_load_yfinance_raw_news`` is patched.
+    """
+    if max_items <= 0:
+        return []
+    articles: list[dict] = []
+    try:
+        raw_items = _load_yfinance_raw_news(ticker)
+        if not raw_items:
+            return []
+        for raw_item in raw_items:
+            article = _parse_yfinance_news_item(raw_item, ticker)
+            if article:
+                articles.append(article)
+                if len(articles) >= max_items:
+                    break
+        return articles
+    except Exception as e:
+        logger.warning("Yahoo Finance news (%s): %s", ticker, e)
+        return articles

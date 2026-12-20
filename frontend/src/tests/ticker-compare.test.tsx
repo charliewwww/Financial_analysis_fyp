@@ -1752,4 +1752,86 @@ describe("TickerComparePanel Live Price Levels & Trade Plan Bridges", () => {
       });
     }
   });
+
+  it("renders primary column skeleton loading state when primaryLoading={true} and never flashes 'No specialist runs' or 'Awaiting Primary'", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: TENCENT_CARDS,
+      total: TENCENT_CARDS.length,
+      page: 1,
+      page_size: 20,
+    });
+
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const Wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>{children}</OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>
+    );
+
+    const { rerender } = render(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={[]}
+        primaryLoading={true}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    // Wait for peer 0700.HK to finish loading while primary NVDA is still loading
+    const peerCol = screen.getByTestId("compare-col-peer");
+    expect(within(peerCol).getByText("Tencent 騰訊")).toBeInTheDocument();
+    expect(await within(peerCol).findByText("3.0/5")).toBeInTheDocument();
+
+    // Primary column displays clean Skeleton state — NEVER flashes empty message
+    const primaryCol = screen.getByTestId("compare-col-primary");
+    expect(
+      within(primaryCol).getByLabelText("Loading NVDA comparison"),
+    ).toBeInTheDocument();
+    expect(primaryCol).not.toHaveTextContent("No specialist runs for NVDA yet");
+
+    // Top Edge Summary banner & footer strip NEVER flash "Awaiting Primary" or "Run the analyst board on NVDA"
+    expect(screen.queryByTestId("compare-edge-summary")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Awaiting Primary/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId("compare-relative-edge")).toHaveTextContent(
+      /Loading NVDA specialist coverage for relative edge/i,
+    );
+    expect(screen.getByTestId("compare-copy-brief-btn")).toBeDisabled();
+
+    // Once primary signals finish loading, renders full comparison & edge summary cleanly
+    rerender(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CARDS}
+        primaryLoading={false}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("compare-edge-summary")).toHaveAttribute(
+        "data-winner",
+        "NVDA",
+      );
+    });
+    expect(
+      within(screen.getByTestId("compare-col-primary")).getByText("4.3/5"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("compare-copy-brief-btn")).not.toBeDisabled();
+  });
 });

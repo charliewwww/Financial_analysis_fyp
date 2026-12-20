@@ -709,31 +709,224 @@ _NON_MARGIN_PCT_CUES = (
 _TECH_PRICE_PATTERNS: list[tuple[str, str]] = [
     (r'52[\s-]?w(?:eek|k)?\s+high', "week_52_high"),
     (r'52[\s-]?w(?:eek|k)?\s+low', "week_52_low"),
-    (r'(?:200[\s-]?day\s+(?:sma|ma|moving\s+average)|sma[\s_-]?200\b)', "sma_200"),
-    (r'(?:50[\s-]?day\s+(?:sma|ma|moving\s+average)|sma[\s_-]?50\b)', "sma_50"),
-    (r'(?:20[\s-]?day\s+(?:sma|ma|moving\s+average)|sma[\s_-]?20\b)', "sma_20"),
+    (r'(?:200[\s-]?day\s+(?:sma|ma|moving\s+average)|sma(?:\s*\(\s*200\s*\)|[\s_-]?200\b))', "sma_200"),
+    (r'(?:50[\s-]?day\s+(?:sma|ma|moving\s+average)|sma(?:\s*\(\s*50\s*\)|[\s_-]?50\b))', "sma_50"),
+    (r'(?:20[\s-]?day\s+(?:sma|ma|moving\s+average)|sma(?:\s*\(\s*20\s*\)|[\s_-]?20\b))', "sma_20"),
     (r'\batr\s*(?:\(\d+\))?', "atr_14"),
     (r'\bsupport\b', "support_level"),
     (r'\bresistance\b', "resistance_level"),
 ]
 
+_POST_PRICE_LEVEL_PATTERNS: list[tuple[str, str]] = [
+    (r'\bprice\s+target\b', "price_level"),
+    (r'\btarget\b', "price_level"),
+    (r'\bstop[\s-]?loss\b', "price_level"),
+    (r'\bstop\b', "price_level"),
+    (r'\bfloor\b', "price_level"),
+    (r'\bceiling\b', "price_level"),
+    (r'\blevel\b', "price_level"),
+]
+
+# Prepositions, conjunctions, verbs, adverbs, and relative/comparison words that
+# introduce a separate clause or following price rather than post-modifying the
+# current price (e.g. "HK$341.0 against immediate resistance at HK$359.2").
+_POST_NON_MODIFIER_WORDS: frozenset[str] = frozenset({
+    # Prepositions & comparatives
+    "against", "above", "below", "under", "over", "beneath", "near", "around",
+    "toward", "towards", "vs", "vs.", "versus", "from", "off", "to", "into",
+    "onto", "at", "of", "on", "in", "with", "without", "despite", "amid",
+    "amidst", "for", "by", "through", "across", "between", "beyond", "within",
+    "past", "behind", "via", "per", "like", "unlike", "than",
+    # Conjunctions & relatives
+    "and", "or", "nor", "but", "yet", "so", "while", "whereas", "as", "if",
+    "when", "where", "which", "that", "who", "whose", "after", "before",
+    "until", "till", "since", "though", "although", "then", "not", "no",
+    # Auxiliaries & common market-action verbs / participles
+    "is", "are", "was", "were", "be", "being", "been", "has", "have", "had",
+    "can", "could", "may", "might", "will", "would", "shall", "should", "must",
+    "do", "does", "did",
+    "remains", "remain", "stays", "stay", "sits", "sit", "sitting",
+    "trades", "trade", "trading", "holds", "hold", "holding",
+    "faces", "face", "facing", "tests", "test", "testing",
+    "approaches", "approach", "approaching", "challenges", "challenge", "challenging",
+    "confronts", "confronting", "bounces", "bounce", "bouncing",
+    "rebounds", "rebound", "rebounding", "breaks", "break", "breaking",
+    "reclaims", "reclaim", "reclaiming", "retests", "retest", "retesting",
+    "closes", "close", "closing", "moves", "move", "moving",
+    "heads", "head", "heading", "pushes", "push", "pushing",
+    "pulls", "pull", "pulling", "falls", "fall", "falling",
+    "drops", "drop", "dropping", "rises", "rise", "rising",
+    "rallies", "rally", "rallying", "slides", "slide", "sliding",
+    "climbs", "climb", "climbing", "nears", "nearing",
+    "eyes", "eyeing", "targets", "targeting", "caps", "capped", "capping",
+    "blocks", "blocked", "blocking", "meets", "met", "meeting",
+    "hits", "hit", "hitting", "sees", "seen", "leaves", "keeps",
+    "puts", "sets", "marks", "signals", "triggers", "confirms", "invalidates",
+    "implies", "suggests", "reflects", "indicates", "shows", "offers",
+    "creates", "forms", "builds",
+    # Adverbs / directional particles
+    "still", "well", "far", "just", "now", "currently", "significantly",
+    "slightly", "sharply", "modestly", "decisively", "cleanly", "firmly",
+    "roughly", "nearly", "almost", "barely", "only", "even", "also",
+    "already", "down", "up", "back", "out", "away", "higher", "lower",
+})
+
+# Determiners cannot start a bare post-positional qualifier ("$341.0 the support"),
+# though they can appear inside a parenthetical label ("HK$345.06 (the 20-day SMA)").
+_BARE_POST_FORBIDDEN_DETERMINERS: frozenset[str] = frozenset({
+    "the", "a", "an", "its", "their", "our", "my", "his", "her",
+    "this", "these", "those", "such", "some", "any", "each", "every",
+    "all", "both",
+})
+
+# Detects when a label after the current price actually introduces a FOLLOWING price
+# (e.g. "resistance at HK$359.2", "50-day SMA of HK$376.66", "resistance $210",
+# "support level near HK$334.4", "resistance (HK$359.2)").
+_INTRODUCES_NEXT_PRICE_RE = re.compile(
+    r'^\s*'
+    r'(?:[\*_`]+)?'
+    r'(?:\s*(?:level|zone|area|band|line|mark|price|threshold|barrier|cap|floor|ceiling))?'
+    r'(?:\s+(?:is|are|sits|stands|lies|remains|currently|now|located|pegged|set|seen|found|placed)){0,2}'
+    r'(?:\s*(?::|=|\(|at\b|of\b|near\b|around\b|circa\b))?'
+    r'\s*(?:the\s+)?(?:roughly\s+|about\s+|approximately\s+|~)?\s*'
+    r'(?:[\*_`]+)?\s*(?:hk)?\$\d',
+    re.IGNORECASE,
+)
+
+
+def _match_post_positional(
+    raw_after: str,
+    patterns: list[tuple[str, str]],
+) -> str | None:
+    """Match a post-positional qualifier that directly modifies the current price.
+
+    Accepts ONLY:
+      1. Parenthetical labels immediately after the price, e.g.
+         ``HK$345.06 (20-day SMA)``, ``HK$359.2 (immediate resistance)``.
+      2. Bare post-positional labels immediately after the price with 0-2
+         adjective modifiers, e.g. ``$207.20 resistance``,
+         ``$186.34 support level``, ``$1,102.40 SMA20 support``.
+
+    Rejects any label preceded by a preposition/conjunction/verb introducing
+    another phrase (``against``, ``below``, ``toward``, ``vs``, ``facing``, ...)
+    or followed by a preposition/value introducing a FOLLOWING price
+    (``at HK$359.2``, ``of HK$376.66``, ``$210``).
+    """
+    # Strip optional closing markdown emphasis immediately after the price
+    tail = re.sub(r'^[\*_`]+', '', raw_after)
+    if not tail:
+        return None
+
+    is_paren = False
+    paren_match = re.match(r'^\s*\(', tail)
+    if paren_match:
+        is_paren = True
+        inner_start = paren_match.end()
+        inner = tail[inner_start:]
+        # Ignore relative percentage-distance / return parentheticals like "(+6.7% above SMA50)"
+        if re.match(r'^\s*[+-]?\d+(?:\.\d+)?\s*%', inner):
+            return None
+        cut_positions = [
+            pos for pos in (
+                inner.find(")"),
+                inner.find(", "),
+                inner.find("; "),
+                inner.find(". "),
+            )
+            if pos != -1
+        ]
+        next_dollar = re.search(r'(?:hk)?\$\d', inner)
+        if next_dollar:
+            cut_positions.append(next_dollar.start())
+        search_end = min(cut_positions) if cut_positions else min(len(inner), 45)
+        search_slice = inner[:search_end]
+        slice_offset = inner_start
+    else:
+        # Bare post-positional qualifiers must follow whitespace (not punctuation like ',', ';', '—')
+        if not tail[0].isspace():
+            return None
+        cut_positions = [
+            pos for pos in (
+                tail.find(". "),
+                tail.find("; "),
+                tail.find(", "),
+                tail.find(":"),
+                tail.find("—"),
+                tail.find("–"),
+                tail.find(" - "),
+                tail.find("("),
+                tail.find(")"),
+                tail.find("/"),
+                tail.find("|"),
+            )
+            if pos != -1
+        ]
+        next_dollar = re.search(r'(?:hk)?\$\d', tail)
+        if next_dollar:
+            cut_positions.append(next_dollar.start())
+        search_end = min(cut_positions) if cut_positions else min(len(tail), 45)
+        search_slice = tail[:search_end]
+        slice_offset = 0
+
+    # Mask the English idiom "path of least resistance"
+    masked_slice = re.sub(
+        r'\bpath\s+of\s+least\s+resistance\b',
+        lambda m: " " * len(m.group(0)),
+        search_slice,
+    )
+
+    best_pos = 10**9
+    best_label: str | None = None
+    max_prefix_words = 3 if is_paren else 2
+
+    for pat, label in patterns:
+        for m in re.finditer(pat, masked_slice):
+            prefix = search_slice[:m.start()].strip()
+            prefix = re.sub(r'[\*_`]+', '', prefix).strip()
+            if prefix and re.search(r'[^a-z0-9\s-]', prefix):
+                continue
+            tokens = prefix.split() if prefix else []
+            if len(tokens) > max_prefix_words:
+                continue
+            if any(tok in _POST_NON_MODIFIER_WORDS for tok in tokens):
+                continue
+            if not is_paren and any(tok in _BARE_POST_FORBIDDEN_DETERMINERS for tok in tokens):
+                continue
+
+            # Reject if this label actually introduces a FOLLOWING price
+            abs_end = slice_offset + m.end()
+            if _INTRODUCES_NEXT_PRICE_RE.match(tail[abs_end:]):
+                continue
+
+            if m.start() < best_pos:
+                best_pos = m.start()
+                best_label = label
+
+    return best_label
+
 
 def _classify_price_claim(line: str, start: int, end: int) -> str:
     """Distinguish spot stock price from technical levels, 52W bounds, and price targets."""
     raw_before = line[max(0, start - 55):start].lower()
-    raw_after = line[end:min(len(line), end + 35)].lower()
+    raw_after = line[end:min(len(line), end + 75)].lower()
 
     # Check explicit range notation like "$1228 – $1252", "$190-$200", or "between HK$135.50 and HK$151.80"
-    if re.match(r'^\s*[–—-]\s*(?:hk)?\$?\d', raw_after) or re.search(r'(?:hk)?\$\d+(?:\.\d{1,2})?\s*[–—-]\s*$', raw_before):
+    if (
+        re.match(r'^\s*[–—-]\s*(?:hk)?\$?\d', raw_after)
+        or re.search(r'(?:hk)?\$\d[\d,]*(?:\.\d{1,2})?\s*[–—-]\s*$', raw_before)
+    ):
         local_range = f"{raw_before} {raw_after}"
         if "52-week" in local_range or "52w" in local_range:
             return "week_52_low" if re.match(r'^\s*[–—-]\s*(?:hk)?\$?\d', raw_after) else "week_52_high"
         return "price_level"
 
     if (
-        re.search(r'\bbetween\s+$', raw_before)
-        and re.match(r'^\s+(?:and|to)\s+(?:hk)?\$\d', raw_after)
-    ) or re.search(r'\bbetween\s+(?:hk)?\$\d[\d,]*(?:\.\d{1,2})?\s+(?:and|to)\s+$', raw_before):
+        re.search(r'\b(?:between|range\s+of)\s+(?:roughly\s+|about\s+|around\s+)?~?\s*$', raw_before)
+        and re.match(r'^\s+(?:and|to)\s+~?(?:hk)?\$\d', raw_after)
+    ) or re.search(
+        r'\b(?:between|rang(?:e|ing)\s+(?:of|from)|band\s+(?:of|from))\s+(?:roughly\s+|about\s+|around\s+)?~?(?:hk)?\$\d[\d,]*(?:\.\d{1,2})?\s+(?:and|to)\s+~?\s*$',
+        raw_before,
+    ):
         return "price_level"
 
     # Product/service pricing like "$1,000+/month" is not a share price
@@ -744,63 +937,69 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     if re.search(r'\bfrom\s*~?\s*$', raw_before) and re.match(r'^\s+to\s+~?(?:hk)?\$', raw_after):
         return "price_level"
 
-    # Clip before/after at sentence/clause boundaries, coordinating conjunctions,
-    # and neighboring dollar figures so a label from a previous or next price
+    # Clip `before` at sentence/clause boundaries, coordinating conjunctions,
+    # directional/comparative prepositions introducing a new phrase, and
+    # neighboring dollar figures so a label from a previous price
     # (e.g. "$195.20 support and $212.45 resistance") never contaminates this price.
     before = raw_before
-    for sep in (". ", "; ", ", ", " and ", " or ", " vs ", " vs. ", " toward ", " towards ", " after ", " while "):
+    for sep in (
+        ". ", "; ", ", ", " and ", " or ",
+        " vs ", " vs. ", " versus ",
+        " against ", " toward ", " towards ",
+        " after ", " while ", " from ",
+    ):
         pos = before.rfind(sep)
         if pos != -1:
             before = before[pos + len(sep):]
-    prev_dollar = list(re.finditer(r'(?:hk)?\$\d', before))
+    prev_dollar = list(re.finditer(r'(?:hk)?\$\d[\d,]*(?:\.\d{1,2})?', before))
+    had_prev_dollar = bool(prev_dollar)
     if prev_dollar:
         before = before[prev_dollar[-1].end():]
+        # Strip an immediate parenthetical belonging to the preceding price
+        # (e.g. "HK$345.06 (20-day SMA) below HK$376.66") so its label cannot leak.
+        before = re.sub(r'^\s*\([^)]*\)', '', before)
 
-    after = raw_after
-    for sep in (". ", "; ", ", "):
-        pos = after.find(sep)
+    # Pick the closest technical label appearing BEFORE this price.
+    # For technical-label scoping, also stop at spatial/relational prepositions
+    # ("above", "below", "under", "over", "beyond", "into", "with", and "to" after
+    # a preceding price) so a post-positional modifier on an earlier price
+    # (e.g. "$207.20 resistance above $186.34 support") cannot leak onto this price,
+    # while keeping `before` intact for `_PRICE_LEVEL_CUES` ("above HK$376.66").
+    tech_before = before
+    tech_seps = (" above ", " below ", " under ", " over ", " beyond ", " into ", " with ")
+    if had_prev_dollar:
+        tech_seps = tech_seps + (" to ",)
+    for sep in tech_seps:
+        pos = tech_before.rfind(sep)
         if pos != -1:
-            after = after[:pos]
-    next_dollar = re.search(r'(?:hk)?\$\d', after)
-    if next_dollar:
-        after = after[:next_dollar.start()]
+            tech_before = tech_before[pos + len(sep):]
 
-    # Pick the closest technical label appearing BEFORE this price
+    before_masked = re.sub(r'\bpath\s+of\s+least\s+resistance\b', ' ', tech_before)
     best_before_pos = -1
     best_before_type: str | None = None
     for pat, label in _TECH_PRICE_PATTERNS:
-        for m in re.finditer(pat, before):
+        for m in re.finditer(pat, before_masked):
             if m.end() > best_before_pos:
                 best_before_pos = m.end()
                 best_before_type = label
     if best_before_type is not None:
         return best_before_type
 
-    # Otherwise check immediately AFTER this price (e.g., "$192.53 support",
-    # "$1,102.40 SMA20 support", "HK$345.06 (20-day SMA)", "$162.85 52-week low"),
-    # ignoring relative parenthetical percentage distance clauses like "(+6.7% above SMA50)".
-    after_mod = after[:30]
-    if not re.match(r'^\s*\(\s*[+-]?\d+(?:\.\d+)?\s*%', after_mod):
-        for cut in (" above ", " below ", " vs ", " vs. ", " versus ", " at ", " on ", " with ", " and ", " or ", " after ", " toward ", " towards "):
-            pos = after_mod.find(cut)
-            if pos != -1:
-                after_mod = after_mod[:pos]
-        best_after_pos = 10**9
-        best_after_type: str | None = None
-        for pat, label in _TECH_PRICE_PATTERNS:
-            m = re.search(pat, after_mod)
-            if m and m.start() < best_after_pos:
-                best_after_pos = m.start()
-                best_after_type = label
-        if best_after_type is not None:
-            return best_after_type
+    # Otherwise check ONLY direct post-positional technical qualifiers AFTER this price
+    # (e.g., "$192.53 support", "$1,102.40 SMA20 support", "HK$345.06 (20-day SMA)",
+    # "$162.85 52-week low"), never letting labels that introduce a FOLLOWING price
+    # ("HK$341.0 against immediate resistance at HK$359.2",
+    #  "HK$341.0 below its 50-day SMA of HK$376.66") leak backwards onto this price.
+    post_tech = _match_post_positional(raw_after, _TECH_PRICE_PATTERNS)
+    if post_tech is not None:
+        return post_tech
 
     # Other non-spot levels (targets, stops, buyback avg prices, comparative EPS, thresholds)
     if any(cue in before for cue in _PRICE_LEVEL_CUES):
         return "price_level"
-    if re.search(r'\b(?:toward|towards)\s+~?$', raw_before):
+    if re.search(r'\b(?:toward|towards|vs\.?|versus|against|from)\s+~?\s*$', raw_before):
         return "price_level"
-    if any(cue in after[:25] for cue in ("target", "stop", "level", "floor", "ceiling")):
+    if _match_post_positional(raw_after, _POST_PRICE_LEVEL_PATTERNS) is not None:
         return "price_level"
 
     return "price"

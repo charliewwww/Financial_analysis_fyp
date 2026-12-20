@@ -32,6 +32,12 @@ import type { SignalCard } from "@/types/api";
 
 export const MAX_PORTFOLIO_HEAT_PCT = 5;
 export const ALLOCATOR_HYDRATION_CAP = 8;
+export const OVERNIGHT_GAP_STRESS_PRESETS = [0, 3, 5] as const;
+
+const NEWER_RUN_THRESHOLD_MS = 10 * 60 * 1000;
+const SESSION_COMPAT_WINDOW_MS = 6 * 60 * 60 * 1000;
+const SNAPSHOT_COMPAT_SPOT_DRIFT = 0.03;
+const QUOTE_SPOT_COHERENCE_DRIFT = 0.05;
 
 const TRADE_SIZER_STORAGE_KEY = "marketpulse-trade-sizer";
 const TRADE_SIZER_EVENT = "mp-trade-sizer-change";
@@ -57,12 +63,36 @@ const HK_ACCOUNT_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
 
 export type AllocatorSignal = "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED";
 export type AllocatorRiskPct = (typeof OVERNIGHT_HEAT_RISK_PRESETS)[number];
+export type AllocatorGapShockPct = (typeof OVERNIGHT_GAP_STRESS_PRESETS)[number];
 export type AllocatorSide = "LONG" | "SHORT";
 export type AllocatorRowStatus =
   | "sized"
   | "below_one_lot"
   | "capital_exhausted"
   | "missing_levels";
+
+export interface StressedPositionMetrics {
+  ticker: string;
+  plannedMaxLoss: number;
+  gapSlippage: number;
+  stressedLoss: number;
+  stressedRiskPctOfAccount: number;
+}
+
+export interface PortfolioStressSummary {
+  gapPct: AllocatorGapShockPct;
+  isStressed: boolean;
+  plannedLossDollars: number;
+  plannedHeatPct: number;
+  totalGapSlippageDollars: number;
+  slippageHeatDeltaPct: number;
+  stressedLossDollars: number;
+  stressedHeatPct: number;
+  heatCapPct: number;
+  breachesCeiling: boolean;
+  severity: "normal" | "within_cap" | "amber" | "crimson";
+  byTicker: Record<string, StressedPositionMetrics>;
+}
 
 export interface AllocatorWatchlistRow {
   ticker: string;
@@ -152,6 +182,26 @@ interface ExtractedRowLevels {
   stop: number | null;
   stopBasis: string | null;
 }
+
+interface DetailedRowLevels extends ExtractedRowLevels {
+  fromSnapshot: boolean;
+  anchorCardId: number | null;
+}
+
+type SnapshotRow = Record<string, unknown>;
+
+type SignalCardWithTelemetryAliases = SignalCard & {
+  prices_snapshot?: SnapshotRow[];
+  technicals_snapshot?: SnapshotRow[];
+  raw_pipeline_state?:
+    | string
+    | {
+        prices?: unknown;
+        technicals?: unknown;
+        [key: string]: unknown;
+      }
+    | null;
+};
 
 interface ParsedTradeSizerPrefs {
   accountUsd: number;
@@ -354,13 +404,636 @@ function formatLotsLabel(lots: number): string {
   return `${lots.toLocaleString("en-US")} ${lots === 1 ? "lot" : "lots"}`;
 }
 
-function buildCacheKey(row: AllocatorWatchlistRow): string | null {
-  if (row.leadCardId == null) return null;
+function compareCardsNewestFirst(a: SignalCard, b: SignalCard): number {
+  const tA = Date.parse(a.created_at);
+  const tB = Date.parse(b.created_at);
+  if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+    return tB - tA;
+  }
+  if (a.created_at !== b.created_at) {
+    return a.created_at < b.created_at ? 1 : -1;
+  }
+  return b.id - a.id;
+}
+
+function coerceSnapshotArray(value: unknown): SnapshotRow[] | undefined {
+  if (Array.isArray(value)) {
+    const rows = value.filter(
+      (item): item is SnapshotRow =>
+        item != null && typeof item === "object" && !Array.isArray(item),
+    );
+    return rows.length > 0 ? rows : undefined;
+  }
+  if (value != null && typeof value === "object") {
+    return [value as SnapshotRow];
+  }
+  return undefined;
+}
+
+function parseRawPipelineState(
+  raw: SignalCardWithTelemetryAliases["raw_pipeline_state"],
+): { prices?: SnapshotRow[]; technicals?: SnapshotRow[] } | null {
+  if (!raw) return null;
+  let obj: Record<string, unknown> | null = null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  } else if (typeof raw === "object" && !Array.isArray(raw)) {
+    obj = raw as Record<string, unknown>;
+  }
+  if (!obj) return null;
+  const prices = coerceSnapshotArray(obj.prices);
+  const technicals = coerceSnapshotArray(obj.technicals);
+  if (!prices && !technicals) return null;
+  return { prices, technicals };
+}
+
+function normalizeCardTelemetry(card: SignalCard): SignalCard {
+  const extended = card as SignalCardWithTelemetryAliases;
+  const existingPrices =
+    Array.isArray(card.price_snapshot) && card.price_snapshot.length > 0
+      ? card.price_snapshot
+      : Array.isArray(extended.prices_snapshot) &&
+          extended.prices_snapshot.length > 0
+        ? extended.prices_snapshot
+        : undefined;
+  const existingTech =
+    Array.isArray(card.technical_snapshot) && card.technical_snapshot.length > 0
+      ? card.technical_snapshot
+      : Array.isArray(extended.technicals_snapshot) &&
+          extended.technicals_snapshot.length > 0
+        ? extended.technicals_snapshot
+        : undefined;
+
+  if (existingPrices && existingTech) {
+    if (
+      card.price_snapshot === existingPrices &&
+      card.technical_snapshot === existingTech
+    ) {
+      return card;
+    }
+    return {
+      ...card,
+      price_snapshot: existingPrices,
+      technical_snapshot: existingTech,
+    };
+  }
+
+  const rawState = parseRawPipelineState(extended.raw_pipeline_state);
+  const nextPrices = existingPrices ?? rawState?.prices;
+  const nextTech = existingTech ?? rawState?.technicals;
+  if (
+    nextPrices === card.price_snapshot &&
+    nextTech === card.technical_snapshot
+  ) {
+    return card;
+  }
+
+  return {
+    ...card,
+    price_snapshot: nextPrices,
+    technical_snapshot: nextTech,
+  };
+}
+
+function telemetryRichnessScore(card: SignalCard): number {
+  const normalized = normalizeCardTelemetry(
+    card,
+  ) as SignalCardWithTelemetryAliases;
+  const hasPrices =
+    (Array.isArray(normalized.price_snapshot) &&
+      normalized.price_snapshot.length > 0) ||
+    (Array.isArray(normalized.prices_snapshot) &&
+      normalized.prices_snapshot.length > 0);
+  const hasTech =
+    (Array.isArray(normalized.technical_snapshot) &&
+      normalized.technical_snapshot.length > 0) ||
+    (Array.isArray(normalized.technicals_snapshot) &&
+      normalized.technicals_snapshot.length > 0);
+  return (hasPrices ? 2 : 0) + (hasTech ? 2 : 0);
+}
+
+function isSameRunWindow(
+  anchorMs: number,
+  candidateMs: number,
+  anchorCreatedAt: string,
+  candidateCreatedAt: string,
+): boolean {
+  if (Number.isFinite(anchorMs) && Number.isFinite(candidateMs)) {
+    return Math.abs(anchorMs - candidateMs) <= NEWER_RUN_THRESHOLD_MS;
+  }
+  return anchorCreatedAt === candidateCreatedAt;
+}
+
+function isCompatibleCardTime(anchorMs: number, candidateMs: number): boolean {
+  if (!Number.isFinite(anchorMs) || !Number.isFinite(candidateMs)) return true;
+  return Math.abs(anchorMs - candidateMs) <= SESSION_COMPAT_WINDOW_MS;
+}
+
+function isCompatibleSpot(
+  anchorSpot: number,
+  candidateSpot: number,
+  tolerance: number = SNAPSHOT_COMPAT_SPOT_DRIFT,
+): boolean {
+  return Math.abs(candidateSpot - anchorSpot) / anchorSpot <= tolerance;
+}
+
+/**
+ * Select the card ID to lazily hydrate for a watchlist row, applying the same
+ * 10-minute newer-run rule used by TickerBoard and TickerComparePanel so an
+ * older high-conviction card never blocks hydration of a newer snapshot run.
+ */
+export function selectAllocatorHydrationCardId(
+  row: AllocatorWatchlistRow,
+): number | null {
+  if (row.cards.length === 0) {
+    return row.leadCardId ?? null;
+  }
+
+  const newestCard = [...row.cards].sort(compareCardsNewestFirst)[0];
+  const leadCard =
+    row.leadCardId != null
+      ? (row.cards.find((card) => card.id === row.leadCardId) ?? null)
+      : null;
+
+  if (!leadCard) {
+    return newestCard.id;
+  }
+
+  const newestMs = Date.parse(newestCard.created_at);
+  const leadMs = Date.parse(leadCard.created_at);
+  if (newestCard.id !== leadCard.id) {
+    const isNewerRun =
+      Number.isFinite(newestMs) && Number.isFinite(leadMs)
+        ? newestMs - leadMs > NEWER_RUN_THRESHOLD_MS
+        : newestCard.created_at > leadCard.created_at;
+    if (isNewerRun) {
+      return newestCard.id;
+    }
+  }
+
+  return leadCard.id;
+}
+
+function buildCacheTarget(
+  row: AllocatorWatchlistRow,
+): { cacheKey: string; targetCardId: number } | null {
+  const targetCardId = selectAllocatorHydrationCardId(row);
+  if (targetCardId == null) return null;
   const ticker = normalizeTicker(row.ticker);
-  const lead =
-    row.cards.find((c) => c.id === row.leadCardId) ?? row.cards[0] ?? null;
-  const stamp = lead?.created_at ?? "";
-  return `${ticker}:${row.leadCardId}:${stamp}`;
+  const targetCard =
+    row.cards.find((c) => c.id === targetCardId) ?? row.cards[0] ?? null;
+  const stamp = targetCard?.created_at ?? "";
+  return {
+    cacheKey: `${ticker}:${targetCardId}:${stamp}`,
+    targetCardId,
+  };
+}
+
+function pickDirectionalStop(
+  signal: AllocatorSignal,
+  spot: number,
+  levels: {
+    support: number | null;
+    resistance: number | null;
+    invalidation: number | null;
+    sma50: number | null;
+  },
+): { stop: number | null; stopBasis: string | null } {
+  const roundedSpot = round2(spot);
+  if (signal === "BEARISH") {
+    if (isPositiveFinite(levels.resistance) && levels.resistance > roundedSpot) {
+      return { stop: round2(levels.resistance), stopBasis: "Resistance" };
+    }
+    if (
+      isPositiveFinite(levels.invalidation) &&
+      levels.invalidation > roundedSpot
+    ) {
+      return { stop: round2(levels.invalidation), stopBasis: "Invalidation" };
+    }
+    if (isPositiveFinite(levels.sma50) && levels.sma50 > roundedSpot) {
+      return { stop: round2(levels.sma50), stopBasis: "50d SMA" };
+    }
+    return { stop: null, stopBasis: null };
+  }
+
+  if (isPositiveFinite(levels.support) && levels.support < roundedSpot) {
+    return { stop: round2(levels.support), stopBasis: "Support" };
+  }
+  if (
+    isPositiveFinite(levels.invalidation) &&
+    levels.invalidation < roundedSpot
+  ) {
+    return { stop: round2(levels.invalidation), stopBasis: "Invalidation" };
+  }
+  if (isPositiveFinite(levels.sma50) && levels.sma50 < roundedSpot) {
+    return { stop: round2(levels.sma50), stopBasis: "50d SMA" };
+  }
+  return { stop: null, stopBasis: null };
+}
+
+function extractAllocatorRowLevelsDetailed(
+  row: AllocatorWatchlistRow,
+  hydratedCard?: SignalCard | null,
+): DetailedRowLevels {
+  const ticker = normalizeTicker(row.ticker);
+  const normalizedHydrated = hydratedCard
+    ? normalizeCardTelemetry(hydratedCard)
+    : null;
+  const hydratedMatchesTicker =
+    normalizedHydrated != null &&
+    (!normalizedHydrated.ticker ||
+      normalizeTicker(normalizedHydrated.ticker) === ticker);
+
+  const byId = new Map<number, SignalCard>();
+  for (const rawCard of row.cards) {
+    const normalized = normalizeCardTelemetry(rawCard);
+    const existing = byId.get(normalized.id);
+    if (
+      !existing ||
+      telemetryRichnessScore(normalized) > telemetryRichnessScore(existing)
+    ) {
+      byId.set(normalized.id, normalized);
+    }
+  }
+
+  if (normalizedHydrated && hydratedMatchesTicker) {
+    const existing = byId.get(normalizedHydrated.id);
+    if (existing) {
+      byId.set(normalizedHydrated.id, {
+        ...existing,
+        ...normalizedHydrated,
+        price_snapshot: normalizedHydrated.price_snapshot?.length
+          ? normalizedHydrated.price_snapshot
+          : existing.price_snapshot,
+        technical_snapshot: normalizedHydrated.technical_snapshot?.length
+          ? normalizedHydrated.technical_snapshot
+          : existing.technical_snapshot,
+        key_risk: normalizedHydrated.key_risk || existing.key_risk,
+        horizons: normalizedHydrated.horizons ?? existing.horizons,
+        numerical_claims: normalizedHydrated.numerical_claims?.length
+          ? normalizedHydrated.numerical_claims
+          : existing.numerical_claims,
+      });
+    } else {
+      byId.set(normalizedHydrated.id, normalizedHydrated);
+    }
+  }
+
+  const entries = Array.from(byId.values()).map((card) => ({
+    card,
+    score: telemetryRichnessScore(card),
+    createdAtMs: Date.parse(card.created_at),
+    isAligned: card.signal === row.signal,
+    isHydrated:
+      normalizedHydrated != null &&
+      hydratedMatchesTicker &&
+      card.id === normalizedHydrated.id,
+    levels: extractPriceLevels(card),
+  }));
+
+  let currency: "USD" | "HKD" = ticker.endsWith(".HK") ? "HKD" : "USD";
+  let spot: number | null = null;
+  let support: number | null = null;
+  let resistance: number | null = null;
+  let invalidation: number | null = null;
+  let sma50: number | null = null;
+
+  const snapshotEntries = entries.filter((entry) => entry.score > 0);
+  if (snapshotEntries.length > 0) {
+    // Select the newest snapshot-bearing run (created_at / id descending) so an
+    // older seeded run can never contaminate a newer live snapshot.
+    const newestSnapshots = [...snapshotEntries].sort((a, b) =>
+      compareCardsNewestFirst(a.card, b.card),
+    );
+    const freshestSnapshot = newestSnapshots[0];
+    const freshCohort = newestSnapshots
+      .filter((entry) =>
+        isSameRunWindow(
+          freshestSnapshot.createdAtMs,
+          entry.createdAtMs,
+          freshestSnapshot.card.created_at,
+          entry.card.created_at,
+        ),
+      )
+      .sort((a, b) => {
+        const spotDiff =
+          (isPositiveFinite(b.levels.spotPrice) ? 1 : 0) -
+          (isPositiveFinite(a.levels.spotPrice) ? 1 : 0);
+        if (spotDiff !== 0) return spotDiff;
+        if (b.score !== a.score) return b.score - a.score;
+        const hydratedDiff = (b.isHydrated ? 1 : 0) - (a.isHydrated ? 1 : 0);
+        if (hydratedDiff !== 0) return hydratedDiff;
+        const alignedDiff = (b.isAligned ? 1 : 0) - (a.isAligned ? 1 : 0);
+        if (alignedDiff !== 0) return alignedDiff;
+        return compareCardsNewestFirst(a.card, b.card);
+      });
+
+    const anchor = freshCohort[0];
+    const anchorSpot = isPositiveFinite(anchor.levels.spotPrice)
+      ? anchor.levels.spotPrice
+      : null;
+
+    const sameRunNonSnapshots = entries
+      .filter(
+        (entry) =>
+          entry.score === 0 &&
+          isSameRunWindow(
+            anchor.createdAtMs,
+            entry.createdAtMs,
+            anchor.card.created_at,
+            entry.card.created_at,
+          ) &&
+          isCompatibleCardTime(anchor.createdAtMs, entry.createdAtMs),
+      )
+      .sort((a, b) => {
+        const alignedDiff = (b.isAligned ? 1 : 0) - (a.isAligned ? 1 : 0);
+        if (alignedDiff !== 0) return alignedDiff;
+        return compareCardsNewestFirst(a.card, b.card);
+      });
+
+    const mergePool = [...freshCohort, ...sameRunNonSnapshots];
+    for (const entry of mergePool) {
+      const { levels } = entry;
+      if (
+        anchorSpot != null &&
+        entry !== anchor &&
+        isPositiveFinite(levels.spotPrice) &&
+        !isCompatibleSpot(anchorSpot, levels.spotPrice)
+      ) {
+        continue;
+      }
+      if (levels.currency === "HKD") currency = "HKD";
+      if (spot == null && isPositiveFinite(levels.spotPrice)) {
+        spot = levels.spotPrice;
+      }
+      if (support == null && isPositiveFinite(levels.supportPrice)) {
+        support = levels.supportPrice;
+      }
+      if (resistance == null && isPositiveFinite(levels.resistancePrice)) {
+        resistance = levels.resistancePrice;
+      }
+      if (invalidation == null && isPositiveFinite(levels.invalidationPrice)) {
+        invalidation = levels.invalidationPrice;
+      }
+      if (sma50 == null && isPositiveFinite(levels.sma50)) {
+        sma50 = levels.sma50;
+      }
+    }
+
+    // Secondary pass strictly within the same fresh run when spot came from a sibling card.
+    if (
+      spot != null &&
+      (support == null ||
+        resistance == null ||
+        invalidation == null ||
+        sma50 == null)
+    ) {
+      for (const entry of mergePool) {
+        if (entry.levels.spotPrice != null) continue;
+        const supplemented = extractPriceLevels({
+          ...entry.card,
+          price_snapshot: [
+            { ticker: entry.card.ticker || ticker, price: spot, currency },
+          ],
+        });
+        if (support == null && isPositiveFinite(supplemented.supportPrice)) {
+          support = supplemented.supportPrice;
+        }
+        if (
+          resistance == null &&
+          isPositiveFinite(supplemented.resistancePrice)
+        ) {
+          resistance = supplemented.resistancePrice;
+        }
+        if (
+          invalidation == null &&
+          isPositiveFinite(supplemented.invalidationPrice)
+        ) {
+          invalidation = supplemented.invalidationPrice;
+        }
+        if (sma50 == null && isPositiveFinite(supplemented.sma50)) {
+          sma50 = supplemented.sma50;
+        }
+      }
+    }
+
+    // CRITICAL COHERENCE RULE: when a snapshot card supplies spot + directional stop,
+    // ALWAYS preserve the snapshot card's own coherent spot rather than overriding it
+    // with an older/divergent watchlist quotePrice. Only fall back to quotePrice when
+    // cards omit spotPrice, or when quotePrice is within ±5% of snapshot spot and
+    // strictly on the valid side of stop.
+    if (isPositiveFinite(spot)) {
+      const snapshotPicked = pickDirectionalStop(row.signal, spot, {
+        support,
+        resistance,
+        invalidation,
+        sma50,
+      });
+      if (snapshotPicked.stop != null) {
+        return {
+          spot: round2(spot),
+          stop: snapshotPicked.stop,
+          stopBasis: snapshotPicked.stopBasis,
+          fromSnapshot: true,
+          anchorCardId: anchor.card.id,
+        };
+      }
+
+      if (
+        isPositiveFinite(row.quotePrice) &&
+        isCompatibleSpot(spot, row.quotePrice, QUOTE_SPOT_COHERENCE_DRIFT)
+      ) {
+        const quotePicked = pickDirectionalStop(row.signal, row.quotePrice, {
+          support,
+          resistance,
+          invalidation,
+          sma50,
+        });
+        if (quotePicked.stop != null) {
+          return {
+            spot: round2(row.quotePrice),
+            stop: quotePicked.stop,
+            stopBasis: quotePicked.stopBasis,
+            fromSnapshot: true,
+            anchorCardId: anchor.card.id,
+          };
+        }
+      }
+
+      return {
+        spot: round2(spot),
+        stop: null,
+        stopBasis: null,
+        fromSnapshot: true,
+        anchorCardId: anchor.card.id,
+      };
+    }
+
+    if (isPositiveFinite(row.quotePrice)) {
+      const quotePicked = pickDirectionalStop(row.signal, row.quotePrice, {
+        support,
+        resistance,
+        invalidation,
+        sma50,
+      });
+      return {
+        spot: round2(row.quotePrice),
+        stop: quotePicked.stop,
+        stopBasis: quotePicked.stopBasis,
+        fromSnapshot: true,
+        anchorCardId: anchor.card.id,
+      };
+    }
+
+    return {
+      spot: null,
+      stop: null,
+      stopBasis: null,
+      fromSnapshot: true,
+      anchorCardId: anchor.card.id,
+    };
+  }
+
+  // Fallback path when no card carries an embedded snapshot yet: restrict to the
+  // newest run cohort (10m rule) so older claims never mix with newer cards.
+  const newestEntries = [...entries].sort((a, b) =>
+    compareCardsNewestFirst(a.card, b.card),
+  );
+  const freshestEntry = newestEntries[0] ?? null;
+  const freshCohort = freshestEntry
+    ? newestEntries
+        .filter((entry) =>
+          isSameRunWindow(
+            freshestEntry.createdAtMs,
+            entry.createdAtMs,
+            freshestEntry.card.created_at,
+            entry.card.created_at,
+          ),
+        )
+        .sort((a, b) => {
+          const hydratedDiff = (b.isHydrated ? 1 : 0) - (a.isHydrated ? 1 : 0);
+          if (hydratedDiff !== 0) return hydratedDiff;
+          const alignedDiff = (b.isAligned ? 1 : 0) - (a.isAligned ? 1 : 0);
+          if (alignedDiff !== 0) return alignedDiff;
+          return compareCardsNewestFirst(a.card, b.card);
+        })
+    : [];
+
+  for (const { levels } of freshCohort) {
+    if (levels.currency === "HKD") currency = "HKD";
+    if (spot == null && isPositiveFinite(levels.spotPrice)) {
+      spot = levels.spotPrice;
+    }
+    if (support == null && isPositiveFinite(levels.supportPrice)) {
+      support = levels.supportPrice;
+    }
+    if (resistance == null && isPositiveFinite(levels.resistancePrice)) {
+      resistance = levels.resistancePrice;
+    }
+    if (invalidation == null && isPositiveFinite(levels.invalidationPrice)) {
+      invalidation = levels.invalidationPrice;
+    }
+    if (sma50 == null && isPositiveFinite(levels.sma50)) {
+      sma50 = levels.sma50;
+    }
+  }
+
+  const cardSpot = spot;
+  if (spot == null && isPositiveFinite(row.quotePrice)) {
+    spot = row.quotePrice;
+  }
+
+  // Secondary pass strictly within the fresh cohort when spot came from quote or sibling.
+  if (
+    spot != null &&
+    (support == null ||
+      resistance == null ||
+      invalidation == null ||
+      sma50 == null)
+  ) {
+    for (const { card, levels } of freshCohort) {
+      if (levels.spotPrice != null) continue;
+      const supplemented = extractPriceLevels({
+        ...card,
+        price_snapshot: [{ ticker: card.ticker || ticker, price: spot, currency }],
+      });
+      if (support == null && isPositiveFinite(supplemented.supportPrice)) {
+        support = supplemented.supportPrice;
+      }
+      if (
+        resistance == null &&
+        isPositiveFinite(supplemented.resistancePrice)
+      ) {
+        resistance = supplemented.resistancePrice;
+      }
+      if (
+        invalidation == null &&
+        isPositiveFinite(supplemented.invalidationPrice)
+      ) {
+        invalidation = supplemented.invalidationPrice;
+      }
+      if (sma50 == null && isPositiveFinite(supplemented.sma50)) {
+        sma50 = supplemented.sma50;
+      }
+    }
+  }
+
+  if (!isPositiveFinite(spot)) {
+    return {
+      spot: null,
+      stop: null,
+      stopBasis: null,
+      fromSnapshot: false,
+      anchorCardId: freshestEntry?.card.id ?? null,
+    };
+  }
+
+  const picked = pickDirectionalStop(row.signal, spot, {
+    support,
+    resistance,
+    invalidation,
+    sma50,
+  });
+
+  if (
+    picked.stop == null &&
+    cardSpot != null &&
+    isPositiveFinite(row.quotePrice) &&
+    isCompatibleSpot(cardSpot, row.quotePrice, QUOTE_SPOT_COHERENCE_DRIFT)
+  ) {
+    const quotePicked = pickDirectionalStop(row.signal, row.quotePrice, {
+      support,
+      resistance,
+      invalidation,
+      sma50,
+    });
+    if (quotePicked.stop != null) {
+      return {
+        spot: round2(row.quotePrice),
+        stop: quotePicked.stop,
+        stopBasis: quotePicked.stopBasis,
+        fromSnapshot: false,
+        anchorCardId: freshestEntry?.card.id ?? null,
+      };
+    }
+  }
+
+  return {
+    spot: round2(spot),
+    stop: picked.stop,
+    stopBasis: picked.stopBasis,
+    fromSnapshot: false,
+    anchorCardId: freshestEntry?.card.id ?? null,
+  };
 }
 
 /**
@@ -371,110 +1044,12 @@ export function extractAllocatorRowLevels(
   row: AllocatorWatchlistRow,
   hydratedCard?: SignalCard | null,
 ): ExtractedRowLevels {
-  const ticker = normalizeTicker(row.ticker);
-  const orderedCards: SignalCard[] = [];
-  if (hydratedCard) {
-    orderedCards.push(hydratedCard);
-  }
-  const aligned = row.cards.filter(
-    (card) => card.id !== hydratedCard?.id && card.signal === row.signal,
-  );
-  const others = row.cards.filter(
-    (card) => card.id !== hydratedCard?.id && card.signal !== row.signal,
-  );
-  orderedCards.push(...aligned, ...others);
-
-  let currency: "USD" | "HKD" = ticker.endsWith(".HK") ? "HKD" : "USD";
-  let spot: number | null = null;
-  let support: number | null = null;
-  let resistance: number | null = null;
-  let invalidation: number | null = null;
-  let sma50: number | null = null;
-
-  const extractedList = orderedCards.map((card) => ({
-    card,
-    levels: extractPriceLevels(card),
-  }));
-
-  for (const { levels } of extractedList) {
-    if (levels.currency === "HKD") currency = "HKD";
-    if (spot == null && isPositiveFinite(levels.spotPrice)) spot = levels.spotPrice;
-    if (support == null && isPositiveFinite(levels.supportPrice)) {
-      support = levels.supportPrice;
-    }
-    if (resistance == null && isPositiveFinite(levels.resistancePrice)) {
-      resistance = levels.resistancePrice;
-    }
-    if (invalidation == null && isPositiveFinite(levels.invalidationPrice)) {
-      invalidation = levels.invalidationPrice;
-    }
-    if (sma50 == null && isPositiveFinite(levels.sma50)) sma50 = levels.sma50;
-  }
-
-  if (spot == null && isPositiveFinite(row.quotePrice)) {
-    spot = row.quotePrice;
-  }
-
-  // Secondary pass: if spot came from quote or another card, allow regex level
-  // extraction against card key_risk / invalidation text with that real spot.
-  if (
-    spot != null &&
-    (support == null || resistance == null || invalidation == null || sma50 == null)
-  ) {
-    for (const { card, levels } of extractedList) {
-      if (levels.spotPrice != null) continue;
-      const supplemented = extractPriceLevels({
-        ...card,
-        price_snapshot: [{ ticker: card.ticker || ticker, price: spot, currency }],
-      });
-      if (support == null && isPositiveFinite(supplemented.supportPrice)) {
-        support = supplemented.supportPrice;
-      }
-      if (resistance == null && isPositiveFinite(supplemented.resistancePrice)) {
-        resistance = supplemented.resistancePrice;
-      }
-      if (invalidation == null && isPositiveFinite(supplemented.invalidationPrice)) {
-        invalidation = supplemented.invalidationPrice;
-      }
-      if (sma50 == null && isPositiveFinite(supplemented.sma50)) {
-        sma50 = supplemented.sma50;
-      }
-    }
-  }
-
-  if (!isPositiveFinite(spot)) {
-    return { spot: null, stop: null, stopBasis: null };
-  }
-
-  const roundedSpot = round2(spot);
-  let stop: number | null = null;
-  let stopBasis: string | null = null;
-
-  if (row.signal === "BEARISH") {
-    if (isPositiveFinite(resistance) && resistance > roundedSpot) {
-      stop = round2(resistance);
-      stopBasis = "Resistance";
-    } else if (isPositiveFinite(invalidation) && invalidation > roundedSpot) {
-      stop = round2(invalidation);
-      stopBasis = "Invalidation";
-    } else if (isPositiveFinite(sma50) && sma50 > roundedSpot) {
-      stop = round2(sma50);
-      stopBasis = "50d SMA";
-    }
-  } else {
-    if (isPositiveFinite(support) && support < roundedSpot) {
-      stop = round2(support);
-      stopBasis = "Support";
-    } else if (isPositiveFinite(invalidation) && invalidation < roundedSpot) {
-      stop = round2(invalidation);
-      stopBasis = "Invalidation";
-    } else if (isPositiveFinite(sma50) && sma50 < roundedSpot) {
-      stop = round2(sma50);
-      stopBasis = "50d SMA";
-    }
-  }
-
-  return { spot: roundedSpot, stop, stopBasis };
+  const detailed = extractAllocatorRowLevelsDetailed(row, hydratedCard);
+  return {
+    spot: detailed.spot,
+    stop: detailed.stop,
+    stopBasis: detailed.stopBasis,
+  };
 }
 
 /**
@@ -746,10 +1321,94 @@ export function computePortfolioAllocation(
   };
 }
 
+function sanitizeGapShockPct(value: number): AllocatorGapShockPct {
+  if (value === 3 || value === 5) return value;
+  return 0;
+}
+
+/**
+ * Pure deterministic Overnight Gap Stress Test math:
+ * adds adverse overnight gap slippage (`shares * spot * gapPct / 100`) beyond each
+ * sized position's planned hard stop to reveal true worst-case portfolio drawdown.
+ */
+export function computePortfolioStressMetrics(
+  allocation: PortfolioAllocationSummary,
+  gapPctInput: number,
+): PortfolioStressSummary {
+  const gapPct = sanitizeGapShockPct(gapPctInput);
+  const isStressed = gapPct > 0;
+  const byTicker: Record<string, StressedPositionMetrics> = {};
+  let totalGapSlippageDollars = 0;
+
+  for (const row of allocation.rows) {
+    const isSized =
+      row.status === "sized" && row.shares > 0 && isPositiveFinite(row.spot);
+    const plannedMaxLoss = isSized ? row.maxRisk : 0;
+    const gapSlippage =
+      isSized && isStressed && row.spot != null
+        ? round2(row.shares * row.spot * (gapPct / 100))
+        : 0;
+    const stressedLoss = round2(plannedMaxLoss + gapSlippage);
+    const stressedRiskPctOfAccount =
+      allocation.accountSize > 0 && stressedLoss > 0
+        ? round2((stressedLoss / allocation.accountSize) * 100)
+        : 0;
+
+    totalGapSlippageDollars = round2(totalGapSlippageDollars + gapSlippage);
+    byTicker[row.ticker] = {
+      ticker: row.ticker,
+      plannedMaxLoss,
+      gapSlippage,
+      stressedLoss,
+      stressedRiskPctOfAccount,
+    };
+  }
+
+  const plannedLossDollars = allocation.combinedRiskDollars;
+  const plannedHeatPct = allocation.combinedHeatPct;
+  const stressedLossDollars = round2(plannedLossDollars + totalGapSlippageDollars);
+  const stressedHeatPct =
+    allocation.accountSize > 0
+      ? round2((stressedLossDollars / allocation.accountSize) * 100)
+      : 0;
+  const slippageHeatDeltaPct = round2(
+    Math.max(0, stressedHeatPct - plannedHeatPct),
+  );
+  const breachesCeiling =
+    isStressed && stressedHeatPct > allocation.heatCapPct + 1e-9;
+
+  let severity: PortfolioStressSummary["severity"] = "normal";
+  if (isStressed) {
+    if (!breachesCeiling) {
+      severity = "within_cap";
+    } else if (stressedHeatPct >= allocation.heatCapPct * 1.5 - 1e-9) {
+      severity = "crimson";
+    } else {
+      severity = "amber";
+    }
+  }
+
+  return {
+    gapPct,
+    isStressed,
+    plannedLossDollars,
+    plannedHeatPct,
+    totalGapSlippageDollars,
+    slippageHeatDeltaPct,
+    stressedLossDollars,
+    stressedHeatPct,
+    heatCapPct: allocation.heatCapPct,
+    breachesCeiling,
+    severity,
+    byTicker,
+  };
+}
+
 /** Build a broker-ready (Futu / IBKR) multi-stock order sheet for clipboard export. */
 export function buildPortfolioOrderTicketText(
   allocation: PortfolioAllocationSummary,
   generatedAt: Date = new Date(),
+  gapShockPct: AllocatorGapShockPct = 0,
 ): string {
   const marketLabel = allocation.market === "hk" ? "HKEX" : "US";
   const p = allocation.currencyPrefix;
@@ -764,10 +1423,25 @@ export function buildPortfolioOrderTicketText(
   const lines: string[] = [
     `MARKETPULSE PORTFOLIO ORDER TICKET — ${marketLabel} (${dateStamp})`,
     `Account: ${fmtCash(allocation.accountSize, p)} | Risk: ${riskNote} | Combined Heat: ${allocation.combinedHeatPct.toFixed(2)}% / ${allocation.heatCapPct.toFixed(1)}% Cap | Deployed: ${fmtCash(allocation.totalDeployed, p)} (${allocation.deployedPct.toFixed(1)}%)`,
+  ];
+
+  const stress = computePortfolioStressMetrics(allocation, gapShockPct);
+  if (stress.isStressed) {
+    const shockLabel =
+      stress.gapPct === 5 ? "-5% Tail Shock" : `-${stress.gapPct}% Gap Shock`;
+    const ceilingNote = stress.breachesCeiling
+      ? `BREACHES ${allocation.heatCapPct.toFixed(1)}% Sleep-Well cap`
+      : `within ${allocation.heatCapPct.toFixed(1)}% Sleep-Well cap`;
+    lines.push(
+      `Overnight Stress (${shockLabel}): Stressed Heat ${stress.stressedHeatPct.toFixed(2)}% (-${fmtCash(stress.stressedLossDollars, p)} worst-case | +${stress.slippageHeatDeltaPct.toFixed(2)}% / +${fmtCash(stress.totalGapSlippageDollars, p)} gap slippage vs planned · ${ceilingNote})`,
+    );
+  }
+
+  lines.push(
     "",
     "| Ticker | Side | Spot | Hard Stop | Size | Notional | Max Risk |",
     "| --- | --- | --- | --- | --- | --- | --- |",
-  ];
+  );
 
   const sizedRows = allocation.rows.filter((r) => r.status === "sized");
   for (const row of sizedRows) {
@@ -853,6 +1527,7 @@ export function PortfolioRiskAllocator({
     : tradeSizerPrefs.accountUsd;
 
   const [includeNeutral, setIncludeNeutral] = useState(false);
+  const [gapShockPct, setGapShockPct] = useState<AllocatorGapShockPct>(0);
   const [customDraft, setCustomDraft] = useState<{
     market: "us" | "hk";
     value: string;
@@ -895,25 +1570,73 @@ export function PortfolioRiskAllocator({
       };
     }, [rows, includeNeutral]);
 
-  // Identify top-8 rows that still need lazy lead-card hydration for spot/stop levels.
+  // Identify top-8 rows that still need lazy hydration of their newest run card
+  // so snapshot spot/stop levels stay coherent (never mixing quotePrice with stale SMA50).
   const pendingHydrationTargets = useMemo(() => {
     if (typeof api.fetchSignalCard !== "function") return [];
-    const targets: Array<{ cacheKey: string; leadCardId: number }> = [];
+    const targets: Array<{ cacheKey: string; targetCardId: number }> = [];
     for (const row of activeCandidates) {
-      const cacheKey = buildCacheKey(row);
-      if (!cacheKey || row.leadCardId == null) continue;
+      const target = buildCacheTarget(row);
+      if (!target) continue;
+      const { cacheKey, targetCardId } = target;
       if (allocatorCardCache.has(cacheKey)) continue;
       if (Object.prototype.hasOwnProperty.call(hydratedByKey, cacheKey)) continue;
 
-      const baseLevels = extractAllocatorRowLevels(row, null);
-      if (baseLevels.spot != null && baseLevels.stop != null) continue;
+      const baseLevels = extractAllocatorRowLevelsDetailed(row, null);
+      const targetCard =
+        row.cards.find((card) => card.id === targetCardId) ?? null;
+      const anchorCard =
+        baseLevels.anchorCardId != null
+          ? (row.cards.find((card) => card.id === baseLevels.anchorCardId) ??
+            null)
+          : null;
+      const targetIsNewerRunThanAnchor =
+        targetCard != null &&
+        telemetryRichnessScore(targetCard) === 0 &&
+        anchorCard != null &&
+        targetCard.id !== anchorCard.id &&
+        (() => {
+          const targetMs = Date.parse(targetCard.created_at);
+          const anchorMs = Date.parse(anchorCard.created_at);
+          return Number.isFinite(targetMs) && Number.isFinite(anchorMs)
+            ? targetMs - anchorMs > NEWER_RUN_THRESHOLD_MS
+            : targetCard.created_at > anchorCard.created_at;
+        })();
 
-      targets.push({ cacheKey, leadCardId: row.leadCardId });
+      const targetHasFullTelemetry =
+        targetCard != null && telemetryRichnessScore(targetCard) >= 4;
+
+      if (
+        (baseLevels.fromSnapshot &&
+          baseLevels.spot != null &&
+          baseLevels.stop != null &&
+          !targetIsNewerRunThanAnchor) ||
+        (targetHasFullTelemetry && !targetIsNewerRunThanAnchor)
+      ) {
+        continue;
+      }
+
+      targets.push({ cacheKey, targetCardId });
     }
     return targets;
   }, [activeCandidates, hydratedByKey]);
 
-  // Lazily fetch missing lead cards ONLY when mounted/expanded (capped to top 8).
+  const pendingHydrationKeySet = useMemo(
+    () => new Set(pendingHydrationTargets.map((target) => target.cacheKey)),
+    [pendingHydrationTargets],
+  );
+  const hydratingTickerSet = useMemo(() => {
+    const tickers = new Set<string>();
+    for (const row of activeCandidates) {
+      const target = buildCacheTarget(row);
+      if (target && pendingHydrationKeySet.has(target.cacheKey)) {
+        tickers.add(row.ticker);
+      }
+    }
+    return tickers;
+  }, [activeCandidates, pendingHydrationKeySet]);
+
+  // Lazily fetch missing lead/newest cards ONLY when mounted/expanded (capped to top 8).
   useEffect(() => {
     if (pendingHydrationTargets.length === 0) return;
     if (typeof api.fetchSignalCard !== "function") return;
@@ -922,7 +1645,7 @@ export function PortfolioRiskAllocator({
     void Promise.allSettled(
       pendingHydrationTargets.map(async (target) => {
         try {
-          const card = await api.fetchSignalCard(target.leadCardId);
+          const card = await api.fetchSignalCard(target.targetCardId);
           return { cacheKey: target.cacheKey, card: card ?? null };
         } catch {
           return { cacheKey: target.cacheKey, card: null };
@@ -953,11 +1676,16 @@ export function PortfolioRiskAllocator({
   const allocation = useMemo(() => {
     const candidateInputs: AllocationCandidateInput[] = activeCandidates.map(
       (row) => {
-        const cacheKey = buildCacheKey(row);
+        const target = buildCacheTarget(row);
+        const cacheKey = target?.cacheKey ?? null;
+        const isPendingHydration =
+          cacheKey != null && pendingHydrationKeySet.has(cacheKey);
         const hydratedCard = cacheKey
           ? (allocatorCardCache.get(cacheKey) ?? hydratedByKey[cacheKey] ?? null)
           : null;
-        const levels = extractAllocatorRowLevels(row, hydratedCard);
+        const levels = isPendingHydration
+          ? { spot: null, stop: null, stopBasis: null }
+          : extractAllocatorRowLevels(row, hydratedCard);
         return {
           ticker: row.ticker,
           name: row.name,
@@ -978,7 +1706,19 @@ export function PortfolioRiskAllocator({
       market,
       maxPortfolioHeatPct: MAX_PORTFOLIO_HEAT_PCT,
     });
-  }, [activeCandidates, hydratedByKey, activeAccountSize, riskPerTradePct, market]);
+  }, [
+    activeCandidates,
+    hydratedByKey,
+    pendingHydrationKeySet,
+    activeAccountSize,
+    riskPerTradePct,
+    market,
+  ]);
+
+  const stress = useMemo(
+    () => computePortfolioStressMetrics(allocation, gapShockPct),
+    [allocation, gapShockPct],
+  );
 
   const inputDisplayValue =
     customDraft && customDraft.market === market
@@ -1009,7 +1749,11 @@ export function PortfolioRiskAllocator({
 
   async function handleCopyOrderTicket() {
     if (allocation.sizedCount === 0) return;
-    const text = buildPortfolioOrderTicketText(allocation);
+    const text = buildPortfolioOrderTicketText(
+      allocation,
+      new Date(),
+      gapShockPct,
+    );
     const ok = await copyTextToClipboard(text);
     if (!ok) return;
     setCopiedTicket(true);
@@ -1019,10 +1763,40 @@ export function PortfolioRiskAllocator({
     }, 2000);
   }
 
+  const displayedHeatPct = stress.isStressed
+    ? stress.stressedHeatPct
+    : allocation.combinedHeatPct;
+  const displayedLossDollars = stress.isStressed
+    ? stress.stressedLossDollars
+    : allocation.combinedRiskDollars;
   const heatUtilizationPct = Math.min(
     100,
-    Math.round((allocation.combinedHeatPct / allocation.heatCapPct) * 100),
+    Math.round((displayedHeatPct / allocation.heatCapPct) * 100),
   );
+  const heatBarColor =
+    stress.severity === "crimson"
+      ? "var(--al-bearish)"
+      : stress.severity === "amber"
+        ? "var(--al-amber-bold)"
+        : allocation.wasHeatScaled
+          ? "var(--al-gold)"
+          : "var(--al-bullish)";
+  const heatKpiHighlightStyle: CSSProperties | undefined =
+    stress.severity === "crimson"
+      ? {
+          borderColor:
+            "color-mix(in srgb, var(--al-bearish) 48%, var(--al-outline))",
+          backgroundColor:
+            "color-mix(in srgb, var(--al-red-bg) 38%, var(--al-surface-elevated))",
+        }
+      : stress.severity === "amber"
+        ? {
+            borderColor:
+              "color-mix(in srgb, var(--al-amber-bold) 48%, var(--al-outline))",
+            backgroundColor:
+              "color-mix(in srgb, var(--al-amber-bg) 38%, var(--al-surface-elevated))",
+          }
+        : undefined;
   const hydratingCount = pendingHydrationTargets.length;
 
   const goldBadgeStyle: CSSProperties = {
@@ -1089,7 +1863,8 @@ export function PortfolioRiskAllocator({
       </div>
 
       {/* Controls Bar */}
-      <div className="grid min-w-0 gap-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3 lg:grid-cols-[1.45fr_0.9fr_0.85fr]">
+      <div className="min-w-0 space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3">
+        <div className="grid min-w-0 gap-3 lg:grid-cols-[1.45fr_0.9fr_0.85fr]">
         {/* Account Size */}
         <div className="min-w-0 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
@@ -1221,6 +1996,51 @@ export function PortfolioRiskAllocator({
             </button>
           </div>
         </div>
+        </div>
+
+        {/* Overnight Gap Stress Test Segmented Toggle */}
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="al-eyebrow">Overnight Gap Stress</span>
+            <span
+              className="text-[11px]"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {stress.isStressed
+                ? `Modeling -${stress.gapPct}% adverse gap slippage past all stops`
+                : "Test worst-case drawdown if stops slip overnight"}
+            </span>
+          </div>
+          <div
+            data-testid="allocator-stress-toggle"
+            role="group"
+            aria-label="Overnight gap stress scenario"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            {(
+              [
+                { pct: 0 as AllocatorGapShockPct, label: "Normal Stops (0%)" },
+                { pct: 3 as AllocatorGapShockPct, label: "-3% Gap Shock" },
+                { pct: 5 as AllocatorGapShockPct, label: "-5% Tail Shock" },
+              ] as const
+            ).map((option) => {
+              const active = gapShockPct === option.pct;
+              return (
+                <button
+                  key={option.pct}
+                  type="button"
+                  data-testid={`allocator-stress-${option.pct}`}
+                  aria-pressed={active}
+                  data-active={active ? "true" : "false"}
+                  onClick={() => setGapShockPct(option.pct)}
+                  className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Top Summary KPI Strip (4 compact tiles) */}
@@ -1260,11 +2080,49 @@ export function PortfolioRiskAllocator({
 
         <div
           data-testid="allocator-kpi-heat"
-          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3"
+          data-stress-pct={stress.gapPct}
+          data-stress-breach={stress.breachesCeiling ? "true" : "false"}
+          data-stress-severity={stress.severity}
+          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3 transition-colors"
+          style={heatKpiHighlightStyle}
         >
-          <div className="al-eyebrow">Combined Heat</div>
-          <div className="mt-1 truncate font-mono text-base font-bold tabular-nums text-[var(--al-on-surface)]">
-            {allocation.combinedHeatPct.toFixed(2)}%{" "}
+          <div className="flex min-w-0 items-center justify-between gap-1.5">
+            <span className="al-eyebrow truncate">
+              {stress.isStressed ? "Stressed Heat" : "Combined Heat"}
+            </span>
+            {stress.breachesCeiling ? (
+              <span
+                className="shrink-0 font-mono text-[10px] font-bold uppercase tracking-wider"
+                style={{
+                  color:
+                    stress.severity === "crimson"
+                      ? "var(--al-red-fg)"
+                      : "var(--al-amber-fg)",
+                }}
+              >
+                Over {allocation.heatCapPct.toFixed(0)}% cap
+              </span>
+            ) : stress.isStressed ? (
+              <span
+                className="shrink-0 font-mono text-[10px] font-semibold tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                -{stress.gapPct}% gap
+              </span>
+            ) : null}
+          </div>
+          <div
+            className="mt-1 truncate font-mono text-base font-bold tabular-nums"
+            style={{
+              color:
+                stress.severity === "crimson"
+                  ? "var(--al-red-fg)"
+                  : stress.severity === "amber"
+                    ? "var(--al-amber-fg)"
+                    : "var(--al-on-surface)",
+            }}
+          >
+            {displayedHeatPct.toFixed(2)}%{" "}
             <span
               className="text-xs font-medium"
               style={{ color: "var(--al-on-surface-muted)" }}
@@ -1278,9 +2136,7 @@ export function PortfolioRiskAllocator({
                 className="block h-full rounded-full transition-all duration-200"
                 style={{
                   width: `${heatUtilizationPct}%`,
-                  backgroundColor: allocation.wasHeatScaled
-                    ? "var(--al-gold)"
-                    : "var(--al-bullish)",
+                  backgroundColor: heatBarColor,
                 }}
               />
             </div>
@@ -1288,9 +2144,24 @@ export function PortfolioRiskAllocator({
               className="shrink-0 font-mono text-[11px] font-semibold tabular-nums"
               style={{ color: "var(--al-red-fg)" }}
             >
-              -{fmtCash(allocation.combinedRiskDollars, currencyPrefix)}
+              -{fmtCash(displayedLossDollars, currencyPrefix)}
             </span>
           </div>
+          {stress.isStressed ? (
+            <div
+              data-testid="allocator-heat-slippage-sublabel"
+              className="mt-1 truncate font-mono text-[10px] tabular-nums"
+              style={{
+                color: stress.breachesCeiling
+                  ? stress.severity === "crimson"
+                    ? "var(--al-red-fg)"
+                    : "var(--al-amber-fg)"
+                  : "var(--al-on-surface-muted)",
+              }}
+            >
+              +{stress.slippageHeatDeltaPct.toFixed(2)}% gap slippage vs planned
+            </div>
+          ) : null}
         </div>
 
         <div
@@ -1392,7 +2263,9 @@ export function PortfolioRiskAllocator({
                     Notional
                   </th>
                   <th scope="col" className="px-3 py-2.5 text-right">
-                    Max Risk
+                    {stress.isStressed
+                      ? `Stressed Risk (-${stress.gapPct}%)`
+                      : "Max Risk"}
                   </th>
                 </tr>
               </thead>
@@ -1458,7 +2331,9 @@ export function PortfolioRiskAllocator({
                           className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[10px] font-medium"
                           style={{ color: "var(--al-on-surface-muted)" }}
                         >
-                          Run desk for stop
+                          {hydratingTickerSet.has(row.ticker)
+                            ? "Hydrating…"
+                            : "Run desk for stop"}
                         </span>
                       )}
                     </td>
@@ -1554,20 +2429,38 @@ export function PortfolioRiskAllocator({
 
                     <td className="px-3 py-2.5 text-right align-middle">
                       {row.status === "sized" ? (
-                        <div>
-                          <div
-                            className="font-mono font-semibold tabular-nums"
-                            style={{ color: "var(--al-red-fg)" }}
-                          >
-                            -{fmtCash(row.maxRisk, currencyPrefix)}
-                          </div>
-                          <div
-                            className="font-mono text-[10px] tabular-nums"
-                            style={{ color: "var(--al-on-surface-muted)" }}
-                          >
-                            {row.riskPctOfAccount.toFixed(2)}%
-                          </div>
-                        </div>
+                        (() => {
+                          const rowStress = stress.byTicker[row.ticker];
+                          const lossDollars =
+                            stress.isStressed && rowStress
+                              ? rowStress.stressedLoss
+                              : row.maxRisk;
+                          const lossPct =
+                            stress.isStressed && rowStress
+                              ? rowStress.stressedRiskPctOfAccount
+                              : row.riskPctOfAccount;
+                          return (
+                            <div>
+                              <div
+                                className="font-mono font-semibold tabular-nums"
+                                style={{ color: "var(--al-red-fg)" }}
+                              >
+                                -{fmtCash(lossDollars, currencyPrefix)}
+                              </div>
+                              <div
+                                className="font-mono text-[10px] tabular-nums"
+                                style={{ color: "var(--al-on-surface-muted)" }}
+                              >
+                                {lossPct.toFixed(2)}%
+                                {stress.isStressed &&
+                                rowStress &&
+                                rowStress.gapSlippage > 0
+                                  ? ` (+${fmtCash(rowStress.gapSlippage, currencyPrefix)} gap)`
+                                  : ""}
+                              </div>
+                            </div>
+                          );
+                        })()
                       ) : (
                         <span style={{ color: "var(--al-on-surface-muted)" }}>—</span>
                       )}
@@ -1629,7 +2522,9 @@ export function PortfolioRiskAllocator({
                     >
                       {row.stop != null
                         ? `Stop ${fmtPrice(row.stop, currencyPrefix)} (${stopDistanceLabel(row)})`
-                        : "Run desk for stop"}
+                        : hydratingTickerSet.has(row.ticker)
+                          ? "Hydrating…"
+                          : "Run desk for stop"}
                     </div>
                   </div>
 
@@ -1648,8 +2543,22 @@ export function PortfolioRiskAllocator({
                             {fmtCash(row.notional, currencyPrefix)} ·{" "}
                           </span>
                           <span style={{ color: "var(--al-red-fg)" }}>
-                            -{fmtCash(row.maxRisk, currencyPrefix)} (
-                            {row.riskPctOfAccount.toFixed(2)}%)
+                            -
+                            {fmtCash(
+                              stress.isStressed
+                                ? (stress.byTicker[row.ticker]?.stressedLoss ??
+                                    row.maxRisk)
+                                : row.maxRisk,
+                              currencyPrefix,
+                            )}{" "}
+                            (
+                            {(stress.isStressed
+                              ? (stress.byTicker[row.ticker]
+                                  ?.stressedRiskPctOfAccount ??
+                                row.riskPctOfAccount)
+                              : row.riskPctOfAccount
+                            ).toFixed(2)}
+                            %)
                           </span>
                         </div>
                       </>

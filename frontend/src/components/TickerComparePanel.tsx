@@ -48,6 +48,7 @@ import type { AgentSummary, HorizonMap, Signal, SignalCard } from "@/types/api";
 export interface TickerComparePanelProps {
   primaryTicker: string;
   primaryCards: SignalCard[];
+  primaryLoading?: boolean;
   agents: AgentSummary[];
   initialPeerTicker?: string;
   onPeerChange?: (peerTicker: string) => void;
@@ -1890,6 +1891,7 @@ function CompareColumnCard({
 export function TickerComparePanel({
   primaryTicker,
   primaryCards,
+  primaryLoading = false,
   agents,
   initialPeerTicker,
   onPeerChange,
@@ -1974,10 +1976,8 @@ export function TickerComparePanel({
     peerBaseMetrics.cards,
     peerBaseMetrics.leadCard,
   );
-  const primaryNeedsHydration = legNeedsHydration(
-    primaryBaseMetrics,
-    primaryLeadId,
-  );
+  const primaryNeedsHydration =
+    !primaryLoading && legNeedsHydration(primaryBaseMetrics, primaryLeadId);
   const peerNeedsHydration =
     !peerSignalsQuery.isLoading &&
     legNeedsHydration(peerBaseMetrics, peerLeadId);
@@ -2092,17 +2092,17 @@ export function TickerComparePanel({
   }
 
   const relativeEdge = useMemo(() => {
-    if (peerSignalsQuery.isLoading) return null;
+    if (primaryLoading || peerSignalsQuery.isLoading) return null;
     if (primaryMetrics.cards.length === 0 || peerMetrics.cards.length === 0) {
       return null;
     }
     return buildRelativeEdge(primaryMetrics, peerMetrics);
-  }, [peerSignalsQuery.isLoading, primaryMetrics, peerMetrics]);
+  }, [primaryLoading, peerSignalsQuery.isLoading, primaryMetrics, peerMetrics]);
 
   const edgeSummary = useMemo(() => {
-    if (peerSignalsQuery.isLoading) return null;
+    if (primaryLoading || peerSignalsQuery.isLoading) return null;
     return summarizeHeadToHeadEdge(primaryMetrics, peerMetrics);
-  }, [peerSignalsQuery.isLoading, primaryMetrics, peerMetrics]);
+  }, [primaryLoading, peerSignalsQuery.isLoading, primaryMetrics, peerMetrics]);
 
   const pairKey = `${normalizedPrimary}:${peerTicker}`;
   const [copiedPairKey, setCopiedPairKey] = useState<string | null>(null);
@@ -2187,6 +2187,7 @@ export function TickerComparePanel({
             data-testid="compare-copy-brief-btn"
             onClick={handleCopyBrief}
             disabled={
+              primaryLoading ||
               peerSignalsQuery.isLoading ||
               (primaryMetrics.cards.length === 0 && peerMetrics.cards.length === 0)
             }
@@ -2355,6 +2356,7 @@ export function TickerComparePanel({
         <CompareColumnCard
           role="primary"
           metrics={primaryMetrics}
+          loading={primaryLoading}
           onSelectPrimary={onSelectPrimary}
           onOpenTradePlan={handleOpenTradePlan}
         />
@@ -2372,10 +2374,18 @@ export function TickerComparePanel({
         data-testid="compare-relative-edge"
         className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 text-xs"
       >
-        {peerSignalsQuery.isLoading ? (
+        {primaryLoading || peerSignalsQuery.isLoading ? (
           <div className="flex items-center gap-2 text-[var(--al-on-surface-muted)]">
             <Sparkles className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden />
-            <span>Loading {peerTicker} specialist coverage for relative edge…</span>
+            <span>
+              Loading{" "}
+              {primaryLoading && peerSignalsQuery.isLoading
+                ? `${normalizedPrimary} & ${peerTicker}`
+                : primaryLoading
+                  ? normalizedPrimary
+                  : peerTicker}{" "}
+              specialist coverage for relative edge…
+            </span>
           </div>
         ) : peerMetrics.cards.length === 0 ? (
           <>

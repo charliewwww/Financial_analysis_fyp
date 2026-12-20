@@ -45,6 +45,9 @@ import {
   buildPortfolioOrderTicketText,
   clearPortfolioAllocatorCache,
   computePortfolioAllocation,
+  computePortfolioStressMetrics,
+  extractAllocatorRowLevels,
+  selectAllocatorHydrationCardId,
   type AllocatorWatchlistRow,
 } from "@/components/PortfolioRiskAllocator";
 import { fmtMoney, resolveBoardTrustBadge } from "@/components/TickerBoard";
@@ -2894,5 +2897,371 @@ describe("Track 33B — TickerBoard HKEX currency formatting & PortfolioRiskAllo
     // Close cleanly via close button
     fireEvent.click(within(allocator).getByTestId("allocator-close-btn"));
     expect(screen.queryByTestId("portfolio-risk-allocator")).not.toBeInTheDocument();
+  });
+
+  it("keeps 0700.HK spot (HK$341.00) coherent with newest hydrated Card #31 stop (HK$334.40 / HK$376.66) instead of mixing older quotePrice HK$388.40", async () => {
+    const api = await import("@/lib/api");
+
+    const baseCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 13,
+      ticker: "0700.HK",
+      run_id: "run-old",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      one_line: "Tencent checks.",
+      key_catalyst: "WeChat Video Accounts monetization.",
+      key_risk: "Macro ad softness.",
+      confidence: 0.9,
+      signal_type: "supply_chain",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-06-10T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    // Older Card #13 (June 10, higher conviction, so leadCardId=13) vs newer summary Card #31
+    // (June 15, >10m newer, summary payload omits snapshots and only mentions 50-day SMA HK$376.66)
+    // alongside a stale/divergent watchlist feed quotePrice HK$388.40.
+    const olderCard13 = baseCard({
+      id: 13,
+      run_id: "run-13",
+      created_at: "2026-06-10T10:00:00Z",
+      numerical_claims: [
+        {
+          claim: "0700.HK spot price HK$388.40 above 50-day SMA HK$374.20",
+          verified: true,
+          source: "Market",
+        },
+      ],
+    });
+    const summaryCard31 = baseCard({
+      id: 31,
+      run_id: "run-31",
+      agent_id: 2,
+      conviction: 4,
+      created_at: "2026-06-15T10:00:00Z",
+      numerical_claims: [
+        {
+          claim: "0700.HK below 50-day SMA HK$376.66",
+          verified: true,
+          source: "Market",
+        },
+      ],
+    });
+
+    const hydratedCard31: SignalCard = {
+      ...summaryCard31,
+      price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          current_price: 341.0,
+          support_level: 334.4,
+          resistance_level: 359.2,
+          sma_50: 376.66,
+        },
+      ],
+    };
+
+    const hkRow: AllocatorWatchlistRow = {
+      ticker: "0700.HK",
+      name: "Tencent 騰訊",
+      signal: "BULLISH",
+      conviction: 4,
+      confidencePct: 86,
+      leadCardId: 13,
+      quotePrice: 388.4,
+      cards: [olderCard13, summaryCard31],
+    };
+
+    // 1. 10m newer-run hydration rule picks Card #31 over older Card #13
+    expect(selectAllocatorHydrationCardId(hkRow)).toBe(31);
+
+    // 2. Direct coherence check: hydrated Card #31 supplies BOTH spot (HK$341.00) and stop (HK$334.40),
+    //    never overridden by divergent quotePrice HK$388.40
+    expect(extractAllocatorRowLevels(hkRow, hydratedCard31)).toEqual({
+      spot: 341,
+      stop: 334.4,
+      stopBasis: "Support",
+    });
+
+    // 3. Bearish setup with SMA50 HK$376.66 (no resistance) also stays anchored to Card #31 spot HK$341.00
+    const bearishSmaOnlyCard31: SignalCard = {
+      ...summaryCard31,
+      signal: "BEARISH",
+      price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          current_price: 341.0,
+          sma_50: 376.66,
+        },
+      ],
+    };
+    expect(
+      extractAllocatorRowLevels(
+        { ...hkRow, signal: "BEARISH" },
+        bearishSmaOnlyCard31,
+      ),
+    ).toEqual({
+      spot: 341,
+      stop: 376.66,
+      stopBasis: "50d SMA",
+    });
+
+    // 4. Component integration: PortfolioRiskAllocator hydrates Card #31 (even though summaryCard31
+    //    mentions SMA50 HK$376.66 and quotePrice is HK$388.40) and renders HK$341.00 / HK$334.40 cleanly
+    vi.mocked(api.fetchSignalCard).mockImplementation(async (cardId: number) => {
+      if (cardId === 31) return hydratedCard31;
+      return olderCard13;
+    });
+
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 25_000, accountHkd: 250_000, riskPct: 1 }),
+    );
+
+    render(<PortfolioRiskAllocator rows={[hkRow]} market="hk" />);
+
+    await waitFor(() => {
+      expect(api.fetchSignalCard).toHaveBeenCalledWith(31);
+    });
+    expect(api.fetchSignalCard).not.toHaveBeenCalledWith(13);
+
+    const desktop = screen.getByTestId("allocator-desktop-table");
+    const row0700 = within(desktop).getByTestId("allocator-row-0700.HK");
+    await waitFor(() => {
+      expect(row0700).toHaveTextContent("HK$341.00");
+      expect(row0700).toHaveTextContent("HK$334.40");
+      expect(row0700).toHaveTextContent("Support");
+    });
+    expect(row0700).not.toHaveTextContent("HK$388.40");
+    expect(row0700).not.toHaveTextContent("HK$376.66");
+  });
+
+  it("toggles Overnight Gap Stress Test (0% -> -3% Gap Shock -> -5% Tail Shock), updates Stressed Heat KPI & ceiling highlight, and includes stress drawdown in Copy Order Ticket", async () => {
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 25_000, accountHkd: 250_000, riskPct: 2 }),
+    );
+    window.localStorage.setItem("mp_watchlist_risk_per_trade_pct_v1", "2");
+
+    // 2 US setups at 2%/trade on $25,000 ($500 risk budget each):
+    // - NVDA: spot $200, stop $190 -> risk/sh $10 -> 50 sh ($10,000 notional), planned risk $500 (2.00%)
+    // - MSFT: spot $450, stop $425 -> risk/sh $25 -> 20 sh ($9,000 notional), planned risk $500 (2.00%)
+    // Total planned: $1,000 (4.00% heat, within 5.0% ceiling), $19,000 deployed.
+    // Under -3% Gap Shock: slippage = $19,000 * 3% = $570 -> stressed loss = $1,570 (6.28% > 5.0% cap -> amber breach, +2.28% slippage)
+    // Under -5% Tail Shock: slippage = $19,000 * 5% = $950 -> stressed loss = $1,950 (7.80% >= 7.5% -> crimson breach, +3.80% slippage)
+    const usRows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "NVDA",
+        name: "NVIDIA",
+        signal: "BULLISH",
+        conviction: 5,
+        confidencePct: 90,
+        leadCardId: 901,
+        cards: [
+          {
+            id: 901,
+            ticker: "NVDA",
+            run_id: "run-901",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 5,
+            one_line: "AI demand.",
+            key_catalyst: "Blackwell",
+            key_risk: "Support $190",
+            confidence: 0.9,
+            signal_type: "momentum",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "NVDA", price: 200, currency: "USD" }],
+            technical_snapshot: [{ ticker: "NVDA", support_level: 190 }],
+            created_at: "2026-06-15T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+      {
+        ticker: "MSFT",
+        name: "Microsoft",
+        signal: "BULLISH",
+        conviction: 4,
+        confidencePct: 86,
+        leadCardId: 902,
+        cards: [
+          {
+            id: 902,
+            ticker: "MSFT",
+            run_id: "run-902",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 4,
+            one_line: "Azure growth.",
+            key_catalyst: "Cloud",
+            key_risk: "Support $425",
+            confidence: 0.86,
+            signal_type: "momentum",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "MSFT", price: 450, currency: "USD" }],
+            technical_snapshot: [{ ticker: "MSFT", support_level: 425 }],
+            created_at: "2026-06-15T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+    ];
+
+    // Pure helper verification for both US and HKEX currencies
+    const baseAlloc = computePortfolioAllocation({
+      market: "us",
+      accountSize: 25_000,
+      riskPerTradePct: 2,
+      candidates: [
+        { ticker: "NVDA", signal: "BULLISH", spot: 200, stop: 190, stopBasis: "Support" },
+        { ticker: "MSFT", signal: "BULLISH", spot: 450, stop: 425, stopBasis: "Support" },
+      ],
+    });
+    const stress3 = computePortfolioStressMetrics(baseAlloc, 3);
+    expect(stress3.stressedLossDollars).toBe(1_570);
+    expect(stress3.totalGapSlippageDollars).toBe(570);
+    expect(stress3.stressedHeatPct).toBe(6.28);
+    expect(stress3.slippageHeatDeltaPct).toBe(2.28);
+    expect(stress3.breachesCeiling).toBe(true);
+    expect(stress3.severity).toBe("amber");
+
+    const stress5 = computePortfolioStressMetrics(baseAlloc, 5);
+    expect(stress5.stressedLossDollars).toBe(1_950);
+    expect(stress5.totalGapSlippageDollars).toBe(950);
+    expect(stress5.stressedHeatPct).toBe(7.8);
+    expect(stress5.slippageHeatDeltaPct).toBe(3.8);
+    expect(stress5.breachesCeiling).toBe(true);
+    expect(stress5.severity).toBe("crimson");
+
+    // Non-breaching stress test (1% risk -> 2.00% planned + 1.14% gap = 3.14% <= 5.0% -> within_cap, NO breach highlight)
+    const safeAlloc = computePortfolioAllocation({
+      market: "us",
+      accountSize: 25_000,
+      riskPerTradePct: 1,
+      candidates: [
+        { ticker: "NVDA", signal: "BULLISH", spot: 200, stop: 190, stopBasis: "Support" },
+        { ticker: "MSFT", signal: "BULLISH", spot: 450, stop: 425, stopBasis: "Support" },
+      ],
+    });
+    const safeStress3 = computePortfolioStressMetrics(safeAlloc, 3);
+    expect(safeStress3.stressedHeatPct).toBe(3.14);
+    expect(safeStress3.breachesCeiling).toBe(false);
+    expect(safeStress3.severity).toBe("within_cap");
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    try {
+      render(<PortfolioRiskAllocator rows={usRows} market="us" />);
+
+      const toggle = screen.getByTestId("allocator-stress-toggle");
+      const btn0 = within(toggle).getByTestId("allocator-stress-0");
+      const btn3 = within(toggle).getByTestId("allocator-stress-3");
+      const btn5 = within(toggle).getByTestId("allocator-stress-5");
+
+      expect(btn0).toHaveAttribute("aria-pressed", "true");
+      expect(btn0).toHaveTextContent("Normal Stops (0%)");
+      expect(btn3).toHaveTextContent("-3% Gap Shock");
+      expect(btn5).toHaveTextContent("-5% Tail Shock");
+
+      const heatKpi = screen.getByTestId("allocator-kpi-heat");
+      expect(heatKpi).toHaveTextContent("Combined Heat");
+      expect(heatKpi).toHaveTextContent("4.00%");
+      expect(heatKpi).toHaveTextContent("-$1,000");
+      expect(heatKpi).toHaveAttribute("data-stress-breach", "false");
+
+      // Normal 0% ticket omits Overnight Stress line
+      fireEvent.click(screen.getByTestId("allocator-copy-ticket-btn"));
+      await waitFor(() => expect(writeTextMock).toHaveBeenCalledTimes(1));
+      expect(String(writeTextMock.mock.calls[0]?.[0])).not.toContain("Overnight Stress");
+
+      // Switch to -3% Gap Shock -> 6.28% Stressed Heat, -$1,570, +2.28% slippage, amber breach
+      fireEvent.click(btn3);
+      expect(btn3).toHaveAttribute("aria-pressed", "true");
+      expect(btn0).toHaveAttribute("aria-pressed", "false");
+      expect(heatKpi).toHaveTextContent("Stressed Heat");
+      expect(heatKpi).toHaveTextContent("6.28%");
+      expect(heatKpi).toHaveTextContent("-$1,570");
+      expect(heatKpi).toHaveTextContent("+2.28% gap slippage vs planned");
+      expect(heatKpi).toHaveAttribute("data-stress-breach", "true");
+      expect(heatKpi).toHaveAttribute("data-stress-severity", "amber");
+
+      // Switch to -5% Tail Shock -> 7.80% Stressed Heat, -$1,950, +3.80% slippage, crimson breach
+      fireEvent.click(btn5);
+      expect(btn5).toHaveAttribute("aria-pressed", "true");
+      expect(heatKpi).toHaveTextContent("Stressed Heat");
+      expect(heatKpi).toHaveTextContent("7.80%");
+      expect(heatKpi).toHaveTextContent("-$1,950");
+      expect(heatKpi).toHaveTextContent("+3.80% gap slippage vs planned");
+      expect(heatKpi).toHaveAttribute("data-stress-breach", "true");
+      expect(heatKpi).toHaveAttribute("data-stress-severity", "crimson");
+
+      // Copy Order Ticket under -5% Tail Shock includes Overnight Stress drawdown line
+      fireEvent.click(screen.getByTestId("allocator-copy-ticket-btn"));
+      await waitFor(() => expect(writeTextMock).toHaveBeenCalledTimes(2));
+      const stressedTicket = String(writeTextMock.mock.calls[1]?.[0] ?? "");
+      expect(stressedTicket).toContain(
+        "Overnight Stress (-5% Tail Shock): Stressed Heat 7.80% (-$1,950 worst-case | +3.80% / +$950 gap slippage vs planned · BREACHES 5.0% Sleep-Well cap)",
+      );
+
+      // Lower risk to 0.5%/trade -> stressed heat stays within 5.0% cap -> calm within_cap (no breach highlight!)
+      fireEvent.click(screen.getByTestId("allocator-risk-pct-0.5"));
+      expect(heatKpi).toHaveAttribute("data-stress-breach", "false");
+      expect(heatKpi).toHaveAttribute("data-stress-severity", "within_cap");
+      expect(heatKpi).toHaveTextContent("Stressed Heat");
+
+      // HKEX stress ticket check (HK$)
+      const hkAlloc = computePortfolioAllocation({
+        market: "hk",
+        accountSize: 250_000,
+        riskPerTradePct: 1,
+        candidates: [
+          {
+            ticker: "0700.HK",
+            name: "Tencent 騰訊",
+            signal: "BULLISH",
+            spot: 341.0,
+            stop: 334.4,
+            stopBasis: "Support",
+          },
+        ],
+      });
+      const hkStressedTicket = buildPortfolioOrderTicketText(
+        hkAlloc,
+        new Date("2026-06-15T00:00:00Z"),
+        3,
+      );
+      expect(hkStressedTicket).toContain("Overnight Stress (-3% Gap Shock): Stressed Heat");
+      expect(hkStressedTicket).toContain("-HK$");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
   });
 });
