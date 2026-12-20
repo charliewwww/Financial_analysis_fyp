@@ -408,7 +408,13 @@ export function WatchlistRiskGuard({
         >
           {summary.topThree.map((bucket, idx) => {
             const clickable = Boolean(onSelectSector) && !bucket.isFallback;
-            const isActive = Boolean(activeSector && activeSector === bucket.sector);
+            const normalizedActive = activeSector?.trim().toLowerCase() ?? "";
+            const isActive = Boolean(
+              normalizedActive &&
+                normalizedActive !== "all" &&
+                !bucket.isFallback &&
+                normalizedActive === bucket.sector.trim().toLowerCase(),
+            );
             const dotTone = SECTOR_BAR_TONES[idx] ?? SECTOR_BAR_TONES[3];
             const chipLabel = `${bucket.sector} · ${bucket.pct}% (${bucket.count})`;
 
@@ -429,8 +435,8 @@ export function WatchlistRiskGuard({
                     "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-all duration-150",
                     "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                     isActive
-                      ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/50 text-[var(--al-on-surface)]"
-                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                      ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/55 text-[var(--al-on-surface)] shadow-2xs"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
                   )}
                 >
                   <span
@@ -438,6 +444,15 @@ export function WatchlistRiskGuard({
                     className={cn("size-2 shrink-0 rounded-full", dotTone)}
                   />
                   <span className="truncate">{chipLabel}</span>
+                  {isActive ? (
+                    <span
+                      aria-hidden="true"
+                      data-testid="risk-sector-clear-cue"
+                      className="ml-0.5 inline-flex shrink-0 items-center text-[12px] font-bold leading-none text-[var(--al-gold)]"
+                    >
+                      ×
+                    </span>
+                  ) : null}
                 </button>
               );
             }
@@ -445,7 +460,13 @@ export function WatchlistRiskGuard({
             return (
               <span
                 key={bucket.sector}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]"
+                data-active={isActive ? "true" : "false"}
+                className={cn(
+                  "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium tabular-nums",
+                  isActive
+                    ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/55 font-semibold text-[var(--al-on-surface)]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 text-[var(--al-on-surface-muted)]",
+                )}
               >
                 <span
                   aria-hidden

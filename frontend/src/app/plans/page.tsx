@@ -298,7 +298,7 @@ export default function PlansPage() {
                   data-testid="proof-live-workspace-5d"
                   className="mt-1.5 border-t border-[var(--al-outline)]/65 pt-1.5 font-mono text-[11px] font-medium leading-4 tabular-nums text-[var(--al-on-surface-muted)]"
                 >
-                  Live workspace 5d: {liveWorkspaceDirectional.pct}% (
+                  Live US+HK 5d: {liveWorkspaceDirectional.pct}% (
                   {liveWorkspaceDirectional.correct}/
                   {liveWorkspaceDirectional.scored})
                 </p>

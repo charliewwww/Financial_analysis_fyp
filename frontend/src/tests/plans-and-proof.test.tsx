@@ -253,7 +253,7 @@ describe("PlansPage (/plans)", () => {
     }
   });
 
-  it("keeps 80.0% Zero-Lookahead Eval on tile 1 and transparently renders live workspace 5d sub-readout when /evaluations/performance returns live scored calls", async () => {
+  it("keeps 80.0% Zero-Lookahead Eval on tile 1 and transparently renders Live US+HK 5d sub-readout when /evaluations/performance returns live scored calls", async () => {
     const api = await import("@/lib/api");
     vi.mocked(api.fetchPerformance).mockResolvedValue(
       makePerformance({
@@ -276,7 +276,7 @@ describe("PlansPage (/plans)", () => {
     await waitFor(() => {
       expect(
         within(proofStrip).getByTestId("proof-live-workspace-5d"),
-      ).toHaveTextContent("Live workspace 5d: 77.3% (17/22)");
+      ).toHaveTextContent("Live US+HK 5d: 77.3% (17/22)");
     });
     expect(
       within(proofStrip).getByText("Zero-Lookahead Eval"),

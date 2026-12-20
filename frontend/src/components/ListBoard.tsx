@@ -1285,8 +1285,13 @@ export function ListBoard() {
         rows={riskGuardRows}
         activeSector={effectiveSector}
         onSelectSector={(selected) => {
-          if (sectors.includes(selected)) {
-            setSector((prev) => (prev === selected ? "all" : selected));
+          const match = sectors.find(
+            (name) => name.trim().toLowerCase() === selected.trim().toLowerCase(),
+          );
+          if (match) {
+            setSector((prev) =>
+              prev.trim().toLowerCase() === match.trim().toLowerCase() ? "all" : match,
+            );
           }
         }}
         scopeLabel={
@@ -1374,7 +1379,7 @@ export function ListBoard() {
                       "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                       active
                         ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/55 text-[var(--al-on-surface)]"
-                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
                     )}
                   >
                     {Icon ? (

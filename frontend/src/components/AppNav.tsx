@@ -11,12 +11,15 @@ import {
   Coins,
   Compass,
   GitBranch,
+  Keyboard,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Users,
 } from "lucide-react";
+
+import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
 
 export interface HubNavItem {
   href: string;
@@ -148,8 +151,14 @@ function linkClass(active: boolean, mobile = false): string {
 export function AppNav({ mobile = false }: { mobile?: boolean }) {
   const pathname = usePathname() || "/";
   const [openedPath, setOpenedPath] = React.useState<string | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const menuRef = React.useRef<HTMLDivElement>(null);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
+
+  const handleShortcutsOpenChange = React.useCallback((next: boolean) => {
+    if (next) setOpenedPath(null);
+    setShortcutsOpen(next);
+  }, []);
 
   const toolsOpen = openedPath === pathname;
   const toolsActive = isToolsRouteActive(pathname);
@@ -356,9 +365,41 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                 </div>
               </>
             )}
+
+            <div
+              role="separator"
+              className="my-1.5 border-t"
+              style={{ borderColor: "var(--al-outline)" }}
+            />
+
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="tools-keyboard-shortcuts-btn"
+              onClick={() => {
+                setOpenedPath(null);
+                setShortcutsOpen(true);
+              }}
+              className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left text-muted-foreground transition-colors hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <Keyboard className="size-4 shrink-0" aria-hidden />
+                <span className="truncate text-xs font-semibold leading-4 text-[var(--al-on-surface)]">
+                  Keyboard Shortcuts
+                </span>
+              </span>
+              <kbd className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-card)] font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]">
+                ?
+              </kbd>
+            </button>
           </div>
         )}
       </div>
+
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onOpenChange={handleShortcutsOpenChange}
+      />
     </>
   );
 }

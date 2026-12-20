@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MarketProvider } from "@/lib/market-context";
 import { AppNav } from "@/components/AppNav";
+import { KeyboardShortcutsModal, OPEN_SHORTCUTS_EVENT } from "@/components/KeyboardShortcutsModal";
 import { MobileNav } from "@/components/MobileNav";
 import { HubSubNav } from "@/components/HubSubNav";
 import { CommandPalette } from "@/components/CommandPalette";
@@ -111,7 +112,8 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
 
     const menu = screen.getByRole("menu", { name: /workspace tools/i });
     const items = within(menu).getAllByRole("menuitem");
-    expect(items.map((el) => el.getAttribute("href"))).toEqual([
+    const routeItems = items.filter((el) => el.hasAttribute("href"));
+    expect(routeItems.map((el) => el.getAttribute("href"))).toEqual([
       "/agents",
       "/supply-chain",
       "/observability",
@@ -128,6 +130,7 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
     );
     expect(within(menu).getByRole("menuitem", { name: /Model Settings/i })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: /Plans & Proof/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Keyboard Shortcuts/i })).toBeInTheDocument();
 
     // Closes on Escape
     fireEvent.keyDown(document, { key: "Escape" });
@@ -191,6 +194,86 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
       expect(screen.getByRole("link", { name: "Track Record" })).not.toHaveAttribute("aria-current");
       unmount();
     }
+  });
+});
+
+// ── KeyboardShortcutsModal (? Cheatsheet) ────────────────────────────────────
+
+describe("KeyboardShortcutsModal (? cheatsheet & AppNav Tools wiring)", () => {
+  it("opens on pressing ?, uses a solid-surface dialog, lists all 6 shortcuts, and closes on Escape or backdrop", () => {
+    render(<AppNav />);
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    // Press `?` globally to open
+    fireEvent.keyDown(document, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    expect(modal).toBeInTheDocument();
+    expect(modal).toHaveAttribute("role", "dialog");
+    expect(modal).toHaveAttribute("aria-modal", "true");
+
+    // Solid-surface modal rule: solid elevated surface, never al-glass or backdrop-blur on panel
+    expect(modal.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(modal.className).not.toContain("al-glass");
+    expect(modal.className).not.toContain("backdrop-blur");
+
+    // Verify all 6 real working shortcuts are rendered
+    expect(within(modal).getByText("⌘K")).toBeInTheDocument();
+    expect(within(modal).getByText("Ctrl+K")).toBeInTheDocument();
+    expect(within(modal).getByText(/NVDA vs MSFT/i)).toBeInTheDocument();
+    expect(within(modal).getByText("J")).toBeInTheDocument();
+    expect(within(modal).getByText("K")).toBeInTheDocument();
+    expect(within(modal).getByText("I")).toBeInTheDocument();
+    expect(within(modal).getByText("←")).toBeInTheDocument();
+    expect(within(modal).getByText("→")).toBeInTheDocument();
+    expect(within(modal).getByText("Esc")).toBeInTheDocument();
+
+    // Press Escape to close
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    // Re-open via Tools dropdown button, then close via backdrop click
+    fireEvent.click(screen.getByRole("button", { name: /tools/i }));
+    fireEvent.click(screen.getByTestId("tools-keyboard-shortcuts-btn"));
+    expect(screen.queryByRole("menu", { name: /workspace tools/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId("keyboard-shortcuts-modal")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("keyboard-shortcuts-backdrop"));
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+  });
+
+  it("ignores ? while typing inside an <input>, <textarea>, or with modifier keys, and supports marketpulse:open-shortcuts", () => {
+    render(
+      <div>
+        <input aria-label="Ticker search" />
+        <textarea aria-label="Analyst note" />
+        <KeyboardShortcutsModal />
+      </div>,
+    );
+
+    const input = screen.getByLabelText("Ticker search");
+    input.focus();
+    fireEvent.keyDown(input, { key: "?", shiftKey: true });
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    const textarea = screen.getByLabelText("Analyst note");
+    textarea.focus();
+    fireEvent.keyDown(textarea, { key: "?", shiftKey: true });
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    // Blur editable fields, then verify modifier combos are ignored
+    textarea.blur();
+    fireEvent.keyDown(document, { key: "?", ctrlKey: true });
+    fireEvent.keyDown(document, { key: "?", metaKey: true });
+    fireEvent.keyDown(document, { key: "?", altKey: true });
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    // Programmatic custom window event opens it cleanly, and X button closes it
+    fireEvent(window, new CustomEvent(OPEN_SHORTCUTS_EVENT));
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    expect(modal).toBeInTheDocument();
+    fireEvent.click(within(modal).getByRole("button", { name: /close keyboard shortcuts/i }));
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
   });
 });
 

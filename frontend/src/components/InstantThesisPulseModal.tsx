@@ -3,8 +3,10 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { FileText, MessageSquareText, X, Zap } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Check, Copy, FileText, MessageSquareText, X, Zap } from "lucide-react";
 
+import * as api from "@/lib/api";
 import {
   openEvidenceChat,
   type OpenEvidenceChatDetail,
@@ -12,6 +14,11 @@ import {
 import { stripCitationTags } from "@/lib/citations";
 import { formatDateTime } from "@/lib/format";
 import { marketForTicker } from "@/lib/market-context";
+import {
+  extractPriceLevels,
+  type ExtractedPriceLevels,
+} from "@/lib/price-levels";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 import type { Signal, SignalCard } from "@/types/api";
 import { Pill, type PillVariant } from "@/components/primitives";
@@ -143,6 +150,335 @@ function compareLeadPriority(a: SignalCard, b: SignalCard): number {
   return b.id - a.id;
 }
 
+type SnapshotRow = Record<string, unknown>;
+
+type SignalCardWithRawState = SignalCard & {
+  prices_snapshot?: SnapshotRow[];
+  technicals_snapshot?: SnapshotRow[];
+  raw_pipeline_state?:
+    | string
+    | {
+        prices?: unknown;
+        technicals?: unknown;
+        [key: string]: unknown;
+      }
+    | null;
+};
+
+export interface BriefPriceLevelsView {
+  currency: "USD" | "HKD";
+  spot: number;
+  spotLabel: string;
+  stop: number | null;
+  stopPriceLabel: string | null;
+  stopDeltaLabel: string | null;
+  resistance: number | null;
+  resistancePriceLabel: string | null;
+  resistanceDeltaLabel: string | null;
+  spotRR: number | null;
+  spotRRLabel: string;
+  spotRRTone: "emerald" | "neutral" | "amber" | "muted";
+}
+
+function isPositiveFinite(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function coerceSnapshotArray(value: unknown): SnapshotRow[] | undefined {
+  if (Array.isArray(value)) {
+    const rows = value.filter(
+      (item): item is SnapshotRow =>
+        item != null && typeof item === "object" && !Array.isArray(item),
+    );
+    return rows.length > 0 ? rows : undefined;
+  }
+  if (value != null && typeof value === "object") {
+    return [value as SnapshotRow];
+  }
+  return undefined;
+}
+
+function parseRawPipelineState(
+  raw: SignalCardWithRawState["raw_pipeline_state"],
+): { prices?: SnapshotRow[]; technicals?: SnapshotRow[] } | null {
+  if (!raw) return null;
+  let obj: Record<string, unknown> | null = null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  } else if (typeof raw === "object" && !Array.isArray(raw)) {
+    obj = raw as Record<string, unknown>;
+  }
+  if (!obj) return null;
+  const prices = coerceSnapshotArray(obj.prices);
+  const technicals = coerceSnapshotArray(obj.technicals);
+  if (!prices && !technicals) return null;
+  return { prices, technicals };
+}
+
+function normalizeCardTelemetry(card: SignalCard): SignalCard {
+  const extended = card as SignalCardWithRawState;
+  const hasPriceRows =
+    (Array.isArray(card.price_snapshot) && card.price_snapshot.length > 0) ||
+    (Array.isArray(extended.prices_snapshot) &&
+      extended.prices_snapshot.length > 0);
+  const hasTechRows =
+    (Array.isArray(card.technical_snapshot) &&
+      card.technical_snapshot.length > 0) ||
+    (Array.isArray(extended.technicals_snapshot) &&
+      extended.technicals_snapshot.length > 0);
+
+  if (hasPriceRows && hasTechRows) return card;
+
+  const rawState = parseRawPipelineState(extended.raw_pipeline_state);
+  if (!rawState) return card;
+
+  return {
+    ...card,
+    price_snapshot: hasPriceRows ? card.price_snapshot : rawState.prices,
+    technical_snapshot: hasTechRows
+      ? card.technical_snapshot
+      : rawState.technicals,
+  };
+}
+
+function cardHasSnapshotTelemetry(card: SignalCard | null | undefined): boolean {
+  if (!card) return false;
+  const normalized = normalizeCardTelemetry(card) as SignalCardWithRawState;
+  const hasPrices =
+    (Array.isArray(normalized.price_snapshot) &&
+      normalized.price_snapshot.length > 0) ||
+    (Array.isArray(normalized.prices_snapshot) &&
+      normalized.prices_snapshot.length > 0);
+  const hasTech =
+    (Array.isArray(normalized.technical_snapshot) &&
+      normalized.technical_snapshot.length > 0) ||
+    (Array.isArray(normalized.technicals_snapshot) &&
+      normalized.technicals_snapshot.length > 0);
+  return hasPrices || hasTech;
+}
+
+function formatBriefPrice(value: number, currency: "USD" | "HKD"): string {
+  const prefix = currency === "HKD" ? "HK$" : "$";
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatSignedDeltaPct(pct: number): string {
+  if (!Number.isFinite(pct)) return "0.0%";
+  const rounded = Math.round(pct * 10) / 10;
+  if (Math.abs(rounded) < 0.05) return "0.0%";
+  return `${rounded > 0 ? "+" : ""}${rounded.toFixed(1)}%`;
+}
+
+function buildBriefPriceLevels(
+  cards: SignalCard[],
+  ticker: string,
+): BriefPriceLevelsView | null {
+  const normalizedCards = cards.map(normalizeCardTelemetry);
+  const hasSnapshot = normalizedCards.some((card) =>
+    cardHasSnapshotTelemetry(card),
+  );
+  if (!hasSnapshot) return null;
+
+  const merged: ExtractedPriceLevels = {
+    currency: ticker.toUpperCase().endsWith(".HK") ? "HKD" : "USD",
+    spotPrice: null,
+    sma20: null,
+    sma50: null,
+    supportPrice: null,
+    resistancePrice: null,
+    invalidationPrice: null,
+    week52Low: null,
+    week52High: null,
+  };
+
+  for (const card of normalizedCards) {
+    const levels = extractPriceLevels(card);
+    if (levels.currency === "HKD") merged.currency = "HKD";
+    if (merged.spotPrice == null && isPositiveFinite(levels.spotPrice)) {
+      merged.spotPrice = levels.spotPrice;
+    }
+    if (merged.sma20 == null && isPositiveFinite(levels.sma20)) {
+      merged.sma20 = levels.sma20;
+    }
+    if (merged.sma50 == null && isPositiveFinite(levels.sma50)) {
+      merged.sma50 = levels.sma50;
+    }
+    if (merged.supportPrice == null && isPositiveFinite(levels.supportPrice)) {
+      merged.supportPrice = levels.supportPrice;
+    }
+    if (
+      merged.invalidationPrice == null &&
+      isPositiveFinite(levels.invalidationPrice)
+    ) {
+      merged.invalidationPrice = levels.invalidationPrice;
+    }
+    if (
+      merged.resistancePrice == null &&
+      isPositiveFinite(levels.resistancePrice)
+    ) {
+      merged.resistancePrice = levels.resistancePrice;
+    }
+  }
+
+  const spot = merged.spotPrice;
+  if (!isPositiveFinite(spot)) return null;
+
+  const stop =
+    (isPositiveFinite(merged.supportPrice) && merged.supportPrice < spot
+      ? merged.supportPrice
+      : null) ??
+    (isPositiveFinite(merged.invalidationPrice) &&
+    merged.invalidationPrice < spot
+      ? merged.invalidationPrice
+      : null) ??
+    (isPositiveFinite(merged.sma50) && merged.sma50 < spot
+      ? merged.sma50
+      : null) ??
+    (isPositiveFinite(merged.supportPrice) ? merged.supportPrice : null);
+
+  const resistance =
+    (isPositiveFinite(merged.resistancePrice) && merged.resistancePrice > spot
+      ? merged.resistancePrice
+      : null) ??
+    (isPositiveFinite(merged.resistancePrice) ? merged.resistancePrice : null);
+
+  // Require at least one concrete technical boundary so we never flash an empty shell.
+  if (stop == null && resistance == null) return null;
+
+  const stopPct = stop != null ? ((stop - spot) / spot) * 100 : null;
+  const resistancePct =
+    resistance != null ? ((resistance - spot) / spot) * 100 : null;
+
+  let spotRR: number | null = null;
+  if (
+    stop != null &&
+    resistance != null &&
+    spot > stop &&
+    resistance > spot
+  ) {
+    const risk = spot - stop;
+    const reward = resistance - spot;
+    const rawRatio = risk > 0 ? reward / risk : NaN;
+    if (Number.isFinite(rawRatio) && rawRatio > 0) {
+      spotRR = rawRatio;
+    }
+  }
+
+  const spotRRTone: BriefPriceLevelsView["spotRRTone"] =
+    spotRR == null
+      ? "muted"
+      : spotRR >= 2.0
+        ? "emerald"
+        : spotRR >= 1.2
+          ? "neutral"
+          : "amber";
+
+  return {
+    currency: merged.currency,
+    spot,
+    spotLabel: formatBriefPrice(spot, merged.currency),
+    stop,
+    stopPriceLabel:
+      stop != null ? formatBriefPrice(stop, merged.currency) : null,
+    stopDeltaLabel:
+      stopPct != null && Number.isFinite(stopPct)
+        ? formatSignedDeltaPct(stopPct)
+        : null,
+    resistance,
+    resistancePriceLabel:
+      resistance != null ? formatBriefPrice(resistance, merged.currency) : null,
+    resistanceDeltaLabel:
+      resistancePct != null && Number.isFinite(resistancePct)
+        ? formatSignedDeltaPct(resistancePct)
+        : null,
+    spotRR,
+    spotRRLabel: spotRR != null ? `${spotRR.toFixed(1)}:1` : "—",
+    spotRRTone,
+  };
+}
+
+export function formatInstantBriefClipboardText(input: {
+  ticker: string;
+  consensusSignal: Signal;
+  deskSplit: string;
+  avgEvidencePct: number | null;
+  priceLevels: BriefPriceLevelsView | null;
+  coreThesis: string;
+  keyCatalyst: string;
+  invalidationRisk: string;
+  deskRows: Array<{
+    deskLabel: string;
+    signal: Signal;
+    convictionLabel: string;
+    evidenceLabel: string;
+    oneLine: string;
+  }>;
+}): string {
+  const headlineMeta = [
+    input.consensusSignal,
+    input.deskSplit,
+    input.avgEvidencePct != null ? `${input.avgEvidencePct}% evidence` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const lines: string[] = [
+    `MarketPulse 30s Brief · ${input.ticker} (${headlineMeta})`,
+  ];
+
+  if (input.priceLevels) {
+    const levelParts: string[] = [`Spot ${input.priceLevels.spotLabel}`];
+    if (input.priceLevels.stopPriceLabel) {
+      levelParts.push(
+        input.priceLevels.stopDeltaLabel
+          ? `Stop / Support ${input.priceLevels.stopPriceLabel} (${input.priceLevels.stopDeltaLabel})`
+          : `Stop / Support ${input.priceLevels.stopPriceLabel}`,
+      );
+    }
+    if (input.priceLevels.resistancePriceLabel) {
+      levelParts.push(
+        input.priceLevels.resistanceDeltaLabel
+          ? `Resistance ${input.priceLevels.resistancePriceLabel} (${input.priceLevels.resistanceDeltaLabel})`
+          : `Resistance ${input.priceLevels.resistancePriceLabel}`,
+      );
+    }
+    if (input.priceLevels.spotRR != null) {
+      levelParts.push(`Spot R:R ${input.priceLevels.spotRRLabel}`);
+    }
+    lines.push(`Key Price Levels: ${levelParts.join(" | ")}`);
+  }
+
+  lines.push("");
+  lines.push(`Core Thesis: ${input.coreThesis}`);
+  lines.push(`Key Catalyst: ${input.keyCatalyst}`);
+  lines.push(`Invalidation: ${input.invalidationRisk}`);
+
+  if (input.deskRows.length > 0) {
+    lines.push("");
+    lines.push("4-Desk Votes:");
+    for (const row of input.deskRows) {
+      const readSuffix = row.oneLine ? ` — ${row.oneLine}` : "";
+      lines.push(
+        `- ${row.deskLabel}: ${row.signal} (${row.convictionLabel} · ${row.evidenceLabel})${readSuffix}`,
+      );
+    }
+  }
+
+  return lines.join("\n");
+}
+
 function shortDeskLabel(
   agentId: number | null,
   agentNames: Map<number, string> | undefined,
@@ -174,6 +510,25 @@ export function InstantThesisPulseModal({
   const isClient = useIsClient();
   const normalizedTicker = ticker ? ticker.trim().toUpperCase() : "";
   const open = normalizedTicker.length > 0;
+  const [copiedTicker, setCopiedTicker] = React.useState<string | null>(null);
+  const copyTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleClose = React.useCallback(() => {
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopiedTicker(null);
+    onClose();
+  }, [onClose]);
 
   // Lock body scroll and close on Escape while open.
   React.useEffect(() => {
@@ -184,7 +539,7 @@ export function InstantThesisPulseModal({
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        handleClose();
       }
     }
 
@@ -193,7 +548,7 @@ export function InstantThesisPulseModal({
       document.removeEventListener("keydown", onKeyDown);
       document.body.style.overflow = prevOverflow;
     };
-  }, [open, onClose]);
+  }, [open, handleClose]);
 
   const brief = React.useMemo(() => {
     if (!normalizedTicker) return null;
@@ -317,12 +672,16 @@ export function InstantThesisPulseModal({
             : "Majority aligned";
 
     return {
+      leadCard,
+      rankedPool,
+      deskCards,
       consensusSignal,
       bullish,
       neutral,
       bearish,
       deskSplit: `${bullish}B · ${neutral}H · ${bearish}S`,
       meanConvictionLabel: meanConviction != null ? `${meanConviction}/5` : "—",
+      avgEvidencePct,
       avgEvidenceLabel: avgEvidencePct != null ? `${avgEvidencePct}%` : "—",
       coreThesis:
         stripCitationTags(rawThesis) ||
@@ -341,7 +700,61 @@ export function InstantThesisPulseModal({
     };
   }, [normalizedTicker, cards, agentNames]);
 
+  const leadCardId = brief?.leadCard?.id ?? null;
+  const hasEmbeddedTelemetry = React.useMemo(
+    () =>
+      Boolean(brief?.deskCards.some((card) => cardHasSnapshotTelemetry(card))),
+    [brief],
+  );
+
+  // Hydrate full price/technical snapshots from the lead card only when summary
+  // list cards stripped raw_pipeline_state; drawer body itself renders at 0ms.
+  const leadDetailQuery = useQuery({
+    queryKey: ["signal-card-brief", leadCardId],
+    queryFn: async () => {
+      if (typeof api.fetchSignalCard !== "function" || leadCardId == null) {
+        return null;
+      }
+      return (await api.fetchSignalCard(leadCardId)) ?? null;
+    },
+    enabled:
+      open &&
+      leadCardId != null &&
+      !hasEmbeddedTelemetry &&
+      typeof api.fetchSignalCard === "function",
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const priceLevels = React.useMemo(() => {
+    if (!brief || !normalizedTicker) return null;
+    const hydrated =
+      leadDetailQuery.data &&
+      (leadDetailQuery.data.id === leadCardId ||
+        leadDetailQuery.data.ticker?.trim().toUpperCase() === normalizedTicker)
+        ? leadDetailQuery.data
+        : null;
+    const telemetryPool: SignalCard[] = hydrated
+      ? [
+          hydrated,
+          ...brief.rankedPool.filter((c) => c.id !== hydrated.id),
+          ...brief.deskCards.filter(
+            (c) =>
+              c.id !== hydrated.id && !brief.rankedPool.some((r) => r.id === c.id),
+          ),
+        ]
+      : [
+          ...brief.rankedPool,
+          ...brief.deskCards.filter(
+            (c) => !brief.rankedPool.some((r) => r.id === c.id),
+          ),
+        ];
+    return buildBriefPriceLevels(telemetryPool, normalizedTicker);
+  }, [brief, leadDetailQuery.data, leadCardId, normalizedTicker]);
+
   if (!open || !isClient || !brief) return null;
+
+  const isCopied = copiedTicker === normalizedTicker;
 
   const resolvedCompanyName =
     companyName?.trim() || TICKER_COMPANY_FALLBACK[normalizedTicker] || null;
@@ -350,6 +763,31 @@ export function InstantThesisPulseModal({
   const deskHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}`;
   const dossierHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}#research-dossier-panel`;
 
+  async function handleCopyBrief() {
+    if (!brief || !normalizedTicker) return;
+    const text = formatInstantBriefClipboardText({
+      ticker: normalizedTicker,
+      consensusSignal: brief.consensusSignal,
+      deskSplit: brief.deskSplit,
+      avgEvidencePct: brief.avgEvidencePct,
+      priceLevels,
+      coreThesis: brief.coreThesis,
+      keyCatalyst: brief.keyCatalyst,
+      invalidationRisk: brief.invalidationRisk,
+      deskRows: brief.deskRows,
+    });
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopiedTicker(normalizedTicker);
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedTicker(null);
+      copyTimerRef.current = null;
+    }, 2000);
+  }
+
   function handleAskChat() {
     if (!normalizedTicker) return;
     const detail: OpenEvidenceChatDetail & { prompt: string } = {
@@ -357,7 +795,7 @@ export function InstantThesisPulseModal({
       prompt: `Give me a 30-second bull vs bear sanity check on ${normalizedTicker}`,
     };
     openEvidenceChat(detail);
-    onClose();
+    handleClose();
   }
 
   return createPortal(
@@ -366,7 +804,7 @@ export function InstantThesisPulseModal({
       <button
         type="button"
         aria-label="Close instant brief backdrop"
-        onClick={onClose}
+        onClick={handleClose}
         className="fixed inset-0 cursor-default bg-black/40 backdrop-blur-sm dark:bg-black/60"
       />
 
@@ -420,19 +858,50 @@ export function InstantThesisPulseModal({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close instant brief"
-            className={cn(
-              "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border",
-              "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
-              "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
-              "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-            )}
-          >
-            <X className="size-4" aria-hidden="true" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleCopyBrief()}
+              data-testid="instant-brief-copy"
+              aria-label={
+                isCopied
+                  ? `Copied 30s brief for ${normalizedTicker}`
+                  : `Copy 30s brief for ${normalizedTicker}`
+              }
+              className={cn(
+                "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs font-semibold",
+                "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                isCopied && "text-[var(--al-on-surface)]",
+              )}
+            >
+              {isCopied ? (
+                <Check
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-green-fg)" }}
+                  aria-hidden="true"
+                />
+              ) : (
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{isCopied ? "Copied" : "Copy brief"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleClose}
+              aria-label="Close instant brief"
+              className={cn(
+                "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border",
+                "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              )}
+            >
+              <X className="size-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Solid Body */}
@@ -504,6 +973,94 @@ export function InstantThesisPulseModal({
               </div>
             </div>
           </section>
+
+          {/* Key Price Levels Strip (hydrated seamlessly from card telemetry; omitted when unavailable) */}
+          {priceLevels ? (
+            <section
+              aria-label="Key price levels"
+              data-testid="instant-brief-price-levels"
+              className="grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-outline)]/75 sm:grid-cols-4"
+            >
+              <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                  Spot
+                </div>
+                <div className="mt-0.5 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] sm:text-[13px]">
+                  {priceLevels.spotLabel}
+                </div>
+              </div>
+
+              <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                  Stop / Support
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] sm:text-[13px]">
+                  {priceLevels.stopPriceLabel ? (
+                    <>
+                      <span className="whitespace-nowrap">
+                        {priceLevels.stopPriceLabel}
+                      </span>
+                      {priceLevels.stopDeltaLabel ? (
+                        <span className="whitespace-nowrap text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                          {" "}
+                          · {priceLevels.stopDeltaLabel}
+                        </span>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span className="text-[var(--al-on-surface-muted)]">—</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                  Resistance
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] sm:text-[13px]">
+                  {priceLevels.resistancePriceLabel ? (
+                    <>
+                      <span className="whitespace-nowrap">
+                        {priceLevels.resistancePriceLabel}
+                      </span>
+                      {priceLevels.resistanceDeltaLabel ? (
+                        <span className="whitespace-nowrap text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                          {" "}
+                          · {priceLevels.resistanceDeltaLabel}
+                        </span>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span className="text-[var(--al-on-surface-muted)]">—</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                  Spot R:R
+                </div>
+                <div
+                  className={cn(
+                    "mt-0.5 font-mono text-xs font-bold tabular-nums sm:text-[13px]",
+                    priceLevels.spotRRTone === "neutral" &&
+                      "text-[var(--al-on-surface)]",
+                    priceLevels.spotRRTone === "muted" &&
+                      "text-[var(--al-on-surface-muted)]",
+                  )}
+                  style={
+                    priceLevels.spotRRTone === "emerald"
+                      ? { color: "var(--al-green-fg)" }
+                      : priceLevels.spotRRTone === "amber"
+                        ? { color: "var(--al-amber-fg)" }
+                        : undefined
+                  }
+                >
+                  {priceLevels.spotRRLabel}
+                </div>
+              </div>
+            </section>
+          ) : null}
 
           {/* 3-Row Structured Synthesis Grid */}
           <section
@@ -648,7 +1205,7 @@ export function InstantThesisPulseModal({
 
             <Link
               href={dossierHref}
-              onClick={onClose}
+              onClick={handleClose}
               className={cn(
                 buttonVariants({ variant: "outline", size: "sm" }),
                 "rounded-full px-3 text-xs font-semibold",
@@ -661,7 +1218,7 @@ export function InstantThesisPulseModal({
 
           <Link
             href={deskHref}
-            onClick={onClose}
+            onClick={handleClose}
             className="al-gold-gradient inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
           >
             <span>Open Full Desk &amp; Trade Plan →</span>

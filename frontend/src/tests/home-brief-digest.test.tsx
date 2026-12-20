@@ -58,6 +58,7 @@ vi.mock("next/link", () => ({
 
 vi.mock("@/lib/api", () => ({
   fetchSignals: vi.fn(),
+  fetchSignalCard: vi.fn(),
   fetchPerformance: vi.fn(),
   fetchWatchlist: vi.fn(),
   createBatch: vi.fn(),
@@ -323,6 +324,14 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       fireEvent.click(within(preview).getByRole("button", { name: "Close preview" }));
       expect(screen.queryByTestId("home-ticker-preview")).not.toBeInTheDocument();
 
+      // Track Record tile shows active US market qualifier before switching to HKEX
+      const guideSectionUs = screen.getByRole("region", {
+        name: /how marketpulse is organized/i,
+      });
+      expect(
+        await within(guideSectionUs).findByTestId("home-track-record-stat"),
+      ).toHaveTextContent("Live US 5d: 75.0% (6/8)");
+
       // Switch to HKEX via section header toggle
       fireEvent.click(
         within(usPulseSection).getByRole("button", { name: "HKEX · 3 covered" }),
@@ -381,7 +390,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       ]);
       expect(
         await within(guideSection).findByTestId("home-track-record-stat"),
-      ).toHaveTextContent("Live 5d: 75.0% (6/8 active)");
+      ).toHaveTextContent("Live HKEX 5d: 75.0% (6/8)");
 
       expect(errorSpy).not.toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();
@@ -909,5 +918,217 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     }
 
     expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+  });
+
+  it("hydrates Key Price Levels Strip (Spot, Stop / Support, Resistance, Spot R:R), reads embedded raw_pipeline_state without extra fetch, omits cleanly when unavailable, and copies structured 30s Brief", async () => {
+    const api = await import("@/lib/api");
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const nvdaLead = makeCard("NVDA", 1, "BULLISH", 4, {
+      id: 401,
+      confidence: 0.88,
+      one_line:
+        "Blackwell GB200 rack ramp drives hyperscaler upside [SOURCE: SEC 10-Q p.14].",
+      key_catalyst:
+        "Hyperscaler capex raise and sovereign AI cluster orders [SOURCE: Earnings Call].",
+      key_risk: "CoWoS packaging bottleneck or export curb tightening [SOURCE: Risk Memo].",
+    });
+
+    const hkEmbeddedCard = {
+      ...makeCard("0700.HK", 1, "BULLISH", 4, {
+        id: 501,
+        confidence: 0.9,
+        one_line:
+          "Tencent evergreen games and Video Accounts lift gross margin [SOURCE: HKEX 2026 Interim].",
+        key_catalyst: "HK$100B buyback pace plus AI ad targeting rollout.",
+        key_risk: "Domestic macro softness or gaming regulatory slowdown.",
+      }),
+      raw_pipeline_state: {
+        prices: [{ ticker: "0700.HK", price: 388.4, currency: "HKD" }],
+        technicals: [
+          {
+            ticker: "0700.HK",
+            current_price: 388.4,
+            support_level: 368.0,
+            resistance_level: 439.4,
+          },
+        ],
+      },
+    } as SignalCard;
+
+    const cards: SignalCard[] = [
+      // NVDA summary cards (no embedded snapshot -> hydrates via fetchSignalCard(401))
+      nvdaLead,
+      makeCard("NVDA", 2, "BULLISH", 4, {
+        id: 402,
+        confidence: 0.86,
+        one_line: "Forward PEG remains attractive on datacenter gross margin expansion.",
+      }),
+      makeCard("NVDA", 3, "NEUTRAL", 3, {
+        id: 403,
+        confidence: 0.82,
+        one_line: "Near-term RSI consolidating after multi-week breakout.",
+      }),
+      makeCard("NVDA", 4, "BEARISH", 3, {
+        id: 404,
+        confidence: 0.8,
+        one_line: "Customer concentration and export control headlines cap multiple.",
+      }),
+
+      // MSFT summary card whose detail fetch returns NO technical snapshot -> omits strip cleanly
+      makeCard("MSFT", 1, "BULLISH", 4, {
+        id: 601,
+        confidence: 0.84,
+        one_line: "Azure AI workloads accelerate commercial cloud backlog.",
+      }),
+
+      // 0700.HK with embedded raw_pipeline_state -> renders HK$ price levels immediately with zero fetchSignalCard call
+      hkEmbeddedCard,
+      makeCard("0700.HK", 2, "BULLISH", 4, { id: 502, confidence: 0.88 }),
+      makeCard("0700.HK", 3, "BULLISH", 4, { id: 503, confidence: 0.88 }),
+      makeCard("0700.HK", 4, "NEUTRAL", 3, { id: 504, confidence: 0.82 }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 80,
+    });
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchSignalCard).mockImplementation(async (id: number) => {
+      if (id === 401) {
+        return {
+          ...nvdaLead,
+          price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+          technical_snapshot: [
+            {
+              ticker: "NVDA",
+              current_price: 196.4,
+              support_level: 186.34,
+              resistance_level: 207.2,
+            },
+          ],
+        };
+      }
+      return makeCard("MSFT", 1, "BULLISH", 4, {
+        id,
+        price_snapshot: [],
+        technical_snapshot: [],
+      });
+    });
+
+    const { default: HomePage } = await import("@/app/page");
+    renderHomePage(<HomePage />);
+
+    const usPulseSection = await screen.findByRole("region", {
+      name: /ready-to-read market insights for us/i,
+    });
+
+    // 1. Open NVDA drawer -> hydrates Key Price Levels Strip from fetchSignalCard(401)
+    fireEvent.click(
+      await within(usPulseSection).findByRole("button", {
+        name: "30s Read for NVDA",
+      }),
+    );
+
+    const drawer = screen.getByTestId("instant-brief-drawer");
+    await waitFor(() => {
+      expect(api.fetchSignalCard).toHaveBeenCalledWith(401);
+    });
+
+    const levelsStrip = await within(drawer).findByTestId(
+      "instant-brief-price-levels",
+    );
+    expect(within(levelsStrip).getByText("Spot")).toBeInTheDocument();
+    expect(within(levelsStrip).getByText("Stop / Support")).toBeInTheDocument();
+    expect(within(levelsStrip).getByText("Resistance")).toBeInTheDocument();
+    expect(within(levelsStrip).getByText("Spot R:R")).toBeInTheDocument();
+    expect(levelsStrip).toHaveTextContent("$196.40");
+    expect(levelsStrip).toHaveTextContent("$186.34 · -5.1%");
+    expect(levelsStrip).toHaveTextContent("$207.20 · +5.5%");
+    expect(levelsStrip).toHaveTextContent("1.1:1");
+    expect(levelsStrip).not.toHaveTextContent("NaN");
+
+    // 2. Click Copy 30s Brief -> copies structured WhatsApp/Telegram summary & confirms "Copied"
+    const copyBtn = within(drawer).getByTestId("instant-brief-copy");
+    expect(copyBtn).toHaveTextContent("Copy brief");
+    fireEvent.click(copyBtn);
+
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+    });
+    expect(copyBtn).toHaveTextContent("Copied");
+
+    const copiedText = writeTextMock.mock.calls[0]?.[0] as string;
+    expect(copiedText).toContain(
+      "MarketPulse 30s Brief · NVDA (BULLISH · 2B · 1H · 1S · 84% evidence)",
+    );
+    expect(copiedText).toContain(
+      "Key Price Levels: Spot $196.40 | Stop / Support $186.34 (-5.1%) | Resistance $207.20 (+5.5%) | Spot R:R 1.1:1",
+    );
+    expect(copiedText).toContain(
+      "Core Thesis: Blackwell GB200 rack ramp drives hyperscaler upside.",
+    );
+    expect(copiedText).toContain(
+      "Key Catalyst: Hyperscaler capex raise and sovereign AI cluster orders.",
+    );
+    expect(copiedText).toContain(
+      "Invalidation: CoWoS packaging bottleneck or export curb tightening.",
+    );
+    expect(copiedText).toContain("4-Desk Votes:");
+    expect(copiedText).toContain("Supply Chain: BULLISH");
+    expect(copiedText).toContain("Value: BULLISH");
+    expect(copiedText).toContain("Momentum: NEUTRAL");
+    expect(copiedText).toContain("Risk: BEARISH");
+    expect(copiedText).not.toContain("[SOURCE:");
+
+    // Close NVDA drawer
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+
+    // 3. Open MSFT drawer (no technical snapshot) -> omits Key Price Levels Strip gracefully
+    fireEvent.click(
+      within(usPulseSection).getByRole("button", {
+        name: "30s Read for MSFT",
+      }),
+    );
+    const msftDrawer = screen.getByTestId("instant-brief-drawer");
+    await waitFor(() => {
+      expect(api.fetchSignalCard).toHaveBeenCalledWith(601);
+    });
+    expect(
+      within(msftDrawer).queryByTestId("instant-brief-price-levels"),
+    ).not.toBeInTheDocument();
+    expect(msftDrawer).not.toHaveTextContent("NaN");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // 4. Open 0700.HK from Commute Brief -> reads embedded raw_pipeline_state with zero extra fetchSignalCard call
+    const detailCallsBeforeHk = vi.mocked(api.fetchSignalCard).mock.calls.length;
+    const briefSection = screen.getByRole("region", {
+      name: /60-second commute brief/i,
+    });
+    const hkRow = within(briefSection).getByTestId("commute-row-0700.HK");
+    fireEvent.click(
+      within(hkRow).getByRole("button", {
+        name: "30s Read for 0700.HK from commute brief",
+      }),
+    );
+
+    const hkDrawer = screen.getByTestId("instant-brief-drawer");
+    const hkLevels = within(hkDrawer).getByTestId("instant-brief-price-levels");
+    expect(hkLevels).toHaveTextContent("HK$388.40");
+    expect(hkLevels).toHaveTextContent("HK$368.00 · -5.3%");
+    expect(hkLevels).toHaveTextContent("HK$439.40 · +13.1%");
+    expect(hkLevels).toHaveTextContent("2.5:1");
+    expect(vi.mocked(api.fetchSignalCard).mock.calls.length).toBe(
+      detailCallsBeforeHk,
+    );
   });
 });

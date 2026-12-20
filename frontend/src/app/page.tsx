@@ -702,10 +702,10 @@ export default function HomePage() {
     const rate = hasDir ? perf.directional_hit_rate : perf.hit_rate;
     const sample =
       hasDir && perf.counts.directional_scored != null
-        ? `${perf.counts.directional_correct ?? 0}/${perf.counts.directional_scored} active`
+        ? `${perf.counts.directional_correct ?? 0}/${perf.counts.directional_scored}`
         : `${perf.counts.correct}/${scored} scored`;
-    return `Live 5d: ${formatHitPct(rate)} (${sample})`;
-  }, [perfQuery.data]);
+    return `Live ${marketBadgeLabel} 5d: ${formatHitPct(rate)} (${sample})`;
+  }, [perfQuery.data, marketBadgeLabel]);
 
   function handleTickerJump(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

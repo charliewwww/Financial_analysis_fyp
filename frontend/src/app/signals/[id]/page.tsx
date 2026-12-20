@@ -20,6 +20,8 @@ import {
   ExternalLink,
   FileText,
   Gauge,
+  LayoutList,
+  MessageSquareText,
   Newspaper,
   Printer,
   ShieldAlert,
@@ -31,7 +33,8 @@ import {
 } from "lucide-react";
 
 import * as api from "@/lib/api";
-import { extractThesis, splitNamedSections } from "@/lib/parse-analysis";
+import { openEvidenceChat } from "@/lib/chat-events";
+import { extractThesis, splitNamedSections, type NamedSection } from "@/lib/parse-analysis";
 import { confidenceToTen, formatScore } from "@/lib/format";
 import {
   buildInteractiveCitationHref,
@@ -40,7 +43,11 @@ import {
   resolveCitationEntry,
 } from "@/lib/citations";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
-import { extractPriceLevels, hasRenderablePriceLevels } from "@/lib/price-levels";
+import {
+  extractPriceLevels,
+  hasRenderablePriceLevels,
+  type ExtractedPriceLevels,
+} from "@/lib/price-levels";
 import {
   buildSignalTearSheetMarkdown,
   copyTextToClipboard,
@@ -54,8 +61,15 @@ import {
   formatTokens,
   hasTokenUsage,
 } from "@/lib/token-cost";
-import type { AgentSummary, HorizonMap, Prediction, Signal, SignalCard } from "@/types/api";
-import { HorizonBadges, HorizonCard, hasHorizonCall } from "@/components/HorizonCalls";
+import type {
+  AgentSummary,
+  HorizonCall,
+  HorizonMap,
+  Prediction,
+  Signal,
+  SignalCard,
+} from "@/types/api";
+import { HorizonBadges, hasHorizonCall, stanceLabel } from "@/components/HorizonCalls";
 import {
   ConvictionPips,
   PriceLevelRuler,
@@ -72,23 +86,34 @@ import {
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
-  MetricChip,
   Pill,
-  RingSVG,
   friendlyValidationStatus,
   type PillVariant,
 } from "@/components/primitives";
 
+type SnapshotRow = Record<string, unknown>;
+
+interface RawPipelineStatePayload {
+  prices?: SnapshotRow[];
+  technicals?: SnapshotRow[];
+}
+
+type SignalCardWithRaw = SignalCard & {
+  raw_pipeline_state?: RawPipelineStatePayload | null;
+  prices_snapshot?: SnapshotRow[];
+  technicals_snapshot?: SnapshotRow[];
+};
+
 const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
   BULLISH: "green",
   BEARISH: "red",
-  NEUTRAL: "amber",
+  NEUTRAL: "gray",
 };
 
 const SIGNAL_ACCENT_COLOR: Record<Signal, string> = {
   BULLISH: "var(--al-bullish)",
   BEARISH: "var(--al-bearish)",
-  NEUTRAL: "var(--al-amber-bold)",
+  NEUTRAL: "var(--al-neutral)",
 };
 
 const SIGNAL_TYPE_LABELS: Record<string, string> = {
@@ -129,6 +154,18 @@ const LENS_LABELS: Record<ProvenanceCategory, string> = {
   memory: "Memory",
 };
 
+const HORIZON_ORDER = [
+  { key: "short" as const, label: "Short", window: "5d", fullWindow: "5 trading days" },
+  { key: "medium" as const, label: "Medium", window: "1–3m", fullWindow: "1–3 months" },
+  { key: "long" as const, label: "Long", window: "6–12m", fullWindow: "6–12 months" },
+];
+
+const STANDALONE_HEADING_RE =
+  /^(EVIDENCE|CATALYST|KEY CATALYST|KEY DEVELOPMENTS|RISK FACTORS|RISK ASSESSMENT|SUPPLY CHAIN(?: ANALYSIS)?|TECHNICAL ANALYSIS|MACRO|VALUATION|OUTLOOK|CHAIN OF THOUGHT)\s*:?\s*$/;
+
+const ABBREVIATION_DOT_RE =
+  /\b(U\.S|U\.K|E\.U|Inc|Corp|Ltd|Co|vs|e\.g|i\.e|Mr|Mrs|Ms|Dr|Sr|Jr|St|No|p|pp|Jan|Feb|Mar|Apr|Aug|Sept|Oct|Nov|Dec)\./gi;
+
 function fmtDate(iso: string | null | undefined): string {
   if (!iso) return "-";
   return new Date(iso).toLocaleString("en-US", {
@@ -150,14 +187,66 @@ function ageLabel(iso: string | null | undefined): string {
   return `${Math.round(hours / 24)}d old`;
 }
 
-function fmtMoney(value: unknown): string {
-  const n = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(n)) return "-";
-  return `$${n.toFixed(2)}`;
+function currencyPrefixFor(ticker: string, currency?: string | null): string {
+  const upperCur = (currency ?? "").trim().toUpperCase();
+  if (upperCur === "HKD" || ticker.trim().toUpperCase().endsWith(".HK")) {
+    return "HK$";
+  }
+  return "$";
+}
+
+function fmtPriceValue(value: number | null | undefined, prefix = "$"): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtSignedPct(value: number | null | undefined, digits = 1): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${value.toFixed(digits)}%`;
+}
+
+function signedReturnStyle(value: number | null | undefined): React.CSSProperties | undefined {
+  if (value == null || !Number.isFinite(value) || value === 0) return undefined;
+  return { color: value > 0 ? "var(--al-green-fg)" : "var(--al-red-fg)" };
+}
+
+function signalDirectionStyle(signal: Signal): React.CSSProperties {
+  if (signal === "BULLISH") return { color: "var(--al-green-fg)" };
+  if (signal === "BEARISH") return { color: "var(--al-red-fg)" };
+  return { color: "var(--al-on-surface)" };
 }
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+function parseFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === "string") {
+    const cleaned = value.trim().replaceAll(",", "").replace(/%$/, "");
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function findMatchingSnapshotRow(
+  rows: SnapshotRow[],
+  targetTicker: string,
+): SnapshotRow | null {
+  for (const row of rows) {
+    const rowTicker = (asText(row.ticker) || asText(row.symbol)).toUpperCase();
+    if (rowTicker && rowTicker === targetTicker) return row;
+  }
+  if (rows.length > 0) return rows[0];
+  return null;
 }
 
 async function fetchAgentsSafely(): Promise<AgentSummary[]> {
@@ -264,11 +353,353 @@ function formatCitationsMarkdown(markdown: string): string {
   const linked = linkifyCitations(markdown, buildInteractiveCitationHref, {
     includeNumeric: true,
   });
-  // Trim awkward whitespace between a citation pill link and trailing punctuation,
-  // and preserve a single space between directly adjacent pills.
   return linked
     .replace(/(\]\(#cite:[^)]+\))\s+([.,;:!?])/g, "$1$2")
     .replace(/(\]\(#cite:[^)]+\))(\[↗)/g, "$1 $2");
+}
+
+function toTitleCaseHeading(raw: string): string {
+  const cleaned = raw.replace(/:$/, "").trim();
+  if (!cleaned) return "Overview";
+  if (cleaned !== cleaned.toUpperCase()) return cleaned;
+  return cleaned
+    .toLowerCase()
+    .split(/\s+/)
+    .map((word) => (word.length <= 2 ? word.toUpperCase() : word[0].toUpperCase() + word.slice(1)))
+    .join(" ");
+}
+
+/**
+ * Parse raw analysis_text into modular named sections.
+ * Supports standard `## HEADING` markdown AND legacy ALL-CAPS standalone headings
+ * without dropping any content or inline `[N]` citations.
+ */
+function parseMemoSections(analysis: string): NamedSection[] {
+  const trimmed = analysis.trim();
+  if (!trimmed) return [];
+
+  const mdSections = splitNamedSections(trimmed);
+  const hasExplicitMdHeadings = /^##\s+/m.test(trimmed);
+  if (hasExplicitMdHeadings && mdSections.length > 0) {
+    return mdSections;
+  }
+
+  // Fallback for plain uppercase headers (e.g., `EVIDENCE:\n...`)
+  const lines = trimmed.split(/\r?\n/);
+  const out: NamedSection[] = [];
+  let currentHeading = "Analyst Summary";
+  let buffer: string[] = [];
+
+  for (const line of lines) {
+    const candidate = line.trim();
+    const match = candidate.match(STANDALONE_HEADING_RE);
+    if (match) {
+      const body = buffer.join("\n").trim();
+      if (body) {
+        out.push({ heading: currentHeading, content: body });
+      }
+      currentHeading = toTitleCaseHeading(match[1]);
+      buffer = [];
+    } else {
+      buffer.push(line);
+    }
+  }
+
+  const tail = buffer.join("\n").trim();
+  if (tail) {
+    out.push({ heading: currentHeading, content: tail });
+  }
+
+  return out.length > 0 ? out : mdSections;
+}
+
+interface StructuredBullet {
+  lead: string | null;
+  body: string;
+}
+
+type StructuredContentBlock =
+  | { kind: "subheading"; text: string }
+  | { kind: "bullets"; items: StructuredBullet[] }
+  | { kind: "markdown"; content: string };
+
+function splitLeadLabel(raw: string): StructuredBullet {
+  const cleaned = raw.trim();
+  // Match leading **Bold Lead**: rest
+  const boldMatch = cleaned.match(/^\*\*([^*]{2,56})\*\*\s*[:—–-]\s+([\s\S]+)$/);
+  if (boldMatch) {
+    return { lead: boldMatch[1].trim(), body: boldMatch[2].trim() };
+  }
+  // Match plain `Short Label: rest` (avoiding URLs like http: / https:)
+  const plainMatch = cleaned.match(/^([A-Za-z][A-Za-z0-9 &/'()-]{1,42}):\s+([\s\S]+)$/);
+  if (plainMatch && !/^https?$/i.test(plainMatch[1].trim())) {
+    return { lead: plainMatch[1].trim(), body: plainMatch[2].trim() };
+  }
+  return { lead: null, body: cleaned };
+}
+
+function splitParagraphIntoSentences(paragraph: string): string[] {
+  const normalized = paragraph.replace(/\s+/g, " ").trim();
+  if (!normalized) return [];
+
+  const DOT_SENTINEL = "\u0000";
+  // Protect decimals, tickers (e.g. 0700.HK, BRK.B), abbreviations, and URLs
+  const safe = normalized
+    .replace(/https?:\/\/\S+/gi, (m) => m.replaceAll(".", DOT_SENTINEL))
+    .replace(/(\d)\.(\d)/g, `$1${DOT_SENTINEL}$2`)
+    .replace(/\b([A-Z0-9]{1,6})\.([A-Z]{1,4})\b/g, `$1${DOT_SENTINEL}$2`)
+    .replace(ABBREVIATION_DOT_RE, (m) => m.replaceAll(".", DOT_SENTINEL));
+
+  // Split after sentence-ending punctuation (optionally followed by closing quotes/parens or citations)
+  const rawParts = safe
+    .split(/(?<=[.!?](?:["')]|\s*\[\d+\]|\s*\[SOURCE:[^\]]+\])*)\s+(?=[A-Z0-9$"'(*[])/g)
+    .map((part) => part.replaceAll(DOT_SENTINEL, ".").trim())
+    .filter(Boolean);
+
+  if (rawParts.length <= 1) {
+    return [normalized];
+  }
+
+  // Merge leading standalone citations or tiny non-cited fragments into neighbor
+  const merged: string[] = [];
+  for (const part of rawParts) {
+    const isTinyFragment = part.length < 24 && !/\[\d+\]|\[SOURCE:/i.test(part);
+    if (merged.length > 0 && (/^(?:\[\d+\]|\[SOURCE:[^\]]+\])$/i.test(part) || isTinyFragment)) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${part}`;
+    } else {
+      merged.push(part);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Convert a Markdown section body into scannable structured blocks (bullet checklists,
+ * subheadings, and preserved tables/code blocks) with zero citation loss.
+ */
+function parseSectionIntoStructuredBlocks(content: string): {
+  blocks: StructuredContentBlock[];
+  bulletCount: number;
+} {
+  const trimmed = content.trim();
+  if (!trimmed) return { blocks: [], bulletCount: 0 };
+
+  const blocks: StructuredContentBlock[] = [];
+  let bulletCount = 0;
+
+  const pushBullets = (items: StructuredBullet[]) => {
+    if (!items.length) return;
+    bulletCount += items.length;
+    const prev = blocks[blocks.length - 1];
+    if (prev && prev.kind === "bullets") {
+      prev.items.push(...items);
+    } else {
+      blocks.push({ kind: "bullets", items });
+    }
+  };
+
+  // Split by blank lines while respecting fenced code blocks
+  const rawParagraphs = trimmed.split(/\n{2,}/);
+  let inCodeFence = false;
+  let codeBuffer: string[] = [];
+
+  for (const chunk of rawParagraphs) {
+    const blockText = chunk.trim();
+    if (!blockText) continue;
+
+    if (inCodeFence) {
+      codeBuffer.push(blockText);
+      if (/```/.test(blockText)) {
+        blocks.push({ kind: "markdown", content: codeBuffer.join("\n\n") });
+        codeBuffer = [];
+        inCodeFence = false;
+      }
+      continue;
+    }
+
+    if (blockText.startsWith("```")) {
+      const fenceMatches = blockText.match(/```/g) ?? [];
+      if (fenceMatches.length >= 2) {
+        blocks.push({ kind: "markdown", content: blockText });
+      } else {
+        inCodeFence = true;
+        codeBuffer = [blockText];
+      }
+      continue;
+    }
+
+    const lines = blockText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+    // Preserve Markdown tables intact
+    const looksLikeTable =
+      lines.length >= 2 &&
+      lines[0].includes("|") &&
+      /^\|?[\s:-]+\|[\s|:-]*$/.test(lines[1]);
+    if (looksLikeTable) {
+      blocks.push({ kind: "markdown", content: blockText });
+      continue;
+    }
+
+    // Handle subheadings (`### Heading` or `#### Heading`)
+    if (lines.length === 1 && /^#{3,4}\s+/.test(lines[0])) {
+      blocks.push({ kind: "subheading", text: lines[0].replace(/^#{3,4}\s+/, "").trim() });
+      continue;
+    }
+
+    // Handle leading subheading followed immediately by lines
+    let workingLines = lines;
+    if (workingLines.length > 1 && /^#{3,4}\s+/.test(workingLines[0])) {
+      blocks.push({ kind: "subheading", text: workingLines[0].replace(/^#{3,4}\s+/, "").trim() });
+      workingLines = workingLines.slice(1);
+    }
+
+    // Explicit bullet / numbered list block
+    const isListBlock = workingLines.every((line) => /^(?:[-*•]|\d+[.)])\s+/.test(line));
+    if (isListBlock) {
+      const items = workingLines.map((line) =>
+        splitLeadLabel(line.replace(/^(?:[-*•]|\d+[.)])\s+/, "")),
+      );
+      pushBullets(items);
+      continue;
+    }
+
+    // Mixed or multi-line lines where each line is its own sentence or bullet
+    const lineBullets: StructuredBullet[] = [];
+    for (const line of workingLines) {
+      if (/^(?:[-*•]|\d+[.)])\s+/.test(line)) {
+        lineBullets.push(splitLeadLabel(line.replace(/^(?:[-*•]|\d+[.)])\s+/, "")));
+      } else {
+        const sentences = splitParagraphIntoSentences(line);
+        for (const s of sentences) {
+          lineBullets.push(splitLeadLabel(s));
+        }
+      }
+    }
+    pushBullets(lineBullets);
+  }
+
+  if (codeBuffer.length > 0) {
+    blocks.push({ kind: "markdown", content: codeBuffer.join("\n\n") });
+  }
+
+  return { blocks, bulletCount };
+}
+
+interface TechnicalSnapshotMetrics {
+  currency: "USD" | "HKD";
+  prefix: string;
+  spot: number | null;
+  change1dPct: number | null;
+  change1wPct: number | null;
+  sma20: number | null;
+  sma50: number | null;
+  stopOrSupport: number | null;
+  stopOrSupportLabel: string;
+  supportSecondary: number | null;
+  resistance: number | null;
+  rsi14: number | null;
+  trend: string | null;
+  rrRatio: number | null;
+}
+
+function buildTechnicalSnapshotMetrics(
+  card: SignalCardWithRaw,
+  priceLevels: ExtractedPriceLevels | null,
+  priceRows: SnapshotRow[],
+  techRows: SnapshotRow[],
+): TechnicalSnapshotMetrics | null {
+  const ticker = asText(card.ticker).toUpperCase();
+  const priceRow = findMatchingSnapshotRow(priceRows, ticker);
+  const techRow = findMatchingSnapshotRow(techRows, ticker);
+
+  const currency: "USD" | "HKD" =
+    priceLevels?.currency ??
+    (asText(priceRow?.currency).toUpperCase() === "HKD" || ticker.endsWith(".HK") ? "HKD" : "USD");
+  const prefix = currencyPrefixFor(card.ticker, currency);
+
+  const spot =
+    priceLevels?.spotPrice ??
+    parseFiniteNumber(priceRow?.price) ??
+    parseFiniteNumber(priceRow?.current_price) ??
+    parseFiniteNumber(techRow?.current_price) ??
+    parseFiniteNumber(techRow?.price);
+
+  const change1dPct =
+    parseFiniteNumber(priceRow?.change_1d_pct) ?? parseFiniteNumber(techRow?.change_1d_pct);
+  const change1wPct =
+    parseFiniteNumber(priceRow?.change_1w_pct) ?? parseFiniteNumber(techRow?.change_1w_pct);
+
+  const sma20 =
+    priceLevels?.sma20 ??
+    parseFiniteNumber(techRow?.sma_20) ??
+    parseFiniteNumber(techRow?.sma20);
+  const sma50 =
+    priceLevels?.sma50 ??
+    parseFiniteNumber(techRow?.sma_50) ??
+    parseFiniteNumber(techRow?.sma50);
+
+  const invalidation = priceLevels?.invalidationPrice ?? null;
+  const support =
+    priceLevels?.supportPrice ??
+    parseFiniteNumber(techRow?.support_level) ??
+    parseFiniteNumber(techRow?.support);
+  const stopOrSupport = invalidation ?? support;
+  const stopOrSupportLabel =
+    invalidation != null && support != null && Math.abs(invalidation - support) > 0.01
+      ? `Stop · Sup ${fmtPriceValue(support, prefix)}`
+      : invalidation != null
+        ? "Invalidation stop"
+        : support != null
+          ? "Technical support"
+          : "Not specified";
+
+  const resistance =
+    priceLevels?.resistancePrice ??
+    parseFiniteNumber(techRow?.resistance_level) ??
+    parseFiniteNumber(techRow?.resistance);
+
+  const rsi14 =
+    parseFiniteNumber(techRow?.rsi_14) ??
+    parseFiniteNumber(techRow?.rsi) ??
+    parseFiniteNumber(techRow?.rsi14);
+
+  const trend = asText(techRow?.trend) || asText(techRow?.macd_signal) || null;
+
+  let rrRatio: number | null = null;
+  if (spot != null && stopOrSupport != null && resistance != null) {
+    const risk = Math.abs(spot - stopOrSupport);
+    const reward = Math.abs(resistance - spot);
+    if (risk > 0 && reward > 0) {
+      rrRatio = reward / risk;
+    }
+  }
+
+  const hasAnyMetric =
+    spot != null ||
+    sma20 != null ||
+    sma50 != null ||
+    stopOrSupport != null ||
+    resistance != null ||
+    rsi14 != null;
+
+  if (!hasAnyMetric) return null;
+
+  return {
+    currency,
+    prefix,
+    spot,
+    change1dPct,
+    change1wPct,
+    sma20,
+    sma50,
+    stopOrSupport,
+    stopOrSupportLabel,
+    supportSecondary: support,
+    resistance,
+    rsi14,
+    trend,
+    rrRatio,
+  };
 }
 
 function CitationPillWithPreview({
@@ -370,13 +801,13 @@ function CitationPillWithPreview({
           <span className="flex items-center justify-between gap-2">
             <span
               className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider"
-              style={{ color: matched.verified ? "var(--al-green-fg)" : "var(--al-gold)" }}
+              style={{ color: "var(--al-on-surface-muted)" }}
             >
               <ShieldCheck className="size-3 shrink-0" aria-hidden />
               <span>{src ? (matched.verified ? "Verified source" : "Matched source") : "Citation"}</span>
             </span>
             {src?.page_number != null ? (
-              <span className="tabular-nums shrink-0 rounded border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--al-gold)]">
+              <span className="tabular-nums shrink-0 rounded border border-[var(--al-outline)] bg-[var(--al-gray-bg)] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface)]">
                 p. {src.page_number}
               </span>
             ) : null}
@@ -389,7 +820,7 @@ function CitationPillWithPreview({
           {breadcrumbs.length > 0 ? (
             <span
               className="mt-1 flex flex-wrap items-center gap-1 text-[11px] font-medium leading-tight"
-              style={{ color: "var(--al-gold)" }}
+              style={{ color: "var(--al-on-surface-muted)" }}
             >
               <BookOpen className="size-3 shrink-0" aria-hidden />
               {breadcrumbs.map((seg, i) => (
@@ -457,7 +888,7 @@ function MarkdownBlock({
       className={
         className
           ? `min-w-0 max-w-full break-words [overflow-wrap:anywhere] ${className}`
-          : "prose prose-sm min-w-0 max-w-full break-words [overflow-wrap:anywhere] prose-headings:mt-0 prose-p:leading-7 prose-li:my-1 prose-code:break-words prose-pre:max-w-full prose-pre:overflow-x-auto dark:prose-invert"
+          : "prose prose-sm min-w-0 max-w-full break-words [overflow-wrap:anywhere] prose-headings:mt-0 prose-p:leading-6 prose-li:my-1 prose-code:break-words prose-pre:max-w-full prose-pre:overflow-x-auto dark:prose-invert"
       }
     >
       <ReactMarkdown
@@ -521,258 +952,713 @@ function MarkdownBlock({
 }
 
 function SignalIcon({ signal }: { signal: Signal }) {
-  if (signal === "BULLISH") return <TrendingUp className="size-4" aria-hidden />;
-  if (signal === "BEARISH") return <TrendingDown className="size-4" aria-hidden />;
-  return <Gauge className="size-4" aria-hidden />;
+  if (signal === "BULLISH") return <TrendingUp className="size-3.5" aria-hidden />;
+  if (signal === "BEARISH") return <TrendingDown className="size-3.5" aria-hidden />;
+  return <Gauge className="size-3.5" aria-hidden />;
 }
 
-function PredictionCard({ prediction }: { prediction: Prediction }) {
-  const direction = (prediction.ai_direction ?? "NEUTRAL").toUpperCase() as Signal;
-  const variant = SIGNAL_VARIANT[direction] ?? "gray";
-  const result =
-    prediction.prediction_correct == null
-      ? { label: "pending", variant: "gray" as PillVariant }
-      : prediction.prediction_correct
-        ? { label: "correct", variant: "green" as PillVariant }
-        : { label: "missed", variant: "red" as PillVariant };
-
-  return (
-    <article
-      className="min-w-0 max-w-full overflow-hidden rounded-xl border p-4"
-      style={{ borderColor: "var(--al-outline)" }}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="font-mono text-lg font-bold">{prediction.ticker}</div>
-          <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-            {fmtMoney(prediction.price_at_report)} at signal
-            {prediction.price_1w_later != null ? ` -> ${fmtMoney(prediction.price_1w_later)}` : " -> awaiting"}
-          </div>
-        </div>
-        <div className="flex flex-wrap justify-end gap-1.5">
-          <Pill variant={variant}>{direction.toLowerCase()}</Pill>
-          <Pill variant={result.variant}>{result.label}</Pill>
-        </div>
-      </div>
-
-      {prediction.ai_predicted_change ? (
-        <div className="mt-3 break-words text-sm font-semibold">Expected move: {prediction.ai_predicted_change}</div>
-      ) : null}
-      {prediction.ai_reasoning ? (
-        <p className="mt-3 break-words text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-          {prediction.ai_reasoning}
-        </p>
-      ) : null}
-      {prediction.ai_risk ? (
-        <div className="mt-3 flex min-w-0 gap-2 text-xs text-amber-600 dark:text-amber-400">
-          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span className="min-w-0 break-words">{prediction.ai_risk}</span>
-        </div>
-      ) : null}
-    </article>
-  );
+function horizonStanceVariant(stance: string | undefined): PillVariant {
+  const upper = (stance ?? "").trim().toUpperCase();
+  if (upper === "BUY" || upper === "BULLISH") return "green";
+  if (upper === "AVOID" || upper === "SELL" || upper === "BEARISH") return "red";
+  return "gray";
 }
 
-function supplyChainDirectionStyle(direction: string): {
-  bg: string;
-  fg: string;
-  border: string;
-} {
-  if (direction === "▲") {
-    return {
-      bg: "var(--al-green-bg)",
-      fg: "var(--al-green-fg)",
-      border: "color-mix(in srgb, var(--al-bullish) 32%, transparent)",
-    };
+function deriveTrajectoryLabel(horizons: HorizonMap | null | undefined): string {
+  const stances = [
+    horizons?.short?.stance,
+    horizons?.medium?.stance,
+    horizons?.long?.stance,
+  ].filter((s): s is string => Boolean(s));
+  if (!stances.length) return "Selective / Waiting";
+  if (stances.every((s) => s === "BUY")) return "Aligned Bullish";
+  if (stances.every((s) => s === "AVOID" || s === "SELL")) return "Defensive Across Horizons";
+  if (stances.every((s) => s !== "BUY" && s !== "AVOID" && s !== "SELL")) {
+    return "Selective / Hold";
   }
-  if (direction === "▼") {
-    return {
-      bg: "var(--al-red-bg)",
-      fg: "var(--al-red-fg)",
-      border: "color-mix(in srgb, var(--al-bearish) 32%, transparent)",
-    };
+  if (horizons?.short?.stance !== "BUY" && horizons?.long?.stance === "BUY") {
+    return "Near-Term Caution · Long-Term Constructive";
   }
-  return {
-    bg: "var(--al-amber-bg)",
-    fg: "var(--al-amber-fg)",
-    border: "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
-  };
+  return "Mixed Horizon Stances";
 }
 
-function EvidenceCallouts({
-  card,
+function HorizonStanceTable({
+  horizons,
   richSources,
   onCitationClick,
   activeLens,
 }: {
-  card: SignalCard;
+  horizons: HorizonMap;
   richSources: RichSource[];
   onCitationClick: (label: string) => void;
   activeLens: ProvenanceCategory;
 }) {
-  const hasCatalyst = Boolean(asText(card.key_catalyst));
-  const hasRisk = Boolean(asText(card.key_risk));
-  const hasRipple = Boolean(card.supply_chain_impact?.length);
+  const activeEntries = HORIZON_ORDER.flatMap((meta) => {
+    const call: HorizonCall | undefined = horizons[meta.key];
+    if (!call?.stance) return [];
+    return [{ ...meta, call }];
+  });
 
-  if (!hasCatalyst && !hasRisk && !hasRipple) return null;
+  if (!activeEntries.length) return null;
+
+  const trajectoryLabel = deriveTrajectoryLabel(horizons);
 
   return (
     <section
-      id="catalyst-risk"
-      className="grid min-w-0 max-w-full scroll-mt-20 gap-4 lg:grid-cols-3"
+      id="horizons"
+      data-testid="horizon-stance-section"
+      className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 overflow-x-clip"
     >
-      {hasCatalyst ? (
-        <article className="al-glass relative min-w-0 max-w-full overflow-x-clip">
-          <div className="overflow-hidden rounded-t-[calc(var(--al-radius-card)-1px)]">
-            <div
-              className="h-[2px] w-full"
-              style={{ backgroundColor: "var(--al-bullish)" }}
-              aria-hidden
-            />
-            <div
-              className="flex items-center gap-2 border-b px-5 py-3"
-              style={{
-                backgroundColor: "color-mix(in srgb, var(--al-green-bg) 52%, transparent)",
-                borderColor: "color-mix(in srgb, var(--al-bullish) 18%, var(--al-outline))",
-              }}
-            >
-              <span
-                className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg"
-                style={{
-                  backgroundColor: "var(--al-green-bg)",
-                  color: "var(--al-green-fg)",
-                }}
-              >
-                <TrendingUp className="size-3.5" aria-hidden />
-              </span>
-              <div className="al-eyebrow" style={{ color: "var(--al-green-fg)" }}>
-                Primary catalyst
-              </div>
-            </div>
-          </div>
-          <div className="min-w-0 p-5 text-sm leading-7">
-            <MarkdownBlock
-              richSources={richSources}
-              onCitationClick={onCitationClick}
-              activeLens={activeLens}
-            >
-              {formatCitationsMarkdown(card.key_catalyst ?? "")}
-            </MarkdownBlock>
-          </div>
-        </article>
-      ) : null}
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
+        style={{
+          borderColor: "var(--al-outline)",
+          background: "var(--al-surface-elevated)",
+        }}
+      >
+        <div>
+          <div className="al-eyebrow">Multi-Horizon Conviction</div>
+          <h2 className="mt-0.5 text-sm font-bold sm:text-base">3-Horizon Stance Table</h2>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Pill variant="gray" className="normal-case">
+            {trajectoryLabel}
+          </Pill>
+          <span className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+            Not financial advice.
+          </span>
+        </div>
+      </div>
 
-      {hasRisk ? (
-        <article className="al-glass relative min-w-0 max-w-full overflow-x-clip">
-          <div className="overflow-hidden rounded-t-[calc(var(--al-radius-card)-1px)]">
+      {/* Mobile Stacked Horizon Cards (< sm) — guaranteed 0px overflow */}
+      <div
+        data-testid="horizon-stance-mobile-cards"
+        className="divide-y sm:hidden print:hidden"
+        style={{ borderColor: "var(--al-outline)" }}
+      >
+        {activeEntries.map(({ key, label, window: winLabel, call }) => {
+          const variant = horizonStanceVariant(call.stance);
+          const hasConv =
+            typeof call.conviction === "number" && Number.isFinite(call.conviction);
+          return (
             <div
-              className="h-[2px] w-full"
-              style={{ backgroundColor: "var(--al-bearish)" }}
-              aria-hidden
-            />
-            <div
-              className="flex items-center gap-2 border-b px-5 py-3"
-              style={{
-                backgroundColor: "color-mix(in srgb, var(--al-red-bg) 52%, transparent)",
-                borderColor: "color-mix(in srgb, var(--al-bearish) 18%, var(--al-outline))",
-              }}
+              key={key}
+              data-testid={`horizon-card-${key}`}
+              className="space-y-2.5 p-3.5"
             >
-              <span
-                className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg"
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2"
                 style={{
-                  backgroundColor: "var(--al-red-bg)",
-                  color: "var(--al-red-fg)",
+                  borderColor: "var(--al-outline)",
+                  background: "var(--al-surface)",
                 }}
               >
-                <ShieldAlert className="size-3.5" aria-hidden />
-              </span>
-              <div className="al-eyebrow" style={{ color: "var(--al-red-fg)" }}>
-                Invalidation risk
-              </div>
-            </div>
-          </div>
-          <div className="min-w-0 p-5 text-sm leading-7">
-            <MarkdownBlock
-              richSources={richSources}
-              onCitationClick={onCitationClick}
-              activeLens={activeLens}
-            >
-              {formatCitationsMarkdown(card.key_risk ?? "")}
-            </MarkdownBlock>
-          </div>
-        </article>
-      ) : null}
-
-      {hasRipple ? (
-        <article className="al-glass relative min-w-0 max-w-full overflow-hidden">
-          <div
-            className="h-[2px] w-full"
-            style={{ backgroundColor: "var(--al-gold)" }}
-            aria-hidden
-          />
-          <div
-            className="flex items-center justify-between gap-2 border-b px-5 py-3"
-            style={{
-              backgroundColor: "color-mix(in srgb, var(--al-gold-container) 45%, transparent)",
-              borderColor: "color-mix(in srgb, var(--al-gold) 20%, var(--al-outline))",
-            }}
-          >
-            <div className="flex items-center gap-2">
-              <span
-                className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg"
-                style={{
-                  backgroundColor: "var(--al-gold-container)",
-                  color: "var(--al-gold)",
-                }}
-              >
-                <Workflow className="size-3.5" aria-hidden />
-              </span>
-              <div className="al-eyebrow" style={{ color: "var(--al-gold)" }}>
-                Supply-chain ripple
-              </div>
-            </div>
-            <span className="font-mono text-[10px] font-semibold text-[var(--al-on-surface-muted)]">
-              {card.supply_chain_impact?.length} linked
-            </span>
-          </div>
-          <div className="space-y-2.5 p-5">
-            {card.supply_chain_impact!.slice(0, 5).map((item) => {
-              const badgeStyle = supplyChainDirectionStyle(item.direction);
-              return (
-                <Link
-                  key={`${item.ticker}-${item.direction}`}
-                  href={`/tickers?ticker=${encodeURIComponent(item.ticker)}`}
-                  className="al-row-interactive group flex items-start gap-2.5 rounded-xl border p-2.5 text-sm leading-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                  style={{ borderColor: "var(--al-outline)" }}
-                >
-                  <span
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-xs font-bold leading-5"
-                    style={{
-                      backgroundColor: badgeStyle.bg,
-                      color: badgeStyle.fg,
-                      borderColor: badgeStyle.border,
-                    }}
-                  >
-                    <span>{item.direction}</span>
-                    <span>{item.ticker}</span>
-                  </span>
-                  <span
-                    className="min-w-0 flex-1 break-words text-xs leading-5"
+                <div>
+                  <div
+                    className="text-[10px] font-semibold uppercase tracking-wider"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    {item.reason}
-                  </span>
-                  <ArrowUpRight
-                    className="mt-0.5 size-3.5 shrink-0 opacity-45 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
-                    style={{ color: "var(--al-gold)" }}
-                    aria-hidden
-                  />
-                </Link>
+                    Horizon
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-xs font-bold text-foreground">
+                    <span>{label}</span>
+                    <span
+                      className="font-mono text-[11px] font-medium"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      ({call.window || winLabel})
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <div
+                    className="text-[10px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Stance
+                  </div>
+                  <div className="mt-0.5">
+                    <Pill variant={variant}>{stanceLabel(call.stance)}</Pill>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div
+                    className="text-[10px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Conviction
+                  </div>
+                  <div className="mt-1 font-mono text-xs font-semibold tabular-nums text-foreground">
+                    {hasConv ? `${Math.round(call.conviction!)}/5` : "—"}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 text-xs leading-5">
+                {asText(call.why) ? (
+                  <div className="break-words [overflow-wrap:anywhere]">
+                    <span className="font-semibold text-foreground">Rationale: </span>
+                    <span className="inline">
+                      <MarkdownBlock
+                        richSources={richSources}
+                        onCitationClick={onCitationClick}
+                        activeLens={activeLens}
+                        className="inline [&_p]:inline [&_p]:m-0"
+                      >
+                        {formatCitationsMarkdown(call.why ?? "")}
+                      </MarkdownBlock>
+                    </span>
+                  </div>
+                ) : null}
+                {asText(call.invalidated_if) ? (
+                  <div
+                    className="break-words [overflow-wrap:anywhere]"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    <span className="font-semibold text-foreground">Invalidation: </span>
+                    <span className="inline">
+                      <MarkdownBlock
+                        richSources={richSources}
+                        onCitationClick={onCitationClick}
+                        activeLens={activeLens}
+                        className="inline [&_p]:inline [&_p]:m-0"
+                      >
+                        {formatCitationsMarkdown(call.invalidated_if ?? "")}
+                      </MarkdownBlock>
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Desktop Institutional Table (>= sm & print) */}
+      <div
+        data-testid="horizon-stance-desktop-table"
+        className="hidden overflow-x-auto sm:block print:block"
+      >
+        <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+          <thead>
+            <tr
+              className="border-b text-[11px] uppercase tracking-wider"
+              style={{
+                borderColor: "var(--al-outline)",
+                color: "var(--al-on-surface-muted)",
+              }}
+            >
+              <th className="px-4 py-2.5 font-semibold">Horizon</th>
+              <th className="px-3 py-2.5 font-semibold">Stance</th>
+              <th className="px-3 py-2.5 font-semibold">Conviction</th>
+              <th className="px-3 py-2.5 font-semibold">Rationale</th>
+              <th className="px-4 py-2.5 font-semibold">Invalidation</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+            {activeEntries.map(({ key, label, window: winLabel, call }) => {
+              const variant = horizonStanceVariant(call.stance);
+              const hasConv =
+                typeof call.conviction === "number" && Number.isFinite(call.conviction);
+              const pipSignal =
+                variant === "green" ? "BULLISH" : variant === "red" ? "BEARISH" : "NEUTRAL";
+
+              return (
+                <tr key={key} className="align-top">
+                  <td className="whitespace-nowrap px-4 py-3">
+                    <div className="font-semibold text-foreground">{label}</div>
+                    <div
+                      className="mt-0.5 font-mono text-[11px]"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {call.window || winLabel}
+                    </div>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-3">
+                    <Pill variant={variant}>{stanceLabel(call.stance)}</Pill>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-3">
+                    {hasConv ? (
+                      <div className="flex flex-col gap-1">
+                        <span className="font-mono font-semibold tabular-nums text-foreground">
+                          {Math.round(call.conviction!)}/5
+                        </span>
+                        <ConvictionPips
+                          conviction={call.conviction}
+                          signal={pipSignal}
+                          size="sm"
+                          showLabel={false}
+                        />
+                      </div>
+                    ) : (
+                      <span style={{ color: "var(--al-on-surface-muted)" }}>—</span>
+                    )}
+                  </td>
+                  <td className="max-w-[340px] px-3 py-3 leading-5 text-foreground">
+                    {asText(call.why) ? (
+                      <MarkdownBlock
+                        richSources={richSources}
+                        onCitationClick={onCitationClick}
+                        activeLens={activeLens}
+                        className="text-xs leading-5 [&_p]:m-0"
+                      >
+                        {formatCitationsMarkdown(call.why ?? "")}
+                      </MarkdownBlock>
+                    ) : (
+                      <span style={{ color: "var(--al-on-surface-muted)" }}>—</span>
+                    )}
+                  </td>
+                  <td
+                    className="max-w-[260px] px-4 py-3 leading-5"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {asText(call.invalidated_if) ? (
+                      <MarkdownBlock
+                        richSources={richSources}
+                        onCitationClick={onCitationClick}
+                        activeLens={activeLens}
+                        className="text-xs leading-5 [&_p]:m-0"
+                      >
+                        {formatCitationsMarkdown(call.invalidated_if ?? "")}
+                      </MarkdownBlock>
+                    ) : (
+                      <span>—</span>
+                    )}
+                  </td>
+                </tr>
               );
             })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function PriceTechnicalSnapshotStrip({
+  ticker,
+  signal,
+  metrics,
+  priceLevels,
+  hasPriceLevels,
+}: {
+  ticker: string;
+  signal: Signal;
+  metrics: TechnicalSnapshotMetrics;
+  priceLevels: ExtractedPriceLevels | null;
+  hasPriceLevels: boolean;
+}) {
+  const sma20Delta =
+    metrics.spot != null && metrics.sma20 != null && metrics.sma20 > 0
+      ? ((metrics.spot - metrics.sma20) / metrics.sma20) * 100
+      : null;
+  const sma50Delta =
+    metrics.spot != null && metrics.sma50 != null && metrics.sma50 > 0
+      ? ((metrics.spot - metrics.sma50) / metrics.sma50) * 100
+      : null;
+  const stopDelta =
+    metrics.spot != null && metrics.stopOrSupport != null && metrics.spot > 0
+      ? ((metrics.stopOrSupport - metrics.spot) / metrics.spot) * 100
+      : null;
+  const resDelta =
+    metrics.spot != null && metrics.resistance != null && metrics.spot > 0
+      ? ((metrics.resistance - metrics.spot) / metrics.spot) * 100
+      : null;
+
+  const rsiStatus =
+    metrics.rsi14 == null
+      ? "Not reported"
+      : metrics.rsi14 >= 70
+        ? "Overbought (≥70)"
+        : metrics.rsi14 <= 30
+          ? "Oversold (≤30)"
+          : "Neutral zone";
+
+  const cells: Array<{
+    key: string;
+    label: string;
+    value: string;
+    sub: string;
+    subStyle?: React.CSSProperties;
+  }> = [
+    {
+      key: "spot",
+      label: "Spot",
+      value: fmtPriceValue(metrics.spot, metrics.prefix),
+      sub:
+        metrics.change1dPct != null
+          ? `${fmtSignedPct(metrics.change1dPct)} (1d)`
+          : metrics.change1wPct != null
+            ? `${fmtSignedPct(metrics.change1wPct)} (1w)`
+            : `${metrics.currency} spot`,
+      subStyle: signedReturnStyle(metrics.change1dPct ?? metrics.change1wPct),
+    },
+    {
+      key: "sma20",
+      label: "20d SMA",
+      value: fmtPriceValue(metrics.sma20, metrics.prefix),
+      sub:
+        sma20Delta != null
+          ? `${fmtSignedPct(sma20Delta)} vs spot`
+          : "Short trend line",
+    },
+    {
+      key: "sma50",
+      label: "50d SMA",
+      value: fmtPriceValue(metrics.sma50, metrics.prefix),
+      sub:
+        sma50Delta != null
+          ? `${fmtSignedPct(sma50Delta)} vs spot`
+          : "Medium trend line",
+    },
+    {
+      key: "support-stop",
+      label: "Support / Stop",
+      value: fmtPriceValue(metrics.stopOrSupport, metrics.prefix),
+      sub:
+        stopDelta != null
+          ? `${fmtSignedPct(stopDelta)} · ${metrics.stopOrSupportLabel}`
+          : metrics.stopOrSupportLabel,
+    },
+    {
+      key: "resistance",
+      label: "Resistance",
+      value: fmtPriceValue(metrics.resistance, metrics.prefix),
+      sub:
+        resDelta != null
+          ? `${fmtSignedPct(resDelta)}${metrics.rrRatio != null ? ` · ${metrics.rrRatio.toFixed(1)}:1 R:R` : ""}`
+          : "Upper level",
+    },
+    {
+      key: "rsi14",
+      label: "RSI (14)",
+      value: metrics.rsi14 != null ? metrics.rsi14.toFixed(1) : "—",
+      sub: rsiStatus,
+    },
+  ];
+
+  return (
+    <section
+      id="price-technicals"
+      data-testid="price-technical-strip"
+      className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 overflow-hidden"
+    >
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
+        style={{
+          borderColor: "var(--al-outline)",
+          background: "var(--al-surface-elevated)",
+        }}
+      >
+        <div>
+          <div className="al-eyebrow">Market &amp; Technical Levels</div>
+          <h2 className="mt-0.5 text-sm font-bold sm:text-base">
+            Price &amp; Technical Snapshot
+          </h2>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Pill variant="gray">{metrics.currency}</Pill>
+          {metrics.trend ? <Pill variant="gray">{metrics.trend}</Pill> : null}
+          {metrics.rrRatio != null ? (
+            <Pill variant="gray">R:R {metrics.rrRatio.toFixed(1)}:1</Pill>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Crisp 6-Cell Tabular Strip */}
+      <div
+        role="region"
+        aria-label="Key price and technical snapshot"
+        className="grid grid-cols-2 gap-2.5 p-4 sm:grid-cols-3 lg:grid-cols-6 sm:px-5"
+      >
+        {cells.map((cell) => (
+          <div
+            key={cell.key}
+            data-testid={`tech-cell-${cell.key}`}
+            className="min-w-0 rounded-xl border px-3 py-2.5"
+            style={{
+              borderColor: "var(--al-outline)",
+              background: "var(--al-surface)",
+            }}
+          >
+            <div
+              className="text-[10px] font-bold uppercase tracking-wider"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {cell.label}
+            </div>
+            <div className="mt-1 truncate font-mono text-sm font-bold tabular-nums text-foreground">
+              {cell.value}
+            </div>
+            <div
+              className="mt-0.5 truncate text-[11px] leading-4 tabular-nums"
+              style={cell.subStyle ?? { color: "var(--al-on-surface-muted)" }}
+              title={cell.sub}
+            >
+              {cell.sub}
+            </div>
           </div>
-        </article>
+        ))}
+      </div>
+
+      {hasPriceLevels && priceLevels ? (
+        <div
+          className="border-t px-4 py-3 sm:px-5"
+          style={{ borderColor: "var(--al-outline)" }}
+        >
+          <PriceLevelRuler
+            ticker={ticker}
+            currency={priceLevels.currency}
+            spotPrice={priceLevels.spotPrice}
+            sma20={priceLevels.sma20}
+            sma50={priceLevels.sma50}
+            invalidationPrice={priceLevels.invalidationPrice}
+            supportPrice={priceLevels.supportPrice}
+            resistancePrice={priceLevels.resistancePrice}
+            week52Low={priceLevels.week52Low}
+            week52High={priceLevels.week52High}
+            signal={signal}
+          />
+        </div>
       ) : null}
+    </section>
+  );
+}
+
+function SupplyChainRippleStrip({ card }: { card: SignalCard }) {
+  const items = card.supply_chain_impact ?? [];
+  if (!items.length) return null;
+
+  return (
+    <section
+      id="supply-chain"
+      className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 overflow-hidden"
+    >
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
+        style={{
+          borderColor: "var(--al-outline)",
+          background: "var(--al-surface-elevated)",
+        }}
+      >
+        <div className="flex items-center gap-2">
+          <Workflow className="size-4 shrink-0 text-[var(--al-on-surface-muted)]" aria-hidden />
+          <div>
+            <div className="al-eyebrow">Second-Order Exposure</div>
+            <h2 className="mt-0.5 text-sm font-bold sm:text-base">Supply-Chain Ripple</h2>
+          </div>
+        </div>
+        <Pill variant="gray">{items.length} linked</Pill>
+      </div>
+      <div className="grid gap-2.5 p-4 sm:grid-cols-2 lg:grid-cols-3 sm:px-5">
+        {items.slice(0, 6).map((item) => {
+          const pillVariant: PillVariant =
+            item.direction === "▲" ? "green" : item.direction === "▼" ? "red" : "gray";
+          return (
+            <Link
+              key={`${item.ticker}-${item.direction}`}
+              href={`/tickers?ticker=${encodeURIComponent(item.ticker)}`}
+              className="al-row-interactive group flex items-start gap-2.5 rounded-xl border p-3 text-xs leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface)",
+              }}
+            >
+              <Pill variant={pillVariant} className="shrink-0 font-mono">
+                {item.direction} {item.ticker}
+              </Pill>
+              <span
+                className="min-w-0 flex-1 break-words text-xs leading-5"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {item.reason}
+              </span>
+              <ArrowUpRight
+                className="mt-0.5 size-3.5 shrink-0 opacity-45 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
+                style={{ color: "var(--al-on-surface-muted)" }}
+                aria-hidden
+              />
+            </Link>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function PredictionsAuditTable({
+  predictions,
+  defaultPrefix,
+}: {
+  predictions: Prediction[];
+  defaultPrefix: string;
+}) {
+  if (!predictions.length) return null;
+
+  return (
+    <section
+      id="predictions-audit"
+      className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 overflow-hidden"
+    >
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
+        style={{
+          borderColor: "var(--al-outline)",
+          background: "var(--al-surface-elevated)",
+        }}
+      >
+        <div>
+          <div className="al-eyebrow">Outcome Tracking</div>
+          <h2 className="mt-0.5 text-sm font-bold sm:text-base">5-Trading-Day Realized Calls</h2>
+        </div>
+        <Pill variant="gray">{predictions.length} {predictions.length === 1 ? "call" : "calls"}</Pill>
+      </div>
+
+      {/* Mobile Cards (< sm) */}
+      <div className="divide-y sm:hidden print:hidden" style={{ borderColor: "var(--al-outline)" }}>
+        {predictions.map((prediction) => {
+          const direction = (prediction.ai_direction ?? "NEUTRAL").toUpperCase() as Signal;
+          const dirVariant = SIGNAL_VARIANT[direction] ?? "gray";
+          const prefix = currencyPrefixFor(prediction.ticker, defaultPrefix === "HK$" ? "HKD" : "USD");
+          const actualPct =
+            prediction.actual_change_1w ??
+            (prediction.price_at_report != null &&
+            prediction.price_1w_later != null &&
+            prediction.price_at_report > 0
+              ? ((prediction.price_1w_later - prediction.price_at_report) /
+                  prediction.price_at_report) *
+                100
+              : null);
+          const resultMeta =
+            prediction.prediction_correct == null
+              ? { label: "Pending", variant: "gray" as PillVariant }
+              : prediction.prediction_correct
+                ? { label: "Correct", variant: "green" as PillVariant }
+                : { label: "Missed", variant: "red" as PillVariant };
+
+          return (
+            <div key={prediction.id} className="space-y-2 p-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-sm font-bold">{prediction.ticker}</span>
+                <div className="flex items-center gap-1.5">
+                  <Pill variant={dirVariant}>{direction.toLowerCase()}</Pill>
+                  <Pill variant={resultMeta.variant}>{resultMeta.label}</Pill>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums">
+                <span style={{ color: "var(--al-on-surface-muted)" }}>
+                  {fmtPriceValue(prediction.price_at_report, prefix)} →{" "}
+                  {prediction.price_1w_later != null
+                    ? fmtPriceValue(prediction.price_1w_later, prefix)
+                    : "Awaiting"}
+                </span>
+                <span className="font-bold" style={signedReturnStyle(actualPct)}>
+                  {actualPct != null ? fmtSignedPct(actualPct) : "Pending"}
+                </span>
+              </div>
+              {prediction.ai_reasoning ? (
+                <p className="leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+                  {prediction.ai_reasoning}
+                </p>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Desktop Table (>= sm & print) */}
+      <div className="hidden overflow-x-auto sm:block print:block">
+        <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+          <thead>
+            <tr
+              className="border-b text-[11px] uppercase tracking-wider"
+              style={{
+                borderColor: "var(--al-outline)",
+                color: "var(--al-on-surface-muted)",
+              }}
+            >
+              <th className="px-4 py-2.5 font-semibold">Ticker</th>
+              <th className="px-3 py-2.5 font-semibold">Direction</th>
+              <th className="px-3 py-2.5 font-semibold">Entry → 5d</th>
+              <th className="px-3 py-2.5 font-semibold">Realized</th>
+              <th className="px-3 py-2.5 font-semibold">Status</th>
+              <th className="px-4 py-2.5 font-semibold">Expected Move &amp; Note</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+            {predictions.map((prediction) => {
+              const direction = (prediction.ai_direction ?? "NEUTRAL").toUpperCase() as Signal;
+              const dirVariant = SIGNAL_VARIANT[direction] ?? "gray";
+              const prefix = currencyPrefixFor(
+                prediction.ticker,
+                defaultPrefix === "HK$" ? "HKD" : "USD",
+              );
+              const actualPct =
+                prediction.actual_change_1w ??
+                (prediction.price_at_report != null &&
+                prediction.price_1w_later != null &&
+                prediction.price_at_report > 0
+                  ? ((prediction.price_1w_later - prediction.price_at_report) /
+                      prediction.price_at_report) *
+                    100
+                  : null);
+              const resultMeta =
+                prediction.prediction_correct == null
+                  ? { label: "Pending", variant: "gray" as PillVariant }
+                  : prediction.prediction_correct
+                    ? { label: "Correct", variant: "green" as PillVariant }
+                    : { label: "Missed", variant: "red" as PillVariant };
+
+              return (
+                <tr key={prediction.id} className="align-top">
+                  <td className="whitespace-nowrap px-4 py-3 font-mono font-bold text-foreground">
+                    {prediction.ticker}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-3">
+                    <Pill variant={dirVariant}>{direction.toLowerCase()}</Pill>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-3 font-mono tabular-nums text-foreground">
+                    {fmtPriceValue(prediction.price_at_report, prefix)} →{" "}
+                    {prediction.price_1w_later != null
+                      ? fmtPriceValue(prediction.price_1w_later, prefix)
+                      : "Awaiting"}
+                  </td>
+                  <td
+                    className="whitespace-nowrap px-3 py-3 font-mono font-bold tabular-nums"
+                    style={signedReturnStyle(actualPct)}
+                  >
+                    {actualPct != null ? fmtSignedPct(actualPct) : "—"}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-3">
+                    <Pill variant={resultMeta.variant}>{resultMeta.label}</Pill>
+                  </td>
+                  <td className="max-w-[320px] px-4 py-3 leading-5">
+                    {prediction.ai_predicted_change ? (
+                      <div className="font-semibold text-foreground">
+                        Expected: {prediction.ai_predicted_change}
+                      </div>
+                    ) : null}
+                    {prediction.ai_reasoning ? (
+                      <div style={{ color: "var(--al-on-surface-muted)" }}>
+                        {prediction.ai_reasoning}
+                      </div>
+                    ) : null}
+                    {prediction.ai_risk ? (
+                      <div
+                        className="mt-1 flex items-start gap-1.5 text-[11px]"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden />
+                        <span>{prediction.ai_risk}</span>
+                      </div>
+                    ) : null}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
@@ -787,7 +1673,6 @@ function ClaimLedger({ card }: { card: SignalCard }) {
   const passRatePct = Math.round((verifiedCount / claims.length) * 100);
   const showFilters = verifiedCount > 0 && flaggedCount > 0;
   const effectiveFilter = showFilters ? claimFilter : "all";
-  const barColor = passRatePct >= 70 ? "var(--al-bullish)" : "var(--al-amber-bold)";
 
   const visibleClaims = claims.filter((claim) => {
     if (effectiveFilter === "verified") return claim.verified;
@@ -798,33 +1683,31 @@ function ClaimLedger({ card }: { card: SignalCard }) {
   return (
     <section
       id="numerical-claims"
-      className="al-glass min-w-0 max-w-full scroll-mt-20 space-y-4 overflow-x-clip p-5"
+      className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 space-y-4 overflow-x-clip p-4 sm:p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="al-eyebrow">Validation ledger</div>
-          <h2 className="text-lg">Numerical claims</h2>
+          <div className="al-eyebrow">Verification Audit</div>
+          <h2 className="mt-0.5 text-sm font-bold sm:text-base">Numerical Claim Ledger</h2>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Pill variant={passRatePct >= 70 ? "green" : "amber"}>
-            {verifiedCount}/{claims.length} verified ({passRatePct}%)
-          </Pill>
-        </div>
+        <Pill variant="gray">
+          {verifiedCount}/{claims.length} verified ({passRatePct}%)
+        </Pill>
       </div>
 
-      {/* Visual Verification Pass-Rate Bar */}
+      {/* Verification Pass-Rate Bar — restrained neutral slate */}
       <div
         className="space-y-1.5 rounded-xl border p-3"
         style={{
           borderColor: "var(--al-outline)",
-          backgroundColor: "var(--al-surface-elevated)",
+          backgroundColor: "var(--al-surface)",
         }}
       >
         <div className="flex items-center justify-between gap-2 text-xs">
           <span className="font-semibold text-[var(--al-on-surface)]">
-            Verification pass rate
+            Programmatic audit pass rate
           </span>
-          <span className="tabular-nums font-mono font-bold" style={{ color: barColor }}>
+          <span className="tabular-nums font-mono font-bold text-foreground">
             {verifiedCount}/{claims.length} · {passRatePct}%
           </span>
         </div>
@@ -834,18 +1717,21 @@ function ClaimLedger({ card }: { card: SignalCard }) {
           aria-valuemin={0}
           aria-valuemax={claims.length}
           aria-valuenow={verifiedCount}
-          className="h-2 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+          className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
         >
           <div
             className="al-bar-fill-smooth h-full rounded-full"
-            style={{ width: `${passRatePct}%`, backgroundColor: barColor }}
+            style={{ width: `${passRatePct}%`, backgroundColor: "var(--al-on-surface)" }}
           />
         </div>
       </div>
 
-      {/* Quick Filter Chips when both verified and flagged claims exist */}
       {showFilters ? (
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter numerical claims">
+        <div
+          className="al-print-hide flex flex-wrap items-center gap-2 print:hidden"
+          role="group"
+          aria-label="Filter numerical claims"
+        >
           <button
             type="button"
             className="al-chip-btn"
@@ -875,76 +1761,30 @@ function ClaimLedger({ card }: { card: SignalCard }) {
         </div>
       ) : null}
 
-      <div className="space-y-3">
+      <div className="divide-y rounded-xl border" style={{ borderColor: "var(--al-outline)", background: "var(--al-surface)" }}>
         {visibleClaims.map((claim, index) => (
           <div
             key={`${claim.claim}-${index}`}
-            className="grid min-w-0 gap-2 rounded-xl border p-3 sm:grid-cols-[24px_1fr_auto] sm:items-start"
-            style={{
-              borderColor: claim.verified
-                ? "color-mix(in srgb, var(--al-bullish) 22%, var(--al-outline))"
-                : "color-mix(in srgb, var(--al-amber-bold) 28%, var(--al-outline))",
-            }}
+            className="grid min-w-0 gap-2 px-3.5 py-2.5 sm:grid-cols-[20px_1fr_auto] sm:items-start"
           >
             {claim.verified ? (
-              <CheckCircle2 className="mt-0.5 size-4 text-emerald-500" aria-hidden />
+              <CheckCircle2 className="mt-0.5 size-4 text-[var(--al-on-surface-muted)]" aria-hidden />
             ) : (
-              <AlertTriangle className="mt-0.5 size-4 text-amber-500" aria-hidden />
+              <AlertTriangle className="mt-0.5 size-4 text-[var(--al-on-surface-muted)]" aria-hidden />
             )}
-            <div className="min-w-0 break-words text-sm leading-6">
-              <div>{claim.claim}</div>
+            <div className="min-w-0 break-words text-xs leading-5 sm:text-[13px]">
+              <div className="text-foreground">{claim.claim}</div>
               {claim.source ? (
-                <div className="break-words text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                <div className="mt-0.5 break-words text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
                   {claim.source}
                 </div>
               ) : null}
             </div>
-            <Pill variant={claim.verified ? "green" : "amber"} className="self-start">
+            <Pill variant="gray" className="self-start">
               {claim.verified ? "verified" : "flagged"}
             </Pill>
           </div>
         ))}
-      </div>
-    </section>
-  );
-}
-
-function SnapshotTable({ title, rows, keys }: { title: string; rows: Array<Record<string, unknown>>; keys: string[] }) {
-  if (!rows.length) return null;
-
-  return (
-    <section className="al-glass min-w-0 max-w-full space-y-4 overflow-x-clip p-5">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="al-eyebrow">Market snapshot</div>
-          <h2 className="text-lg">{title}</h2>
-        </div>
-        <Pill variant="gray">{rows.length} rows</Pill>
-      </div>
-      <div className="grid min-w-0 gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {rows.slice(0, 6).map((row, index) => {
-          const ticker = asText(row.ticker) || asText(row.symbol) || `Item ${index + 1}`;
-          return (
-            <article
-              key={`${title}-${ticker}-${index}`}
-              className="min-w-0 max-w-full overflow-hidden rounded-xl border p-4"
-              style={{ borderColor: "var(--al-outline)" }}
-            >
-              <div className="font-mono text-sm font-bold">{ticker}</div>
-              <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
-                {keys
-                  .filter((key) => key !== "ticker" && row[key] != null && row[key] !== "")
-                  .slice(0, 6)
-                  .map((key) => (
-                    <div key={key} className="min-w-0">
-                      <div className="al-eyebrow">{key.replaceAll("_", " ")}</div>
-                      <div className="mt-1 break-words tabular-nums">{String(row[key])}</div>
-                    </div>
-                  ))}
-              </div>
-            </article>
-          );
-        })}
       </div>
     </section>
   );
@@ -972,7 +1812,7 @@ function EvidenceLensBar({
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1.5 pr-0.5">
           <SlidersHorizontal
-            className="size-3.5 shrink-0 text-[var(--al-gold)]"
+            className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
             aria-hidden
           />
           <span className="al-eyebrow">Evidence Lens</span>
@@ -1060,14 +1900,16 @@ function SourcePackGrid({
   return (
     <section
       id="source-pack"
-      className="al-glass min-w-0 max-w-full scroll-mt-20 space-y-4 overflow-x-clip p-5"
+      className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 space-y-4 overflow-x-clip p-4 sm:p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="al-eyebrow">Verified Source Pack</div>
-          <h2 className="text-lg">Filings, news &amp; retrieved evidence</h2>
+          <h2 className="mt-0.5 text-sm font-bold sm:text-base">
+            Filings, news &amp; retrieved evidence
+          </h2>
         </div>
-        <Pill variant="gold">
+        <Pill variant="gray">
           {activeLens === "all"
             ? `${richSources.length} grounded sources`
             : `${matchingSources.length}/${richSources.length} ${LENS_LABELS[activeLens].toLowerCase()}`}
@@ -1077,11 +1919,10 @@ function SourcePackGrid({
       {activeLens !== "all" ? (
         <div
           role="status"
-          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs"
+          className="al-print-hide flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs print:hidden"
           style={{
-            borderColor: "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
-            backgroundColor:
-              "color-mix(in srgb, var(--al-gold) 8%, var(--al-surface-elevated))",
+            borderColor: "var(--al-outline)",
+            backgroundColor: "var(--al-surface)",
           }}
         >
           <div className="flex flex-wrap items-center gap-1.5 text-[var(--al-on-surface)]">
@@ -1094,14 +1935,12 @@ function SourcePackGrid({
             <button
               type="button"
               onClick={onClearLens}
-              className="cursor-pointer rounded-sm font-semibold text-[var(--al-amber-fg)] underline decoration-[var(--al-gold)]/60 underline-offset-2 transition-colors hover:decoration-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-[var(--al-gold-light)]"
+              className="cursor-pointer rounded-sm font-semibold text-foreground underline decoration-[var(--al-on-surface-muted)] underline-offset-2 transition-colors hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
             >
               Clear lens
             </button>
           </div>
-          <span className="rounded-full border border-[var(--al-gold)]/35 bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--al-amber-fg)] dark:text-[var(--al-gold-light)]">
-            {LENS_LABELS[activeLens]}
-          </span>
+          <Pill variant="gray">{LENS_LABELS[activeLens]}</Pill>
         </div>
       ) : null}
 
@@ -1122,13 +1961,13 @@ function SourcePackGrid({
           return (
             <article
               key={`${source.id ?? source.url}-${originalIndex}`}
-              className="al-card-interactive flex min-w-0 max-w-full flex-col justify-between overflow-hidden rounded-xl border p-4"
+              className="al-card-interactive al-print-block flex min-w-0 max-w-full flex-col justify-between overflow-hidden rounded-xl border p-3.5"
               style={{
                 borderColor:
                   activeLens !== "all"
                     ? "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))"
                     : "var(--al-outline)",
-                background: "var(--al-surface-card)",
+                background: "var(--al-surface)",
               }}
               onClick={() => onInspectSource(source)}
             >
@@ -1142,10 +1981,10 @@ function SourcePackGrid({
                       {LENS_LABELS[category]}
                     </Pill>
                     {source.retrieval_method ? (
-                      <Pill variant="gold">{source.retrieval_method.replaceAll("_", " ")}</Pill>
+                      <Pill variant="gray">{source.retrieval_method.replaceAll("_", " ")}</Pill>
                     ) : null}
                     {source.page_number != null ? (
-                      <span className="rounded border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/60 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--al-gold)]">
+                      <span className="rounded border border-[var(--al-outline)] bg-[var(--al-gray-bg)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-foreground">
                         p. {source.page_number}
                       </span>
                     ) : null}
@@ -1156,8 +1995,8 @@ function SourcePackGrid({
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={(e) => e.stopPropagation()}
-                      className="shrink-0 rounded-md p-1 hover:bg-muted/60"
-                      style={{ color: "var(--al-gold)" }}
+                      className="al-print-hide shrink-0 rounded-md p-1 hover:bg-muted/60 print:hidden"
+                      style={{ color: "var(--al-on-surface-muted)" }}
                       aria-label={`Open ${source.title}`}
                     >
                       <ExternalLink className="size-3.5" aria-hidden />
@@ -1165,27 +2004,38 @@ function SourcePackGrid({
                   ) : null}
                 </div>
 
-                <h3 className="mt-2.5 break-words text-sm font-semibold leading-6">
+                <h3 className="mt-2 break-words text-xs font-bold leading-5 sm:text-sm">
                   {source.title || source.domain || `Source ${originalIndex + 1}`}
                 </h3>
 
                 {source.section_path ? (
-                  <p className="mt-1 flex min-w-0 items-center gap-1 text-xs font-medium" style={{ color: "var(--al-gold)" }}>
+                  <p
+                    className="mt-1 flex min-w-0 items-center gap-1 text-[11px] font-medium"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
                     <BookOpen className="size-3 shrink-0" aria-hidden />
                     <span className="truncate">{source.section_path}</span>
                   </p>
                 ) : null}
 
                 {snippet ? (
-                  <p className="mt-2 line-clamp-3 break-words text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+                  <p
+                    className="mt-1.5 line-clamp-2 break-words text-xs leading-5"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
                     {snippet}
                   </p>
                 ) : null}
               </div>
 
-              <div className="mt-3 flex min-w-0 items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
-                <span className="truncate font-mono">{source.domain || source.source_type || "evidence"}</span>
-                <span className="shrink-0 font-semibold" style={{ color: "var(--al-gold)" }}>
+              <div
+                className="mt-2.5 flex min-w-0 items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px]"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                <span className="truncate font-mono">
+                  {source.domain || source.source_type || "evidence"}
+                </span>
+                <span className="al-print-hide shrink-0 font-semibold text-foreground print:hidden">
                   Inspect →
                 </span>
               </div>
@@ -1211,6 +2061,7 @@ export default function SignalDetailPage() {
   const [activeLabel, setActiveLabel] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<string>("overview");
   const [activeLens, setActiveLens] = useState<ProvenanceCategory>("all");
+  const [memoView, setMemoView] = useState<"compact" | "prose">("compact");
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
 
@@ -1222,7 +2073,7 @@ export default function SignalDetailPage() {
     };
   }, []);
 
-  const { data: card, isLoading, isError } = useQuery({
+  const { data: rawCard, isLoading, isError } = useQuery({
     queryKey: ["signal", cardId],
     queryFn: () => api.fetchSignalCard(cardId),
     enabled: !Number.isNaN(cardId),
@@ -1237,10 +2088,43 @@ export default function SignalDetailPage() {
   const { data: agents } = useQuery({
     queryKey: ["agents"],
     queryFn: fetchAgentsSafely,
-    enabled: card?.agent_id != null,
+    enabled: rawCard?.agent_id != null,
     staleTime: 60_000,
     retry: false,
   });
+
+  const extendedCard = rawCard as SignalCardWithRaw | undefined;
+
+  const { priceRows, technicalRows, normalizedCard } = useMemo(() => {
+    if (!extendedCard) {
+      return { priceRows: [] as SnapshotRow[], technicalRows: [] as SnapshotRow[], normalizedCard: undefined };
+    }
+    const rawPrices = Array.isArray(extendedCard.raw_pipeline_state?.prices)
+      ? extendedCard.raw_pipeline_state.prices
+      : [];
+    const rawTechnicals = Array.isArray(extendedCard.raw_pipeline_state?.technicals)
+      ? extendedCard.raw_pipeline_state.technicals
+      : [];
+    const prices = extendedCard.price_snapshot?.length
+      ? extendedCard.price_snapshot
+      : extendedCard.prices_snapshot?.length
+        ? extendedCard.prices_snapshot
+        : rawPrices;
+    const technicals = extendedCard.technical_snapshot?.length
+      ? extendedCard.technical_snapshot
+      : extendedCard.technicals_snapshot?.length
+        ? extendedCard.technicals_snapshot
+        : rawTechnicals;
+
+    const hydrated: SignalCardWithRaw = {
+      ...extendedCard,
+      price_snapshot: prices.length ? prices : extendedCard.price_snapshot,
+      technical_snapshot: technicals.length ? technicals : extendedCard.technical_snapshot,
+    };
+    return { priceRows: prices, technicalRows: technicals, normalizedCard: hydrated };
+  }, [extendedCard]);
+
+  const card = normalizedCard;
 
   const agentName = useMemo(() => {
     if (!card || card.agent_id == null) return null;
@@ -1253,7 +2137,7 @@ export default function SignalDetailPage() {
     return {
       analysis,
       thesis: extractThesis(analysis) || card?.one_line || "",
-      sections: splitNamedSections(analysis),
+      sections: parseMemoSections(analysis),
     };
   }, [card?.analysis_text, card?.one_line]);
 
@@ -1282,39 +2166,41 @@ export default function SignalDetailPage() {
   );
   const hasPriceLevels = hasRenderablePriceLevels(priceLevels);
 
-  const sections = useMemo(
+  const techSnapshot = useMemo(
     () =>
-      parsed.sections.length
-        ? parsed.sections
-        : parsed.analysis
-          ? [{ heading: "Analysis", content: parsed.analysis }]
-          : [],
-    [parsed.analysis, parsed.sections],
+      card ? buildTechnicalSnapshotMetrics(card, priceLevels, priceRows, technicalRows) : null,
+    [card, priceLevels, priceRows, technicalRows],
   );
+
+  const structuredSections = useMemo(() => {
+    const baseSections = parsed.sections.length
+      ? parsed.sections
+      : parsed.analysis
+        ? [{ heading: "Analysis", content: parsed.analysis }]
+        : [];
+    return baseSections.map((sec) => ({
+      ...sec,
+      structured: parseSectionIntoStructuredBlocks(sec.content),
+    }));
+  }, [parsed.analysis, parsed.sections]);
 
   const quickJumpItems = useMemo<QuickJumpItem[]>(() => {
     if (!card) return [];
-    const items: QuickJumpItem[] = [{ id: "overview", label: "Overview" }];
+    const items: QuickJumpItem[] = [{ id: "overview", label: "Summary" }];
 
-    const horizonCount = countActiveHorizons(card.horizons);
-    if (horizonCount > 0) {
-      items.push({ id: "horizons", label: "Horizons", count: horizonCount });
+    if (countActiveHorizons(card.horizons) > 0) {
+      items.push({ id: "horizons", label: "Horizons", count: countActiveHorizons(card.horizons) });
     }
 
-    const hasCatalystRisk = Boolean(
-      asText(card.key_catalyst) ||
-        asText(card.key_risk) ||
-        (card.supply_chain_impact?.length ?? 0) > 0,
-    );
-    if (hasCatalystRisk) {
-      items.push({ id: "catalyst-risk", label: "Catalyst & Risk" });
+    if (techSnapshot) {
+      items.push({ id: "price-technicals", label: "Price & Tech" });
     }
 
-    if (sections.length > 0) {
+    if (structuredSections.length > 0) {
       items.push({
         id: "full-memo",
-        label: "Full Memo",
-        count: sections.length > 1 ? sections.length : undefined,
+        label: "Analyst Memo",
+        count: structuredSections.length > 1 ? structuredSections.length : undefined,
       });
     }
 
@@ -1332,7 +2218,7 @@ export default function SignalDetailPage() {
     }
 
     return items;
-  }, [card, richSources.length, sections.length]);
+  }, [card, richSources.length, structuredSections.length, techSnapshot]);
 
   useEffect(() => {
     if (!quickJumpItems.length || typeof IntersectionObserver === "undefined") return;
@@ -1376,10 +2262,40 @@ export default function SignalDetailPage() {
   const validation = friendlyValidationStatus(card.validation_score);
   const sourceCount = richSources.length;
   const publisherCount = new Set((card.sources ?? []).map(sourceIdentity).filter(Boolean)).size;
-  const technicalRows = card.technical_snapshot ?? [];
-  const priceRows = card.price_snapshot ?? [];
   const tokenUsage = computeTokenUsage(card);
   const showHorizons = hasHorizonCall(card.horizons);
+  const defaultPrefix = currencyPrefixFor(card.ticker, techSnapshot?.currency);
+
+  const claims = card.numerical_claims ?? [];
+  const verifiedClaimsCount = claims.filter((c) => c.verified).length;
+  const pageIndexHits = card.rag_metadata?.page_index_hits ?? 0;
+
+  // Resolve primary 5d prediction outcome for KPI tile #4
+  const primaryPrediction =
+    (predictions ?? []).find(
+      (p) => p.ticker.toUpperCase() === card.ticker.toUpperCase(),
+    ) ??
+    (predictions ?? [])[0] ??
+    null;
+
+  const realizedReturnPct =
+    primaryPrediction?.actual_change_1w ??
+    (primaryPrediction?.price_at_report != null &&
+    primaryPrediction?.price_1w_later != null &&
+    primaryPrediction.price_at_report > 0
+      ? ((primaryPrediction.price_1w_later - primaryPrediction.price_at_report) /
+          primaryPrediction.price_at_report) *
+        100
+      : null);
+
+  const isOutcomeResolved = realizedReturnPct != null;
+
+  const convictionText =
+    card.conviction_stated === false
+      ? "Unstated"
+      : card.conviction == null
+        ? "—"
+        : `${card.conviction}/5`;
 
   function handleCitationClick(citeLabel: string) {
     const matched = resolveCitationEntry(citeLabel, richSources);
@@ -1400,6 +2316,11 @@ export default function SignalDetailPage() {
     if (target) {
       target.scrollIntoView({ behavior: "smooth", block: "start" });
     }
+  }
+
+  function handleAskChat() {
+    if (!card) return;
+    openEvidenceChat({ ticker: card.ticker, cardId: card.id });
   }
 
   async function handleCopyBrief() {
@@ -1430,31 +2351,73 @@ export default function SignalDetailPage() {
     }
   }
 
+  const thesisLedgerRows = [
+    {
+      key: "core-thesis",
+      dimension: "Core Thesis",
+      content: parsed.thesis || card.one_line || "",
+      fallback: "No executive thesis recorded for this card.",
+    },
+    {
+      key: "key-catalyst",
+      dimension: "Key Catalyst",
+      content: asText(card.key_catalyst),
+      fallback: "No primary catalyst specified.",
+    },
+    {
+      key: "invalidation-risk",
+      dimension: "Invalidation / Risk",
+      content: asText(card.key_risk),
+      fallback: "No explicit invalidation threshold specified.",
+    },
+  ];
+
   return (
-    <div className="min-w-0 max-w-full space-y-6 overflow-x-clip">
+    <div className="min-w-0 max-w-full space-y-5 overflow-x-clip">
       <div className="al-print-hide print:hidden">
         <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
       </div>
 
-      {/* Executive Signal Hero */}
-      <header className="al-glass relative min-w-0 max-w-full overflow-hidden">
+      {/* Institutional Tear-Sheet Masthead (uses <section> so @media print preserves it) */}
+      <section
+        aria-label="Signal tear-sheet masthead"
+        className="al-glass al-print-block relative min-w-0 max-w-full overflow-hidden"
+      >
         <div
           className="h-[3px] w-full"
-          style={{ backgroundColor: SIGNAL_ACCENT_COLOR[card.signal] ?? "var(--al-gold)" }}
+          style={{ backgroundColor: SIGNAL_ACCENT_COLOR[card.signal] ?? "var(--al-neutral)" }}
           aria-hidden
         />
 
-        <div className="space-y-5 p-5 sm:p-6">
+        <div className="space-y-4 p-4 sm:p-5">
+          {/* Navigation & Action Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <Link
-              href="/tickers"
-              className="al-print-hide inline-flex items-center gap-2 text-sm font-medium hover:underline print:hidden"
-              style={{ color: "var(--al-gold)" }}
-            >
-              <ArrowLeft className="size-4" aria-hidden /> Back to Decision Desk
-            </Link>
+            <div className="al-print-hide flex flex-wrap items-center gap-3 print:hidden">
+              <Link
+                href="/signals"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground transition-colors hover:underline sm:text-sm"
+              >
+                <ArrowLeft className="size-3.5 shrink-0" aria-hidden />
+                <span>Back to Library</span>
+              </Link>
+              <span aria-hidden className="text-xs text-[var(--al-on-surface-muted)]">
+                ·
+              </span>
+              <Link
+                href={`/tickers?ticker=${encodeURIComponent(card.ticker)}`}
+                className="inline-flex items-center gap-1 text-xs font-medium transition-colors hover:text-foreground hover:underline"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                <span>Decision Desk</span>
+                <ArrowUpRight className="size-3 shrink-0" aria-hidden />
+              </Link>
+            </div>
+
             <div className="flex flex-wrap items-center gap-2.5">
-              <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+              <div
+                className="flex flex-wrap items-center gap-2 text-xs"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
                 {agentName ? (
                   <>
                     <span className="font-semibold text-[var(--al-on-surface)]">{agentName}</span>
@@ -1465,8 +2428,20 @@ export default function SignalDetailPage() {
                 <span aria-hidden>·</span>
                 <span>{fmtDate(card.created_at)}</span>
                 <span aria-hidden>·</span>
-                <span className="font-semibold text-[var(--al-on-surface)]">{ageLabel(card.created_at)}</span>
+                <span className="font-semibold text-[var(--al-on-surface)]">
+                  {ageLabel(card.created_at)}
+                </span>
               </div>
+
+              <button
+                type="button"
+                onClick={handleAskChat}
+                title={`Ask Evidence Chat about ${card.ticker} Card #${card.id}`}
+                className="al-print-hide inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
+              >
+                <MessageSquareText className="size-3.5 shrink-0" aria-hidden />
+                <span>Ask Chat</span>
+              </button>
 
               {/* Compact Institutional Tear-Sheet Export Cluster */}
               <div
@@ -1524,40 +2499,43 @@ export default function SignalDetailPage() {
             </div>
           </div>
 
-          <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-            <div className="min-w-0 flex-1 space-y-3.5">
+          {/* Masthead Identity + Compact Directional Compass */}
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="min-w-0 flex-1 space-y-2.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="al-eyebrow">Analyst evidence</span>
+                <span className="al-eyebrow">Institutional Tear-Sheet</span>
                 {card.signal_type ? (
-                  <Pill variant="gold" className="normal-case">
+                  <Pill variant="gray" className="normal-case">
                     {SIGNAL_TYPE_LABELS[card.signal_type] ?? card.signal_type}
+                  </Pill>
+                ) : null}
+                {card.sector_context ? (
+                  <Pill variant="gray" className="normal-case">
+                    {card.sector_context}
                   </Pill>
                 ) : null}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
-                <h1 className="font-mono text-3xl font-extrabold tracking-tight md:text-4xl">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="font-mono text-2xl font-extrabold tracking-tight sm:text-3xl">
                   {card.ticker}
                 </h1>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Pill variant={SIGNAL_VARIANT[card.signal]}>
-                    <SignalIcon signal={card.signal} />
-                    {card.signal.toLowerCase()}
-                  </Pill>
-                  {validation ? <Pill variant={validation.variant}>{validation.label}</Pill> : null}
-                  {card.status ? <Pill variant="gray">{card.status}</Pill> : null}
-                </div>
+                <Pill variant={SIGNAL_VARIANT[card.signal]}>
+                  <SignalIcon signal={card.signal} />
+                  {card.signal.toLowerCase()}
+                </Pill>
+                {validation ? <Pill variant="gray">{validation.label}</Pill> : null}
+                {card.status ? <Pill variant="gray">{card.status}</Pill> : null}
               </div>
 
-              {/* Instant Conviction + Horizon Intuition Strip */}
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 pt-0.5">
-                <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                <div className="flex items-center gap-2">
                   <span className="al-eyebrow">Conviction</span>
                   <ConvictionPips
                     conviction={card.conviction}
                     stated={card.conviction_stated}
                     signal={card.signal}
-                    size="md"
+                    size="sm"
                   />
                 </div>
 
@@ -1568,50 +2546,285 @@ export default function SignalDetailPage() {
                   </div>
                 ) : null}
 
-                {confidencePct != null ? (
-                  <div className="flex items-center gap-1.5 border-l border-[var(--al-outline)] pl-4 text-xs">
-                    <span className="al-eyebrow">Evidence</span>
-                    <span className="tabular-nums font-mono font-bold text-[var(--al-on-surface)]">
-                      {confidencePct}%
-                    </span>
+                {hasTokenUsage(tokenUsage) ? (
+                  <div
+                    className="flex items-center gap-1.5 border-l border-[var(--al-outline)] pl-4 font-mono text-[11px] tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    <span>{formatTokens(tokenUsage.totalTokens)} tok</span>
+                    <span aria-hidden>·</span>
+                    <span>{formatCostUsd(tokenUsage.estimatedCostUsd)}</span>
                   </div>
                 ) : null}
               </div>
             </div>
 
-            {/* Semicircular Directional Compass Gauge */}
             <div className="max-w-full shrink-0 self-start lg:self-center">
               <SignalCompassGauge
                 signal={card.signal}
                 conviction={card.conviction_stated === false ? null : card.conviction}
                 confidencePct={confidencePct}
+                compact
               />
             </div>
           </div>
         </div>
-      </header>
+      </section>
 
-      {parsed.thesis ? (
-        <section className="al-thesis-banner min-w-0 max-w-full overflow-x-clip rounded-r-[var(--al-radius-card)]">
-          <div className="al-thesis-banner-label">Thesis</div>
-          <div className="al-thesis-banner-text min-w-0 break-words">
-            <MarkdownBlock
-              richSources={richSources}
-              onCitationClick={handleCitationClick}
-              activeLens={effectiveLens}
-              className="[&_p]:m-0"
-            >
-              {formatCitationsMarkdown(parsed.thesis)}
-            </MarkdownBlock>
+      {/* Structured Executive Summary Matrix (Top Card — 4-Tile KPI Strip + 3-Row Thesis Ledger) */}
+      <section
+        id="overview"
+        data-testid="executive-summary-matrix"
+        aria-label="Executive summary matrix"
+        className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 overflow-x-clip"
+      >
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
+          style={{
+            borderColor: "var(--al-outline)",
+            background: "var(--al-surface-elevated)",
+          }}
+        >
+          <div>
+            <div className="al-eyebrow">Executive Summary Matrix</div>
+            <h2 className="mt-0.5 text-sm font-bold sm:text-base">
+              5-Second Institutional Read · {card.ticker}
+            </h2>
           </div>
-        </section>
-      ) : null}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {card.rag_metadata && (card.rag_metadata.total_results ?? 0) > 0 ? (
+              <Pill variant="gray">
+                {card.rag_metadata.total_results} RAG docs
+              </Pill>
+            ) : null}
+            <Pill variant="gray">{ageLabel(card.created_at)}</Pill>
+          </div>
+        </div>
+
+        <div className="space-y-4 p-4 sm:p-5">
+          {/* 4-Tile KPI Strip */}
+          <div
+            data-testid="tear-sheet-kpi-strip"
+            className="al-print-block grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4"
+          >
+            {/* Tile 1: Signal & Conviction */}
+            <div
+              data-testid="kpi-tile-signal"
+              className="rounded-xl border px-3.5 py-2.5"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface)",
+              }}
+            >
+              <div
+                className="text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Signal &amp; Conviction
+              </div>
+              <div
+                className="mt-1 flex items-baseline gap-2 font-mono text-sm font-bold tabular-nums"
+                style={signalDirectionStyle(card.signal)}
+              >
+                <span>{card.signal}</span>
+                <span className="text-foreground">· {convictionText}</span>
+              </div>
+              <div
+                className="mt-1 text-[11px] leading-4"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {card.signal_type
+                  ? SIGNAL_TYPE_LABELS[card.signal_type] ?? card.signal_type
+                  : "Directional analyst call"}
+              </div>
+            </div>
+
+            {/* Tile 2: Audited Evidence */}
+            <div
+              data-testid="kpi-tile-evidence"
+              className="rounded-xl border px-3.5 py-2.5"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface)",
+              }}
+            >
+              <div
+                className="text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Audited Evidence
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold tabular-nums text-foreground">
+                {confidencePct != null ? `${confidencePct}%` : "—"}
+                {score != null ? (
+                  <span
+                    className="ml-1.5 text-xs font-medium"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    ({formatScore(score)}/10)
+                  </span>
+                ) : null}
+              </div>
+              <div
+                className="mt-1 text-[11px] leading-4 tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {sourceCount} {sourceCount === 1 ? "source" : "sources"}
+                {publisherCount > 0 ? ` · ${publisherCount} pubs` : ""}
+              </div>
+            </div>
+
+            {/* Tile 3: Validation & Citations */}
+            <div
+              data-testid="kpi-tile-validation"
+              className="rounded-xl border px-3.5 py-2.5"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface)",
+              }}
+            >
+              <div
+                className="text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Validation &amp; Citations
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold text-foreground">
+                {validation?.label ?? card.validation_score ?? "Audited"}
+              </div>
+              <div
+                className="mt-1 text-[11px] leading-4 tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {claims.length > 0
+                  ? `${verifiedClaimsCount}/${claims.length} claims verified`
+                  : `${sourceCount} cited sources`}
+                {pageIndexHits > 0 ? ` · ${pageIndexHits} PageIndex` : ""}
+              </div>
+            </div>
+
+            {/* Tile 4: 5d Realized Outcome */}
+            <div
+              data-testid="kpi-tile-outcome"
+              className="rounded-xl border px-3.5 py-2.5"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface)",
+              }}
+            >
+              <div
+                className="text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                5d Realized Outcome
+              </div>
+              {isOutcomeResolved ? (
+                <>
+                  <div className="mt-1 flex items-baseline gap-2 font-mono text-sm font-bold tabular-nums">
+                    <span style={signedReturnStyle(realizedReturnPct)}>
+                      {fmtSignedPct(realizedReturnPct)}
+                    </span>
+                    {primaryPrediction?.prediction_correct != null ? (
+                      <span
+                        className="text-[11px] font-semibold"
+                        style={{
+                          color: primaryPrediction.prediction_correct
+                            ? "var(--al-green-fg)"
+                            : "var(--al-red-fg)",
+                        }}
+                      >
+                        {primaryPrediction.prediction_correct ? "Hit" : "Missed"}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div
+                    className="mt-1 font-mono text-[11px] leading-4 tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {fmtPriceValue(primaryPrediction?.price_at_report, defaultPrefix)} →{" "}
+                    {fmtPriceValue(primaryPrediction?.price_1w_later, defaultPrefix)}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="mt-1 font-mono text-sm font-bold text-foreground">
+                    Pending Resolution
+                  </div>
+                  <div
+                    className="mt-1 text-[11px] leading-4 tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {primaryPrediction?.price_at_report != null
+                      ? `Entry ${fmtPriceValue(primaryPrediction.price_at_report, defaultPrefix)} · 5d window open`
+                      : "5-trading-day check awaiting close"}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Crisp 3-Row Thesis Ledger Table */}
+          <div
+            data-testid="thesis-ledger-table"
+            className="al-print-block rounded-xl border"
+            style={{
+              borderColor: "var(--al-outline)",
+              background: "var(--al-surface)",
+            }}
+          >
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr
+                  className="border-b text-[11px] uppercase tracking-wider"
+                  style={{
+                    borderColor: "var(--al-outline)",
+                    color: "var(--al-on-surface-muted)",
+                    background: "var(--al-surface-elevated)",
+                  }}
+                >
+                  <th className="w-[34%] rounded-tl-xl px-3.5 py-2.5 font-semibold sm:w-[190px] sm:px-4">
+                    Dimension
+                  </th>
+                  <th className="rounded-tr-xl px-3.5 py-2.5 font-semibold sm:px-4">
+                    Institutional Read
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+                {thesisLedgerRows.map((row) => (
+                  <tr key={row.key} data-testid={`thesis-row-${row.key}`} className="align-top">
+                    <td className="px-3.5 py-3 font-semibold text-foreground sm:px-4">
+                      {row.dimension}
+                    </td>
+                    <td className="px-3.5 py-3 leading-6 text-[var(--al-on-surface)] sm:px-4">
+                      {row.content ? (
+                        <MarkdownBlock
+                          richSources={richSources}
+                          onCitationClick={handleCitationClick}
+                          activeLens={effectiveLens}
+                          className="text-xs leading-6 sm:text-[13px] [&_p]:m-0"
+                        >
+                          {formatCitationsMarkdown(row.content)}
+                        </MarkdownBlock>
+                      ) : (
+                        <span style={{ color: "var(--al-on-surface-muted)" }}>
+                          {row.fallback}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
 
       {/* Provenance & RAG Summary Strip */}
       <ProvenanceSummaryBar
         sources={richSources}
         ragMetadata={card.rag_metadata}
-        className="min-w-0 max-w-full"
+        className="al-print-block min-w-0 max-w-full"
         onInspect={() => {
           setActiveSourceId(null);
           setActiveLabel(null);
@@ -1632,7 +2845,7 @@ export default function SignalDetailPage() {
       {quickJumpItems.length > 1 ? (
         <nav
           aria-label="Signal detail sections"
-          className="al-no-scrollbar al-scroll-fade-x al-print-hide sticky top-3 z-20 flex max-w-full items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/92 px-3 pr-8 py-2 shadow-sm backdrop-blur-md sm:pr-3 print:hidden"
+          className="al-no-scrollbar al-scroll-fade-x al-print-hide sticky top-3 z-20 flex max-w-full items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/92 px-3 py-2 pr-8 shadow-sm backdrop-blur-md sm:pr-3 print:hidden"
         >
           <span className="al-eyebrow hidden shrink-0 pr-1 sm:inline">Jump to</span>
           {quickJumpItems.map((item) => {
@@ -1658,125 +2871,95 @@ export default function SignalDetailPage() {
         </nav>
       ) : null}
 
-      {hasPriceLevels && priceLevels ? (
-        <PriceLevelRuler
-          ticker={card.ticker}
-          currency={priceLevels.currency}
-          spotPrice={priceLevels.spotPrice}
-          sma20={priceLevels.sma20}
-          sma50={priceLevels.sma50}
-          invalidationPrice={priceLevels.invalidationPrice}
-          supportPrice={priceLevels.supportPrice}
-          resistancePrice={priceLevels.resistancePrice}
-          week52Low={priceLevels.week52Low}
-          week52High={priceLevels.week52High}
-          signal={card.signal}
+      {/* 3-Horizon Stance Table */}
+      {showHorizons && card.horizons ? (
+        <HorizonStanceTable
+          horizons={card.horizons}
+          richSources={richSources}
+          onCitationClick={handleCitationClick}
+          activeLens={effectiveLens}
         />
       ) : null}
 
-      <section
-        id="overview"
-        className="grid min-w-0 max-w-full scroll-mt-20 gap-5 lg:grid-cols-[0.82fr_1.18fr]"
-      >
-        <div className="al-glass flex min-w-0 max-w-full flex-col items-center justify-center gap-3 p-5">
-          <RingSVG score={score ?? 0} max={10} size={148} />
-          <div className="text-center text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-            Evidence score on the analyst card scale.
-          </div>
-        </div>
-        <div className="grid min-w-0 max-w-full gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <MetricChip label="Signal" value={card.signal.toLowerCase()} hint="The analyst's directional read for this name — e.g. bullish, bearish or neutral." />
-          <MetricChip label="Conviction" value={card.conviction_stated === false ? "not stated" : card.conviction == null ? "-" : `${card.conviction}/5`} hint="How strongly the analyst holds this view, from 1 (tentative) to 5 (high)." />
-          {card.signal_type ? (
-            <MetricChip label="Signal type" value={SIGNAL_TYPE_LABELS[card.signal_type] ?? card.signal_type} hint="Primary driver category: fundamental filing shift, media narrative, or technical setup." />
-          ) : null}
-          <MetricChip label="Evidence score" value={score == null ? "-" : `${formatScore(score)}/10`} hint="How well claims in this card are backed by sources and programmatic validation." />
-          <MetricChip label="Validation" value={validation?.label ?? card.validation_score ?? "pending"} hint="Whether numeric, structural, and citation claims held up against real data." />
-          <MetricChip label="Freshness" value={ageLabel(card.created_at)} sub={fmtDate(card.created_at)} hint="How recently this analysis was produced." />
-          <MetricChip label="Sources" value={sourceCount} sub={publisherCount ? `${publisherCount} publishers` : undefined} hint="Distinct retrieved filings, web articles, macro indicators, and memory items." />
-          {card.rag_metadata && (card.rag_metadata.total_results ?? 0) > 0 ? (
-            <MetricChip
-              label="RAG Retrieval"
-              hint="Documents retrieved via Hybrid BM25+ RRF, PageIndex tree lookup, and Episodic Memory."
-              value={`${card.rag_metadata.total_results} docs`}
-              sub={[
-                card.rag_metadata.page_index_hits ? `${card.rag_metadata.page_index_hits} PageIndex` : null,
-                card.rag_metadata.hybrid_hits ? `${card.rag_metadata.hybrid_hits} Hybrid` : null,
-                card.rag_metadata.memory_hits ? `${card.rag_metadata.memory_hits} Memory` : null,
-              ]
-                .filter(Boolean)
-                .join(" · ") || undefined}
-            />
-          ) : null}
-          {hasTokenUsage(tokenUsage) ? (
-            <>
-              <MetricChip
-                label="Token usage"
-                value={`${formatTokens(tokenUsage.totalTokens)} tokens`}
-                sub={`${formatTokens(tokenUsage.promptTokens)} in · ${formatTokens(tokenUsage.completionTokens)} out`}
-                hint="Input and output tokens summed across pipeline steps."
-              />
-              <MetricChip
-                label="Est. cost"
-                value={formatCostUsd(tokenUsage.estimatedCostUsd)}
-                sub={tokenUsage.model ? tokenUsage.model : undefined}
-                hint="Estimated run cost from published token rates."
-              />
-            </>
-          ) : null}
-        </div>
-      </section>
-
-      {showHorizons ? (
-        <div id="horizons" className="min-w-0 max-w-full scroll-mt-20 overflow-x-clip">
-          <HorizonCard horizons={card.horizons} title="Call by horizon" />
-        </div>
+      {/* Key Price & Technical Snapshot Strip + Visual Price Ruler */}
+      {techSnapshot ? (
+        <PriceTechnicalSnapshotStrip
+          ticker={card.ticker}
+          signal={card.signal}
+          metrics={techSnapshot}
+          priceLevels={priceLevels}
+          hasPriceLevels={hasPriceLevels}
+        />
       ) : null}
 
-      <EvidenceCallouts
-        card={card}
-        richSources={richSources}
-        onCitationClick={handleCitationClick}
-        activeLens={effectiveLens}
-      />
+      {/* Second-Order Supply Chain Exposure */}
+      <SupplyChainRippleStrip card={card} />
 
+      {/* 5-Trading-Day Realized Calls Audit */}
       {predictions && predictions.length > 0 ? (
-        <section className="al-glass min-w-0 max-w-full space-y-4 overflow-x-clip p-5">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="al-eyebrow">Signal predictions</div>
-              <h2 className="text-xl">5-trading-day calls</h2>
+        <PredictionsAuditTable predictions={predictions} defaultPrefix={defaultPrefix} />
+      ) : null}
+
+      {/* Structured Analyst Memo Breakdown (Default: Compact Scannable Checklist + Full Prose Toggle) */}
+      {structuredSections.length ? (
+        <section
+          id="full-memo"
+          data-testid="analyst-memo-breakdown"
+          className="min-w-0 max-w-full scroll-mt-20 space-y-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div>
+              <div className="al-eyebrow">Analyst Memo Breakdown</div>
+              <h2 className="mt-0.5 text-sm font-bold sm:text-base">
+                Structured Section Checkpoints
+              </h2>
             </div>
-            <Pill variant="gold">{predictions.length} calls</Pill>
-          </div>
-          <div className="grid min-w-0 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {predictions.map((prediction) => <PredictionCard key={prediction.id} prediction={prediction} />)}
-          </div>
-        </section>
-      ) : null}
 
-      {card.sufficiency_reasoning || card.data_sufficiency ? (
-        <section className="al-glass min-w-0 max-w-full space-y-3 overflow-x-clip p-5">
-          <div className="flex items-center gap-2">
-            <Gauge className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
-            <h2 className="text-lg">Data Quality</h2>
+            <div
+              role="group"
+              aria-label="Analyst memo view mode"
+              data-testid="memo-view-toggle"
+              className="al-print-hide inline-flex items-center rounded-full border p-0.5 print:hidden"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface-elevated)",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setMemoView("compact")}
+                aria-pressed={memoView === "compact"}
+                className={
+                  memoView === "compact"
+                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-3 py-1 text-xs font-semibold text-background transition-colors"
+                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-foreground"
+                }
+              >
+                <LayoutList className="size-3.5 shrink-0" aria-hidden />
+                <span>Compact View</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMemoView("prose")}
+                aria-pressed={memoView === "prose"}
+                className={
+                  memoView === "prose"
+                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-3 py-1 text-xs font-semibold text-background transition-colors"
+                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-foreground"
+                }
+              >
+                <FileText className="size-3.5 shrink-0" aria-hidden />
+                <span>Full Prose</span>
+              </button>
+            </div>
           </div>
-          {card.data_sufficiency ? <Pill variant="gray">{card.data_sufficiency}</Pill> : null}
-          {card.sufficiency_reasoning ? (
-            <p className="break-words text-sm leading-7" style={{ color: "var(--al-on-surface-muted)" }}>{card.sufficiency_reasoning}</p>
-          ) : null}
-        </section>
-      ) : null}
 
-      {sections.length ? (
-        <section id="full-memo" className="min-w-0 max-w-full scroll-mt-20 space-y-4">
           {effectiveLens !== "all" ? (
             <div
-              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs"
+              className="al-print-hide flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs print:hidden"
               style={{
-                borderColor: "color-mix(in srgb, var(--al-gold) 38%, var(--al-outline))",
-                backgroundColor:
-                  "color-mix(in srgb, var(--al-gold) 7%, var(--al-surface-card))",
+                borderColor: "var(--al-outline)",
+                backgroundColor: "var(--al-surface)",
               }}
             >
               <span className="text-[var(--al-on-surface)]">
@@ -1790,50 +2973,164 @@ export default function SignalDetailPage() {
               <button
                 type="button"
                 onClick={() => setActiveLens("all")}
-                className="cursor-pointer rounded-sm font-semibold text-[var(--al-amber-fg)] underline decoration-[var(--al-gold)]/60 underline-offset-2 transition-colors hover:decoration-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-[var(--al-gold-light)]"
+                className="cursor-pointer rounded-sm font-semibold text-foreground underline decoration-[var(--al-on-surface-muted)] underline-offset-2 transition-colors hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
               >
                 Show all
               </button>
             </div>
           ) : null}
-          {sections.map((section) => {
-            const Icon = SECTION_ICONS[section.heading.toUpperCase()] ?? FileText;
-            return (
-              <article
-                key={section.heading}
-                className="al-glass min-w-0 max-w-full overflow-x-clip p-5"
-              >
-                <div className="mb-4 flex items-center gap-2">
-                  <Icon className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
-                  <h2 className="min-w-0 break-words text-lg">{section.heading}</h2>
-                </div>
-                <MarkdownBlock
-                  richSources={richSources}
-                  onCitationClick={handleCitationClick}
-                  activeLens={effectiveLens}
+
+          <div className="space-y-3.5">
+            {structuredSections.map((section, sectionIdx) => {
+              const Icon = SECTION_ICONS[section.heading.toUpperCase()] ?? FileText;
+              const { blocks, bulletCount } = section.structured;
+
+              return (
+                <article
+                  key={`${section.heading}-${sectionIdx}`}
+                  data-testid={`memo-section-${section.heading.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+                  className="al-glass al-print-block min-w-0 max-w-full overflow-x-clip"
                 >
-                  {formatCitationsMarkdown(section.content)}
-                </MarkdownBlock>
-              </article>
-            );
-          })}
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 sm:px-5"
+                    style={{
+                      borderColor: "var(--al-outline)",
+                      background: "var(--al-surface-elevated)",
+                    }}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Icon
+                        className="size-4 shrink-0 text-[var(--al-on-surface-muted)]"
+                        aria-hidden
+                      />
+                      <h3 className="min-w-0 break-words text-sm font-bold text-foreground">
+                        {section.heading}
+                      </h3>
+                    </div>
+                    {memoView === "compact" && bulletCount > 0 ? (
+                      <Pill variant="gray">
+                        {bulletCount} {bulletCount === 1 ? "point" : "points"}
+                      </Pill>
+                    ) : null}
+                  </div>
+
+                  <div className="p-4 sm:p-5">
+                    {memoView === "compact" && blocks.length > 0 ? (
+                      <div className="space-y-3" data-testid="structured-bullet-view">
+                        {blocks.map((block, bIdx) => {
+                          if (block.kind === "subheading") {
+                            return (
+                              <h4
+                                key={`sub-${bIdx}`}
+                                className="text-xs font-bold uppercase tracking-wider"
+                                style={{ color: "var(--al-on-surface-muted)" }}
+                              >
+                                {block.text}
+                              </h4>
+                            );
+                          }
+
+                          if (block.kind === "markdown") {
+                            return (
+                              <MarkdownBlock
+                                key={`md-${bIdx}`}
+                                richSources={richSources}
+                                onCitationClick={handleCitationClick}
+                                activeLens={effectiveLens}
+                              >
+                                {formatCitationsMarkdown(block.content)}
+                              </MarkdownBlock>
+                            );
+                          }
+
+                          return (
+                            <ul key={`ul-${bIdx}`} className="space-y-2">
+                              {block.items.map((item, iIdx) => (
+                                <li
+                                  key={`item-${iIdx}`}
+                                  className="al-print-block flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs leading-5 sm:text-[13px]"
+                                  style={{
+                                    borderColor: "var(--al-outline)",
+                                    background: "var(--al-surface)",
+                                  }}
+                                >
+                                  <span
+                                    className="mt-2 inline-block size-1.5 shrink-0 rounded-full"
+                                    style={{ background: "var(--al-on-surface-muted)" }}
+                                    aria-hidden
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    {item.lead ? (
+                                      <span className="font-bold text-foreground">
+                                        {item.lead}:{" "}
+                                      </span>
+                                    ) : null}
+                                    <MarkdownBlock
+                                      richSources={richSources}
+                                      onCitationClick={handleCitationClick}
+                                      activeLens={effectiveLens}
+                                      className="inline text-xs leading-5 text-[var(--al-on-surface)] sm:text-[13px] [&_p]:inline [&_p]:m-0"
+                                    >
+                                      {formatCitationsMarkdown(item.body)}
+                                    </MarkdownBlock>
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div data-testid="full-prose-view">
+                        <MarkdownBlock
+                          richSources={richSources}
+                          onCitationClick={handleCitationClick}
+                          activeLens={effectiveLens}
+                        >
+                          {formatCitationsMarkdown(section.content)}
+                        </MarkdownBlock>
+                      </div>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
         </section>
       ) : (
-        <section className="al-glass min-w-0 max-w-full space-y-3 overflow-x-clip p-5">
+        <section className="al-glass al-print-block min-w-0 max-w-full space-y-2 overflow-x-clip p-4 sm:p-5">
           <div className="flex items-center gap-2">
-            <FileText className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
-            <h2 className="text-lg">Analysis</h2>
+            <FileText className="size-4 text-[var(--al-on-surface-muted)]" aria-hidden />
+            <h2 className="text-sm font-bold sm:text-base">Analysis</h2>
           </div>
-          <p className="text-sm leading-7" style={{ color: "var(--al-on-surface-muted)" }}>
+          <p className="text-xs leading-6 sm:text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
             This older card only contains the compact signal fields. Run the analyst board again to attach the full evidence archive.
           </p>
         </section>
       )}
 
-      <ClaimLedger card={card} />
-      <SnapshotTable title="Price action" rows={priceRows} keys={["ticker", "price", "change_1d_pct", "change_1w_pct", "volume", "market_cap"]} />
-      <SnapshotTable title="Technical setup" rows={technicalRows} keys={["ticker", "price", "rsi", "macd_signal", "trend", "change_1w_pct", "sma_20", "sma_50"]} />
+      {/* Data Quality Note */}
+      {card.sufficiency_reasoning || card.data_sufficiency ? (
+        <section className="al-glass al-print-block min-w-0 max-w-full space-y-2.5 overflow-x-clip p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Gauge className="size-4 text-[var(--al-on-surface-muted)]" aria-hidden />
+              <h2 className="text-sm font-bold sm:text-base">Data Quality Audit</h2>
+            </div>
+            {card.data_sufficiency ? <Pill variant="gray">{card.data_sufficiency}</Pill> : null}
+          </div>
+          {card.sufficiency_reasoning ? (
+            <p className="break-words text-xs leading-6 sm:text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
+              {card.sufficiency_reasoning}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
 
+      {/* Verification Audit: Numerical Claims */}
+      <ClaimLedger card={card} />
+
+      {/* Verified Source Pack */}
       <SourcePackGrid
         card={card}
         richSources={richSources}
@@ -1843,13 +3140,31 @@ export default function SignalDetailPage() {
         onCitationClick={handleCitationClick}
       />
 
-      <div className="al-print-hide flex justify-end print:hidden">
-        <Link href="/tickers">
+      {/* Footer Actions */}
+      <div className="al-print-hide flex flex-wrap items-center justify-between gap-2.5 print:hidden">
+        <Link href="/signals">
           <Button variant="outline" className="rounded-full">
             <ArrowLeft data-icon="inline-start" className="size-4" aria-hidden />
-            Decision Desk
+            Back to Library
           </Button>
         </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            className="rounded-full"
+            onClick={handleAskChat}
+          >
+            <MessageSquareText data-icon="inline-start" className="size-4" aria-hidden />
+            Ask Chat
+          </Button>
+          <Link href={`/tickers?ticker=${encodeURIComponent(card.ticker)}`}>
+            <Button variant="outline" className="rounded-full">
+              Decision Desk
+              <ArrowUpRight data-icon="inline-end" className="size-4" aria-hidden />
+            </Button>
+          </Link>
+        </div>
       </div>
 
       <CitationDrawer

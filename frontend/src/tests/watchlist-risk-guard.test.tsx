@@ -250,6 +250,40 @@ describe("WatchlistRiskGuard", () => {
       "/tickers?ticker=NVDA&compare=MSFT",
     );
   });
+
+  it("highlights the active sector chip case-insensitively with aria-pressed='true', warm-gold border, and × clear cue", () => {
+    const onSelectSector = vi.fn();
+    const rows: WatchlistRiskRow[] = [
+      { ticker: "NVDA", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 90 },
+      { ticker: "AMD", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 82 },
+      { ticker: "MSFT", sector: "Cloud & Software", signal: "NEUTRAL", evidencePct: 84 },
+      { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 80 },
+    ];
+
+    render(
+      <WatchlistRiskGuard
+        rows={rows}
+        activeSector="ai & semiconductors"
+        onSelectSector={onSelectSector}
+      />,
+    );
+
+    const activeChip = screen.getByRole("button", {
+      name: /AI & Semiconductors · 50% \(2\)/i,
+    });
+    const inactiveChip = screen.getByRole("button", {
+      name: /Cloud & Software · 25% \(1\)/i,
+    });
+
+    expect(activeChip).toHaveAttribute("aria-pressed", "true");
+    expect(activeChip).toHaveAttribute("data-active", "true");
+    expect(activeChip.className).toContain("border-[var(--al-gold)]");
+    expect(within(activeChip).getByTestId("risk-sector-clear-cue")).toHaveTextContent("×");
+
+    expect(inactiveChip).toHaveAttribute("aria-pressed", "false");
+    expect(inactiveChip).toHaveAttribute("data-active", "false");
+    expect(within(inactiveChip).queryByTestId("risk-sector-clear-cue")).not.toBeInTheDocument();
+  });
 });
 
 describe("FloatingEvidenceChat mobile 390x844 FAB polish", () => {
@@ -398,17 +432,31 @@ describe("ListBoard + WatchlistRiskGuard integration", () => {
       within(guard).getByRole("link", { name: /Compare Top Bull vs Top Hedge/i }),
     ).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=LLY");
 
-    // Clicking the Healthcare chip filters the table to LLY only
-    fireEvent.click(
-      within(guard).getByRole("button", { name: /Healthcare · 25% \(1\)/i }),
-    );
+    // Clicking the Healthcare chip filters the table to LLY only and marks chip active with ×
+    const healthcareChip = within(guard).getByRole("button", {
+      name: /Healthcare · 25% \(1\)/i,
+    });
+    expect(healthcareChip).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(healthcareChip);
     await waitFor(() => {
+      expect(healthcareChip).toHaveAttribute("aria-pressed", "true");
+      expect(within(healthcareChip).getByTestId("risk-sector-clear-cue")).toHaveTextContent("×");
       expect(
         screen.getByRole("button", { name: "Ask Evidence Chat about LLY" }),
       ).toBeInTheDocument();
       expect(
         screen.queryByRole("button", { name: "Ask Evidence Chat about NVDA" }),
       ).not.toBeInTheDocument();
+    });
+
+    // Clicking the active Healthcare chip again toggles the filter back off
+    fireEvent.click(healthcareChip);
+    await waitFor(() => {
+      expect(healthcareChip).toHaveAttribute("aria-pressed", "false");
+      expect(
+        screen.getByRole("button", { name: "Ask Evidence Chat about NVDA" }),
+      ).toBeInTheDocument();
     });
   });
 });
@@ -603,6 +651,20 @@ describe("ListBoard Investor Lens strip", () => {
     fireEvent.click(commuterBtn);
 
     expect(commuterBtn).toHaveAttribute("aria-pressed", "true");
+    expect(commuterBtn.className).toContain("border-[var(--al-gold)]");
+    expect(commuterBtn.className).toContain("bg-[var(--al-gold-container)]");
+
+    // Cycle 17 QA P2 fix: All (and every other inactive lens pill) drops all warm-gold active border/bg styling
+    expect(allBtn).toHaveAttribute("aria-pressed", "false");
+    expect(allBtn).toHaveAttribute("data-active", "false");
+    expect(allBtn.className).toContain("border-[var(--al-outline)]");
+    expect(allBtn.className).toContain("bg-[var(--al-surface-card)]");
+    expect(allBtn.className).toContain("text-[var(--al-on-surface-muted)]");
+    expect(allBtn.className).not.toContain("border-[var(--al-gold)]");
+    expect(allBtn.className).not.toContain("al-gold-container");
+    expect(swingBtn.className).not.toContain("border-[var(--al-gold)]");
+    expect(compounderBtn.className).not.toContain("border-[var(--al-gold)]");
+
     expect(window.localStorage.getItem("marketpulse-investor-lens")).toBe("commuter");
     const commuterCaption = screen.getByTestId("investor-lens-caption");
     expect(commuterCaption).toHaveTextContent(
