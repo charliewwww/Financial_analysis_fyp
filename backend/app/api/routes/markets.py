@@ -9,6 +9,8 @@ Endpoints (under /api/v1):
                                 of the constituent basket.
     GET /markets/catalysts      Upcoming earnings & dividend event-risk guard
                                 for up to 20 US/HKEX tickers (1-hour cache).
+    GET /markets/regime         Live US & HKEX overnight macro pulse tape
+                                (S&P 500, Nasdaq 100, Hang Seng, VIX; 5-min cache).
 
 This is read-only market data (no LLM). Results are cached in-process for a
 short TTL because the underlying Yahoo Finance calls are slow.
@@ -44,6 +46,14 @@ _QUOTE_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _QUOTE_TTL_SECONDS = 120
 _CATALYSTS_TTL_SECONDS = 3600  # 1 hour per-ticker cache
 _catalyst_cache: dict[str, tuple[float, dict]] = {}
+_REGIME_TTL_SECONDS = 300  # 5 minutes
+_regime_cache: tuple[float, dict] | None = None
+_REGIME_SYMBOLS: tuple[tuple[str, str, str], ...] = (
+    ("^GSPC", "S&P 500", "us"),
+    ("^NDX", "Nasdaq 100", "us"),
+    ("^HSI", "Hang Seng", "hk"),
+    ("^VIX", "VIX", "vol"),
+)
 
 _CATALYST_TICKER_RE = re.compile(r"^[A-Z0-9.\-^]{1,16}$")
 _CATALYST_MAX_TICKERS = 20
@@ -66,6 +76,12 @@ _CALENDAR_KNOWN_KEYS = frozenset(
 def clear_catalyst_cache() -> None:
     """Clear the per-ticker catalyst cache (useful in tests)."""
     _catalyst_cache.clear()
+
+
+def clear_regime_cache() -> None:
+    """Clear the cached market regime snapshot (useful in tests)."""
+    global _regime_cache
+    _regime_cache = None
 
 
 def _market_universe(market_cfg: dict) -> list[dict]:
@@ -613,3 +629,168 @@ async def get_market_catalysts(
 
     items = [resolved[sym] for sym in requested]
     return {"as_of": as_of, "items": items}
+
+
+def _load_yfinance_index_history(symbol: str) -> list[float]:
+    """Lazily fetch recent daily close prices for a benchmark index (never raises)."""
+    try:
+        import yfinance as yf  # lazy import keeps app startup fast
+
+        hist = yf.Ticker(symbol).history(period="10d", interval="1d")
+        if hist is None or getattr(hist, "empty", False):
+            return []
+        closes_raw = hist["Close"]
+        if closes_raw is None:
+            return []
+        if hasattr(closes_raw, "dropna"):
+            closes_raw = closes_raw.dropna()
+        closes: list[float] = []
+        for raw_val in closes_raw:
+            num = _coerce_finite_float(raw_val)
+            if num is not None and num > 0:
+                closes.append(num)
+        return closes
+    except Exception:
+        return []
+
+
+def _build_index_row(
+    symbol: str,
+    label: str,
+    market: str,
+    closes: list[float],
+) -> dict:
+    """Compute last close, 1D %, and 5D % changes for one benchmark index."""
+    last_val = _coerce_finite_float(closes[-1]) if len(closes) >= 1 else None
+    last = round(last_val, 2) if last_val is not None and last_val > 0 else None
+
+    change_1d_pct: float | None = None
+    if last_val is not None and last_val > 0 and len(closes) >= 2:
+        prev_1d = _coerce_finite_float(closes[-2])
+        if prev_1d is not None and prev_1d > 0:
+            change_1d_pct = round(((last_val - prev_1d) / prev_1d) * 100.0, 2)
+
+    change_5d_pct: float | None = None
+    if last_val is not None and last_val > 0 and len(closes) >= 6:
+        prev_5d = _coerce_finite_float(closes[-6])
+        if prev_5d is not None and prev_5d > 0:
+            change_5d_pct = round(((last_val - prev_5d) / prev_5d) * 100.0, 2)
+
+    return {
+        "symbol": symbol,
+        "label": label,
+        "market": market,
+        "last": last,
+        "change_1d_pct": change_1d_pct,
+        "change_5d_pct": change_5d_pct,
+    }
+
+
+def _classify_market_regime(
+    indices: list[dict],
+) -> tuple[str, str, str, float | None]:
+    """Deterministically classify cross-market overnight macro regime."""
+    by_symbol = {row.get("symbol"): row for row in indices if isinstance(row, dict)}
+
+    vix = _coerce_finite_float((by_symbol.get("^VIX") or {}).get("last"), decimals=2)
+
+    us_changes: list[float] = []
+    for sym in ("^GSPC", "^NDX"):
+        val = _coerce_finite_float((by_symbol.get(sym) or {}).get("change_1d_pct"))
+        if val is not None:
+            us_changes.append(val)
+    avg_us_1d = (sum(us_changes) / len(us_changes)) if us_changes else None
+
+    hk_change = _coerce_finite_float((by_symbol.get("^HSI") or {}).get("change_1d_pct"))
+
+    if (vix is not None and vix >= 25.0) or (avg_us_1d is not None and avg_us_1d <= -1.5):
+        if vix is not None and vix >= 25.0:
+            note = f"VIX {vix:.1f} (stress) · tighten stops & trim overnight heat"
+        else:
+            note = "Sharp overnight drawdown · tighten stops"
+        return ("risk_off", "Risk-Off", note, vix)
+
+    if (vix is not None and vix >= 20.0) or (avg_us_1d is not None and avg_us_1d <= -0.5):
+        if vix is not None and vix >= 20.0:
+            note = f"VIX {vix:.1f} (elevated) · prefer 0.5–1% risk per trade"
+        else:
+            note = "Soft overnight tape · stay selective"
+        return ("cautious", "Cautious", note, vix)
+
+    if (vix is None or vix < 20.0) and (avg_us_1d is not None and avg_us_1d >= 0.4):
+        if vix is not None:
+            if hk_change is not None and hk_change > 0:
+                note = f"VIX {vix:.1f} (calm) · US & HK benchmarks constructive"
+            else:
+                note = f"VIX {vix:.1f} (calm) · overnight tape constructive"
+        else:
+            if hk_change is not None and hk_change > 0:
+                note = "US & HK benchmarks constructive"
+            else:
+                note = "Overnight tape constructive"
+        return ("risk_on", "Risk-On", note, vix)
+
+    if vix is not None:
+        note = f"VIX {vix:.1f} · mixed cross-market tape"
+    else:
+        note = "Mixed overnight tape · stick to key levels"
+    return ("neutral", "Neutral", note, vix)
+
+
+def _clone_regime_payload(payload: dict) -> dict:
+    """Return a shallow-safe copy of a cached regime response payload."""
+    return {
+        **payload,
+        "indices": [dict(row) for row in payload.get("indices", [])],
+    }
+
+
+def _fetch_regime_indices() -> list[dict]:
+    """Fetch daily close history for all 4 regime benchmarks concurrently."""
+
+    def _fetch_one(spec: tuple[str, str, str]) -> dict:
+        symbol, label, market = spec
+        try:
+            closes = _load_yfinance_index_history(symbol)
+        except Exception:
+            closes = []
+        return _build_index_row(symbol, label, market, closes)
+
+    with ThreadPoolExecutor(max_workers=len(_REGIME_SYMBOLS)) as pool:
+        return list(pool.map(_fetch_one, _REGIME_SYMBOLS))
+
+
+@router.get(
+    "/markets/regime",
+    summary="Cross-market overnight macro regime tape",
+    description=(
+        "Returns a live US & HKEX overnight macro pulse for S&P 500 (^GSPC), "
+        "Nasdaq 100 (^NDX), Hang Seng (^HSI), and VIX (^VIX) along with a "
+        "deterministic regime classification. Cached in-process for 5 minutes."
+    ),
+)
+async def get_market_regime() -> dict:
+    global _regime_cache
+
+    now_ts = time.time()
+    cached = _regime_cache
+    if cached is not None and (now_ts - cached[0]) < _REGIME_TTL_SECONDS:
+        return _clone_regime_payload(cached[1])
+
+    indices = await asyncio.to_thread(_fetch_regime_indices)
+    regime, regime_label, regime_note, vix_level = _classify_market_regime(indices)
+    as_of = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    payload = {
+        "as_of": as_of,
+        "regime": regime,
+        "regime_label": regime_label,
+        "regime_note": regime_note,
+        "vix_level": vix_level,
+        "indices": indices,
+    }
+
+    if any(row.get("last") is not None for row in indices):
+        _regime_cache = (time.time(), _clone_regime_payload(payload))
+
+    return payload

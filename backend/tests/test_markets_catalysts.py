@@ -1,4 +1,4 @@
-"""Tests for GET /api/v1/markets/catalysts and its pure normalization helpers."""
+"""Tests for GET /api/v1/markets/catalysts, /markets/regime, and pure helpers."""
 
 from __future__ import annotations
 
@@ -12,10 +12,32 @@ from fastapi.testclient import TestClient
 
 from app.api.routes import markets as markets_routes
 from app.api.routes.markets import (
+    _build_index_row,
+    _classify_market_regime,
     _load_yfinance_calendar,
+    _load_yfinance_index_history,
     _normalize_calendar_payload,
     clear_catalyst_cache,
+    clear_regime_cache,
 )
+
+EXPECTED_REGIME_KEYS = {
+    "as_of",
+    "regime",
+    "regime_label",
+    "regime_note",
+    "vix_level",
+    "indices",
+}
+
+EXPECTED_REGIME_INDEX_KEYS = {
+    "symbol",
+    "label",
+    "market",
+    "last",
+    "change_1d_pct",
+    "change_5d_pct",
+}
 
 EXPECTED_ITEM_KEYS = {
     "ticker",
@@ -58,6 +80,13 @@ def _reset_catalyst_cache():
     clear_catalyst_cache()
     yield
     clear_catalyst_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_regime_cache():
+    clear_regime_cache()
+    yield
+    clear_regime_cache()
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -530,3 +559,366 @@ class TestMarketsCatalystsEndpoint:
 
         assert tencent["event_risk_level"] == "approaching"
         assert tencent["days_to_earnings"] == 10
+
+
+# ══════════════════════════════════════════════════════════════════
+# Pure helper tests: _build_index_row & _classify_market_regime
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestBuildIndexRow:
+    def test_computes_last_1d_and_5d_changes(self):
+        # 6 closes => closes[-1]=110, closes[-2]=105 (+4.76%), closes[-6]=100 (+10.0%)
+        row = _build_index_row(
+            "^GSPC",
+            "S&P 500",
+            "us",
+            [100.0, 101.0, 102.0, 103.0, 105.0, 110.004],
+        )
+        assert set(row.keys()) == EXPECTED_REGIME_INDEX_KEYS
+        assert row == {
+            "symbol": "^GSPC",
+            "label": "S&P 500",
+            "market": "us",
+            "last": 110.0,
+            "change_1d_pct": 4.77,
+            "change_5d_pct": 10.0,
+        }
+
+    def test_short_empty_and_invalid_histories_return_none_safely(self):
+        assert _build_index_row("^VIX", "VIX", "vol", []) == {
+            "symbol": "^VIX",
+            "label": "VIX",
+            "market": "vol",
+            "last": None,
+            "change_1d_pct": None,
+            "change_5d_pct": None,
+        }
+        assert _build_index_row("^VIX", "VIX", "vol", [17.394]) == {
+            "symbol": "^VIX",
+            "label": "VIX",
+            "market": "vol",
+            "last": 17.39,
+            "change_1d_pct": None,
+            "change_5d_pct": None,
+        }
+        # Only 2 closes => 1d present, 5d None
+        two_day = _build_index_row("^HSI", "Hang Seng", "hk", [20000.0, 20200.0])
+        assert two_day["last"] == 20200.0
+        assert two_day["change_1d_pct"] == 1.0
+        assert two_day["change_5d_pct"] is None
+
+        # Zero / NaN prior close must never raise ZeroDivisionError
+        zero_prior = _build_index_row("^GSPC", "S&P 500", "us", [0.0, 1.0, 1.0, 1.0, 0.0, 5000.0])
+        assert zero_prior["last"] == 5000.0
+        assert zero_prior["change_1d_pct"] is None
+        assert zero_prior["change_5d_pct"] is None
+
+
+class TestClassifyMarketRegime:
+    def test_risk_on_with_calm_vix_and_us_hk_rally(self):
+        indices = [
+            {"symbol": "^GSPC", "label": "S&P 500", "market": "us", "last": 7301.33, "change_1d_pct": 1.46, "change_5d_pct": 3.33},
+            {"symbol": "^NDX", "label": "Nasdaq 100", "market": "us", "last": 27826.76, "change_1d_pct": 1.53, "change_5d_pct": 5.75},
+            {"symbol": "^HSI", "label": "Hang Seng", "market": "hk", "last": 22006.64, "change_1d_pct": 0.61, "change_5d_pct": -0.99},
+            {"symbol": "^VIX", "label": "VIX", "market": "vol", "last": 17.39, "change_1d_pct": -14.67, "change_5d_pct": -25.2},
+        ]
+        regime, label, note, vix_level = _classify_market_regime(indices)
+        assert regime == "risk_on"
+        assert label == "Risk-On"
+        assert vix_level == 17.39
+        assert "17.4" in note and "calm" in note and "constructive" in note
+
+    def test_risk_on_when_vix_missing_and_hk_negative(self):
+        indices = [
+            {"symbol": "^GSPC", "last": 7000.0, "change_1d_pct": 0.5},
+            {"symbol": "^NDX", "last": 25000.0, "change_1d_pct": 0.6},
+            {"symbol": "^HSI", "last": 21000.0, "change_1d_pct": -0.4},
+            {"symbol": "^VIX", "last": None, "change_1d_pct": None},
+        ]
+        regime, label, note, vix_level = _classify_market_regime(indices)
+        assert regime == "risk_on"
+        assert label == "Risk-On"
+        assert vix_level is None
+        assert note == "Overnight tape constructive"
+
+    def test_neutral_with_mixed_tape_and_all_none_fallback(self):
+        mixed = [
+            {"symbol": "^GSPC", "last": 7000.0, "change_1d_pct": 0.2},
+            {"symbol": "^NDX", "last": 25000.0, "change_1d_pct": -0.1},
+            {"symbol": "^HSI", "last": 21500.0, "change_1d_pct": 0.3},
+            {"symbol": "^VIX", "last": 16.25, "change_1d_pct": 1.0},
+        ]
+        regime, label, note, vix_level = _classify_market_regime(mixed)
+        assert regime == "neutral"
+        assert label == "Neutral"
+        assert vix_level == 16.25
+        assert "16.2" in note or "16.3" in note
+        assert "mixed" in note.lower()
+
+        all_none = [
+            {"symbol": "^GSPC", "last": None, "change_1d_pct": None},
+            {"symbol": "^NDX", "last": None, "change_1d_pct": None},
+            {"symbol": "^HSI", "last": None, "change_1d_pct": None},
+            {"symbol": "^VIX", "last": None, "change_1d_pct": None},
+        ]
+        regime_n, label_n, note_n, vix_n = _classify_market_regime(all_none)
+        assert regime_n == "neutral"
+        assert label_n == "Neutral"
+        assert vix_n is None
+        assert "Mixed" in note_n
+
+    def test_cautious_from_elevated_vix_or_soft_us_tape(self):
+        vix_driven = [
+            {"symbol": "^GSPC", "last": 7000.0, "change_1d_pct": 0.8},
+            {"symbol": "^NDX", "last": 25000.0, "change_1d_pct": 0.9},
+            {"symbol": "^HSI", "last": 21000.0, "change_1d_pct": 0.1},
+            {"symbol": "^VIX", "last": 21.4, "change_1d_pct": 6.0},
+        ]
+        regime, label, note, vix_level = _classify_market_regime(vix_driven)
+        assert regime == "cautious"
+        assert label == "Cautious"
+        assert vix_level == 21.4
+        assert "21.4" in note and "elevated" in note
+
+        tape_driven = [
+            {"symbol": "^GSPC", "last": 6900.0, "change_1d_pct": -0.7},
+            {"symbol": "^NDX", "last": 24500.0, "change_1d_pct": -0.9},
+            {"symbol": "^HSI", "last": 21000.0, "change_1d_pct": -0.2},
+            {"symbol": "^VIX", "last": 17.5, "change_1d_pct": 2.0},
+        ]
+        regime2, label2, note2, vix2 = _classify_market_regime(tape_driven)
+        assert regime2 == "cautious"
+        assert label2 == "Cautious"
+        assert vix2 == 17.5
+        assert "Soft overnight tape" in note2
+
+    def test_risk_off_from_vix_stress_or_sharp_drawdown(self):
+        vix_stress = [
+            {"symbol": "^GSPC", "last": 6800.0, "change_1d_pct": -0.3},
+            {"symbol": "^NDX", "last": 24000.0, "change_1d_pct": -0.2},
+            {"symbol": "^HSI", "last": 20500.0, "change_1d_pct": -1.1},
+            {"symbol": "^VIX", "last": 27.85, "change_1d_pct": 18.0},
+        ]
+        regime, label, note, vix_level = _classify_market_regime(vix_stress)
+        assert regime == "risk_off"
+        assert label == "Risk-Off"
+        assert vix_level == 27.85
+        assert "27.9" in note and "stress" in note
+
+        drawdown_driven = [
+            {"symbol": "^GSPC", "last": 6700.0, "change_1d_pct": -1.6},
+            {"symbol": "^NDX", "last": 23500.0, "change_1d_pct": -2.2},
+            {"symbol": "^HSI", "last": 20200.0, "change_1d_pct": -1.4},
+            {"symbol": "^VIX", "last": None, "change_1d_pct": None},
+        ]
+        regime2, label2, note2, vix2 = _classify_market_regime(drawdown_driven)
+        assert regime2 == "risk_off"
+        assert label2 == "Risk-Off"
+        assert vix2 is None
+        assert "Sharp overnight drawdown" in note2
+
+
+# ══════════════════════════════════════════════════════════════════
+# Loader tests: _load_yfinance_index_history
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestLoadYfinanceIndexHistory:
+    def test_extracts_positive_finite_closes(self, monkeypatch):
+        class _FakeSeries:
+            def __init__(self, vals):
+                self._vals = vals
+                self.dropna_called = False
+
+            def dropna(self):
+                self.dropna_called = True
+                return [v for v in self._vals if v is not None and v == v]
+
+        series = _FakeSeries([None, 100.0, float("nan"), 0.0, -5.0, float("inf"), 102.5])
+
+        class _FakeHist:
+            empty = False
+
+            def __getitem__(self, key):
+                assert key == "Close"
+                return series
+
+        class _FakeTicker:
+            def __init__(self, sym: str):
+                self.sym = sym
+
+            def history(self, period: str, interval: str):
+                assert period == "10d"
+                assert interval == "1d"
+                return _FakeHist()
+
+        monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=_FakeTicker))
+
+        closes = _load_yfinance_index_history("^GSPC")
+        assert series.dropna_called is True
+        assert closes == [100.0, 102.5]
+
+    def test_swallows_yfinance_errors(self, monkeypatch):
+        class _BrokenTicker:
+            def __init__(self, sym: str):
+                raise RuntimeError("Yahoo Finance unavailable")
+
+        monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=_BrokenTicker))
+
+        assert _load_yfinance_index_history("^GSPC") == []
+
+
+# ══════════════════════════════════════════════════════════════════
+# Route integration tests: GET /api/v1/markets/regime
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestMarketsRegimeEndpoint:
+    def test_returns_exact_schema_canonical_order_and_metrics(self, client, monkeypatch):
+        fixtures = {
+            "^GSPC": [7066.0, 7100.0, 7140.0, 7175.0, 7196.26, 7301.33],
+            "^NDX": [26313.72, 26500.0, 26900.0, 27100.0, 27407.42, 27826.76],
+            "^HSI": [22226.68, 22100.0, 22050.0, 21950.0, 21873.21, 22006.64],
+            "^VIX": [23.25, 22.10, 21.40, 20.90, 20.38, 17.39],
+        }
+        calls: list[str] = []
+
+        def _fake_loader(sym: str) -> list[float]:
+            calls.append(sym)
+            return fixtures[sym]
+
+        monkeypatch.setattr(markets_routes, "_load_yfinance_index_history", _fake_loader)
+
+        resp = client.get("/api/v1/markets/regime")
+        assert resp.status_code == 200
+        body = resp.json()
+
+        assert set(body.keys()) == EXPECTED_REGIME_KEYS
+        assert isinstance(body["as_of"], str) and body["as_of"].endswith("Z")
+        assert body["regime"] == "risk_on"
+        assert body["regime_label"] == "Risk-On"
+        assert body["vix_level"] == 17.39
+        assert "17.4" in body["regime_note"]
+
+        indices = body["indices"]
+        assert len(indices) == 4
+        assert [row["symbol"] for row in indices] == ["^GSPC", "^NDX", "^HSI", "^VIX"]
+        assert [row["label"] for row in indices] == ["S&P 500", "Nasdaq 100", "Hang Seng", "VIX"]
+        assert [row["market"] for row in indices] == ["us", "us", "hk", "vol"]
+        for row in indices:
+            assert set(row.keys()) == EXPECTED_REGIME_INDEX_KEYS
+
+        spx, ndx, hsi, vix = indices
+        assert spx["last"] == 7301.33
+        assert spx["change_1d_pct"] == 1.46
+        assert spx["change_5d_pct"] == 3.33
+
+        assert ndx["last"] == 27826.76
+        assert ndx["change_1d_pct"] == 1.53
+        assert ndx["change_5d_pct"] == 5.75
+
+        assert hsi["last"] == 22006.64
+        assert hsi["change_1d_pct"] == 0.61
+        assert hsi["change_5d_pct"] == -0.99
+
+        assert vix["last"] == 17.39
+        assert vix["change_1d_pct"] == -14.67
+        assert vix["change_5d_pct"] == -25.2
+
+        assert sorted(calls) == ["^GSPC", "^HSI", "^NDX", "^VIX"]
+
+    def test_five_minute_ttl_cache_hit_and_expiry(self, client, monkeypatch):
+        calls: list[str] = []
+
+        def _fake_loader(sym: str) -> list[float]:
+            calls.append(sym)
+            return {
+                "^GSPC": [7000.0, 7070.0],
+                "^NDX": [25000.0, 25250.0],
+                "^HSI": [21000.0, 21105.0],
+                "^VIX": [16.5, 16.0],
+            }[sym]
+
+        monkeypatch.setattr(markets_routes, "_load_yfinance_index_history", _fake_loader)
+
+        r1 = client.get("/api/v1/markets/regime")
+        assert r1.status_code == 200
+        assert len(calls) == 4
+
+        # Second call within 5-minute TTL hits cache — zero extra loader calls
+        r2 = client.get("/api/v1/markets/regime")
+        assert r2.status_code == 200
+        assert r2.json() == r1.json()
+        assert len(calls) == 4
+
+        # Expire the cache entry past _REGIME_TTL_SECONDS => re-fetches
+        assert markets_routes._regime_cache is not None
+        cached_ts, cached_payload = markets_routes._regime_cache
+        markets_routes._regime_cache = (
+            cached_ts - markets_routes._REGIME_TTL_SECONDS - 1.0,
+            cached_payload,
+        )
+
+        r3 = client.get("/api/v1/markets/regime")
+        assert r3.status_code == 200
+        assert len(calls) == 8
+
+    def test_partial_failure_resilience_returns_200_and_caches(self, client, monkeypatch):
+        calls: list[str] = []
+
+        def _flaky_loader(sym: str) -> list[float]:
+            calls.append(sym)
+            if sym == "^VIX":
+                raise RuntimeError("Yahoo timeout on ^VIX")
+            if sym == "^HSI":
+                return []
+            if sym == "^GSPC":
+                return [7000.0, 6860.0]  # -2.0%
+            return [25000.0, 24500.0]  # -2.0%
+
+        monkeypatch.setattr(markets_routes, "_load_yfinance_index_history", _flaky_loader)
+
+        r1 = client.get("/api/v1/markets/regime")
+        assert r1.status_code == 200
+        body = r1.json()
+        assert body["regime"] == "risk_off"
+        assert body["regime_label"] == "Risk-Off"
+        assert body["vix_level"] is None
+        assert [row["symbol"] for row in body["indices"]] == ["^GSPC", "^NDX", "^HSI", "^VIX"]
+
+        by_sym = {row["symbol"]: row for row in body["indices"]}
+        assert by_sym["^GSPC"]["change_1d_pct"] == -2.0
+        assert by_sym["^NDX"]["change_1d_pct"] == -2.0
+        assert by_sym["^HSI"]["last"] is None
+        assert by_sym["^VIX"]["last"] is None
+        assert len(calls) == 4
+
+        # Cached because at least 1 index returned a valid last price
+        r2 = client.get("/api/v1/markets/regime")
+        assert r2.status_code == 200
+        assert len(calls) == 4
+
+    def test_full_upstream_failure_returns_200_and_does_not_cache(self, client, monkeypatch):
+        calls: list[str] = []
+
+        def _broken_loader(sym: str) -> list[float]:
+            calls.append(sym)
+            raise RuntimeError(f"network down for {sym}")
+
+        monkeypatch.setattr(markets_routes, "_load_yfinance_index_history", _broken_loader)
+
+        r1 = client.get("/api/v1/markets/regime")
+        assert r1.status_code == 200
+        body = r1.json()
+        assert body["regime"] == "neutral"
+        assert body["regime_label"] == "Neutral"
+        assert body["vix_level"] is None
+        assert len(body["indices"]) == 4
+        assert all(row["last"] is None for row in body["indices"])
+        assert len(calls) == 4
+
+        # Must NOT have cached an all-empty failure snapshot — next call retries
+        r2 = client.get("/api/v1/markets/regime")
+        assert r2.status_code == 200
+        assert len(calls) == 8

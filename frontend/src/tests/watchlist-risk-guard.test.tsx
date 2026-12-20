@@ -49,6 +49,7 @@ import { MobileNav } from "@/components/MobileNav";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import {
   WatchlistRiskGuard,
+  clearGuardRegimeCache,
   computeOvernightHeatBudget,
   type WatchlistRiskRow,
 } from "@/components/WatchlistRiskGuard";
@@ -69,6 +70,7 @@ import PerformancePage from "@/app/performance/page";
 import type {
   MarketCatalystItem,
   MarketQuotesResponse,
+  MarketRegimeResponse,
   PerformanceReport,
 } from "@/lib/api";
 import type { AgentSummary, SignalCard } from "@/types/api";
@@ -88,6 +90,7 @@ vi.mock("@/lib/api", () => ({
   fetchLatestSignal: vi.fn(),
   fetchMarketCatalysts: vi.fn(),
   fetchMarketQuotes: vi.fn(),
+  fetchMarketRegime: vi.fn(),
   fetchMarkets: vi.fn(),
   fetchMarketSectorCatalog: vi.fn(),
   fetchMe: vi.fn(),
@@ -115,12 +118,14 @@ beforeEach(() => {
   window.history.replaceState({}, "", "/list");
   document.body.style.overflow = "";
   clearPortfolioAllocatorCache();
+  clearGuardRegimeCache();
 });
 
 afterEach(() => {
   cleanup();
   clearAllLevelAlerts();
   clearTradeJournal();
+  clearGuardRegimeCache();
   vi.useRealTimers();
   vi.clearAllMocks();
   document.body.style.overflow = "";
@@ -4343,5 +4348,477 @@ describe("Track 39A — PortfolioRiskAllocator -> Personal Trade Journal loop & 
     expect(screen.getByTestId("allocator-journal-link")).toHaveTextContent(
       "Journal (1) →",
     );
+  });
+});
+
+describe("Track 41C — Live Macro Regime Context & Per-Ticker Halve Earnings Risk", () => {
+  it("renders WatchlistRiskGuard risk_off regime pill (VIX 27.4), switches risk/trade to 0.5% via 1-click CTA syncing localStorage & PortfolioRiskAllocator, caches for 5m, and renders calm risk_on display", async () => {
+    const api = await import("@/lib/api");
+
+    const riskOffPayload: MarketRegimeResponse = {
+      as_of: "2026-12-20T12:00:00Z",
+      regime: "risk_off",
+      regime_label: "Risk-Off",
+      regime_note: "VIX elevated above 25 — tighten overnight risk per trade.",
+      vix_level: 27.4,
+      indices: [],
+    };
+    vi.mocked(api.fetchMarketRegime).mockResolvedValue(riskOffPayload);
+
+    const guardRows: WatchlistRiskRow[] = [
+      { ticker: "NVDA", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 90 },
+      { ticker: "AMD", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 82 },
+      { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 84 },
+    ];
+    const allocatorRows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "NVDA",
+        name: "NVIDIA",
+        signal: "BULLISH",
+        conviction: 5,
+        confidencePct: 90,
+        leadCardId: 4101,
+        cards: [
+          {
+            id: 4101,
+            ticker: "NVDA",
+            run_id: "run-4101",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 5,
+            one_line: "Demand firm.",
+            key_catalyst: "Guidance",
+            key_risk: "Support $190",
+            confidence: 0.9,
+            signal_type: "momentum",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "NVDA", price: 200, currency: "USD" }],
+            technical_snapshot: [{ ticker: "NVDA", support_level: 190 }],
+            created_at: "2026-12-20T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+    ];
+
+    const { unmount } = render(
+      <>
+        <WatchlistRiskGuard rows={guardRows} />
+        <PortfolioRiskAllocator rows={allocatorRows} market="us" />
+      </>,
+    );
+
+    const regimePill = await screen.findByTestId("risk-guard-regime-pill");
+    expect(regimePill).toHaveAttribute("data-regime", "risk_off");
+    expect(regimePill).toHaveTextContent(
+      "Risk-Off · VIX 27.4 — consider 0.5% risk/trade",
+    );
+
+    // Defensive 1-click button is shown when riskPerTradePct > 0.5 (default 1%)
+    const defensiveBtn = screen.getByTestId("risk-guard-defensive-btn");
+    expect(defensiveBtn).toHaveTextContent("Set 0.5%");
+    expect(screen.getByTestId("heat-risk-pct-1")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("allocator-risk-pct-1")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Clicking Set 0.5% immediately updates WatchlistRiskGuard, localStorage, and PortfolioRiskAllocator
+    fireEvent.click(defensiveBtn);
+
+    expect(screen.getByTestId("heat-risk-pct-0.5")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("watchlist-heat-readout")).toHaveTextContent(
+      "3 × 0.5% = 1.5% total risk",
+    );
+    expect(
+      window.localStorage.getItem("mp_watchlist_risk_per_trade_pct_v1"),
+    ).toBe("0.5");
+    expect(screen.getByTestId("allocator-risk-pct-0.5")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    // CTA hides cleanly once 0.5% is active
+    expect(
+      screen.queryByTestId("risk-guard-defensive-btn"),
+    ).not.toBeInTheDocument();
+
+    // Remount within 5-minute cache reuses cached regime without another API call
+    unmount();
+    render(<WatchlistRiskGuard rows={guardRows} />);
+    expect(screen.getByTestId("risk-guard-regime-pill")).toHaveTextContent(
+      "Risk-Off · VIX 27.4 — consider 0.5% risk/trade",
+    );
+    expect(api.fetchMarketRegime).toHaveBeenCalledTimes(1);
+
+    // Calm risk_on display: neutral/sage pill without defensive CTA even at 1% risk
+    cleanup();
+    clearGuardRegimeCache();
+    window.localStorage.setItem("mp_watchlist_risk_per_trade_pct_v1", "1");
+    vi.mocked(api.fetchMarketRegime).mockResolvedValue({
+      as_of: "2026-12-20T12:05:00Z",
+      regime: "risk_on",
+      regime_label: "Risk-On",
+      regime_note: "Broad equity breadth and calm volatility.",
+      vix_level: 13.8,
+      indices: [],
+    });
+
+    render(<WatchlistRiskGuard rows={guardRows} />);
+    const calmPill = await screen.findByTestId("risk-guard-regime-pill");
+    expect(calmPill).toHaveAttribute("data-regime", "risk_on");
+    expect(calmPill).toHaveTextContent("Risk-On · VIX 13.8");
+    expect(calmPill).not.toHaveTextContent(/consider 0\.5%/i);
+    expect(
+      screen.queryByTestId("risk-guard-defensive-btn"),
+    ).not.toBeInTheDocument();
+
+    // Unavailable regime endpoint omits pill cleanly with zero errors
+    cleanup();
+    clearGuardRegimeCache();
+    vi.mocked(api.fetchMarketRegime).mockRejectedValue(
+      new Error("Regime offline"),
+    );
+    render(<WatchlistRiskGuard rows={guardRows} />);
+    await waitFor(() => {
+      expect(api.fetchMarketRegime).toHaveBeenCalledTimes(3);
+    });
+    expect(
+      screen.queryByTestId("risk-guard-regime-pill"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("halves ONLY specified tickers' target risk budget before sizing US shares & HKEX board lots in computePortfolioAllocation", () => {
+    const usBase = computePortfolioAllocation({
+      market: "us",
+      accountSize: 50_000,
+      riskPerTradePct: 1,
+      candidates: [
+        { ticker: "NVDA", signal: "BULLISH", spot: 200, stop: 190, stopBasis: "Support" },
+        { ticker: "MSFT", signal: "BULLISH", spot: 450, stop: 425, stopBasis: "Support" },
+      ],
+    });
+    expect(usBase.rows[0].shares).toBe(50);
+    expect(usBase.rows[0].earningsHaircutApplied).toBe(false);
+    expect(usBase.rows[1].shares).toBe(20);
+    expect(usBase.rows[1].earningsHaircutApplied).toBe(false);
+    expect(usBase.combinedHeatPct).toBe(2);
+
+    const usHalved = computePortfolioAllocation(
+      {
+        market: "us",
+        accountSize: 50_000,
+        riskPerTradePct: 1,
+        candidates: [
+          { ticker: "NVDA", signal: "BULLISH", spot: 200, stop: 190, stopBasis: "Support" },
+          { ticker: "MSFT", signal: "BULLISH", spot: 450, stop: 425, stopBasis: "Support" },
+        ],
+      },
+      new Set(["NVDA"]),
+    );
+    expect(usHalved.rows[0]).toMatchObject({
+      ticker: "NVDA",
+      shares: 25,
+      notional: 5_000,
+      maxRisk: 250,
+      riskPctOfAccount: 0.5,
+      earningsHaircutApplied: true,
+    });
+    expect(usHalved.rows[1]).toMatchObject({
+      ticker: "MSFT",
+      shares: 20,
+      notional: 9_000,
+      maxRisk: 500,
+      riskPctOfAccount: 1,
+      earningsHaircutApplied: false,
+    });
+    expect(usHalved.combinedRiskDollars).toBe(750);
+    expect(usHalved.combinedHeatPct).toBe(1.5);
+    expect(usHalved.totalDeployed).toBe(14_000);
+
+    // HKEX board-lot rounding: 0700.HK (100 sh/lot, rps HK$6.60) halves from HK$2,500 -> HK$1,250 -> 1 lot (100 sh)
+    // while non-earnings 9988.HK (100 sh/lot, rps HK$5.00) stays untouched at 5 lots (500 sh)
+    const hkHalved = computePortfolioAllocation(
+      {
+        market: "hk",
+        accountSize: 250_000,
+        riskPerTradePct: 1,
+        candidates: [
+          { ticker: "0700.HK", signal: "BULLISH", spot: 341, stop: 334.4, stopBasis: "Support" },
+          { ticker: "9988.HK", signal: "BULLISH", spot: 100, stop: 95, stopBasis: "Support" },
+        ],
+      },
+      new Set(["0700.HK"]),
+    );
+    expect(hkHalved.rows[0]).toMatchObject({
+      ticker: "0700.HK",
+      boardLotSize: 100,
+      lots: 1,
+      shares: 100,
+      maxRisk: 660,
+      earningsHaircutApplied: true,
+      status: "sized",
+    });
+    expect(hkHalved.rows[1]).toMatchObject({
+      ticker: "9988.HK",
+      boardLotSize: 100,
+      lots: 5,
+      shares: 500,
+      maxRisk: 2_500,
+      earningsHaircutApplied: false,
+      status: "sized",
+    });
+  });
+
+  it("toggles PortfolioRiskAllocator Halve Earnings Risk ON to halve ONLY imminent NVDA (4d) while keeping clear MSFT (40d) unchanged, updating Combined Heat, Order Ticket, and Trade Journal", async () => {
+    const api = await import("@/lib/api");
+
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 50_000, accountHkd: 250_000, riskPct: 1 }),
+    );
+    window.localStorage.setItem("mp_watchlist_risk_per_trade_pct_v1", "1");
+
+    const rows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "NVDA",
+        name: "NVIDIA",
+        signal: "BULLISH",
+        conviction: 5,
+        confidencePct: 90,
+        leadCardId: 4111,
+        cards: [
+          {
+            id: 4111,
+            ticker: "NVDA",
+            run_id: "run-4111",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 5,
+            one_line: "Blackwell demand strong.",
+            key_catalyst: "Earnings guidance",
+            key_risk: "Support $190",
+            confidence: 0.9,
+            signal_type: "momentum",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "NVDA", price: 200, currency: "USD" }],
+            technical_snapshot: [{ ticker: "NVDA", support_level: 190 }],
+            created_at: "2026-12-20T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+      {
+        ticker: "MSFT",
+        name: "Microsoft",
+        signal: "BULLISH",
+        conviction: 4,
+        confidencePct: 86,
+        leadCardId: 4112,
+        cards: [
+          {
+            id: 4112,
+            ticker: "MSFT",
+            run_id: "run-4112",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 4,
+            one_line: "Azure growth steady.",
+            key_catalyst: "AI cloud demand",
+            key_risk: "Support $425",
+            confidence: 0.86,
+            signal_type: "fundamental",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "MSFT", price: 450, currency: "USD" }],
+            technical_snapshot: [{ ticker: "MSFT", support_level: 425 }],
+            created_at: "2026-12-20T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+    ];
+
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2026-12-24",
+          days_to_earnings: 4,
+          is_earnings_estimate: false,
+          eps_estimate_avg: 0.89,
+          eps_estimate_low: 0.84,
+          eps_estimate_high: 0.95,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+        {
+          ticker: "MSFT",
+          earnings_date: "2027-01-29",
+          days_to_earnings: 40,
+          is_earnings_estimate: true,
+          eps_estimate_avg: 3.12,
+          eps_estimate_low: 3.05,
+          eps_estimate_high: 3.2,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "clear",
+        },
+      ],
+    });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    try {
+      const view = render(<PortfolioRiskAllocator rows={rows} market="us" />);
+
+      const halveBtn = await screen.findByTestId("allocator-halve-earnings-btn");
+      expect(halveBtn).toHaveTextContent("Halve Earnings Risk (1)");
+      expect(halveBtn).toHaveAttribute("aria-pressed", "false");
+
+      const nvdaRow = screen.getByTestId("allocator-row-NVDA");
+      const msftRow = screen.getByTestId("allocator-row-MSFT");
+      const heatKpi = screen.getByTestId("allocator-kpi-heat");
+      const deployedKpi = screen.getByTestId("allocator-kpi-deployed");
+
+      // Baseline (toggle OFF): NVDA = 50 sh ($500 risk), MSFT = 20 sh ($500 risk), Combined Heat = 2.00%
+      expect(nvdaRow).toHaveTextContent("50 sh");
+      expect(nvdaRow).toHaveTextContent("-$500");
+      expect(msftRow).toHaveTextContent("20 sh");
+      expect(msftRow).toHaveTextContent("-$500");
+      expect(heatKpi).toHaveTextContent("2.00%");
+      expect(heatKpi).toHaveTextContent("-$1,000");
+      expect(deployedKpi).toHaveTextContent("$19,000");
+      expect(
+        screen.queryByTestId("allocator-earnings-haircut-badge-NVDA"),
+      ).not.toBeInTheDocument();
+
+      // Toggle ON -> halves ONLY NVDA (25 sh, -$250, 0.50%), leaves MSFT unchanged (20 sh, -$500, 1.00%)
+      fireEvent.click(halveBtn);
+
+      expect(halveBtn).toHaveTextContent("✓ ½ Risk on Earnings (1)");
+      expect(halveBtn).toHaveAttribute("aria-pressed", "true");
+
+      expect(nvdaRow).toHaveTextContent("25 sh");
+      expect(nvdaRow).toHaveTextContent("-$250");
+      expect(nvdaRow).toHaveTextContent("0.50%");
+      expect(
+        within(nvdaRow).getByTestId("allocator-earnings-haircut-badge-NVDA"),
+      ).toHaveTextContent("½ Earnings");
+
+      const nvdaMobileRow = screen.getByTestId("allocator-mobile-row-NVDA");
+      expect(
+        within(nvdaMobileRow).getByTestId(
+          "allocator-mobile-earnings-haircut-badge-NVDA",
+        ),
+      ).toHaveTextContent("½ Earnings");
+      expect(
+        within(nvdaMobileRow).getByTestId("allocator-mobile-size-NVDA"),
+      ).toHaveTextContent("25 sh");
+      expect(nvdaMobileRow.querySelectorAll(".truncate")).toHaveLength(0);
+
+      expect(msftRow).toHaveTextContent("20 sh");
+      expect(msftRow).toHaveTextContent("-$500");
+      expect(msftRow).toHaveTextContent("1.00%");
+      expect(
+        within(msftRow).queryByTestId("allocator-earnings-haircut-badge-MSFT"),
+      ).not.toBeInTheDocument();
+
+      // Combined Heat & Total Deployed update automatically
+      expect(heatKpi).toHaveTextContent("1.50%");
+      expect(heatKpi).toHaveTextContent("-$750");
+      expect(deployedKpi).toHaveTextContent("$14,000");
+
+      // Copy Order Ticket exports halved NVDA (25 sh) & unchanged MSFT (20 sh)
+      fireEvent.click(screen.getByTestId("allocator-copy-ticket-btn"));
+      await waitFor(() => expect(writeTextMock).toHaveBeenCalledTimes(1));
+      const copiedText = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(copiedText).toContain("Earnings Risk Haircut (0.5×): NVDA");
+      expect(copiedText).toContain("| NVDA | LONG | $200.00 |");
+      expect(copiedText).toContain("| 25 sh | $5,000 (10.0%) | -$250 (0.50%) |");
+      expect(copiedText).toContain("| 20 sh | $9,000 (18.0%) | -$500 (1.00%) |");
+
+      // Log Sized Plans persists halved NVDA & full MSFT into the Personal Trade Journal
+      fireEvent.click(screen.getByTestId("allocator-log-journal-btn"));
+      const storedJournal = JSON.parse(
+        window.localStorage.getItem(TRADE_JOURNAL_STORAGE_KEY) ?? "[]",
+      ) as TradeJournalEntry[];
+      const nvdaEntry = storedJournal.find((entry) => entry.ticker === "NVDA");
+      const msftEntry = storedJournal.find((entry) => entry.ticker === "MSFT");
+      expect(nvdaEntry).toMatchObject({
+        shares: 25,
+        notional: 5_000,
+        riskAmount: 250,
+        riskPct: 0.5,
+      });
+      expect(nvdaEntry?.note).toContain("½ Earnings risk");
+      expect(msftEntry).toMatchObject({
+        shares: 20,
+        notional: 9_000,
+        riskAmount: 500,
+        riskPct: 1,
+      });
+      expect(msftEntry?.note).not.toContain("½ Earnings");
+
+      // Toggle OFF restores full NVDA size & removes ½ Earnings badge
+      fireEvent.click(halveBtn);
+      expect(halveBtn).toHaveTextContent("Halve Earnings Risk (1)");
+      expect(halveBtn).toHaveAttribute("aria-pressed", "false");
+      expect(nvdaRow).toHaveTextContent("50 sh");
+      expect(heatKpi).toHaveTextContent("2.00%");
+      expect(
+        screen.queryByTestId("allocator-earnings-haircut-badge-NVDA"),
+      ).not.toBeInTheDocument();
+
+      // Zero clutter when 0 setups report within 14d
+      view.unmount();
+      clearPortfolioAllocatorCache();
+      vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+        as_of: "2026-12-20T00:00:00Z",
+        items: [],
+      });
+      render(<PortfolioRiskAllocator rows={rows} market="us" />);
+      await waitFor(() => {
+        expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(2);
+      });
+      expect(
+        screen.queryByTestId("allocator-halve-earnings-btn"),
+      ).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
   });
 });

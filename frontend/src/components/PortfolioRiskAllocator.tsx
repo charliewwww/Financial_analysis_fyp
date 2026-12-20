@@ -144,6 +144,8 @@ export interface PortfolioAllocationInput {
   riskPerTradePct: number;
   market: "us" | "hk";
   maxPortfolioHeatPct?: number;
+  /** Optional tickers whose target per-trade risk budget is halved (0.5×) before sizing. */
+  halveRiskTickers?: ReadonlySet<string>;
 }
 
 export interface AllocatedPositionRow {
@@ -168,8 +170,11 @@ export interface AllocatedPositionRow {
   oneLotCost: number | null;
   oneLotRisk: number | null;
   isCapitalCapped: boolean;
+  earningsHaircutApplied: boolean;
   status: AllocatorRowStatus;
 }
+
+export type AllocatorRowResult = AllocatedPositionRow;
 
 export interface PortfolioAllocationSummary {
   market: "us" | "hk";
@@ -1105,6 +1110,7 @@ export function extractAllocatorRowLevels(
  */
 export function computePortfolioAllocation(
   input: PortfolioAllocationInput,
+  halveRiskTickers?: ReadonlySet<string>,
 ): PortfolioAllocationSummary {
   const safeAccount = isPositiveFinite(input.accountSize) ? input.accountSize : 0;
   const safeRiskPct = sanitizeRiskPct(input.riskPerTradePct);
@@ -1112,6 +1118,17 @@ export function computePortfolioAllocation(
     ? input.maxPortfolioHeatPct
     : MAX_PORTFOLIO_HEAT_PCT;
   const currencyPrefix: "$" | "HK$" = input.market === "hk" ? "HK$" : "$";
+
+  const normalizedHalveSet = new Set<string>();
+  const collectHalveTickers = (source?: ReadonlySet<string>) => {
+    if (!source) return;
+    for (const rawTicker of source) {
+      const sym = normalizeTicker(rawTicker);
+      if (sym) normalizedHalveSet.add(sym);
+    }
+  };
+  collectHalveTickers(input.halveRiskTickers);
+  collectHalveTickers(halveRiskTickers);
 
   // Deduplicate by normalized ticker while preserving order.
   const seen = new Set<string>();
@@ -1135,6 +1152,7 @@ export function computePortfolioAllocation(
     oneLotCost: number | null;
     oneLotRisk: number | null;
     eligible: boolean;
+    earningsHaircutApplied: boolean;
     riskShares: number;
     desiredNotional: number;
     finalShares: number;
@@ -1158,6 +1176,8 @@ export function computePortfolioAllocation(
     }
 
     const eligible = spot != null && stop != null && riskPerShare != null && riskPerShare > 0;
+    const earningsHaircutApplied =
+      eligible && normalizedHalveSet.has(candidate.ticker);
     const oneLotCost =
       boardLotSize != null && spot != null ? round2(spot * boardLotSize) : null;
     const oneLotRisk =
@@ -1177,6 +1197,7 @@ export function computePortfolioAllocation(
       oneLotCost,
       oneLotRisk,
       eligible,
+      earningsHaircutApplied,
       riskShares: 0,
       desiredNotional: 0,
       finalShares: 0,
@@ -1198,12 +1219,16 @@ export function computePortfolioAllocation(
   const positionRiskBudget =
     safeAccount > 0 ? safeAccount * (effectiveRiskPerTradePct / 100) : 0;
 
-  // Pass 1: Risk-based sizing (snapping .HK tickers down to whole board lots).
+  // Pass 1: Risk-based sizing (applying 0.5× per-ticker earnings haircut before
+  // computing shares and snapping .HK tickers down to authentic whole board lots).
   for (const item of eligibleItems) {
     const rps = item.riskPerShare as number;
     const spot = item.spot as number;
+    const itemRiskBudget = item.earningsHaircutApplied
+      ? positionRiskBudget * 0.5
+      : positionRiskBudget;
     const rawQty =
-      positionRiskBudget > 0 ? Math.floor(positionRiskBudget / rps) : 0;
+      itemRiskBudget > 0 ? Math.floor(itemRiskBudget / rps) : 0;
     if (item.boardLotSize != null) {
       const lots = Math.floor(rawQty / item.boardLotSize);
       item.riskShares = Math.max(0, lots) * item.boardLotSize;
@@ -1336,6 +1361,7 @@ export function computePortfolioAllocation(
       oneLotCost: item.oneLotCost,
       oneLotRisk: item.oneLotRisk,
       isCapitalCapped: item.isCapitalCapped,
+      earningsHaircutApplied: item.earningsHaircutApplied,
       status,
     };
   });
@@ -1471,6 +1497,15 @@ export function buildPortfolioOrderTicketText(
     `MARKETPULSE PORTFOLIO ORDER TICKET — ${marketLabel} (${dateStamp})`,
     `Account: ${fmtCash(allocation.accountSize, p)} | Risk: ${riskNote} | Combined Heat: ${allocation.combinedHeatPct.toFixed(2)}% / ${allocation.heatCapPct.toFixed(1)}% Cap | Deployed: ${fmtCash(allocation.totalDeployed, p)} (${allocation.deployedPct.toFixed(1)}%)`,
   ];
+
+  const haircutRows = allocation.rows.filter(
+    (r) => r.status === "sized" && r.earningsHaircutApplied,
+  );
+  if (haircutRows.length > 0) {
+    lines.push(
+      `Earnings Risk Haircut (0.5×): ${haircutRows.map((r) => r.ticker).join(", ")}`,
+    );
+  }
 
   const stress = computePortfolioStressMetrics(allocation, gapShockPct);
   if (stress.isStressed) {
@@ -1663,6 +1698,7 @@ export function PortfolioRiskAllocator({
 
   const [includeNeutral, setIncludeNeutral] = useState(false);
   const [gapShockPct, setGapShockPct] = useState<AllocatorGapShockPct>(0);
+  const [halveEarningsRisk, setHalveEarningsRisk] = useState(false);
   const [customDraft, setCustomDraft] = useState<{
     market: "us" | "hk";
     value: string;
@@ -1862,9 +1898,9 @@ export function PortfolioRiskAllocator({
     };
   }, [catalystTickerKey]);
 
-  const allocation = useMemo(() => {
-    const candidateInputs: AllocationCandidateInput[] = activeCandidates.map(
-      (row) => {
+  const candidateInputs = useMemo<AllocationCandidateInput[]>(
+    () =>
+      activeCandidates.map((row) => {
         const target = buildCacheTarget(row);
         const cacheKey = target?.cacheKey ?? null;
         const isPendingHydration =
@@ -1885,20 +1921,60 @@ export function PortfolioRiskAllocator({
           stop: levels.stop,
           stopBasis: levels.stopBasis,
         };
-      },
-    );
+      }),
+    [activeCandidates, hydratedByKey, pendingHydrationKeySet],
+  );
 
-    return computePortfolioAllocation({
-      candidates: candidateInputs,
-      accountSize: activeAccountSize,
-      riskPerTradePct,
-      market,
-      maxPortfolioHeatPct: MAX_PORTFOLIO_HEAT_PCT,
-    });
+  const baseAllocation = useMemo(
+    () =>
+      computePortfolioAllocation({
+        candidates: candidateInputs,
+        accountSize: activeAccountSize,
+        riskPerTradePct,
+        market,
+        maxPortfolioHeatPct: MAX_PORTFOLIO_HEAT_PCT,
+      }),
+    [candidateInputs, activeAccountSize, riskPerTradePct, market],
+  );
+
+  const imminentEarningsByTicker = useMemo(() => {
+    const map = new Map<string, ImminentEarningsInfo>();
+    for (const row of baseAllocation.rows) {
+      const catalyst =
+        catalystsByTicker[row.ticker] ?? allocatorCatalystCache.get(row.ticker);
+      const info = getImminentEarningsInfo(row, catalyst);
+      if (info) {
+        map.set(row.ticker, info);
+      }
+    }
+    return map;
+  }, [baseAllocation.rows, catalystsByTicker]);
+  const imminentEarningsCount = imminentEarningsByTicker.size;
+
+  const imminentEarningsTickers = useMemo(
+    () => new Set(imminentEarningsByTicker.keys()),
+    [imminentEarningsByTicker],
+  );
+
+  const allocation = useMemo(() => {
+    if (!halveEarningsRisk || imminentEarningsTickers.size === 0) {
+      return baseAllocation;
+    }
+    return computePortfolioAllocation(
+      {
+        candidates: candidateInputs,
+        accountSize: activeAccountSize,
+        riskPerTradePct,
+        market,
+        maxPortfolioHeatPct: MAX_PORTFOLIO_HEAT_PCT,
+      },
+      imminentEarningsTickers,
+    );
   }, [
-    activeCandidates,
-    hydratedByKey,
-    pendingHydrationKeySet,
+    halveEarningsRisk,
+    imminentEarningsTickers,
+    baseAllocation,
+    candidateInputs,
     activeAccountSize,
     riskPerTradePct,
     market,
@@ -1908,20 +1984,6 @@ export function PortfolioRiskAllocator({
     () => computePortfolioStressMetrics(allocation, gapShockPct),
     [allocation, gapShockPct],
   );
-
-  const imminentEarningsByTicker = useMemo(() => {
-    const map = new Map<string, ImminentEarningsInfo>();
-    for (const row of allocation.rows) {
-      const catalyst =
-        catalystsByTicker[row.ticker] ?? allocatorCatalystCache.get(row.ticker);
-      const info = getImminentEarningsInfo(row, catalyst);
-      if (info) {
-        map.set(row.ticker, info);
-      }
-    }
-    return map;
-  }, [allocation.rows, catalystsByTicker]);
-  const imminentEarningsCount = imminentEarningsByTicker.size;
 
   const eligibleStopRows = useMemo(
     () =>
@@ -2059,6 +2121,9 @@ export function PortfolioRiskAllocator({
       const stopLabel = row.stopBasis
         ? `${row.stopBasis} stop (${fmtPrice(row.stop, rowPrefix)})`
         : `Hard stop (${fmtPrice(row.stop, rowPrefix)})`;
+      const haircutSuffix = row.earningsHaircutApplied
+        ? " · ½ Earnings risk"
+        : "";
 
       addTradeJournalEntry({
         ticker: sym,
@@ -2075,7 +2140,7 @@ export function PortfolioRiskAllocator({
         notional: row.notional,
         riskAmount: row.maxRisk,
         riskPct: row.riskPctOfAccount,
-        note: `Portfolio Allocator · ${stopLabel}${shockSuffix}`,
+        note: `Portfolio Allocator · ${stopLabel}${shockSuffix}${haircutSuffix}`,
         status: "planned",
       });
       loggedCount += 1;
@@ -2158,25 +2223,56 @@ export function PortfolioRiskAllocator({
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {imminentEarningsCount > 0 ? (
-            <span
-              data-testid="allocator-earnings-summary-badge"
-              className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums"
-              style={{
-                borderColor:
-                  "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
-                backgroundColor: "var(--al-amber-bg)",
-                color: "var(--al-amber-fg)",
-              }}
-            >
-              <Calendar className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                {imminentEarningsCount}{" "}
-                {imminentEarningsCount === 1
-                  ? "setup reports"
-                  : "setups report"}{" "}
-                within 14d
+            <>
+              <span
+                data-testid="allocator-earnings-summary-badge"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums"
+                style={{
+                  borderColor:
+                    "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
+                  backgroundColor: "var(--al-amber-bg)",
+                  color: "var(--al-amber-fg)",
+                }}
+              >
+                <Calendar className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {imminentEarningsCount}{" "}
+                  {imminentEarningsCount === 1
+                    ? "setup reports"
+                    : "setups report"}{" "}
+                  within 14d
+                </span>
               </span>
-            </span>
+
+              <button
+                type="button"
+                data-testid="allocator-halve-earnings-btn"
+                aria-pressed={halveEarningsRisk}
+                data-active={halveEarningsRisk ? "true" : "false"}
+                onClick={() => setHalveEarningsRisk((prev) => !prev)}
+                title={
+                  halveEarningsRisk
+                    ? "Restore full risk budget for imminent-earnings setups"
+                    : "Halve target risk budget (0.5×) for setups reporting earnings within 14d"
+                }
+                className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                style={
+                  halveEarningsRisk
+                    ? {
+                        borderColor:
+                          "color-mix(in srgb, var(--al-gold) 78%, var(--al-amber-bold))",
+                        backgroundColor:
+                          "color-mix(in srgb, var(--al-amber-bg) 72%, var(--al-surface-elevated))",
+                        color: "var(--al-amber-fg)",
+                      }
+                    : undefined
+                }
+              >
+                {halveEarningsRisk
+                  ? `✓ ½ Risk on Earnings (${imminentEarningsCount})`
+                  : `Halve Earnings Risk (${imminentEarningsCount})`}
+              </button>
+            </>
           ) : null}
 
           {allocation.wasHeatScaled ? (
@@ -2647,24 +2743,44 @@ export function PortfolioRiskAllocator({
                           {row.name}
                         </span>
                       </Link>
-                      {imminentEarnings ? (
-                        <span
-                          data-testid={`allocator-earnings-badge-${row.ticker}`}
-                          title={imminentEarnings.title}
-                          className="mt-1 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
-                          style={{
-                            borderColor:
-                              "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
-                            backgroundColor: "var(--al-amber-bg)",
-                            color: "var(--al-amber-fg)",
-                          }}
-                        >
-                          <Calendar
-                            className="size-2.5 shrink-0"
-                            aria-hidden="true"
-                          />
-                          <span>{imminentEarnings.label}</span>
-                        </span>
+                      {imminentEarnings || row.earningsHaircutApplied ? (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {imminentEarnings ? (
+                            <span
+                              data-testid={`allocator-earnings-badge-${row.ticker}`}
+                              title={imminentEarnings.title}
+                              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                              style={{
+                                borderColor:
+                                  "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
+                                backgroundColor: "var(--al-amber-bg)",
+                                color: "var(--al-amber-fg)",
+                              }}
+                            >
+                              <Calendar
+                                className="size-2.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>{imminentEarnings.label}</span>
+                            </span>
+                          ) : null}
+                          {row.earningsHaircutApplied ? (
+                            <span
+                              data-testid={`allocator-earnings-haircut-badge-${row.ticker}`}
+                              title="Target risk budget halved (0.5×) for imminent earnings risk"
+                              className="inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                              style={{
+                                borderColor:
+                                  "color-mix(in srgb, var(--al-gold) 70%, var(--al-outline))",
+                                backgroundColor:
+                                  "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
+                                color: "var(--al-on-surface)",
+                              }}
+                            >
+                              ½ Earnings
+                            </span>
+                          ) : null}
+                        </div>
                       ) : null}
                     </td>
 
@@ -2885,24 +3001,44 @@ export function PortfolioRiskAllocator({
                           {row.name}
                         </span>
                       </Link>
-                      {imminentEarnings ? (
-                        <span
-                          data-testid={`allocator-mobile-earnings-badge-${row.ticker}`}
-                          title={imminentEarnings.title}
-                          className="mt-1 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
-                          style={{
-                            borderColor:
-                              "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
-                            backgroundColor: "var(--al-amber-bg)",
-                            color: "var(--al-amber-fg)",
-                          }}
-                        >
-                          <Calendar
-                            className="size-2.5 shrink-0"
-                            aria-hidden="true"
-                          />
-                          <span>{imminentEarnings.label}</span>
-                        </span>
+                      {imminentEarnings || row.earningsHaircutApplied ? (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {imminentEarnings ? (
+                            <span
+                              data-testid={`allocator-mobile-earnings-badge-${row.ticker}`}
+                              title={imminentEarnings.title}
+                              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                              style={{
+                                borderColor:
+                                  "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
+                                backgroundColor: "var(--al-amber-bg)",
+                                color: "var(--al-amber-fg)",
+                              }}
+                            >
+                              <Calendar
+                                className="size-2.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>{imminentEarnings.label}</span>
+                            </span>
+                          ) : null}
+                          {row.earningsHaircutApplied ? (
+                            <span
+                              data-testid={`allocator-mobile-earnings-haircut-badge-${row.ticker}`}
+                              title="Target risk budget halved (0.5×) for imminent earnings risk"
+                              className="inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                              style={{
+                                borderColor:
+                                  "color-mix(in srgb, var(--al-gold) 70%, var(--al-outline))",
+                                backgroundColor:
+                                  "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
+                                color: "var(--al-on-surface)",
+                              }}
+                            >
+                              ½ Earnings
+                            </span>
+                          ) : null}
+                        </div>
                       ) : null}
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">

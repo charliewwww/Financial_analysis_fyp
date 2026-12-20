@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useSyncExternalStore } from "react";
-import { Network, Scale, ShieldAlert, ShieldCheck } from "lucide-react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { Activity, Network, Scale, ShieldAlert, ShieldCheck } from "lucide-react";
 
 import { Pill } from "@/components/primitives";
+import * as api from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 export type RiskGuardSignal = "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED" | null;
@@ -89,6 +90,36 @@ export interface WatchlistRiskSummary {
 }
 
 const FALLBACK_SECTOR = "Unclassified";
+
+const GUARD_REGIME_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface GuardRegimeCacheEntry {
+  data: api.MarketRegimeResponse;
+  fetchedAt: number;
+}
+
+let guardRegimeCache: GuardRegimeCacheEntry | null = null;
+
+/** Clear the in-memory 5-minute macro regime cache (primarily for isolated tests). */
+export function clearGuardRegimeCache(): void {
+  guardRegimeCache = null;
+}
+
+function readFreshGuardRegimeCache(): api.MarketRegimeResponse | null {
+  if (!guardRegimeCache) return null;
+  if (Date.now() - guardRegimeCache.fetchedAt > GUARD_REGIME_CACHE_TTL_MS) {
+    guardRegimeCache = null;
+    return null;
+  }
+  return guardRegimeCache.data;
+}
+
+const REGIME_FALLBACK_LABELS: Record<api.MarketRegimeLabel, string> = {
+  risk_on: "Risk-On",
+  neutral: "Neutral",
+  cautious: "Cautious",
+  risk_off: "Risk-Off",
+};
 
 export const OVERNIGHT_HEAT_RISK_STORAGE_KEY = "mp_watchlist_risk_per_trade_pct_v1";
 const OVERNIGHT_HEAT_RISK_EVENT = "mp-watchlist-heat-risk-change";
@@ -463,8 +494,108 @@ export function WatchlistRiskGuard({
     () => computeOvernightHeatBudget(rows, riskPerTradePct),
     [rows, riskPerTradePct],
   );
+  const [regimeData, setRegimeData] = useState<api.MarketRegimeResponse | null>(
+    () => readFreshGuardRegimeCache(),
+  );
+  const shouldFetchRegime = Boolean(summary && heatBudget.activeSetups > 0);
+
+  useEffect(() => {
+    if (!shouldFetchRegime) return;
+    const cached = readFreshGuardRegimeCache();
+    if (cached) {
+      if (regimeData === cached) return;
+      let cancelled = false;
+      void Promise.resolve(cached).then((data) => {
+        if (!cancelled) setRegimeData(data);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (
+      !("fetchMarketRegime" in api) ||
+      typeof api.fetchMarketRegime !== "function"
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let pending: unknown;
+    try {
+      pending = api.fetchMarketRegime();
+    } catch {
+      return;
+    }
+    if (
+      !pending ||
+      typeof (pending as PromiseLike<api.MarketRegimeResponse>).then !==
+        "function"
+    ) {
+      return;
+    }
+
+    void Promise.resolve(pending as PromiseLike<api.MarketRegimeResponse>)
+      .then((res) => {
+        if (cancelled || !res || typeof res.regime !== "string") return;
+        guardRegimeCache = { data: res, fetchedAt: Date.now() };
+        setRegimeData(res);
+      })
+      .catch(() => {
+        /* non-blocking enhancement: omit macro regime pill if unavailable */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldFetchRegime, regimeData]);
 
   if (!summary) return null;
+
+  const isDefensiveRegime =
+    regimeData != null &&
+    (regimeData.regime === "risk_off" || regimeData.regime === "cautious");
+  const regimeLabel = regimeData
+    ? regimeData.regime_label?.trim() ||
+      REGIME_FALLBACK_LABELS[regimeData.regime] ||
+      regimeData.regime
+    : "";
+  const vixText =
+    regimeData &&
+    typeof regimeData.vix_level === "number" &&
+    Number.isFinite(regimeData.vix_level)
+      ? regimeData.vix_level.toFixed(1)
+      : null;
+  const regimeBaseText = vixText != null ? `${regimeLabel} · VIX ${vixText}` : regimeLabel;
+  const regimePillText = isDefensiveRegime
+    ? `${regimeBaseText} — consider 0.5% risk/trade`
+    : regimeBaseText;
+  const regimePillStyle =
+    regimeData?.regime === "risk_off"
+      ? {
+          borderColor:
+            "color-mix(in srgb, var(--al-red-bold) 36%, var(--al-outline))",
+          backgroundColor: "var(--al-red-bg)",
+          color: "var(--al-red-fg)",
+        }
+      : regimeData?.regime === "cautious"
+        ? {
+            borderColor:
+              "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
+            backgroundColor: "var(--al-amber-bg)",
+            color: "var(--al-amber-fg)",
+          }
+        : regimeData?.regime === "risk_on"
+          ? {
+              borderColor:
+                "color-mix(in srgb, var(--al-green-bold) 30%, var(--al-outline))",
+              backgroundColor: "var(--al-green-bg)",
+              color: "var(--al-green-fg)",
+            }
+          : {
+              borderColor: "var(--al-outline)",
+              backgroundColor: "var(--al-surface-card)",
+              color: "var(--al-on-surface-muted)",
+            };
 
   return (
     <section
@@ -768,6 +899,35 @@ export function WatchlistRiskGuard({
               }}
             />
           </div>
+
+          {/* Live Cross-Market Macro Regime Context Pill */}
+          {regimeData ? (
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 pt-0.5">
+              <span
+                data-testid="risk-guard-regime-pill"
+                data-regime={regimeData.regime}
+                title={regimeData.regime_note || undefined}
+                className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-xl border px-2.5 py-0.5 text-[11px] font-medium leading-snug tabular-nums sm:rounded-full"
+                style={regimePillStyle}
+              >
+                <Activity className="size-3 shrink-0" aria-hidden="true" />
+                <span className="whitespace-normal break-words">
+                  {regimePillText}
+                </span>
+              </span>
+              {isDefensiveRegime && heatBudget.riskPerTradePct > 0.5 ? (
+                <button
+                  type="button"
+                  data-testid="risk-guard-defensive-btn"
+                  onClick={() => writeHeatRiskPct(0.5)}
+                  title="Switch overnight risk budget to 0.5% per trade for elevated volatility"
+                  className="al-chip-btn shrink-0 px-2 py-0.5 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  Set 0.5%
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

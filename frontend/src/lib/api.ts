@@ -1147,3 +1147,29 @@ export function fetchMarketCatalysts(
     `/markets/catalysts?${params.toString()}`,
   );
 }
+
+// ── Live Cross-Market Overnight Macro Regime Tape ────────────────────────────
+
+export type MarketRegimeLabel = "risk_on" | "neutral" | "cautious" | "risk_off";
+
+export interface MarketRegimeIndex {
+  symbol: string;
+  label: string;
+  market: "us" | "hk" | "vol";
+  last: number | null;
+  change_1d_pct: number | null;
+  change_5d_pct: number | null;
+}
+
+export interface MarketRegimeResponse {
+  as_of: string;
+  regime: MarketRegimeLabel;
+  regime_label: string;
+  regime_note: string;
+  vix_level: number | null;
+  indices: MarketRegimeIndex[];
+}
+
+export function fetchMarketRegime(): Promise<MarketRegimeResponse> {
+  return apiFetch<MarketRegimeResponse>("/markets/regime");
+}

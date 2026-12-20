@@ -15,6 +15,7 @@ import {
   useQueries,
 } from "@tanstack/react-query";
 import {
+  Activity,
   Bell,
   BellRing,
   BookOpen,
@@ -810,6 +811,172 @@ let commuteCatalystAsOf: Date | null = null;
 export function clearCommuteCatalystCache(): void {
   commuteCatalystCache.clear();
   commuteCatalystAsOf = null;
+}
+
+const COMMUTE_REGIME_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface CommuteRegimeCacheEntry {
+  data: api.MarketRegimeResponse;
+  fetchedAtMs: number;
+}
+
+let commuteRegimeCache: CommuteRegimeCacheEntry | null = null;
+
+/** Clear the in-memory overnight market regime cache (primarily for isolated tests). */
+export function clearCommuteRegimeCache(): void {
+  commuteRegimeCache = null;
+}
+
+function getFreshCommuteRegimeCache(): api.MarketRegimeResponse | null {
+  if (!commuteRegimeCache) return null;
+  if (
+    Date.now() - commuteRegimeCache.fetchedAtMs >=
+    COMMUTE_REGIME_CACHE_TTL_MS
+  ) {
+    commuteRegimeCache = null;
+    return null;
+  }
+  return commuteRegimeCache.data;
+}
+
+const REGIME_BADGE_META: Record<
+  api.MarketRegimeLabel,
+  { label: string; variant: PillVariant }
+> = {
+  risk_on: { label: "Risk-On", variant: "green" },
+  risk_off: { label: "Risk-Off", variant: "red" },
+  cautious: { label: "Cautious", variant: "amber" },
+  neutral: { label: "Neutral", variant: "gray" },
+};
+
+type RegimeChipTone = "green" | "red" | "amber" | "muted";
+
+interface RegimeTapeChipView {
+  symbol: string;
+  label: string;
+  valueText: string;
+  tone: RegimeChipTone;
+  title: string;
+}
+
+interface RegimeTapeView {
+  regimeKey: api.MarketRegimeLabel;
+  regimeLabel: string;
+  variant: PillVariant;
+  note: string | null;
+  chips: RegimeTapeChipView[];
+}
+
+function isFiniteNumber(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function resolveRegimeKey(
+  raw: string | null | undefined,
+): api.MarketRegimeLabel {
+  if (
+    raw === "risk_on" ||
+    raw === "risk_off" ||
+    raw === "cautious" ||
+    raw === "neutral"
+  ) {
+    return raw;
+  }
+  return "neutral";
+}
+
+function formatSignedRegimePct(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  if (rounded === 0) return "0.00%";
+  return `${rounded > 0 ? "+" : ""}${rounded.toFixed(2)}%`;
+}
+
+function formatRegimeIndexLast(value: number, isVol: boolean): string {
+  if (isVol) return value.toFixed(1);
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function buildRegimeTapeView(
+  regime: api.MarketRegimeResponse | null | undefined,
+): RegimeTapeView | null {
+  if (!regime || !Array.isArray(regime.indices)) return null;
+
+  const chips: RegimeTapeChipView[] = [];
+  for (const item of regime.indices) {
+    if (!item || !isFiniteNumber(item.last)) continue;
+    const symbol = (item.symbol ?? "").trim();
+    const label = (item.label ?? "").trim() || symbol;
+    if (!label) continue;
+
+    const isVol =
+      item.market === "vol" ||
+      symbol.toUpperCase() === "^VIX" ||
+      label.toUpperCase() === "VIX";
+
+    let valueText: string;
+    let tone: RegimeChipTone;
+
+    if (isVol) {
+      valueText = formatRegimeIndexLast(item.last, true);
+      if (item.last >= 25) tone = "red";
+      else if (item.last >= 20) tone = "amber";
+      else tone = "muted";
+    } else if (isFiniteNumber(item.change_1d_pct)) {
+      const rounded = Math.round(item.change_1d_pct * 100) / 100;
+      valueText = formatSignedRegimePct(item.change_1d_pct);
+      tone = rounded > 0 ? "green" : rounded < 0 ? "red" : "muted";
+    } else {
+      valueText = formatRegimeIndexLast(item.last, false);
+      tone = "muted";
+    }
+
+    const tooltipParts = [
+      `${label} ${formatRegimeIndexLast(item.last, isVol)}`,
+    ];
+    if (isFiniteNumber(item.change_1d_pct)) {
+      tooltipParts.push(`1D ${formatSignedRegimePct(item.change_1d_pct)}`);
+    }
+    if (isFiniteNumber(item.change_5d_pct)) {
+      tooltipParts.push(`5D ${formatSignedRegimePct(item.change_5d_pct)}`);
+    }
+
+    chips.push({
+      symbol: symbol || label,
+      label,
+      valueText,
+      tone,
+      title: tooltipParts.join(" · "),
+    });
+  }
+
+  if (chips.length === 0) return null;
+
+  const regimeKey = resolveRegimeKey(regime.regime);
+  const meta = REGIME_BADGE_META[regimeKey];
+  const regimeLabel = regime.regime_label?.trim() || meta.label;
+  const note = regime.regime_note?.trim() || null;
+
+  return {
+    regimeKey,
+    regimeLabel,
+    variant: meta.variant,
+    note,
+    chips,
+  };
+}
+
+function formatOvernightRegimeMarkdownLine(
+  regime: api.MarketRegimeResponse | null | undefined,
+): string | null {
+  const tape = buildRegimeTapeView(regime);
+  if (!tape) return null;
+  const summary = tape.chips
+    .map((chip) => `${chip.label} ${chip.valueText}`)
+    .join(" · ");
+  return `**Overnight Macro Regime:** ${tape.regimeLabel} (${summary})`;
 }
 
 function parseCatalystAsOf(raw: string | null | undefined): Date | null {
@@ -1636,6 +1803,7 @@ export function buildMorningPacketMarkdown(
   now?: Date,
   activeMarket?: MarketId,
   catalysts?: CatalystLookupInput,
+  regime?: api.MarketRegimeResponse | null,
 ): string {
   const effectiveDate = now ?? new Date();
   const dateStamp = formatHktDateStamp(effectiveDate);
@@ -1672,6 +1840,11 @@ export function buildMorningPacketMarkdown(
     `**Triage:** ${grouped.action.length} Action / Review · ${grouped.watch.length} Watch Levels · ${grouped.ignore.length} Safe to Ignore`,
   );
   lines.push(metaParts.join(" · "));
+
+  const regimeLine = formatOvernightRegimeMarkdownLine(regime);
+  if (regimeLine) {
+    lines.push(regimeLine);
+  }
 
   const catalystChips = buildUpcomingCatalystChips(
     rows.map((row) => row.ticker),
@@ -1868,6 +2041,51 @@ export function CommuteBriefPanel({
   >(() => Object.fromEntries(commuteCatalystCache.entries()));
   const [catalystAsOf, setCatalystAsOf] = useState<Date | null>(
     () => commuteCatalystAsOf,
+  );
+
+  const [marketRegime, setMarketRegime] =
+    useState<api.MarketRegimeResponse | null>(() => getFreshCommuteRegimeCache());
+
+  useEffect(() => {
+    if (getFreshCommuteRegimeCache()) return;
+    if (
+      !("fetchMarketRegime" in api) ||
+      typeof api.fetchMarketRegime !== "function"
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let pending: Promise<api.MarketRegimeResponse> | undefined;
+    try {
+      pending = api.fetchMarketRegime();
+    } catch {
+      return;
+    }
+    if (!pending || typeof pending.then !== "function") return;
+
+    void pending
+      .then((res) => {
+        if (cancelled || !res || !Array.isArray(res.indices)) return;
+        if (res.indices.some((idx) => isFiniteNumber(idx?.last))) {
+          commuteRegimeCache = { data: res, fetchedAtMs: Date.now() };
+          setMarketRegime(res);
+        } else {
+          setMarketRegime(null);
+        }
+      })
+      .catch(() => {
+        /* non-blocking enhancement: omit regime tape cleanly on API error */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const regimeTape = useMemo(
+    () => buildRegimeTapeView(marketRegime),
+    [marketRegime],
   );
 
   useEffect(() => {
@@ -2099,6 +2317,28 @@ export function CommuteBriefPanel({
     return count;
   }, [rows, normalizedReviewed]);
 
+  const blitzPlan = useMemo(() => {
+    if (rows.length === 0) return null;
+    const actionRows = rows.filter((row) => row.bucket === "action");
+    const watchRows = rows.filter((row) => row.bucket === "watch");
+    const pool =
+      actionRows.length > 0
+        ? actionRows
+        : watchRows.length > 0
+          ? watchRows
+          : rows;
+    const unreviewed = pool.filter((row) => !normalizedReviewed.has(row.ticker));
+    const reviewed = pool.filter((row) => normalizedReviewed.has(row.ticker));
+    const queue = [...unreviewed, ...reviewed].map((row) => row.ticker);
+    if (queue.length === 0) return null;
+    return {
+      startTicker: queue[0],
+      queue,
+      unreviewedCount: unreviewed.length,
+      totalCount: pool.length,
+    };
+  }, [rows, normalizedReviewed]);
+
   const refreshTargets = useMemo(() => {
     const out: string[] = [];
     const seen = new Set<string>();
@@ -2159,6 +2399,7 @@ export function CommuteBriefPanel({
       packetDate,
       activeMarket,
       scopedCatalystMap,
+      marketRegime,
     );
     downloadMarkdownFile(filename, markdown);
     setPacketSaved(true);
@@ -2450,6 +2691,63 @@ export function CommuteBriefPanel({
         </div>
       </div>
 
+      {/* Compact Overnight Cross-Market Regime Tape (omitted when unavailable/empty) */}
+      {regimeTape ? (
+        <div
+          data-testid="commute-regime-tape"
+          aria-label="Overnight cross-market macro regime"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/20 px-4 py-2 sm:px-5"
+        >
+          <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
+            <Activity className="size-3 shrink-0" aria-hidden="true" />
+            <span>Overnight Macro</span>
+          </span>
+
+          <Pill
+            variant={regimeTape.variant}
+            data-testid="commute-regime-badge"
+            data-regime={regimeTape.regimeKey}
+            title={regimeTape.note ?? undefined}
+            className="shrink-0 normal-case px-2 py-0.5 text-[11px] font-semibold tracking-normal"
+          >
+            {regimeTape.regimeLabel}
+          </Pill>
+
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+            {regimeTape.chips.map((chip) => (
+              <span
+                key={chip.symbol}
+                data-testid={`commute-regime-chip-${chip.symbol}`}
+                data-regime-tone={chip.tone}
+                title={chip.title}
+                className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--al-outline)]/85 bg-[var(--al-surface-elevated)]/80 px-2 py-0.5 font-mono text-[11px] leading-4 tabular-nums"
+              >
+                <span className="font-medium text-[var(--al-on-surface-muted)]">
+                  {chip.label}
+                </span>{" "}
+                <span
+                  className={cn(
+                    "font-semibold",
+                    chip.tone === "muted" && "text-[var(--al-on-surface-muted)]",
+                  )}
+                  style={
+                    chip.tone === "green"
+                      ? { color: "var(--al-green-fg)" }
+                      : chip.tone === "red"
+                        ? { color: "var(--al-red-fg)" }
+                        : chip.tone === "amber"
+                          ? { color: "var(--al-amber-fg)" }
+                          : undefined
+                  }
+                >
+                  {chip.valueText}
+                </span>
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       {/* Compact Upcoming Event Radar (Earnings & Dividends, omitted when 0 events) */}
       {upcomingCatalysts.length > 0 ? (
         <div
@@ -2740,6 +3038,56 @@ export function CommuteBriefPanel({
       <div className="border-t border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/45 px-4 py-3 sm:px-5">
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {onQuickBrief && !isLoading && blitzPlan ? (
+              <button
+                type="button"
+                data-testid="commute-start-blitz-btn"
+                data-blitz-mode={
+                  blitzPlan.unreviewedCount > 0 ? "start" : "replay"
+                }
+                onClick={() =>
+                  onQuickBrief(blitzPlan.startTicker, blitzPlan.queue)
+                }
+                title={
+                  blitzPlan.unreviewedCount > 0
+                    ? `Launch 60s Blitz on ${blitzPlan.startTicker} (${blitzPlan.unreviewedCount} of ${blitzPlan.totalCount} left — press R to mark reviewed & advance)`
+                    : `Replay all ${blitzPlan.totalCount} Blitz setups starting on ${blitzPlan.startTicker}`
+                }
+                className={cn(
+                  "inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  blitzPlan.unreviewedCount > 0
+                    ? "al-gold-gradient"
+                    : "al-chip-btn text-[var(--al-on-surface)]",
+                )}
+                style={
+                  blitzPlan.unreviewedCount === 0
+                    ? {
+                        borderColor:
+                          "color-mix(in srgb, var(--al-gold) 50%, var(--al-outline))",
+                        backgroundColor:
+                          "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-card))",
+                        color: "var(--al-on-surface)",
+                      }
+                    : undefined
+                }
+              >
+                <Zap
+                  className="size-3.5 shrink-0"
+                  style={
+                    blitzPlan.unreviewedCount === 0
+                      ? { color: "var(--al-gold)" }
+                      : undefined
+                  }
+                  aria-hidden="true"
+                />
+                <span>
+                  {blitzPlan.unreviewedCount > 0
+                    ? `Start 60s Blitz (${blitzPlan.unreviewedCount} left)`
+                    : `Replay 60s Blitz (${blitzPlan.totalCount})`}
+                </span>
+              </button>
+            ) : null}
+
             <button
               type="button"
               onClick={() => void handleCopyBrief()}

@@ -36,9 +36,14 @@ import {
   addTradeJournalEntry,
   clearTradeJournal,
 } from "@/lib/trade-journal-store";
-import type { MarketCatalystItem, PerformanceReport } from "@/lib/api";
+import type {
+  MarketCatalystItem,
+  MarketRegimeResponse,
+  PerformanceReport,
+} from "@/lib/api";
 import {
   clearCommuteCatalystCache,
+  clearCommuteRegimeCache,
   resolveUpcomingDividendDate,
 } from "@/components/CommuteBriefPanel";
 import type { Signal, SignalCard } from "@/types/api";
@@ -76,6 +81,7 @@ vi.mock("@/lib/api", () => ({
   fetchPerformance: vi.fn(),
   fetchWatchlist: vi.fn(),
   fetchMarketCatalysts: vi.fn(),
+  fetchMarketRegime: vi.fn(),
   createBatch: vi.fn(),
 }));
 
@@ -218,12 +224,14 @@ beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   clearCommuteCatalystCache();
+  clearCommuteRegimeCache();
   clearTradeJournal();
   mockPush.mockReset();
 });
 
 afterEach(() => {
   cleanup();
+  clearCommuteRegimeCache();
   clearTradeJournal();
   vi.clearAllMocks();
 });
@@ -2799,6 +2807,459 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     });
     expect(
       screen.queryByTestId("commute-active-journal-link"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders Overnight Cross-Market Regime Tape with regime badge, directional chips, VIX thresholds, tooltips, 5-minute cache, Morning Packet (.md) line, and omits cleanly when unavailable", async () => {
+    const api = await import("@/lib/api");
+    const {
+      CommuteBriefPanel,
+      buildCommuteBriefRows,
+      buildMorningPacketMarkdown,
+      computeMarketSessions,
+    } = await import("@/components/CommuteBriefPanel");
+
+    async function readBlobText(blob: Blob): Promise<string> {
+      if (typeof blob.text === "function") {
+        return blob.text();
+      }
+      return new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () =>
+          reject(reader.error ?? new Error("FileReader failed"));
+        reader.readAsText(blob);
+      });
+    }
+
+    const cards: SignalCard[] = [
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("0700.HK", 1, "BULLISH", 4, { confidence: 0.9 }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+    ];
+
+    const riskOnRegime: MarketRegimeResponse = {
+      as_of: "2026-12-21T00:00:00Z",
+      regime: "risk_on",
+      regime_label: "Risk-On",
+      regime_note: "Broad US & HKEX index strength with calm volatility.",
+      vix_level: 17.4,
+      indices: [
+        {
+          symbol: "^GSPC",
+          label: "S&P 500",
+          market: "us",
+          last: 7301.33,
+          change_1d_pct: 1.46,
+          change_5d_pct: 3.33,
+        },
+        {
+          symbol: "^NDX",
+          label: "Nasdaq 100",
+          market: "us",
+          last: 21450.2,
+          change_1d_pct: 1.53,
+          change_5d_pct: 4.12,
+        },
+        {
+          symbol: "^HSI",
+          label: "Hang Seng",
+          market: "hk",
+          last: 23100.5,
+          change_1d_pct: 0.61,
+          change_5d_pct: 1.85,
+        },
+        {
+          symbol: "^VIX",
+          label: "VIX",
+          market: "vol",
+          last: 17.4,
+          change_1d_pct: -4.2,
+          change_5d_pct: -8.15,
+        },
+      ],
+    };
+
+    vi.mocked(api.fetchMarketRegime).mockResolvedValue(riskOnRegime);
+
+    let capturedBlob: Blob | null = null;
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        capturedBlob = obj as Blob;
+        return "blob:mock-regime-packet";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      const view = render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+
+      const tape = await screen.findByTestId("commute-regime-tape");
+      const badge = within(tape).getByTestId("commute-regime-badge");
+      expect(badge).toHaveTextContent("Risk-On");
+      expect(badge).toHaveAttribute("data-variant", "green");
+      expect(badge).toHaveAttribute("data-regime", "risk_on");
+
+      const spxChip = within(tape).getByTestId("commute-regime-chip-^GSPC");
+      expect(spxChip).toHaveTextContent("S&P 500 +1.46%");
+      expect(spxChip).toHaveAttribute("data-regime-tone", "green");
+      expect(spxChip).toHaveAttribute(
+        "title",
+        "S&P 500 7,301.33 · 1D +1.46% · 5D +3.33%",
+      );
+
+      const ndxChip = within(tape).getByTestId("commute-regime-chip-^NDX");
+      expect(ndxChip).toHaveTextContent("Nasdaq 100 +1.53%");
+      expect(ndxChip).toHaveAttribute("data-regime-tone", "green");
+      expect(ndxChip).toHaveAttribute(
+        "title",
+        "Nasdaq 100 21,450.20 · 1D +1.53% · 5D +4.12%",
+      );
+
+      const hsiChip = within(tape).getByTestId("commute-regime-chip-^HSI");
+      expect(hsiChip).toHaveTextContent("Hang Seng +0.61%");
+      expect(hsiChip).toHaveAttribute("data-regime-tone", "green");
+      expect(hsiChip).toHaveAttribute(
+        "title",
+        "Hang Seng 23,100.50 · 1D +0.61% · 5D +1.85%",
+      );
+
+      const vixChip = within(tape).getByTestId("commute-regime-chip-^VIX");
+      expect(vixChip).toHaveTextContent("VIX 17.4");
+      expect(vixChip).toHaveAttribute("data-regime-tone", "muted");
+      expect(vixChip).toHaveAttribute(
+        "title",
+        "VIX 17.4 · 1D -4.20% · 5D -8.15%",
+      );
+
+      // Morning Packet (.md) download from UI includes Overnight Macro Regime line
+      fireEvent.click(screen.getByTestId("commute-download-packet-btn"));
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      const downloadedMd = await readBlobText(capturedBlob!);
+      expect(downloadedMd).toContain(
+        "**Overnight Macro Regime:** Risk-On (S&P 500 +1.46% · Nasdaq 100 +1.53% · Hang Seng +0.61% · VIX 17.4)",
+      );
+
+      // Pure helper places Overnight Macro Regime right under HKT session header & stays backwards-compatible when omitted
+      const fixedDate = new Date("2026-12-21T02:15:00Z");
+      const briefRows = buildCommuteBriefRows(cards, "us");
+      const packetWithRegime = buildMorningPacketMarkdown(
+        briefRows,
+        computeMarketSessions(fixedDate),
+        "combined",
+        fixedDate,
+        "us",
+        undefined,
+        riskOnRegime,
+      );
+      const packetLines = packetWithRegime.split("\n");
+      const sessionLineIdx = packetLines.findIndex((line) =>
+        line.startsWith("**Sessions:**"),
+      );
+      expect(sessionLineIdx).toBeGreaterThan(-1);
+      expect(packetLines[sessionLineIdx + 1]).toBe(
+        "**Overnight Macro Regime:** Risk-On (S&P 500 +1.46% · Nasdaq 100 +1.53% · Hang Seng +0.61% · VIX 17.4)",
+      );
+
+      const packetWithoutRegime = buildMorningPacketMarkdown(
+        briefRows,
+        computeMarketSessions(fixedDate),
+        "combined",
+        fixedDate,
+        "us",
+      );
+      expect(packetWithoutRegime).not.toContain("**Overnight Macro Regime:**");
+
+      // 5-minute module cache avoids re-fetching on remount
+      const callsBeforeRemount = vi.mocked(api.fetchMarketRegime).mock.calls
+        .length;
+      view.unmount();
+      const cachedView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" />,
+      );
+      expect(screen.getByTestId("commute-regime-tape")).toBeInTheDocument();
+      expect(vi.mocked(api.fetchMarketRegime).mock.calls.length).toBe(
+        callsBeforeRemount,
+      );
+      cachedView.unmount();
+
+      // Cautious regime + VIX >= 20 turns amber; Risk-Off + negative index + VIX >= 25 turns crimson
+      clearCommuteRegimeCache();
+      vi.mocked(api.fetchMarketRegime).mockResolvedValue({
+        as_of: "2026-12-21T00:00:00Z",
+        regime: "cautious",
+        regime_label: "Cautious",
+        regime_note: "Elevated implied volatility.",
+        vix_level: 22.3,
+        indices: [
+          {
+            symbol: "^GSPC",
+            label: "S&P 500",
+            market: "us",
+            last: 7180.0,
+            change_1d_pct: -0.45,
+            change_5d_pct: -1.1,
+          },
+          {
+            symbol: "^VIX",
+            label: "VIX",
+            market: "vol",
+            last: 22.3,
+            change_1d_pct: 6.1,
+            change_5d_pct: 14.5,
+          },
+        ],
+      });
+      const cautiousView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" />,
+      );
+      const cautiousTape = await screen.findByTestId("commute-regime-tape");
+      expect(
+        within(cautiousTape).getByTestId("commute-regime-badge"),
+      ).toHaveAttribute("data-variant", "amber");
+      expect(
+        within(cautiousTape).getByTestId("commute-regime-chip-^GSPC"),
+      ).toHaveTextContent("S&P 500 -0.45%");
+      expect(
+        within(cautiousTape).getByTestId("commute-regime-chip-^GSPC"),
+      ).toHaveAttribute("data-regime-tone", "red");
+      expect(
+        within(cautiousTape).getByTestId("commute-regime-chip-^VIX"),
+      ).toHaveAttribute("data-regime-tone", "amber");
+      cautiousView.unmount();
+
+      clearCommuteRegimeCache();
+      vi.mocked(api.fetchMarketRegime).mockResolvedValue({
+        as_of: "2026-12-21T00:00:00Z",
+        regime: "risk_off",
+        regime_label: "Risk-Off",
+        regime_note: "Volatility spike across US equities.",
+        vix_level: 27.8,
+        indices: [
+          {
+            symbol: "^VIX",
+            label: "VIX",
+            market: "vol",
+            last: 27.8,
+            change_1d_pct: 15.2,
+            change_5d_pct: 28.4,
+          },
+        ],
+      });
+      const riskOffView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" />,
+      );
+      const riskOffTape = await screen.findByTestId("commute-regime-tape");
+      expect(
+        within(riskOffTape).getByTestId("commute-regime-badge"),
+      ).toHaveAttribute("data-variant", "red");
+      expect(
+        within(riskOffTape).getByTestId("commute-regime-chip-^VIX"),
+      ).toHaveAttribute("data-regime-tone", "red");
+      riskOffView.unmount();
+
+      // Unavailable / empty indices or API failure omit commute-regime-tape cleanly
+      clearCommuteRegimeCache();
+      const callsBeforeEmpty = vi.mocked(api.fetchMarketRegime).mock.calls
+        .length;
+      vi.mocked(api.fetchMarketRegime).mockResolvedValue({
+        as_of: "2026-12-21T00:00:00Z",
+        regime: "neutral",
+        regime_label: "Neutral",
+        regime_note: "",
+        vix_level: null,
+        indices: [
+          {
+            symbol: "^GSPC",
+            label: "S&P 500",
+            market: "us",
+            last: null,
+            change_1d_pct: null,
+            change_5d_pct: null,
+          },
+        ],
+      });
+      const emptyView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" />,
+      );
+      await waitFor(() => {
+        expect(api.fetchMarketRegime).toHaveBeenCalledTimes(
+          callsBeforeEmpty + 1,
+        );
+      });
+      expect(
+        screen.queryByTestId("commute-regime-tape"),
+      ).not.toBeInTheDocument();
+      emptyView.unmount();
+
+      clearCommuteRegimeCache();
+      vi.mocked(api.fetchMarketRegime).mockRejectedValue(
+        new Error("Regime service offline"),
+      );
+      render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+      await waitFor(() => {
+        expect(api.fetchMarketRegime).toHaveBeenCalledTimes(
+          callsBeforeEmpty + 2,
+        );
+      });
+      expect(
+        screen.queryByTestId("commute-regime-tape"),
+      ).not.toBeInTheDocument();
+    } finally {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
+
+  it("launches 1-click Start 60s Blitz starting on the first unreviewed actionable setup, updates to Replay 60s Blitz once complete, falls back to Watch rows, and omits cleanly when unavailable", async () => {
+    const api = await import("@/lib/api");
+    const { CommuteBriefPanel } = await import(
+      "@/components/CommuteBriefPanel"
+    );
+
+    const cards: SignalCard[] = [
+      // Action / Review (US): NVDA (2B/1H/1S, 84% evidence)
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("NVDA", 3, "NEUTRAL", 3, { confidence: 0.82 }),
+      makeCard("NVDA", 4, "BEARISH", 3, { confidence: 0.8 }),
+      // Action / Review (HKEX): 0700.HK (3B/1H/0S, 87% evidence)
+      makeCard("0700.HK", 1, "BULLISH", 4, { confidence: 0.9 }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("0700.HK", 3, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("0700.HK", 4, "NEUTRAL", 3, { confidence: 0.82 }),
+      // Watch Levels (US): LLY (split 2B/2S)
+      makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("LLY", 2, "BULLISH", 3, { confidence: 0.82 }),
+      makeCard("LLY", 3, "BEARISH", 4, { confidence: 0.84 }),
+      makeCard("LLY", 4, "BEARISH", 3, { confidence: 0.82 }),
+      // Safe to Ignore (US): AAPL (all neutral)
+      makeCard("AAPL", 1, "NEUTRAL", 2, { confidence: 0.8 }),
+      makeCard("AAPL", 2, "NEUTRAL", 2, { confidence: 0.8 }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 80,
+    });
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(undefined as never);
+
+    const { default: HomePage } = await import("@/app/page");
+    const homeView = renderHomePage(<HomePage />);
+
+    const briefSection = await screen.findByRole("region", {
+      name: /60-second commute brief/i,
+    });
+    await within(briefSection).findByTestId("commute-row-NVDA");
+
+    // 1. Shows Start 60s Blitz (2 left) for the 2 actionable setups (NVDA, 0700.HK)
+    const blitzBtn = within(briefSection).getByTestId(
+      "commute-start-blitz-btn",
+    );
+    expect(blitzBtn).toHaveTextContent("Start 60s Blitz (2 left)");
+    expect(blitzBtn).toHaveAttribute("data-blitz-mode", "start");
+
+    // Clicking opens InstantThesisPulseModal on first unreviewed actionable ticker (NVDA) with 2-stock action queue
+    fireEvent.click(blitzBtn);
+    const drawer = screen.getByTestId("instant-brief-drawer");
+    expect(
+      within(drawer).getByRole("heading", { name: "NVDA" }),
+    ).toBeInTheDocument();
+    expect(within(drawer).getByTestId("instant-brief-stepper")).toHaveTextContent(
+      "1 / 2",
+    );
+
+    // Tap R -> marks NVDA reviewed and advances to 0700.HK; closing shows Start 60s Blitz (1 left)
+    fireEvent.keyDown(document, { key: "r" });
+    expect(
+      within(drawer).getByRole("heading", { name: "0700.HK" }),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+
+    expect(blitzBtn).toHaveTextContent("Start 60s Blitz (1 left)");
+    expect(blitzBtn).toHaveAttribute("data-blitz-mode", "start");
+
+    // Clicking again starts directly on the first unreviewed actionable ticker (0700.HK) with full 2-stock queue
+    fireEvent.click(blitzBtn);
+    const resumedDrawer = screen.getByTestId("instant-brief-drawer");
+    expect(
+      within(resumedDrawer).getByRole("heading", { name: "0700.HK" }),
+    ).toBeInTheDocument();
+    expect(
+      within(resumedDrawer).getByTestId("instant-brief-stepper"),
+    ).toHaveTextContent("1 / 2");
+
+    // Mark 0700.HK reviewed -> both actionable setups reviewed today -> Replay 60s Blitz (2)
+    fireEvent.keyDown(document, { key: "r" });
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(blitzBtn).toHaveTextContent("Replay 60s Blitz (2)");
+    expect(blitzBtn).toHaveAttribute("data-blitz-mode", "replay");
+
+    // Clicking Replay 60s Blitz (2) reopens the full 2-stock action queue from NVDA
+    fireEvent.click(blitzBtn);
+    const replayDrawer = screen.getByTestId("instant-brief-drawer");
+    expect(
+      within(replayDrawer).getByRole("heading", { name: "NVDA" }),
+    ).toBeInTheDocument();
+    expect(
+      within(replayDrawer).getByTestId("instant-brief-stepper"),
+    ).toHaveTextContent("1 / 2");
+    fireEvent.keyDown(document, { key: "Escape" });
+    homeView.unmount();
+
+    // 2. Fallback to Watch rows when 0 Action rows exist (unreviewed first, then remaining)
+    const watchOnlyCards: SignalCard[] = [
+      makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("LLY", 2, "BEARISH", 4, { confidence: 0.84 }),
+      makeCard("AMD", 1, "BULLISH", 3, { confidence: 0.68 }),
+      makeCard("AMD", 2, "BULLISH", 3, { confidence: 0.68 }),
+    ];
+    const onQuickBriefMock = vi.fn();
+    const watchView = render(
+      <CommuteBriefPanel
+        cards={watchOnlyCards}
+        activeMarket="us"
+        reviewedTickers={new Set(["LLY"])}
+        onQuickBrief={onQuickBriefMock}
+      />,
+    );
+    const watchBlitzBtn = screen.getByTestId("commute-start-blitz-btn");
+    expect(watchBlitzBtn).toHaveTextContent("Start 60s Blitz (1 left)");
+    fireEvent.click(watchBlitzBtn);
+    expect(onQuickBriefMock).toHaveBeenCalledWith("AMD", ["AMD", "LLY"]);
+    watchView.unmount();
+
+    // 3. Omitted cleanly when onQuickBrief is absent OR 0 rows exist in scope
+    const noHandlerView = render(
+      <CommuteBriefPanel cards={cards} activeMarket="us" />,
+    );
+    expect(
+      screen.queryByTestId("commute-start-blitz-btn"),
+    ).not.toBeInTheDocument();
+    noHandlerView.unmount();
+
+    render(
+      <CommuteBriefPanel
+        cards={[]}
+        activeMarket="us"
+        onQuickBrief={onQuickBriefMock}
+      />,
+    );
+    expect(
+      screen.queryByTestId("commute-start-blitz-btn"),
     ).not.toBeInTheDocument();
   });
 });
