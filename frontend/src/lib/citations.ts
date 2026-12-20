@@ -257,10 +257,36 @@ function normalizeRippleDirection(
   return "neutral";
 }
 
+function trimUnbalancedTrailingCloseParens(text: string): string {
+  let result = text.trim();
+  const countChar = (str: string, ch: string) => {
+    let count = 0;
+    for (let i = 0; i < str.length; i += 1) {
+      if (str[i] === ch) count += 1;
+    }
+    return count;
+  };
+  const openCount = countChar(result, "(");
+  let closeCount = countChar(result, ")");
+  while (closeCount > openCount) {
+    if (result.endsWith(")")) {
+      result = result.slice(0, -1).trimEnd();
+      closeCount -= 1;
+    } else if (/\)[.,;:!?。，；：！？]$/.test(result)) {
+      result = `${result.slice(0, -2).trimEnd()}${result.slice(-1)}`;
+      closeCount -= 1;
+    } else {
+      break;
+    }
+  }
+  return result;
+}
+
 /**
  * Clean and normalize a supply-chain ripple entry so legacy persisted cards
  * never split multi-word entities (`SK` + `Hynix` -> `SK Hynix`), duplicate
- * directional arrows (`▼`), or leak raw `[SOURCE: ...]` / markdown markup.
+ * directional arrows (`▼`), leak raw `[SOURCE: ...]` / markdown markup, or
+ * keep stray leading slashes (`relies on /AMD`) / dangling unbalanced `)`.
  */
 export function normalizeSupplyChainRipple(
   item: SupplyChainRippleInput,
@@ -291,9 +317,12 @@ export function normalizeSupplyChainRipple(
   reason = reason
     .replace(/\s*[▼▲◆]+\s*/g, " ")
     .replace(/^[\s—–\-:·•|]+/, "")
+    .replace(/(^|\s)\/(?=[A-Za-z]|\d{4}\.HK\b)/g, "$1")
     .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
     .replace(/\s{2,}/g, " ")
     .trim();
+
+  reason = trimUnbalancedTrailingCloseParens(reason);
 
   return {
     ticker,

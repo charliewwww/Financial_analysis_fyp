@@ -27,11 +27,15 @@ import {
 } from "@/components/TradeDisciplinePlanner";
 import * as api from "@/lib/api";
 import {
+  LEVEL_ALERTS_CHANGE_EVENT,
   LEVEL_ALERTS_STORAGE_KEY,
   armTickerPlanAlerts,
   clearAllLevelAlerts,
   evaluateLevelAlerts,
   removeLevelAlert,
+  upsertSingleLevelAlert,
+  type LevelAlertDirection,
+  type LevelAlertKind,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 
@@ -314,6 +318,218 @@ describe("evaluateLevelAlerts & level-alerts-store", () => {
     expect(stopHit.triggeredCount).toBe(2);
     expect(stopHit.items.every((item) => !item.quoteDiverged)).toBe(true);
     expect(stopHit.items.find((item) => item.kind === "stop")?.status).toBe("triggered");
+  });
+
+  it("upserts single scale-out alerts via upsertSingleLevelAlert without clobbering ticker entry/stop/target rules, fires LEVEL_ALERTS_CHANGE_EVENT, rejects invalid inputs, and formats cleanly in buildLevelAlertsChecklistMarkdown", () => {
+    // Seed standard plan alerts for NVDA first
+    armTickerPlanAlerts({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      entryPrice: 195,
+      entryLabel: "Entry (20d SMA)",
+      stopPrice: 190,
+      targetPrice: 220,
+      armedSpot: 200,
+    });
+
+    const onAlertsChange = vi.fn();
+    window.addEventListener(LEVEL_ALERTS_CHANGE_EVENT, onAlertsChange);
+
+    try {
+      // 1. Create NVDA:target-2r without removing entry/stop/target
+      const created2r = upsertSingleLevelAlert({
+        id: "NVDA:target-2r",
+        ticker: " nvda ",
+        kind: "target",
+        label: "2R Core trim",
+        price: 220.456,
+        direction: "above",
+        currencyPrefix: "$",
+        armedSpot: 200,
+      });
+
+      expect(created2r).toMatchObject({
+        id: "NVDA:target-2r",
+        ticker: "NVDA",
+        kind: "target",
+        label: "2R Core trim",
+        price: 220.46,
+        direction: "above",
+        currencyPrefix: "$",
+        armedSpot: 200,
+      });
+      expect(onAlertsChange).toHaveBeenCalledTimes(1);
+
+      let stored = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+      ) as LevelAlertRule[];
+      expect(stored).toHaveLength(4);
+      expect(stored[0]?.id).toBe("NVDA:target-2r");
+      expect(stored.map((r) => r.id)).toEqual([
+        "NVDA:target-2r",
+        "NVDA:entry",
+        "NVDA:stop",
+        "NVDA:target",
+      ]);
+
+      // 2. Replace NVDA:target-2r by id (no duplicates, keeps sibling rules) + add NVDA:target-3r + 0700.HK:target-1r
+      const updated2r = upsertSingleLevelAlert({
+        id: "NVDA:target-2r",
+        ticker: "NVDA",
+        kind: "target",
+        label: "2R Core trim",
+        price: 225,
+        direction: "above",
+        currencyPrefix: "$",
+        armedSpot: 200,
+      });
+      expect(updated2r?.price).toBe(225);
+
+      const created3r = upsertSingleLevelAlert({
+        id: "NVDA:target-3r",
+        ticker: "NVDA",
+        kind: "target",
+        label: "3R Runner",
+        price: 230,
+        direction: "above",
+        armedSpot: 200,
+      });
+      expect(created3r?.currencyPrefix).toBe("$");
+
+      const createdHk1r = upsertSingleLevelAlert({
+        id: "0700.HK:target-1r",
+        ticker: "0700.hk",
+        kind: "target",
+        label: "1R Move stop to BE",
+        price: 545,
+        direction: "above",
+        armedSpot: 520,
+      });
+      expect(createdHk1r).toMatchObject({
+        id: "0700.HK:target-1r",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        price: 545,
+      });
+      expect(onAlertsChange).toHaveBeenCalledTimes(4);
+
+      stored = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+      ) as LevelAlertRule[];
+      expect(stored).toHaveLength(6);
+      expect(stored.filter((r) => r.id === "NVDA:target-2r")).toHaveLength(1);
+      expect(stored.find((r) => r.id === "NVDA:target-2r")?.price).toBe(225);
+      expect(stored.some((r) => r.id === "NVDA:entry")).toBe(true);
+      expect(stored.some((r) => r.id === "NVDA:stop")).toBe(true);
+      expect(stored.some((r) => r.id === "NVDA:target")).toBe(true);
+
+      // 3. Invalid inputs return null and neither mutate storage nor fire change event
+      expect(
+        upsertSingleLevelAlert({
+          id: "   ",
+          ticker: "NVDA",
+          kind: "target",
+          label: "2R Core trim",
+          price: 220,
+          direction: "above",
+        }),
+      ).toBeNull();
+      expect(
+        upsertSingleLevelAlert({
+          id: "NVDA:bad-ticker",
+          ticker: "   ",
+          kind: "target",
+          label: "2R Core trim",
+          price: 220,
+          direction: "above",
+        }),
+      ).toBeNull();
+      expect(
+        upsertSingleLevelAlert({
+          id: "NVDA:bad-kind",
+          ticker: "NVDA",
+          kind: "invalid" as LevelAlertKind,
+          label: "2R Core trim",
+          price: 220,
+          direction: "above",
+        }),
+      ).toBeNull();
+      expect(
+        upsertSingleLevelAlert({
+          id: "NVDA:bad-dir",
+          ticker: "NVDA",
+          kind: "target",
+          label: "2R Core trim",
+          price: 220,
+          direction: "sideways" as LevelAlertDirection,
+        }),
+      ).toBeNull();
+      expect(
+        upsertSingleLevelAlert({
+          id: "NVDA:zero-price",
+          ticker: "NVDA",
+          kind: "target",
+          label: "2R Core trim",
+          price: 0,
+          direction: "above",
+        }),
+      ).toBeNull();
+      expect(
+        upsertSingleLevelAlert({
+          id: "NVDA:neg-price",
+          ticker: "NVDA",
+          kind: "target",
+          label: "2R Core trim",
+          price: -12,
+          direction: "above",
+        }),
+      ).toBeNull();
+      expect(
+        upsertSingleLevelAlert({
+          id: "NVDA:nan-price",
+          ticker: "NVDA",
+          kind: "target",
+          label: "2R Core trim",
+          price: Number.NaN,
+          direction: "above",
+        }),
+      ).toBeNull();
+      expect(
+        upsertSingleLevelAlert({
+          id: "NVDA:tiny-price",
+          ticker: "NVDA",
+          kind: "target",
+          label: "2R Core trim",
+          price: 0.001,
+          direction: "above",
+        }),
+      ).toBeNull();
+      expect(onAlertsChange).toHaveBeenCalledTimes(4);
+
+      // 4. Scale-out rungs evaluate & render cleanly in broker-ready Markdown checklist
+      const evaluated = evaluateLevelAlerts(
+        stored,
+        new Map([
+          ["NVDA", 200],
+          ["0700.HK", 520],
+        ]),
+      );
+      const md = buildLevelAlertsChecklistMarkdown(evaluated);
+      expect(md).toContain(
+        "# MarketPulse Armed Price Level Alerts (6 active · 0 triggered)",
+      );
+      expect(md).toContain(
+        "| NVDA | 2R Core trim | >= $225.00 | $200.00 | Armed (+12.5%) |",
+      );
+      expect(md).toContain(
+        "| NVDA | 3R Runner | >= $230.00 | $200.00 | Armed (+15.0%) |",
+      );
+      expect(md).toContain(
+        "| 0700.HK | 1R Move stop to BE | >= HK$545.00 | HK$520.00 | Armed (+4.8%) |",
+      );
+    } finally {
+      window.removeEventListener(LEVEL_ALERTS_CHANGE_EVENT, onAlertsChange);
+    }
   });
 });
 
@@ -1043,5 +1259,51 @@ describe("MobileNav commuter Level Alerts access", () => {
         delete (navigator as { clipboard?: unknown }).clipboard;
       }
     }
+  });
+
+  it("syncs 1-click Profit Ladder scale-out rung alerts live across TradeDisciplinePlanner, AppNav nav-alerts-bell, and MobileNav", () => {
+    render(
+      <div>
+        <AppNav />
+        <MobileNav />
+        <TradeDisciplinePlanner
+          ticker="NVDA"
+          currencyPrefix="$"
+          spot={200}
+          sma20={195}
+          sma50={192}
+          support={190}
+          resistance={220}
+          rsi14={54.2}
+          consensusSignal="BULLISH"
+          evidenceScorePct={88}
+        />
+      </div>,
+    );
+
+    const arm2rBtn = screen.getByTestId("planner-r-ladder-arm-2r");
+    expect(arm2rBtn).toHaveTextContent("Arm");
+    expect(screen.queryByTestId("nav-alerts-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mobile-nav-alerts-badge")).not.toBeInTheDocument();
+
+    // Arm 2R scale-out target -> AppNav bell & MobileNav badges both jump to 1 live
+    fireEvent.click(arm2rBtn);
+    expect(arm2rBtn).toHaveTextContent("✓ Armed");
+    expect(screen.getByTestId("nav-alerts-badge")).toHaveTextContent("1");
+    expect(screen.getByTestId("mobile-nav-alerts-badge")).toHaveTextContent("1");
+
+    // Open AppNav popover and verify row + live dismiss syncs TradeDisciplinePlanner back to Arm
+    fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+    const popover = screen.getByTestId("nav-alerts-popover");
+    const row2r = within(popover).getByTestId("nav-alert-row-NVDA:target-2r");
+    expect(row2r).toHaveTextContent("NVDA");
+    expect(row2r).toHaveTextContent("≥ $220.00");
+    expect(row2r).toHaveTextContent("2R Core trim");
+
+    fireEvent.click(within(popover).getByTestId("nav-alert-dismiss-NVDA:target-2r"));
+    expect(screen.queryByTestId("nav-alerts-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mobile-nav-alerts-badge")).not.toBeInTheDocument();
+    expect(arm2rBtn).toHaveTextContent("Arm");
+    expect(arm2rBtn).toHaveAttribute("aria-pressed", "false");
   });
 });

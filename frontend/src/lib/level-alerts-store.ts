@@ -45,6 +45,17 @@ export interface ArmTickerPlanAlertsInput {
   armedSpot?: number | null;
 }
 
+export interface UpsertSingleLevelAlertInput {
+  id: string;
+  ticker: string;
+  kind: LevelAlertKind;
+  label: string;
+  price: number;
+  direction: LevelAlertDirection;
+  currencyPrefix?: string;
+  armedSpot?: number | null;
+}
+
 const APPROACHING_THRESHOLD_PCT = 2.0;
 const QUOTE_DIVERGENCE_THRESHOLD = 0.2;
 const FLOAT_EPSILON = 1e-9;
@@ -376,6 +387,66 @@ export function armTickerPlanAlerts(
   const remaining = existing.filter((rule) => normalizeTicker(rule.ticker) !== sym);
   writeStoredAlerts([...nextForTicker, ...remaining]);
   return nextForTicker;
+}
+
+/**
+ * Upserts a single price-level alert rule matched by its deterministic `id`
+ * without removing other alerts on the same ticker (such as entry, stop, target,
+ * or sibling scale-out rungs). Prepends the new/updated rule, persists to
+ * localStorage, and dispatches LEVEL_ALERTS_CHANGE_EVENT.
+ */
+export function upsertSingleLevelAlert(
+  input: UpsertSingleLevelAlertInput,
+): LevelAlertRule | null {
+  if (typeof window === "undefined") return null;
+  if (!input || typeof input !== "object") return null;
+
+  const id = typeof input.id === "string" ? input.id.trim() : "";
+  const ticker =
+    typeof input.ticker === "string" ? normalizeTicker(input.ticker) : "";
+
+  if (
+    !id ||
+    !ticker ||
+    !isLevelAlertKind(input.kind) ||
+    !isLevelAlertDirection(input.direction) ||
+    !isPositiveFinite(input.price)
+  ) {
+    return null;
+  }
+
+  const price = round2(input.price);
+  if (!(price > 0)) return null;
+
+  const currencyPrefix = normalizeCurrencyPrefix(input.currencyPrefix, ticker);
+  const label =
+    typeof input.label === "string" && input.label.trim()
+      ? input.label.trim()
+      : DEFAULT_KIND_LABEL[input.kind];
+  const roundedArmedSpot = isPositiveFinite(input.armedSpot)
+    ? round2(input.armedSpot)
+    : undefined;
+  const armedSpot =
+    roundedArmedSpot != null && roundedArmedSpot > 0
+      ? roundedArmedSpot
+      : undefined;
+
+  const rule: LevelAlertRule = {
+    id,
+    ticker,
+    kind: input.kind,
+    label,
+    price,
+    direction: input.direction,
+    currencyPrefix,
+    createdAt: new Date().toISOString(),
+    ...(armedSpot != null ? { armedSpot } : {}),
+  };
+
+  const existing = readStoredAlerts();
+  const remaining = existing.filter((item) => item.id !== id);
+  writeStoredAlerts([rule, ...remaining]);
+  return rule;
 }
 
 export function removeLevelAlert(id: string): void {

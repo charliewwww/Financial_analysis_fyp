@@ -119,7 +119,7 @@ const COMPARISON_ROWS: readonly ComparisonRow[] = [
     manual: "Ad-hoc spreadsheets",
     genericAi: "None",
     terminal: "Manual risk sheet",
-    marketPulse: "4-Point Flight Check · R:R",
+    marketPulse: "4-Pt Flight Check · 1R/2R/3R",
   },
   {
     capability: "HKEX Board-Lot Sizer & Overnight Heat Guard",
@@ -140,7 +140,7 @@ const COMPARISON_ROWS: readonly ComparisonRow[] = [
     manual: "3+ hrs per stock",
     genericAi: "Unstructured prose",
     terminal: "Assemble manually",
-    marketPulse: "Stage-2 PDF / MD + Audit",
+    marketPulse: "Stage-2 + 12/12 MD & PDF",
   },
   {
     capability: "Typical Monthly Cost",
@@ -153,17 +153,17 @@ const COMPARISON_ROWS: readonly ComparisonRow[] = [
 ];
 
 const STARTER_FEATURES: readonly string[] = [
-  "Core 4-desk Stage-1 runs via Local Ollama (91% zero-API-key audited evidence on 0700.HK) or BYO Gemini key",
-  "3-stock Commute Brief with 1ms startup pre-warmed Macro Regime & Catalysts",
-  "Pre-Trade 4-Point Flight Check (Stop · R:R · Earnings · Macro) & Position Sizer",
-  "Full Track Record transparency",
+  "Core 4-desk runs via Local Ollama ($0.00 Quad-Flagship: MSFT 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88%, 24/24 claims) or BYO key",
+  "3-stock Commute Brief with 1ms Macro Regime, Live Overnight 1D % Gap Alerts & Gaps ≥3% Filter",
+  "Pre-Trade 4-Point Flight Check, 1R / 2R / 3R Scale-Out Profit Ladder & Position Sizer",
+  "Full Track Record transparency & 12/12 Full-App Structured Markdown + Print / PDF Parity",
 ];
 
 const PRO_FEATURES: readonly string[] = [
-  "Unlimited 60-Second US+HKEX Commute Briefs, 1ms Macro Regime Tape & Print Sheet",
-  "On-Demand Stage-2 Institutional Dossiers, 1-Click Ask Desk Specialist Challenges & Audit Proof",
-  "Pre-Trade 4-Point Flight Check, Unified HK$/US$ Cross-Border FX Exposure Lens & Trade Journal",
-  "Live Earnings Event-Risk Guard, Overnight Gap Stress Test & 1-Click PDF/MD Exports",
+  "Unlimited 60-Second US+HKEX Commute Briefs, Live Overnight 1D % Gap Alerts & Gaps ≥3% Filter",
+  "Stage-2 Institutional Dossiers, 1-Click Ask Desk Challenges & 12/12 Full-App Markdown + Print / PDF Parity",
+  "Pre-Trade 4-Point Flight Check, 1R / 2R / 3R Scale-Out Profit Ladder + 1-Click Armed Scale-Out Alerts",
+  "Live Earnings Event-Risk Guard, Unified HK$/US$ FX Exposure Lens, Gap Stress Test & Trade Journal",
   "Managed Cloud Inference Credits (zero API setup)",
 ];
 
@@ -187,20 +187,20 @@ interface HkUsCapability {
 const HK_US_EDGE_CAPABILITIES: readonly HkUsCapability[] = [
   {
     id: "hkex-board-lots",
-    metricBadge: "100–1,000 sh/lot · 4-Pt",
+    metricBadge: "100–1,000 sh/lot · 1R/2R/3R",
     title: "Authentic HKEX Board-Lot Sizing",
     proof:
-      "Auto-rounds 0700.HK (100 sh/lot), 1299.HK (200), and 0005.HK (400) with a Pre-Trade 4-Point Flight Check (Stop · R:R · Earnings · Macro) & Dossier-to-Sizer jump.",
+      "Auto-rounds 0700.HK (100 sh/lot), 1299.HK (200), and 0005.HK (400) with Pre-Trade 4-Point Flight Check (Stop · R:R · Earnings · Macro), 1R / 2R / 3R Scale-Out Profit Ladder & 1-Click Armed Scale-Out Alerts.",
     ctaText: "Try on 0700.HK",
     href: "/tickers?ticker=0700.HK",
     icon: Layers,
   },
   {
     id: "commute-brief",
-    metricBadge: "08:15 HKT · 1ms Warm",
+    metricBadge: "08:15 HKT · Gaps ≥3%",
     title: "Unified 08:15 HKT US + HKEX Commute Brief",
     proof:
-      "1ms startup pre-warmed Macro Regime & Catalysts frame overnight US moves and pre-open HKEX setups in 60s with J/K/I/R blitz, Print Sheet & cross-app sync.",
+      "1ms startup pre-warmed Macro Regime & Catalysts with Live Overnight 1D % Gap Alerts, Gaps ≥3% Filter, J/K/I/R blitz & 12/12 Full-App Structured Markdown + Print / PDF Parity.",
     ctaText: "Open Commute Brief",
     href: "/",
     icon: Sunrise,
@@ -220,7 +220,7 @@ const HK_US_EDGE_CAPABILITIES: readonly HkUsCapability[] = [
     metricBadge: "≤ 5.0% · HK$/US$ FX",
     title: "Sleep-Well Heat Budget & 1-Click Level Alerts",
     proof:
-      "Portfolio Ticket Allocator with Unified HK$/US$ Cross-Border FX Exposure Lens, 5% Sleep-Well ceiling auto-scaling, -3%/-5% Overnight Gap Stress Test & 1-click Arm Sized Stops.",
+      "Portfolio Allocator with Unified HK$/US$ Cross-Border FX Exposure Lens, 5% Sleep-Well ceiling auto-scaling, -3%/-5% Overnight Gap Stress Test, 1-Click Arm Sized Stops & Armed Scale-Out Alerts.",
     ctaText: "Inspect Watchlist Risk",
     href: "/list",
     icon: BellRing,
@@ -230,17 +230,17 @@ const HK_US_EDGE_CAPABILITIES: readonly HkUsCapability[] = [
     metricBadge: "HK$/US$ P&L · CSV",
     title: "Personal Trade Journal & Live P&L Coach",
     proof:
-      "1-click plan logging from /tickers & /list, Unified HK$/US$ Cross-Border FX Exposure Lens with live unrealized P&L, defined-stop discipline score, post-trade lessons & RFC-4180 CSV export.",
+      "1-click plan logging from /tickers & /list, Unified HK$/US$ Cross-Border FX Exposure Lens with live unrealized P&L, R-multiples, defined-stop discipline score & RFC-4180 CSV export.",
     ctaText: "Open Trade Journal",
     href: "/profile#trade-journal",
     icon: ClipboardCheck,
   },
   {
     id: "local-ollama-audit",
-    metricBadge: "$0.00 · 91% Evid.",
+    metricBadge: "$0.00 · 24/24 Claims",
     title: "Local $0.00 Ollama + Auditable CSV/JSON Proof",
     proof:
-      "Live local qwen3.5:9b ($0.00/board) pulling bilingual HK + global publishers — verified at 91% Zero-API-Key Audited Evidence on 0700.HK (6/6 100% HK$ claims) + 5d CSV/JSON exports.",
+      "Live local qwen3.5:9b ($0.00/board) pulling bilingual HK + global publishers — Quad-Flagship proof: MSFT 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88% (24/24 100% verified claims; 91% Zero-API-Key Audited Evidence on 0700.HK) + CSV/JSON exports.",
     ctaText: "Verify Track Record",
     href: "/performance",
     icon: Cpu,
@@ -372,6 +372,7 @@ function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
     "## Verified Proof & Live Track Record",
     `- **Zero-Lookahead 32-Cell US+HKEX Eval:** ${VERIFIED_EVAL_BASELINE.directionalHitPct} directional hit rate (p = 0.0139) · ${VERIFIED_EVAL_BASELINE.lookaheadLeaks} lookahead leaks`,
     `- **Filing Provenance & Compression:** ${VERIFIED_EVAL_BASELINE.citationGroundingPct} PageIndex SEC/HKEX citation grounding · ${VERIFIED_EVAL_BASELINE.compression} research compression`,
+    "- **Quad-Flagship Zero-Key `$0.00` Live Proof Record:** `MSFT 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88%` — **24/24 (100%) verified claims at `$0.00` marginal API cost**",
   ];
 
   if (input.liveDirectional) {
@@ -385,12 +386,12 @@ function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
   lines.push(
     "",
     "## Core HK & US Investor Capabilities",
-    "- **60-Second Commute Brief & 1ms Startup Pre-Warmed Macro Regime & Catalysts:** Unified 08:15 HKT US + HKEX Action / Watch / Ignore triage with 1ms pre-warmed Overnight Macro Regime & Catalysts, J/K/I/R keyboard blitz, Morning Packet (.md) & 1-click Print Sheet.",
-    "- **Pre-Trade 4-Point Flight Check & Live Earnings & Dividend Event-Risk Guard (`/`, `/tickers`, `/list`):** Deterministic `Stop · R:R · Earnings · Macro` pre-trade check, 1-click Dossier-to-Sizer jump, real-time cached Yahoo Finance earnings dates, consensus EPS, dividend countdowns, and 1-click `Halve Risk for Earnings` within 14 days.",
-    "- **HKEX Board-Lot Sizer & 5% Heat Guard + Unified HK$/US$ Cross-Border FX Exposure Lens & Overnight Gap Stress Test (`/list`):** Multi-Stock Portfolio Ticket Allocator with authentic HKEX board-lot rounding (`100–1,000 sh/lot`), live USD/HKD cross-border FX exposure totals, automatic `5.0%` Sleep-Well Heat Cap scaling, `-3%` / `-5%` tail-gap drawdown simulation, and 1-click `Arm Sized Stops`.",
-    "- **Personal Trade Journal & Live Unrealized P&L Coach (`/profile#trade-journal`):** 1-click plan logging from `/tickers` & `/list`, Unified HK$/US$ Cross-Border FX Exposure Lens with live unrealized P&L, defined-stop discipline score, inline post-trade lessons, and RFC-4180 CSV export.",
-    "- **4-Desk Citation-Audited Consensus, 1-Click `Ask Desk` Specialist Challenges & Stage-2 Initiation Dossier:** Parallel Supply Chain, Momentum, Value, and Risk desks with dissent capture, 1-click `Ask Desk` specialist challenges, click-through SEC/HKEX PageIndex quotes, and structured Markdown/Print export parity across every board.",
-    "- **Zero-Cost Local Ollama (`$0.00`) · 91% Zero-API-Key Audited Evidence & Honest Methodology Disclosure:** Live local `qwen3.5:9b` ($0.00/board) verified on `0700.HK` (91% Zero-API-Key Audited Evidence, 6/6 100% verified `HK$` claims, 12 bilingual HK + global sources), 6-indicator zero-API-key macro fallback, public 5d CSV/JSON audit ledgers, and zero vendor lock-in.",
+    "- **60-Second Commute Brief, 1ms Startup Pre-Warmed Macro Regime & Catalysts & Live Overnight `1D %` Gap Alerts:** Unified 08:15 HKT US + HKEX Action / Watch / Ignore triage with 1ms pre-warmed Overnight Macro Regime & Catalysts, Live Overnight `1D %` Gap Alerts & `Gaps ≥3%` Filter, J/K/I/R keyboard blitz, Morning Packet (.md) & 1-click Print Sheet.",
+    "- **Pre-Trade 4-Point Flight Check, `1R / 2R / 3R` Scale-Out Profit Ladder + 1-Click Armed Scale-Out Alerts & Live Earnings & Dividend Event-Risk Guard (`/`, `/tickers`, `/list`):** Deterministic `Stop · R:R · Earnings · Macro` pre-trade check, `1R / 2R / 3R` scale-out targets with 1-click Armed Scale-Out Alerts, Dossier-to-Sizer jump, real-time cached Yahoo Finance earnings dates, consensus EPS, dividend countdowns, and 1-click `Halve Risk for Earnings` within 14 days.",
+    "- **HKEX Board-Lot Sizer & 5% Heat Guard + Unified HK$/US$ Cross-Border FX Exposure Lens & Overnight Gap Stress Test (`/list`):** Multi-Stock Portfolio Ticket Allocator with authentic HKEX board-lot rounding (`100–1,000 sh/lot`), interactive basket checkboxes, live USD/HKD cross-border FX exposure totals, automatic `5.0%` Sleep-Well Heat Cap scaling, `-3%` / `-5%` tail-gap drawdown simulation, and 1-click `Arm Sized Stops`.",
+    "- **Personal Trade Journal & Live Unrealized P&L Coach (`/profile#trade-journal`):** 1-click plan logging from `/tickers` & `/list`, Unified HK$/US$ Cross-Border FX Exposure Lens with live unrealized P&L, open/closed R-multiples & realized expectancy, defined-stop discipline score, inline post-trade lessons, and RFC-4180 CSV export.",
+    "- **4-Desk Citation-Audited Consensus, 1-Click `Ask Desk` Specialist Challenges, Stage-2 Initiation Dossier & 12/12 Full-App Structured Markdown & Print / PDF Parity:** Parallel Supply Chain, Momentum, Value, and Risk desks with dissent capture, 1-click `Ask Desk` specialist challenges, click-through SEC/HKEX PageIndex quotes, and 12/12 Full-App Structured Markdown & Print / PDF Parity across every route.",
+    "- **Zero-Cost Local Ollama (`$0.00`) · Quad-Flagship Live Proof & Honest Methodology Disclosure:** Live local `qwen3.5:9b` ($0.00/board) verified across all four flagships (`MSFT 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88%` — 24/24 (100%) verified claims at `$0.00` marginal API cost, including 91% Zero-API-Key Audited Evidence on `0700.HK`), 6-indicator zero-API-key macro fallback, public 5d CSV/JSON audit ledgers, and zero vendor lock-in.",
     "",
     `## Membership Tiers (${input.currency} · ${cadenceLabel})`,
     "| Tier | Price | Billing | Highlights |",

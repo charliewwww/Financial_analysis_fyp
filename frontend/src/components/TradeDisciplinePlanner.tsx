@@ -24,8 +24,11 @@ import * as api from "@/lib/api";
 import type { MarketCatalystItem, MarketRegimeLabel } from "@/lib/api";
 import {
   armTickerPlanAlerts,
+  removeLevelAlert,
   removeTickerAlerts,
+  upsertSingleLevelAlert,
   useLevelAlerts,
+  type LevelAlertDirection,
 } from "@/lib/level-alerts-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
@@ -77,6 +80,7 @@ export interface TradeDisciplinePlannerProps {
   consensusSignal: TradeConsensusSignal;
   evidenceScorePct: number | null;
   bullTarget?: number | null;
+  direction?: "LONG" | "SHORT";
 }
 
 export interface TradeGuardrailCheck {
@@ -1358,6 +1362,7 @@ export function TradeDisciplinePlanner({
   consensusSignal,
   evidenceScorePct,
   bullTarget,
+  direction,
 }: TradeDisciplinePlannerProps) {
   const isHk =
     currencyPrefix === "HK$" || ticker.trim().toUpperCase().endsWith(".HK");
@@ -1393,8 +1398,14 @@ export function TradeDisciplinePlanner({
     readFreshPlannerFxRate(),
   );
   const allAlerts = useLevelAlerts();
+  const alertsById = useMemo(
+    () => new Map(allAlerts.map((rule) => [rule.id, rule])),
+    [allAlerts],
+  );
   const journalEntries = useTradeJournal();
   const normalizedTicker = ticker.trim().toUpperCase();
+  const effectiveDirection: "LONG" | "SHORT" =
+    direction ?? (consensusSignal === "BEARISH" ? "SHORT" : "LONG");
   const tickerAlerts = useMemo(
     () =>
       allAlerts.filter(
@@ -1794,13 +1805,17 @@ export function TradeDisciplinePlanner({
 
   const ladderRungs = useMemo<ProfitLadderRung[]>(() => {
     if (!plan || plan.isEntryInvalid || plan.shares <= 0) return [];
+    const ladderStop =
+      effectiveDirection === "SHORT"
+        ? round2(plan.entryPrice + plan.riskPerShare)
+        : plan.stopPrice;
     return computeProfitLadder({
       entry: plan.entryPrice,
-      stop: plan.stopPrice,
+      stop: ladderStop,
       shares: plan.shares,
-      direction: "LONG",
+      direction: effectiveDirection,
     });
-  }, [plan]);
+  }, [plan, effectiveDirection]);
 
   if (!plan || !flightCheck) return null;
 
@@ -1889,6 +1904,7 @@ export function TradeDisciplinePlanner({
     const text = buildSingleTradeTicketMarkdown({
       ticker,
       consensusSignal,
+      direction: effectiveDirection,
       plan,
       flightCheck,
       fxRate,
@@ -2740,36 +2756,106 @@ export function TradeDisciplinePlanner({
                 Scale-out profit ladder (partial trims)
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 min-w-0 max-w-full">
-                {ladderRungs.map((rung) => (
-                  <div
-                    key={rung.multiple}
-                    data-testid={`planner-r-ladder-${rung.multiple}r`}
-                    className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2"
-                  >
-                    <div className="flex min-w-0 items-center justify-between gap-2">
-                      <span className="shrink-0 font-mono text-xs font-bold text-[var(--al-gold)]">
-                        {rung.label}
-                      </span>
-                      <span
-                        className="truncate text-[11px] font-medium"
-                        style={{ color: "var(--al-on-surface-muted)" }}
-                      >
-                        {rung.role}
-                      </span>
+                {ladderRungs.map((rung) => {
+                  const rungAlertId = `${normalizedTicker}:target-${rung.multiple}r`;
+                  const expectedDirection: LevelAlertDirection =
+                    effectiveDirection === "SHORT" ? "below" : "above";
+                  const existingRule = alertsById.get(rungAlertId);
+                  const isRungArmed = Boolean(
+                    existingRule &&
+                      Math.abs(existingRule.price - round2(rung.targetPrice)) <
+                        0.005 &&
+                      existingRule.direction === expectedDirection,
+                  );
+                  const rungPriceText = `${plan.currencyPrefix}${rung.targetPrice.toFixed(2)}`;
+
+                  return (
+                    <div
+                      key={rung.multiple}
+                      data-testid={`planner-r-ladder-${rung.multiple}r`}
+                      className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2"
+                    >
+                      <div className="flex min-w-0 items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="shrink-0 font-mono text-xs font-bold text-[var(--al-gold)]">
+                            {rung.label}
+                          </span>
+                          <span
+                            className="min-w-0 truncate text-[11px] font-medium"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            {rung.role}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`planner-r-ladder-arm-${rung.multiple}r`}
+                          aria-pressed={isRungArmed}
+                          data-armed={isRungArmed ? "true" : "false"}
+                          aria-label={
+                            isRungArmed
+                              ? `Remove ${rung.label} scale-out alert at ${rungPriceText}`
+                              : `Arm ${rung.label} scale-out alert at ${rungPriceText}`
+                          }
+                          onClick={() => {
+                            if (isRungArmed) {
+                              removeLevelAlert(rungAlertId);
+                            } else {
+                              upsertSingleLevelAlert({
+                                id: rungAlertId,
+                                ticker: normalizedTicker,
+                                kind: "target",
+                                label: `${rung.label} ${rung.role}`,
+                                price: rung.targetPrice,
+                                direction: expectedDirection,
+                                currencyPrefix: plan.currencyPrefix,
+                                armedSpot: plan.entryPrice,
+                              });
+                            }
+                          }}
+                          className={cn(
+                            "al-print-hide print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                            !isRungArmed &&
+                              "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-foreground",
+                          )}
+                          style={
+                            isRungArmed
+                              ? {
+                                  backgroundColor: "var(--al-gold-container)",
+                                  color: "var(--al-gold)",
+                                  borderColor:
+                                    "color-mix(in srgb, var(--al-gold) 40%, transparent)",
+                                }
+                              : undefined
+                          }
+                        >
+                          {isRungArmed ? (
+                            <span>✓ Armed</span>
+                          ) : (
+                            <>
+                              <Bell
+                                className="size-2.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>Arm</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <div className="mt-1 flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 font-mono text-xs tabular-nums">
+                        <span className="font-bold text-foreground">
+                          {rungPriceText}
+                        </span>
+                        <span
+                          className="shrink-0 font-bold"
+                          style={{ color: "var(--al-green-fg)" }}
+                        >
+                          {`+${plan.currencyPrefix}${Math.round(rung.profitAmount).toLocaleString("en-US")}`}
+                        </span>
+                      </div>
                     </div>
-                    <div className="mt-1 flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 font-mono text-xs tabular-nums">
-                      <span className="font-bold text-foreground">
-                        {`${plan.currencyPrefix}${rung.targetPrice.toFixed(2)}`}
-                      </span>
-                      <span
-                        className="shrink-0 font-bold"
-                        style={{ color: "var(--al-green-fg)" }}
-                      >
-                        {`+${plan.currencyPrefix}${Math.round(rung.profitAmount).toLocaleString("en-US")}`}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           ) : null}

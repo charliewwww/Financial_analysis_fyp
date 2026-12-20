@@ -25,6 +25,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MarketProvider } from "@/lib/market-context";
+import { normalizeSupplyChainRipple } from "@/lib/citations";
 import type { PerformanceReport } from "@/lib/api";
 
 const mockPush = vi.fn();
@@ -1318,5 +1319,114 @@ describe("PerformancePage Export Audit Ledger (.csv)", () => {
       revokeObjectUrlSpy.mockRestore();
       anchorClickSpy.mockRestore();
     }
+  });
+});
+
+describe("Cycle 57C Quad-Flagship Proof & Supply-Chain Ripple Sanitization", () => {
+  it("highlights Quad-Flagship $0.00 live proof, 1R/2R/3R scale-out alerts, Gaps >=3% filter, and 12/12 full-app parity on /plans and in Copy Executive Brief", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      renderWithProviders(<PlansPage />);
+
+      const edgeStrip = screen.getByTestId("plans-hk-us-edge-strip");
+      const ollamaCard = within(edgeStrip).getByTestId(
+        "hk-us-edge-card-local-ollama-audit",
+      );
+      expect(ollamaCard).toHaveTextContent(
+        "MSFT 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88%",
+      );
+      expect(ollamaCard).toHaveTextContent(/24\/24.*100% verified claims/i);
+
+      const boardLotCard = within(edgeStrip).getByTestId(
+        "hk-us-edge-card-hkex-board-lots",
+      );
+      expect(boardLotCard).toHaveTextContent("1R / 2R / 3R Scale-Out Profit Ladder");
+      expect(boardLotCard).toHaveTextContent("1-Click Armed Scale-Out Alerts");
+
+      const commuteCard = within(edgeStrip).getByTestId(
+        "hk-us-edge-card-commute-brief",
+      );
+      expect(commuteCard).toHaveTextContent("Live Overnight 1D % Gap Alerts");
+      expect(commuteCard).toHaveTextContent("Gaps ≥3% Filter");
+      expect(commuteCard).toHaveTextContent(
+        "12/12 Full-App Structured Markdown + Print / PDF Parity",
+      );
+
+      const proCard = screen.getByTestId("tier-card-pro");
+      expect(proCard).toHaveTextContent("1R / 2R / 3R Scale-Out Profit Ladder");
+      expect(proCard).toHaveTextContent("Gaps ≥3% Filter");
+      expect(proCard).toHaveTextContent("12/12 Full-App Markdown + Print / PDF Parity");
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("plans-copy-pitch-btn"));
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const briefMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(briefMd).toContain("Quad-Flagship Zero-Key `$0.00` Live Proof Record");
+      expect(briefMd).toContain("MSFT 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88%");
+      expect(briefMd).toContain("24/24 (100%) verified claims at `$0.00` marginal API cost");
+      expect(briefMd).toContain("`1R / 2R / 3R` Scale-Out Profit Ladder");
+      expect(briefMd).toContain("1-Click Armed Scale-Out Alerts");
+      expect(briefMd).toContain("Live Overnight `1D %` Gap Alerts");
+      expect(briefMd).toContain("`Gaps ≥3%` Filter");
+      expect(briefMd).toContain("12/12 Full-App Structured Markdown & Print / PDF Parity");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("normalizeSupplyChainRipple strips stray whitespace-preceded leading slashes and dangling trailing ')' while preserving P/E, R:R, URLs, and balanced (TSMC)", () => {
+    expect(
+      normalizeSupplyChainRipple({
+        ticker: "MSFT",
+        direction: "neutral",
+        detail:
+          "relies on /AMD supply which is stable but not the immediate driver of this week's move)",
+      }),
+    ).toEqual({
+      ticker: "MSFT",
+      direction: "neutral",
+      reason:
+        "relies on AMD supply which is stable but not the immediate driver of this week's move",
+    });
+
+    expect(
+      normalizeSupplyChainRipple({
+        ticker: "NVDA",
+        direction: "positive",
+        reason:
+          "Wafer lead-times at foundry partner (TSMC) keep 28x P/E, 20/50 SMA trend, and 2.5:1 R:R constructive per https://sec.gov/edgar",
+      }),
+    ).toEqual({
+      ticker: "NVDA",
+      direction: "positive",
+      reason:
+        "Wafer lead-times at foundry partner (TSMC) keep 28x P/E, 20/50 SMA trend, and 2.5:1 R:R constructive per https://sec.gov/edgar",
+    });
+
+    expect(
+      normalizeSupplyChainRipple({
+        ticker: "AVGO",
+        direction: "positive",
+        detail: "/AMD and /NVDA co-packaging via partner (TSMC)).",
+      }),
+    ).toEqual({
+      ticker: "AVGO",
+      direction: "positive",
+      reason: "AMD and NVDA co-packaging via partner (TSMC).",
+    });
   });
 });

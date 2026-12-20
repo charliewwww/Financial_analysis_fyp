@@ -44,6 +44,11 @@ import {
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
 import type { MarketCatalystItem, MarketRegimeResponse } from "@/lib/api";
+import {
+  LEVEL_ALERTS_STORAGE_KEY,
+  clearAllLevelAlerts,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import type { AgentSummary, SignalCard } from "@/types/api";
@@ -96,6 +101,7 @@ function renderPlanner(overrides: Partial<TradeDisciplinePlannerProps> = {}) {
 
 beforeEach(() => {
   window.localStorage.clear();
+  clearAllLevelAlerts();
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
   clearTradePlannerFxCache();
@@ -103,6 +109,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearAllLevelAlerts();
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
   clearTradePlannerFxCache();
@@ -1735,6 +1742,181 @@ describe("TradeDisciplinePlanner", () => {
     expect(withLadder).toContain(
       "| Scale-Out Ladder | 1R: $150.20 (+$250) · 2R: $160.40 (+$500) · 3R: $170.60 (+$750) |",
     );
+  });
+
+  it("arms and removes 1R / 2R / 3R scale-out target alerts on planner-r-ladder (LONG above & SHORT below), syncs on anchor change, and handles HKEX prefix", () => {
+    // 1. LONG NVDA: Spot $200, Stop $190 -> 1R $210, 2R $220, 3R $230
+    const longView = renderPlanner();
+
+    const arm1r = screen.getByTestId("planner-r-ladder-arm-1r");
+    const arm2r = screen.getByTestId("planner-r-ladder-arm-2r");
+    const arm3r = screen.getByTestId("planner-r-ladder-arm-3r");
+
+    expect(arm2r).toHaveAttribute("type", "button");
+    expect(arm2r).toHaveClass("print:hidden");
+    expect(arm2r).toHaveAttribute("aria-pressed", "false");
+    expect(arm2r).toHaveAttribute("aria-label", "Arm 2R scale-out alert at $220.00");
+    expect(arm2r).toHaveTextContent("Arm");
+
+    // Click 2R Arm -> persists NVDA:target-2r (direction: "above", "2R Core trim") & flips to ✓ Armed
+    fireEvent.click(arm2r);
+
+    expect(arm2r).toHaveTextContent("✓ Armed");
+    expect(arm2r).toHaveAttribute("aria-pressed", "true");
+    expect(arm2r).toHaveAttribute("data-armed", "true");
+    expect(arm2r).toHaveAttribute(
+      "aria-label",
+      "Remove 2R scale-out alert at $220.00",
+    );
+    expect(arm2r).toHaveStyle({
+      backgroundColor: "var(--al-gold-container)",
+      color: "var(--al-gold)",
+    });
+    expect(arm1r).toHaveAttribute("aria-pressed", "false");
+    expect(arm3r).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("trade-planner-arm-alerts-btn")).toHaveTextContent(
+      "Alerts Armed (1)",
+    );
+
+    let stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      id: "NVDA:target-2r",
+      ticker: "NVDA",
+      kind: "target",
+      label: "2R Core trim",
+      price: 220,
+      direction: "above",
+      currencyPrefix: "$",
+      armedSpot: 200,
+    });
+
+    // Also arm 1R -> keeps both NVDA:target-1r and NVDA:target-2r without clobbering
+    fireEvent.click(arm1r);
+    expect(arm1r).toHaveTextContent("✓ Armed");
+    expect(arm2r).toHaveTextContent("✓ Armed");
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored).toHaveLength(2);
+    expect(stored.map((r) => r.id)).toEqual(["NVDA:target-1r", "NVDA:target-2r"]);
+
+    // Clicking 2R again removes ONLY NVDA:target-2r and flips 2R back to Arm
+    fireEvent.click(arm2r);
+    expect(arm2r).toHaveTextContent("Arm");
+    expect(arm2r).toHaveAttribute("aria-pressed", "false");
+    expect(arm2r).toHaveAttribute("aria-label", "Arm 2R scale-out alert at $220.00");
+    expect(arm1r).toHaveTextContent("✓ Armed");
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.id).toBe("NVDA:target-1r");
+
+    // Switching anchor (Spot $200 -> 20d SMA $195) shifts 1R from $210 to $200 -> flips 1R back to Arm until re-armed
+    const anchorGroup = screen.getByRole("group", { name: /entry anchor/i });
+    fireEvent.click(within(anchorGroup).getByRole("button", { name: "20d SMA" }));
+    expect(arm1r).toHaveTextContent("Arm");
+    expect(arm1r).toHaveAttribute("aria-pressed", "false");
+    expect(arm1r).toHaveAttribute("aria-label", "Arm 1R scale-out alert at $200.00");
+    fireEvent.click(arm1r);
+    expect(arm1r).toHaveTextContent("✓ Armed");
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      id: "NVDA:target-1r",
+      price: 200,
+      direction: "above",
+      armedSpot: 195,
+    });
+    longView.unmount();
+
+    // 2. SHORT plan (explicit direction="SHORT" & BEARISH posture) arms with direction: "below"
+    clearAllLevelAlerts();
+    const shortView = renderPlanner({
+      ticker: "TSLA",
+      currencyPrefix: "$",
+      spot: 200,
+      sma20: 195,
+      sma50: 192,
+      support: 190,
+      resistance: 220,
+      consensusSignal: "BEARISH",
+      direction: "SHORT",
+    });
+
+    // Risk/share = $10 -> SHORT ladder rungs: 1R $190.00, 2R $180.00, 3R $170.00
+    expect(screen.getByTestId("planner-r-ladder-2r")).toHaveTextContent("$180.00");
+    const shortArm2r = screen.getByTestId("planner-r-ladder-arm-2r");
+    expect(shortArm2r).toHaveAttribute(
+      "aria-label",
+      "Arm 2R scale-out alert at $180.00",
+    );
+
+    fireEvent.click(shortArm2r);
+    expect(shortArm2r).toHaveTextContent("✓ Armed");
+    expect(shortArm2r).toHaveAttribute("aria-pressed", "true");
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      id: "TSLA:target-2r",
+      ticker: "TSLA",
+      kind: "target",
+      label: "2R Core trim",
+      price: 180,
+      direction: "below",
+      currencyPrefix: "$",
+      armedSpot: 200,
+    });
+
+    // Clicking again removes SHORT alert cleanly
+    fireEvent.click(shortArm2r);
+    expect(shortArm2r).toHaveTextContent("Arm");
+    expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
+    shortView.unmount();
+
+    // 3. HKEX ticker (0700.HK) uses HK$ prefix in alert rule & aria-label
+    const hkView = renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+      rsi14: 56,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 90,
+    });
+    const hkArm2r = screen.getByTestId("planner-r-ladder-arm-2r");
+    expect(hkArm2r).toHaveAttribute(
+      "aria-label",
+      "Arm 2R scale-out alert at HK$570.00",
+    );
+    fireEvent.click(hkArm2r);
+    expect(hkArm2r).toHaveTextContent("✓ Armed");
+    expect(hkArm2r).toHaveAttribute(
+      "aria-label",
+      "Remove 2R scale-out alert at HK$570.00",
+    );
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored[0]).toMatchObject({
+      id: "0700.HK:target-2r",
+      ticker: "0700.HK",
+      price: 570,
+      direction: "above",
+      currencyPrefix: "HK$",
+      armedSpot: 520,
+    });
+    hkView.unmount();
   });
 });
 

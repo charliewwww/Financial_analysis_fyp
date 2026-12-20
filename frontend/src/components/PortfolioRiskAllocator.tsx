@@ -1735,6 +1735,69 @@ function signalPillVariant(signal: AllocatorSignal): PillVariant {
   return "gray";
 }
 
+function buildExcludedPositionRow(
+  candidate: AllocationCandidateInput,
+): AllocatedPositionRow {
+  const ticker = normalizeTicker(candidate.ticker);
+  const side: AllocatorSide = candidate.signal === "BEARISH" ? "SHORT" : "LONG";
+  const boardLotSize = getHkexBoardLotSize(ticker);
+  const spot = isPositiveFinite(candidate.spot) ? round2(candidate.spot) : null;
+  const rawStop = isPositiveFinite(candidate.stop) ? round2(candidate.stop) : null;
+
+  let stop: number | null = null;
+  let stopBasis: string | null = null;
+  let riskPerShare: number | null = null;
+  let stopDistancePct: number | null = null;
+  if (spot != null && rawStop != null) {
+    const diff =
+      side === "SHORT" ? round2(rawStop - spot) : round2(spot - rawStop);
+    if (diff > 0) {
+      stop = rawStop;
+      stopBasis = candidate.stopBasis ?? null;
+      riskPerShare = diff;
+      stopDistancePct = round2((diff / spot) * 100);
+    }
+  }
+
+  return {
+    ticker,
+    name: candidate.name?.trim() || ticker,
+    signal: candidate.signal,
+    side,
+    conviction:
+      typeof candidate.conviction === "number" &&
+      Number.isFinite(candidate.conviction)
+        ? candidate.conviction
+        : null,
+    confidencePct:
+      typeof candidate.confidencePct === "number" &&
+      Number.isFinite(candidate.confidencePct)
+        ? Math.round(candidate.confidencePct)
+        : null,
+    spot,
+    stop,
+    stopBasis,
+    stopDistancePct,
+    riskPerShare,
+    boardLotSize,
+    lots: null,
+    shares: 0,
+    notional: 0,
+    weightPct: 0,
+    maxRisk: 0,
+    riskPctOfAccount: 0,
+    oneLotCost:
+      boardLotSize != null && spot != null ? round2(spot * boardLotSize) : null,
+    oneLotRisk:
+      boardLotSize != null && riskPerShare != null
+        ? round2(riskPerShare * boardLotSize)
+        : null,
+    isCapitalCapped: false,
+    earningsHaircutApplied: false,
+    status: "missing_levels",
+  };
+}
+
 function stopDistanceLabel(row: AllocatedPositionRow): string {
   if (row.stopDistancePct == null) return "";
   const sign = row.side === "SHORT" ? "+" : "-";
@@ -1857,6 +1920,16 @@ export function PortfolioRiskAllocator({
     : tradeSizerPrefs.accountUsd;
 
   const [includeNeutral, setIncludeNeutral] = useState(false);
+  const [excludedTickers, setExcludedTickers] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [trackedMarket, setTrackedMarket] = useState<"us" | "hk">(market);
+  if (trackedMarket !== market) {
+    setTrackedMarket(market);
+    if (excludedTickers.size > 0) {
+      setExcludedTickers(new Set());
+    }
+  }
   const [gapShockPct, setGapShockPct] = useState<AllocatorGapShockPct>(0);
   const [halveEarningsRisk, setHalveEarningsRisk] = useState(false);
   const [customDraft, setCustomDraft] = useState<{
@@ -2104,16 +2177,43 @@ export function PortfolioRiskAllocator({
     [activeCandidates, hydratedByKey, pendingHydrationKeySet],
   );
 
+  const activeCandidateTickerSet = useMemo(
+    () => new Set(activeCandidates.map((row) => row.ticker)),
+    [activeCandidates],
+  );
+
+  const effectiveExcludedTickers = useMemo(() => {
+    if (excludedTickers.size === 0) return excludedTickers;
+    const filtered = new Set<string>();
+    for (const ticker of excludedTickers) {
+      if (activeCandidateTickerSet.has(ticker)) {
+        filtered.add(ticker);
+      }
+    }
+    return filtered;
+  }, [excludedTickers, activeCandidateTickerSet]);
+  const excludedCount = effectiveExcludedTickers.size;
+
+  const includedCandidateInputs = useMemo(
+    () =>
+      effectiveExcludedTickers.size === 0
+        ? candidateInputs
+        : candidateInputs.filter(
+            (candidate) => !effectiveExcludedTickers.has(candidate.ticker),
+          ),
+    [candidateInputs, effectiveExcludedTickers],
+  );
+
   const baseAllocation = useMemo(
     () =>
       computePortfolioAllocation({
-        candidates: candidateInputs,
+        candidates: includedCandidateInputs,
         accountSize: activeAccountSize,
         riskPerTradePct,
         market,
         maxPortfolioHeatPct: MAX_PORTFOLIO_HEAT_PCT,
       }),
-    [candidateInputs, activeAccountSize, riskPerTradePct, market],
+    [includedCandidateInputs, activeAccountSize, riskPerTradePct, market],
   );
 
   const imminentEarningsByTicker = useMemo(() => {
@@ -2141,7 +2241,7 @@ export function PortfolioRiskAllocator({
     }
     return computePortfolioAllocation(
       {
-        candidates: candidateInputs,
+        candidates: includedCandidateInputs,
         accountSize: activeAccountSize,
         riskPerTradePct,
         market,
@@ -2153,11 +2253,28 @@ export function PortfolioRiskAllocator({
     halveEarningsRisk,
     imminentEarningsTickers,
     baseAllocation,
-    candidateInputs,
+    includedCandidateInputs,
     activeAccountSize,
     riskPerTradePct,
     market,
   ]);
+
+  const displayRows = useMemo(() => {
+    const allocationByTicker = new Map<string, AllocatedPositionRow>();
+    for (const row of allocation.rows) {
+      allocationByTicker.set(row.ticker, row);
+    }
+    return candidateInputs.map((candidate) => {
+      const allocated = allocationByTicker.get(candidate.ticker);
+      if (allocated && !effectiveExcludedTickers.has(candidate.ticker)) {
+        return { row: allocated, isExcluded: false };
+      }
+      return {
+        row: buildExcludedPositionRow(candidate),
+        isExcluded: true,
+      };
+    });
+  }, [allocation.rows, candidateInputs, effectiveExcludedTickers]);
 
   const stress = useMemo(
     () => computePortfolioStressMetrics(allocation, gapShockPct),
@@ -2287,6 +2404,40 @@ export function PortfolioRiskAllocator({
 
   function handleCustomAccountBlur() {
     setCustomDraft(null);
+  }
+
+  function clearBasketActionFeedback() {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    if (armStatusTimerRef.current) clearTimeout(armStatusTimerRef.current);
+    if (logJournalTimerRef.current) clearTimeout(logJournalTimerRef.current);
+    setCopiedTicket(false);
+    setArmStopsStatus(null);
+    setLoggedPlansCount(null);
+  }
+
+  function handleToggleTicker(rawTicker: string) {
+    const ticker = normalizeTicker(rawTicker);
+    if (!ticker) return;
+    clearBasketActionFeedback();
+    setExcludedTickers((prev) => {
+      const next = new Set<string>();
+      for (const sym of prev) {
+        if (activeCandidateTickerSet.has(sym)) {
+          next.add(sym);
+        }
+      }
+      if (next.has(ticker)) {
+        next.delete(ticker);
+      } else {
+        next.add(ticker);
+      }
+      return next;
+    });
+  }
+
+  function handleSelectAllTickers() {
+    clearBasketActionFeedback();
+    setExcludedTickers(new Set());
   }
 
   async function handleCopyOrderTicket() {
@@ -2482,6 +2633,18 @@ export function PortfolioRiskAllocator({
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {excludedCount > 0 ? (
+            <button
+              type="button"
+              data-testid="allocator-select-all-btn"
+              onClick={handleSelectAllTickers}
+              title={`Restore all ${excludedCount} excluded ${excludedCount === 1 ? "setup" : "setups"} into basket sizing`}
+              className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              {`Select all (${excludedCount} skipped)`}
+            </button>
+          ) : null}
+
           {imminentEarningsCount > 0 ? (
             <>
               <span
@@ -2881,7 +3044,7 @@ export function PortfolioRiskAllocator({
               className="text-xs font-medium"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
-              / {allocation.rows.length} listed
+              / {displayRows.length} listed
             </span>
           </div>
           <div
@@ -2889,11 +3052,19 @@ export function PortfolioRiskAllocator({
             className="mt-0.5 whitespace-normal break-words text-[11px] leading-snug tabular-nums"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            {allocation.belowOneLotCount > 0
-              ? `${allocation.belowOneLotCount} below 1 lot`
-              : allocation.missingLevelsCount > 0
-                ? `${allocation.missingLevelsCount} awaiting stop`
-                : `${allocation.effectiveRiskPerTradePct.toFixed(2)}%/trade`}
+            {excludedCount > 0
+              ? allocation.belowOneLotCount > 0
+                ? `${excludedCount} excluded · ${allocation.belowOneLotCount} below 1 lot`
+                : allocation.missingLevelsCount > 0
+                  ? `${excludedCount} excluded · ${allocation.missingLevelsCount} awaiting stop`
+                  : allocation.eligibleCount > 0
+                    ? `${excludedCount} excluded · ${allocation.effectiveRiskPerTradePct.toFixed(2)}%/trade`
+                    : `${excludedCount} excluded`
+              : allocation.belowOneLotCount > 0
+                ? `${allocation.belowOneLotCount} below 1 lot`
+                : allocation.missingLevelsCount > 0
+                  ? `${allocation.missingLevelsCount} awaiting stop`
+                  : `${allocation.effectiveRiskPerTradePct.toFixed(2)}%/trade`}
           </div>
         </div>
       </div>
@@ -2934,7 +3105,7 @@ export function PortfolioRiskAllocator({
       ) : null}
 
       {/* Empty directional state */}
-      {allocation.rows.length === 0 ? (
+      {displayRows.length === 0 ? (
         <div
           data-testid="allocator-empty-state"
           className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-8 text-center"
@@ -2967,6 +3138,9 @@ export function PortfolioRiskAllocator({
                   className="border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 text-[10px] font-bold uppercase tracking-wider"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
+                  <th scope="col" className="w-10 py-2.5 pl-3 pr-1">
+                    <span className="sr-only">Include</span>
+                  </th>
                   <th scope="col" className="px-3 py-2.5">
                     Ticker
                   </th>
@@ -2993,20 +3167,34 @@ export function PortfolioRiskAllocator({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--al-outline)]/75">
-                {allocation.rows.map((row) => {
-                  const imminentEarnings = imminentEarningsByTicker.get(
-                    row.ticker,
-                  );
-                  const imminentDividend = imminentDividendByTicker.get(
-                    row.ticker,
-                  );
+                {displayRows.map(({ row, isExcluded }) => {
+                  const imminentEarnings = isExcluded
+                    ? undefined
+                    : imminentEarningsByTicker.get(row.ticker);
+                  const imminentDividend = isExcluded
+                    ? undefined
+                    : imminentDividendByTicker.get(row.ticker);
                   return (
                   <tr
                     key={row.ticker}
                     data-testid={`allocator-row-${row.ticker}`}
-                    data-row-status={row.status}
-                    className="transition-colors hover:bg-[var(--al-hover)]/45"
+                    data-row-status={isExcluded ? "excluded" : row.status}
+                    data-excluded={isExcluded ? "true" : "false"}
+                    className={cn(
+                      "transition-colors hover:bg-[var(--al-hover)]/45",
+                      isExcluded && "opacity-60",
+                    )}
                   >
+                    <td className="w-10 py-2.5 pl-3 pr-1 align-middle">
+                      <input
+                        type="checkbox"
+                        checked={!isExcluded}
+                        onChange={() => handleToggleTicker(row.ticker)}
+                        data-testid={`allocator-toggle-${row.ticker}`}
+                        aria-label={`Include ${row.ticker} in basket sizing`}
+                        className="size-4 cursor-pointer rounded border-[var(--al-outline)] accent-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--al-surface-card)]"
+                      />
+                    </td>
                     <td className="px-3 py-2.5 align-middle">
                       <Link
                         href={`/tickers?ticker=${encodeURIComponent(row.ticker)}#trade-discipline-planner`}
@@ -3122,7 +3310,15 @@ export function PortfolioRiskAllocator({
                     </td>
 
                     <td className="px-3 py-2.5 text-right align-middle">
-                      {row.status === "sized" ? (
+                      {isExcluded ? (
+                        <span
+                          data-testid={`allocator-excluded-badge-${row.ticker}`}
+                          className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[10px] font-semibold"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Excluded
+                        </span>
+                      ) : row.status === "sized" ? (
                         <div>
                           <div className="font-mono font-bold tabular-nums text-[var(--al-on-surface)]">
                             {row.shares.toLocaleString("en-US")} sh
@@ -3193,7 +3389,7 @@ export function PortfolioRiskAllocator({
                     </td>
 
                     <td className="px-3 py-2.5 text-right align-middle">
-                      {row.status === "sized" ? (
+                      {!isExcluded && row.status === "sized" ? (
                         <div>
                           <div className="font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
                             {fmtCash(row.notional, currencyPrefix)}
@@ -3211,7 +3407,7 @@ export function PortfolioRiskAllocator({
                     </td>
 
                     <td className="px-3 py-2.5 text-right align-middle">
-                      {row.status === "sized" ? (
+                      {!isExcluded && row.status === "sized" ? (
                         (() => {
                           const rowStress = stress.byTicker[row.ticker];
                           const lossDollars =
@@ -3260,10 +3456,16 @@ export function PortfolioRiskAllocator({
             data-testid="allocator-mobile-cards"
             className="space-y-2.5 md:hidden"
           >
-            {allocation.rows.map((row) => {
-              const rowStress = stress.byTicker[row.ticker];
-              const imminentEarnings = imminentEarningsByTicker.get(row.ticker);
-              const imminentDividend = imminentDividendByTicker.get(row.ticker);
+            {displayRows.map(({ row, isExcluded }) => {
+              const rowStress = isExcluded
+                ? undefined
+                : stress.byTicker[row.ticker];
+              const imminentEarnings = isExcluded
+                ? undefined
+                : imminentEarningsByTicker.get(row.ticker);
+              const imminentDividend = isExcluded
+                ? undefined
+                : imminentDividendByTicker.get(row.ticker);
               const mobileLossDollars =
                 stress.isStressed && rowStress
                   ? rowStress.stressedLoss
@@ -3277,77 +3479,92 @@ export function PortfolioRiskAllocator({
                 <div
                   key={row.ticker}
                   data-testid={`allocator-mobile-row-${row.ticker}`}
-                  className="min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3"
+                  data-row-status={isExcluded ? "excluded" : row.status}
+                  data-excluded={isExcluded ? "true" : "false"}
+                  className={cn(
+                    "min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3 transition-opacity",
+                    isExcluded && "opacity-60",
+                  )}
                 >
                   <div className="flex min-w-0 items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <Link
-                        href={`/tickers?ticker=${encodeURIComponent(row.ticker)}#trade-discipline-planner`}
-                        className="block min-w-0"
-                      >
-                        <span className="font-mono text-sm font-bold text-[var(--al-on-surface)]">
-                          {row.ticker}
-                        </span>
-                        <span
-                          className="block whitespace-normal break-words text-[11px] leading-snug"
-                          style={{ color: "var(--al-on-surface-muted)" }}
+                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={!isExcluded}
+                        onChange={() => handleToggleTicker(row.ticker)}
+                        data-testid={`allocator-mobile-toggle-${row.ticker}`}
+                        aria-label={`Include ${row.ticker} in basket sizing`}
+                        className="mt-0.5 size-4 shrink-0 cursor-pointer rounded border-[var(--al-outline)] accent-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--al-surface-card)]"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <Link
+                          href={`/tickers?ticker=${encodeURIComponent(row.ticker)}#trade-discipline-planner`}
+                          className="block min-w-0"
                         >
-                          {row.name}
-                        </span>
-                      </Link>
-                      {imminentEarnings || imminentDividend || row.earningsHaircutApplied ? (
-                        <div className="mt-1 flex flex-wrap items-center gap-1">
-                          {imminentEarnings ? (
-                            <span
-                              data-testid={`allocator-mobile-earnings-badge-${row.ticker}`}
-                              title={imminentEarnings.title}
-                              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
-                              style={{
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
-                                backgroundColor: "var(--al-amber-bg)",
-                                color: "var(--al-amber-fg)",
-                              }}
-                            >
-                              <Calendar
-                                className="size-2.5 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>{imminentEarnings.label}</span>
-                            </span>
-                          ) : imminentDividend ? (
-                            <span
-                              data-testid={`allocator-mobile-dividend-badge-${row.ticker}`}
-                              title={imminentDividend.title}
-                              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
-                              style={goldBadgeStyle}
-                            >
-                              <Calendar
-                                className="size-2.5 shrink-0"
-                                style={{ color: "var(--al-gold)" }}
-                                aria-hidden="true"
-                              />
-                              <span>{imminentDividend.label}</span>
-                            </span>
-                          ) : null}
-                          {row.earningsHaircutApplied ? (
-                            <span
-                              data-testid={`allocator-mobile-earnings-haircut-badge-${row.ticker}`}
-                              title="Target risk budget halved (0.5×) for imminent earnings risk"
-                              className="inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
-                              style={{
-                                borderColor:
-                                  "color-mix(in srgb, var(--al-gold) 70%, var(--al-outline))",
-                                backgroundColor:
-                                  "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
-                                color: "var(--al-on-surface)",
-                              }}
-                            >
-                              ½ Earnings
-                            </span>
-                          ) : null}
-                        </div>
-                      ) : null}
+                          <span className="font-mono text-sm font-bold text-[var(--al-on-surface)]">
+                            {row.ticker}
+                          </span>
+                          <span
+                            className="block whitespace-normal break-words text-[11px] leading-snug"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            {row.name}
+                          </span>
+                        </Link>
+                        {imminentEarnings || imminentDividend || row.earningsHaircutApplied ? (
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            {imminentEarnings ? (
+                              <span
+                                data-testid={`allocator-mobile-earnings-badge-${row.ticker}`}
+                                title={imminentEarnings.title}
+                                className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                                style={{
+                                  borderColor:
+                                    "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
+                                  backgroundColor: "var(--al-amber-bg)",
+                                  color: "var(--al-amber-fg)",
+                                }}
+                              >
+                                <Calendar
+                                  className="size-2.5 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>{imminentEarnings.label}</span>
+                              </span>
+                            ) : imminentDividend ? (
+                              <span
+                                data-testid={`allocator-mobile-dividend-badge-${row.ticker}`}
+                                title={imminentDividend.title}
+                                className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                                style={goldBadgeStyle}
+                              >
+                                <Calendar
+                                  className="size-2.5 shrink-0"
+                                  style={{ color: "var(--al-gold)" }}
+                                  aria-hidden="true"
+                                />
+                                <span>{imminentDividend.label}</span>
+                              </span>
+                            ) : null}
+                            {row.earningsHaircutApplied ? (
+                              <span
+                                data-testid={`allocator-mobile-earnings-haircut-badge-${row.ticker}`}
+                                title="Target risk budget halved (0.5×) for imminent earnings risk"
+                                className="inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                                style={{
+                                  borderColor:
+                                    "color-mix(in srgb, var(--al-gold) 70%, var(--al-outline))",
+                                  backgroundColor:
+                                    "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
+                                  color: "var(--al-on-surface)",
+                                }}
+                              >
+                                ½ Earnings
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
                       <Pill variant={signalPillVariant(row.signal)}>
@@ -3382,7 +3599,17 @@ export function PortfolioRiskAllocator({
 
                     <div className="min-w-0 text-right">
                       <div className="al-eyebrow">Size / Risk</div>
-                      {row.status === "sized" ? (
+                      {isExcluded ? (
+                        <div className="mt-1 flex justify-end">
+                          <span
+                            data-testid={`allocator-mobile-excluded-badge-${row.ticker}`}
+                            className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[10px] font-semibold"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            Excluded
+                          </span>
+                        </div>
+                      ) : row.status === "sized" ? (
                         <>
                           <div
                             data-testid={`allocator-mobile-size-${row.ticker}`}
