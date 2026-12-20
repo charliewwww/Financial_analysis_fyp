@@ -620,4 +620,125 @@ describe("ReportsPage Institutional Memo Library Upgrade", () => {
       vi.useRealTimers();
     }
   });
+
+  it("renders Print / PDF beside Copy Archive Digest, triggers window.print(), and keeps the <section> archive print masthead synced with scope, validation filter, and visible count", async () => {
+    const reportsModule = await import("@/app/reports/page");
+    expect(Object.keys(reportsModule)).toEqual(["default"]);
+    const ReportsPage = reportsModule.default;
+
+    const api = await import("@/lib/api");
+    const mixedUsReports: ReportSummary[] = [
+      makeReport({
+        id: 101,
+        sector_id: "ai_semiconductors",
+        sector_name: "AI & Semiconductors",
+        created_at: "2026-06-18T08:00:00Z",
+        confidence_score: 9,
+        validation_status: "PASSED",
+      }),
+      makeReport({
+        id: 102,
+        sector_id: "cloud_software",
+        sector_name: "Cloud & Software",
+        created_at: "2026-06-17T08:00:00Z",
+        confidence_score: 7,
+        validation_status: "PASSED (1 warning)",
+      }),
+    ];
+
+    vi.mocked(api.fetchReports).mockImplementation(async (params) => {
+      if (params?.market === "hk") {
+        return {
+          items: HK_REPORTS,
+          total: HK_REPORTS.length,
+          page: params.page ?? 1,
+          page_size: params.page_size ?? 15,
+        };
+      }
+      if (params?.market === undefined) {
+        const allItems = [...mixedUsReports, ...HK_REPORTS];
+        return {
+          items: allItems,
+          total: allItems.length,
+          page: params?.page ?? 1,
+          page_size: params?.page_size ?? 15,
+        };
+      }
+      return {
+        items: mixedUsReports,
+        total: mixedUsReports.length,
+        page: params?.page ?? 1,
+        page_size: params?.page_size ?? 15,
+      };
+    });
+
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+    try {
+      renderReportsPage(<ReportsPage />);
+
+      await screen.findByTestId("report-row-brief-101-NVDA");
+
+      const copyBtn = screen.getByTestId("reports-copy-digest-btn");
+      const printBtn = screen.getByTestId("reports-print-btn");
+
+      expect(copyBtn.nextElementSibling).toBe(printBtn);
+      expect(printBtn).toBeEnabled();
+      expect(printBtn).toHaveClass("al-chip-btn", "print:hidden");
+      expect(printBtn).toHaveTextContent("Print / PDF");
+
+      // Clicking Print / PDF triggers window.print()
+      fireEvent.click(printBtn);
+      expect(printSpy).toHaveBeenCalledTimes(1);
+
+      // Print-only masthead uses <section> (never <header> which @media print hides)
+      const masthead = screen.getByTestId("reports-print-masthead");
+      expect(masthead.tagName).toBe("SECTION");
+      expect(masthead).toHaveClass("al-print-block", "hidden", "print:block");
+      expect(masthead).toHaveTextContent("MarketPulse · Research Reports Archive");
+      expect(masthead.textContent).toMatch(/\d{4}-\d{2}-\d{2}/);
+      expect(masthead).toHaveTextContent("Market: US Equities");
+      expect(masthead).toHaveTextContent("Validation: All statuses");
+      expect(masthead).toHaveTextContent("Visible: 2 reports");
+
+      // Report archive rows carry al-print-block for clean PDF breaks
+      const archiveRows = screen.getAllByTestId("report-archive-row");
+      expect(archiveRows.length).toBeGreaterThan(0);
+      for (const row of archiveRows) {
+        expect(row).toHaveClass("al-print-block");
+      }
+
+      // Filtering by validation status updates masthead dynamically
+      const filterGroup = screen.getByRole("group", {
+        name: /filter reports by validation status/i,
+      });
+      fireEvent.click(within(filterGroup).getByRole("button", { name: /warnings/i }));
+      expect(masthead).toHaveTextContent("Validation: Warnings");
+      expect(masthead).toHaveTextContent("Visible: 1 report");
+
+      // Reset validation filter and switch market scopes: All Markets -> Hong Kong (HKEX)
+      fireEvent.click(within(filterGroup).getByRole("button", { name: /^all/i }));
+      fireEvent.click(screen.getByTestId("reports-scope-all"));
+      await waitFor(() => {
+        expect(masthead).toHaveTextContent("Market: All Markets");
+        expect(masthead).toHaveTextContent("Visible: 3 reports");
+      });
+
+      fireEvent.click(screen.getByTestId("reports-scope-hk"));
+      await waitFor(() => {
+        expect(masthead).toHaveTextContent("Market: Hong Kong (HKEX)");
+        expect(masthead).toHaveTextContent("Visible: 1 report");
+      });
+
+      // Zero visible matches disables Print / PDF button and updates count to 0 reports
+      const searchInput = screen.getByPlaceholderText(
+        "Search archived memos by sector...",
+      );
+      fireEvent.change(searchInput, { target: { value: "NonExistentSector" } });
+      expect(screen.getByTestId("reports-print-btn")).toBeDisabled();
+      expect(masthead).toHaveTextContent("Visible: 0 reports");
+    } finally {
+      printSpy.mockRestore();
+    }
+  });
 });

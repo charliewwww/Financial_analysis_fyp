@@ -29,6 +29,7 @@ import {
   List,
   MessageSquareText,
   Minus,
+  Printer,
   Search,
   ShieldCheck,
   TrendingDown,
@@ -193,6 +194,11 @@ function normalizeEvidencePct(confidence: number | null | undefined): number | n
 function formatLedgerScopeLabel(scope: ArchiveScope): string {
   if (scope === "all") return "All Markets";
   return scope === "hk" ? "HKEX" : "US";
+}
+
+function formatPrintScopeLabel(scope: ArchiveScope): string {
+  if (scope === "all") return "All Markets";
+  return scope === "hk" ? "Hong Kong (HKEX)" : "US Equities";
 }
 
 function escapeMarkdownCell(value: string): string {
@@ -465,7 +471,7 @@ function SignalRow({
   return (
     <div
       className={cn(
-        "al-row-interactive group relative flex min-w-0 items-center overflow-hidden rounded-xl border bg-[var(--al-surface-card)]",
+        "al-row-interactive al-print-block group relative flex min-w-0 items-center overflow-hidden rounded-xl border bg-[var(--al-surface-card)]",
         keyboardFocused && "shadow-[var(--al-shadow-hover)]",
       )}
       style={{
@@ -1340,6 +1346,18 @@ export default function SignalsPage() {
       .filter(Boolean)
       .join(" / ") || "All signals";
   const hasFilters = Boolean(ticker || signal || latestPerTicker);
+  const printDateStamp = new Date().toISOString().slice(0, 10);
+  const printScopeLabel = formatPrintScopeLabel(activeScope);
+  const printDirectionLabel =
+    DIRECTION_OPTIONS.find((opt) => opt.value === signal)?.label ?? "All";
+  const printFilterSummary =
+    [
+      signal ? printDirectionLabel : null,
+      ticker.trim() ? `Ticker ${ticker.trim()}` : null,
+      latestPerTicker ? "Latest per ticker" : null,
+    ]
+      .filter(Boolean)
+      .join(" · ") || "All signals";
 
   const inspectedIndex = useMemo(() => {
     if (inspectedCardId == null) return -1;
@@ -1384,6 +1402,12 @@ export default function SignalsPage() {
     setInspectedCardId(null);
     setActiveBriefTicker(sym);
   }, []);
+
+  function handlePrintSignals() {
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  }
 
   async function handleCopyLedger() {
     if (displayedItems.length === 0) return;
@@ -1478,7 +1502,55 @@ export default function SignalsPage() {
   }, [inspectedCard, activeBriefTicker, clampedFocusedIndex, displayedItems, scrollCardIntoView]);
 
   return (
-    <div className="min-w-0 space-y-5">
+    <div className="min-w-0 max-w-full space-y-5">
+      {/* Print-Only Institutional Signals Masthead (uses <section> so @media print preserves it) */}
+      <section
+        data-testid="signals-print-masthead"
+        aria-label="Signals ledger print masthead"
+        className="al-print-block hidden border-b-2 border-[var(--al-gold)] pb-3 mb-4 print:block"
+      >
+        <div
+          aria-hidden="true"
+          className="mb-2 h-[2px] w-full"
+          style={{ backgroundColor: "var(--al-gold)" }}
+        />
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            MarketPulse · Multi-Desk Signals Ledger
+          </div>
+          <span
+            suppressHydrationWarning
+            className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            {printDateStamp}
+          </span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Market:
+            </strong>{" "}
+            {printScopeLabel}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Filters:
+            </strong>{" "}
+            {printFilterSummary}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Visible:
+            </strong>{" "}
+            {displayedItems.length}{" "}
+            {displayedItems.length === 1 ? "card" : "cards"}
+            {totalPages > 1 ? ` · Page ${page}/${totalPages}` : ""}
+          </span>
+        </div>
+      </section>
+
       <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
 
       <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
@@ -1501,7 +1573,7 @@ export default function SignalsPage() {
       {/* Live Signal Pulse Summary Strip */}
       <section
         aria-label="Live signal pulse summary"
-        className="al-glass relative overflow-hidden p-4"
+        className="al-glass al-print-block relative overflow-hidden p-4"
       >
         <div
           aria-hidden="true"
@@ -1696,9 +1768,9 @@ export default function SignalsPage() {
       </section>
 
       {/* Tactile Filter & Sort Toolbar */}
-      <section className="al-glass space-y-2.5 p-3">
+      <section className="al-glass min-w-0 max-w-full space-y-2.5 p-3 print:hidden">
         {/* Primary filter row */}
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
           {/* Ticker search with clear button */}
           <div className="relative flex max-w-full items-center">
             <Search
@@ -1882,6 +1954,22 @@ export default function SignalsPage() {
                 </>
               )}
             </button>
+
+            <button
+              type="button"
+              data-testid="signals-print-btn"
+              onClick={handlePrintSignals}
+              disabled={isLoading || displayedItems.length === 0}
+              title={
+                displayedItems.length === 0
+                  ? "No visible signal cards to print"
+                  : `Print or save ${displayedItems.length} visible ${displayedItems.length === 1 ? "signal card" : "signal cards"} as PDF`
+              }
+              className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            >
+              <Printer className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Print / PDF</span>
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-[var(--al-on-surface-muted)]">
@@ -1967,7 +2055,7 @@ export default function SignalsPage() {
                     ref={(el) => setCardNodeRef(card.id, el)}
                     data-keyboard-focused={isKeyboardFocused ? "true" : undefined}
                     className={cn(
-                      "h-full min-w-0 rounded-xl transition-shadow duration-150",
+                      "al-print-block h-full min-w-0 rounded-xl transition-shadow duration-150",
                       isKeyboardFocused &&
                         "ring-2 ring-[var(--al-gold)]/75 shadow-[var(--al-shadow-hover)]",
                     )}
@@ -2025,7 +2113,7 @@ export default function SignalsPage() {
 
       {/* Pagination */}
       {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-3 pt-2">
+        <div className="flex items-center justify-center gap-3 pt-2 print:hidden">
           <button
             type="button"
             onClick={() => setPage((p) => Math.max(1, p - 1))}

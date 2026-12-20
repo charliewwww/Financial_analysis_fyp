@@ -855,6 +855,112 @@ describe("SupplyChainPage Ripple Impact Simulator", () => {
       vi.useRealTimers();
     }
   });
+
+  it("renders Print / PDF button (print:hidden, invokes window.print) and a print-only <section> masthead that updates dynamically across shock scenarios, sectors, and markets", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockImplementation(async (sectorId) =>
+      sectorId === "optical_communications" ? OPTICAL_CHAIN : AI_CHAIN,
+    );
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({ id: 1, ticker: "TSM", agent_id: 1, signal: "BULLISH" }),
+        makeSignalCard({ id: 2, ticker: "NVDA", agent_id: 1, signal: "BULLISH" }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 40,
+    });
+
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+    try {
+      const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+      renderWithProviders(<SupplyChainPage />);
+
+      const simulator = await screen.findByRole("region", {
+        name: /supply chain shock simulator/i,
+      });
+
+      // Print / PDF button sits beside Copy Shock Table with print:hidden and calls window.print()
+      const printBtn = within(simulator).getByTestId("supply-chain-print-btn");
+      expect(printBtn.className).toContain("al-chip-btn");
+      expect(printBtn.className).toContain("print:hidden");
+      expect(printBtn).toHaveTextContent("Print / PDF");
+
+      fireEvent.click(printBtn);
+      expect(printSpy).toHaveBeenCalledTimes(1);
+
+      // Print-only institutional masthead uses <section> (never <header>) with hidden print:block
+      const masthead = screen.getByTestId("supply-chain-print-masthead");
+      expect(masthead.tagName).toBe("SECTION");
+      expect(masthead.className).toContain("al-print-block");
+      expect(masthead.className).toContain("hidden");
+      expect(masthead.className).toContain("print:block");
+      expect(masthead).toHaveTextContent(
+        "MarketPulse · Supply Chain & Shock Ripple Map",
+      );
+      expect(masthead.textContent).toMatch(/\d{4}-\d{2}-\d{2}/);
+      expect(masthead).toHaveTextContent("US Equities");
+      expect(masthead).toHaveTextContent("AI & Semiconductors");
+      expect(masthead).toHaveTextContent("Baseline Map");
+
+      // Switching shock scenarios dynamically updates masthead scenario label
+      fireEvent.click(
+        within(simulator).getByRole("button", { name: /upstream bottleneck/i }),
+      );
+      expect(masthead).toHaveTextContent("Upstream Bottleneck");
+      expect(masthead).not.toHaveTextContent("Baseline Map");
+
+      fireEvent.click(
+        within(simulator).getByRole("button", { name: /capex surge \(\+15%\)/i }),
+      );
+      expect(masthead).toHaveTextContent("Capex Surge (+15%)");
+
+      fireEvent.click(
+        within(simulator).getByRole("button", { name: /export \/ tariff shock/i }),
+      );
+      expect(masthead).toHaveTextContent("Export / Tariff Shock");
+
+      // Switching sector updates masthead sector name dynamically
+      const sectorSelect = screen.getByRole("combobox");
+      fireEvent.change(sectorSelect, {
+        target: { value: "optical_communications" },
+      });
+      await waitFor(() => {
+        expect(masthead).toHaveTextContent("Optical & Light Communication");
+      });
+
+      // Re-query active simulator after sector chain reloads & reset back to Baseline
+      const optSimulator = await screen.findByRole("region", {
+        name: /supply chain shock simulator/i,
+      });
+      fireEvent.click(
+        within(optSimulator).getByRole("button", { name: /^baseline$/i }),
+      );
+      expect(masthead).toHaveTextContent("Baseline Map");
+
+      // HKEX market mode renders Hong Kong (HKEX) on the print masthead
+      cleanup();
+      window.localStorage.setItem("marketpulse-market", "hk");
+      vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue([]);
+      vi.mocked(api.fetchSignals).mockResolvedValue({
+        items: [],
+        total: 0,
+        page: 1,
+        page_size: 40,
+      });
+
+      renderWithProviders(<SupplyChainPage />);
+      const hkMasthead = await screen.findByTestId("supply-chain-print-masthead");
+      expect(hkMasthead.tagName).toBe("SECTION");
+      await waitFor(() => {
+        expect(hkMasthead).toHaveTextContent("Hong Kong (HKEX)");
+      });
+      expect(hkMasthead).toHaveTextContent("Baseline Map");
+    } finally {
+      printSpy.mockRestore();
+    }
+  });
 });
 
 // ── 2. /sectors — Live Desk Coverage Dots & Leader vs Laggard Compare ────────

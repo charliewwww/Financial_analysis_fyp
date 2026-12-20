@@ -74,7 +74,8 @@ type QuickFilter =
   | "neutral"
   | "bearish"
   | "favourites"
-  | "setups";
+  | "setups"
+  | "gaps";
 type DeskConsensus = Signal | "MIXED";
 type TacticalSetupKind = "pullback" | "breakout" | "bounce" | "split";
 type WeeklySetupCueKind =
@@ -918,6 +919,7 @@ const QUICK_FILTER_LABELS: Record<QuickFilter, string> = {
   bearish: "Bearish",
   favourites: "Favourites",
   setups: "Setups",
+  gaps: "Gaps (≥3%)",
 };
 
 const SORT_LABELS: Record<SortKey, string> = {
@@ -1314,6 +1316,7 @@ export function ListBoard() {
     let bearish = 0;
     let favCount = 0;
     let setups = 0;
+    let gaps = 0;
 
     for (const row of baseFiltered) {
       const key = row.ticker.trim().toUpperCase();
@@ -1325,6 +1328,7 @@ export function ListBoard() {
       }
       if (favourites.has(key)) favCount += 1;
       if (setupCueByTicker.has(key)) setups += 1;
+      if (deriveListGapBadge(row.change_1d_pct) !== null) gaps += 1;
     }
 
     return {
@@ -1334,6 +1338,7 @@ export function ListBoard() {
       bearish,
       favourites: favCount,
       setups,
+      gaps,
     };
   }, [baseFiltered, deskByTicker, favourites, setupCueByTicker]);
 
@@ -1347,6 +1352,7 @@ export function ListBoard() {
       if (quickFilter === "bearish") return deskByTicker.get(key)?.consensus === "BEARISH";
       if (quickFilter === "favourites") return favourites.has(key);
       if (quickFilter === "setups") return setupCueByTicker.has(key);
+      if (quickFilter === "gaps") return deriveListGapBadge(row.change_1d_pct) !== null;
       return true;
     });
     const copy = [...filtered];
@@ -1610,6 +1616,7 @@ export function ListBoard() {
     let neutralSignals = 0;
     let bearishSignals = 0;
     let setups = 0;
+    let gaps = 0;
 
     for (const row of rows) {
       const key = row.ticker.trim().toUpperCase();
@@ -1627,6 +1634,7 @@ export function ListBoard() {
         else if (desk.consensus === "BEARISH") bearishSignals += 1;
       }
       if (setupCueByTicker.has(key)) setups += 1;
+      if (deriveListGapBadge(row.change_1d_pct) !== null) gaps += 1;
     }
     const breadthTotal = advancers + decliners;
     const advPct = breadthTotal > 0 ? Math.round((advancers / breadthTotal) * 100) : 0;
@@ -1641,8 +1649,11 @@ export function ListBoard() {
       neutralSignals,
       bearishSignals,
       setups,
+      gaps,
     };
   }, [rows, favourites, deskByTicker, setupCueByTicker]);
+
+  const gapCount = metrics.gaps;
 
   const costPerRun = useMemo(() => {
     const recorded = summarizeSpend(signals.data ?? []).lines.filter(
@@ -2468,7 +2479,7 @@ export function ListBoard() {
 
         {/* Quick Intuition Filter Chips */}
         <div
-          className="flex flex-wrap items-center gap-1.5 sm:gap-2"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:gap-2"
           role="group"
           aria-label="Quick desk intuition filters"
         >
@@ -2557,6 +2568,36 @@ export function ListBoard() {
               <Info className="size-3.5" aria-hidden />
             </button>
           </span>
+          {gapCount > 0 || quickFilter === "gaps" ? (
+            <FilterChip
+              active={quickFilter === "gaps"}
+              onClick={() =>
+                setQuickFilter((prev) => (prev === "gaps" ? "all" : "gaps"))
+              }
+              testId="list-filter-gaps"
+              title="Show only stocks with a ≥3.0% single-session move"
+            >
+              <Zap
+                className="size-3 shrink-0"
+                style={{
+                  color:
+                    quickFilter === "gaps"
+                      ? "currentColor"
+                      : "var(--al-amber-bold)",
+                }}
+                aria-hidden
+              />
+              <span>Gaps</span>
+              {showCounts ? (
+                <>
+                  {" "}
+                  <span className="tabular-nums opacity-80">
+                    ({quickCounts.gaps})
+                  </span>
+                </>
+              ) : null}
+            </FilterChip>
+          ) : null}
         </div>
 
         {legendOpen ? (
@@ -2695,6 +2736,8 @@ export function ListBoard() {
                 <Heart className="size-5" aria-hidden />
               ) : quickFilter === "setups" ? (
                 <Sparkles className="size-5" aria-hidden />
+              ) : quickFilter === "gaps" ? (
+                <Zap className="size-5" aria-hidden />
               ) : (
                 <Search className="size-5" aria-hidden />
               )}
@@ -2707,7 +2750,11 @@ export function ListBoard() {
                     ? `No active setups in ${effectiveSector} right now.`
                     : quickFilter === "setups"
                       ? "No active setup cues right now"
-                      : "No tickers match this filter"}
+                      : quickFilter === "gaps" && effectiveSector !== "all"
+                        ? `No ≥3% gaps in ${effectiveSector} right now.`
+                        : quickFilter === "gaps"
+                          ? "No ≥3% gaps match this filter"
+                          : "No tickers match this filter"}
               </p>
               <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
                 {quickFilter === "favourites"
@@ -2718,10 +2765,16 @@ export function ListBoard() {
                       : "Setup cues appear on bullish pullbacks or ≥80% evidence trends, bearish bounces or slides, and 2-vs-2 specialist splits."
                     : quickFilter === "setups"
                       ? "Setup cues appear on bullish pullbacks or ≥80% evidence trends, bearish bounces or slides, and 2-vs-2 specialist splits."
-                      : "Try clearing the ticker search or switching back to all stocks."}
+                      : quickFilter === "gaps" && effectiveSector !== "all"
+                        ? gapCount > 0
+                          ? `There ${gapCount === 1 ? "is" : "are"} ${gapCount} ≥3% ${gapCount === 1 ? "gap" : "gaps"} in other sectors. Clear the sector filter to see them, or show all stocks.`
+                          : "Gap alerts appear on stocks moving ±3.0% or more in a single session."
+                        : quickFilter === "gaps"
+                          ? "Gap alerts appear on stocks moving ±3.0% or more in a single session."
+                          : "Try clearing the ticker search or switching back to all stocks."}
               </p>
             </div>
-            {quickFilter === "setups" && effectiveSector !== "all" ? (
+            {(quickFilter === "setups" || quickFilter === "gaps") && effectiveSector !== "all" ? (
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
@@ -3042,7 +3095,7 @@ function FilterChip({
       data-active={active ? "true" : "false"}
       aria-pressed={active}
       title={title}
-      className="al-chip-btn shrink-0 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+      className="al-chip-btn max-w-full shrink-0 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
     >
       {children}
     </button>

@@ -738,4 +738,134 @@ describe("SignalsPage specialist desk attribution & multi-market triage (Track 2
     expect(await screen.findByText(/no signal cards match this filter/i)).toBeInTheDocument();
     expect(screen.getByTestId("signals-copy-ledger-btn")).toBeDisabled();
   });
+
+  it("renders Print / PDF beside Copy Signals Ledger, triggers window.print(), and keeps the <section> print masthead synced with scope, filters, and visible card count", async () => {
+    const signalsModule = await import("@/app/signals/page");
+    expect(Object.keys(signalsModule)).toEqual(["default"]);
+
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+    mockFetchSignals.mockImplementation(
+      (params?: { market?: string; signal?: string; ticker?: string; page?: number; page_size?: number }) => {
+        if (params?.market === "hk") {
+          return Promise.resolve({
+            items: [HK_TENCENT],
+            total: 1,
+            page: params.page ?? 1,
+            page_size: params.page_size ?? 12,
+          });
+        }
+        if (params?.market === undefined) {
+          return Promise.resolve({
+            items: [MSFT_MOMENTUM, NVDA_SUPPLY_CHAIN, HK_TENCENT],
+            total: 3,
+            page: params?.page ?? 1,
+            page_size: params?.page_size ?? 12,
+          });
+        }
+        const base = [MSFT_MOMENTUM, MSFT_RISK, MSFT_VALUE, NVDA_SUPPLY_CHAIN];
+        const filtered = base.filter((card) => {
+          if (params?.signal && card.signal !== params.signal) return false;
+          if (params?.ticker && !card.ticker.includes(params.ticker)) return false;
+          return true;
+        });
+        return Promise.resolve({
+          items: filtered,
+          total: filtered.length,
+          page: params?.page ?? 1,
+          page_size: params?.page_size ?? 12,
+        });
+      },
+    );
+
+    try {
+      renderSignalsPage();
+
+      await screen.findAllByTestId("signal-card-desk-badge");
+
+      const copyBtn = screen.getByTestId("signals-copy-ledger-btn");
+      const printBtn = screen.getByTestId("signals-print-btn");
+
+      expect(copyBtn.nextElementSibling).toBe(printBtn);
+      expect(printBtn).toBeEnabled();
+      expect(printBtn).toHaveClass("al-chip-btn", "print:hidden");
+      expect(printBtn).toHaveTextContent("Print / PDF");
+
+      // Clicking Print / PDF invokes window.print()
+      fireEvent.click(printBtn);
+      expect(printSpy).toHaveBeenCalledTimes(1);
+
+      // Print-only masthead uses <section> (never <header> which @media print hides)
+      const masthead = screen.getByTestId("signals-print-masthead");
+      expect(masthead.tagName).toBe("SECTION");
+      expect(masthead).toHaveClass("al-print-block", "hidden", "print:block");
+      expect(masthead).toHaveTextContent("MarketPulse · Multi-Desk Signals Ledger");
+      expect(masthead.textContent).toMatch(/\d{4}-\d{2}-\d{2}/);
+      expect(masthead).toHaveTextContent("Market: US Equities");
+      expect(masthead).toHaveTextContent("Filters: All signals");
+      expect(masthead).toHaveTextContent("Visible: 4 cards");
+
+      // Signal card containers carry al-print-block for clean PDF breaks
+      const askMsft = screen.getByTestId("signal-card-ask-501");
+      expect(askMsft.closest(".al-print-block")).not.toBeNull();
+
+      // Switch to Compact View and confirm SignalRow containers also carry al-print-block
+      fireEvent.click(screen.getByRole("button", { name: /compact/i }));
+      const compactBriefBtns = await screen.findAllByTestId("signal-row-30s-btn");
+      expect(compactBriefBtns[0].closest(".al-print-block")).not.toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /cards/i }));
+
+      // Toggle Latest per ticker -> reflects filter + collapsed visible count (2 cards)
+      fireEvent.click(screen.getByTestId("signals-dedupe-toggle"));
+      expect(masthead).toHaveTextContent("Filters: Latest per ticker");
+      expect(masthead).toHaveTextContent("Visible: 2 cards");
+
+      // Apply Bullish direction + MSFT ticker filter -> updates masthead live
+      const directionGroup = screen.getByRole("group", {
+        name: /filter signals by direction/i,
+      });
+      fireEvent.click(within(directionGroup).getByRole("button", { name: /bullish/i }));
+      fireEvent.change(screen.getByLabelText("Filter signals by ticker"), {
+        target: { value: "msft" },
+      });
+
+      await waitFor(() => {
+        expect(masthead).toHaveTextContent(
+          "Filters: Bullish · Ticker MSFT · Latest per ticker",
+        );
+        expect(masthead).toHaveTextContent("Visible: 1 card");
+      });
+
+      // Reset filters and switch scope: US Equities -> All Markets -> Hong Kong (HKEX)
+      fireEvent.click(screen.getByRole("button", { name: /^reset$/i }));
+      fireEvent.click(screen.getByTestId("signals-scope-all"));
+      await waitFor(() => {
+        expect(masthead).toHaveTextContent("Market: All Markets");
+        expect(masthead).toHaveTextContent("Visible: 3 cards");
+      });
+
+      fireEvent.click(screen.getByTestId("signals-scope-hk"));
+      await waitFor(() => {
+        expect(masthead).toHaveTextContent("Market: Hong Kong (HKEX)");
+        expect(masthead).toHaveTextContent("Visible: 1 card");
+      });
+
+      // Empty state disables Print / PDF button cleanly
+      cleanup();
+      mockFetchSignals.mockResolvedValue({
+        items: [],
+        total: 0,
+        page: 1,
+        page_size: 12,
+      });
+      renderSignalsPage();
+      expect(await screen.findByText(/no signal cards match this filter/i)).toBeInTheDocument();
+      expect(screen.getByTestId("signals-print-btn")).toBeDisabled();
+      expect(screen.getByTestId("signals-print-masthead")).toHaveTextContent(
+        "Visible: 0 cards",
+      );
+    } finally {
+      printSpy.mockRestore();
+    }
+  });
 });

@@ -8,6 +8,7 @@ import {
   Copy,
   FileText,
   Gauge,
+  Printer,
   Search,
   ShieldCheck,
   Sparkles,
@@ -361,6 +362,18 @@ function scopeDisplayLabel(scope: ArchiveScope): string {
   if (scope === "hk") return "HKEX";
   return MARKET_LABELS[scope].short;
 }
+
+function printScopeDisplayLabel(scope: ArchiveScope): string {
+  if (scope === "all") return "All Markets";
+  return scope === "hk" ? "Hong Kong (HKEX)" : "US Equities";
+}
+
+const VALIDATION_FILTER_LABELS: Record<ValidationFilter, string> = {
+  all: "All statuses",
+  passed: "Passed",
+  warnings: "Warnings",
+  failed: "Failed",
+};
 
 function buildCoverageByTicker(
   items: SignalCard[] | undefined,
@@ -802,7 +815,7 @@ function ReportRow({
     <div
       data-testid="report-archive-row"
       data-report-id={report.id}
-      className="min-w-0 overflow-hidden rounded-xl border transition-colors duration-150 hover:border-[color-mix(in_srgb,var(--al-gold)_40%,var(--al-outline))]"
+      className="al-print-block min-w-0 overflow-hidden rounded-xl border transition-colors duration-150 hover:border-[color-mix(in_srgb,var(--al-gold)_40%,var(--al-outline))]"
       style={{
         borderColor: "var(--al-outline)",
         background: "var(--al-surface-card)",
@@ -1175,6 +1188,15 @@ export default function ReportsPage() {
   }
 
   const activeScopeLabel = scopeDisplayLabel(activeScope);
+  const printScopeLabel = printScopeDisplayLabel(activeScope);
+  const printValidationLabel = VALIDATION_FILTER_LABELS[validationFilter];
+  const printDateStamp = new Date().toISOString().slice(0, 10);
+
+  function handlePrintReports() {
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  }
 
   async function handleCopyDigest() {
     if (filteredItems.length === 0) return;
@@ -1199,7 +1221,56 @@ export default function ReportsPage() {
   }
 
   return (
-    <div className="min-w-0 space-y-6">
+    <div className="min-w-0 max-w-full space-y-6">
+      {/* Print-Only Institutional Archive Masthead (uses <section> so @media print preserves it) */}
+      <section
+        data-testid="reports-print-masthead"
+        aria-label="Research reports archive print masthead"
+        className="al-print-block hidden border-b-2 border-[var(--al-gold)] pb-3 mb-4 print:block"
+      >
+        <div
+          aria-hidden="true"
+          className="mb-2 h-[2px] w-full"
+          style={{ backgroundColor: "var(--al-gold)" }}
+        />
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            MarketPulse · Research Reports Archive
+          </div>
+          <span
+            suppressHydrationWarning
+            className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            {printDateStamp}
+          </span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Market:
+            </strong>{" "}
+            {printScopeLabel}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Validation:
+            </strong>{" "}
+            {printValidationLabel}
+            {searchQuery.trim() ? ` · "${searchQuery.trim()}"` : ""}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Visible:
+            </strong>{" "}
+            {filteredItems.length}{" "}
+            {filteredItems.length === 1 ? "report" : "reports"}
+            {totalPages > 1 ? ` · Page ${page}/${totalPages}` : ""}
+          </span>
+        </div>
+      </section>
+
       <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
       <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div className="min-w-0">
@@ -1239,7 +1310,7 @@ export default function ReportsPage() {
           {/* Compact Archive Health Strip */}
           <section
             aria-label="Archive health"
-            className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+            className="al-print-block grid grid-cols-1 gap-3 sm:grid-cols-3"
           >
             <div className="al-glass flex items-center justify-between gap-3 px-4 py-3">
               <div className="min-w-0">
@@ -1308,7 +1379,7 @@ export default function ReportsPage() {
           </section>
 
           {/* Archive Search, Market Scope Toggle & Quick Validation Filter Chips */}
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex min-w-0 max-w-full flex-col gap-3 print:hidden lg:flex-row lg:items-center lg:justify-between">
             <div className="flex min-w-0 flex-col gap-2.5 sm:flex-row sm:items-center">
               <div className="relative w-full min-w-0 sm:max-w-xs">
                 <Search
@@ -1403,6 +1474,22 @@ export default function ReportsPage() {
                     <span>Copy Archive Digest</span>
                   </>
                 )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="reports-print-btn"
+                onClick={handlePrintReports}
+                disabled={filteredItems.length === 0}
+                title={
+                  filteredItems.length === 0
+                    ? "No visible reports to print"
+                    : `Print or save ${filteredItems.length} visible ${filteredItems.length === 1 ? "report" : "reports"} as PDF`
+                }
+                className="al-chip-btn max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              >
+                <Printer className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Print / PDF</span>
               </button>
             </div>
           </div>
@@ -1585,7 +1672,7 @@ export default function ReportsPage() {
       ) : null}
 
       {totalPages > 1 ? (
-        <div className="flex items-center justify-center gap-4 pt-2">
+        <div className="flex items-center justify-center gap-4 pt-2 print:hidden">
           <button
             type="button"
             onClick={() => setPageForScope(Math.max(1, page - 1))}

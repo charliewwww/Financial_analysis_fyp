@@ -71,6 +71,7 @@ import {
   type AllocatorWatchlistRow,
 } from "@/components/PortfolioRiskAllocator";
 import { fmtMoney, resolveBoardTrustBadge } from "@/components/TickerBoard";
+import { metadata as listPageMetadata } from "@/app/list/page";
 import PerformancePage from "@/app/performance/page";
 import type {
   MarketCatalystItem,
@@ -5776,5 +5777,204 @@ describe("ListBoard Gap ±3.0% badges & Print Sheet (Track 53B)", () => {
     } finally {
       printSpy.mockRestore();
     }
+  });
+});
+
+describe("ListBoard 1-Click Gaps (N) Quick Filter & Masthead/Title Audit (Track 54A)", () => {
+  it("renders list-filter-gaps (Gaps (2)) for |rounded1| >= 3.0%, filters rows strictly, updates list-print-masthead to Gaps (≥3%), keeps masthead mounted while loading, and hides cleanly when 0 gaps exist", async () => {
+    const api = await import("@/lib/api");
+
+    // Verify /list metadata title uses clean UTF-8 em dash (no mojibake)
+    expect(listPageMetadata.title).toBe("Watchlist — MarketPulse");
+
+    const quotesWithGaps: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 4,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 2.96, // rounds symmetrically to +3.0% -> qualifies
+          change_1w_pct: 4.5,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "TSLA",
+          sectors: ["EV & Autonomy"],
+          price: 248.1,
+          change_1d_pct: -3.4, // -3.4% -> qualifies
+          change_1w_pct: -5.1,
+          volume: 65_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 2.94, // +2.9% -> below 3.0% threshold
+          change_1w_pct: 2.1,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "AAPL",
+          sectors: ["Consumer Tech"],
+          price: 225.5,
+          change_1d_pct: null, // null -> excluded
+          change_1w_pct: null,
+          volume: 30_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    let resolveQuotes!: (value: MarketQuotesResponse) => void;
+    const pendingQuotes = new Promise<MarketQuotesResponse>((resolve) => {
+      resolveQuotes = resolve;
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockReturnValueOnce(pendingQuotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    });
+
+    const renderList = () => {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      return render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>
+              <ListBoard />
+            </OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+    };
+
+    const view = renderList();
+
+    // Masthead mounts unconditionally as <section> even while quotes are still loading
+    const loadingMasthead = screen.getByTestId("list-print-masthead");
+    expect(loadingMasthead.tagName).toBe("SECTION");
+    expect(loadingMasthead).toHaveClass(
+      "al-print-block",
+      "hidden",
+      "border-b-2",
+      "border-[var(--al-gold)]",
+      "pb-3",
+      "mb-4",
+      "print:block",
+    );
+    expect(screen.queryByTestId("list-filter-gaps")).not.toBeInTheDocument();
+
+    // Resolve quotes with 2 gapping rows (NVDA +2.96% -> +3.0%, TSLA -3.4%)
+    await act(async () => {
+      resolveQuotes(quotesWithGaps);
+    });
+    await screen.findAllByTestId("list-quote-row");
+
+    const quickGroup = screen.getByRole("group", {
+      name: /quick desk intuition filters/i,
+    });
+    expect(quickGroup.className).toContain("flex-wrap");
+    expect(quickGroup.className).toContain("min-w-0");
+    expect(quickGroup.className).toContain("max-w-full");
+
+    const gapsBtn = within(quickGroup).getByTestId("list-filter-gaps");
+    expect(gapsBtn).toHaveTextContent("Gaps (2)");
+    expect(gapsBtn).toHaveAttribute("aria-pressed", "false");
+    expect(gapsBtn).toHaveAttribute("data-active", "false");
+
+    const getVisibleTickers = () =>
+      screen
+        .queryAllByTestId("list-quote-row")
+        .map((el) => el.getAttribute("data-ticker"));
+
+    expect(getVisibleTickers()).toEqual(["NVDA", "MSFT", "TSLA", "AAPL"]);
+
+    // Clicking Gaps (2) filters table strictly to NVDA (+3.0%) & TSLA (-3.4%) and updates masthead
+    fireEvent.click(gapsBtn);
+    expect(gapsBtn).toHaveAttribute("aria-pressed", "true");
+    expect(gapsBtn).toHaveAttribute("data-active", "true");
+    expect(getVisibleTickers()).toEqual(["NVDA", "TSLA"]);
+
+    const masthead = screen.getByTestId("list-print-masthead");
+    expect(masthead).toHaveTextContent("Filter: Gaps (≥3%)");
+    expect(masthead).toHaveTextContent("2 of 4 visible");
+
+    // Conflicting sector with 0 gaps offers Clear sector filter recovery
+    const sectorGroup = screen.getByRole("group", { name: /filter by sector/i });
+    fireEvent.click(
+      within(sectorGroup).getByRole("button", { name: "Cloud & Software" }),
+    );
+    expect(getVisibleTickers()).toEqual([]);
+    expect(
+      screen.getByText("No ≥3% gaps in Cloud & Software right now."),
+    ).toBeInTheDocument();
+    const clearSectorBtn = screen.getByTestId("list-clear-sector-btn");
+    fireEvent.click(clearSectorBtn);
+    expect(getVisibleTickers()).toEqual(["NVDA", "TSLA"]);
+    expect(gapsBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Clicking active Gaps pill toggles back to All and restores all 4 rows
+    fireEvent.click(gapsBtn);
+    expect(gapsBtn).toHaveAttribute("aria-pressed", "false");
+    expect(getVisibleTickers()).toEqual(["NVDA", "MSFT", "TSLA", "AAPL"]);
+    expect(masthead).toHaveTextContent("Filter: All");
+
+    // When 0 stocks have >= 3.0% gaps, list-filter-gaps hides cleanly (zero clutter)
+    view.unmount();
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 3,
+      rows: [
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 2.94,
+          change_1w_pct: 1.8,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "AAPL",
+          sectors: ["Consumer Tech"],
+          price: 225.5,
+          change_1d_pct: -2.94,
+          change_1w_pct: -0.7,
+          volume: 30_000_000,
+          error: null,
+        },
+        {
+          ticker: "PLTR",
+          sectors: ["Cloud & Software"],
+          price: 92.5,
+          change_1d_pct: null,
+          change_1w_pct: null,
+          volume: 55_000_000,
+          error: null,
+        },
+      ],
+    });
+
+    renderList();
+    await screen.findAllByTestId("list-quote-row");
+    expect(screen.queryByTestId("list-filter-gaps")).not.toBeInTheDocument();
+    expect(screen.getByTestId("list-print-masthead").tagName).toBe("SECTION");
   });
 });

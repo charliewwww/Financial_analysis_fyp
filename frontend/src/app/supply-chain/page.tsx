@@ -15,6 +15,7 @@ import {
   LinkIcon,
   Network,
   PackageOpen,
+  Printer,
   Star,
   Workflow,
   Zap,
@@ -1298,6 +1299,12 @@ function RippleImpactSimulator({
     }
   };
 
+  const handlePrint = () => {
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  };
+
   return (
     <section
       aria-label="Supply chain shock simulator"
@@ -1381,6 +1388,16 @@ function RippleImpactSimulator({
                 <span>Copy Shock Table</span>
               </>
             )}
+          </button>
+          <button
+            type="button"
+            data-testid="supply-chain-print-btn"
+            onClick={handlePrint}
+            title="Print or save Supply Chain & Shock Ripple Map as PDF"
+            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+          >
+            <Printer className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Print / PDF</span>
           </button>
         </div>
       </div>
@@ -2359,9 +2376,83 @@ export default function SupplyChainPage() {
     return buildRippleSimulation(chain, shockScenario, signalMap);
   }, [chain, shockScenario, signalMap]);
 
+  const printDateStamp = new Date().toISOString().slice(0, 10);
+  const printMarketLabel =
+    market === "hk" ? "Hong Kong (HKEX)" : "US Equities";
+  const activeSectorName =
+    chain?.name ??
+    (sectors ?? []).find((s) => s.id === sectorId)?.name ??
+    (emptyStateBridge ? "Cross-Market Bridge" : "All Sectors");
+  const activeScenarioMeta =
+    SHOCK_SCENARIOS.find((s) => s.id === shockScenario) ?? SHOCK_SCENARIOS[0];
+  const printScenarioLabel =
+    shockScenario === "baseline" ? "Baseline Map" : activeScenarioMeta.label;
+
   return (
     <div className="min-w-0 space-y-5">
-      <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
+      {/* Print-Only Institutional Supply-Chain Masthead (uses <section> so @media print preserves it) */}
+      <section
+        data-testid="supply-chain-print-masthead"
+        aria-label="Supply chain and shock ripple map print masthead"
+        className="al-print-block hidden border-b-2 border-[var(--al-gold)] pb-3 mb-4 print:block"
+      >
+        <div
+          aria-hidden="true"
+          className="mb-2 h-[2px] w-full"
+          style={{ backgroundColor: "var(--al-gold)" }}
+        />
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            MarketPulse · Supply Chain &amp; Shock Ripple Map
+          </div>
+          <span
+            suppressHydrationWarning
+            className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            {printDateStamp}
+          </span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Market:
+            </strong>{" "}
+            {printMarketLabel}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Sector:
+            </strong>{" "}
+            {activeSectorName}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Scenario:
+            </strong>{" "}
+            {printScenarioLabel}
+          </span>
+          {chain ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="font-semibold text-[var(--al-on-surface)]">
+                  Coverage:
+                </strong>{" "}
+                {coveredInChain}/{chain.companies.length} desk-covered
+              </span>
+            </>
+          ) : null}
+        </div>
+        <p className="mt-1 text-[10px] leading-4 text-[var(--al-on-surface-muted)]">
+          Curated value-chain topology &amp; tactical shock simulation · Not financial advice.
+        </p>
+      </section>
+
+      <div className="al-print-hide print:hidden">
+        <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
+      </div>
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div className="min-w-0">
           <div className="al-eyebrow">Supply Chain Intelligence</div>
