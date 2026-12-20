@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -9,6 +9,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   Factory,
+  Globe,
   Layers,
   LinkIcon,
   Network,
@@ -29,12 +30,14 @@ import {
 import type { Signal, SignalCard } from "@/types/api";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SupplyChainGraph } from "@/components/SupplyChainGraph";
+import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
 import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { cn } from "@/lib/utils";
-import { useMarket, MARKET_LABELS } from "@/lib/market-context";
+import { useMarket, MARKET_LABELS, type MarketId } from "@/lib/market-context";
 
 const NODE_COLORS = ["#64748b", "#5a7ea6", "#b8860b", "#7d72a1", "#5c8a72", "#94a3b8"];
 const SEGMENT_COLORS = ["#b8860b", "#64748b", "#475569", "#94a3b8", "#7c6f5b", "#526378"];
@@ -828,18 +831,227 @@ function RippleBadge({
   );
 }
 
+interface CoveredExposureItem {
+  ticker: string;
+  name: string;
+  impact: RippleImpact;
+  signal: LiveSignalSummary;
+}
+
+interface CrossMarketCounterpart {
+  ticker: string;
+  name: string;
+  role: string;
+}
+
+interface CrossMarketBridgeSpec {
+  eyebrow: string;
+  note: string;
+  counterparts: CrossMarketCounterpart[];
+}
+
+const HKEX_AI_SEMI_COUNTERPARTS: CrossMarketCounterpart[] = [
+  { ticker: "0700.HK", name: "Tencent", role: "Cloud & AI apps" },
+  { ticker: "9988.HK", name: "Alibaba", role: "Hyperscale cloud" },
+  { ticker: "0981.HK", name: "SMIC", role: "Domestic foundry" },
+];
+
+const HKEX_OPTICAL_COUNTERPARTS: CrossMarketCounterpart[] = [
+  { ticker: "0700.HK", name: "Tencent", role: "DC demand" },
+  { ticker: "9988.HK", name: "Alibaba", role: "Cloud networking" },
+  { ticker: "1810.HK", name: "Xiaomi", role: "Connected hardware" },
+];
+
+const US_TECH_COUNTERPARTS: CrossMarketCounterpart[] = [
+  { ticker: "NVDA", name: "NVIDIA", role: "AI compute" },
+  { ticker: "TSM", name: "TSMC", role: "Foundry node" },
+  { ticker: "MSFT", name: "Microsoft", role: "Hyperscale cloud" },
+];
+
+function buildCrossMarketBridge(
+  market: MarketId,
+  chain: SupplyChainData | null | undefined,
+  scenario: ShockScenarioId,
+): CrossMarketBridgeSpec | null {
+  if (market === "hk") {
+    const noteByScenario: Record<ShockScenarioId, string> = {
+      baseline:
+        "US semiconductor & hyperscale bellwethers shaping HKEX tech positioning.",
+      upstream_bottleneck:
+        "US foundry & packaging constraints transmit into HKEX cloud capex and hardware margins.",
+      capex_surge:
+        "US hyperscale capex acceleration typically lifts Asia supply-chain orders and cloud multiples.",
+      export_tariff:
+        "Export & tariff controls drive divergence between US silicon leaders and HKEX domestic alternatives.",
+    };
+    return {
+      eyebrow: "Cross-market US bridge",
+      note: noteByScenario[scenario],
+      counterparts: US_TECH_COUNTERPARTS,
+    };
+  }
+
+  if (!chain) return null;
+  const fingerprint = `${chain.id} ${chain.name}`.toLowerCase();
+
+  if (/ai|semi|chip|tech|cloud/.test(fingerprint)) {
+    const noteByScenario: Record<ShockScenarioId, string> = {
+      baseline:
+        "HKEX counterparts exposed to US AI compute & semiconductor cycles.",
+      upstream_bottleneck:
+        "Upstream US foundry tightness ripples into HKEX cloud capex (0700.HK, 9988.HK) and domestic foundry demand (0981.HK).",
+      capex_surge:
+        "US AI infrastructure capex acceleration read-through for HKEX cloud platforms and domestic chip supply.",
+      export_tariff:
+        "US export & tariff shocks put HKEX cloud resilience and domestic foundry substitution (0981.HK) in focus.",
+    };
+    return {
+      eyebrow: "Cross-market HKEX bridge",
+      note: noteByScenario[scenario],
+      counterparts: HKEX_AI_SEMI_COUNTERPARTS,
+    };
+  }
+
+  if (/optical|network|comm/.test(fingerprint)) {
+    const noteByScenario: Record<ShockScenarioId, string> = {
+      baseline:
+        "HKEX cloud & hardware counterparts linked to optical datacenter buildouts.",
+      upstream_bottleneck:
+        "Optical transceiver bottlenecks extend lead times across HKEX cloud & networking deployments.",
+      capex_surge:
+        "Accelerated 800G/1.6T buildouts carry positive read-through for HKEX hyperscale & hardware leaders.",
+      export_tariff:
+        "Cross-border optical tariff pressure highlights Asia datacenter & hardware supply routing.",
+    };
+    return {
+      eyebrow: "Cross-market HKEX bridge",
+      note: noteByScenario[scenario],
+      counterparts: HKEX_OPTICAL_COUNTERPARTS,
+    };
+  }
+
+  return null;
+}
+
+function CrossMarketBridgeStrip({ bridge }: { bridge: CrossMarketBridgeSpec }) {
+  return (
+    <div
+      data-testid="supply-chain-hkex-bridge"
+      className="flex min-w-0 flex-col gap-2.5 rounded-xl border px-3.5 py-2.5 lg:flex-row lg:items-center lg:justify-between"
+      style={{
+        borderColor: "var(--al-outline)",
+        background: "color-mix(in srgb, var(--al-surface-card) 82%, transparent)",
+      }}
+    >
+      <div className="min-w-0 space-y-0.5">
+        <div className="al-eyebrow inline-flex items-center gap-1.5">
+          <Globe
+            className="size-3 shrink-0"
+            aria-hidden
+            style={{ color: "var(--al-gold)" }}
+          />
+          <span>{bridge.eyebrow}</span>
+        </div>
+        <p
+          className="text-xs leading-5"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
+          {bridge.note}
+        </p>
+      </div>
+
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 lg:shrink-0 lg:justify-end">
+        {bridge.counterparts.map((item) => (
+          <Link
+            key={item.ticker}
+            href={`/tickers?ticker=${encodeURIComponent(item.ticker)}`}
+            title={`Open ${item.ticker} (${item.name} — ${item.role}) on Decision Desk`}
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+          >
+            <span className="font-mono font-bold text-[var(--al-on-surface)]">
+              {item.ticker}
+            </span>
+            <span
+              className="truncate text-[11px] font-medium"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {item.name}
+            </span>
+            <ArrowUpRight
+              className="size-3 shrink-0 opacity-70"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden
+            />
+          </Link>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function RippleImpactSimulator({
   scenario,
   onSelectScenario,
   simulation,
+  chain,
+  market,
+  signalMap,
+  reviewedTickers,
+  onOpenQuickBrief,
 }: {
   scenario: ShockScenarioId;
   onSelectScenario: (next: ShockScenarioId) => void;
   simulation: RippleSimulationResult;
+  chain: SupplyChainData;
+  market: MarketId;
+  signalMap: Map<string, LiveSignalSummary>;
+  reviewedTickers: ReadonlySet<string>;
+  onOpenQuickBrief: (ticker: string) => void;
 }) {
   const activeMeta =
     SHOCK_SCENARIOS.find((s) => s.id === scenario) ?? SHOCK_SCENARIOS[0];
   const isShockActive = scenario !== "baseline";
+
+  const { coveredPressured, coveredBeneficiaries } = useMemo(() => {
+    if (!isShockActive) {
+      return {
+        coveredPressured: [] as CoveredExposureItem[],
+        coveredBeneficiaries: [] as CoveredExposureItem[],
+      };
+    }
+    const pressured: CoveredExposureItem[] = [];
+    const beneficiaries: CoveredExposureItem[] = [];
+    const seen = new Set<string>();
+
+    for (const company of chain.companies) {
+      const key = company.ticker.trim().toUpperCase();
+      if (!key || seen.has(key)) continue;
+      const sig = getSignalForTicker(signalMap, company.ticker);
+      const impact = simulation.impactsByTicker.get(key);
+      if (!sig || !impact) continue;
+      seen.add(key);
+
+      const entry: CoveredExposureItem = {
+        ticker: key,
+        name: company.name,
+        impact,
+        signal: sig,
+      };
+
+      if (impact.polarity === "negative" || impact.label === "Margin Squeeze") {
+        pressured.push(entry);
+      } else {
+        beneficiaries.push(entry);
+      }
+    }
+
+    return { coveredPressured: pressured, coveredBeneficiaries: beneficiaries };
+  }, [isShockActive, chain.companies, signalMap, simulation.impactsByTicker]);
+
+  const crossMarketBridge = useMemo(
+    () => buildCrossMarketBridge(market, chain, scenario),
+    [market, chain, scenario],
+  );
 
   return (
     <section
@@ -905,26 +1117,162 @@ function RippleImpactSimulator({
           role="status"
           aria-live="polite"
           data-testid="ripple-readout-banner"
-          className="flex flex-col gap-3 rounded-xl border px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+          className="flex min-w-0 flex-col gap-3 rounded-xl border px-3.5 py-3"
           style={{
             borderColor: `color-mix(in srgb, ${activeMeta.accentColor} 30%, var(--al-outline))`,
             background: `color-mix(in srgb, ${activeMeta.accentColor} 5%, var(--al-surface-elevated))`,
           }}
         >
-          <p className="min-w-0 text-xs font-medium leading-5 text-[var(--al-on-surface)] sm:text-[13px]">
-            {simulation.readoutText}
-          </p>
-          {simulation.comparePair ? (
-            <Link
-              href={`/tickers?ticker=${encodeURIComponent(simulation.comparePair.upstream)}&compare=${encodeURIComponent(simulation.comparePair.downstream)}`}
-              title={`Compare ${simulation.comparePair.upstream} (Upstream) vs ${simulation.comparePair.downstream} (Downstream) in Head-to-Head Compare Cockpit`}
-              className="al-gold-gradient inline-flex w-fit max-w-full shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold tracking-tight sm:whitespace-nowrap sm:px-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+          <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="min-w-0 text-xs font-medium leading-5 text-[var(--al-on-surface)] sm:text-[13px]">
+              {simulation.readoutText}
+            </p>
+            {simulation.comparePair ? (
+              <Link
+                href={`/tickers?ticker=${encodeURIComponent(simulation.comparePair.upstream)}&compare=${encodeURIComponent(simulation.comparePair.downstream)}`}
+                title={`Compare ${simulation.comparePair.upstream} (Upstream) vs ${simulation.comparePair.downstream} (Downstream) in Head-to-Head Compare Cockpit`}
+                className="al-gold-gradient inline-flex w-fit max-w-full shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold tracking-tight sm:whitespace-nowrap sm:px-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+              >
+                <ArrowLeftRight className="size-3.5 shrink-0" aria-hidden />
+                <span>Compare Upstream vs Downstream →</span>
+              </Link>
+            ) : null}
+          </div>
+
+          {coveredPressured.length > 0 || coveredBeneficiaries.length > 0 ? (
+            <div
+              data-testid="ripple-covered-exposure"
+              className="min-w-0 space-y-2 border-t pt-2.5"
+              style={{
+                borderColor: "color-mix(in srgb, var(--al-outline) 80%, transparent)",
+              }}
             >
-              <ArrowLeftRight className="size-3.5 shrink-0" aria-hidden />
-              <span>Compare Upstream vs Downstream →</span>
-            </Link>
+              {coveredPressured.length > 0 ? (
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span
+                    className="mr-1 text-[10px] font-bold uppercase tracking-[0.08em]"
+                    style={{ color: "var(--al-red-fg)" }}
+                  >
+                    Covered pressured
+                  </span>
+                  {coveredPressured.map((item) => {
+                    const styleSpec = RIPPLE_STYLES[item.impact.tone];
+                    const isReviewed = reviewedTickers.has(item.ticker);
+                    return (
+                      <button
+                        key={item.ticker}
+                        type="button"
+                        data-testid={`ripple-exposure-chip-${item.ticker}`}
+                        data-exposure-bucket="pressured"
+                        onClick={() => onOpenQuickBrief(item.ticker)}
+                        title={`Open 30s instant brief for ${item.ticker} (${item.impact.label})`}
+                        className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                        style={{
+                          borderColor: styleSpec.badgeBorder,
+                          background: "var(--al-surface-card)",
+                        }}
+                      >
+                        <LiveSignalDot
+                          ticker={item.ticker}
+                          summary={item.signal}
+                          size="xs"
+                        />
+                        <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                          {item.ticker}
+                        </span>
+                        <span
+                          className="truncate text-[10px] font-semibold"
+                          style={{ color: styleSpec.badgeFg }}
+                        >
+                          {item.impact.label}
+                        </span>
+                        {isReviewed ? (
+                          <span
+                            aria-label="Reviewed today"
+                            title="Reviewed today"
+                            className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[9px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                          >
+                            ✓
+                          </span>
+                        ) : null}
+                        <Zap
+                          className="size-2.5 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {coveredBeneficiaries.length > 0 ? (
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span
+                    className="mr-1 text-[10px] font-bold uppercase tracking-[0.08em]"
+                    style={{ color: "var(--al-green-fg)" }}
+                  >
+                    {scenario === "export_tariff"
+                      ? "Covered shielded"
+                      : "Covered beneficiaries"}
+                  </span>
+                  {coveredBeneficiaries.map((item) => {
+                    const styleSpec = RIPPLE_STYLES[item.impact.tone];
+                    const isReviewed = reviewedTickers.has(item.ticker);
+                    return (
+                      <button
+                        key={item.ticker}
+                        type="button"
+                        data-testid={`ripple-exposure-chip-${item.ticker}`}
+                        data-exposure-bucket="beneficiary"
+                        onClick={() => onOpenQuickBrief(item.ticker)}
+                        title={`Open 30s instant brief for ${item.ticker} (${item.impact.label})`}
+                        className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                        style={{
+                          borderColor: styleSpec.badgeBorder,
+                          background: "var(--al-surface-card)",
+                        }}
+                      >
+                        <LiveSignalDot
+                          ticker={item.ticker}
+                          summary={item.signal}
+                          size="xs"
+                        />
+                        <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                          {item.ticker}
+                        </span>
+                        <span
+                          className="truncate text-[10px] font-semibold"
+                          style={{ color: styleSpec.badgeFg }}
+                        >
+                          {item.impact.label}
+                        </span>
+                        {isReviewed ? (
+                          <span
+                            aria-label="Reviewed today"
+                            title="Reviewed today"
+                            className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[9px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                          >
+                            ✓
+                          </span>
+                        ) : null}
+                        <Zap
+                          className="size-2.5 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
           ) : null}
         </div>
+      ) : null}
+
+      {crossMarketBridge ? (
+        <CrossMarketBridgeStrip bridge={crossMarketBridge} />
       ) : null}
     </section>
   );
@@ -991,7 +1339,9 @@ function ValueChainPositionRail({
   activeTicker,
   signalMap,
   impactsByTicker,
+  reviewedTickers,
   onSelectCompany,
+  onOpenQuickBrief,
 }: {
   layers: SupplyChainData["chain_layers"];
   companies: SupplyChainCompany[];
@@ -999,7 +1349,9 @@ function ValueChainPositionRail({
   activeTicker: string;
   signalMap: Map<string, LiveSignalSummary>;
   impactsByTicker: Map<string, RippleImpact>;
+  reviewedTickers: ReadonlySet<string>;
   onSelectCompany: (ticker: string) => void;
+  onOpenQuickBrief: (ticker: string) => void;
 }) {
   if (layers.length === 0) return null;
 
@@ -1161,48 +1513,81 @@ function ValueChainPositionRail({
                     const companySignal = getSignalForTicker(signalMap, company.ticker);
                     const impact = impactsByTicker.get(key) ?? null;
                     const impactStyle = impact ? RIPPLE_STYLES[impact.tone] : null;
+                    const isReviewed = Boolean(companySignal && reviewedTickers.has(key));
 
                     return (
-                      <button
+                      <div
                         key={company.ticker}
-                        type="button"
-                        onClick={() => onSelectCompany(company.ticker)}
-                        aria-pressed={isSelectedCompany}
-                        data-ripple-impact={impact?.label ?? "none"}
-                        title={
-                          impact
-                            ? `${company.ticker} (${company.name}) · ${impact.label}: ${impact.rationale}`
-                            : `${company.ticker} — ${company.name}`
-                        }
-                        className="inline-flex max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1 text-left text-xs transition-all hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
-                        style={{
-                          borderColor: impactStyle
-                            ? impactStyle.accentBorder
-                            : isSelectedCompany
-                              ? "var(--al-gold)"
-                              : "var(--al-outline)",
-                          background: impactStyle
-                            ? impactStyle.surfaceTint
-                            : isSelectedCompany
-                              ? "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))"
-                              : "var(--al-surface-elevated)",
-                          boxShadow: isSelectedCompany
-                            ? "0 0 0 1.5px color-mix(in srgb, var(--al-gold) 55%, transparent)"
-                            : undefined,
-                        }}
+                        data-supply-chain-node={key}
+                        className="inline-flex max-w-full flex-wrap items-center gap-1"
                       >
+                        <button
+                          type="button"
+                          onClick={() => onSelectCompany(company.ticker)}
+                          aria-pressed={isSelectedCompany}
+                          data-ripple-impact={impact?.label ?? "none"}
+                          title={
+                            impact
+                              ? `${company.ticker} (${company.name}) · ${impact.label}: ${impact.rationale}`
+                              : `${company.ticker} — ${company.name}`
+                          }
+                          className="inline-flex max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1 text-left text-xs transition-all hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+                          style={{
+                            borderColor: impactStyle
+                              ? impactStyle.accentBorder
+                              : isSelectedCompany
+                                ? "var(--al-gold)"
+                                : "var(--al-outline)",
+                            background: impactStyle
+                              ? impactStyle.surfaceTint
+                              : isSelectedCompany
+                                ? "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))"
+                                : "var(--al-surface-elevated)",
+                            boxShadow: isSelectedCompany
+                              ? "0 0 0 1.5px color-mix(in srgb, var(--al-gold) 55%, transparent)"
+                              : undefined,
+                          }}
+                        >
+                          {companySignal ? (
+                            <LiveSignalDot
+                              ticker={company.ticker}
+                              summary={companySignal}
+                              size="xs"
+                            />
+                          ) : null}
+                          <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                            {company.ticker}
+                          </span>
+                          {isReviewed ? (
+                            <span
+                              data-testid={`supply-chain-reviewed-${key}`}
+                              aria-label="Reviewed today"
+                              title="Reviewed today"
+                              className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[9px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                            >
+                              ✓
+                            </span>
+                          ) : null}
+                          {impact ? <RippleBadge impact={impact} compact /> : null}
+                        </button>
                         {companySignal ? (
-                          <LiveSignalDot
-                            ticker={company.ticker}
-                            summary={companySignal}
-                            size="xs"
-                          />
+                          <button
+                            type="button"
+                            data-testid={`supply-chain-brief-${key}`}
+                            data-surface="rail"
+                            onClick={() => onOpenQuickBrief(key)}
+                            title={`Open 30-second instant brief for ${company.ticker}`}
+                            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-lg border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-1.5 font-mono text-[10px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                          >
+                            <Zap
+                              className="size-2.5 shrink-0"
+                              style={{ color: "var(--al-gold)" }}
+                              aria-hidden
+                            />
+                            <span>30s</span>
+                          </button>
                         ) : null}
-                        <span className="font-mono font-bold text-[var(--al-on-surface)]">
-                          {company.ticker}
-                        </span>
-                        {impact ? <RippleBadge impact={impact} compact /> : null}
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -1227,13 +1612,17 @@ function CompanyAtGlance({
   chain,
   signalMap,
   impactsByTicker,
+  reviewedTickers,
   onSelectCompany,
+  onOpenQuickBrief,
 }: {
   company: SupplyChainCompany;
   chain: SupplyChainData;
   signalMap: Map<string, LiveSignalSummary>;
   impactsByTicker: Map<string, RippleImpact>;
+  reviewedTickers: ReadonlySet<string>;
   onSelectCompany: (ticker: string) => void;
+  onOpenQuickBrief: (ticker: string) => void;
 }) {
   const companyLookup = useMemo(
     () =>
@@ -1243,9 +1632,11 @@ function CompanyAtGlance({
     [chain.companies],
   );
 
+  const companyKey = company.ticker.trim().toUpperCase();
   const companySignal = getSignalForTicker(signalMap, company.ticker);
-  const companyImpact = impactsByTicker.get(company.ticker.trim().toUpperCase()) ?? null;
+  const companyImpact = impactsByTicker.get(companyKey) ?? null;
   const companyImpactStyle = companyImpact ? RIPPLE_STYLES[companyImpact.tone] : null;
+  const isReviewed = Boolean(companySignal && reviewedTickers.has(companyKey));
 
   return (
     <section
@@ -1282,6 +1673,16 @@ function CompanyAtGlance({
                 {companySignal.signal}
               </Pill>
             ) : null}
+            {isReviewed ? (
+              <span
+                aria-label="Reviewed today"
+                title="Reviewed today"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)]"
+              >
+                <span aria-hidden>✓</span>
+                <span>Reviewed</span>
+              </span>
+            ) : null}
             {companyImpact ? <RippleBadge impact={companyImpact} /> : null}
           </div>
           {company.layer ? (
@@ -1292,12 +1693,30 @@ function CompanyAtGlance({
         </div>
 
         <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center lg:justify-end">
-          <Link
-            href={`/tickers?ticker=${encodeURIComponent(company.ticker)}`}
-            className="al-gold-gradient inline-flex w-fit items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
-          >
-            Open Decision Desk →
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            {companySignal ? (
+              <button
+                type="button"
+                data-testid="company-glance-brief-btn"
+                onClick={() => onOpenQuickBrief(companyKey)}
+                title={`Open 30-second instant brief for ${company.ticker}`}
+                className="inline-flex w-fit cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/40 px-3.5 py-2 text-xs font-bold tracking-tight text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/70 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+              >
+                <Zap
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden
+                />
+                <span>30s Brief</span>
+              </button>
+            ) : null}
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(company.ticker)}`}
+              className="al-gold-gradient inline-flex w-fit items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+            >
+              Open Decision Desk →
+            </Link>
+          </div>
           <div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap">
             <MetricChip label="Upstream" value={company.receives_from.length} className="min-w-0 sm:min-w-[92px]" />
             <MetricChip label="Downstream" value={company.supplies_to.length} className="min-w-0 sm:min-w-[92px]" />
@@ -1598,14 +2017,62 @@ export default function SupplyChainPage() {
 
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
   const [shockScenario, setShockScenario] = useState<ShockScenarioId>("baseline");
+  const [quickBriefTicker, setQuickBriefTicker] = useState<string | null>(null);
+  const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+
   const activeTicker = selectedCompany ?? firstCompany(chain);
   const activeCompany = chain?.companies.find((company) => company.ticker === activeTicker) ?? chain?.companies[0] ?? null;
 
   const hasSectors = (sectors?.length ?? 0) > 0;
-  const coveredInChain = useMemo(() => {
-    if (!chain || signalMap.size === 0) return 0;
-    return chain.companies.filter((c) => getSignalForTicker(signalMap, c.ticker) != null).length;
+  const coveredChainTickers = useMemo(() => {
+    if (!chain || signalMap.size === 0) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const company of chain.companies) {
+      const key = company.ticker.trim().toUpperCase();
+      if (!key || seen.has(key)) continue;
+      if (getSignalForTicker(signalMap, key) != null) {
+        seen.add(key);
+        out.push(key);
+      }
+    }
+    return out;
   }, [chain, signalMap]);
+
+  const coveredInChain = coveredChainTickers.length;
+
+  const reviewedInChain = useMemo(() => {
+    if (coveredChainTickers.length === 0 || reviewedTickers.size === 0) return 0;
+    return coveredChainTickers.filter((ticker) => reviewedTickers.has(ticker)).length;
+  }, [coveredChainTickers, reviewedTickers]);
+
+  const handleOpenQuickBrief = useCallback((ticker: string) => {
+    const sym = ticker.trim().toUpperCase();
+    if (!sym) return;
+    setQuickBriefTicker(sym);
+  }, []);
+
+  const effectiveQuickBriefTicker =
+    quickBriefTicker && coveredChainTickers.includes(quickBriefTicker)
+      ? quickBriefTicker
+      : null;
+
+  const quickBriefCompanyName = useMemo(() => {
+    if (!effectiveQuickBriefTicker || !chain) return null;
+    return (
+      chain.companies.find(
+        (c) => c.ticker.trim().toUpperCase() === effectiveQuickBriefTicker,
+      )?.name ?? null
+    );
+  }, [effectiveQuickBriefTicker, chain]);
+
+  const emptyStateBridge = useMemo(
+    () =>
+      !hasSectors && sectors
+        ? buildCrossMarketBridge(market, null, "baseline")
+        : null,
+    [hasSectors, sectors, market],
+  );
 
   const simulation = useMemo<RippleSimulationResult>(() => {
     if (!chain) {
@@ -1640,6 +2107,7 @@ export default function SupplyChainPage() {
               onChange={(event) => {
                 setSelected(event.target.value);
                 setSelectedCompany(null);
+                setQuickBriefTicker(null);
               }}
               disabled={!sectors}
             >
@@ -1652,10 +2120,17 @@ export default function SupplyChainPage() {
       </header>
 
       {!hasSectors && sectors ? (
-        <EmptyState
-          title={`No ${MARKET_LABELS[market].name} supply-chain coverage yet`}
-          detail={`Curated supply-chain topology currently covers ${MARKET_LABELS.us.name} sectors only (AI & Semiconductors, Space & Rocket, Optical). Switch the market toggle back to ${MARKET_LABELS.us.short} to explore them.`}
-        />
+        <div className="space-y-4">
+          <EmptyState
+            title={`No ${MARKET_LABELS[market].name} supply-chain coverage yet`}
+            detail={`Curated supply-chain topology currently covers ${MARKET_LABELS.us.name} sectors only (AI & Semiconductors, Space & Rocket, Optical). Switch the market toggle back to ${MARKET_LABELS.us.short} to explore them.`}
+          />
+          {emptyStateBridge ? (
+            <section className="al-glass min-w-0 p-4 sm:p-5">
+              <CrossMarketBridgeStrip bridge={emptyStateBridge} />
+            </section>
+          ) : null}
+        </div>
       ) : null}
 
       {hasSectors && isLoading ? <Skeleton className="h-96 w-full rounded-2xl" /> : null}
@@ -1674,6 +2149,11 @@ export default function SupplyChainPage() {
             scenario={shockScenario}
             onSelectScenario={setShockScenario}
             simulation={simulation}
+            chain={chain}
+            market={market}
+            signalMap={signalMap}
+            reviewedTickers={reviewedTickers}
+            onOpenQuickBrief={handleOpenQuickBrief}
           />
 
           <section className="al-glass min-w-0 p-4 sm:p-5 space-y-4">
@@ -1715,6 +2195,11 @@ export default function SupplyChainPage() {
                       />
                       Bearish
                     </span>
+                    {reviewedInChain > 0 ? (
+                      <span className="font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface)]">
+                        · ✓ {reviewedInChain}/{coveredInChain}
+                      </span>
+                    ) : null}
                   </div>
                 ) : null}
                 <Network className="size-5 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
@@ -1728,7 +2213,9 @@ export default function SupplyChainPage() {
               activeTicker={activeCompany?.ticker ?? ""}
               signalMap={signalMap}
               impactsByTicker={simulation.impactsByTicker}
+              reviewedTickers={reviewedTickers}
               onSelectCompany={setSelectedCompany}
+              onOpenQuickBrief={handleOpenQuickBrief}
             />
 
             <div
@@ -1736,21 +2223,19 @@ export default function SupplyChainPage() {
               className="grid grid-cols-1 gap-2.5 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"
             >
               {chain.companies.map((company) => {
+                const key = company.ticker.trim().toUpperCase();
                 const companySignal = getSignalForTicker(signalMap, company.ticker);
                 const isSelected = activeCompany?.ticker === company.ticker;
-                const impact =
-                  simulation.impactsByTicker.get(company.ticker.trim().toUpperCase()) ?? null;
+                const impact = simulation.impactsByTicker.get(key) ?? null;
                 const impactStyle = impact ? RIPPLE_STYLES[impact.tone] : null;
+                const isReviewed = Boolean(companySignal && reviewedTickers.has(key));
 
                 return (
-                  <button
+                  <div
                     key={company.ticker}
-                    type="button"
-                    onClick={() => setSelectedCompany(company.ticker)}
-                    aria-pressed={isSelected}
-                    data-ripple-impact={impact?.label ?? "none"}
+                    data-supply-chain-card={key}
                     className={cn(
-                      "al-card-interactive min-w-0 rounded-xl border px-3 py-2.5 text-left space-y-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      "al-card-interactive flex min-w-0 flex-col justify-between rounded-xl border px-3 py-2.5 transition-all",
                       isSelected && "shadow-sm",
                     )}
                     style={{
@@ -1769,30 +2254,81 @@ export default function SupplyChainPage() {
                         : undefined,
                     }}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-sm font-bold text-[var(--al-on-surface)]">
-                        {company.ticker}
-                      </span>
-                      {companySignal ? (
-                        <LiveSignalDot ticker={company.ticker} summary={companySignal} size="xs" />
-                      ) : null}
-                    </div>
-                    <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                      {company.name}
-                    </div>
-                    {impact ? (
-                      <div className="pt-0.5">
-                        <RippleBadge impact={impact} compact />
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCompany(company.ticker)}
+                      aria-pressed={isSelected}
+                      data-ripple-impact={impact?.label ?? "none"}
+                      className="min-w-0 w-full flex-1 cursor-pointer space-y-1.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-mono text-sm font-bold text-[var(--al-on-surface)]">
+                            {company.ticker}
+                          </span>
+                          {isReviewed ? (
+                            <span
+                              data-testid={`supply-chain-card-reviewed-${key}`}
+                              aria-label="Reviewed today"
+                              title="Reviewed today"
+                              className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                            >
+                              ✓
+                            </span>
+                          ) : null}
+                        </span>
+                        {companySignal ? (
+                          <LiveSignalDot ticker={company.ticker} summary={companySignal} size="xs" />
+                        ) : null}
                       </div>
-                    ) : company.layer ? (
+                      <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                        {company.name}
+                      </div>
+                      {impact ? (
+                        <div className="pt-0.5">
+                          <RippleBadge impact={impact} compact />
+                        </div>
+                      ) : company.layer ? (
+                        <div
+                          className="truncate text-[10px] font-medium"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {company.layer}
+                        </div>
+                      ) : null}
+                    </button>
+
+                    {companySignal ? (
                       <div
-                        className="truncate text-[10px] font-medium"
-                        style={{ color: "var(--al-on-surface-muted)" }}
+                        className="mt-2 flex min-w-0 items-center justify-between gap-1.5 border-t pt-1.5"
+                        style={{
+                          borderColor: "color-mix(in srgb, var(--al-outline) 70%, transparent)",
+                        }}
                       >
-                        {company.layer}
+                        <span
+                          className="truncate font-mono text-[10px] font-medium tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {companySignal.desks} {pluralize(companySignal.desks, "desk")}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`supply-chain-brief-${key}`}
+                          data-surface="card"
+                          onClick={() => handleOpenQuickBrief(key)}
+                          title={`Open 30-second instant brief for ${company.ticker}`}
+                          className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2 font-mono text-[10px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                        >
+                          <Zap
+                            className="size-2.5 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden
+                          />
+                          <span>30s</span>
+                        </button>
                       </div>
                     ) : null}
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -1805,7 +2341,9 @@ export default function SupplyChainPage() {
                 chain={chain}
                 signalMap={signalMap}
                 impactsByTicker={simulation.impactsByTicker}
+                reviewedTickers={reviewedTickers}
                 onSelectCompany={setSelectedCompany}
+                onOpenQuickBrief={handleOpenQuickBrief}
               />
               <section className="grid gap-5 lg:grid-cols-2">
                 <SegmentBars
@@ -1843,6 +2381,17 @@ export default function SupplyChainPage() {
           </section>
         </>
       ) : null}
+
+      <InstantThesisPulseModal
+        ticker={effectiveQuickBriefTicker}
+        companyName={quickBriefCompanyName}
+        cards={liveSignals?.items ?? []}
+        tickerQueue={coveredChainTickers}
+        reviewedTickers={reviewedTickers}
+        onToggleReviewed={toggleReviewed}
+        onNavigateTicker={(next) => setQuickBriefTicker(next)}
+        onClose={() => setQuickBriefTicker(null)}
+      />
     </div>
   );
 }

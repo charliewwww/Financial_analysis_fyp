@@ -191,10 +191,16 @@
     transform: translateY(-0.5px);
   }
 
+  [data-followed-by-punctuation="true"]:not(.al-cite-pill) {
+    margin-right: 0 !important;
+    padding-right: 0 !important;
+    gap: 0 !important;
+  }
+
   .al-cite-pill[data-followed-by-punctuation="true"],
   [data-followed-by-punctuation="true"] > .al-cite-pill {
     margin-right: 0 !important;
-    padding-right: 4px;
+    padding-right: 3px !important;
     gap: 0;
   }
 

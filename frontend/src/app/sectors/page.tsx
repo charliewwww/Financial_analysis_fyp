@@ -3,21 +3,78 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeftRight, BarChart3, TrendingDown, TrendingUp } from "lucide-react";
-import {
-  fetchMarketSectors,
-  fetchReports,
-  fetchSignals,
-  type SectorRead,
-} from "@/lib/api";
+import { ArrowLeftRight, BarChart3, TrendingDown, TrendingUp, Zap } from "lucide-react";
+import * as api from "@/lib/api";
+import type { QuoteRow, SectorRead } from "@/lib/api";
 import type { Signal, SignalCard } from "@/types/api";
 import { useMarket, MARKET_LABELS } from "@/lib/market-context";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
+import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { MetricChip, Pill } from "@/components/primitives";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
 import { ReportTable } from "@/components/ReportTable";
 import { HubSubNav } from "@/components/HubSubNav";
 import { DESK_SUB_NAV } from "@/lib/hub-nav";
 import { Skeleton } from "@/components/ui/skeleton";
+
+type MomentumHorizon = "1d" | "1w" | "1m";
+
+/**
+ * Forward-compatible structural extension of `SectorRead` supporting optional
+ * direct 1D fields or inline constituent arrays without modifying `api.ts`.
+ */
+type ExtendedSectorRead = SectorRead & {
+  instrument: SectorRead["instrument"] & {
+    change_1d_pct?: number | null;
+  };
+  cap_weighted_change_1d_pct?: number | null;
+  constituents?: string[];
+  stocks?: Array<string | { ticker?: string | null }>;
+};
+
+interface Sector1DStats {
+  instrumentChange1d: number | null;
+  basketChange1d: number | null;
+  breadth: { advancers: number; decliners: number; total: number } | null;
+  tickers: string[];
+}
+
+const HORIZON_META: Record<
+  MomentumHorizon,
+  {
+    shortLabel: string;
+    eyebrow: string;
+    columnHeader: string;
+    subtitle: string;
+    ariaUnit: string;
+  }
+> = {
+  "1d": {
+    shortLabel: "1D",
+    eyebrow: "1-day momentum",
+    columnHeader: "1D move · breadth",
+    subtitle:
+      "Ranked strongest to weakest by 1-day ETF/index or live constituent basket move.",
+    ariaUnit: "1-day change",
+  },
+  "1w": {
+    shortLabel: "1W",
+    eyebrow: "1-week momentum",
+    columnHeader: "1W move · breadth",
+    subtitle:
+      "Ranked strongest to weakest by 1-week ETF/index move (cap-weighted basket fallback).",
+    ariaUnit: "1-week change",
+  },
+  "1m": {
+    shortLabel: "1M",
+    eyebrow: "1-month momentum",
+    columnHeader: "1M move · breadth",
+    subtitle: "Ranked strongest to weakest by 1-month ETF/index move.",
+    ariaUnit: "1-month change",
+  },
+};
+
+const HORIZON_OPTIONS: readonly MomentumHorizon[] = ["1d", "1w", "1m"];
 
 const EN_US_INT = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 0,
@@ -51,23 +108,217 @@ function pctAxis(value: number): string {
   return `${EN_US_DEC1.format(value)}%`;
 }
 
-function sectorMomentum(sector: SectorRead): {
+function isFiniteNumber(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function sectorMomentum(
+  sector: SectorRead,
+  horizon: MomentumHorizon = "1w",
+  stats1d?: Sector1DStats,
+): {
   value: number | null;
   source: "etf" | "basket" | "none";
 } {
-  if (
-    sector.instrument.change_1w_pct != null &&
-    Number.isFinite(sector.instrument.change_1w_pct)
-  ) {
+  const ext = sector as ExtendedSectorRead;
+  if (horizon === "1d") {
+    if (isFiniteNumber(ext.instrument.change_1d_pct)) {
+      return { value: ext.instrument.change_1d_pct, source: "etf" };
+    }
+    if (isFiniteNumber(ext.cap_weighted_change_1d_pct)) {
+      return { value: ext.cap_weighted_change_1d_pct, source: "basket" };
+    }
+    if (stats1d && isFiniteNumber(stats1d.instrumentChange1d)) {
+      return { value: stats1d.instrumentChange1d, source: "etf" };
+    }
+    if (stats1d && isFiniteNumber(stats1d.basketChange1d)) {
+      return { value: stats1d.basketChange1d, source: "basket" };
+    }
+    return { value: null, source: "none" };
+  }
+
+  if (horizon === "1m") {
+    if (isFiniteNumber(sector.instrument.change_1m_pct)) {
+      return { value: sector.instrument.change_1m_pct, source: "etf" };
+    }
+    return { value: null, source: "none" };
+  }
+
+  if (isFiniteNumber(sector.instrument.change_1w_pct)) {
     return { value: sector.instrument.change_1w_pct, source: "etf" };
   }
-  if (
-    sector.cap_weighted_change_1w_pct != null &&
-    Number.isFinite(sector.cap_weighted_change_1w_pct)
-  ) {
+  if (isFiniteNumber(sector.cap_weighted_change_1w_pct)) {
     return { value: sector.cap_weighted_change_1w_pct, source: "basket" };
   }
   return { value: null, source: "none" };
+}
+
+function sectorBreadthForHorizon(
+  sector: SectorRead,
+  horizon: MomentumHorizon,
+  stats1d?: Sector1DStats,
+): { advancers: number; decliners: number; total: number } {
+  if (horizon === "1d" && stats1d?.breadth && stats1d.breadth.total > 0) {
+    return stats1d.breadth;
+  }
+  return sector.breadth;
+}
+
+function buildSector1DStatsMap(
+  sectors: SectorRead[],
+  quoteRows: QuoteRow[] | undefined,
+  catalogBySectorId: Map<string, string[]>,
+): Map<string, Sector1DStats> {
+  const map = new Map<string, Sector1DStats>();
+  if (!quoteRows || quoteRows.length === 0) return map;
+
+  const quoteByTicker = new Map<string, QuoteRow>();
+  const rowsBySectorName = new Map<string, QuoteRow[]>();
+
+  for (const row of quoteRows) {
+    const sym = row.ticker.trim().toUpperCase();
+    if (!sym) continue;
+    quoteByTicker.set(sym, row);
+    for (const sName of row.sectors ?? []) {
+      const key = sName.trim().toLowerCase();
+      if (!key) continue;
+      const bucket = rowsBySectorName.get(key);
+      if (bucket) bucket.push(row);
+      else rowsBySectorName.set(key, [row]);
+    }
+  }
+
+  for (const sector of sectors) {
+    const instSym = sector.instrument.ticker.trim().toUpperCase();
+    const instQuote = instSym ? quoteByTicker.get(instSym) : undefined;
+    const instrumentChange1d =
+      instQuote && !instQuote.error && isFiniteNumber(instQuote.change_1d_pct)
+        ? instQuote.change_1d_pct
+        : null;
+
+    // Prefer official sector catalog constituents for clean 1D basket averages;
+    // fall back to quote rows tagged with the sector name + movers.
+    const officialSymbols = catalogBySectorId.get(sector.id) ?? [];
+    const matchedRows: QuoteRow[] = [];
+    const seen = new Set<string>();
+
+    const pushIfValid = (row: QuoteRow | undefined) => {
+      if (!row || row.error) return;
+      const sym = row.ticker.trim().toUpperCase();
+      if (!sym || seen.has(sym)) return;
+      seen.add(sym);
+      matchedRows.push(row);
+    };
+
+    for (const rawSym of officialSymbols) {
+      pushIfValid(quoteByTicker.get(rawSym.trim().toUpperCase()));
+    }
+
+    const sectorNameRows =
+      rowsBySectorName.get(sector.name.trim().toLowerCase()) ?? [];
+
+    if (matchedRows.length === 0) {
+      for (const row of sectorNameRows) {
+        pushIfValid(row);
+      }
+      for (const mover of [...sector.top_movers, ...sector.bottom_movers]) {
+        pushIfValid(quoteByTicker.get(mover.ticker.trim().toUpperCase()));
+      }
+    }
+
+    let sum = 0;
+    let count = 0;
+    let advancers = 0;
+    let decliners = 0;
+
+    for (const row of matchedRows) {
+      if (!isFiniteNumber(row.change_1d_pct)) continue;
+      sum += row.change_1d_pct;
+      count += 1;
+      if (row.change_1d_pct > 0) advancers += 1;
+      else if (row.change_1d_pct < 0) decliners += 1;
+    }
+
+    const basketChange1d =
+      count > 0 ? Math.round((sum / count) * 100) / 100 : null;
+
+    const allSectorTickers = new Set<string>();
+    for (const row of matchedRows) {
+      allSectorTickers.add(row.ticker.trim().toUpperCase());
+    }
+    for (const row of sectorNameRows) {
+      const sym = row.ticker.trim().toUpperCase();
+      if (sym) allSectorTickers.add(sym);
+    }
+
+    map.set(sector.id, {
+      instrumentChange1d,
+      basketChange1d,
+      breadth: count > 0 ? { advancers, decliners, total: count } : null,
+      tickers: [...allSectorTickers],
+    });
+  }
+
+  return map;
+}
+
+function collectSectorCandidateTickers(
+  sector: SectorRead,
+  catalogTickers?: string[],
+  quoteTickers?: string[],
+): string[] {
+  const ext = sector as ExtendedSectorRead;
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  const push = (raw: string | null | undefined) => {
+    const sym = (raw ?? "").trim().toUpperCase();
+    if (!sym || seen.has(sym)) return;
+    seen.add(sym);
+    out.push(sym);
+  };
+
+  for (const m of sector.top_movers) push(m.ticker);
+  for (const m of sector.bottom_movers) push(m.ticker);
+  for (const sym of ext.constituents ?? []) push(sym);
+  for (const item of ext.stocks ?? []) {
+    if (typeof item === "string") push(item);
+    else if (item && typeof item === "object") push(item.ticker);
+  }
+  for (const sym of catalogTickers ?? []) push(sym);
+  for (const sym of quoteTickers ?? []) push(sym);
+  push(sector.instrument.ticker);
+
+  return out;
+}
+
+function pickRepresentativeTicker(
+  sector: SectorRead,
+  excludeUpper?: string,
+): string | null {
+  const candidates: string[] = [];
+  for (const m of sector.top_movers) {
+    const sym = m.ticker.trim().toUpperCase();
+    if (sym) candidates.push(sym);
+  }
+  const inst = sector.instrument.ticker.trim().toUpperCase();
+  // Prefer tradeable non-index ETF ticker next; if index (^HSI), check bottom movers first.
+  if (inst && !inst.startsWith("^")) {
+    candidates.push(inst);
+  }
+  for (const m of sector.bottom_movers) {
+    const sym = m.ticker.trim().toUpperCase();
+    if (sym) candidates.push(sym);
+  }
+  if (inst && inst.startsWith("^")) {
+    candidates.push(inst);
+  }
+
+  for (const sym of candidates) {
+    if (excludeUpper && sym === excludeUpper) continue;
+    return sym;
+  }
+  return null;
 }
 
 function ChangeValue({ value }: { value: number | null }) {
@@ -203,18 +454,42 @@ function LiveDeskDot({
 
 function SectorRotationLeaderboard({
   sectors,
-  signalMap,
+  horizon,
+  onHorizonChange,
+  stats1dBySector,
+  isLoading1d,
+  coveredBySector,
+  totalCoveredTickers,
+  reviewedTickers,
+  onOpenBrief,
 }: {
   sectors: SectorRead[];
-  signalMap: Map<string, LiveSignalConsensus>;
+  horizon: MomentumHorizon;
+  onHorizonChange: (next: MomentumHorizon) => void;
+  stats1dBySector: Map<string, Sector1DStats>;
+  isLoading1d: boolean;
+  coveredBySector: Map<
+    string,
+    Array<{ ticker: string; consensus: LiveSignalConsensus }>
+  >;
+  totalCoveredTickers: number;
+  reviewedTickers: ReadonlySet<string>;
+  onOpenBrief: (ticker: string) => void;
 }) {
+  const meta = HORIZON_META[horizon];
+
   const rows = useMemo(
     () =>
-      sectors.map((sector) => ({
-        sector,
-        momentum: sectorMomentum(sector),
-      })),
-    [sectors],
+      sectors.map((sector) => {
+        const stats1d = stats1dBySector.get(sector.id);
+        return {
+          sector,
+          momentum: sectorMomentum(sector, horizon, stats1d),
+          breadth: sectorBreadthForHorizon(sector, horizon, stats1d),
+          covered: (coveredBySector.get(sector.id) ?? []).slice(0, 3),
+        };
+      }),
+    [sectors, horizon, stats1dBySector, coveredBySector],
   );
 
   const maxAbs = useMemo(() => {
@@ -225,18 +500,41 @@ function SectorRotationLeaderboard({
     return Math.max(1, peak);
   }, [rows]);
 
-  const leadingCount = rows.filter((r) => (r.momentum.value ?? 0) > 0).length;
-  const laggingCount = rows.filter((r) => (r.momentum.value ?? 0) < 0).length;
-  const coveredMoverTickers = useMemo(() => {
-    const seen = new Set<string>();
-    for (const sector of sectors) {
-      for (const m of [...sector.top_movers, ...sector.bottom_movers]) {
-        const key = m.ticker.trim().toUpperCase();
-        if (key && signalMap.has(key)) seen.add(key);
-      }
+  const leadingCount = rows.filter(
+    (r) => r.momentum.value != null && r.momentum.value > 0,
+  ).length;
+  const laggingCount = rows.filter(
+    (r) => r.momentum.value != null && r.momentum.value < 0,
+  ).length;
+
+  const leaderVsLaggard = useMemo(() => {
+    const topAdvancing = rows.find(
+      (r) => r.momentum.value != null && r.momentum.value > 0,
+    );
+    const bottomLagging = [...rows]
+      .reverse()
+      .find((r) => r.momentum.value != null && r.momentum.value < 0);
+    if (
+      !topAdvancing ||
+      !bottomLagging ||
+      topAdvancing.sector.id === bottomLagging.sector.id
+    ) {
+      return null;
     }
-    return seen.size;
-  }, [sectors, signalMap]);
+    const leader = pickRepresentativeTicker(topAdvancing.sector);
+    if (!leader) return null;
+    const laggard = pickRepresentativeTicker(bottomLagging.sector, leader);
+    if (!laggard || laggard === leader) return null;
+    return {
+      leader,
+      laggard,
+      leaderSector: topAdvancing.sector.name,
+      laggardSector: bottomLagging.sector.name,
+    };
+  }, [rows]);
+
+  const allMissing1d =
+    horizon === "1d" && rows.every((row) => row.momentum.value == null);
 
   return (
     <section
@@ -247,91 +545,193 @@ function SectorRotationLeaderboard({
         aria-hidden
         className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
         style={{
-          background: "linear-gradient(90deg, var(--al-gold), var(--al-gold-light), transparent)",
+          background:
+            "linear-gradient(90deg, var(--al-gold), var(--al-gold-light), transparent)",
         }}
       />
 
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="al-eyebrow inline-flex items-center gap-1.5">
-            <BarChart3 className="size-3.5" aria-hidden style={{ color: "var(--al-gold)" }} />
-            Sector rotation · 1-week momentum
+          <div
+            data-testid="sector-rotation-eyebrow"
+            className="al-eyebrow inline-flex items-center gap-1.5"
+          >
+            <BarChart3
+              className="size-3.5 shrink-0"
+              aria-hidden
+              style={{ color: "var(--al-gold)" }}
+            />
+            Sector rotation · {meta.eyebrow}
           </div>
           <h2 className="mt-1 text-lg sm:text-xl">Leadership &amp; laggards</h2>
-          <p className="mt-0.5 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-            Ranked strongest to weakest by 1-week ETF/index move (cap-weighted basket fallback).
+          <p
+            className="mt-0.5 text-xs leading-5"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {meta.subtitle}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {leadingCount > 0 ? (
-            <Pill variant="green">{formatInt(leadingCount)} advancing</Pill>
-          ) : null}
-          {laggingCount > 0 ? (
-            <Pill variant="red">{formatInt(laggingCount)} lagging</Pill>
-          ) : null}
-          {coveredMoverTickers > 0 ? (
-            <Pill variant="gold">
-              {formatInt(coveredMoverTickers)} desk-covered
-            </Pill>
-          ) : null}
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div
+            data-testid="sector-horizon-toggle"
+            role="group"
+            aria-label="Momentum horizon"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-0.5"
+          >
+            {HORIZON_OPTIONS.map((option) => {
+              const active = horizon === option;
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  data-testid={`sector-horizon-${option}`}
+                  aria-pressed={active}
+                  data-active={active ? "true" : "false"}
+                  onClick={() => onHorizonChange(option)}
+                  className={
+                    active
+                      ? "cursor-pointer rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                      : "cursor-pointer rounded-full border border-transparent px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  }
+                  style={
+                    active
+                      ? {
+                          color: "var(--al-gold)",
+                          borderColor:
+                            "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                          background:
+                            "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))",
+                        }
+                      : undefined
+                  }
+                >
+                  {HORIZON_META[option].shortLabel}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {leadingCount > 0 ? (
+              <Pill variant="green" data-testid="sector-advancing-pill">
+                {formatInt(leadingCount)} advancing
+              </Pill>
+            ) : null}
+            {laggingCount > 0 ? (
+              <Pill variant="red" data-testid="sector-lagging-pill">
+                {formatInt(laggingCount)} lagging
+              </Pill>
+            ) : null}
+            {totalCoveredTickers > 0 ? (
+              <Pill variant="gold">
+                {formatInt(totalCoveredTickers)} desk-covered
+              </Pill>
+            ) : null}
+          </div>
         </div>
       </div>
 
-      {coveredMoverTickers > 0 ? (
-        <div
-          className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]"
+      {totalCoveredTickers > 0 || leaderVsLaggard ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {totalCoveredTickers > 0 ? (
+            <div
+              className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px]"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wider">
+                Live desk dots:
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span
+                  className="inline-block size-2 rounded-full"
+                  style={{ background: "var(--al-bullish)" }}
+                  aria-hidden
+                />
+                Bullish
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span
+                  className="inline-block size-2 rounded-full"
+                  style={{ background: "var(--al-amber-bold)" }}
+                  aria-hidden
+                />
+                Neutral
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span
+                  className="inline-block size-2 rounded-full"
+                  style={{ background: "var(--al-bearish)" }}
+                  aria-hidden
+                />
+                Bearish
+              </span>
+              <span className="text-[10px] opacity-80">
+                · Tap ticker for 30s brief
+              </span>
+            </div>
+          ) : (
+            <span />
+          )}
+
+          {leaderVsLaggard ? (
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(leaderVsLaggard.leader)}&compare=${encodeURIComponent(leaderVsLaggard.laggard)}`}
+              data-testid="sector-compare-leader-laggard"
+              title={`Compare leading sector (${leaderVsLaggard.leaderSector}: ${leaderVsLaggard.leader}) vs lagging sector (${leaderVsLaggard.laggardSector}: ${leaderVsLaggard.laggard})`}
+              className="al-chip-btn max-w-full shrink-0 sm:whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              style={{
+                color: "var(--al-gold)",
+                borderColor:
+                  "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
+                background:
+                  "color-mix(in srgb, var(--al-gold) 9%, var(--al-surface-card))",
+              }}
+            >
+              <ArrowLeftRight className="size-3 shrink-0" aria-hidden />
+              <span>Compare Leader vs Laggard →</span>
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
+
+      {allMissing1d ? (
+        <p
+          className="rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-2 text-xs"
           style={{ color: "var(--al-on-surface-muted)" }}
         >
-          <span className="text-[10px] font-semibold uppercase tracking-wider">
-            Live desk dots:
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span
-              className="inline-block size-2 rounded-full"
-              style={{ background: "var(--al-bullish)" }}
-              aria-hidden
-            />
-            Bullish
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span
-              className="inline-block size-2 rounded-full"
-              style={{ background: "var(--al-amber-bold)" }}
-              aria-hidden
-            />
-            Neutral
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span
-              className="inline-block size-2 rounded-full"
-              style={{ background: "var(--al-bearish)" }}
-              aria-hidden
-            />
-            Bearish
-          </span>
-        </div>
+          {isLoading1d
+            ? "Loading live 1-day constituent quotes…"
+            : "1-day constituent quotes are unavailable right now — switch to 1W or 1M for ETF momentum."}
+        </p>
       ) : null}
 
       {/* Zero-axis scale header */}
       <div className="hidden sm:grid sm:grid-cols-[minmax(0,200px)_1fr_minmax(0,156px)] sm:items-center sm:gap-3 px-2.5 text-[10px] font-mono uppercase tracking-wider text-[var(--al-on-surface-muted)]">
         <span>Sector · ETF</span>
-        <div className="flex items-center justify-between tabular-nums">
+        <div
+          data-testid="sector-axis-scale"
+          className="flex items-center justify-between tabular-nums"
+        >
           <span style={{ color: "var(--al-bearish)" }}>−{pctAxis(maxAbs)}</span>
           <span className="font-bold text-[var(--al-on-surface)]">0%</span>
           <span style={{ color: "var(--al-bullish)" }}>+{pctAxis(maxAbs)}</span>
         </div>
-        <span className="text-right">1W move · breadth</span>
+        <span data-testid="sector-axis-column-header" className="text-right">
+          {meta.columnHeader}
+        </span>
       </div>
 
       <div className="flex items-center justify-between px-1 text-[10px] font-mono tabular-nums text-[var(--al-on-surface-muted)] sm:hidden">
         <span style={{ color: "var(--al-bearish)" }}>−{pctAxis(maxAbs)}</span>
-        <span className="font-bold text-[var(--al-on-surface)]">0% axis</span>
+        <span className="font-bold text-[var(--al-on-surface)]">
+          0% axis · {meta.shortLabel}
+        </span>
         <span style={{ color: "var(--al-bullish)" }}>+{pctAxis(maxAbs)}</span>
       </div>
 
       <div className="space-y-1.5">
-        {rows.map(({ sector, momentum }, index) => {
+        {rows.map(({ sector, momentum, breadth, covered }, index) => {
           const val = momentum.value;
           const isPositive = val != null && val > 0;
           const isNegative = val != null && val < 0;
@@ -339,7 +739,7 @@ function SectorRotationLeaderboard({
             val != null && val !== 0
               ? Math.max(4, Math.min(100, (Math.abs(val) / maxAbs) * 100))
               : 0;
-          const { advancers, decliners, total } = sector.breadth;
+          const { advancers, decliners, total } = breadth;
           const moveTone = isPositive
             ? "var(--al-bullish)"
             : isNegative
@@ -347,125 +747,192 @@ function SectorRotationLeaderboard({
               : "var(--al-on-surface-muted)";
 
           return (
-            <a
+            <div
               key={sector.id}
-              href={`#sector-${sector.id}`}
-              className="al-row-interactive block rounded-xl border border-transparent px-2.5 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              data-testid="sector-leaderboard-row"
+              data-sector-id={sector.id}
+              className="al-row-interactive min-w-0 rounded-xl border border-transparent px-2.5 py-2 space-y-2"
             >
-              <div className="flex flex-col gap-2 sm:grid sm:grid-cols-[minmax(0,200px)_1fr_minmax(0,156px)] sm:items-center sm:gap-3">
-                {/* Identity (+ mobile move readout) */}
-                <div className="flex min-w-0 items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="w-4 shrink-0 font-mono text-[11px] font-bold tabular-nums"
-                      style={{
-                        color: index === 0 ? "var(--al-gold)" : "var(--al-on-surface-muted)",
-                      }}
-                    >
-                      {formatInt(index + 1)}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-semibold text-[var(--al-on-surface)]">
-                        {sector.name}
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-[var(--al-on-surface-muted)]">
-                        <span className="font-mono font-semibold">{sector.instrument.ticker}</span>
-                        {momentum.source === "basket" ? (
-                          <span className="rounded border border-[var(--al-outline)] px-1 text-[9px] uppercase tracking-wide">
-                            basket
+              <a
+                href={`#sector-${sector.id}`}
+                className="block min-w-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              >
+                <div className="flex flex-col gap-2 sm:grid sm:grid-cols-[minmax(0,200px)_1fr_minmax(0,156px)] sm:items-center sm:gap-3">
+                  {/* Identity (+ mobile move readout) */}
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className="w-4 shrink-0 font-mono text-[11px] font-bold tabular-nums"
+                        style={{
+                          color:
+                            index === 0
+                              ? "var(--al-gold)"
+                              : "var(--al-on-surface-muted)",
+                        }}
+                      >
+                        {formatInt(index + 1)}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-[var(--al-on-surface)]">
+                          {sector.name}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-[var(--al-on-surface-muted)]">
+                          <span className="font-mono font-semibold">
+                            {sector.instrument.ticker}
                           </span>
-                        ) : null}
+                          {momentum.source === "basket" ? (
+                            <span className="rounded border border-[var(--al-outline)] px-1 text-[9px] uppercase tracking-wide">
+                              basket
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Mobile-only right summary */}
+                    <div className="shrink-0 text-right sm:hidden">
+                      <div
+                        className="font-mono text-sm font-bold tabular-nums"
+                        style={{ color: moveTone }}
+                      >
+                        {pct(val)}
+                      </div>
+                      <div className="text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+                        {total > 0 ? (
+                          <>
+                            <span style={{ color: "var(--al-bullish)" }}>
+                              {formatInt(advancers)} up
+                            </span>
+                            {" / "}
+                            <span style={{ color: "var(--al-bearish)" }}>
+                              {formatInt(decliners)} down
+                            </span>
+                          </>
+                        ) : (
+                          "—"
+                        )}
                       </div>
                     </div>
                   </div>
 
-                  {/* Mobile-only right summary */}
-                  <div className="shrink-0 text-right sm:hidden">
+                  {/* Centered zero-axis proportional bar */}
+                  <div
+                    role="img"
+                    aria-label={`${sector.name} (${sector.instrument.ticker}): ${pct(val)} ${meta.ariaUnit}, ${formatInt(advancers)} up and ${formatInt(decliners)} down`}
+                    className="relative flex h-3 w-full items-center overflow-hidden rounded-full"
+                    style={{ background: "var(--al-bar-track)" }}
+                  >
+                    <div className="flex h-full w-1/2 justify-end pr-px">
+                      {isNegative ? (
+                        <div
+                          className="al-bar-fill-smooth h-full rounded-l-full"
+                          style={{
+                            width: `${barWidthPct}%`,
+                            background:
+                              "linear-gradient(270deg, var(--al-bearish), color-mix(in srgb, var(--al-bearish) 75%, #fb7185))",
+                          }}
+                        />
+                      ) : null}
+                    </div>
+                    <span
+                      aria-hidden
+                      className="z-10 h-full w-[2px] shrink-0"
+                      style={{
+                        background:
+                          "color-mix(in srgb, var(--al-on-surface-muted) 45%, transparent)",
+                      }}
+                    />
+                    <div className="flex h-full w-1/2 justify-start pl-px">
+                      {isPositive ? (
+                        <div
+                          className="al-bar-fill-smooth h-full rounded-r-full"
+                          style={{
+                            width: `${barWidthPct}%`,
+                            background:
+                              "linear-gradient(90deg, var(--al-bullish), color-mix(in srgb, var(--al-bullish) 75%, #34d399))",
+                          }}
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {/* Desktop right metrics */}
+                  <div className="hidden min-w-0 text-right sm:block">
                     <div
-                      className="font-mono text-sm font-bold tabular-nums"
+                      className="inline-flex items-center justify-end gap-1 font-mono text-sm font-bold tabular-nums"
                       style={{ color: moveTone }}
                     >
+                      {isPositive ? (
+                        <TrendingUp className="size-3.5 shrink-0" aria-hidden />
+                      ) : isNegative ? (
+                        <TrendingDown className="size-3.5 shrink-0" aria-hidden />
+                      ) : null}
                       {pct(val)}
                     </div>
-                    <div className="text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+                    <div className="truncate text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
                       {total > 0 ? (
                         <>
-                          <span style={{ color: "var(--al-bullish)" }}>{formatInt(advancers)} up</span>
+                          <span style={{ color: "var(--al-bullish)" }}>
+                            {formatInt(advancers)} up
+                          </span>
                           {" / "}
-                          <span style={{ color: "var(--al-bearish)" }}>{formatInt(decliners)} down</span>
+                          <span style={{ color: "var(--al-bearish)" }}>
+                            {formatInt(decliners)} down
+                          </span>
                         </>
                       ) : (
-                        "—"
+                        "no priced breadth"
                       )}
                     </div>
                   </div>
                 </div>
+              </a>
 
-                {/* Centered zero-axis proportional bar */}
-                <div
-                  role="img"
-                  aria-label={`${sector.name} (${sector.instrument.ticker}): ${pct(val)} 1-week change, ${formatInt(advancers)} up and ${formatInt(decliners)} down`}
-                  className="relative flex h-3 w-full items-center overflow-hidden rounded-full"
-                  style={{ background: "var(--al-bar-track)" }}
-                >
-                  <div className="flex h-full w-1/2 justify-end pr-px">
-                    {isNegative ? (
-                      <div
-                        className="al-bar-fill-smooth h-full rounded-l-full"
-                        style={{
-                          width: `${barWidthPct}%`,
-                          background:
-                            "linear-gradient(270deg, var(--al-bearish), color-mix(in srgb, var(--al-bearish) 75%, #fb7185))",
-                        }}
-                      />
-                    ) : null}
-                  </div>
-                  <span
-                    aria-hidden
-                    className="z-10 h-full w-[2px] shrink-0"
-                    style={{ background: "color-mix(in srgb, var(--al-on-surface-muted) 45%, transparent)" }}
-                  />
-                  <div className="flex h-full w-1/2 justify-start pl-px">
-                    {isPositive ? (
-                      <div
-                        className="al-bar-fill-smooth h-full rounded-r-full"
-                        style={{
-                          width: `${barWidthPct}%`,
-                          background:
-                            "linear-gradient(90deg, var(--al-bullish), color-mix(in srgb, var(--al-bullish) 75%, #34d399))",
-                        }}
-                      />
-                    ) : null}
-                  </div>
+              {covered.length > 0 ? (
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:pl-6">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                    Desk:
+                  </span>
+                  {covered.map(({ ticker, consensus }) => {
+                    const reviewed = reviewedTickers.has(ticker);
+                    return (
+                      <button
+                        key={ticker}
+                        type="button"
+                        data-testid={`sector-leaderboard-brief-${ticker}`}
+                        data-sector-id={sector.id}
+                        data-reviewed={reviewed ? "true" : "false"}
+                        onClick={() => onOpenBrief(ticker)}
+                        aria-label={`Open 30-second instant brief for ${ticker} (${consensus.signal} consensus${reviewed ? ", reviewed today" : ""})`}
+                        title={`Open 30s brief for ${ticker} · ${consensus.signal} (${formatInt(consensus.desks)} ${consensus.desks === 1 ? "desk" : "desks"})${reviewed ? " · Reviewed today" : ""}`}
+                        className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-0.5 text-[11px] transition-all duration-150 hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                      >
+                        <LiveDeskDot ticker={ticker} consensus={consensus} />
+                        <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                          {ticker}
+                        </span>
+                        {reviewed ? (
+                          <span
+                            data-testid={`sector-reviewed-check-${ticker}`}
+                            aria-hidden="true"
+                            className="text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                          >
+                            ✓
+                          </span>
+                        ) : null}
+                        <span
+                          className="inline-flex items-center gap-0.5 font-mono text-[10px] font-semibold"
+                          style={{ color: "var(--al-gold)" }}
+                        >
+                          <Zap className="size-2.5 shrink-0" aria-hidden="true" />
+                          30s
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-
-                {/* Desktop right metrics */}
-                <div className="hidden min-w-0 text-right sm:block">
-                  <div
-                    className="inline-flex items-center justify-end gap-1 font-mono text-sm font-bold tabular-nums"
-                    style={{ color: moveTone }}
-                  >
-                    {isPositive ? (
-                      <TrendingUp className="size-3.5 shrink-0" aria-hidden />
-                    ) : isNegative ? (
-                      <TrendingDown className="size-3.5 shrink-0" aria-hidden />
-                    ) : null}
-                    {pct(val)}
-                  </div>
-                  <div className="truncate text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
-                    {total > 0 ? (
-                      <>
-                        <span style={{ color: "var(--al-bullish)" }}>{formatInt(advancers)} up</span>
-                        {" / "}
-                        <span style={{ color: "var(--al-bearish)" }}>{formatInt(decliners)} down</span>
-                      </>
-                    ) : (
-                      "no priced breadth"
-                    )}
-                  </div>
-                </div>
-              </div>
-            </a>
+              ) : null}
+            </div>
           );
         })}
       </div>
@@ -476,12 +943,16 @@ function SectorRotationLeaderboard({
 function SectorPulseCard({
   sector,
   signalMap,
+  reviewedTickers,
+  onOpenBrief,
 }: {
   sector: SectorRead;
   signalMap: Map<string, LiveSignalConsensus>;
+  reviewedTickers: ReadonlySet<string>;
+  onOpenBrief: (ticker: string) => void;
 }) {
   const { advancers, decliners, total } = sector.breadth;
-  const momentum = sectorMomentum(sector);
+  const momentum = sectorMomentum(sector, "1w");
   const accentColor =
     momentum.value != null && momentum.value > 0
       ? "var(--al-bullish)"
@@ -677,10 +1148,11 @@ function SectorPulseCard({
                   : "var(--al-surface-card)";
               const coverage = getSignalConsensus(signalMap, m.ticker);
               const polarity = isNegative ? "negative" : isPositive ? "positive" : "flat";
+              const normTicker = m.ticker.trim().toUpperCase();
+              const reviewed = reviewedTickers.has(normTicker);
 
-              return (
+              const linkEl = (
                 <Link
-                  key={`${m.slot}-${m.ticker}`}
                   href={`/tickers?ticker=${encodeURIComponent(m.ticker)}`}
                   data-polarity={polarity}
                   title={
@@ -706,6 +1178,53 @@ function SectorPulseCard({
                   ) : null}
                   <span>{pct(val)}</span>
                 </Link>
+              );
+
+              if (!coverage) {
+                return (
+                  <span
+                    key={`${m.slot}-${m.ticker}`}
+                    className="inline-flex max-w-full items-center"
+                  >
+                    {linkEl}
+                  </span>
+                );
+              }
+
+              return (
+                <span
+                  key={`${m.slot}-${m.ticker}`}
+                  className="inline-flex max-w-full items-center gap-1"
+                >
+                  {linkEl}
+                  <button
+                    type="button"
+                    data-testid={`sector-card-brief-${sector.id}-${normTicker}`}
+                    data-reviewed={reviewed ? "true" : "false"}
+                    onClick={() => onOpenBrief(normTicker)}
+                    aria-label={`Open 30-second instant brief for ${normTicker}${reviewed ? " (reviewed today)" : ""}`}
+                    title={`Open 30s instant brief for ${normTicker}${reviewed ? " · Reviewed today" : ""}`}
+                    className="inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-0.5 rounded-full border px-2 font-mono text-[10px] font-semibold transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                    style={{
+                      color: "var(--al-gold)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-gold) 38%, var(--al-outline))",
+                      background:
+                        "color-mix(in srgb, var(--al-gold) 8%, var(--al-surface-card))",
+                    }}
+                  >
+                    {reviewed ? (
+                      <span
+                        aria-hidden="true"
+                        className="text-[var(--al-on-surface-muted)]"
+                      >
+                        ✓
+                      </span>
+                    ) : null}
+                    <Zap className="size-2.5 shrink-0" aria-hidden="true" />
+                    <span>30s</span>
+                  </button>
+                </span>
               );
             })}
           </div>
@@ -744,15 +1263,48 @@ function SectorPulseCard({
 
 function SectorPulse() {
   const { market } = useMarket();
+  const [horizon, setHorizon] = useState<MomentumHorizon>("1w");
+  const [activeBriefTicker, setActiveBriefTicker] = useState<string | null>(
+    null,
+  );
+  const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["market-sectors", market],
-    queryFn: () => fetchMarketSectors(market),
+    queryFn: () => api.fetchMarketSectors(market),
     staleTime: 5 * 60 * 1000,
   });
 
   const { data: liveSignals } = useQuery({
     queryKey: ["sectors", "live-signals", market],
-    queryFn: () => fetchSignals({ market, page: 1, page_size: 40 }),
+    queryFn: () => api.fetchSignals({ market, page: 1, page_size: 40 }),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const canFetchCatalog = typeof api.fetchMarketSectorCatalog === "function";
+  const { data: sectorCatalog } = useQuery({
+    queryKey: ["market-sector-catalog", market],
+    queryFn: () => api.fetchMarketSectorCatalog(market),
+    enabled: canFetchCatalog,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+
+  const canFetchQuotes = typeof api.fetchMarketQuotes === "function";
+  const { data: marketQuotes, isLoading: isLoadingQuotes } = useQuery({
+    queryKey: ["market-quotes", market],
+    queryFn: () => api.fetchMarketQuotes(market),
+    enabled: canFetchQuotes,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const canFetchAgents = typeof api.fetchAgents === "function";
+  const { data: agentsData } = useQuery({
+    queryKey: ["agents"],
+    queryFn: () => api.fetchAgents(),
+    enabled: canFetchAgents,
     staleTime: 60_000,
     retry: false,
   });
@@ -762,18 +1314,112 @@ function SectorPulse() {
     [liveSignals?.items],
   );
 
+  const cardsByTicker = useMemo(() => {
+    const grouped = new Map<string, SignalCard[]>();
+    for (const card of liveSignals?.items ?? []) {
+      const key = card.ticker.trim().toUpperCase();
+      if (!key) continue;
+      const bucket = grouped.get(key);
+      if (bucket) bucket.push(card);
+      else grouped.set(key, [card]);
+    }
+    return grouped;
+  }, [liveSignals?.items]);
+
+  const agentNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const agent of agentsData ?? []) {
+      if (agent.id != null && agent.name) {
+        map.set(agent.id, agent.name);
+      }
+    }
+    return map;
+  }, [agentsData]);
+
+  const catalogBySectorId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const item of sectorCatalog?.sectors ?? []) {
+      map.set(item.id, item.constituents ?? []);
+    }
+    return map;
+  }, [sectorCatalog?.sectors]);
+
+  const stats1dBySector = useMemo(
+    () =>
+      buildSector1DStatsMap(
+        data?.sectors ?? [],
+        marketQuotes?.rows,
+        catalogBySectorId,
+      ),
+    [data?.sectors, marketQuotes?.rows, catalogBySectorId],
+  );
+
   const sortedSectors = useMemo(() => {
     const raw = data?.sectors ?? [];
     return [...raw].sort((a, b) => {
-      const ma = sectorMomentum(a).value;
-      const mb = sectorMomentum(b).value;
+      const ma = sectorMomentum(a, horizon, stats1dBySector.get(a.id)).value;
+      const mb = sectorMomentum(b, horizon, stats1dBySector.get(b.id)).value;
       if (ma == null && mb == null) return a.name.localeCompare(b.name, "en-US");
       if (ma == null) return 1;
       if (mb == null) return -1;
       if (mb !== ma) return mb - ma;
       return a.name.localeCompare(b.name, "en-US");
     });
-  }, [data?.sectors]);
+  }, [data?.sectors, horizon, stats1dBySector]);
+
+  const coveredBySector = useMemo(() => {
+    const map = new Map<
+      string,
+      Array<{ ticker: string; consensus: LiveSignalConsensus }>
+    >();
+    for (const sector of sortedSectors) {
+      const candidates = collectSectorCandidateTickers(
+        sector,
+        catalogBySectorId.get(sector.id),
+        stats1dBySector.get(sector.id)?.tickers,
+      );
+      const covered = candidates
+        .map((ticker, discoveryIndex) => {
+          const consensus = signalMap.get(ticker);
+          return consensus ? { ticker, consensus, discoveryIndex } : null;
+        })
+        .filter(
+          (
+            item,
+          ): item is {
+            ticker: string;
+            consensus: LiveSignalConsensus;
+            discoveryIndex: number;
+          } => item !== null,
+        )
+        .sort(
+          (a, b) =>
+            b.consensus.desks - a.consensus.desks ||
+            a.discoveryIndex - b.discoveryIndex,
+        )
+        .map(({ ticker, consensus }) => ({ ticker, consensus }));
+      map.set(sector.id, covered);
+    }
+    return map;
+  }, [sortedSectors, catalogBySectorId, stats1dBySector, signalMap]);
+
+  const coveredSectorTickersQueue = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const sector of sortedSectors) {
+      for (const item of coveredBySector.get(sector.id) ?? []) {
+        if (seen.has(item.ticker)) continue;
+        seen.add(item.ticker);
+        out.push(item.ticker);
+      }
+    }
+    return out;
+  }, [sortedSectors, coveredBySector]);
+
+  const handleOpenBrief = (ticker: string) => {
+    const sym = ticker.trim().toUpperCase();
+    if (sym) setActiveBriefTicker(sym);
+  };
 
   if (isError) {
     return (
@@ -803,13 +1449,46 @@ function SectorPulse() {
   }
 
   return (
-    <div className="space-y-5">
-      <SectorRotationLeaderboard sectors={sortedSectors} signalMap={signalMap} />
+    <div className="min-w-0 space-y-5">
+      <SectorRotationLeaderboard
+        sectors={sortedSectors}
+        horizon={horizon}
+        onHorizonChange={setHorizon}
+        stats1dBySector={stats1dBySector}
+        isLoading1d={canFetchQuotes && isLoadingQuotes}
+        coveredBySector={coveredBySector}
+        totalCoveredTickers={coveredSectorTickersQueue.length}
+        reviewedTickers={reviewedTickers}
+        onOpenBrief={handleOpenBrief}
+      />
       <div className="grid gap-4 md:grid-cols-2">
         {sortedSectors.map((s) => (
-          <SectorPulseCard key={s.id} sector={s} signalMap={signalMap} />
+          <SectorPulseCard
+            key={s.id}
+            sector={s}
+            signalMap={signalMap}
+            reviewedTickers={reviewedTickers}
+            onOpenBrief={handleOpenBrief}
+          />
         ))}
       </div>
+
+      <InstantThesisPulseModal
+        ticker={activeBriefTicker}
+        cards={
+          activeBriefTicker
+            ? (cardsByTicker.get(activeBriefTicker) ?? [])
+            : []
+        }
+        agentNames={agentNameById.size > 0 ? agentNameById : undefined}
+        tickerQueue={coveredSectorTickersQueue}
+        reviewedTickers={reviewedTickers}
+        onToggleReviewed={toggleReviewed}
+        onNavigateTicker={(next) =>
+          setActiveBriefTicker(next.trim().toUpperCase())
+        }
+        onClose={() => setActiveBriefTicker(null)}
+      />
     </div>
   );
 }
@@ -819,7 +1498,7 @@ function ArchiveTab() {
   const PAGE_SIZE = 20;
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["reports", { page }],
-    queryFn: () => fetchReports({ page, page_size: PAGE_SIZE }),
+    queryFn: () => api.fetchReports({ page, page_size: PAGE_SIZE }),
   });
 
   const total = data?.total ?? 0;

@@ -182,7 +182,21 @@ describe("PlansPage (/plans)", () => {
       const comparisonSection = screen.getByRole("region", {
         name: /why marketpulse wins comparison matrix/i,
       });
-      const table = within(comparisonSection).getByRole("table");
+      const comparisonScroll = within(comparisonSection).getByTestId(
+        "plans-comparison-scroll",
+      );
+      expect(comparisonScroll).toHaveClass("al-no-scrollbar", "overflow-x-auto");
+      const scrollHint = within(comparisonSection).getByTestId(
+        "plans-comparison-scroll-hint",
+      );
+      expect(scrollHint).toHaveTextContent("Scroll table →");
+      expect(scrollHint).toHaveClass("md:hidden");
+      const scrollFade = within(comparisonSection).getByTestId(
+        "plans-comparison-scroll-fade",
+      );
+      expect(scrollFade).toHaveClass("pointer-events-none", "md:hidden");
+
+      const table = within(comparisonScroll).getByRole("table");
       expect(
         within(table).getByRole("columnheader", { name: "Manual Research" }),
       ).toBeInTheDocument();

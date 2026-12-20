@@ -23,6 +23,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MarketProvider } from "@/lib/market-context";
+import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
 import type {
   MarketSectorsResponse,
   SupplyChainData,
@@ -37,8 +38,12 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/lib/api", () => ({
+  fetchAgents: undefined,
+  fetchMarketQuotes: undefined,
+  fetchMarketSectorCatalog: undefined,
   fetchMarketSectors: vi.fn(),
   fetchReports: vi.fn(),
+  fetchSignalCard: undefined,
   fetchSignals: vi.fn(),
   fetchSupplyChain: vi.fn(),
   fetchSupplyChainSectors: vi.fn(),
@@ -460,6 +465,251 @@ describe("SupplyChainPage Ripple Impact Simulator", () => {
     expect(within(optRail).getByRole("button", { name: /KEYS/i })).toHaveAttribute(
       "data-ripple-impact",
       "none",
+    );
+  });
+
+  it("renders sibling 30s quick-inspect buttons on covered nodes & cards, opens InstantThesisPulseModal in-place, and syncs R review state via commute-review-store", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({
+          id: 1,
+          ticker: "TSM",
+          agent_id: 1,
+          signal: "BULLISH",
+          one_line: "N3E and CoWoS capacity remains sold out.",
+        }),
+        makeSignalCard({
+          id: 2,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BULLISH",
+          one_line: "Blackwell rack shipments accelerating.",
+        }),
+        makeSignalCard({
+          id: 3,
+          ticker: "MSFT",
+          agent_id: 1,
+          signal: "BEARISH",
+          one_line: "Capex intensity pressuring near-term FCF.",
+        }),
+        makeSignalCard({
+          id: 4,
+          ticker: "GOOGL",
+          agent_id: 1,
+          signal: "NEUTRAL",
+          one_line: "Cloud backlog steady against search transition.",
+        }),
+      ],
+      total: 4,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+    renderWithProviders(<SupplyChainPage />);
+
+    const rail = await screen.findByLabelText("Value-chain position rail");
+    const companyGrid = screen.getByLabelText("Supply chain company cards");
+
+    // Covered nodes render sibling 30s buttons (never nested inside <a> or outer <button>)
+    const railNvdaBriefBtn = within(rail).getByTestId("supply-chain-brief-NVDA");
+    const cardTsmBriefBtn = within(companyGrid).getByTestId("supply-chain-brief-TSM");
+    expect(railNvdaBriefBtn).toHaveTextContent("30s");
+    expect(cardTsmBriefBtn).toHaveTextContent("30s");
+    expect(railNvdaBriefBtn.closest("a")).toBeNull();
+    expect(railNvdaBriefBtn.parentElement?.closest("button")).toBeNull();
+    expect(cardTsmBriefBtn.closest("a")).toBeNull();
+    expect(cardTsmBriefBtn.parentElement?.closest("button")).toBeNull();
+
+    // Uncovered companies (SMCI, CEG) do not render 30s buttons
+    expect(screen.queryByTestId("supply-chain-brief-SMCI")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("supply-chain-brief-CEG")).not.toBeInTheDocument();
+
+    // Clicking 30s on NVDA opens InstantThesisPulseModal in-place with coveredChainTickers queue
+    fireEvent.click(railNvdaBriefBtn);
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+    expect(within(drawer).getByTestId("instant-brief-synthesis")).toHaveTextContent(
+      "Blackwell rack shipments accelerating.",
+    );
+    expect(within(drawer).getByTestId("instant-brief-stepper-position")).toHaveTextContent(
+      "2 / 4",
+    );
+
+    // Pressing R marks NVDA reviewed in commute-review-store, syncs ✓ badge onto node & card, and advances to MSFT
+    fireEvent.keyDown(document, { key: "r" });
+
+    await waitFor(() => {
+      expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+    });
+    expect(within(drawer).getByTestId("instant-brief-stepper-position")).toHaveTextContent(
+      "3 / 4",
+    );
+
+    const stored = JSON.parse(
+      window.localStorage.getItem(getCommuteReviewedStorageKey()) ?? "[]",
+    ) as string[];
+    expect(stored).toContain("NVDA");
+
+    const railReviewedBadge = within(rail).getByTestId("supply-chain-reviewed-NVDA");
+    expect(railReviewedBadge).toHaveAttribute("aria-label", "Reviewed today");
+    expect(railReviewedBadge).toHaveTextContent("✓");
+
+    const cardReviewedBadge = within(companyGrid).getByTestId(
+      "supply-chain-card-reviewed-NVDA",
+    );
+    expect(cardReviewedBadge).toHaveAttribute("aria-label", "Reviewed today");
+    expect(cardReviewedBadge).toHaveTextContent("✓");
+
+    // Escape closes drawer, and clicking card 30s button on TSM opens drawer on TSM
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(cardTsmBriefBtn);
+    const tsmDrawer = await screen.findByTestId("instant-brief-drawer");
+    expect(within(tsmDrawer).getByRole("heading", { name: "TSM" })).toBeInTheDocument();
+    expect(within(tsmDrawer).getByTestId("instant-brief-stepper-position")).toHaveTextContent(
+      "1 / 4",
+    );
+  });
+
+  it("renders Covered Exposure Triage clickable chips on active shock scenarios and Cross-Market HKEX/US bridge links", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({
+          id: 1,
+          ticker: "TSM",
+          agent_id: 1,
+          signal: "BULLISH",
+          one_line: "Foundry pricing power stays firm.",
+        }),
+        makeSignalCard({
+          id: 2,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BULLISH",
+          one_line: "Supply allocation drives gross margin resilience.",
+        }),
+        makeSignalCard({
+          id: 3,
+          ticker: "MSFT",
+          agent_id: 1,
+          signal: "BEARISH",
+          one_line: "GPU lead times push out Azure capacity ramp.",
+        }),
+        makeSignalCard({
+          id: 4,
+          ticker: "GOOGL",
+          agent_id: 1,
+          signal: "NEUTRAL",
+          one_line: "TPU deployment offsets external server bottlenecks.",
+        }),
+      ],
+      total: 4,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+    renderWithProviders(<SupplyChainPage />);
+
+    const simulator = await screen.findByRole("region", {
+      name: /supply chain shock simulator/i,
+    });
+
+    // Cross-market HKEX bridge renders with 0700.HK / 9988.HK / 0981.HK links on US AI/Semis chain
+    const hkBridge = screen.getByTestId("supply-chain-hkex-bridge");
+    expect(within(hkBridge).getByRole("link", { name: /0700\.HK.*Tencent/i })).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0700.HK",
+    );
+    expect(within(hkBridge).getByRole("link", { name: /9988\.HK.*Alibaba/i })).toHaveAttribute(
+      "href",
+      "/tickers?ticker=9988.HK",
+    );
+    expect(within(hkBridge).getByRole("link", { name: /0981\.HK.*SMIC/i })).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0981.HK",
+    );
+    expect(screen.queryByTestId("ripple-covered-exposure")).not.toBeInTheDocument();
+
+    // Activate Upstream Bottleneck -> shows both Covered pressured and Covered beneficiaries strictly for covered tickers
+    fireEvent.click(within(simulator).getByRole("button", { name: /upstream bottleneck/i }));
+
+    const exposure = screen.getByTestId("ripple-covered-exposure");
+    expect(within(exposure).getByText(/covered pressured/i)).toBeInTheDocument();
+    expect(within(exposure).getByText(/covered beneficiaries/i)).toBeInTheDocument();
+
+    const nvdaChip = within(exposure).getByTestId("ripple-exposure-chip-NVDA");
+    const msftChip = within(exposure).getByTestId("ripple-exposure-chip-MSFT");
+    const tsmChip = within(exposure).getByTestId("ripple-exposure-chip-TSM");
+    expect(nvdaChip).toHaveAttribute("data-exposure-bucket", "pressured");
+    expect(msftChip).toHaveAttribute("data-exposure-bucket", "pressured");
+    expect(tsmChip).toHaveAttribute("data-exposure-bucket", "beneficiary");
+
+    // Uncovered companies (SMCI, CEG) are excluded from Covered Exposure Triage
+    expect(
+      within(exposure).queryByTestId("ripple-exposure-chip-SMCI"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(exposure).queryByTestId("ripple-exposure-chip-CEG"),
+    ).not.toBeInTheDocument();
+
+    // Clicking a covered exposure chip immediately opens InstantThesisPulseModal for that ticker
+    fireEvent.click(msftChip);
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+    expect(within(drawer).getByTestId("instant-brief-synthesis")).toHaveTextContent(
+      "GPU lead times push out Azure capacity ramp.",
+    );
+
+    // Close drawer and switch to Capex Surge (+15%) -> empty pressured bucket omitted cleanly
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(within(simulator).getByRole("button", { name: /capex surge \(\+15%\)/i }));
+    const capexExposure = screen.getByTestId("ripple-covered-exposure");
+    expect(within(capexExposure).queryByText(/covered pressured/i)).not.toBeInTheDocument();
+    expect(within(capexExposure).getByText(/covered beneficiaries/i)).toBeInTheDocument();
+    expect(within(capexExposure).getByTestId("ripple-exposure-chip-NVDA")).toHaveAttribute(
+      "data-exposure-bucket",
+      "beneficiary",
+    );
+
+    // HK market mode renders Cross-Market US counterparts bridge (NVDA / TSM / MSFT)
+    cleanup();
+    window.localStorage.setItem("marketpulse-market", "hk");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue([]);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<SupplyChainPage />);
+    const usBridge = await screen.findByTestId("supply-chain-hkex-bridge");
+    expect(within(usBridge).getByRole("link", { name: /NVDA.*NVIDIA/i })).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA",
+    );
+    expect(within(usBridge).getByRole("link", { name: /TSM.*TSMC/i })).toHaveAttribute(
+      "href",
+      "/tickers?ticker=TSM",
+    );
+    expect(within(usBridge).getByRole("link", { name: /MSFT.*Microsoft/i })).toHaveAttribute(
+      "href",
+      "/tickers?ticker=MSFT",
     );
   });
 });

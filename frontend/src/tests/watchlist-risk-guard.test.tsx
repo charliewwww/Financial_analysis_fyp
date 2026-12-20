@@ -31,6 +31,7 @@ import { MarketProvider } from "@/lib/market-context";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import {
   WatchlistRiskGuard,
+  computeOvernightHeatBudget,
   type WatchlistRiskRow,
 } from "@/components/WatchlistRiskGuard";
 import { FloatingEvidenceChat } from "@/components/FloatingEvidenceChat";
@@ -298,6 +299,166 @@ describe("WatchlistRiskGuard", () => {
     expect(inactiveChip).toHaveAttribute("aria-pressed", "false");
     expect(inactiveChip).toHaveAttribute("data-active", "false");
     expect(within(inactiveChip).queryByTestId("risk-sector-clear-cue")).not.toBeInTheDocument();
+  });
+
+  it("computes deterministic Sleep-Well overnight heat budget via computeOvernightHeatBudget", () => {
+    const rows: WatchlistRiskRow[] = [
+      { ticker: "nvda", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 90 },
+      { ticker: "NVDA ", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 90 }, // duplicate ticker ignored
+      { ticker: "AMD", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 82 },
+      { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 84 },
+      { ticker: "MSFT", sector: "Cloud & Software", signal: "NEUTRAL", evidencePct: 80 },
+      { ticker: "AAPL", sector: "Consumer Tech", signal: "MIXED", evidencePct: 75 },
+      { ticker: "PLTR", sector: "Cloud & Software", signal: null, evidencePct: null },
+      { ticker: "   ", sector: "Cloud & Software", signal: "BULLISH", evidencePct: 70 }, // blank ticker ignored
+    ];
+
+    // 3 active directional setups (NVDA, AMD, LLY) at 1% risk/trade -> 3% total (safe)
+    expect(computeOvernightHeatBudget(rows, 1)).toEqual({
+      activeSetups: 3,
+      riskPerTradePct: 1,
+      totalHeatPct: 3,
+      ceilingPct: 5,
+      status: "safe",
+      maxSafePositions: 5,
+      utilizationPct: 60,
+    });
+
+    // At 2% risk/trade -> 6% total (elevated > 5% ceiling, cap at 2 trades, bar clamps at 100%)
+    expect(computeOvernightHeatBudget(rows, 2)).toEqual({
+      activeSetups: 3,
+      riskPerTradePct: 2,
+      totalHeatPct: 6,
+      ceilingPct: 5,
+      status: "elevated",
+      maxSafePositions: 2,
+      utilizationPct: 100,
+    });
+
+    // At 0.5% risk/trade -> 1.5% total (safe, maxSafePositions = 10)
+    expect(computeOvernightHeatBudget(rows, 0.5)).toEqual({
+      activeSetups: 3,
+      riskPerTradePct: 0.5,
+      totalHeatPct: 1.5,
+      ceilingPct: 5,
+      status: "safe",
+      maxSafePositions: 10,
+      utilizationPct: 30,
+    });
+
+    // Invalid risk/trade sanitizes cleanly back to 1%
+    expect(computeOvernightHeatBudget(rows, 0).riskPerTradePct).toBe(1);
+    expect(computeOvernightHeatBudget(rows, -2).riskPerTradePct).toBe(1);
+    expect(computeOvernightHeatBudget(rows, Number.NaN).riskPerTradePct).toBe(1);
+
+    // Zero directional setups -> idle
+    expect(
+      computeOvernightHeatBudget(
+        [
+          { ticker: "MSFT", sector: "Cloud & Software", signal: "NEUTRAL", evidencePct: 80 },
+          { ticker: "PLTR", sector: "Cloud & Software", signal: null, evidencePct: null },
+        ],
+        1,
+      ),
+    ).toEqual({
+      activeSetups: 0,
+      riskPerTradePct: 1,
+      totalHeatPct: 0,
+      ceilingPct: 5,
+      status: "idle",
+      maxSafePositions: 5,
+      utilizationPct: 0,
+    });
+  });
+
+  it("renders Sleep-Well Overnight Heat Budget, toggles 2% (elevated) & 0.5% (safe), and persists selection to localStorage", () => {
+    const rows: WatchlistRiskRow[] = [
+      { ticker: "NVDA", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 90 },
+      { ticker: "AMD", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 82 },
+      { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 84 },
+      { ticker: "MSFT", sector: "Cloud & Software", signal: "NEUTRAL", evidencePct: 80 },
+    ];
+
+    const { unmount } = render(<WatchlistRiskGuard rows={rows} />);
+
+    const heatStrip = screen.getByTestId("watchlist-heat-budget");
+    expect(heatStrip).toHaveAttribute("data-heat-status", "safe");
+    expect(heatStrip).toHaveTextContent("Overnight heat budget");
+    expect(heatStrip).toHaveTextContent("3 × 1% = 3% total risk");
+    expect(within(heatStrip).getByTestId("watchlist-heat-status-pill")).toHaveTextContent(
+      "Within 5% Sleep-Well ceiling",
+    );
+
+    const btn05 = within(heatStrip).getByTestId("heat-risk-pct-0.5");
+    const btn1 = within(heatStrip).getByTestId("heat-risk-pct-1");
+    const btn2 = within(heatStrip).getByTestId("heat-risk-pct-2");
+
+    expect(btn05.className).toContain("al-chip-btn");
+    expect(btn1.className).toContain("al-chip-btn");
+    expect(btn2.className).toContain("al-chip-btn");
+    expect(btn1).toHaveAttribute("aria-pressed", "true");
+    expect(btn05).toHaveAttribute("aria-pressed", "false");
+    expect(btn2).toHaveAttribute("aria-pressed", "false");
+    expect(within(heatStrip).getByTestId("watchlist-heat-bar-fill")).toHaveStyle({
+      width: "60%",
+    });
+
+    // Click 2% -> 6% total risk > 5% ceiling -> elevated warning & persists "2"
+    fireEvent.click(btn2);
+    expect(btn2).toHaveAttribute("aria-pressed", "true");
+    expect(btn1).toHaveAttribute("aria-pressed", "false");
+    expect(heatStrip).toHaveAttribute("data-heat-status", "elevated");
+    expect(heatStrip).toHaveTextContent("3 × 2% = 6% total risk");
+    expect(within(heatStrip).getByTestId("watchlist-heat-status-pill")).toHaveTextContent(
+      "Over 5% ceiling · cap at 2 trades",
+    );
+    expect(within(heatStrip).getByTestId("watchlist-heat-bar-fill")).toHaveStyle({
+      width: "100%",
+    });
+    expect(
+      window.localStorage.getItem("mp_watchlist_risk_per_trade_pct_v1"),
+    ).toBe("2");
+
+    // Remount picks up persisted "2" from localStorage automatically
+    unmount();
+    render(<WatchlistRiskGuard rows={rows} />);
+    const remountedStrip = screen.getByTestId("watchlist-heat-budget");
+    expect(within(remountedStrip).getByTestId("heat-risk-pct-2")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(remountedStrip).toHaveTextContent("Over 5% ceiling · cap at 2 trades");
+
+    // Click 0.5% -> 1.5% total risk -> back within 5% ceiling & persists "0.5"
+    fireEvent.click(within(remountedStrip).getByTestId("heat-risk-pct-0.5"));
+    expect(within(remountedStrip).getByTestId("heat-risk-pct-0.5")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(remountedStrip).toHaveAttribute("data-heat-status", "safe");
+    expect(remountedStrip).toHaveTextContent("3 × 0.5% = 1.5% total risk");
+    expect(
+      within(remountedStrip).getByTestId("watchlist-heat-status-pill"),
+    ).toHaveTextContent("Within 5% Sleep-Well ceiling");
+    expect(within(remountedStrip).getByTestId("watchlist-heat-bar-fill")).toHaveStyle({
+      width: "30%",
+    });
+    expect(
+      window.localStorage.getItem("mp_watchlist_risk_per_trade_pct_v1"),
+    ).toBe("0.5");
+  });
+
+  it("hides watchlist-heat-budget when there are 0 active directional setups", () => {
+    const neutralOnlyRows: WatchlistRiskRow[] = [
+      { ticker: "MSFT", sector: "Cloud & Software", signal: "NEUTRAL", evidencePct: 86 },
+      { ticker: "AAPL", sector: "Consumer Tech", signal: "MIXED", evidencePct: 78 },
+      { ticker: "PLTR", sector: "Cloud & Software", signal: null, evidencePct: null },
+    ];
+
+    render(<WatchlistRiskGuard rows={neutralOnlyRows} />);
+
+    expect(screen.getByTestId("watchlist-risk-guard")).toBeInTheDocument();
+    expect(screen.queryByTestId("watchlist-heat-budget")).not.toBeInTheDocument();
   });
 });
 

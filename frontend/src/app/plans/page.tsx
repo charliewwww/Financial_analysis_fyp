@@ -585,15 +585,26 @@ export default function PlansPage() {
         aria-label="Why MarketPulse wins comparison matrix"
         className="min-w-0 space-y-3.5"
       >
-        <div className="min-w-0">
-          <div className="al-eyebrow">Architecture Comparison</div>
-          <h2 className="mt-1 text-xl text-[var(--al-on-surface)]">
-            Why MarketPulse Wins
-          </h2>
+        <div className="flex min-w-0 flex-wrap items-end justify-between gap-2">
+          <div className="min-w-0">
+            <div className="al-eyebrow">Architecture Comparison</div>
+            <h2 className="mt-1 text-xl text-[var(--al-on-surface)]">
+              Why MarketPulse Wins
+            </h2>
+          </div>
+          <span
+            data-testid="plans-comparison-scroll-hint"
+            className="inline-flex shrink-0 items-center text-[11px] font-medium text-[var(--al-on-surface-muted)] md:hidden"
+          >
+            Scroll table →
+          </span>
         </div>
 
-        <div className="al-glass overflow-hidden">
-          <div className="overflow-x-auto">
+        <div className="al-glass relative min-w-0 max-w-full overflow-hidden">
+          <div
+            data-testid="plans-comparison-scroll"
+            className="al-no-scrollbar w-full overflow-x-auto"
+          >
             <table className="w-full min-w-[700px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85">
@@ -696,6 +707,11 @@ export default function PlansPage() {
               </tbody>
             </table>
           </div>
+          <div
+            aria-hidden="true"
+            data-testid="plans-comparison-scroll-fade"
+            className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-[var(--al-surface-elevated)]/90 via-[var(--al-surface-elevated)]/45 to-transparent md:hidden"
+          />
         </div>
       </section>
 

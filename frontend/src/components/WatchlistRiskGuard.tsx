@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { Network, Scale, ShieldAlert, ShieldCheck } from "lucide-react";
 
 import { Pill } from "@/components/primitives";
@@ -89,6 +89,142 @@ export interface WatchlistRiskSummary {
 }
 
 const FALLBACK_SECTOR = "Unclassified";
+
+export const OVERNIGHT_HEAT_RISK_STORAGE_KEY = "mp_watchlist_risk_per_trade_pct_v1";
+const OVERNIGHT_HEAT_RISK_EVENT = "mp-watchlist-heat-risk-change";
+export const OVERNIGHT_HEAT_RISK_PRESETS = [0.5, 1, 2] as const;
+export type OvernightHeatRiskPct = (typeof OVERNIGHT_HEAT_RISK_PRESETS)[number];
+export type OvernightHeatStatus = "idle" | "safe" | "elevated";
+
+export interface OvernightHeatBudget {
+  activeSetups: number;
+  riskPerTradePct: OvernightHeatRiskPct;
+  totalHeatPct: number;
+  ceilingPct: number;
+  status: OvernightHeatStatus;
+  maxSafePositions: number;
+  utilizationPct: number;
+}
+
+let memoryHeatRiskPct: OvernightHeatRiskPct = 1;
+
+function sanitizeRiskPerTradePct(value: number): OvernightHeatRiskPct {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return 1;
+  }
+  if (value === 0.5 || value === 1 || value === 2) {
+    return value;
+  }
+  let closest: OvernightHeatRiskPct = 1;
+  let bestDist = Infinity;
+  for (const preset of OVERNIGHT_HEAT_RISK_PRESETS) {
+    const dist = Math.abs(preset - value);
+    if (dist < bestDist) {
+      bestDist = dist;
+      closest = preset;
+    }
+  }
+  return closest;
+}
+
+function parseStoredHeatRiskPct(raw: string | null): OvernightHeatRiskPct | null {
+  if (raw == null) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (parsed === 0.5 || parsed === 1 || parsed === 2) {
+    return parsed;
+  }
+  return null;
+}
+
+function subscribeHeatRiskPct(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === OVERNIGHT_HEAT_RISK_STORAGE_KEY) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(OVERNIGHT_HEAT_RISK_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(OVERNIGHT_HEAT_RISK_EVENT, handleCustom);
+  };
+}
+
+function getHeatRiskSnapshot(): OvernightHeatRiskPct {
+  if (typeof window === "undefined") return 1;
+  try {
+    const raw = window.localStorage.getItem(OVERNIGHT_HEAT_RISK_STORAGE_KEY);
+    return parseStoredHeatRiskPct(raw) ?? 1;
+  } catch {
+    return memoryHeatRiskPct;
+  }
+}
+
+function getServerHeatRiskSnapshot(): OvernightHeatRiskPct {
+  return 1;
+}
+
+function writeHeatRiskPct(next: OvernightHeatRiskPct): void {
+  memoryHeatRiskPct = next;
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(OVERNIGHT_HEAT_RISK_STORAGE_KEY, String(next));
+  } catch {
+    /* ignore storage quota / private browsing failures */
+  }
+  window.dispatchEvent(new Event(OVERNIGHT_HEAT_RISK_EVENT));
+}
+
+export function computeOvernightHeatBudget(
+  rows: WatchlistRiskRow[],
+  riskPerTradePct: number,
+  ceilingPct = 5,
+): OvernightHeatBudget {
+  const seen = new Set<string>();
+  let activeSetups = 0;
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const raw = rows[i];
+    const ticker = raw.ticker.trim().toUpperCase();
+    if (!ticker || seen.has(ticker)) continue;
+    seen.add(ticker);
+    if (raw.signal === "BULLISH" || raw.signal === "BEARISH") {
+      activeSetups += 1;
+    }
+  }
+
+  const safeRiskPct = sanitizeRiskPerTradePct(riskPerTradePct);
+  const safeCeilingPct =
+    typeof ceilingPct === "number" && Number.isFinite(ceilingPct) && ceilingPct > 0
+      ? ceilingPct
+      : 5;
+  const totalHeatPct = Math.round(activeSetups * safeRiskPct * 10) / 10;
+  const status: OvernightHeatStatus =
+    activeSetups === 0
+      ? "idle"
+      : totalHeatPct <= safeCeilingPct
+        ? "safe"
+        : "elevated";
+  const maxSafePositions = Math.max(1, Math.floor(safeCeilingPct / safeRiskPct));
+  const utilizationPct =
+    activeSetups === 0
+      ? 0
+      : Math.min(100, Math.round((totalHeatPct / safeCeilingPct) * 100));
+
+  return {
+    activeSetups,
+    riskPerTradePct: safeRiskPct,
+    totalHeatPct,
+    ceilingPct: safeCeilingPct,
+    status,
+    maxSafePositions,
+    utilizationPct,
+  };
+}
 
 /** Restrained editorial tones: warm gold + calm neutral slates/stone (zero neon). */
 const SECTOR_BAR_TONES = [
@@ -318,6 +454,15 @@ export function WatchlistRiskGuard({
   scopeLabel,
 }: WatchlistRiskGuardProps) {
   const summary = useMemo(() => computeWatchlistRiskSummary(rows), [rows]);
+  const riskPerTradePct = useSyncExternalStore(
+    subscribeHeatRiskPct,
+    getHeatRiskSnapshot,
+    getServerHeatRiskSnapshot,
+  );
+  const heatBudget = useMemo(
+    () => computeOvernightHeatBudget(rows, riskPerTradePct),
+    [rows, riskPerTradePct],
+  );
 
   if (!summary) return null;
 
@@ -490,6 +635,141 @@ export function WatchlistRiskGuard({
           ) : null}
         </div>
       </div>
+
+      {/* Sleep-Well Overnight Heat Budget */}
+      {heatBudget.activeSetups > 0 ? (
+        <div
+          data-testid="watchlist-heat-budget"
+          data-heat-status={heatBudget.status}
+          className="min-w-0 max-w-full space-y-2 rounded-xl border px-3 py-2.5"
+          style={
+            heatBudget.status === "elevated"
+              ? {
+                  borderColor:
+                    "color-mix(in srgb, var(--al-red-bold) 34%, var(--al-outline))",
+                  backgroundColor:
+                    "color-mix(in srgb, var(--al-red-bg) 48%, var(--al-surface-elevated))",
+                }
+              : {
+                  borderColor: "var(--al-outline)",
+                  backgroundColor: "var(--al-surface-elevated)",
+                }
+          }
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            {/* Left: Shield + Label + Heat Formula + Status Pill */}
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              {heatBudget.status === "elevated" ? (
+                <ShieldAlert
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-red-bold)" }}
+                  aria-hidden
+                />
+              ) : (
+                <ShieldCheck
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-green-bold)" }}
+                  aria-hidden
+                />
+              )}
+              <span className="text-xs font-semibold text-[var(--al-on-surface)]">
+                Overnight heat budget
+              </span>
+              <span
+                data-testid="watchlist-heat-readout"
+                className="font-mono text-xs tabular-nums text-[var(--al-on-surface-muted)]"
+              >
+                {heatBudget.activeSetups} × {heatBudget.riskPerTradePct}% ={" "}
+                <strong
+                  className="font-bold"
+                  style={{
+                    color:
+                      heatBudget.status === "elevated"
+                        ? "var(--al-red-fg)"
+                        : "var(--al-on-surface)",
+                  }}
+                >
+                  {heatBudget.totalHeatPct}%
+                </strong>{" "}
+                total risk
+              </span>
+              {heatBudget.status === "elevated" ? (
+                <Pill
+                  variant="red"
+                  data-testid="watchlist-heat-status-pill"
+                  className="normal-case tabular-nums"
+                >
+                  Over {heatBudget.ceilingPct}% ceiling · cap at{" "}
+                  {heatBudget.maxSafePositions}{" "}
+                  {heatBudget.maxSafePositions === 1 ? "trade" : "trades"}
+                </Pill>
+              ) : (
+                <Pill
+                  variant="green"
+                  data-testid="watchlist-heat-status-pill"
+                  className="normal-case tabular-nums"
+                >
+                  Within {heatBudget.ceilingPct}% Sleep-Well ceiling
+                </Pill>
+              )}
+            </div>
+
+            {/* Right: Per-Trade Risk Selector (0.5% / 1% / 2%) */}
+            <div
+              role="group"
+              aria-label="Risk per trade"
+              className="flex shrink-0 flex-wrap items-center gap-1"
+            >
+              <span
+                className="mr-0.5 text-[10px] font-semibold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Risk/trade
+              </span>
+              {OVERNIGHT_HEAT_RISK_PRESETS.map((preset) => {
+                const selected = heatBudget.riskPerTradePct === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    data-testid={`heat-risk-pct-${preset}`}
+                    aria-pressed={selected}
+                    data-active={selected ? "true" : "false"}
+                    onClick={() => writeHeatRiskPct(preset)}
+                    title={`Assume ${preset}% portfolio risk per stop-loss`}
+                    className="al-chip-btn px-2 py-0.5 text-[11px] leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  >
+                    {preset}%
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Thin Horizontal Progress Bar (0% -> 5% ceiling) */}
+          <div
+            role="progressbar"
+            aria-label="Overnight heat budget utilization"
+            aria-valuenow={heatBudget.utilizationPct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            data-testid="watchlist-heat-bar"
+            className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+          >
+            <span
+              data-testid="watchlist-heat-bar-fill"
+              className="al-bar-fill-smooth block h-full rounded-full"
+              style={{
+                width: `${heatBudget.utilizationPct}%`,
+                backgroundColor:
+                  heatBudget.status === "elevated"
+                    ? "var(--al-red-bold)"
+                    : "var(--al-gold)",
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
 
       {/* 3-Tile Risk Diagnostics Row */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
