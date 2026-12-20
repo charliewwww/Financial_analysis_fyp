@@ -259,6 +259,93 @@ async function fetchAgentsSafely(): Promise<AgentSummary[]> {
   }
 }
 
+async function fetchSiblingSignalsSafely(ticker: string): Promise<SignalCard[]> {
+  const symbol = ticker.trim().toUpperCase();
+  if (!symbol) return [];
+  try {
+    const fn = (api as Partial<typeof api>).fetchSignals;
+    if (typeof fn !== "function") return [];
+    const res = await fn({ ticker: symbol, page_size: 16 });
+    return Array.isArray(res?.items) ? res.items : [];
+  } catch {
+    return [];
+  }
+}
+
+const DESK_ORDER_KEYWORDS = ["supply chain", "momentum", "value", "risk"];
+
+function shortDeskLabel(agentName: string | null | undefined, agentId: number | null): string {
+  const trimmed = (agentName ?? "").trim();
+  if (!trimmed) {
+    return agentId != null ? `Desk #${agentId}` : "General";
+  }
+  const stripped = trimmed.replace(/\s+(?:Analyst|Desk)$/i, "").trim();
+  return stripped || trimmed;
+}
+
+function deskSortRank(agentName: string | null | undefined, agentId: number | null): number {
+  const lower = (agentName ?? "").toLowerCase();
+  const idx = DESK_ORDER_KEYWORDS.findIndex((kw) => lower.includes(kw));
+  if (idx >= 0) return idx;
+  return 100 + (agentId ?? 999);
+}
+
+function cardRecencyMs(card: SignalCard): number {
+  const ts = Date.parse(card.created_at ?? "");
+  return Number.isNaN(ts) ? 0 : ts;
+}
+
+function deduplicateSiblingDeskCards(
+  currentCard: SignalCard,
+  candidates: SignalCard[],
+  agentNameById: Map<number, string>,
+): Array<{ card: SignalCard; deskLabel: string; fullAgentName: string | null }> {
+  const targetTicker = currentCard.ticker.trim().toUpperCase();
+  const byDeskKey = new Map<string, SignalCard>();
+
+  const deskKeyFor = (c: SignalCard): string =>
+    c.agent_id != null ? `agent:${c.agent_id}` : `card:${c.id}`;
+
+  // Pin the currently viewed card as the representative for its desk
+  byDeskKey.set(deskKeyFor(currentCard), currentCard);
+
+  for (const candidate of candidates) {
+    if (!candidate || candidate.ticker.trim().toUpperCase() !== targetTicker) continue;
+    const key = deskKeyFor(candidate);
+    // Keep the currently viewed card pinned for its own desk
+    if (key === deskKeyFor(currentCard)) continue;
+
+    const existing = byDeskKey.get(key);
+    if (!existing) {
+      byDeskKey.set(key, candidate);
+      continue;
+    }
+    const candTs = cardRecencyMs(candidate);
+    const existTs = cardRecencyMs(existing);
+    if (candTs > existTs || (candTs === existTs && candidate.id > existing.id)) {
+      byDeskKey.set(key, candidate);
+    }
+  }
+
+  return Array.from(byDeskKey.values())
+    .map((sibling) => {
+      const fullAgentName =
+        sibling.agent_id != null ? (agentNameById.get(sibling.agent_id) ?? null) : null;
+      return {
+        card: sibling,
+        deskLabel: shortDeskLabel(fullAgentName, sibling.agent_id),
+        fullAgentName,
+      };
+    })
+    .sort((a, b) => {
+      const rankDiff =
+        deskSortRank(a.fullAgentName, a.card.agent_id) -
+        deskSortRank(b.fullAgentName, b.card.agent_id);
+      if (rankDiff !== 0) return rankDiff;
+      return a.deskLabel.localeCompare(b.deskLabel);
+    });
+}
+
 function parseBreadcrumbSegments(sectionPath: string | null | undefined): string[] {
   if (!sectionPath) return [];
   return sectionPath
@@ -349,12 +436,23 @@ function buildRichSources(card: SignalCard): RichSource[] {
   return out;
 }
 
+function buildSafeCitationHref(cite: string): string {
+  return buildInteractiveCitationHref(cite)
+    .replace(/\(/g, "%28")
+    .replace(/\)/g, "%29");
+}
+
 function formatCitationsMarkdown(markdown: string): string {
-  const linked = linkifyCitations(markdown, buildInteractiveCitationHref, {
+  if (!markdown) return "";
+  // Trim stray whitespace between raw inline citation tags and following punctuation
+  const preNormalized = markdown
+    .replace(/(\[(?:SOURCE:\s*[^\]]+|\d{1,2})\])[ \t\r\n\u00a0]+([.,;:!?)\]])/gi, "$1$2")
+    .replace(/(\[(?:SOURCE:\s*[^\]]+|\d{1,2})\])(?=\[(?:SOURCE:|\d{1,2}\]))/gi, "$1 ");
+  const linked = linkifyCitations(preNormalized, buildSafeCitationHref, {
     includeNumeric: true,
   });
   return linked
-    .replace(/(\]\(#cite:[^)]+\))\s+([.,;:!?])/g, "$1$2")
+    .replace(/(\]\(#cite:[^)]+\)(?:[*_~`]+)?)[ \t\r\n\u00a0]+([.,;:!?)\]])/g, "$1$2")
     .replace(/(\]\(#cite:[^)]+\))(\[↗)/g, "$1 $2");
 }
 
@@ -425,10 +523,12 @@ type StructuredContentBlock =
 
 function splitLeadLabel(raw: string): StructuredBullet {
   const cleaned = raw.trim();
-  // Match leading **Bold Lead**: rest
-  const boldMatch = cleaned.match(/^\*\*([^*]{2,56})\*\*\s*[:—–-]\s+([\s\S]+)$/);
+  // Match leading **Bold Lead**: rest OR **Bold Lead:** rest
+  const boldMatch = cleaned.match(
+    /^\*\*([^*]{2,56}?)(?::\*\*|\*\*\s*[:—–-])\s+([\s\S]+)$/,
+  );
   if (boldMatch) {
-    return { lead: boldMatch[1].trim(), body: boldMatch[2].trim() };
+    return { lead: boldMatch[1].replace(/[:—–-]\s*$/, "").trim(), body: boldMatch[2].trim() };
   }
   // Match plain `Short Label: rest` (avoiding URLs like http: / https:)
   const plainMatch = cleaned.match(/^([A-Za-z][A-Za-z0-9 &/'()-]{1,42}):\s+([\s\S]+)$/);
@@ -439,7 +539,10 @@ function splitLeadLabel(raw: string): StructuredBullet {
 }
 
 function splitParagraphIntoSentences(paragraph: string): string[] {
-  const normalized = paragraph.replace(/\s+/g, " ").trim();
+  const normalized = paragraph
+    .replace(/\s+/g, " ")
+    .replace(/(\[(?:SOURCE:\s*[^\]]+|\d{1,2})\])\s+([.,;:!?)\]])/gi, "$1$2")
+    .trim();
   if (!normalized) return [];
 
   const DOT_SENTINEL = "\u0000";
@@ -465,7 +568,8 @@ function splitParagraphIntoSentences(paragraph: string): string[] {
   for (const part of rawParts) {
     const isTinyFragment = part.length < 24 && !/\[\d+\]|\[SOURCE:/i.test(part);
     if (merged.length > 0 && (/^(?:\[\d+\]|\[SOURCE:[^\]]+\])$/i.test(part) || isTinyFragment)) {
-      merged[merged.length - 1] = `${merged[merged.length - 1]} ${part}`;
+      const sep = /^[.,;:!?)\]]/.test(part) ? "" : " ";
+      merged[merged.length - 1] = `${merged[merged.length - 1]}${sep}${part}`;
     } else {
       merged.push(part);
     }
@@ -2088,8 +2192,16 @@ export default function SignalDetailPage() {
   const { data: agents } = useQuery({
     queryKey: ["agents"],
     queryFn: fetchAgentsSafely,
-    enabled: rawCard?.agent_id != null,
+    enabled: Boolean(rawCard),
     staleTime: 60_000,
+    retry: false,
+  });
+
+  const { data: siblingSignals } = useQuery({
+    queryKey: ["signal-siblings", rawCard?.ticker?.toUpperCase() ?? ""],
+    queryFn: () => fetchSiblingSignalsSafely(rawCard?.ticker ?? ""),
+    enabled: Boolean(rawCard?.ticker),
+    staleTime: 30_000,
     retry: false,
   });
 
@@ -2126,11 +2238,23 @@ export default function SignalDetailPage() {
 
   const card = normalizedCard;
 
+  const agentNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const agent of agents ?? []) {
+      map.set(agent.id, agent.name);
+    }
+    return map;
+  }, [agents]);
+
   const agentName = useMemo(() => {
     if (!card || card.agent_id == null) return null;
-    const matched = (agents ?? []).find((a) => a.id === card.agent_id);
-    return matched?.name ?? null;
-  }, [agents, card]);
+    return agentNameById.get(card.agent_id) ?? null;
+  }, [agentNameById, card]);
+
+  const siblingDeskCards = useMemo(() => {
+    if (!card) return [];
+    return deduplicateSiblingDeskCards(card, siblingSignals ?? [], agentNameById);
+  }, [agentNameById, card, siblingSignals]);
 
   const parsed = useMemo(() => {
     const analysis = card?.analysis_text?.trim() ?? "";
@@ -2571,6 +2695,52 @@ export default function SignalDetailPage() {
         </div>
       </section>
 
+      {/* Sibling 4-Desk Stepper — 1-click navigation across specialist memos for this ticker */}
+      {siblingDeskCards.length >= 2 ? (
+        <nav
+          data-testid="sibling-desk-stepper"
+          aria-label={`Switch analyst desk for ${card.ticker}`}
+          className="al-no-scrollbar al-scroll-fade-x al-print-hide flex max-w-full items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2 pr-8 backdrop-blur-md sm:pr-3.5 print:hidden"
+        >
+          <span className="al-eyebrow shrink-0 whitespace-nowrap pr-0.5">Switch Desk:</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {siblingDeskCards.map(({ card: sibling, deskLabel, fullAgentName }) => {
+              const isCurrent = sibling.id === card.id;
+              return (
+                <Link
+                  key={sibling.id}
+                  href={`/signals/${sibling.id}`}
+                  aria-current={isCurrent ? "page" : undefined}
+                  data-active={isCurrent ? "true" : "false"}
+                  data-testid={`sibling-desk-pill-${sibling.id}`}
+                  title={
+                    fullAgentName
+                      ? `${fullAgentName} — ${sibling.signal} (Card #${sibling.id})`
+                      : `${deskLabel} — ${sibling.signal} (Card #${sibling.id})`
+                  }
+                  className={
+                    isCurrent
+                      ? "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      : "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] px-3 py-1 text-xs font-medium text-[var(--al-on-surface)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                  }
+                >
+                  <span>{deskLabel}</span>
+                  <span aria-hidden className="text-[var(--al-on-surface-muted)]">
+                    ·
+                  </span>
+                  <span
+                    className="font-mono text-[11px] font-bold tracking-tight"
+                    style={signalDirectionStyle(sibling.signal)}
+                  >
+                    {sibling.signal}
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
+        </nav>
+      ) : null}
+
       {/* Structured Executive Summary Matrix (Top Card — 4-Tile KPI Strip + 3-Row Thesis Ledger) */}
       <section
         id="overview"
@@ -2919,7 +3089,7 @@ export default function SignalDetailPage() {
               role="group"
               aria-label="Analyst memo view mode"
               data-testid="memo-view-toggle"
-              className="al-print-hide inline-flex items-center rounded-full border p-0.5 print:hidden"
+              className="al-print-hide inline-flex items-center gap-0.5 rounded-full border p-0.5 print:hidden"
               style={{
                 borderColor: "var(--al-outline)",
                 background: "var(--al-surface-elevated)",
@@ -2929,26 +3099,42 @@ export default function SignalDetailPage() {
                 type="button"
                 onClick={() => setMemoView("compact")}
                 aria-pressed={memoView === "compact"}
+                data-active={memoView === "compact" ? "true" : "false"}
                 className={
                   memoView === "compact"
-                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-3 py-1 text-xs font-semibold text-background transition-colors"
-                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-foreground"
+                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                 }
               >
-                <LayoutList className="size-3.5 shrink-0" aria-hidden />
+                <LayoutList
+                  className={
+                    memoView === "compact"
+                      ? "size-3.5 shrink-0 text-[var(--al-gold)]"
+                      : "size-3.5 shrink-0"
+                  }
+                  aria-hidden
+                />
                 <span>Compact View</span>
               </button>
               <button
                 type="button"
                 onClick={() => setMemoView("prose")}
                 aria-pressed={memoView === "prose"}
+                data-active={memoView === "prose" ? "true" : "false"}
                 className={
                   memoView === "prose"
-                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-3 py-1 text-xs font-semibold text-background transition-colors"
-                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-foreground"
+                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                 }
               >
-                <FileText className="size-3.5 shrink-0" aria-hidden />
+                <FileText
+                  className={
+                    memoView === "prose"
+                      ? "size-3.5 shrink-0 text-[var(--al-gold)]"
+                      : "size-3.5 shrink-0"
+                  }
+                  aria-hidden
+                />
                 <span>Full Prose</span>
               </button>
             </div>

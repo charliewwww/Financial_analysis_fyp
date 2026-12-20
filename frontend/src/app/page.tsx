@@ -578,6 +578,7 @@ export default function HomePage() {
   const { market, setMarket } = useMarket();
   const [symbolInput, setSymbolInput] = useState("");
   const [quickBriefTicker, setQuickBriefTicker] = useState<string | null>(null);
+  const [quickBriefQueue, setQuickBriefQueue] = useState<string[]>([]);
   const [previewSelection, setPreviewSelection] = useState<{
     market: MarketId;
     ticker: string;
@@ -678,7 +679,15 @@ export default function HomePage() {
     });
   }, [market, usSummaries, hkSummaries]);
 
-  const visiblePulseSummaries = pulseSummaries.slice(0, 3);
+  const visiblePulseSummaries = useMemo(
+    () => pulseSummaries.slice(0, 3),
+    [pulseSummaries],
+  );
+
+  const visiblePulseTickers = useMemo(
+    () => visiblePulseSummaries.map((s) => s.ticker),
+    [visiblePulseSummaries],
+  );
 
   const previewSummary = useMemo(() => {
     if (!previewSelection || previewSelection.market !== market) return null;
@@ -721,6 +730,31 @@ export default function HomePage() {
         ? null
         : { market, ticker },
     );
+  }
+
+  function handleOpenQuickBrief(ticker: string, orderedTickers?: string[]) {
+    const cleanTicker = ticker.trim().toUpperCase();
+    if (!cleanTicker) return;
+    const cleanQueue: string[] = [];
+    const seen = new Set<string>();
+    for (const item of orderedTickers ?? []) {
+      const sym = item.trim().toUpperCase();
+      if (!sym || seen.has(sym)) continue;
+      seen.add(sym);
+      cleanQueue.push(sym);
+    }
+    if (cleanQueue.length === 0) {
+      cleanQueue.push(cleanTicker);
+    } else if (!seen.has(cleanTicker)) {
+      cleanQueue.unshift(cleanTicker);
+    }
+    setQuickBriefQueue(cleanQueue);
+    setQuickBriefTicker(cleanTicker);
+  }
+
+  function handleCloseQuickBrief() {
+    setQuickBriefTicker(null);
+    setQuickBriefQueue([]);
   }
 
   return (
@@ -889,7 +923,9 @@ export default function HomePage() {
                 )}
                 previewing={previewSummary?.ticker === summary.ticker}
                 onTogglePreview={() => handleTogglePreview(summary.ticker)}
-                onQuickBrief={() => setQuickBriefTicker(summary.ticker)}
+                onQuickBrief={() =>
+                  handleOpenQuickBrief(summary.ticker, visiblePulseTickers)
+                }
               />
             ))}
           </div>
@@ -935,7 +971,7 @@ export default function HomePage() {
         activeMarket={market}
         watchlistTickers={watchlistTickers}
         isLoading={signalsQuery.isLoading}
-        onQuickBrief={(sym) => setQuickBriefTicker(sym.trim().toUpperCase())}
+        onQuickBrief={handleOpenQuickBrief}
         onBatchQueued={() => {
           void queryClient.invalidateQueries({ queryKey: ["runs"] });
         }}
@@ -1110,7 +1146,11 @@ export default function HomePage() {
         }
         cards={quickBriefSummary?.deskCards ?? []}
         agentNames={agentNames.size > 0 ? agentNames : undefined}
-        onClose={() => setQuickBriefTicker(null)}
+        tickerQueue={quickBriefQueue}
+        onNavigateTicker={(nextSym) =>
+          setQuickBriefTicker(nextSym.trim().toUpperCase())
+        }
+        onClose={handleCloseQuickBrief}
       />
     </div>
   );

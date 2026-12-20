@@ -1,7 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "next/navigation";
 import ReactMarkdown from "react-markdown";
@@ -14,22 +23,30 @@ import {
   Brain,
   Check,
   CheckCircle2,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
   FileText,
   Gauge,
+  LayoutList,
   LineChart,
   LinkIcon,
   Newspaper,
   Printer,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Workflow,
 } from "lucide-react";
 
 import { fetchReport } from "@/lib/api";
-import { extractSignals, extractThesis, splitNamedSections } from "@/lib/parse-analysis";
+import {
+  extractSignals,
+  extractThesis,
+  splitNamedSections,
+  type NamedSection,
+} from "@/lib/parse-analysis";
 import { confidenceToTen, formatScore } from "@/lib/format";
 import {
   buildInteractiveCitationHref,
@@ -57,9 +74,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
-  MetricChip,
   Pill,
-  RingSVG,
   friendlyValidationStatus,
   type PillVariant,
 } from "@/components/primitives";
@@ -105,6 +120,22 @@ const LENS_LABELS: Record<ProvenanceCategory, string> = {
 
 const PRICE_TECH_KEYS = new Set(["price", "sma_20", "sma_50"]);
 
+const TECH_COLUMN_LABELS: Record<string, string> = {
+  price: "Price",
+  rsi: "RSI (14)",
+  macd_signal: "MACD",
+  trend: "Trend",
+  change_1w_pct: "1W Chg",
+  sma_20: "20d SMA",
+  sma_50: "50d SMA",
+};
+
+const STANDALONE_HEADING_RE =
+  /^(EVIDENCE|CATALYST|KEY CATALYST|KEY DEVELOPMENTS|DEEP CONTEXT|MACRO|MACROECONOMIC CONTEXT|RISK FACTORS|RISK ASSESSMENT|SUPPLY CHAIN(?: ANALYSIS)?|COMPANY SPOTLIGHT|TECHNICAL ANALYSIS|VALUATION|OUTLOOK)\s*:?\s*$/;
+
+const ABBREVIATION_DOT_RE =
+  /\b(U\.S|U\.K|E\.U|Inc|Corp|Ltd|Co|vs|e\.g|i\.e|Mr|Mrs|Ms|Dr|Sr|Jr|St|No|p|pp|Jan|Feb|Mar|Apr|Aug|Sept|Oct|Nov|Dec)\./gi;
+
 function fmtDate(iso: string | null | undefined): string {
   if (!iso) return "-";
   return new Date(iso).toLocaleString("en-US", {
@@ -116,51 +147,620 @@ function fmtDate(iso: string | null | undefined): string {
   });
 }
 
+function fmtCompactTimestamp(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function ageLabel(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return "—";
+  const hours = Math.max(0, (Date.now() - ts) / 36e5);
+  if (hours < 1) return "fresh";
+  if (hours < 48) return `${Math.round(hours)}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
+}
+
 function fmtMoney(value: number | null | undefined, isHkd = false): string {
   if (value == null || Number.isNaN(value)) return "-";
   return `${isHkd ? "HK$" : "$"}${value.toFixed(2)}`;
 }
 
+function fmtSignedPct(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  return `${value >= 0 ? "+" : ""}${value.toFixed(1)}%`;
+}
+
 function asNumber(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value);
+    const parsed = Number(value.replaceAll(",", "").replace(/%$/, ""));
     if (Number.isFinite(parsed)) return parsed;
   }
   return null;
 }
 
+function normalizeSnapshotRows(raw: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(raw)) {
+    return raw.filter(
+      (item): item is Record<string, unknown> => Boolean(item && typeof item === "object"),
+    );
+  }
+  if (raw && typeof raw === "object") {
+    return Object.entries(raw as Record<string, unknown>).map(([ticker, value]) => {
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        return { ticker, ...(value as Record<string, unknown>) };
+      }
+      return { ticker, price: value };
+    });
+  }
+  return [];
+}
+
+function parseBreadcrumbSegments(sectionPath: string | null | undefined): string[] {
+  if (!sectionPath) return [];
+  return sectionPath
+    .split(/\s*(?:>|›|\/|→)\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function buildSafeCitationHref(cite: string): string {
+  return buildInteractiveCitationHref(cite)
+    .replace(/\(/g, "%28")
+    .replace(/\)/g, "%29");
+}
+
 function formatCitationsMarkdown(markdown: string): string {
-  const linked = linkifyCitations(markdown, buildInteractiveCitationHref, {
+  if (!markdown) return "";
+  const preNormalized = markdown
+    .replace(/(\[(?:SOURCE:\s*[^\]]+|\d{1,2})\])[ \t\r\n\u00a0]+([.,;:!?)\]])/gi, "$1$2")
+    .replace(/(\[(?:SOURCE:\s*[^\]]+|\d{1,2})\])(?=\[(?:SOURCE:|\d{1,2}\]))/gi, "$1 ");
+  const linked = linkifyCitations(preNormalized, buildSafeCitationHref, {
     includeNumeric: true,
   });
   return linked
-    .replace(/(\]\(#cite:[^)]+\))\s+([.,;:!?])/g, "$1$2")
+    .replace(/(\]\(#cite:[^)]+\)(?:[*_~`]+)?)[ \t\r\n\u00a0]+([.,;:!?)\]])/g, "$1$2")
     .replace(/(\]\(#cite:[^)]+\))(\[↗)/g, "$1 $2");
 }
 
 function findRichSourceForCitation(
   citeLabel: string,
   richSources: RichSource[],
-): RichSource | null {
-  if (!richSources.length) return null;
+): { source: RichSource | null; verified: boolean } {
+  if (!richSources.length) return { source: null, verified: false };
   const resolved = resolveCitationEntry(citeLabel, richSources);
   if (resolved.sourceId) {
     const exact = richSources.find((src) => src.id === resolved.sourceId);
-    if (exact) return exact;
+    if (exact) return { source: exact, verified: resolved.verified };
     const idxMatch = resolved.sourceId.match(/^src-(\d+)$/);
     if (idxMatch) {
       const idx = Number(idxMatch[1]);
       if (idx >= 0 && idx < richSources.length) {
-        return richSources[idx];
+        return { source: richSources[idx], verified: resolved.verified };
       }
     }
   }
   if (resolved.url) {
     const byUrl = richSources.find((src) => src.url === resolved.url);
-    if (byUrl) return byUrl;
+    if (byUrl) return { source: byUrl, verified: resolved.verified };
   }
-  return null;
+  return { source: null, verified: resolved.verified };
+}
+
+function toTitleCaseHeading(raw: string): string {
+  const cleaned = raw.replace(/:$/, "").trim();
+  if (!cleaned) return "Overview";
+  if (cleaned !== cleaned.toUpperCase()) return cleaned;
+  return cleaned
+    .toLowerCase()
+    .split(/\s+/)
+    .map((word) => (word.length <= 2 ? word.toUpperCase() : word[0].toUpperCase() + word.slice(1)))
+    .join(" ");
+}
+
+function parseReportSections(analysis: string): NamedSection[] {
+  const trimmed = analysis.trim();
+  if (!trimmed) return [];
+
+  const mdSections = splitNamedSections(trimmed);
+  const hasExplicitMdHeadings = /^##\s+/m.test(trimmed);
+  if (hasExplicitMdHeadings && mdSections.length > 0) {
+    return mdSections;
+  }
+
+  const lines = trimmed.split(/\r?\n/);
+  const out: NamedSection[] = [];
+  let currentHeading = "Sector Analysis";
+  let buffer: string[] = [];
+
+  for (const line of lines) {
+    const candidate = line.trim();
+    const match = candidate.match(STANDALONE_HEADING_RE);
+    if (match) {
+      const body = buffer.join("\n").trim();
+      if (body) {
+        out.push({ heading: currentHeading, content: body });
+      }
+      currentHeading = toTitleCaseHeading(match[1]);
+      buffer = [];
+    } else {
+      buffer.push(line);
+    }
+  }
+
+  const tail = buffer.join("\n").trim();
+  if (tail) {
+    out.push({ heading: currentHeading, content: tail });
+  }
+
+  return out.length > 0 ? out : mdSections;
+}
+
+interface StructuredBullet {
+  lead: string | null;
+  body: string;
+}
+
+interface ParsedMarkdownTable {
+  headers: string[];
+  rows: string[][];
+}
+
+type StructuredContentBlock =
+  | { kind: "subheading"; text: string }
+  | { kind: "bullets"; items: StructuredBullet[] }
+  | { kind: "table"; table: ParsedMarkdownTable }
+  | { kind: "markdown"; content: string };
+
+type TableAwareChunk =
+  | { kind: "table"; table: ParsedMarkdownTable }
+  | { kind: "markdown"; content: string };
+
+function splitPipeRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells: string[] = [];
+  let current = "";
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] === "\\" && trimmed[i + 1] === "|") {
+      current += "|";
+      i += 1;
+    } else if (trimmed[i] === "|") {
+      cells.push(current.trim());
+      current = "";
+    } else {
+      current += trimmed[i];
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return false;
+  const cells = splitPipeRow(trimmed);
+  return cells.length >= 2 && cells.every((cell) => /^:?-{2,}:?$/.test(cell));
+}
+
+function splitMarkdownWithTables(markdown: string): TableAwareChunk[] {
+  const trimmed = markdown.trim();
+  if (!trimmed) return [];
+
+  const lines = trimmed.split(/\r?\n/);
+  const chunks: TableAwareChunk[] = [];
+  let textBuffer: string[] = [];
+  let inCodeFence = false;
+
+  const flushText = () => {
+    const content = textBuffer.join("\n").trim();
+    if (content) {
+      chunks.push({ kind: "markdown", content });
+    }
+    textBuffer = [];
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const trimmedLine = line.trim();
+
+    if (trimmedLine.startsWith("```")) {
+      const fences = trimmedLine.match(/```/g) ?? [];
+      if (fences.length === 1) {
+        inCodeFence = !inCodeFence;
+      }
+      textBuffer.push(line);
+      continue;
+    }
+
+    if (
+      !inCodeFence &&
+      trimmedLine.includes("|") &&
+      i + 1 < lines.length &&
+      isTableSeparatorLine(lines[i + 1])
+    ) {
+      const headers = splitPipeRow(trimmedLine);
+      if (headers.length >= 2) {
+        const rows: string[][] = [];
+        let j = i + 2;
+        while (j < lines.length) {
+          const rowLine = lines[j].trim();
+          if (!rowLine || !rowLine.includes("|")) break;
+          const rawCells = splitPipeRow(rowLine);
+          rows.push(headers.map((_, idx) => rawCells[idx] ?? ""));
+          j += 1;
+        }
+        if (rows.length > 0) {
+          flushText();
+          chunks.push({ kind: "table", table: { headers, rows } });
+          i = j - 1;
+          continue;
+        }
+      }
+    }
+
+    textBuffer.push(line);
+  }
+
+  flushText();
+  return chunks;
+}
+
+function splitLeadLabel(raw: string): StructuredBullet {
+  const cleaned = raw.trim();
+  // Match leading **Bold Lead**: rest OR **Bold Lead:** rest
+  const boldMatch = cleaned.match(
+    /^\*\*([^*]{2,56}?)(?::\*\*|\*\*\s*[:—–-])\s+([\s\S]+)$/,
+  );
+  if (boldMatch) {
+    return {
+      lead: boldMatch[1].replace(/[:—–-]\s*$/, "").trim(),
+      body: boldMatch[2].trim(),
+    };
+  }
+  // Match plain `Short Label: rest` (avoiding URLs like http: / https:)
+  const plainMatch = cleaned.match(/^([A-Za-z][A-Za-z0-9 &/'()-]{1,42}):\s+([\s\S]+)$/);
+  if (plainMatch && !/^https?$/i.test(plainMatch[1].trim())) {
+    return { lead: plainMatch[1].trim(), body: plainMatch[2].trim() };
+  }
+  return { lead: null, body: cleaned };
+}
+
+function splitParagraphIntoSentences(paragraph: string): string[] {
+  const normalized = paragraph
+    .replace(/\s+/g, " ")
+    .replace(/(\[(?:SOURCE:\s*[^\]]+|\d{1,2})\])\s+([.,;:!?)\]])/gi, "$1$2")
+    .trim();
+  if (!normalized) return [];
+
+  const DOT_SENTINEL = "\u0000";
+  const safe = normalized
+    .replace(/https?:\/\/\S+/gi, (m) => m.replaceAll(".", DOT_SENTINEL))
+    .replace(/(\d)\.(\d)/g, `$1${DOT_SENTINEL}$2`)
+    .replace(/\b([A-Z0-9]{1,6})\.([A-Z]{1,4})\b/g, `$1${DOT_SENTINEL}$2`)
+    .replace(ABBREVIATION_DOT_RE, (m) => m.replaceAll(".", DOT_SENTINEL));
+
+  const rawParts = safe
+    .split(/(?<=[.!?](?:["')]|\s*\[\d+\]|\s*\[SOURCE:[^\]]+\])*)\s+(?=[A-Z0-9$"'(*[])/g)
+    .map((part) => part.replaceAll(DOT_SENTINEL, ".").trim())
+    .filter(Boolean);
+
+  if (rawParts.length <= 1) {
+    return [normalized];
+  }
+
+  const merged: string[] = [];
+  for (const part of rawParts) {
+    const isTinyFragment = part.length < 24 && !/\[\d+\]|\[SOURCE:/i.test(part);
+    if (merged.length > 0 && (/^(?:\[\d+\]|\[SOURCE:[^\]]+\])$/i.test(part) || isTinyFragment)) {
+      const sep = /^[.,;:!?)\]]/.test(part) ? "" : " ";
+      merged[merged.length - 1] = `${merged[merged.length - 1]}${sep}${part}`;
+    } else {
+      merged.push(part);
+    }
+  }
+  return merged;
+}
+
+function parseSectionIntoStructuredBlocks(content: string): {
+  blocks: StructuredContentBlock[];
+  bulletCount: number;
+  tableCount: number;
+} {
+  const trimmed = content.trim();
+  if (!trimmed) return { blocks: [], bulletCount: 0, tableCount: 0 };
+
+  const blocks: StructuredContentBlock[] = [];
+  let bulletCount = 0;
+  let tableCount = 0;
+
+  const pushBullets = (items: StructuredBullet[]) => {
+    if (!items.length) return;
+    bulletCount += items.length;
+    const prev = blocks[blocks.length - 1];
+    if (prev && prev.kind === "bullets") {
+      prev.items.push(...items);
+    } else {
+      blocks.push({ kind: "bullets", items });
+    }
+  };
+
+  const tableAwareChunks = splitMarkdownWithTables(trimmed);
+
+  for (const topChunk of tableAwareChunks) {
+    if (topChunk.kind === "table") {
+      tableCount += 1;
+      blocks.push({ kind: "table", table: topChunk.table });
+      continue;
+    }
+
+    const rawParagraphs = topChunk.content.split(/\n{2,}/);
+    let inCodeFence = false;
+    let codeBuffer: string[] = [];
+
+    for (const chunk of rawParagraphs) {
+      const blockText = chunk.trim();
+      if (!blockText) continue;
+
+      if (inCodeFence) {
+        codeBuffer.push(blockText);
+        if (/```/.test(blockText)) {
+          blocks.push({ kind: "markdown", content: codeBuffer.join("\n\n") });
+          codeBuffer = [];
+          inCodeFence = false;
+        }
+        continue;
+      }
+
+      if (blockText.startsWith("```")) {
+        const fenceMatches = blockText.match(/```/g) ?? [];
+        if (fenceMatches.length >= 2) {
+          blocks.push({ kind: "markdown", content: blockText });
+        } else {
+          inCodeFence = true;
+          codeBuffer = [blockText];
+        }
+        continue;
+      }
+
+      const lines = blockText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+      if (lines.length === 1 && /^#{3,4}\s+/.test(lines[0])) {
+        blocks.push({
+          kind: "subheading",
+          text: lines[0].replace(/^#{3,4}\s+/, "").trim(),
+        });
+        continue;
+      }
+
+      let workingLines = lines;
+      if (workingLines.length > 1 && /^#{3,4}\s+/.test(workingLines[0])) {
+        blocks.push({
+          kind: "subheading",
+          text: workingLines[0].replace(/^#{3,4}\s+/, "").trim(),
+        });
+        workingLines = workingLines.slice(1);
+      }
+
+      const isListBlock = workingLines.every((line) => /^(?:[-*•]|\d+[.)])\s+/.test(line));
+      if (isListBlock) {
+        const items = workingLines.map((line) =>
+          splitLeadLabel(line.replace(/^(?:[-*•]|\d+[.)])\s+/, "")),
+        );
+        pushBullets(items);
+        continue;
+      }
+
+      const lineBullets: StructuredBullet[] = [];
+      for (const line of workingLines) {
+        if (/^(?:[-*•]|\d+[.)])\s+/.test(line)) {
+          lineBullets.push(splitLeadLabel(line.replace(/^(?:[-*•]|\d+[.)])\s+/, "")));
+        } else {
+          const sentences = splitParagraphIntoSentences(line);
+          for (const s of sentences) {
+            lineBullets.push(splitLeadLabel(s));
+          }
+        }
+      }
+      pushBullets(lineBullets);
+    }
+
+    if (codeBuffer.length > 0) {
+      blocks.push({ kind: "markdown", content: codeBuffer.join("\n\n") });
+    }
+  }
+
+  return { blocks, bulletCount, tableCount };
+}
+
+function CitationPillWithPreview({
+  citeLabel,
+  richSources,
+  onCitationClick,
+  activeLens = "all",
+  children,
+}: {
+  citeLabel: string;
+  richSources: RichSource[];
+  onCitationClick: (citeLabel: string) => void;
+  activeLens?: ProvenanceCategory;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const [align, setAlign] = useState<"left" | "right">("left");
+  const triggerRef = useRef<HTMLSpanElement | null>(null);
+  const tooltipId = useId();
+  const matched = useMemo(
+    () => findRichSourceForCitation(citeLabel, richSources),
+    [citeLabel, richSources],
+  );
+  const src = matched.source;
+  const sourceCategory = useMemo(
+    () => (src ? getSourceCategory(src) : null),
+    [src],
+  );
+  const isLensActive = activeLens !== "all";
+  const matchesLens = isLensActive && sourceCategory === activeLens;
+  const dimmedByLens = isLensActive && !matchesLens;
+  const breadcrumbs = useMemo(
+    () => parseBreadcrumbSegments(src?.section_path),
+    [src?.section_path],
+  );
+  const excerpt = (src?.quote || src?.summary || "").trim();
+
+  function openPopover() {
+    const el = triggerRef.current;
+    if (el && typeof window !== "undefined") {
+      const rect = el.getBoundingClientRect();
+      const popoverWidth = Math.min(320, window.innerWidth - 40);
+      if (
+        rect.left + popoverWidth > window.innerWidth - 16 &&
+        rect.right - popoverWidth >= 16
+      ) {
+        setAlign("right");
+      } else {
+        setAlign("left");
+      }
+    }
+    setOpen(true);
+  }
+
+  return (
+    <span
+      ref={triggerRef}
+      className="relative inline-block align-baseline"
+      onMouseEnter={openPopover}
+      onMouseLeave={() => setOpen(false)}
+      onFocus={openPopover}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setOpen(false);
+        }
+      }}
+    >
+      <button
+        type="button"
+        onClick={() => onCitationClick(citeLabel)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setOpen(false);
+        }}
+        data-lens-state={matchesLens ? "match" : dimmedByLens ? "dimmed" : "idle"}
+        data-source-category={sourceCategory ?? "unknown"}
+        className={cn(
+          "al-cite-pill mx-0 max-w-full font-sans tracking-normal transition-all duration-150",
+          matchesLens
+            ? "ring-2 ring-[var(--al-gold)]/70 shadow-sm -translate-y-[0.5px]"
+            : dimmedByLens
+              ? "opacity-40 hover:opacity-100 focus-visible:opacity-100"
+              : "",
+        )}
+        aria-describedby={open ? tooltipId : undefined}
+        title={
+          src
+            ? undefined
+            : `Inspect verified source: ${citeLabel}`
+        }
+      >
+        {children}
+      </button>
+
+      {open ? (
+        <span
+          id={tooltipId}
+          role="tooltip"
+          className={cn(
+            "al-glass not-prose pointer-events-none absolute bottom-full z-50 mb-2 block w-72 max-w-[min(20rem,calc(100vw-2.5rem))] rounded-xl border p-3 text-left font-sans font-normal tracking-normal backdrop-blur-md sm:w-80",
+            align === "right" ? "right-0" : "left-0",
+          )}
+          style={{
+            borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+            background: "var(--al-surface-elevated)",
+            boxShadow: "var(--al-shadow-hover)",
+          }}
+        >
+          <span className="flex items-center justify-between gap-2">
+            <span
+              className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              <ShieldCheck className="size-3 shrink-0" aria-hidden />
+              <span>
+                {src
+                  ? matched.verified
+                    ? "Verified source"
+                    : "Matched source"
+                  : "Citation"}
+              </span>
+            </span>
+            {src?.page_number != null ? (
+              <span className="shrink-0 rounded border border-[var(--al-outline)] bg-[var(--al-gray-bg)] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-[var(--al-on-surface)]">
+                p. {src.page_number}
+              </span>
+            ) : null}
+          </span>
+
+          <span className="mt-1.5 block font-heading text-xs font-extrabold leading-snug text-[var(--al-on-surface)]">
+            {src?.title || src?.domain || citeLabel}
+          </span>
+
+          {breadcrumbs.length > 0 ? (
+            <span
+              className="mt-1 flex flex-wrap items-center gap-1 text-[11px] font-medium leading-tight"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              <BookOpen className="size-3 shrink-0" aria-hidden />
+              {breadcrumbs.map((seg, i) => (
+                <Fragment key={`${seg}-${i}`}>
+                  {i > 0 ? (
+                    <ChevronRight className="size-2.5 shrink-0 opacity-70" aria-hidden />
+                  ) : null}
+                  <span>{seg}</span>
+                </Fragment>
+              ))}
+            </span>
+          ) : null}
+
+          {excerpt ? (
+            <span
+              className="mt-1.5 line-clamp-2 block text-[11px] leading-relaxed"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              &ldquo;{excerpt}&rdquo;
+            </span>
+          ) : !src ? (
+            <span
+              className="mt-1.5 block text-[11px] leading-relaxed"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Click to open the Evidence Drawer and inspect source provenance.
+            </span>
+          ) : null}
+
+          <span
+            className="mt-2 flex items-center justify-between gap-2 border-t pt-1.5 text-[10px]"
+            style={{
+              borderColor: "color-mix(in srgb, var(--al-outline) 75%, transparent)",
+              color: "var(--al-on-surface-muted)",
+            }}
+          >
+            <span className="truncate font-mono">
+              {src?.domain || src?.source_type || citeLabel}
+            </span>
+            <span className="shrink-0 font-semibold" style={{ color: "var(--al-gold)" }}>
+              Click to inspect →
+            </span>
+          </span>
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 const MarkdownBlock = memo(function MarkdownBlock({
@@ -181,7 +781,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
       className={
         className
           ? `min-w-0 max-w-full break-words [overflow-wrap:anywhere] ${className}`
-          : "prose prose-sm min-w-0 max-w-full break-words [overflow-wrap:anywhere] prose-headings:mt-0 prose-p:leading-7 prose-li:my-1 prose-code:break-words prose-pre:max-w-full prose-pre:overflow-x-auto dark:prose-invert"
+          : "prose prose-sm min-w-0 max-w-full break-words [overflow-wrap:anywhere] prose-headings:mt-0 prose-p:leading-6 prose-li:my-1 prose-code:break-words prose-pre:max-w-full prose-pre:overflow-x-auto dark:prose-invert"
       }
     >
       <ReactMarkdown
@@ -190,38 +790,15 @@ const MarkdownBlock = memo(function MarkdownBlock({
             const url = typeof href === "string" ? href : "";
             const citeLabel = parseInteractiveCitationHref(url);
             if (citeLabel !== null) {
-              const matchedSource = findRichSourceForCitation(citeLabel, richSources);
-              const sourceCategory = matchedSource
-                ? getSourceCategory(matchedSource)
-                : null;
-              const isLensActive = activeLens !== "all";
-              const matchesLens = isLensActive && sourceCategory === activeLens;
-              const dimmedByLens = isLensActive && !matchesLens;
-
               return (
-                <button
-                  type="button"
-                  onClick={() => onCitationClick(citeLabel)}
-                  data-lens-state={
-                    matchesLens ? "match" : dimmedByLens ? "dimmed" : "idle"
-                  }
-                  data-source-category={sourceCategory ?? "unknown"}
-                  className={cn(
-                    "al-cite-pill mx-0 max-w-full font-sans tracking-normal transition-all duration-150",
-                    matchesLens
-                      ? "ring-2 ring-[var(--al-gold)]/70 shadow-sm -translate-y-[0.5px]"
-                      : dimmedByLens
-                        ? "opacity-40 hover:opacity-100 focus-visible:opacity-100"
-                        : "",
-                  )}
-                  title={
-                    matchedSource
-                      ? `Inspect verified source: ${matchedSource.title || citeLabel}`
-                      : `Inspect verified source: ${citeLabel}`
-                  }
+                <CitationPillWithPreview
+                  citeLabel={citeLabel}
+                  richSources={richSources}
+                  onCitationClick={onCitationClick}
+                  activeLens={activeLens}
                 >
                   {linkChildren}
-                </button>
+                </CitationPillWithPreview>
               );
             }
             const external = /^https?:\/\//i.test(url);
@@ -266,6 +843,110 @@ const MarkdownBlock = memo(function MarkdownBlock({
     </div>
   );
 });
+
+function isNumericTableCell(value: string): boolean {
+  const cleaned = value.replace(/\*\*/g, "").trim();
+  return /^(?:HK\$|\$|€|£)?[+-]?\d[\d,.]*(?:%|[xX]|[BMKT])?(?:\s*(?:to|→|-|–)\s*(?:HK\$|\$|€|£)?[+-]?\d[\d,.]*(?:%|[xX]|[BMKT])?)?$/.test(
+    cleaned,
+  );
+}
+
+function StructuredMarkdownTable({
+  table,
+  richSources,
+  onCitationClick,
+  activeLens,
+}: {
+  table: ParsedMarkdownTable;
+  richSources: RichSource[];
+  onCitationClick: (citeLabel: string) => void;
+  activeLens: ProvenanceCategory;
+}) {
+  return (
+    <div
+      data-testid="structured-markdown-table"
+      className="al-print-block overflow-hidden rounded-xl border"
+      style={{
+        borderColor: "var(--al-outline)",
+        background: "var(--al-surface)",
+      }}
+    >
+      <div className="max-w-full overflow-x-auto">
+        <table className="w-full min-w-[480px] border-collapse text-left text-xs">
+          <thead>
+            <tr
+              className="border-b text-[11px] uppercase tracking-wider"
+              style={{
+                borderColor: "var(--al-outline)",
+                color: "var(--al-on-surface-muted)",
+                background: "var(--al-surface-elevated)",
+              }}
+            >
+              {table.headers.map((header, hIdx) => (
+                <th
+                  key={`hdr-${hIdx}`}
+                  className="whitespace-nowrap px-3.5 py-2.5 font-semibold"
+                >
+                  {header.replace(/\*\*/g, "")}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+            {table.rows.map((row, rIdx) => (
+              <tr key={`row-${rIdx}`} className="align-top">
+                {row.map((cell, cIdx) => {
+                  const trimmed = cell.trim();
+                  const upperClean = trimmed.replace(/\*\*/g, "").toUpperCase();
+                  if (
+                    upperClean === "BULLISH" ||
+                    upperClean === "BEARISH" ||
+                    upperClean === "NEUTRAL"
+                  ) {
+                    return (
+                      <td key={`cell-${rIdx}-${cIdx}`} className="whitespace-nowrap px-3.5 py-2.5">
+                        <Pill variant={SIGNAL_VARIANT[upperClean as Signal]}>
+                          {upperClean.toLowerCase()}
+                        </Pill>
+                      </td>
+                    );
+                  }
+                  const numeric = isNumericTableCell(trimmed);
+                  return (
+                    <td
+                      key={`cell-${rIdx}-${cIdx}`}
+                      className={cn(
+                        "px-3.5 py-2.5 leading-5 text-[var(--al-on-surface)]",
+                        numeric
+                          ? "whitespace-nowrap font-mono font-semibold tabular-nums"
+                          : cIdx === 0
+                            ? "font-semibold"
+                            : "",
+                      )}
+                    >
+                      {trimmed ? (
+                        <MarkdownBlock
+                          richSources={richSources}
+                          onCitationClick={onCitationClick}
+                          activeLens={activeLens}
+                          className="text-xs leading-5 [&_p]:m-0"
+                        >
+                          {formatCitationsMarkdown(trimmed)}
+                        </MarkdownBlock>
+                      ) : (
+                        <span style={{ color: "var(--al-on-surface-muted)" }}>—</span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
 
 function EvidenceLensBar({
   counts,
@@ -345,123 +1026,405 @@ function EvidenceLensBar({
   );
 }
 
-function PredictionCard({
-  prediction,
+function DirectionalCallsTable({
+  predictions,
+  parsedSignals,
+  pricesByTicker,
   isHkReport,
+  richSources,
+  activeLens,
+  onCitationClick,
 }: {
-  prediction: Prediction;
+  predictions: Prediction[];
+  parsedSignals: ReturnType<typeof extractSignals>;
+  pricesByTicker: Map<string, number>;
   isHkReport: boolean;
+  richSources: RichSource[];
+  activeLens: ProvenanceCategory;
+  onCitationClick: (label: string) => void;
 }) {
-  const direction = (prediction.ai_direction ?? "NEUTRAL").toUpperCase() as Signal;
-  const variant = SIGNAL_VARIANT[direction] ?? "gray";
-  const isHkd = isHkReport || prediction.ticker.toUpperCase().endsWith(".HK");
-  const result =
-    prediction.prediction_correct == null
-      ? { label: "pending", variant: "gray" as PillVariant }
-      : prediction.prediction_correct
-        ? { label: "correct", variant: "green" as PillVariant }
-        : { label: "missed", variant: "red" as PillVariant };
-  const actualChange = prediction.actual_change_1w;
-  const targetHref =
-    prediction.signal_card_id != null
-      ? `/signals/${prediction.signal_card_id}`
-      : `/tickers?ticker=${encodeURIComponent(prediction.ticker)}`;
+  const hasPredictions = predictions.length > 0;
+  const callCount = hasPredictions ? predictions.length : parsedSignals.length;
+  if (callCount === 0) return null;
 
   return (
-    <Link
-      href={targetHref}
-      className="al-card-interactive group flex min-w-0 max-w-full flex-col overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+    <section
+      data-testid="report-directional-calls"
+      className="al-glass al-print-block min-w-0 max-w-full overflow-hidden"
     >
-      <div className="flex items-start justify-between gap-3">
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
+        style={{
+          borderColor: "var(--al-outline)",
+          background: "var(--al-surface-elevated)",
+        }}
+      >
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className="font-mono text-lg font-bold text-[var(--al-on-surface)] transition-colors duration-150 group-hover:text-[var(--al-gold)]">
-              {prediction.ticker}
-            </span>
-            <ArrowUpRight
-              className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)]"
-              aria-hidden
-            />
-          </div>
-          <div className="mt-1 break-words font-mono text-xs tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
-            {fmtMoney(prediction.price_at_report, isHkd)} at report
-            {prediction.price_1w_later != null ? ` → ${fmtMoney(prediction.price_1w_later, isHkd)}` : " → awaiting"}
-          </div>
+          <div className="al-eyebrow">Valuation &amp; Outcome Distribution</div>
+          <h2 className="mt-0.5 text-sm font-bold sm:text-base">
+            One-Week Directional Calls
+          </h2>
         </div>
-        <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
-          <Pill variant={variant}>{direction.toLowerCase()}</Pill>
-          <Pill variant={result.variant}>{result.label}</Pill>
-        </div>
+        <Pill variant="gray" className="normal-case tabular-nums">
+          {callCount} {callCount === 1 ? "call" : "calls"}
+        </Pill>
       </div>
 
-      {prediction.ai_predicted_change ? (
-        <div className="mt-3 break-words text-sm font-semibold">Expected move: {prediction.ai_predicted_change}</div>
-      ) : null}
+      <div className="max-w-full overflow-x-auto">
+        {hasPredictions ? (
+          <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+            <thead>
+              <tr
+                className="border-b text-[11px] uppercase tracking-wider"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  color: "var(--al-on-surface-muted)",
+                }}
+              >
+                <th className="px-4 py-2.5 font-semibold">Ticker</th>
+                <th className="px-3 py-2.5 font-semibold">Direction</th>
+                <th className="px-3 py-2.5 font-semibold">Price Window</th>
+                <th className="px-3 py-2.5 font-semibold">Realized 1W</th>
+                <th className="px-3 py-2.5 font-semibold">Status</th>
+                <th className="px-4 py-2.5 font-semibold">Expected Move &amp; Rationale</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+              {predictions.map((prediction) => {
+                const direction = (prediction.ai_direction ?? "NEUTRAL").toUpperCase() as Signal;
+                const variant = SIGNAL_VARIANT[direction] ?? "gray";
+                const isHkd = isHkReport || prediction.ticker.toUpperCase().endsWith(".HK");
+                const result =
+                  prediction.prediction_correct == null
+                    ? { label: "pending", variant: "gray" as PillVariant }
+                    : prediction.prediction_correct
+                      ? { label: "correct", variant: "green" as PillVariant }
+                      : { label: "missed", variant: "red" as PillVariant };
+                const actualChange = prediction.actual_change_1w;
+                const targetHref =
+                  prediction.signal_card_id != null
+                    ? `/signals/${prediction.signal_card_id}`
+                    : `/tickers?ticker=${encodeURIComponent(prediction.ticker)}`;
 
-      {actualChange != null ? (
-        <div className="mt-3 flex items-center gap-3 text-xs">
-          <div className="bar-track flex-1">
-            <div
-              className={actualChange >= 0 ? "bar-fill bar-bullish" : "bar-fill bar-bearish"}
-              style={{ width: `${Math.min(100, Math.max(8, Math.abs(actualChange) * 8))}%` }}
-            />
-          </div>
-          <span
-            className="font-mono font-semibold tabular-nums"
-            style={{ color: actualChange >= 0 ? "var(--al-bullish)" : "var(--al-bearish)" }}
-          >
-            {actualChange >= 0 ? "+" : ""}
-            {actualChange.toFixed(1)}%
-          </span>
-        </div>
-      ) : null}
-
-      {prediction.ai_reasoning ? (
-        <p className="mt-3 line-clamp-3 break-words text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-          {prediction.ai_reasoning}
-        </p>
-      ) : null}
-      {prediction.ai_risk ? (
-        <div className="mt-auto flex min-w-0 gap-2 pt-3 text-xs text-amber-700 dark:text-amber-400">
-          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span className="line-clamp-2 min-w-0 break-words">{prediction.ai_risk}</span>
-        </div>
-      ) : null}
-    </Link>
+                return (
+                  <tr key={prediction.id} className="align-top transition-colors hover:bg-[var(--al-hover)]">
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <Link
+                        href={targetHref}
+                        className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      >
+                        <span>{prediction.ticker}</span>
+                        <ArrowUpRight
+                          className="al-print-hide size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)] print:hidden"
+                          aria-hidden
+                        />
+                      </Link>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3">
+                      <Pill variant={variant}>{direction.toLowerCase()}</Pill>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3 font-mono tabular-nums text-[var(--al-on-surface)]">
+                      {fmtMoney(prediction.price_at_report, isHkd)} at report
+                      {prediction.price_1w_later != null
+                        ? ` → ${fmtMoney(prediction.price_1w_later, isHkd)}`
+                        : " → awaiting"}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3">
+                      {actualChange != null ? (
+                        <div className="flex min-w-[96px] items-center gap-2">
+                          <div className="bar-track h-1.5 flex-1">
+                            <div
+                              className={
+                                actualChange >= 0
+                                  ? "bar-fill bar-bullish"
+                                  : "bar-fill bar-bearish"
+                              }
+                              style={{
+                                width: `${Math.min(100, Math.max(10, Math.abs(actualChange) * 8))}%`,
+                              }}
+                            />
+                          </div>
+                          <span
+                            className="font-mono font-bold tabular-nums"
+                            style={{
+                              color:
+                                actualChange >= 0
+                                  ? "var(--al-green-fg)"
+                                  : "var(--al-red-fg)",
+                            }}
+                          >
+                            {fmtSignedPct(actualChange)}
+                          </span>
+                        </div>
+                      ) : (
+                        <span style={{ color: "var(--al-on-surface-muted)" }}>—</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3">
+                      <Pill variant={result.variant}>{result.label}</Pill>
+                    </td>
+                    <td className="max-w-[360px] px-4 py-3 leading-5">
+                      {prediction.ai_predicted_change ? (
+                        <div className="font-semibold text-[var(--al-on-surface)]">
+                          Expected move: {prediction.ai_predicted_change}
+                        </div>
+                      ) : null}
+                      {prediction.ai_reasoning ? (
+                        <div
+                          className="mt-0.5"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          <MarkdownBlock
+                            richSources={richSources}
+                            onCitationClick={onCitationClick}
+                            activeLens={activeLens}
+                            className="text-xs leading-5 [&_p]:m-0"
+                          >
+                            {formatCitationsMarkdown(prediction.ai_reasoning)}
+                          </MarkdownBlock>
+                        </div>
+                      ) : null}
+                      {prediction.ai_risk ? (
+                        <div
+                          className="mt-1 flex min-w-0 items-start gap-1.5 text-[11px]"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden />
+                          <span className="min-w-0 break-words">{prediction.ai_risk}</span>
+                        </div>
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ) : (
+          <table className="w-full min-w-[600px] border-collapse text-left text-xs">
+            <thead>
+              <tr
+                className="border-b text-[11px] uppercase tracking-wider"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  color: "var(--al-on-surface-muted)",
+                }}
+              >
+                <th className="px-4 py-2.5 font-semibold">Ticker</th>
+                <th className="px-3 py-2.5 font-semibold">Direction</th>
+                <th className="px-3 py-2.5 font-semibold">Spot Price</th>
+                <th className="px-3 py-2.5 font-semibold">Expected Move</th>
+                <th className="px-4 py-2.5 font-semibold">Rationale &amp; Risk</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+              {parsedSignals.map((signal) => {
+                const isHkd = isHkReport || signal.ticker.toUpperCase().endsWith(".HK");
+                const spot = pricesByTicker.get(signal.ticker.toUpperCase()) ?? null;
+                return (
+                  <tr
+                    key={signal.ticker}
+                    className="align-top transition-colors hover:bg-[var(--al-hover)]"
+                  >
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <Link
+                        href={`/tickers?ticker=${encodeURIComponent(signal.ticker)}`}
+                        className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)]"
+                      >
+                        <span>{signal.ticker}</span>
+                        <ArrowUpRight
+                          className="al-print-hide size-3.5 shrink-0 text-[var(--al-on-surface-muted)] group-hover:text-[var(--al-gold)] print:hidden"
+                          aria-hidden
+                        />
+                      </Link>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3">
+                      <Pill variant={SIGNAL_VARIANT[signal.direction]}>
+                        {signal.direction.toLowerCase()}
+                      </Pill>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3 font-mono tabular-nums text-[var(--al-on-surface)]">
+                      {spot != null ? fmtMoney(spot, isHkd) : "—"}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3 font-semibold text-[var(--al-on-surface)]">
+                      {signal.move || "—"}
+                    </td>
+                    <td className="max-w-[380px] px-4 py-3 leading-5">
+                      {signal.reasoning ? (
+                        <div style={{ color: "var(--al-on-surface-muted)" }}>
+                          <MarkdownBlock
+                            richSources={richSources}
+                            onCitationClick={onCitationClick}
+                            activeLens={activeLens}
+                            className="text-xs leading-5 [&_p]:m-0"
+                          >
+                            {formatCitationsMarkdown(signal.reasoning)}
+                          </MarkdownBlock>
+                        </div>
+                      ) : null}
+                      {signal.risk ? (
+                        <div
+                          className="mt-1 flex min-w-0 items-start gap-1.5 text-[11px]"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden />
+                          <span className="min-w-0 break-words">{signal.risk}</span>
+                        </div>
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </section>
   );
 }
 
-function ParsedSignalCard({ signal }: { signal: ReturnType<typeof extractSignals>[number] }) {
+function TechnicalSnapshotTable({
+  rows,
+  isHkReport,
+}: {
+  rows: Array<Record<string, unknown>>;
+  isHkReport: boolean;
+}) {
+  if (!rows.length) return null;
+  const preferredKeys = [
+    "price",
+    "rsi",
+    "macd_signal",
+    "trend",
+    "change_1w_pct",
+    "sma_20",
+    "sma_50",
+  ];
+  const visibleRows = rows.slice(0, 8);
+  const activeKeys = preferredKeys.filter((key) =>
+    visibleRows.some((row) => row[key] != null && String(row[key]).trim() !== ""),
+  );
+
+  if (activeKeys.length === 0) return null;
+
   return (
-    <Link
-      href={`/tickers?ticker=${encodeURIComponent(signal.ticker)}`}
-      className="al-card-interactive group flex min-w-0 max-w-full flex-col overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+    <section
+      data-testid="report-technical-snapshot"
+      className="al-glass al-print-block min-w-0 max-w-full overflow-hidden"
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="font-mono text-lg font-bold text-[var(--al-on-surface)] transition-colors duration-150 group-hover:text-[var(--al-gold)]">
-            {signal.ticker}
-          </span>
-          <ArrowUpRight
-            className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)]"
-            aria-hidden
-          />
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
+        style={{
+          borderColor: "var(--al-outline)",
+          background: "var(--al-surface-elevated)",
+        }}
+      >
+        <div className="min-w-0">
+          <div className="al-eyebrow">Market &amp; Technical Levels</div>
+          <h2 className="mt-0.5 text-sm font-bold sm:text-base">Technical Snapshot</h2>
         </div>
-        <Pill variant={SIGNAL_VARIANT[signal.direction]}>{signal.direction.toLowerCase()}</Pill>
+        <Pill variant="gray" className="normal-case tabular-nums">
+          {rows.length} {rows.length === 1 ? "ticker" : "tickers"}
+        </Pill>
       </div>
-      {signal.move ? <div className="mt-3 break-words text-sm font-semibold">Expected move: {signal.move}</div> : null}
-      {signal.reasoning ? (
-        <p className="mt-3 break-words text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-          {signal.reasoning}
-        </p>
-      ) : null}
-      {signal.risk ? (
-        <div className="mt-auto flex min-w-0 gap-2 pt-3 text-xs text-amber-700 dark:text-amber-400">
-          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span className="min-w-0 break-words">{signal.risk}</span>
-        </div>
-      ) : null}
-    </Link>
+
+      <div className="max-w-full overflow-x-auto">
+        <table className="w-full min-w-[520px] border-collapse text-left text-xs">
+          <thead>
+            <tr
+              className="border-b text-[11px] uppercase tracking-wider"
+              style={{
+                borderColor: "var(--al-outline)",
+                color: "var(--al-on-surface-muted)",
+              }}
+            >
+              <th className="px-4 py-2.5 font-semibold">Ticker</th>
+              {activeKeys.map((key) => (
+                <th key={key} className="whitespace-nowrap px-3 py-2.5 font-semibold">
+                  {TECH_COLUMN_LABELS[key] ?? key.replaceAll("_", " ")}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+            {visibleRows.map((row, index) => {
+              const ticker = String(row.ticker ?? row.symbol ?? `Ticker ${index + 1}`);
+              const isHkd = isHkReport || ticker.toUpperCase().endsWith(".HK");
+              return (
+                <tr key={`${ticker}-${index}`} className="align-middle">
+                  <td className="whitespace-nowrap px-4 py-2.5 font-mono text-sm font-bold text-[var(--al-on-surface)]">
+                    <Link
+                      href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
+                      className="text-inherit no-underline transition-colors hover:text-[var(--al-gold)]"
+                    >
+                      {ticker}
+                    </Link>
+                  </td>
+                  {activeKeys.map((key) => {
+                    const rawVal = row[key];
+                    if (rawVal == null || String(rawVal).trim() === "") {
+                      return (
+                        <td
+                          key={key}
+                          className="whitespace-nowrap px-3 py-2.5 font-mono tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          —
+                        </td>
+                      );
+                    }
+                    if (PRICE_TECH_KEYS.has(key)) {
+                      const numeric = asNumber(rawVal);
+                      return (
+                        <td
+                          key={key}
+                          className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold tabular-nums text-[var(--al-on-surface)]"
+                        >
+                          {numeric != null ? fmtMoney(numeric, isHkd) : String(rawVal)}
+                        </td>
+                      );
+                    }
+                    if (key === "change_1w_pct") {
+                      const pct = asNumber(rawVal);
+                      return (
+                        <td
+                          key={key}
+                          className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold tabular-nums"
+                          style={
+                            pct != null
+                              ? {
+                                  color:
+                                    pct >= 0 ? "var(--al-green-fg)" : "var(--al-red-fg)",
+                                }
+                              : undefined
+                          }
+                        >
+                          {pct != null ? fmtSignedPct(pct) : String(rawVal)}
+                        </td>
+                      );
+                    }
+                    if (key === "trend" || key === "macd_signal") {
+                      return (
+                        <td key={key} className="whitespace-nowrap px-3 py-2.5">
+                          <Pill variant="gray">{String(rawVal)}</Pill>
+                        </td>
+                      );
+                    }
+                    return (
+                      <td
+                        key={key}
+                        className="whitespace-nowrap px-3 py-2.5 font-mono tabular-nums text-[var(--al-on-surface)]"
+                      >
+                        {String(rawVal)}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }
 
@@ -495,16 +1458,24 @@ function SourcePackSection({
     activeLens === "all" ? matchingSources.slice(0, 10) : matchingSources;
 
   return (
-    <section id="source-pack" className="al-glass min-w-0 max-w-full space-y-4 overflow-x-clip p-5">
+    <section
+      id="source-pack"
+      className="al-glass al-print-block min-w-0 max-w-full space-y-4 overflow-x-clip p-4 sm:p-5"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
-          <LinkIcon className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
+          <LinkIcon
+            className="size-4 shrink-0 text-[var(--al-on-surface-muted)]"
+            aria-hidden
+          />
           <div className="min-w-0">
             <div className="al-eyebrow">Verified Source Pack</div>
-            <h2 className="text-lg">News summary &amp; retrieved evidence</h2>
+            <h2 className="mt-0.5 text-sm font-bold sm:text-base">
+              News summary &amp; retrieved evidence
+            </h2>
           </div>
         </div>
-        <Pill variant="gold" className="normal-case tabular-nums">
+        <Pill variant="gray" className="normal-case tabular-nums">
           {activeLens === "all"
             ? `${richSources.length} grounded ${richSources.length === 1 ? "source" : "sources"}`
             : `${matchingSources.length}/${richSources.length} ${LENS_LABELS[activeLens].toLowerCase()}`}
@@ -514,15 +1485,14 @@ function SourcePackSection({
       {activeLens !== "all" ? (
         <div
           role="status"
-          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs"
+          className="al-print-hide flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs print:hidden"
           style={{
-            borderColor: "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
-            backgroundColor:
-              "color-mix(in srgb, var(--al-gold) 8%, var(--al-surface-elevated))",
+            borderColor: "var(--al-outline)",
+            backgroundColor: "var(--al-surface)",
           }}
         >
           <div className="flex flex-wrap items-center gap-1.5 text-[var(--al-on-surface)]">
-            <span className="tabular-nums font-semibold">
+            <span className="font-semibold tabular-nums">
               Showing {matchingSources.length} of {richSources.length} sources
             </span>
             <span aria-hidden className="text-[var(--al-on-surface-muted)]">
@@ -531,14 +1501,12 @@ function SourcePackSection({
             <button
               type="button"
               onClick={onClearLens}
-              className="cursor-pointer rounded-sm font-semibold text-[var(--al-amber-fg)] underline decoration-[var(--al-gold)]/60 underline-offset-2 transition-colors hover:decoration-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-[var(--al-gold-light)]"
+              className="cursor-pointer rounded-sm font-semibold text-foreground underline decoration-[var(--al-on-surface-muted)] underline-offset-2 transition-colors hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
             >
               Clear lens
             </button>
           </div>
-          <span className="rounded-full border border-[var(--al-gold)]/35 bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--al-amber-fg)] dark:text-[var(--al-gold-light)]">
-            {LENS_LABELS[activeLens]}
-          </span>
+          <Pill variant="gray">{LENS_LABELS[activeLens]}</Pill>
         </div>
       ) : null}
 
@@ -560,12 +1528,13 @@ function SourcePackSection({
             return (
               <article
                 key={`${source.id ?? source.url}-${originalIndex}`}
-                className="al-card-interactive flex min-w-0 max-w-full flex-col justify-between overflow-hidden rounded-xl border bg-[var(--al-surface-card)] p-4"
+                className="al-card-interactive al-print-block flex min-w-0 max-w-full flex-col justify-between overflow-hidden rounded-xl border p-3.5"
                 style={{
                   borderColor:
                     activeLens !== "all"
                       ? "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))"
                       : "var(--al-outline)",
+                  background: "var(--al-surface)",
                 }}
                 onClick={() => onInspectSource(source)}
               >
@@ -579,10 +1548,12 @@ function SourcePackSection({
                         {LENS_LABELS[category]}
                       </Pill>
                       {source.retrieval_method ? (
-                        <Pill variant="gold">{source.retrieval_method.replaceAll("_", " ")}</Pill>
+                        <Pill variant="gray">
+                          {source.retrieval_method.replaceAll("_", " ")}
+                        </Pill>
                       ) : null}
                       {source.page_number != null ? (
-                        <span className="rounded border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/60 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--al-gold)]">
+                        <span className="rounded border border-[var(--al-outline)] bg-[var(--al-gray-bg)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--al-on-surface)]">
                           p. {source.page_number}
                         </span>
                       ) : null}
@@ -593,8 +1564,8 @@ function SourcePackSection({
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={(e) => e.stopPropagation()}
-                        className="shrink-0 rounded-md p-1 transition-colors hover:bg-[var(--al-hover)]"
-                        style={{ color: "var(--al-gold)" }}
+                        className="al-print-hide shrink-0 rounded-md p-1 transition-colors hover:bg-[var(--al-hover)] print:hidden"
+                        style={{ color: "var(--al-on-surface-muted)" }}
                         aria-label={`Open ${source.title}`}
                       >
                         <ExternalLink className="size-3.5" aria-hidden />
@@ -602,14 +1573,14 @@ function SourcePackSection({
                     ) : null}
                   </div>
 
-                  <h3 className="mt-2.5 break-words text-sm font-semibold leading-6">
+                  <h3 className="mt-2 break-words text-xs font-bold leading-5 sm:text-sm">
                     {source.title || source.domain || `Source ${originalIndex + 1}`}
                   </h3>
 
                   {source.section_path ? (
                     <p
-                      className="mt-1 flex min-w-0 items-center gap-1 text-xs font-medium"
-                      style={{ color: "var(--al-gold)" }}
+                      className="mt-1 flex min-w-0 items-center gap-1 text-[11px] font-medium"
+                      style={{ color: "var(--al-on-surface-muted)" }}
                     >
                       <BookOpen className="size-3 shrink-0" aria-hidden />
                       <span className="truncate">{source.section_path}</span>
@@ -618,7 +1589,7 @@ function SourcePackSection({
 
                   {snippet ? (
                     <p
-                      className="mt-2 line-clamp-3 break-words text-xs leading-5"
+                      className="mt-1.5 line-clamp-2 break-words text-xs leading-5"
                       style={{ color: "var(--al-on-surface-muted)" }}
                     >
                       {snippet}
@@ -627,13 +1598,13 @@ function SourcePackSection({
                 </div>
 
                 <div
-                  className="mt-3 flex min-w-0 items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2 text-[11px]"
+                  className="mt-2.5 flex min-w-0 items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2 text-[11px]"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
                   <span className="truncate font-mono">
                     {source.domain || source.source_type || "evidence"}
                   </span>
-                  <span className="shrink-0 font-semibold" style={{ color: "var(--al-gold)" }}>
+                  <span className="al-print-hide shrink-0 font-semibold text-[var(--al-on-surface)] print:hidden">
                     Inspect →
                   </span>
                 </div>
@@ -646,59 +1617,6 @@ function SourcePackSection({
   );
 }
 
-function TechnicalSnapshot({
-  rows,
-  isHkReport,
-}: {
-  rows: Array<Record<string, unknown>>;
-  isHkReport: boolean;
-}) {
-  if (!rows.length) return null;
-  const preferredKeys = ["ticker", "price", "rsi", "macd_signal", "trend", "change_1w_pct", "sma_20", "sma_50"];
-
-  return (
-    <section className="al-glass min-w-0 max-w-full space-y-4 overflow-x-clip p-5">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="al-eyebrow">Technical analysis</div>
-          <h2 className="text-lg">Snapshot</h2>
-        </div>
-        <Pill variant="gray" className="normal-case tabular-nums">{rows.length} tickers</Pill>
-      </div>
-      <div className="grid min-w-0 gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {rows.slice(0, 6).map((row, index) => {
-          const ticker = String(row.ticker ?? row.symbol ?? `Ticker ${index + 1}`);
-          const isHkd = isHkReport || ticker.toUpperCase().endsWith(".HK");
-          return (
-            <article
-              key={`${ticker}-${index}`}
-              className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4"
-            >
-              <div className="font-mono text-sm font-bold">{ticker}</div>
-              <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
-                {preferredKeys
-                  .filter((key) => key !== "ticker" && row[key] != null)
-                  .slice(0, 6)
-                  .map((key) => {
-                    const numeric = PRICE_TECH_KEYS.has(key) ? asNumber(row[key]) : null;
-                    const displayValue =
-                      numeric != null ? fmtMoney(numeric, isHkd) : String(row[key]);
-                    return (
-                      <div key={key} className="min-w-0">
-                        <div className="al-eyebrow">{key.replaceAll("_", " ")}</div>
-                        <div className="mt-1 break-words font-mono tabular-nums">{displayValue}</div>
-                      </div>
-                    );
-                  })}
-              </div>
-            </article>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
 export default function ReportDetailPage() {
   const { id } = useParams<{ id: string }>();
   const reportId = Number(id);
@@ -706,6 +1624,7 @@ export default function ReportDetailPage() {
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const [activeLabel, setActiveLabel] = useState<string | null>(null);
   const [activeLens, setActiveLens] = useState<ProvenanceCategory>("all");
+  const [viewMode, setViewMode] = useState<"compact" | "prose">("compact");
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
 
@@ -724,13 +1643,27 @@ export default function ReportDetailPage() {
   });
 
   const parsed = useMemo(() => {
-    const analysis = report?.analysis ?? "";
+    const analysis = report?.analysis?.trim() ?? "";
     return {
+      analysis,
       thesis: extractThesis(analysis),
       parsedSignals: extractSignals(analysis),
-      sections: splitNamedSections(analysis),
+      sections: parseReportSections(analysis),
     };
   }, [report?.analysis]);
+
+  const structuredSections = useMemo(() => {
+    const baseSections = parsed.sections.length
+      ? parsed.sections
+      : parsed.analysis
+        ? [{ heading: "Sector Analysis", content: parsed.analysis }]
+        : [];
+    return baseSections.map((sec) => ({
+      ...sec,
+      structured: parseSectionIntoStructuredBlocks(sec.content),
+      proseChunks: splitMarkdownWithTables(sec.content),
+    }));
+  }, [parsed.analysis, parsed.sections]);
 
   const richSources = useMemo(
     () => (report ? buildReportRichSources(report) : []),
@@ -754,16 +1687,63 @@ export default function ReportDetailPage() {
   const effectiveLens: ProvenanceCategory =
     activeLens !== "all" && lensCounts[activeLens] === 0 ? "all" : activeLens;
 
+  const filingsCount = Array.isArray(report?.filings_snapshot)
+    ? report.filings_snapshot.length
+    : 0;
+  const newsSnapshotCount = Array.isArray(report?.news_snapshot)
+    ? report.news_snapshot.length
+    : 0;
+
   const reportRagMetadata = useMemo(
     () => ({
       total_results: richSources.length,
-      filing_hits: report?.filings_snapshot?.length ?? 0,
-      page_index_hits: report?.filings_snapshot?.length ?? 0,
-      news_hits: report?.news_snapshot?.length ?? 0,
-      hybrid_hits: report?.news_snapshot?.length ?? 0,
+      filing_hits: filingsCount,
+      page_index_hits: filingsCount,
+      news_hits: newsSnapshotCount,
+      hybrid_hits: newsSnapshotCount,
     }),
-    [richSources.length, report?.filings_snapshot?.length, report?.news_snapshot?.length],
+    [richSources.length, filingsCount, newsSnapshotCount],
   );
+
+  const priceRows = useMemo(
+    () => normalizeSnapshotRows(report?.prices_snapshot),
+    [report?.prices_snapshot],
+  );
+  const technicalRows = useMemo(
+    () => normalizeSnapshotRows(report?.technicals_snapshot),
+    [report?.technicals_snapshot],
+  );
+
+  const pricesByTicker = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const row of priceRows) {
+      const ticker = String(row.ticker ?? row.symbol ?? "").trim().toUpperCase();
+      const price = asNumber(row.price ?? row.current_price);
+      if (ticker && price != null) {
+        map.set(ticker, price);
+      }
+    }
+    return map;
+  }, [priceRows]);
+
+  const coveredTickers = useMemo(() => {
+    const set = new Set<string>();
+    for (const pred of report?.predictions ?? []) {
+      if (pred.ticker) set.add(pred.ticker.trim().toUpperCase());
+    }
+    for (const sig of parsed.parsedSignals) {
+      if (sig.ticker) set.add(sig.ticker.trim().toUpperCase());
+    }
+    for (const row of priceRows) {
+      const t = String(row.ticker ?? row.symbol ?? "").trim().toUpperCase();
+      if (t) set.add(t);
+    }
+    for (const row of technicalRows) {
+      const t = String(row.ticker ?? row.symbol ?? "").trim().toUpperCase();
+      if (t) set.add(t);
+    }
+    return Array.from(set);
+  }, [parsed.parsedSignals, priceRows, report?.predictions, technicalRows]);
 
   const handleCitationClick = useCallback(
     (citeLabel: string) => {
@@ -808,17 +1788,17 @@ export default function ReportDetailPage() {
   }
 
   const score = confidenceToTen(report.confidence_score);
+  const confidencePct = score == null ? null : Math.round(score * 10);
   const validation = friendlyValidationStatus(report.validation_status);
   const isHkReport =
     report.sector_id.toLowerCase().startsWith("hk_") ||
     report.sector_id.toLowerCase().startsWith("hk-");
   const timingSeconds =
-    typeof report.timing_snapshot?.total_seconds === "number"
-      ? report.timing_snapshot.total_seconds
-      : null;
-  const sections = parsed.sections.length
-    ? parsed.sections
-    : [{ heading: "Analysis", content: report.analysis ?? "" }];
+    asNumber(report.timing_snapshot?.total_seconds) ??
+    asNumber(report.timing_snapshot?.total_s);
+  const predictions = Array.isArray(report.predictions) ? report.predictions : [];
+  const callCount = predictions.length || parsed.parsedSignals.length;
+  const articlesCount = report.news_used ?? newsSnapshotCount;
 
   function handleInspectSource(src: RichSource) {
     setActiveSourceId(src.id ?? null);
@@ -855,117 +1835,300 @@ export default function ReportDetailPage() {
   }
 
   return (
-    <div className="min-w-0 max-w-full space-y-6 overflow-x-clip">
+    <div className="min-w-0 max-w-full space-y-5 overflow-x-clip">
       <div className="al-print-hide print:hidden">
         <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
       </div>
 
-      <header className="min-w-0 max-w-full space-y-4">
-        {/* Top bar: Back link + Institutional Tear-Sheet Export Cluster */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <Link
-            href="/reports"
-            className={cn(
-              "al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-1.5 text-xs font-semibold",
-              "transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-hover)] active:scale-[0.985]",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-            )}
-            style={{ color: "var(--al-gold)" }}
-          >
-            <ArrowLeft className="size-3.5" aria-hidden />
-            Back to reports
-          </Link>
+      {/* Institutional Sector Tear-Sheet Masthead (uses <section> so @media print preserves it) */}
+      <section
+        aria-label="Sector report tear-sheet masthead"
+        className="al-glass al-print-block relative min-w-0 max-w-full overflow-hidden"
+      >
+        <div
+          className="h-[3px] w-full"
+          style={{ backgroundColor: "var(--al-gold)" }}
+          aria-hidden
+        />
 
-          <div
-            role="group"
-            aria-label="Export report tear sheet"
-            className="al-print-hide flex flex-wrap items-center gap-1.5 print:hidden"
-          >
-            <button
-              type="button"
-              onClick={handleCopyReportBrief}
-              title="Copy sector synthesis report Markdown brief"
-              className={
-                copiedBrief
-                  ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50"
-                  : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-              }
-              style={
-                copiedBrief
-                  ? {
-                      borderColor: "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
-                      backgroundColor: "var(--al-green-bg)",
-                      color: "var(--al-green-fg)",
-                    }
-                  : undefined
-              }
-            >
-              {copiedBrief ? (
-                <Check className="size-3.5 shrink-0" aria-hidden />
-              ) : (
-                <Copy className="size-3.5 shrink-0" aria-hidden />
+        <div className="space-y-4 p-4 sm:p-5">
+          {/* Top bar: Back link + Institutional Tear-Sheet Export Cluster */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <Link
+              href="/reports"
+              className={cn(
+                "al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-1.5 text-xs font-semibold",
+                "transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-hover)] active:scale-[0.985]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
               )}
-              <span>{copiedBrief ? "Copied brief" : "Copy Report Brief"}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleDownloadReportBrief}
-              title={`Download ${reportTearSheetFilename(report)}`}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={{ color: "var(--al-gold)" }}
             >
-              <Download className="size-3.5 shrink-0" aria-hidden />
-              <span>Download .md</span>
-            </button>
+              <ArrowLeft className="size-3.5" aria-hidden />
+              Back to reports
+            </Link>
 
-            <button
-              type="button"
-              onClick={handlePrintReportBrief}
-              title="Print or save as PDF"
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            <div
+              role="group"
+              aria-label="Export report tear sheet"
+              className="al-print-hide flex flex-wrap items-center gap-1.5 print:hidden"
             >
-              <Printer className="size-3.5 shrink-0" aria-hidden />
-              <span>Print / PDF</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleCopyReportBrief}
+                title="Copy sector synthesis report Markdown brief"
+                className={
+                  copiedBrief
+                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50"
+                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                }
+                style={
+                  copiedBrief
+                    ? {
+                        borderColor: "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                      }
+                    : undefined
+                }
+              >
+                {copiedBrief ? (
+                  <Check className="size-3.5 shrink-0" aria-hidden />
+                ) : (
+                  <Copy className="size-3.5 shrink-0" aria-hidden />
+                )}
+                <span>{copiedBrief ? "Copied brief" : "Copy Report Brief"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadReportBrief}
+                title={`Download ${reportTearSheetFilename(report)}`}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                <Download className="size-3.5 shrink-0" aria-hidden />
+                <span>Download .md</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePrintReportBrief}
+                title="Print or save as PDF"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                <Printer className="size-3.5 shrink-0" aria-hidden />
+                <span>Print / PDF</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="al-eyebrow">Institutional Sector Tear-Sheet</span>
+                <Pill variant="gray" className="normal-case">
+                  {isHkReport ? "HKEX · HKD" : "US · USD"}
+                </Pill>
+              </div>
+              <h1 className="mt-1.5 break-words text-2xl sm:text-3xl md:text-4xl">
+                {report.sector_name}
+              </h1>
+              <p
+                className="mt-1.5 break-words text-xs tabular-nums sm:text-sm"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Report #{report.id} · {fmtDate(report.created_at)}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {validation ? <Pill variant={validation.variant}>{validation.label}</Pill> : null}
+              {report.status ? <Pill variant="gray">{report.status}</Pill> : null}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 4-Tile Executive KPI Strip + Executive Thesis Banner */}
+      <section
+        data-testid="report-executive-summary"
+        aria-label="Executive sector KPI summary"
+        className="al-glass al-print-block min-w-0 max-w-full overflow-x-clip"
+      >
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
+          style={{
+            borderColor: "var(--al-outline)",
+            background: "var(--al-surface-elevated)",
+          }}
+        >
+          <div>
+            <div className="al-eyebrow">Executive Summary Matrix</div>
+            <h2 className="mt-0.5 text-sm font-bold sm:text-base">
+              Sector Synthesis Snapshot · {report.sector_name}
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {timingSeconds != null ? (
+              <Pill variant="gray" className="normal-case tabular-nums">
+                {Math.round(timingSeconds)}s pipeline
+              </Pill>
+            ) : null}
+            <Pill variant="gray">{ageLabel(report.created_at)}</Pill>
           </div>
         </div>
 
-        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-          <div className="min-w-0">
-            <div className="al-eyebrow">Analysis report</div>
-            <h1 className="mt-1 break-words text-3xl md:text-4xl">{report.sector_name}</h1>
-            <p className="mt-2 break-words text-sm tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
-              Report #{report.id} · {fmtDate(report.created_at)}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {validation ? <Pill variant={validation.variant}>{validation.label}</Pill> : null}
-            {report.status ? <Pill variant="gray">{report.status}</Pill> : null}
-          </div>
-        </div>
-      </header>
-
-      {parsed.thesis ? (
-        <section className="al-thesis-banner min-w-0 max-w-full overflow-x-clip rounded-r-[var(--al-radius-card)]">
-          <div className="al-thesis-banner-label">Thesis</div>
-          <div className="al-thesis-banner-text min-w-0 break-words">
-            <MarkdownBlock
-              richSources={richSources}
-              onCitationClick={handleCitationClick}
-              activeLens={effectiveLens}
-              className="[&_p]:m-0"
+        <div className="space-y-4 p-4 sm:p-5">
+          {/* 4-Tile Executive KPI Strip */}
+          <div
+            data-testid="report-kpi-strip"
+            className="al-print-block grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4"
+          >
+            {/* Tile 1: Sector Coverage */}
+            <div
+              data-testid="report-kpi-coverage"
+              className="rounded-xl border px-3.5 py-2.5"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface)",
+              }}
             >
-              {formatCitationsMarkdown(parsed.thesis)}
-            </MarkdownBlock>
+              <div
+                className="text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Sector Coverage
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold tabular-nums text-foreground">
+                {coveredTickers.length > 0
+                  ? `${coveredTickers.length} ${coveredTickers.length === 1 ? "ticker" : "tickers"}`
+                  : "Sector Brief"}
+              </div>
+              <div
+                className="mt-1 text-[11px] leading-4 tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {callCount > 0
+                  ? `${callCount} directional ${callCount === 1 ? "call" : "calls"}`
+                  : "Macro & sector review"}{" "}
+                · {isHkReport ? "HKEX" : "US"}
+              </div>
+            </div>
+
+            {/* Tile 2: Validation & Citations */}
+            <div
+              data-testid="report-kpi-validation"
+              className="rounded-xl border px-3.5 py-2.5"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface)",
+              }}
+            >
+              <div
+                className="text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Validation &amp; Citations
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold text-foreground">
+                {validation?.label ?? report.validation_status ?? "Audited"}
+              </div>
+              <div
+                className="mt-1 text-[11px] leading-4 tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {richSources.length} grounded{" "}
+                {richSources.length === 1 ? "source" : "sources"}
+                {filingsCount > 0
+                  ? ` · ${filingsCount} ${filingsCount === 1 ? "filing" : "filings"}`
+                  : ""}
+              </div>
+            </div>
+
+            {/* Tile 3: Evidence Grounding */}
+            <div
+              data-testid="report-kpi-grounding"
+              className="rounded-xl border px-3.5 py-2.5"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface)",
+              }}
+            >
+              <div
+                className="text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Evidence Grounding
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold tabular-nums text-foreground">
+                {confidencePct != null ? `${confidencePct}%` : "—"}
+                {score != null ? (
+                  <span
+                    className="ml-1.5 text-xs font-medium"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    ({formatScore(score)}/10)
+                  </span>
+                ) : null}
+              </div>
+              <div
+                className="mt-1 text-[11px] leading-4 tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {articlesCount} {articlesCount === 1 ? "article" : "articles"} ·{" "}
+                {priceRows.length} {priceRows.length === 1 ? "quote" : "quotes"}
+              </div>
+            </div>
+
+            {/* Tile 4: Published Timestamp */}
+            <div
+              data-testid="report-kpi-published"
+              className="rounded-xl border px-3.5 py-2.5"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface)",
+              }}
+            >
+              <div
+                className="text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Published Timestamp
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold tabular-nums text-foreground">
+                {fmtCompactTimestamp(report.created_at)}
+              </div>
+              <div
+                className="mt-1 text-[11px] leading-4 tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {ageLabel(report.created_at)} · Report #{report.id}
+              </div>
+            </div>
           </div>
-        </section>
-      ) : null}
+
+          {/* Executive Thesis Banner */}
+          {parsed.thesis ? (
+            <div className="al-thesis-banner al-print-block min-w-0 max-w-full overflow-x-clip rounded-r-[var(--al-radius-card)]">
+              <div className="al-thesis-banner-label">Executive Thesis</div>
+              <div className="al-thesis-banner-text min-w-0 break-words">
+                <MarkdownBlock
+                  richSources={richSources}
+                  onCitationClick={handleCitationClick}
+                  activeLens={effectiveLens}
+                  className="[&_p]:m-0"
+                >
+                  {formatCitationsMarkdown(parsed.thesis)}
+                </MarkdownBlock>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </section>
 
       {/* Provenance & RAG Summary Strip */}
       <ProvenanceSummaryBar
         sources={richSources}
         ragMetadata={reportRagMetadata}
-        className="min-w-0 max-w-full"
+        className="al-print-block min-w-0 max-w-full"
         onInspect={() => {
           setActiveSourceId(null);
           setActiveLabel(null);
@@ -982,50 +2145,270 @@ export default function ReportDetailPage() {
         />
       </div>
 
-      <section className="grid min-w-0 max-w-full gap-5 lg:grid-cols-[0.82fr_1.18fr]">
-        <div className="al-glass flex min-w-0 max-w-full flex-col items-center justify-center gap-3 p-5">
-          <RingSVG score={score ?? 0} max={10} size={148} />
-          <div className="text-center text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-            Evidence confidence on the report&apos;s native 0–10 scale.
-          </div>
-        </div>
-        <div className="grid min-w-0 max-w-full gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <MetricChip label="Evidence" value={score == null ? "-" : `${formatScore(score)}/10`} />
-          <MetricChip label="Validation" value={validation?.label ?? report.validation_status ?? "pending"} />
-          <MetricChip label="Articles" value={report.news_used ?? report.news_snapshot.length} />
-          <MetricChip label="Prices" value={report.prices_snapshot.length} />
-          <MetricChip label="Filings" value={report.filings_snapshot.length} />
-          <MetricChip label="Pipeline" value={timingSeconds == null ? "-" : `${Math.round(timingSeconds)}s`} />
-        </div>
-      </section>
+      {/* Directional Calls & Ticker Highlights (Tabular Valuation & Outcome Distribution Style) */}
+      <DirectionalCallsTable
+        predictions={predictions}
+        parsedSignals={parsed.parsedSignals}
+        pricesByTicker={pricesByTicker}
+        isHkReport={isHkReport}
+        richSources={richSources}
+        activeLens={effectiveLens}
+        onCitationClick={handleCitationClick}
+      />
 
-      {report.predictions.length || parsed.parsedSignals.length ? (
-        <section className="al-glass min-w-0 max-w-full space-y-4 overflow-x-clip p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="al-eyebrow">Signal predictions</div>
-              <h2 className="text-xl">One-week directional calls</h2>
+      {/* Technical Snapshot Table */}
+      <TechnicalSnapshotTable rows={technicalRows} isHkReport={isHkReport} />
+
+      {/* Structured Modular Sector Tear-Sheet Sections (Default: Compact View + Full Prose Toggle) */}
+      {structuredSections.length > 0 ? (
+        <section
+          data-testid="report-analysis-breakdown"
+          className="min-w-0 max-w-full space-y-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div>
+              <div className="al-eyebrow">Sector Research Breakdown</div>
+              <h2 className="mt-0.5 text-sm font-bold sm:text-base">
+                Structured Section Checkpoints
+              </h2>
             </div>
-            <Pill variant="gold" className="normal-case tabular-nums">
-              {report.predictions.length || parsed.parsedSignals.length} calls
-            </Pill>
+
+            <div
+              role="group"
+              aria-label="Report analysis view mode"
+              data-testid="report-view-toggle"
+              className="al-print-hide inline-flex items-center gap-0.5 rounded-full border p-0.5 print:hidden"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface-elevated)",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode("compact")}
+                aria-pressed={viewMode === "compact"}
+                data-active={viewMode === "compact" ? "true" : "false"}
+                className={
+                  viewMode === "compact"
+                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                }
+              >
+                <LayoutList
+                  className={
+                    viewMode === "compact"
+                      ? "size-3.5 shrink-0 text-[var(--al-gold)]"
+                      : "size-3.5 shrink-0"
+                  }
+                  aria-hidden
+                />
+                <span>Compact View</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("prose")}
+                aria-pressed={viewMode === "prose"}
+                data-active={viewMode === "prose" ? "true" : "false"}
+                className={
+                  viewMode === "prose"
+                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                }
+              >
+                <FileText
+                  className={
+                    viewMode === "prose"
+                      ? "size-3.5 shrink-0 text-[var(--al-gold)]"
+                      : "size-3.5 shrink-0"
+                  }
+                  aria-hidden
+                />
+                <span>Full Prose</span>
+              </button>
+            </div>
           </div>
-          <div className="grid min-w-0 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {report.predictions.length
-              ? report.predictions.map((prediction) => (
-                  <PredictionCard
-                    key={prediction.id}
-                    prediction={prediction}
-                    isHkReport={isHkReport}
-                  />
-                ))
-              : parsed.parsedSignals.map((signal) => (
-                  <ParsedSignalCard key={signal.ticker} signal={signal} />
-                ))}
+
+          {effectiveLens !== "all" ? (
+            <div
+              className="al-print-hide flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs print:hidden"
+              style={{
+                borderColor: "var(--al-outline)",
+                backgroundColor: "var(--al-surface)",
+              }}
+            >
+              <span className="text-[var(--al-on-surface)]">
+                Evidence Lens:{" "}
+                <strong className="font-semibold">{LENS_LABELS[effectiveLens]}</strong>{" "}
+                <span className="text-[var(--al-on-surface-muted)]">
+                  — matching inline citations highlighted ({lensCounts[effectiveLens]} of{" "}
+                  {richSources.length} sources)
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveLens("all")}
+                className="cursor-pointer rounded-sm font-semibold text-foreground underline decoration-[var(--al-on-surface-muted)] underline-offset-2 transition-colors hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                Show all
+              </button>
+            </div>
+          ) : null}
+
+          <div className="space-y-3.5">
+            {structuredSections.map((section, sectionIdx) => {
+              const Icon = SECTION_ICONS[section.heading.toUpperCase()] ?? FileText;
+              const { blocks, bulletCount, tableCount } = section.structured;
+              const slug = section.heading.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+              return (
+                <article
+                  key={`${section.heading}-${sectionIdx}`}
+                  data-testid={`report-section-${slug}`}
+                  className="al-glass al-print-block min-w-0 max-w-full overflow-x-clip"
+                >
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 sm:px-5"
+                    style={{
+                      borderColor: "var(--al-outline)",
+                      background: "var(--al-surface-elevated)",
+                    }}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Icon
+                        className="size-4 shrink-0 text-[var(--al-on-surface-muted)]"
+                        aria-hidden
+                      />
+                      <h3 className="min-w-0 break-words text-sm font-bold text-foreground">
+                        {section.heading}
+                      </h3>
+                    </div>
+                    {viewMode === "compact" && (bulletCount > 0 || tableCount > 0) ? (
+                      <div className="flex items-center gap-1.5">
+                        {bulletCount > 0 ? (
+                          <Pill variant="gray">
+                            {bulletCount} {bulletCount === 1 ? "point" : "points"}
+                          </Pill>
+                        ) : null}
+                        {tableCount > 0 ? (
+                          <Pill variant="gray">
+                            {tableCount} {tableCount === 1 ? "table" : "tables"}
+                          </Pill>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="p-4 sm:p-5">
+                    {viewMode === "compact" && blocks.length > 0 ? (
+                      <div className="space-y-3" data-testid="report-compact-view">
+                        {blocks.map((block, bIdx) => {
+                          if (block.kind === "subheading") {
+                            return (
+                              <h4
+                                key={`sub-${bIdx}`}
+                                className="text-xs font-bold uppercase tracking-wider"
+                                style={{ color: "var(--al-on-surface-muted)" }}
+                              >
+                                {block.text}
+                              </h4>
+                            );
+                          }
+
+                          if (block.kind === "table") {
+                            return (
+                              <StructuredMarkdownTable
+                                key={`tbl-${bIdx}`}
+                                table={block.table}
+                                richSources={richSources}
+                                onCitationClick={handleCitationClick}
+                                activeLens={effectiveLens}
+                              />
+                            );
+                          }
+
+                          if (block.kind === "markdown") {
+                            return (
+                              <MarkdownBlock
+                                key={`md-${bIdx}`}
+                                richSources={richSources}
+                                onCitationClick={handleCitationClick}
+                                activeLens={effectiveLens}
+                              >
+                                {formatCitationsMarkdown(block.content)}
+                              </MarkdownBlock>
+                            );
+                          }
+
+                          return (
+                            <ul key={`ul-${bIdx}`} className="space-y-2">
+                              {block.items.map((item, iIdx) => (
+                                <li
+                                  key={`item-${iIdx}`}
+                                  className="al-print-block flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs leading-5 sm:text-[13px]"
+                                  style={{
+                                    borderColor: "var(--al-outline)",
+                                    background: "var(--al-surface)",
+                                  }}
+                                >
+                                  <span
+                                    className="mt-2 inline-block size-1.5 shrink-0 rounded-full"
+                                    style={{ background: "var(--al-on-surface-muted)" }}
+                                    aria-hidden
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    {item.lead ? (
+                                      <span className="font-bold text-foreground">
+                                        {item.lead}:{" "}
+                                      </span>
+                                    ) : null}
+                                    <MarkdownBlock
+                                      richSources={richSources}
+                                      onCitationClick={handleCitationClick}
+                                      activeLens={effectiveLens}
+                                      className="inline text-xs leading-5 text-[var(--al-on-surface)] sm:text-[13px] [&_p]:inline [&_p]:m-0"
+                                    >
+                                      {formatCitationsMarkdown(item.body)}
+                                    </MarkdownBlock>
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="space-y-3" data-testid="report-full-prose-view">
+                        {section.proseChunks.map((chunk, cIdx) =>
+                          chunk.kind === "table" ? (
+                            <StructuredMarkdownTable
+                              key={`prose-tbl-${cIdx}`}
+                              table={chunk.table}
+                              richSources={richSources}
+                              onCitationClick={handleCitationClick}
+                              activeLens={effectiveLens}
+                            />
+                          ) : (
+                            <MarkdownBlock
+                              key={`prose-md-${cIdx}`}
+                              richSources={richSources}
+                              onCitationClick={handleCitationClick}
+                              activeLens={effectiveLens}
+                            >
+                              {formatCitationsMarkdown(chunk.content)}
+                            </MarkdownBlock>
+                          ),
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </section>
       ) : null}
 
+      {/* Verified Source Pack */}
       <SourcePackSection
         newsSummary={report.news_summary}
         richSources={richSources}
@@ -1035,62 +2418,19 @@ export default function ReportDetailPage() {
         onCitationClick={handleCitationClick}
       />
 
-      <TechnicalSnapshot rows={report.technicals_snapshot} isHkReport={isHkReport} />
-
-      <section className="min-w-0 max-w-full space-y-4">
-        {effectiveLens !== "all" ? (
-          <div
-            className="al-print-hide flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs print:hidden"
-            style={{
-              borderColor: "color-mix(in srgb, var(--al-gold) 38%, var(--al-outline))",
-              backgroundColor:
-                "color-mix(in srgb, var(--al-gold) 7%, var(--al-surface-card))",
-            }}
-          >
-            <span className="text-[var(--al-on-surface)]">
-              Evidence Lens:{" "}
-              <strong className="font-semibold">{LENS_LABELS[effectiveLens]}</strong>{" "}
-              <span className="text-[var(--al-on-surface-muted)]">
-                — matching inline citations highlighted ({lensCounts[effectiveLens]} of{" "}
-                {richSources.length} sources)
-              </span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setActiveLens("all")}
-              className="cursor-pointer rounded-sm font-semibold text-[var(--al-amber-fg)] underline decoration-[var(--al-gold)]/60 underline-offset-2 transition-colors hover:decoration-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-[var(--al-gold-light)]"
-            >
-              Show all
-            </button>
-          </div>
-        ) : null}
-        {sections.map((section) => {
-          const Icon = SECTION_ICONS[section.heading.toUpperCase()] ?? FileText;
-          return (
-            <article key={section.heading} className="al-glass min-w-0 max-w-full overflow-x-clip p-5">
-              <div className="mb-4 flex items-center gap-2">
-                <Icon className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
-                <h2 className="min-w-0 break-words text-lg">{section.heading}</h2>
-              </div>
-              <MarkdownBlock
-                richSources={richSources}
-                onCitationClick={handleCitationClick}
-                activeLens={effectiveLens}
-              >
-                {formatCitationsMarkdown(section.content)}
-              </MarkdownBlock>
-            </article>
-          );
-        })}
-      </section>
-
       {report.validation ? (
-        <section className="al-glass min-w-0 max-w-full space-y-3 overflow-x-clip p-5">
+        <section className="al-glass al-print-block min-w-0 max-w-full space-y-2.5 overflow-x-clip p-4 sm:p-5">
           <div className="flex items-center gap-2">
-            <ShieldAlert className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
-            <h2 className="text-lg">Validation Notes</h2>
+            <ShieldAlert
+              className="size-4 shrink-0 text-[var(--al-on-surface-muted)]"
+              aria-hidden
+            />
+            <h2 className="text-sm font-bold sm:text-base">Validation Notes</h2>
           </div>
-          <p className="break-words text-sm leading-7" style={{ color: "var(--al-on-surface-muted)" }}>
+          <p
+            className="break-words text-xs leading-6 sm:text-sm"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
             {report.validation}
           </p>
         </section>

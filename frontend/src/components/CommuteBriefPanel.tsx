@@ -107,7 +107,7 @@ export interface CommuteBriefPanelProps {
   /** Optional callback fired after a watchlist refresh batch is queued. */
   onBatchQueued?: () => void;
   /** Optional callback to open the 30-second instant brief drawer for a ticker. */
-  onQuickBrief?: (ticker: string) => void;
+  onQuickBrief?: (ticker: string, orderedTickers?: string[]) => void;
   /** Optional fixed clock for deterministic rendering in tests. */
   now?: Date;
 }
@@ -723,6 +723,11 @@ export function CommuteBriefPanel({
     [rows, activeFilter],
   );
 
+  const visibleTickerQueue = useMemo(
+    () => visibleRows.map((row) => row.ticker),
+    [visibleRows],
+  );
+
   const refreshTargets = useMemo(() => {
     const out: string[] = [];
     const seen = new Set<string>();
@@ -773,21 +778,34 @@ export function CommuteBriefPanel({
 
   async function handleRefreshWatchlist() {
     if (refreshing || refreshTargets.length === 0) return;
+    const count = refreshTargets.length;
+    const launchStatus = `Scanning ${count} ${count === 1 ? "stock" : "stocks"} — live progress in bottom-left dock`;
     setRefreshing(true);
     setRefreshError(null);
-    setRefreshNotice(null);
+    setRefreshNotice(launchStatus);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => {
+      setRefreshNotice(null);
+      noticeTimerRef.current = null;
+    }, 4000);
     try {
       await createBatch({
         tickers: refreshTargets,
         skip_if_recent_hours: 0,
       });
-      setRefreshNotice(
-        `Queued ${refreshTargets.length} ${marketLabel} ${refreshTargets.length === 1 ? "stock" : "stocks"}`,
-      );
+      setRefreshNotice(launchStatus);
       onBatchQueued?.();
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
-      noticeTimerRef.current = setTimeout(() => setRefreshNotice(null), 4000);
+      noticeTimerRef.current = setTimeout(() => {
+        setRefreshNotice(null);
+        noticeTimerRef.current = null;
+      }, 4000);
     } catch (err) {
+      if (noticeTimerRef.current) {
+        clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+      setRefreshNotice(null);
       setRefreshError(
         err instanceof Error ? err.message : "Could not start refresh batch.",
       );
@@ -1039,7 +1057,9 @@ export function CommuteBriefPanel({
                       {onQuickBrief ? (
                         <button
                           type="button"
-                          onClick={() => onQuickBrief(row.ticker)}
+                          onClick={() =>
+                            onQuickBrief(row.ticker, visibleTickerQueue)
+                          }
                           aria-label={`30s Read for ${row.ticker} from commute brief`}
                           title={`Open 30-second instant brief for ${row.ticker}`}
                           className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)]/35 px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
@@ -1138,9 +1158,15 @@ export function CommuteBriefPanel({
             {refreshNotice ? (
               <span
                 role="status"
-                className="text-[11px] font-medium text-[var(--al-on-surface-muted)]"
+                data-testid="commute-refresh-status"
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--al-on-surface-muted)]"
               >
-                {refreshNotice}
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 shrink-0 rounded-full"
+                  style={{ background: "var(--al-gold)" }}
+                />
+                <span>{refreshNotice}</span>
               </span>
             ) : null}
             {refreshError ? (

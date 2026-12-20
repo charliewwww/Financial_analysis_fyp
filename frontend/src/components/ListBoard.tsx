@@ -75,6 +75,11 @@ type QuickFilter =
   | "setups";
 type DeskConsensus = Signal | "MIXED";
 type TacticalSetupKind = "pullback" | "breakout" | "bounce" | "split";
+type WeeklySetupCueKind =
+  | "pullback-entry"
+  | "extended-1w"
+  | "bounce-into-risk"
+  | "downtrend-intact";
 
 interface InvestorLensOption {
   id: InvestorLens;
@@ -195,6 +200,12 @@ interface TacticalSetup {
   kind: TacticalSetupKind;
   label: string;
   tooltip: string;
+}
+
+interface WeeklySetupCue {
+  kind: WeeklySetupCueKind;
+  label: string;
+  title: string;
 }
 
 const DISABLED_AGENTS_KEY = "marketpulse-disabled-agents";
@@ -500,6 +511,43 @@ function deriveTacticalSetup(
       kind: "split",
       label: "Split Debate",
       tooltip: `Contested desk: specialists hold opposing directional views (${desk.bullish} bullish vs ${desk.bearish} bearish).`,
+    };
+  }
+  return null;
+}
+
+function deriveWeeklySetupCue(
+  change1w: number | null | undefined,
+  desk?: TickerDeskSummary,
+): WeeklySetupCue | null {
+  if (!desk || change1w == null || !Number.isFinite(change1w)) return null;
+
+  if (desk.consensus === "BULLISH" && change1w <= -1.5) {
+    return {
+      kind: "pullback-entry",
+      label: "Pullback entry",
+      title: "Bullish consensus on a 1-week dip — check 20d/50d SMA entry",
+    };
+  }
+  if (desk.consensus === "BULLISH" && change1w >= 6.0) {
+    return {
+      kind: "extended-1w",
+      label: "Extended +1w",
+      title: "Strong 1-week rally — watch for pullback before chasing",
+    };
+  }
+  if (desk.consensus === "BEARISH" && change1w >= 2.0) {
+    return {
+      kind: "bounce-into-risk",
+      label: "Bounce into risk",
+      title: "Rallying against bearish 4-desk consensus",
+    };
+  }
+  if (desk.consensus === "BEARISH" && change1w <= -3.0) {
+    return {
+      kind: "downtrend-intact",
+      label: "Downtrend intact",
+      title: "Bearish consensus confirmed by a 1-week slide",
     };
   }
   return null;
@@ -1961,6 +2009,47 @@ function ConsensusMark({ desk }: { desk?: TickerDeskSummary }) {
   return <Pill variant={CONSENSUS_VARIANT[desk.consensus]}>{desk.consensus}</Pill>;
 }
 
+function SetupMicroCue({ cue }: { cue: WeeklySetupCue | null }) {
+  if (!cue) return null;
+
+  const toneStyle: CSSProperties =
+    cue.kind === "pullback-entry"
+      ? {
+          backgroundColor: "var(--al-green-bg)",
+          borderColor: "color-mix(in srgb, var(--al-bullish) 26%, var(--al-outline))",
+          color: "var(--al-green-fg)",
+        }
+      : cue.kind === "extended-1w"
+        ? {
+            backgroundColor: "var(--al-amber-bg)",
+            borderColor: "color-mix(in srgb, var(--al-amber-bold) 28%, var(--al-outline))",
+            color: "var(--al-amber-fg)",
+          }
+        : cue.kind === "bounce-into-risk"
+          ? {
+              backgroundColor: "var(--al-red-bg)",
+              borderColor: "color-mix(in srgb, var(--al-bearish) 24%, var(--al-outline))",
+              color: "var(--al-red-fg)",
+            }
+          : {
+              backgroundColor: "var(--al-surface-elevated)",
+              borderColor: "var(--al-outline)",
+              color: "var(--al-on-surface-muted)",
+            };
+
+  return (
+    <span
+      data-testid="list-setup-cue"
+      data-cue-kind={cue.kind}
+      title={cue.title}
+      className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight whitespace-nowrap"
+      style={toneStyle}
+    >
+      {cue.label}
+    </span>
+  );
+}
+
 function TacticalSetupBadge({ setup }: { setup?: TacticalSetup }) {
   if (!setup) return null;
 
@@ -2013,6 +2102,47 @@ function RelativeStrengthBar({
       />
       {nonZero ? (
         <span
+          className={cn(
+            "al-bar-fill-smooth absolute inset-y-0",
+            isPositive ? "left-1/2 rounded-r-full" : "right-1/2 rounded-l-full",
+          )}
+          style={{
+            width: `${halfPct.toFixed(1)}%`,
+            backgroundColor: isPositive ? "var(--al-bullish)" : "var(--al-bearish)",
+          }}
+        />
+      ) : null}
+    </span>
+  );
+}
+
+function WeeklyMomentumBar({ value }: { value: number | null }) {
+  const valid = value != null && Number.isFinite(value);
+  const clamped = valid ? Math.max(-10, Math.min(10, value)) : 0;
+  const nonZero = valid && clamped !== 0;
+  const halfPct = nonZero ? Math.min(50, Math.max(4, (Math.abs(clamped) / 10) * 50)) : 0;
+  const isPositive = valid && clamped > 0;
+
+  return (
+    <span
+      aria-hidden
+      data-testid="list-1w-momentum-bar"
+      title={
+        valid
+          ? `1W momentum: ${pctText(value)} (clamped ±10%)`
+          : "No 1W change recorded"
+      }
+      className={cn(
+        "relative mt-1 block h-1.5 w-14 overflow-hidden rounded-full bg-[var(--al-outline)]/60",
+        !valid && "opacity-45",
+      )}
+    >
+      <span
+        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[var(--al-on-surface-muted)]/40"
+      />
+      {nonZero ? (
+        <span
+          data-direction={isPositive ? "positive" : "negative"}
           className={cn(
             "al-bar-fill-smooth absolute inset-y-0",
             isPositive ? "left-1/2 rounded-r-full" : "right-1/2 rounded-l-full",
@@ -2134,6 +2264,8 @@ function QuoteLine({
   scanning: boolean;
   onScan: () => void;
 }) {
+  const setupCue = deriveWeeklySetupCue(row.change_1w_pct, desk);
+
   return (
     <li
       data-testid="list-quote-row"
@@ -2144,8 +2276,8 @@ function QuoteLine({
         href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
         className="group block min-w-0 flex-1 py-2.5 pl-3 pr-1 sm:pl-3.5 md:pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50"
       >
-        <div className="flex items-center gap-2 md:gap-3">
-          <span className="flex min-w-0 flex-1 items-center gap-2 md:w-32 md:flex-none md:shrink-0 md:gap-2.5 lg:w-36">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 md:flex-nowrap md:gap-3">
+          <span className="order-1 flex min-w-0 flex-1 items-center gap-2 md:order-1 md:w-32 md:flex-none md:shrink-0 md:gap-2.5 lg:w-36">
             <CompanyLogo ticker={row.ticker} />
             <span className="truncate font-mono text-sm font-bold tracking-tight text-[var(--al-on-surface)] transition-colors duration-150 group-hover:text-[var(--al-gold)]">
               {row.ticker}
@@ -2159,19 +2291,23 @@ function QuoteLine({
               </span>
             ) : null}
           </span>
-          <span className="hidden min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 md:flex">
+          <span className="order-4 flex min-w-0 max-w-full basis-full flex-wrap items-center gap-x-2 gap-y-1 pl-8 md:order-2 md:basis-0 md:flex-1 md:pl-0">
             <span
               className="min-w-0 truncate text-xs"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
               {row.sectors.join(" · ") || "—"}
             </span>
-            <TacticalSetupBadge setup={setup} />
+            {setupCue ? (
+              <SetupMicroCue cue={setupCue} />
+            ) : (
+              <TacticalSetupBadge setup={setup} />
+            )}
           </span>
-          <span className="w-[4.25rem] shrink-0 text-right font-mono text-sm font-semibold tabular-nums text-[var(--al-on-surface)] sm:w-[4.5rem] md:w-20">
+          <span className="order-2 w-[4.25rem] shrink-0 text-right font-mono text-sm font-semibold tabular-nums text-[var(--al-on-surface)] sm:w-[4.5rem] md:order-3 md:w-20">
             {priceText(row.price)}
           </span>
-          <span className="flex w-[3.25rem] shrink-0 flex-col items-end sm:w-14 md:w-16">
+          <span className="order-3 flex w-[3.25rem] shrink-0 flex-col items-end sm:w-14 md:order-4 md:w-16">
             <span
               className="font-mono text-sm font-semibold leading-tight tabular-nums"
               style={{ color: pctColor(row.change_1d_pct) }}
@@ -2180,36 +2316,27 @@ function QuoteLine({
             </span>
             <RelativeStrengthBar value={row.change_1d_pct} maxAbs={maxAbs1d} />
           </span>
-          <span
-            className="hidden w-16 shrink-0 text-right font-mono text-sm font-medium tabular-nums lg:block"
-            style={{ color: pctColor(row.change_1w_pct) }}
-          >
-            {pctText(row.change_1w_pct)}
+          <span className="hidden w-16 shrink-0 flex-col items-end lg:order-5 lg:flex">
+            <span
+              className="font-mono text-sm font-medium leading-tight tabular-nums"
+              style={{ color: pctColor(row.change_1w_pct) }}
+            >
+              {pctText(row.change_1w_pct)}
+            </span>
+            <WeeklyMomentumBar value={row.change_1w_pct} />
           </span>
           <span
-            className="hidden w-14 shrink-0 text-right font-mono text-xs tabular-nums xl:block"
+            className="hidden w-14 shrink-0 text-right font-mono text-xs tabular-nums xl:order-6 xl:block"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             {volumeText(row.volume)}
           </span>
-          <span className="hidden w-[12.5rem] shrink-0 flex-wrap items-center justify-end gap-1.5 md:flex lg:w-[15rem]">
-            <OutcomeMark outcome={outcome} />
-            <HorizonBadges horizons={desk?.horizons} />
-            <span className="inline-flex shrink-0 items-center gap-1.5">
-              <SpecialistVoteDots desk={desk} />
-              <AvgConvictionBadge desk={desk} />
-              <ConsensusMark desk={desk} />
-            </span>
-          </span>
-        </div>
-        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 pl-8 md:hidden">
-          <span className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-            <span className="min-w-0 truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-              {row.sectors.join(" · ") || "—"}
-            </span>
-            <TacticalSetupBadge setup={setup} />
-          </span>
-          <span className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
+          <span
+            className={cn(
+              "order-5 min-w-0 max-w-full basis-full flex-wrap items-center justify-start gap-1.5 pl-8 md:order-7 md:w-[12.5rem] md:basis-auto md:shrink-0 md:justify-end md:pl-0 lg:w-[15rem]",
+              desk || outcome ? "flex" : "hidden md:flex",
+            )}
+          >
             <OutcomeMark outcome={outcome} />
             <HorizonBadges horizons={desk?.horizons} />
             <span className="inline-flex shrink-0 items-center gap-1.5">

@@ -590,6 +590,123 @@ describe("ReportDetailPage (/reports/[id]) export cluster, Evidence Lens & HK$ f
     const downloadBtn = screen.getByRole("button", { name: /download \.md/i });
     expect(downloadBtn).toHaveAttribute("title", "Download hk-china-tech-report-3.md");
   });
+
+  it("renders the 4-Tile Executive KPI Strip beneath the print-ready masthead", async () => {
+    renderWithProviders(<ReportDetailPage />);
+
+    const kpiStrip = await screen.findByTestId("report-kpi-strip");
+    expect(kpiStrip.className).toContain("al-print-block");
+
+    // Masthead uses <section> with al-print-block (not <header> which @media print hides)
+    const masthead = screen.getByRole("region", { name: /sector report tear-sheet masthead/i });
+    expect(masthead.tagName).toBe("SECTION");
+    expect(masthead.className).toContain("al-print-block");
+
+    const coverageTile = within(kpiStrip).getByTestId("report-kpi-coverage");
+    expect(coverageTile).toHaveTextContent(/Sector Coverage/i);
+    expect(coverageTile).toHaveTextContent(/1 ticker/i);
+    expect(coverageTile).toHaveTextContent(/1 directional call/i);
+
+    const validationTile = within(kpiStrip).getByTestId("report-kpi-validation");
+    expect(validationTile).toHaveTextContent(/Validation & Citations/i);
+    expect(validationTile).toHaveTextContent(/Verified/i);
+    expect(validationTile).toHaveTextContent(/3 grounded sources/i);
+    expect(validationTile).toHaveTextContent(/1 filing/i);
+
+    const groundingTile = within(kpiStrip).getByTestId("report-kpi-grounding");
+    expect(groundingTile).toHaveTextContent(/Evidence Grounding/i);
+    expect(groundingTile).toHaveTextContent(/85%/);
+    expect(groundingTile).toHaveTextContent(/8\.5\/10/);
+    expect(groundingTile).toHaveTextContent(/14 articles/i);
+
+    const publishedTile = within(kpiStrip).getByTestId("report-kpi-published");
+    expect(publishedTile).toHaveTextContent(/Published Timestamp/i);
+    expect(publishedTile).toHaveTextContent(/Jun 12, 2026/i);
+    expect(publishedTile).toHaveTextContent(/Report #1/i);
+  });
+
+  it("defaults dense report sections to Compact View bullets with hover previews, structured tables, and warm-gold Full Prose toggle", async () => {
+    const DENSE_TABLE_REPORT: ReportDetail = {
+      ...US_SECTOR_REPORT,
+      analysis: [
+        "## THESIS",
+        "Blackwell rack deliveries accelerate datacenter capex across hyperscalers [1] while foundry utilization stays booked [2].",
+        "",
+        "## KEY DEVELOPMENTS",
+        "NVIDIA Form 10-Q confirms Data Center revenue surged 42.5% YoY vs. consensus expectations [1] . U.S. hyperscaler capex budgets accelerated into Q3 on rack-scale orders [SOURCE: SEC NVDA 10-Q] . CoWoS packaging lines stay fully allocated through Q4 [2] .",
+        "",
+        "## COMPANY SPOTLIGHT",
+        "| Ticker | Direction | Expected Move | Key Driver |",
+        "| --- | --- | --- | --- |",
+        "| NVDA | BULLISH | +5% to +8% | Blackwell rack demand [1] |",
+        "| TSM | BULLISH | +3% to +5% | CoWoS utilization booked [2] |",
+      ].join("\n"),
+    };
+    mockFetchReport.mockResolvedValue(DENSE_TABLE_REPORT);
+
+    renderWithProviders(<ReportDetailPage />);
+
+    const breakdown = await screen.findByTestId("report-analysis-breakdown");
+    const toggleGroup = within(breakdown).getByTestId("report-view-toggle");
+    expect(toggleGroup.className).toContain("al-print-hide");
+    expect(toggleGroup.className).toContain("print:hidden");
+
+    const compactBtn = within(toggleGroup).getByRole("button", { name: /compact view/i });
+    const proseBtn = within(toggleGroup).getByRole("button", { name: /full prose/i });
+    expect(compactBtn).toHaveAttribute("aria-pressed", "true");
+    expect(proseBtn).toHaveAttribute("aria-pressed", "false");
+    expect(compactBtn.className).toContain("border-[var(--al-gold)]");
+    expect(compactBtn.className).toContain("bg-[var(--al-gold-container)]/70");
+    expect(compactBtn.className).not.toContain("bg-black");
+    expect(compactBtn.className).not.toContain("bg-foreground");
+
+    // Dense KEY DEVELOPMENTS paragraph splits into 3 crisp bullet items preserving decimals, U.S., vs., and trimming stray space before '.'
+    const keyDevCard = within(breakdown).getByTestId("report-section-key-developments");
+    expect(keyDevCard.className).toContain("al-print-block");
+    expect(within(keyDevCard).getByTestId("report-compact-view")).toBeInTheDocument();
+    const keyDevItems = within(keyDevCard).getAllByRole("listitem");
+    expect(keyDevItems).toHaveLength(3);
+    expect(keyDevItems[0]).toHaveTextContent(/42\.5% YoY vs\. consensus expectations/i);
+    expect(keyDevItems[0].textContent).not.toContain("[1] .");
+    expect(keyDevItems[1]).toHaveTextContent(/U\.S\. hyperscaler capex budgets/i);
+    expect(keyDevItems[1].textContent).toContain("↗ SEC NVDA 10-Q.");
+    expect(keyDevItems[1].textContent).not.toContain("↗ SEC NVDA 10-Q .");
+    expect(keyDevItems[2]).toHaveTextContent(/CoWoS packaging lines stay fully allocated/i);
+
+    // Hovering inline [1] pill opens rich source hover preview tooltip
+    const cite1Btn = within(keyDevItems[0]).getByRole("button", { name: /\[1\]/ });
+    const cite1Wrapper = cite1Btn.parentElement!;
+    fireEvent.mouseEnter(cite1Wrapper);
+    const tooltip = within(cite1Wrapper).getByRole("tooltip");
+    expect(within(tooltip).getByText("NVIDIA Q1 FY2027 Form 10-Q")).toBeInTheDocument();
+    expect(within(tooltip).getByText("p. 14")).toBeInTheDocument();
+    fireEvent.mouseLeave(cite1Wrapper);
+
+    // Markdown pipe table renders as a real overflow-x-auto table with clickable [1] citation inside cell
+    const spotlightCard = within(breakdown).getByTestId("report-section-company-spotlight");
+    const tableWrap = within(spotlightCard).getByTestId("structured-markdown-table");
+    expect(tableWrap.querySelector(".overflow-x-auto")).toBeTruthy();
+    const table = within(tableWrap).getByRole("table");
+    expect(within(table).getByRole("columnheader", { name: "Ticker" })).toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "Key Driver" })).toBeInTheDocument();
+    expect(within(table).getByText("NVDA")).toBeInTheDocument();
+    expect(within(table).getByText("TSM")).toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: /\[1\]/ })).toBeInTheDocument();
+
+    // Toggle to Full Prose and back to Compact View
+    fireEvent.click(proseBtn);
+    expect(proseBtn).toHaveAttribute("aria-pressed", "true");
+    expect(compactBtn).toHaveAttribute("aria-pressed", "false");
+    expect(proseBtn.className).toContain("border-[var(--al-gold)]");
+    expect(proseBtn.className).not.toContain("bg-black");
+    expect(within(keyDevCard).getByTestId("report-full-prose-view")).toBeInTheDocument();
+    expect(within(keyDevCard).queryByTestId("report-compact-view")).not.toBeInTheDocument();
+    // Structured table stays rendered cleanly in Full Prose too
+    expect(within(spotlightCard).getByRole("table")).toBeInTheDocument();
+
+    fireEvent.click(compactBtn);
+    expect(within(keyDevCard).getByTestId("report-compact-view")).toBeInTheDocument();
+  });
 });
 
 // ── 3. Settings Selected Gold Preset Badge Contrast Polish ────────────────────

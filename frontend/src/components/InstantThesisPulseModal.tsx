@@ -29,6 +29,8 @@ export interface InstantThesisPulseModalProps {
   companyName?: string | null;
   cards: SignalCard[];
   agentNames?: Map<number, string>;
+  tickerQueue?: string[];
+  onNavigateTicker?: (nextTicker: string) => void;
   onClose: () => void;
 }
 
@@ -505,6 +507,8 @@ export function InstantThesisPulseModal({
   companyName,
   cards,
   agentNames,
+  tickerQueue,
+  onNavigateTicker,
   onClose,
 }: InstantThesisPulseModalProps) {
   const isClient = useIsClient();
@@ -512,6 +516,36 @@ export function InstantThesisPulseModal({
   const open = normalizedTicker.length > 0;
   const [copiedTicker, setCopiedTicker] = React.useState<string | null>(null);
   const copyTimerRef = React.useRef<number | null>(null);
+  const bodyScrollRef = React.useRef<HTMLDivElement | null>(null);
+
+  const normalizedQueue = React.useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of tickerQueue ?? []) {
+      const sym = item.trim().toUpperCase();
+      if (!sym || seen.has(sym)) continue;
+      seen.add(sym);
+      out.push(sym);
+    }
+    return out;
+  }, [tickerQueue]);
+
+  const currentIndex = normalizedTicker
+    ? normalizedQueue.indexOf(normalizedTicker)
+    : -1;
+  const canStep =
+    Boolean(onNavigateTicker) &&
+    normalizedQueue.length > 1 &&
+    currentIndex >= 0;
+
+  const prevTicker = canStep
+    ? normalizedQueue[
+        (currentIndex - 1 + normalizedQueue.length) % normalizedQueue.length
+      ]
+    : null;
+  const nextTicker = canStep
+    ? normalizedQueue[(currentIndex + 1) % normalizedQueue.length]
+    : null;
 
   React.useEffect(() => {
     return () => {
@@ -530,7 +564,30 @@ export function InstantThesisPulseModal({
     onClose();
   }, [onClose]);
 
-  // Lock body scroll and close on Escape while open.
+  const handleStep = React.useCallback(
+    (delta: -1 | 1) => {
+      if (!onNavigateTicker || normalizedQueue.length <= 1 || currentIndex < 0) {
+        return;
+      }
+      const nextIndex =
+        (currentIndex + delta + normalizedQueue.length) %
+        normalizedQueue.length;
+      const targetTicker = normalizedQueue[nextIndex];
+      if (!targetTicker) return;
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      setCopiedTicker(null);
+      if (bodyScrollRef.current) {
+        bodyScrollRef.current.scrollTop = 0;
+      }
+      onNavigateTicker(targetTicker);
+    },
+    [onNavigateTicker, normalizedQueue, currentIndex],
+  );
+
+  // Lock body scroll and wire Escape + ArrowLeft/ArrowRight shortcuts while open.
   React.useEffect(() => {
     if (!open) return;
     const prevOverflow = document.body.style.overflow;
@@ -540,6 +597,30 @@ export function InstantThesisPulseModal({
       if (event.key === "Escape") {
         event.preventDefault();
         handleClose();
+        return;
+      }
+
+      if (!canStep || event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        handleStep(-1);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        handleStep(1);
       }
     }
 
@@ -548,7 +629,7 @@ export function InstantThesisPulseModal({
       document.removeEventListener("keydown", onKeyDown);
       document.body.style.overflow = prevOverflow;
     };
-  }, [open, handleClose]);
+  }, [open, handleClose, canStep, handleStep]);
 
   const brief = React.useMemo(() => {
     if (!normalizedTicker) return null;
@@ -830,82 +911,142 @@ export function InstantThesisPulseModal({
         />
 
         {/* Header */}
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--al-outline)] px-4 pb-3.5 pt-4 sm:px-5">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Zap
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-gold)" }}
-                aria-hidden="true"
-              />
-              <span className="al-eyebrow">30-SECOND INSTANT BRIEF</span>
-            </div>
-            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">
-              <h2
-                id="instant-brief-title"
-                className="font-mono text-xl font-extrabold tracking-tight text-[var(--al-on-surface)]"
-              >
-                {normalizedTicker}
-              </h2>
-              {resolvedCompanyName ? (
-                <span className="truncate text-sm font-medium text-[var(--al-on-surface-muted)]">
-                  {resolvedCompanyName}
-                </span>
-              ) : null}
-              <span className="shrink-0 rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                {marketLabel}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => void handleCopyBrief()}
-              data-testid="instant-brief-copy"
-              aria-label={
-                isCopied
-                  ? `Copied 30s brief for ${normalizedTicker}`
-                  : `Copy 30s brief for ${normalizedTicker}`
-              }
-              className={cn(
-                "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs font-semibold",
-                "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
-                "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
-                "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                isCopied && "text-[var(--al-on-surface)]",
-              )}
-            >
-              {isCopied ? (
-                <Check
+        <div className="shrink-0 border-b border-[var(--al-outline)] px-4 pb-3.5 pt-4 sm:px-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Zap
                   className="size-3.5 shrink-0"
-                  style={{ color: "var(--al-green-fg)" }}
+                  style={{ color: "var(--al-gold)" }}
                   aria-hidden="true"
                 />
-              ) : (
-                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
-              )}
-              <span>{isCopied ? "Copied" : "Copy brief"}</span>
-            </button>
+                <span className="al-eyebrow">30-SECOND INSTANT BRIEF</span>
+              </div>
+              <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">
+                <h2
+                  id="instant-brief-title"
+                  className="font-mono text-xl font-extrabold tracking-tight text-[var(--al-on-surface)]"
+                >
+                  {normalizedTicker}
+                </h2>
+                {resolvedCompanyName ? (
+                  <span className="truncate text-sm font-medium text-[var(--al-on-surface-muted)]">
+                    {resolvedCompanyName}
+                  </span>
+                ) : null}
+                <span className="shrink-0 rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                  {marketLabel}
+                </span>
+              </div>
+            </div>
 
-            <button
-              type="button"
-              onClick={handleClose}
-              aria-label="Close instant brief"
-              className={cn(
-                "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border",
-                "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
-                "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
-                "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-              )}
-            >
-              <X className="size-4" aria-hidden="true" />
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyBrief()}
+                data-testid="instant-brief-copy"
+                aria-label={
+                  isCopied
+                    ? `Copied 30s brief for ${normalizedTicker}`
+                    : `Copy 30s brief for ${normalizedTicker}`
+                }
+                className={cn(
+                  "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs font-semibold",
+                  "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                  "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                  "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  isCopied && "text-[var(--al-on-surface)]",
+                )}
+              >
+                {isCopied ? (
+                  <Check
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-green-fg)" }}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{isCopied ? "Copied" : "Copy brief"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleClose}
+                aria-label="Close instant brief"
+                className={cn(
+                  "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border",
+                  "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                  "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                  "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                )}
+              >
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            </div>
           </div>
+
+          {canStep ? (
+            <div
+              data-testid="instant-brief-stepper"
+              role="group"
+              aria-label="Commute brief stock navigation"
+              className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2 py-1.5"
+            >
+              <div className="flex w-full items-center justify-between gap-1.5 sm:w-auto sm:justify-start">
+                <button
+                  type="button"
+                  onClick={() => handleStep(-1)}
+                  aria-label="Previous stock in brief"
+                  title={prevTicker ? `Previous stock (${prevTicker})` : "Previous stock"}
+                  className={cn(
+                    "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold",
+                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
+                    "transition-all duration-150 hover:border-[var(--al-gold)]/55 active:scale-[0.985]",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  )}
+                >
+                  <span aria-hidden="true">←</span>
+                  <span>Prev</span>
+                </button>
+
+                <span
+                  data-testid="instant-brief-stepper-position"
+                  aria-live="polite"
+                  className="min-w-[3.5rem] px-1 text-center font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]"
+                >
+                  {currentIndex + 1} / {normalizedQueue.length}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => handleStep(1)}
+                  aria-label="Next stock in brief"
+                  title={nextTicker ? `Next stock (${nextTicker})` : "Next stock"}
+                  className={cn(
+                    "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold",
+                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
+                    "transition-all duration-150 hover:border-[var(--al-gold)]/55 active:scale-[0.985]",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  )}
+                >
+                  <span>Next</span>
+                  <span aria-hidden="true">→</span>
+                </button>
+              </div>
+
+              <span className="hidden shrink-0 font-mono text-[11px] text-[var(--al-on-surface-muted)] sm:inline">
+                ←/→ step · Esc close
+              </span>
+            </div>
+          ) : null}
         </div>
 
         {/* Scrollable Solid Body */}
-        <div className="min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5">
+        <div
+          ref={bodyScrollRef}
+          className="min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5"
+        >
           {/* Headline Strip */}
           <section
             aria-label="Consensus headline summary"

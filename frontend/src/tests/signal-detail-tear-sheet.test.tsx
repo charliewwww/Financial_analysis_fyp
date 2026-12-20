@@ -20,6 +20,7 @@ import type { AgentSummary, Prediction, SignalCard } from "@/types/api";
 
 const mockFetchSignalCard = vi.fn();
 const mockFetchSignalPredictions = vi.fn();
+const mockFetchSignals = vi.fn();
 const mockFetchAgents = vi.fn();
 
 vi.mock("next/navigation", () => ({
@@ -30,14 +31,39 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/api", () => ({
   fetchSignalCard: (...args: unknown[]) => mockFetchSignalCard(...args),
   fetchSignalPredictions: (...args: unknown[]) => mockFetchSignalPredictions(...args),
+  fetchSignals: (...args: unknown[]) => mockFetchSignals(...args),
   fetchAgents: (...args: unknown[]) => mockFetchAgents(...args),
 }));
 
 const MOCK_AGENTS: AgentSummary[] = [
   {
     id: 1,
-    name: "Fundamental Desk",
-    description: "SEC filings & revenue cadence",
+    name: "Supply Chain Analyst",
+    description: "Supply chain & semiconductor checks",
+    is_builtin: true,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 2,
+    name: "Momentum Analyst",
+    description: "Price action & volume momentum",
+    is_builtin: true,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 3,
+    name: "Value Analyst",
+    description: "Valuation multiples & FCF yield",
+    is_builtin: true,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 4,
+    name: "Risk Analyst",
+    description: "Downside scenarios & concentration risk",
     is_builtin: true,
     created_at: "2026-05-01T00:00:00Z",
     updated_at: null,
@@ -194,6 +220,12 @@ function renderPage() {
 beforeEach(() => {
   mockFetchSignalCard.mockResolvedValue(TEAR_SHEET_CARD);
   mockFetchSignalPredictions.mockResolvedValue([RESOLVED_PREDICTION]);
+  mockFetchSignals.mockResolvedValue({
+    items: [TEAR_SHEET_CARD],
+    total: 1,
+    page: 1,
+    page_size: 16,
+  });
   mockFetchAgents.mockResolvedValue(MOCK_AGENTS);
 });
 
@@ -395,5 +427,166 @@ describe("SignalDetailPage Institutional Tear-Sheet", () => {
     const backLinks = screen.getAllByRole("link", { name: /back to library/i });
     expect(backLinks.length).toBeGreaterThanOrEqual(1);
     expect(backLinks[0]).toHaveAttribute("href", "/signals");
+  });
+
+  it("renders the warm-gold Compact View / Full Prose active pill style with zero bg-black or bg-foreground", async () => {
+    renderPage();
+
+    const toggleGroup = await screen.findByTestId("memo-view-toggle");
+    const compactBtn = within(toggleGroup).getByRole("button", { name: /compact view/i });
+    const proseBtn = within(toggleGroup).getByRole("button", { name: /full prose/i });
+
+    expect(compactBtn).toHaveAttribute("aria-pressed", "true");
+    expect(compactBtn).toHaveAttribute("data-active", "true");
+    expect(compactBtn.className).toContain("border-[var(--al-gold)]");
+    expect(compactBtn.className).toContain("bg-[var(--al-gold-container)]/70");
+    expect(compactBtn.className).toContain("text-[var(--al-on-surface)]");
+    expect(compactBtn.className).not.toContain("bg-black");
+    expect(compactBtn.className).not.toContain("bg-foreground");
+
+    expect(proseBtn).toHaveAttribute("data-active", "false");
+    expect(proseBtn.className).not.toContain("bg-black");
+    expect(proseBtn.className).not.toContain("bg-foreground");
+
+    // Switching to Full Prose moves warm-gold active styling cleanly
+    fireEvent.click(proseBtn);
+    expect(proseBtn).toHaveAttribute("aria-pressed", "true");
+    expect(proseBtn).toHaveAttribute("data-active", "true");
+    expect(proseBtn.className).toContain("border-[var(--al-gold)]");
+    expect(proseBtn.className).toContain("bg-[var(--al-gold-container)]/70");
+    expect(proseBtn.className).not.toContain("bg-black");
+    expect(proseBtn.className).not.toContain("bg-foreground");
+  });
+
+  it("trims stray whitespace before periods and commas after inline [SOURCE:...] and [1] citation chips", async () => {
+    const SPACED_CITE_CARD: RawStateCard = {
+      ...TEAR_SHEET_CARD,
+      one_line: "Hyperscaler capex rose 14% YoY [SOURCE: Yahoo Finance] .",
+      key_catalyst:
+        "Operating margin expanded 180 bps [SOURCE: Yahoo Finance (10-Q)] , while rack orders climbed [1] .",
+      analysis_text: [
+        "## EVIDENCE",
+        "Data Center revenue rose 14% YoY [SOURCE: Yahoo Finance] . Packaging lines stay booked [1] , supporting Q3 upside [2] .",
+      ].join("\n"),
+    };
+    mockFetchSignalCard.mockResolvedValue(SPACED_CITE_CARD);
+
+    renderPage();
+
+    const coreRow = await screen.findByTestId("thesis-row-core-thesis");
+    expect(coreRow.textContent).toContain("14% YoY ↗ Yahoo Finance.");
+    expect(coreRow.textContent).not.toContain("↗ Yahoo Finance .");
+
+    const yahooBtn = within(coreRow).getByRole("button", { name: /yahoo finance/i });
+    expect(yahooBtn.parentElement?.nextSibling?.textContent?.startsWith(".")).toBe(true);
+
+    const catalystRow = screen.getByTestId("thesis-row-key-catalyst");
+    expect(catalystRow.textContent).toContain("↗ Yahoo Finance (10-Q),");
+    expect(catalystRow.textContent).not.toContain("↗ Yahoo Finance (10-Q) ,");
+    expect(catalystRow.textContent).toContain("↗ [1].");
+    expect(catalystRow.textContent).not.toContain("↗ [1] .");
+
+    const evidenceCard = screen.getByTestId("memo-section-evidence");
+    expect(evidenceCard.textContent).toContain("14% YoY ↗ Yahoo Finance.");
+    expect(evidenceCard.textContent).not.toContain("↗ Yahoo Finance .");
+    expect(evidenceCard.textContent).toContain("↗ [1],");
+    expect(evidenceCard.textContent).not.toContain("↗ [1] ,");
+    expect(evidenceCard.textContent).toContain("↗ [2].");
+    expect(evidenceCard.textContent).not.toContain("↗ [2] .");
+  });
+
+  it("renders the 4-Desk Sibling Stepper when >= 2 specialist cards exist for the same ticker and deduplicates older cards per agent", async () => {
+    const siblingCards: SignalCard[] = [
+      TEAR_SHEET_CARD, // id 77, agent 1 (Supply Chain), BULLISH — current
+      {
+        ...TEAR_SHEET_CARD,
+        id: 70,
+        agent_id: 1,
+        signal: "NEUTRAL",
+        created_at: "2026-06-01T10:00:00Z",
+      },
+      {
+        ...TEAR_SHEET_CARD,
+        id: 72,
+        agent_id: 2,
+        signal: "BEARISH",
+        created_at: "2026-06-05T10:00:00Z",
+      },
+      {
+        ...TEAR_SHEET_CARD,
+        id: 78,
+        agent_id: 2,
+        signal: "BULLISH",
+        created_at: "2026-06-12T10:05:00Z",
+      },
+      {
+        ...TEAR_SHEET_CARD,
+        id: 79,
+        agent_id: 3,
+        signal: "NEUTRAL",
+        created_at: "2026-06-12T10:03:00Z",
+      },
+      {
+        ...TEAR_SHEET_CARD,
+        id: 80,
+        agent_id: 4,
+        signal: "BEARISH",
+        created_at: "2026-06-12T10:01:00Z",
+      },
+      {
+        ...TEAR_SHEET_CARD,
+        id: 99,
+        ticker: "0700.HK",
+        agent_id: 2,
+        signal: "BULLISH",
+        created_at: "2026-06-12T11:00:00Z",
+      },
+    ];
+    mockFetchSignals.mockResolvedValue({
+      items: siblingCards,
+      total: siblingCards.length,
+      page: 1,
+      page_size: 16,
+    });
+
+    renderPage();
+
+    const stepper = await screen.findByTestId("sibling-desk-stepper");
+    expect(stepper.className).toContain("al-print-hide");
+    expect(stepper.className).toContain("print:hidden");
+    expect(within(stepper).getByText(/Switch Desk:/i)).toBeInTheDocument();
+
+    const links = within(stepper).getAllByRole("link");
+    expect(links).toHaveLength(4);
+
+    // Canonical desk order: Supply Chain, Momentum, Value, Risk (deduped to latest per agent; unrelated 0700.HK excluded)
+    expect(links[0]).toHaveAttribute("href", "/signals/77");
+    expect(links[0]).toHaveAttribute("aria-current", "page");
+    expect(links[0]).toHaveAttribute("data-active", "true");
+    expect(links[0].className).toContain("border-[var(--al-gold)]");
+    expect(links[0]).toHaveTextContent(/Supply Chain\s*·\s*BULLISH/);
+
+    expect(links[1]).toHaveAttribute("href", "/signals/78");
+    expect(links[1]).toHaveAttribute("data-active", "false");
+    expect(links[1]).toHaveTextContent(/Momentum\s*·\s*BULLISH/);
+
+    expect(links[2]).toHaveAttribute("href", "/signals/79");
+    expect(links[2]).toHaveTextContent(/Value\s*·\s*NEUTRAL/);
+
+    expect(links[3]).toHaveAttribute("href", "/signals/80");
+    expect(links[3]).toHaveTextContent(/Risk\s*·\s*BEARISH/);
+
+    // Verify fetchSignals was queried read-only for card.ticker
+    expect(mockFetchSignals).toHaveBeenCalledWith({ ticker: "NVDA", page_size: 16 });
+  });
+
+  it("hides the Sibling Desk Stepper when fewer than 2 specialist cards exist for the ticker", async () => {
+    renderPage();
+
+    await screen.findByTestId("executive-summary-matrix");
+    await waitFor(() => {
+      expect(mockFetchSignals).toHaveBeenCalledWith({ ticker: "NVDA", page_size: 16 });
+    });
+    expect(screen.queryByTestId("sibling-desk-stepper")).not.toBeInTheDocument();
   });
 });

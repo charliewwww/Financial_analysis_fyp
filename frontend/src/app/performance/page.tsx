@@ -1153,20 +1153,29 @@ function ZeroLookaheadBenchmarkProof() {
           </h2>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setDetailsOpen((prev) => !prev)}
-          aria-expanded={detailsOpen}
-          className="al-chip-btn shrink-0"
-        >
-          <span>{detailsOpen ? "Hide protocol" : "Protocol"}</span>
-          <ChevronDown
-            className={`size-3 shrink-0 transition-transform duration-150 ${
-              detailsOpen ? "rotate-180" : ""
-            }`}
-            aria-hidden="true"
-          />
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDetailsOpen((prev) => !prev)}
+            aria-expanded={detailsOpen}
+            className="al-chip-btn shrink-0"
+          >
+            <span>{detailsOpen ? "Hide protocol" : "Protocol"}</span>
+            <ChevronDown
+              className={`size-3 shrink-0 transition-transform duration-150 ${
+                detailsOpen ? "rotate-180" : ""
+              }`}
+              aria-hidden="true"
+            />
+          </button>
+          <Link
+            href="/plans"
+            data-testid="benchmark-proof-plans-link"
+            className="al-chip-btn shrink-0 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          >
+            Plans &amp; ROI →
+          </Link>
+        </div>
       </div>
 
       <div className="mt-3.5 grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">

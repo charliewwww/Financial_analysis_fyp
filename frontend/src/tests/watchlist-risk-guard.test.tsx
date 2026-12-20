@@ -9,6 +9,8 @@
  * - ListBoard: 3-Mode Investor Lens Strip (All / Commuter / Swing (5d) / Compounder (12m)),
  *   localStorage persistence under `marketpulse-investor-lens`, deterministic row re-ordering,
  *   1-line active lens caption & Reset button.
+ * - Track 19C: Pullback & Momentum Micro-Cues (`list-setup-cue`), 1W Momentum Micro-Bar
+ *   (`list-1w-momentum-bar`), and `/performance` Zero-Lookahead Proof -> `/plans` cross-link.
  */
 
 import React from "react";
@@ -24,6 +26,7 @@ import {
 } from "@/components/WatchlistRiskGuard";
 import { FloatingEvidenceChat } from "@/components/FloatingEvidenceChat";
 import { ListBoard } from "@/components/ListBoard";
+import PerformancePage from "@/app/performance/page";
 import type { MarketQuotesResponse, PerformanceReport } from "@/lib/api";
 import type { AgentSummary, SignalCard } from "@/types/api";
 
@@ -48,6 +51,7 @@ vi.mock("@/lib/api", () => ({
   logoUrl: (ticker: string) => `/api/logo/${encodeURIComponent(ticker)}`,
   previewBatch: vi.fn(),
   removeFromWatchlist: vi.fn(),
+  resolveOutcomes: vi.fn(),
   retryBatch: vi.fn(),
   triggerBoardRun: vi.fn(),
 }));
@@ -703,5 +707,255 @@ describe("ListBoard Investor Lens strip", () => {
     expect(window.localStorage.getItem("marketpulse-investor-lens")).toBe("all");
     expect(screen.queryByTestId("investor-lens-caption")).not.toBeInTheDocument();
     expect(getRowOrder()).toEqual(["PLTR", "AMD", "NVDA", "MSFT", "LLY"]);
+  });
+});
+
+describe("ListBoard Pullback & Momentum Micro-Cues and 1W Momentum Micro-Bar (Track 19C)", () => {
+  it("renders Pullback entry on a -2.4% BULLISH dip, Extended +1w on a +7.5% BULLISH rally, BEARISH cues, and clamped 1W micro-bars", async () => {
+    const api = await import("@/lib/api");
+
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 6,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 192.5,
+          change_1d_pct: -0.9,
+          change_1w_pct: -2.4,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "AMD",
+          sectors: ["AI & Semiconductors"],
+          price: 174.2,
+          change_1d_pct: 2.1,
+          change_1w_pct: 7.5,
+          volume: 35_000_000,
+          error: null,
+        },
+        {
+          ticker: "TSLA",
+          sectors: ["EV & Autonomy"],
+          price: 245.0,
+          change_1d_pct: 1.4,
+          change_1w_pct: 2.6,
+          volume: 51_000_000,
+          error: null,
+        },
+        {
+          ticker: "LLY",
+          sectors: ["Healthcare"],
+          price: 760.0,
+          change_1d_pct: -1.3,
+          change_1w_pct: -4.2,
+          volume: 3_800_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 0.4,
+          change_1w_pct: 1.5,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "SMCI",
+          sectors: ["AI & Semiconductors"],
+          price: 62.0,
+          change_1d_pct: 4.5,
+          change_1w_pct: 14.0,
+          volume: 27_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    const makeCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 1,
+      ticker: "NVDA",
+      run_id: "run-1",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      one_line: "Demand check.",
+      key_catalyst: "Orders",
+      key_risk: "Supply",
+      confidence: 0.86,
+      signal_type: "supply_chain",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-06-10T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({ id: 1, ticker: "NVDA", signal: "BULLISH", confidence: 0.9 }),
+        makeCard({ id: 2, ticker: "AMD", signal: "BULLISH", confidence: 0.84 }),
+        makeCard({ id: 3, ticker: "TSLA", signal: "BEARISH", confidence: 0.81 }),
+        makeCard({ id: 4, ticker: "LLY", signal: "BEARISH", confidence: 0.86 }),
+        makeCard({ id: 5, ticker: "MSFT", signal: "BULLISH", confidence: 0.88 }),
+        // SMCI intentionally uncovered to confirm uncovered rows emit no setup cue
+      ],
+      total: 5,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const rows = await screen.findAllByTestId("list-quote-row");
+    const rowByTicker = (ticker: string) => {
+      const match = rows.find((el) => el.getAttribute("data-ticker") === ticker);
+      if (!match) throw new Error(`Row for ${ticker} not found`);
+      return match;
+    };
+
+    // Wait for signals query to hydrate cues
+    await waitFor(() => {
+      expect(within(rowByTicker("NVDA")).getByTestId("list-setup-cue")).toBeInTheDocument();
+    });
+
+    // 1. BULLISH + -2.4% 1W -> Pullback entry + negative 1W momentum bar (2.4/10 * 50 = 12.0%)
+    const nvdaRow = rowByTicker("NVDA");
+    const nvdaCue = within(nvdaRow).getByTestId("list-setup-cue");
+    expect(nvdaCue).toHaveTextContent("Pullback entry");
+    expect(nvdaCue).toHaveAttribute(
+      "title",
+      "Bullish consensus on a 1-week dip — check 20d/50d SMA entry",
+    );
+    const nvdaBar = within(nvdaRow).getByTestId("list-1w-momentum-bar");
+    const nvdaFill = nvdaBar.querySelector('[data-direction="negative"]') as HTMLElement | null;
+    expect(nvdaFill).not.toBeNull();
+    expect(parseFloat(nvdaFill?.style.width ?? "")).toBeCloseTo(12, 1);
+
+    // 2. BULLISH + +7.5% 1W -> Extended +1w + positive 1W momentum bar (7.5/10 * 50 = 37.5%)
+    const amdRow = rowByTicker("AMD");
+    const amdCue = within(amdRow).getByTestId("list-setup-cue");
+    expect(amdCue).toHaveTextContent("Extended +1w");
+    expect(amdCue).toHaveAttribute(
+      "title",
+      "Strong 1-week rally — watch for pullback before chasing",
+    );
+    const amdBar = within(amdRow).getByTestId("list-1w-momentum-bar");
+    const amdFill = amdBar.querySelector('[data-direction="positive"]') as HTMLElement | null;
+    expect(amdFill).not.toBeNull();
+    expect(parseFloat(amdFill?.style.width ?? "")).toBeCloseTo(37.5, 1);
+
+    // 3. BEARISH + +2.6% 1W -> Bounce into risk
+    const tslaCue = within(rowByTicker("TSLA")).getByTestId("list-setup-cue");
+    expect(tslaCue).toHaveTextContent("Bounce into risk");
+    expect(tslaCue).toHaveAttribute(
+      "title",
+      "Rallying against bearish 4-desk consensus",
+    );
+
+    // 4. BEARISH + -4.2% 1W -> Downtrend intact
+    const llyCue = within(rowByTicker("LLY")).getByTestId("list-setup-cue");
+    expect(llyCue).toHaveTextContent("Downtrend intact");
+
+    // 5. Mild BULLISH +1.5% 1W (MSFT) and uncovered row (SMCI) -> no setup cue; SMCI +14% bar clamps at 50%
+    expect(within(rowByTicker("MSFT")).queryByTestId("list-setup-cue")).not.toBeInTheDocument();
+    const smciRow = rowByTicker("SMCI");
+    expect(within(smciRow).queryByTestId("list-setup-cue")).not.toBeInTheDocument();
+    const smciFill = within(smciRow)
+      .getByTestId("list-1w-momentum-bar")
+      .querySelector('[data-direction="positive"]') as HTMLElement | null;
+    expect(parseFloat(smciFill?.style.width ?? "")).toBeCloseTo(50, 1);
+  });
+});
+
+describe("PerformancePage ZeroLookaheadBenchmarkProof -> /plans cross-link (Track 19C)", () => {
+  it("renders a quiet institutional Plans & ROI → chip link beside Protocol pointing to /plans", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      horizon_trading_days: 5,
+      meaningful_min: 30,
+      meaningful: false,
+      counts: { calls: 0, scored: 0, pending: 0, correct: 0 },
+      hit_rate: null,
+      directional_hit_rate: null,
+      wilson_low: null,
+      wilson_high: null,
+      p_value_vs_coin: null,
+      significant: false,
+      avg_followed_return_pct: null,
+      median_followed_return_pct: null,
+      avg_excess_followed_pct: null,
+      baselines: {
+        coin_flip: 0.5,
+        always_up: null,
+        momentum: null,
+        benchmark_avg_pct: null,
+      },
+      brier_score: null,
+      information_coefficient: null,
+      calibration: [],
+      by_agent: [],
+      by_source: [],
+      by_market: [],
+      equity_curve: [],
+      max_drawdown_pct: 0,
+      sharpe: null,
+      turnover: 0,
+      cost_per_correct_usd: null,
+      estimated_cost_usd: null,
+      alerts: [],
+      latest: {},
+      calls: [],
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <PerformancePage />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const proofCard = await screen.findByTestId("benchmark-proof-card");
+    const protocolBtn = within(proofCard).getByRole("button", { name: /Protocol/i });
+    const plansLink = within(proofCard).getByRole("link", { name: /Plans & ROI →/i });
+
+    expect(protocolBtn).toBeInTheDocument();
+    expect(plansLink).toHaveAttribute("href", "/plans");
+    expect(plansLink.className).toContain("al-chip-btn");
+    expect(plansLink.parentElement).toBe(protocolBtn.parentElement);
   });
 });

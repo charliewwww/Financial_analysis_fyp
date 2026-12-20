@@ -669,11 +669,20 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       });
     });
 
-    // Test Refresh Watchlist Now triggers createBatch for active US market tickers
+    // Test Refresh Watchlist Now displays instant calm launch confirmation & triggers createBatch for active US market tickers
     const refreshBtn = within(briefSection).getByRole("button", {
       name: /Refresh Watchlist Now/i,
     });
     fireEvent.click(refreshBtn);
+
+    // Instant frame-1 inline launch confirmation alongside RunProgressDock
+    const refreshStatus = within(briefSection).getByTestId(
+      "commute-refresh-status",
+    );
+    expect(refreshStatus).toHaveAttribute("role", "status");
+    expect(refreshStatus).toHaveTextContent(
+      "Scanning 4 stocks — live progress in bottom-left dock",
+    );
 
     await waitFor(() => {
       expect(api.createBatch).toHaveBeenCalledWith({
@@ -682,8 +691,8 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       });
     });
     expect(
-      await within(briefSection).findByText(/Queued 4 US stocks/i),
-    ).toBeInTheDocument();
+      within(briefSection).getByTestId("commute-refresh-status"),
+    ).toHaveTextContent("Scanning 4 stocks — live progress in bottom-left dock");
 
     // Remount to verify localStorage routine persistence survives reload
     view.unmount();
@@ -1130,5 +1139,178 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     expect(vi.mocked(api.fetchSignalCard).mock.calls.length).toBe(
       detailCallsBeforeHk,
     );
+  });
+
+  it("supports Commuter Blitz Mode stepper (Prev/Next wrap, ArrowLeft/ArrowRight shortcuts, copied reset, filtered queues, Pulse 3-card queue, and Escape close)", async () => {
+    const api = await import("@/lib/api");
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const allCards = buildCrossMarketCards();
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: allCards,
+      total: allCards.length,
+      page: 1,
+      page_size: 80,
+    });
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(undefined as never);
+
+    const { default: HomePage } = await import("@/app/page");
+    renderHomePage(<HomePage />);
+
+    const briefSection = await screen.findByRole("region", {
+      name: /60-second commute brief/i,
+    });
+    const nvdaRow = await within(briefSection).findByTestId("commute-row-NVDA");
+
+    // 1. Open 30s Read from full 6-stock US + HKEX Commute Brief
+    const signalCallsBefore = vi.mocked(api.fetchSignals).mock.calls.length;
+    fireEvent.click(
+      within(nvdaRow).getByRole("button", {
+        name: "30s Read for NVDA from commute brief",
+      }),
+    );
+
+    const drawer = screen.getByTestId("instant-brief-drawer");
+    expect(drawer.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(drawer.className).not.toContain("al-glass");
+    expect(drawer.className).not.toContain("backdrop-blur");
+
+    const stepper = within(drawer).getByTestId("instant-brief-stepper");
+    expect(stepper).toHaveTextContent("1 / 6");
+    expect(stepper).toHaveTextContent("←/→ step · Esc close");
+    expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+    expect(within(drawer).getByTestId("instant-brief-desk-split")).toHaveTextContent(
+      "2B · 1H · 1S",
+    );
+
+    // Copy NVDA brief first so we can verify copied state resets cleanly on step
+    const copyBtn = within(drawer).getByTestId("instant-brief-copy");
+    fireEvent.click(copyBtn);
+    await waitFor(() => {
+      expect(copyBtn).toHaveTextContent("Copied");
+    });
+
+    // 2. Click Next -> advances to 2nd ticker (MSFT) at 0ms, updates headline & desks, resets Copied state
+    fireEvent.click(
+      within(stepper).getByRole("button", { name: "Next stock in brief" }),
+    );
+    expect(stepper).toHaveTextContent("2 / 6");
+    expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+    expect(within(drawer).getByText("Microsoft")).toBeInTheDocument();
+    expect(within(drawer).getByTestId("instant-brief-desk-split")).toHaveTextContent(
+      "3B · 1H · 0S",
+    );
+    expect(within(drawer).getByTestId("instant-brief-desk-table")).toHaveTextContent(
+      "MSFT desk 1 bullish thesis.",
+    );
+    expect(copyBtn).toHaveTextContent("Copy brief");
+    expect(vi.mocked(api.fetchSignals).mock.calls.length).toBe(signalCallsBefore);
+
+    // 3. ArrowRight steps forward across markets into HKEX (0700.HK -> 3 / 6)
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(stepper).toHaveTextContent("3 / 6");
+    expect(within(drawer).getByRole("heading", { name: "0700.HK" })).toBeInTheDocument();
+    expect(within(drawer).getByText("Tencent 騰訊")).toBeInTheDocument();
+    expect(within(drawer).getByText("HKEX")).toBeInTheDocument();
+    expect(within(drawer).getByTestId("instant-brief-desk-table")).toHaveTextContent(
+      "0700.HK desk 1 bullish thesis.",
+    );
+    expect(vi.mocked(api.fetchSignals).mock.calls.length).toBe(signalCallsBefore);
+
+    // ArrowRight/ArrowLeft fired from an INPUT target must be ignored
+    const heroSearchInput = screen.getByLabelText(
+      /enter ticker symbol for instant market insight/i,
+    );
+    fireEvent.keyDown(heroSearchInput, { key: "ArrowRight" });
+    expect(stepper).toHaveTextContent("3 / 6");
+    expect(within(drawer).getByRole("heading", { name: "0700.HK" })).toBeInTheDocument();
+
+    // 4. ArrowLeft steps backward to MSFT (2 / 6) and NVDA (1 / 6)
+    fireEvent.keyDown(document, { key: "ArrowLeft" });
+    expect(stepper).toHaveTextContent("2 / 6");
+    expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "ArrowLeft" });
+    expect(stepper).toHaveTextContent("1 / 6");
+    expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+
+    // 5. Prev wraps cleanly from 1 / 6 -> 6 / 6 (LLY), and Next wraps from 6 / 6 -> 1 / 6 (NVDA)
+    fireEvent.click(
+      within(stepper).getByRole("button", { name: "Previous stock in brief" }),
+    );
+    expect(stepper).toHaveTextContent("6 / 6");
+    expect(within(drawer).getByRole("heading", { name: "LLY" })).toBeInTheDocument();
+    expect(within(drawer).getByText("Eli Lilly")).toBeInTheDocument();
+
+    fireEvent.click(
+      within(stepper).getByRole("button", { name: "Next stock in brief" }),
+    );
+    expect(stepper).toHaveTextContent("1 / 6");
+    expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+
+    // 6. Escape closes drawer cleanly
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+
+    // 7. Filtered Commute Brief passes exact visible queue (Action / Review = 5; Watch Levels = 1 hides stepper)
+    const triageGroup = within(briefSection).getByRole("group", {
+      name: /action triage buckets/i,
+    });
+    fireEvent.click(
+      within(triageGroup).getByRole("button", { name: /Action \/ Review 5/i }),
+    );
+    fireEvent.click(
+      within(within(briefSection).getByTestId("commute-row-NVDA")).getByRole(
+        "button",
+        { name: "30s Read for NVDA from commute brief" },
+      ),
+    );
+    expect(screen.getByTestId("instant-brief-stepper")).toHaveTextContent("1 / 5");
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    fireEvent.click(
+      within(triageGroup).getByRole("button", { name: /Watch Levels 1/i }),
+    );
+    fireEvent.click(
+      within(within(briefSection).getByTestId("commute-row-LLY")).getByRole(
+        "button",
+        { name: "30s Read for LLY from commute brief" },
+      ),
+    );
+    expect(screen.getByTestId("instant-brief-drawer")).toBeInTheDocument();
+    expect(screen.queryByTestId("instant-brief-stepper")).not.toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // 8. Live Market Insights 3-card Pulse queue passes the 3 active-market tickers
+    const usPulseSection = screen.getByRole("region", {
+      name: /ready-to-read market insights for us/i,
+    });
+    fireEvent.click(
+      within(usPulseSection).getByRole("button", { name: "30s Read for NVDA" }),
+    );
+    const pulseStepper = screen.getByTestId("instant-brief-stepper");
+    expect(pulseStepper).toHaveTextContent("1 / 3");
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(pulseStepper).toHaveTextContent("2 / 3");
+    expect(
+      within(screen.getByTestId("instant-brief-drawer")).getByRole("heading", {
+        name: "MSFT",
+      }),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(pulseStepper).toHaveTextContent("3 / 3");
+    expect(
+      within(screen.getByTestId("instant-brief-drawer")).getByRole("heading", {
+        name: "LLY",
+      }),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
   });
 });
