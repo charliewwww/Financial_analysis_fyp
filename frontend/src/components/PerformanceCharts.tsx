@@ -1234,6 +1234,7 @@ export function CalibrationPlot({
 export interface OutcomeStreakRibbonProps {
   calls: PerformanceCall[];
   maxItems?: number;
+  activeFilterLabel?: string | null;
   className?: string;
 }
 
@@ -1292,6 +1293,7 @@ function computeCurrentStreak(calls: PerformanceCall[]): {
 export function OutcomeStreakRibbon({
   calls,
   maxItems = 24,
+  activeFilterLabel,
   className,
 }: OutcomeStreakRibbonProps) {
   const [hoveredKey, setHoveredKey] = React.useState<string | null>(null);
@@ -1307,7 +1309,9 @@ export function OutcomeStreakRibbon({
           className,
         )}
       >
-        No recent calls in this filter yet.
+        {activeFilterLabel
+          ? `No recent calls for ${activeFilterLabel} in this filter yet.`
+          : "No recent calls in this filter yet."}
       </div>
     );
   }
@@ -1375,6 +1379,21 @@ export function OutcomeStreakRibbon({
             ) : null}
             {streakText}
           </span>
+          {activeFilterLabel ? (
+            <span
+              data-testid="streak-filter-badge"
+              className="inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold"
+              style={{
+                backgroundColor:
+                  "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))",
+                borderColor:
+                  "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                color: "var(--al-on-surface)",
+              }}
+            >
+              {activeFilterLabel}
+            </span>
+          ) : null}
         </div>
 
         <div

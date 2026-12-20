@@ -8,11 +8,15 @@ import {
   Activity,
   ArrowRight,
   ArrowUpRight,
+  Award,
   BookOpen,
   Brain,
   Compass,
   FileSearch,
+  Flame,
+  Globe,
   Layers,
+  Scale,
   Search,
   ShieldCheck,
   Sparkles,
@@ -554,12 +558,622 @@ function TrackRecordProofRibbon({
   );
 }
 
+interface MarketBreadth {
+  total: number;
+  bullish: number;
+  neutral: number;
+  bearish: number;
+  bullishPct: number;
+}
+
+function selectStrongestConsensus(
+  summaries: TickerPulseSummary[],
+): TickerPulseSummary | null {
+  if (summaries.length === 0) return null;
+  const directional = summaries.filter(
+    (s) => s.consensusSignal === "BULLISH" || s.consensusSignal === "BEARISH",
+  );
+  const pool = directional.length > 0 ? directional : summaries;
+
+  const alignedVotes = (s: TickerPulseSummary) =>
+    s.consensusSignal === "BULLISH"
+      ? s.bullish
+      : s.consensusSignal === "BEARISH"
+        ? s.bearish
+        : s.neutral;
+  const opposingVotes = (s: TickerPulseSummary) =>
+    s.consensusSignal === "BULLISH"
+      ? s.bearish
+      : s.consensusSignal === "BEARISH"
+        ? s.bullish
+        : 0;
+
+  return [...pool].sort((a, b) => {
+    const alignedA = alignedVotes(a);
+    const alignedB = alignedVotes(b);
+    const netA = alignedA - opposingVotes(a);
+    const netB = alignedB - opposingVotes(b);
+    if (netA !== netB) return netB - netA;
+
+    const ratioA = a.deskCount > 0 ? alignedA / a.deskCount : 0;
+    const ratioB = b.deskCount > 0 ? alignedB / b.deskCount : 0;
+    if (ratioA !== ratioB) return ratioB - ratioA;
+
+    if (alignedA !== alignedB) return alignedB - alignedA;
+
+    const convA = a.avgConviction ?? -1;
+    const convB = b.avgConviction ?? -1;
+    if (convA !== convB) return convB - convA;
+
+    const evidA = a.avgEvidencePct ?? -1;
+    const evidB = b.avgEvidencePct ?? -1;
+    if (evidA !== evidB) return evidB - evidA;
+
+    return a.ticker.localeCompare(b.ticker);
+  })[0];
+}
+
+function selectHighestDebateTension(
+  summaries: TickerPulseSummary[],
+): TickerPulseSummary | null {
+  const contested = summaries.filter((s) => s.bullish > 0 && s.bearish > 0);
+  if (contested.length === 0) return null;
+
+  return [...contested].sort((a, b) => {
+    const minA = Math.min(a.bullish, a.bearish);
+    const minB = Math.min(b.bullish, b.bearish);
+    if (minA !== minB) return minB - minA;
+
+    const activeDirA = a.bullish + a.bearish;
+    const activeDirB = b.bullish + b.bearish;
+    if (activeDirA !== activeDirB) return activeDirB - activeDirA;
+
+    if (a.deskCount !== b.deskCount) return b.deskCount - a.deskCount;
+
+    const spreadA = Math.abs(a.bullish - a.bearish);
+    const spreadB = Math.abs(b.bullish - b.bearish);
+    if (spreadA !== spreadB) return spreadA - spreadB;
+
+    const convA = a.avgConviction ?? -1;
+    const convB = b.avgConviction ?? -1;
+    if (convA !== convB) return convB - convA;
+
+    return a.ticker.localeCompare(b.ticker);
+  })[0];
+}
+
+function computeMarketBreadth(summaries: TickerPulseSummary[]): MarketBreadth {
+  let bullish = 0;
+  let neutral = 0;
+  let bearish = 0;
+  for (const summary of summaries) {
+    if (summary.consensusSignal === "BULLISH") bullish += 1;
+    else if (summary.consensusSignal === "BEARISH") bearish += 1;
+    else neutral += 1;
+  }
+  const total = summaries.length;
+  return {
+    total,
+    bullish,
+    neutral,
+    bearish,
+    bullishPct: total > 0 ? Math.round((bullish / total) * 100) : 0,
+  };
+}
+
+function formatConsensusAgreement(summary: TickerPulseSummary): string {
+  if (summary.consensusSignal === "BULLISH") {
+    return `${summary.bullish}/${summary.deskCount} Bullish`;
+  }
+  if (summary.consensusSignal === "BEARISH") {
+    return `${summary.bearish}/${summary.deskCount} Bearish`;
+  }
+  return `${summary.neutral}/${summary.deskCount} Neutral`;
+}
+
+function resolveComparePeer(
+  ticker: string,
+  activeMarketSummaries: TickerPulseSummary[],
+  activeMarket: MarketId,
+): string {
+  const sym = ticker.trim().toUpperCase();
+  const others = activeMarketSummaries.filter((s) => s.ticker !== sym);
+  if (others.length > 0) {
+    const idx = activeMarketSummaries.findIndex((s) => s.ticker === sym);
+    if (idx >= 0) {
+      const next =
+        activeMarketSummaries[(idx + 1) % activeMarketSummaries.length];
+      if (next && next.ticker !== sym) return next.ticker;
+    }
+    return others[0].ticker;
+  }
+  const crossFlagship = activeMarket === "us" ? "0700.HK" : "NVDA";
+  if (crossFlagship !== sym) return crossFlagship;
+  return activeMarket === "us" ? "MSFT" : "9988.HK";
+}
+
+function CrossMarketExecutiveDigest({
+  allSummaries,
+  usSummaries,
+  hkSummaries,
+  market,
+  onSwitchMarket,
+}: {
+  allSummaries: TickerPulseSummary[];
+  usSummaries: TickerPulseSummary[];
+  hkSummaries: TickerPulseSummary[];
+  market: MarketId;
+  onSwitchMarket: (nextMarket: MarketId) => void;
+}) {
+  const topConsensus = useMemo(
+    () => selectStrongestConsensus(allSummaries),
+    [allSummaries],
+  );
+  const highestTension = useMemo(
+    () => selectHighestDebateTension(allSummaries),
+    [allSummaries],
+  );
+  const usBreadth = useMemo(
+    () => computeMarketBreadth(usSummaries),
+    [usSummaries],
+  );
+  const hkBreadth = useMemo(
+    () => computeMarketBreadth(hkSummaries),
+    [hkSummaries],
+  );
+
+  if (allSummaries.length === 0) return null;
+
+  const consensusMarket = topConsensus
+    ? marketForTicker(topConsensus.ticker)
+    : null;
+  const consensusDisplayName = topConsensus
+    ? displayNameForTicker(topConsensus.ticker)
+    : null;
+  const consensusAgreement = topConsensus
+    ? formatConsensusAgreement(topConsensus)
+    : "";
+
+  const tensionMarket = highestTension
+    ? marketForTicker(highestTension.ticker)
+    : null;
+  const tensionDisplayName = highestTension
+    ? displayNameForTicker(highestTension.ticker)
+    : null;
+  const tensionDirectionalTotal = highestTension
+    ? highestTension.bullish + highestTension.bearish
+    : 0;
+  const tensionBullPct =
+    highestTension && tensionDirectionalTotal > 0
+      ? (highestTension.bullish / tensionDirectionalTotal) * 100
+      : 50;
+  const tensionBearPct =
+    highestTension && tensionDirectionalTotal > 0
+      ? (highestTension.bearish / tensionDirectionalTotal) * 100
+      : 50;
+
+  const nextMarket: MarketId = market === "us" ? "hk" : "us";
+
+  return (
+    <section
+      aria-label="Cross-Market Executive Digest"
+      className="min-w-0 space-y-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="inline-block size-2 shrink-0 rounded-full"
+            style={{ background: "var(--al-gold)" }}
+            aria-hidden
+          />
+          <span className="al-eyebrow truncate">
+            Cross-Market Morning Brief · Executive Digest
+          </span>
+        </div>
+        <span className="shrink-0 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
+          {usBreadth.total} US · {hkBreadth.total} HKEX covered
+        </span>
+      </div>
+
+      <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3">
+        {/* Card 1: Strongest Consensus Call */}
+        {topConsensus ? (
+          <Link
+            href={`/tickers?ticker=${encodeURIComponent(topConsensus.ticker)}`}
+            onClick={() => {
+              if (consensusMarket && consensusMarket !== market) {
+                onSwitchMarket(consensusMarket);
+              }
+            }}
+            aria-label={`Strongest Consensus Call: ${topConsensus.ticker} ${consensusAgreement}`}
+            className="al-glass al-card-interactive group relative flex min-w-0 flex-col justify-between overflow-hidden p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+          >
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+              style={{
+                background: SIGNAL_ACCENT_COLOR[topConsensus.consensusSignal],
+              }}
+            />
+
+            <div className="min-w-0 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Award
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  <span className="al-eyebrow truncate">
+                    Strongest Consensus
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="rounded-full border border-[var(--al-outline)] bg-background/60 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                    {consensusMarket === "hk" ? "HKEX" : "US"}
+                  </span>
+                  <ArrowUpRight
+                    className="size-3.5 opacity-55 transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:opacity-100"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-mono text-lg font-extrabold leading-tight tracking-tight text-[var(--al-on-surface)]">
+                    {topConsensus.ticker}
+                  </div>
+                  {consensusDisplayName ? (
+                    <div
+                      title={consensusDisplayName}
+                      className="mt-0.5 truncate text-xs font-medium text-[var(--al-on-surface-muted)]"
+                    >
+                      {consensusDisplayName}
+                    </div>
+                  ) : null}
+                </div>
+                <Pill
+                  variant={SIGNAL_VARIANT[topConsensus.consensusSignal]}
+                  className="shrink-0 uppercase tracking-wider"
+                >
+                  {topConsensus.consensusSignal}
+                </Pill>
+              </div>
+
+              <div className="space-y-1.5">
+                <VoteSplitBar
+                  bullish={topConsensus.bullish}
+                  neutral={topConsensus.neutral}
+                  bearish={topConsensus.bearish}
+                  heightClass="h-1.5"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs tabular-nums">
+                  <span
+                    className="font-bold"
+                    style={{
+                      color:
+                        topConsensus.consensusSignal === "BULLISH"
+                          ? "var(--al-green-fg)"
+                          : topConsensus.consensusSignal === "BEARISH"
+                            ? "var(--al-red-fg)"
+                            : "var(--al-amber-fg)",
+                    }}
+                  >
+                    {consensusAgreement}
+                  </span>
+                  <span className="font-semibold text-[var(--al-on-surface)]">
+                    {topConsensus.avgConviction != null
+                      ? `${topConsensus.avgConviction.toFixed(1)}/5 conv`
+                      : topConsensus.avgEvidencePct != null
+                        ? `${topConsensus.avgEvidencePct}% evid.`
+                        : `${topConsensus.deskCount} desks`}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-3 flex items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+              <span
+                className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold"
+                style={{ color: "var(--al-gold)" }}
+              >
+                Open Desk →
+              </span>
+              {consensusMarket && consensusMarket !== market ? (
+                <span className="truncate text-[10px] font-medium text-[var(--al-on-surface-muted)]">
+                  Switches to {consensusMarket === "hk" ? "HKEX" : "US"}
+                </span>
+              ) : topConsensus.avgEvidencePct != null ? (
+                <span className="shrink-0 text-[10px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
+                  {topConsensus.avgEvidencePct}% avg evid.
+                </span>
+              ) : null}
+            </div>
+          </Link>
+        ) : null}
+
+        {/* Card 2: Highest Debate Tension */}
+        {highestTension ? (
+          <Link
+            href={`/tickers?ticker=${encodeURIComponent(highestTension.ticker)}`}
+            onClick={() => {
+              if (tensionMarket && tensionMarket !== market) {
+                onSwitchMarket(tensionMarket);
+              }
+            }}
+            aria-label={`Highest Debate Tension: ${highestTension.ticker} ${highestTension.bullish} Bull vs ${highestTension.bearish} Bear`}
+            className="al-glass al-card-interactive group relative flex min-w-0 flex-col justify-between overflow-hidden p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+          >
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+              style={{
+                background:
+                  "linear-gradient(90deg, var(--al-bullish) 0%, var(--al-bullish) 48%, var(--al-bearish) 52%, var(--al-bearish) 100%)",
+              }}
+            />
+
+            <div className="min-w-0 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Flame
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-amber-bold)" }}
+                    aria-hidden
+                  />
+                  <span className="al-eyebrow truncate">
+                    Highest Debate Tension
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="rounded-full border border-[var(--al-outline)] bg-background/60 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                    {tensionMarket === "hk" ? "HKEX" : "US"}
+                  </span>
+                  <ArrowUpRight
+                    className="size-3.5 opacity-55 transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:opacity-100"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-mono text-lg font-extrabold leading-tight tracking-tight text-[var(--al-on-surface)]">
+                    {highestTension.ticker}
+                  </div>
+                  {tensionDisplayName ? (
+                    <div
+                      title={tensionDisplayName}
+                      className="mt-0.5 truncate text-xs font-medium text-[var(--al-on-surface-muted)]"
+                    >
+                      {tensionDisplayName}
+                    </div>
+                  ) : null}
+                </div>
+                <Pill
+                  variant="amber"
+                  className="shrink-0 uppercase tracking-wider"
+                >
+                  {highestTension.bullish === highestTension.bearish
+                    ? "Split Debate"
+                    : "Active Clash"}
+                </Pill>
+              </div>
+
+              <div className="space-y-1.5">
+                <div
+                  role="img"
+                  aria-label={`Bull versus Bear debate bar: ${highestTension.bullish} bullish versus ${highestTension.bearish} bearish`}
+                  className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+                >
+                  <span
+                    className="h-full rounded-l-full transition-all duration-300"
+                    style={{
+                      width: `${tensionBullPct}%`,
+                      background: "var(--al-bullish)",
+                    }}
+                  />
+                  <span
+                    className="h-full rounded-r-full transition-all duration-300"
+                    style={{
+                      width: `${tensionBearPct}%`,
+                      background: "var(--al-bearish)",
+                    }}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs tabular-nums">
+                  <span className="font-bold text-[var(--al-on-surface)]">
+                    {highestTension.bullish} Bull vs {highestTension.bearish}{" "}
+                    Bear
+                  </span>
+                  <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                    {highestTension.neutral > 0
+                      ? `+${highestTension.neutral} Hold`
+                      : `${highestTension.deskCount} desks`}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-3 flex items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+              <span
+                className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold"
+                style={{ color: "var(--al-gold)" }}
+              >
+                Inspect Debate →
+              </span>
+              {tensionMarket && tensionMarket !== market ? (
+                <span className="truncate text-[10px] font-medium text-[var(--al-on-surface-muted)]">
+                  Switches to {tensionMarket === "hk" ? "HKEX" : "US"}
+                </span>
+              ) : (
+                <span className="shrink-0 text-[10px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
+                  Bull vs Bear clash
+                </span>
+              )}
+            </div>
+          </Link>
+        ) : (
+          <div className="al-glass relative flex min-w-0 flex-col justify-between overflow-hidden p-4">
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+              style={{ background: "var(--al-outline)" }}
+            />
+            <div className="min-w-0 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Flame
+                    className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
+                    aria-hidden
+                  />
+                  <span className="al-eyebrow truncate">
+                    Highest Debate Tension
+                  </span>
+                </div>
+                <Pill variant="gray" className="shrink-0">
+                  aligned
+                </Pill>
+              </div>
+              <div className="text-sm font-bold text-[var(--al-on-surface)]">
+                No Bull vs Bear split
+              </div>
+              <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                Covered tickers currently share a unified directional stance
+                across specialist desks.
+              </p>
+            </div>
+            <div className="mt-3 border-t border-border/60 pt-2.5">
+              <Link
+                href="/tickers"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold hover:underline"
+                style={{ color: "var(--al-gold)" }}
+              >
+                Open Decision Desk →
+              </Link>
+            </div>
+          </div>
+        )}
+
+        {/* Card 3: Cross-Market Breadth Pulse (US vs HKEX) */}
+        <div className="al-glass relative flex min-w-0 flex-col justify-between overflow-hidden p-4">
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+            style={{
+              background:
+                "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+            }}
+          />
+
+          <div className="min-w-0 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Globe
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden
+                />
+                <span className="al-eyebrow truncate">
+                  Cross-Market Breadth
+                </span>
+              </div>
+              <span
+                className="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider"
+                style={{
+                  borderColor:
+                    "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
+                  background:
+                    "color-mix(in srgb, var(--al-gold) 10%, transparent)",
+                  color: "var(--al-gold)",
+                }}
+              >
+                {market === "hk" ? "HKEX Active" : "US Active"}
+              </span>
+            </div>
+
+            <div className="grid min-w-0 grid-cols-2 gap-2">
+              {/* US Breadth */}
+              <div
+                className={cn(
+                  "min-w-0 space-y-1.5 rounded-xl border px-2.5 py-2 transition-colors",
+                  market === "us"
+                    ? "border-[var(--al-gold)]/55 bg-[var(--al-surface-elevated)]"
+                    : "border-[var(--al-outline)]/80 bg-background/50",
+                )}
+              >
+                <div className="text-[11px] font-bold leading-snug tabular-nums text-[var(--al-on-surface)]">
+                  US · {usBreadth.bullish}/{usBreadth.total} Bullish
+                </div>
+                <VoteSplitBar
+                  bullish={usBreadth.bullish}
+                  neutral={usBreadth.neutral}
+                  bearish={usBreadth.bearish}
+                  heightClass="h-1.5"
+                />
+                <div className="truncate text-[10px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
+                  {usBreadth.total > 0
+                    ? `${usBreadth.bullishPct}% bull · ${usBreadth.total} covered`
+                    : "No US signals"}
+                </div>
+              </div>
+
+              {/* HKEX Breadth */}
+              <div
+                className={cn(
+                  "min-w-0 space-y-1.5 rounded-xl border px-2.5 py-2 transition-colors",
+                  market === "hk"
+                    ? "border-[var(--al-gold)]/55 bg-[var(--al-surface-elevated)]"
+                    : "border-[var(--al-outline)]/80 bg-background/50",
+                )}
+              >
+                <div className="text-[11px] font-bold leading-snug tabular-nums text-[var(--al-on-surface)]">
+                  HKEX · {hkBreadth.bullish}/{hkBreadth.total} Bullish
+                </div>
+                <VoteSplitBar
+                  bullish={hkBreadth.bullish}
+                  neutral={hkBreadth.neutral}
+                  bearish={hkBreadth.bearish}
+                  heightClass="h-1.5"
+                />
+                <div className="truncate text-[10px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
+                  {hkBreadth.total > 0
+                    ? `${hkBreadth.bullishPct}% bull · ${hkBreadth.total} covered`
+                    : "No HKEX signals"}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+            <span className="truncate text-[10px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
+              US vs HKEX pulse
+            </span>
+            <button
+              type="button"
+              onClick={() => onSwitchMarket(nextMarket)}
+              className="al-chip-btn shrink-0 whitespace-nowrap border-[var(--al-gold)]/45 px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface)] hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            >
+              {market === "us" ? "Switch to HK →" : "Switch to US →"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function PulseTile({
   summary,
+  comparePeer,
   selected,
   onSelect,
 }: {
   summary: TickerPulseSummary;
+  comparePeer: string;
   selected: boolean;
   onSelect: () => void;
 }) {
@@ -572,18 +1186,20 @@ function PulseTile({
   const showHorizons = hasHorizonData(summary.horizons);
 
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-pressed={selected}
+    <div
       className={cn(
-        "group relative flex w-full min-w-0 cursor-pointer flex-col justify-between rounded-2xl border p-3.5 text-left transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+        "group relative flex w-full min-w-0 flex-col justify-between rounded-2xl border p-3.5 text-left transition-all duration-150",
         selected
           ? "border-[var(--al-gold)] bg-[var(--al-surface-elevated)] ring-2 ring-[var(--al-gold)]/35 shadow-[var(--al-shadow-gold)]"
           : "border-[var(--al-outline)] bg-[var(--al-surface-card)] hover:-translate-y-0.5 hover:border-[var(--al-gold)]/50 hover:shadow-[var(--al-shadow-glass)]",
       )}
     >
-      <div className="w-full min-w-0">
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-pressed={selected}
+        className="w-full min-w-0 flex-1 cursor-pointer rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+      >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -634,34 +1250,55 @@ function PulseTile({
         <p className="mt-2 line-clamp-1 text-xs leading-5 text-[var(--al-on-surface-muted)]">
           {summary.thesisPreview || "Verified desk signal ready to inspect."}
         </p>
-      </div>
 
-      <div className="mt-2.5 flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-border/60 pt-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <ConvictionPips
-            conviction={summary.avgConviction}
-            stated={summary.avgConviction != null}
-            signal={summary.consensusSignal}
-            size="sm"
-            showLabel={false}
-          />
-          {showHorizons ? (
-            <>
-              <span className="h-3 w-px shrink-0 bg-border/80" aria-hidden />
-              <HorizonBadges horizons={summary.horizons} />
-            </>
-          ) : null}
+        <div className="mt-2.5 flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <ConvictionPips
+              conviction={summary.avgConviction}
+              stated={summary.avgConviction != null}
+              signal={summary.consensusSignal}
+              size="sm"
+              showLabel={false}
+            />
+            {showHorizons ? (
+              <>
+                <span className="h-3 w-px shrink-0 bg-border/80" aria-hidden />
+                <HorizonBadges horizons={summary.horizons} />
+              </>
+            ) : null}
+          </div>
+          <span
+            className="shrink-0 whitespace-nowrap text-[10px] font-semibold uppercase tracking-wider transition-colors"
+            style={{
+              color: selected ? "var(--al-gold)" : "var(--al-on-surface-muted)",
+            }}
+          >
+            {selected ? "Inspecting" : `${summary.deskCount} ${summary.deskCount === 1 ? "desk" : "desks"}`}
+          </span>
         </div>
-        <span
-          className="shrink-0 whitespace-nowrap text-[10px] font-semibold uppercase tracking-wider transition-colors"
-          style={{
-            color: selected ? "var(--al-gold)" : "var(--al-on-surface-muted)",
-          }}
+      </button>
+
+      {/* Quick Action Footer: Open Desk & One-Click Compare */}
+      <div className="mt-2.5 flex w-full min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-border/60 pt-2">
+        <Link
+          href={`/tickers?ticker=${encodeURIComponent(summary.ticker)}`}
+          aria-label={`Open Desk for ${summary.ticker}`}
+          className="inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded text-[11px] font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+          style={{ color: "var(--al-gold)" }}
         >
-          {selected ? "Inspecting" : `${summary.deskCount} ${summary.deskCount === 1 ? "desk" : "desks"}`}
-        </span>
+          Open Desk →
+        </Link>
+        <Link
+          href={`/tickers?ticker=${encodeURIComponent(summary.ticker)}&compare=${encodeURIComponent(comparePeer)}`}
+          aria-label={`Compare ${summary.ticker} with ${comparePeer}`}
+          title={`Compare ${summary.ticker} vs ${comparePeer}`}
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-background/60 px-2 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-background/40"
+        >
+          <Scale className="size-3 shrink-0" aria-hidden />
+          <span>Compare</span>
+        </Link>
       </div>
-    </button>
+    </div>
   );
 }
 
@@ -948,16 +1585,42 @@ export default function HomePage() {
   });
 
   const signalsQuery = useQuery({
-    queryKey: ["landing", "signals", market],
-    queryFn: () => fetchSignals({ market, page: 1, page_size: 24 }),
+    queryKey: ["landing", "signals", "all"],
+    queryFn: () => fetchSignals({ page: 1, page_size: 80 }),
     retry: false,
     staleTime: 60_000,
   });
 
-  const groupedByTicker = useMemo(
+  const allGroupedByTicker = useMemo(
     () => buildTickerPulseMap(signalsQuery.data?.items),
     [signalsQuery.data?.items],
   );
+
+  const { usSummaries, hkSummaries, allSummaries } = useMemo(() => {
+    const us: TickerPulseSummary[] = [];
+    const hk: TickerPulseSummary[] = [];
+    for (const summary of allGroupedByTicker.values()) {
+      if (marketForTicker(summary.ticker) === "hk") {
+        hk.push(summary);
+      } else {
+        us.push(summary);
+      }
+    }
+    return {
+      usSummaries: us,
+      hkSummaries: hk,
+      allSummaries: [...us, ...hk],
+    };
+  }, [allGroupedByTicker]);
+
+  const groupedByTicker = useMemo(() => {
+    const map = new Map<string, TickerPulseSummary>();
+    const activeList = market === "hk" ? hkSummaries : usSummaries;
+    for (const summary of activeList) {
+      map.set(summary.ticker, summary);
+    }
+    return map;
+  }, [market, usSummaries, hkSummaries]);
 
   const pulseSummaries = useMemo(() => {
     const starterOrder = STARTER_TICKERS[market];
@@ -970,7 +1633,7 @@ export default function HomePage() {
       if (rankA != null && rankB != null) return rankA - rankB;
       if (rankA != null) return -1;
       if (rankB != null) return 1;
-      return 0;
+      return a.ticker.localeCompare(b.ticker);
     });
   }, [groupedByTicker, market]);
   const visiblePulseSummaries = pulseSummaries.slice(0, 8);
@@ -1111,6 +1774,17 @@ export default function HomePage() {
         </div>
       </section>
 
+      {/* 3-Card Cross-Market Morning Brief Executive Digest */}
+      {!signalsQuery.isLoading && allSummaries.length > 0 ? (
+        <CrossMarketExecutiveDigest
+          allSummaries={allSummaries}
+          usSummaries={usSummaries}
+          hkSummaries={hkSummaries}
+          market={market}
+          onSwitchMarket={setMarket}
+        />
+      ) : null}
+
       {/* Interactive Live Market Pulse Strip */}
       <section aria-label={`Live Market Pulse for ${marketBadgeLabel}`} className="space-y-3.5">
         <div className="flex flex-wrap items-end justify-between gap-3">
@@ -1167,6 +1841,11 @@ export default function HomePage() {
               <PulseTile
                 key={summary.ticker}
                 summary={summary}
+                comparePeer={resolveComparePeer(
+                  summary.ticker,
+                  pulseSummaries,
+                  market,
+                )}
                 selected={summary.ticker === activeTicker}
                 onSelect={() =>
                   setSelection({ market, ticker: summary.ticker })

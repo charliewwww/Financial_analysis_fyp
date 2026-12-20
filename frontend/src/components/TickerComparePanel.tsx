@@ -42,6 +42,7 @@ export interface TickerComparePanelProps {
   primaryCards: SignalCard[];
   agents: AgentSummary[];
   initialPeerTicker?: string;
+  onPeerChange?: (peerTicker: string) => void;
   onSwapPrimary: (peerTicker: string) => void;
   onSelectPrimary?: (nextTicker: string) => void;
   onClose: () => void;
@@ -608,8 +609,8 @@ function CompareColumnCard({
         </div>
       ) : (
         <>
-          {/* Compact Gauge + Posture + Avg Conviction + Avg Evidence */}
-          <div className="flex flex-wrap items-center gap-3">
+          {/* Compact Gauge + Posture + Conviction + Evidence */}
+          <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
             <SignalCompassGauge
               signal={metrics.posture}
               conviction={metrics.avgConviction}
@@ -620,7 +621,7 @@ function CompareColumnCard({
                   : undefined
               }
               compact
-              className="shrink-0"
+              className="shrink-0 self-center sm:self-auto"
             />
 
             <div className="min-w-0 flex-1 space-y-2">
@@ -636,9 +637,9 @@ function CompareColumnCard({
               </div>
 
               <div className="grid grid-cols-2 gap-2">
-                <div className="rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1.5">
+                <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1.5">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                    Avg Conviction
+                    Conviction
                   </div>
                   <div className="tabular-nums mt-0.5 font-mono text-sm font-extrabold text-[var(--al-on-surface)]">
                     {metrics.avgConviction != null
@@ -646,9 +647,9 @@ function CompareColumnCard({
                       : "—/5"}
                   </div>
                 </div>
-                <div className="rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1.5">
+                <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1.5">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                    Avg Evidence
+                    Evidence
                   </div>
                   <div className="tabular-nums mt-0.5 font-mono text-sm font-extrabold text-[var(--al-on-surface)]">
                     {metrics.avgEvidenceScore != null
@@ -823,6 +824,7 @@ export function TickerComparePanel({
   primaryCards,
   agents,
   initialPeerTicker,
+  onPeerChange,
   onSwapPrimary,
   onSelectPrimary,
   onClose,
@@ -864,6 +866,7 @@ export function TickerComparePanel({
     if (!next || next === normalizedPrimary) return;
     setManualPeerState({ seed: selectionSeed, peer: next });
     setCustomPeerDraft("");
+    onPeerChange?.(next);
   }
 
   function handleCustomPeerSubmit(event: FormEvent<HTMLFormElement>) {
@@ -948,7 +951,7 @@ export function TickerComparePanel({
             title={`Make ${peerTicker} the primary desk ticker`}
           >
             <ArrowLeftRight data-icon="inline-start" className="size-3.5" aria-hidden />
-            Swap ⇄
+            Swap
           </Button>
           <button
             type="button"

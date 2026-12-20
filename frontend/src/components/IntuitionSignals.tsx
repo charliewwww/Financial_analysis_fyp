@@ -1,5 +1,15 @@
+"use client";
+
 import * as React from "react";
-import { AlertCircle, CheckCircle2, ShieldAlert, TrendingUp } from "lucide-react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Crosshair,
+  RotateCcw,
+  Scale,
+  ShieldAlert,
+  TrendingUp,
+} from "lucide-react";
 
 import { stripCitationTags } from "@/lib/citations";
 import { cn } from "@/lib/utils";
@@ -694,11 +704,112 @@ function formatSignedPct(pct: number): string {
   return `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
 }
 
+type EntryScenarioMode = "spot" | "sma20" | "sma50" | "custom";
+
+interface EntryScenarioState {
+  seed: string;
+  mode: EntryScenarioMode;
+  customDraft: string;
+}
+
+interface RiskRewardMetrics {
+  entryPrice: number;
+  stopPrice: number;
+  stopLabel: string;
+  resistancePrice: number;
+  upsidePct: number;
+  downsidePct: number;
+  rrRatio: number | null;
+  status: "valid" | "below_stop" | "above_resistance";
+}
+
+function computeRiskReward(
+  entryPrice: number,
+  stopPrice: number,
+  stopLabel: string,
+  resistancePrice: number,
+): RiskRewardMetrics {
+  const upsidePct = ((resistancePrice - entryPrice) / entryPrice) * 100;
+  const downsidePct = ((entryPrice - stopPrice) / entryPrice) * 100;
+  if (entryPrice <= stopPrice) {
+    return {
+      entryPrice,
+      stopPrice,
+      stopLabel,
+      resistancePrice,
+      upsidePct,
+      downsidePct,
+      rrRatio: null,
+      status: "below_stop",
+    };
+  }
+  if (entryPrice >= resistancePrice) {
+    return {
+      entryPrice,
+      stopPrice,
+      stopLabel,
+      resistancePrice,
+      upsidePct,
+      downsidePct,
+      rrRatio: null,
+      status: "above_resistance",
+    };
+  }
+  return {
+    entryPrice,
+    stopPrice,
+    stopLabel,
+    resistancePrice,
+    upsidePct,
+    downsidePct,
+    rrRatio: downsidePct > 0 ? upsidePct / downsidePct : null,
+    status: "valid",
+  };
+}
+
+function rrPillStyle(rrRatio: number): React.CSSProperties {
+  if (rrRatio >= 2.0) {
+    return {
+      backgroundColor: "var(--al-green-bg)",
+      color: "var(--al-green-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+    };
+  }
+  if (rrRatio >= 1.2) {
+    return {
+      backgroundColor: "var(--al-gold-container)",
+      color: "var(--al-amber-fg)",
+      borderColor: "color-mix(in srgb, var(--al-gold) 44%, transparent)",
+    };
+  }
+  return {
+    backgroundColor: "var(--al-red-bg)",
+    color: "var(--al-red-fg)",
+    borderColor: "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
+  };
+}
+
+function rrTier(rrRatio: number): "asymmetric" | "balanced" | "unfavorable" {
+  if (rrRatio >= 2.0) return "asymmetric";
+  if (rrRatio >= 1.2) return "balanced";
+  return "unfavorable";
+}
+
+function sanitizeCustomPriceDraft(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === "") return "";
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return "";
+  if (parsed < 0) return "0.01";
+  return raw;
+}
+
 /**
  * PriceLevelRuler — Spatial institutional price-level geometry ruler mapping
  * Spot, 20d SMA, 50d SMA, Support, Resistance, and Invalidation/Stop along a
- * single proportional scale with risk/trend zones, optional 52-week range
- * context, and a mobile-safe legend strip.
+ * single proportional scale with risk/trend zones, live R:R asymmetry & entry
+ * scenario simulation, optional 52-week range context, and a mobile-safe
+ * legend strip.
  */
 export function PriceLevelRuler({
   ticker,
@@ -714,9 +825,12 @@ export function PriceLevelRuler({
   signal,
   className,
 }: PriceLevelRulerProps) {
+  const cleanTicker = ticker.trim() || "—";
+  const scenarioSeed = `${cleanTicker.toUpperCase()}:${isPositiveFinite(spotPrice) ? spotPrice : ""}`;
+  const [scenarioState, setScenarioState] = React.useState<EntryScenarioState | null>(null);
+
   if (!isPositiveFinite(spotPrice)) return null;
 
-  const cleanTicker = ticker.trim() || "—";
   const isHkd =
     (currency ?? "").trim().toUpperCase() === "HKD" ||
     cleanTicker.toUpperCase().endsWith(".HK");
@@ -811,6 +925,149 @@ export function PriceLevelRuler({
   const resistanceEntry = levels.find((item) => item.id === "resistance");
   const invalidationEntry = levels.find((item) => item.id === "invalidation");
 
+  // Risk-Reward & Entry Scenario Simulator derivations
+  const stopAnchor = invalidationEntry ?? supportEntry ?? null;
+  const stopAnchorLabel = invalidationEntry ? "Invalidation/Stop" : "Support/Stop";
+  const hasEntrySimulator =
+    hasTacticalRuler &&
+    resistanceEntry != null &&
+    stopAnchor != null &&
+    resistanceEntry.value > stopAnchor.value;
+
+  const canSimulateSma20 =
+    hasEntrySimulator &&
+    sma20Entry != null &&
+    sma20Entry.value < spotPrice &&
+    sma20Entry.value > stopAnchor.value;
+
+  const canSimulateSma50 =
+    hasEntrySimulator &&
+    sma50Entry != null &&
+    sma50Entry.value < spotPrice &&
+    sma50Entry.value > stopAnchor.value;
+
+  const activeSeededState =
+    scenarioState && scenarioState.seed === scenarioSeed ? scenarioState : null;
+  const rawMode: EntryScenarioMode = activeSeededState?.mode ?? "spot";
+  const activeScenario: EntryScenarioMode =
+    !hasEntrySimulator
+      ? "spot"
+      : rawMode === "sma20" && !canSimulateSma20
+        ? "spot"
+        : rawMode === "sma50" && !canSimulateSma50
+          ? "spot"
+          : rawMode;
+
+  const customDraft =
+    activeSeededState?.customDraft ?? spotPrice.toFixed(2);
+  const maxCustomPrice = Math.max(
+    spotPrice * 100,
+    (resistanceEntry?.value ?? spotPrice) * 100,
+    1_000_000,
+  );
+  const parsedCustomValue = Number.parseFloat(customDraft);
+  const customEntryPrice =
+    customDraft.trim() === "" || !Number.isFinite(parsedCustomValue)
+      ? null
+      : parsedCustomValue <= 0
+        ? 0.01
+        : Math.min(parsedCustomValue, maxCustomPrice);
+
+  const activeEntryPrice: number | null =
+    activeScenario === "spot"
+      ? spotPrice
+      : activeScenario === "sma20"
+        ? (sma20Entry?.value ?? spotPrice)
+        : activeScenario === "sma50"
+          ? (sma50Entry?.value ?? spotPrice)
+          : customEntryPrice;
+
+  const isSimulated = hasEntrySimulator && activeScenario !== "spot";
+
+  const spotRR =
+    hasEntrySimulator && resistanceEntry && stopAnchor
+      ? computeRiskReward(
+          spotPrice,
+          stopAnchor.value,
+          stopAnchor.label,
+          resistanceEntry.value,
+        )
+      : null;
+
+  const activeRR =
+    hasEntrySimulator && resistanceEntry && stopAnchor && activeEntryPrice != null
+      ? computeRiskReward(
+          activeEntryPrice,
+          stopAnchor.value,
+          stopAnchor.label,
+          resistanceEntry.value,
+        )
+      : null;
+
+  const selectScenario = (mode: EntryScenarioMode) => {
+    if (mode === "spot") {
+      setScenarioState({
+        seed: scenarioSeed,
+        mode: "spot",
+        customDraft: spotPrice.toFixed(2),
+      });
+      return;
+    }
+    if (mode === "custom") {
+      setScenarioState({
+        seed: scenarioSeed,
+        mode: "custom",
+        customDraft:
+          activeSeededState?.mode === "custom"
+            ? activeSeededState.customDraft
+            : spotPrice.toFixed(2),
+      });
+      return;
+    }
+    setScenarioState({
+      seed: scenarioSeed,
+      mode,
+      customDraft: activeSeededState?.customDraft ?? spotPrice.toFixed(2),
+    });
+  };
+
+  const handleCustomDraftChange = (raw: string) => {
+    const sanitized = sanitizeCustomPriceDraft(raw);
+    setScenarioState({
+      seed: scenarioSeed,
+      mode: "custom",
+      customDraft: sanitized,
+    });
+  };
+
+  const handleCustomDraftBlur = () => {
+    if (activeScenario !== "custom") return;
+    if (customEntryPrice == null) {
+      setScenarioState({
+        seed: scenarioSeed,
+        mode: "custom",
+        customDraft: spotPrice.toFixed(2),
+      });
+      return;
+    }
+    setScenarioState({
+      seed: scenarioSeed,
+      mode: "custom",
+      customDraft: customEntryPrice.toFixed(2),
+    });
+  };
+
+  const simulatedEntryPct =
+    isSimulated && activeEntryPrice != null ? toPct(activeEntryPrice) : null;
+  const simulatedEntryColor =
+    activeRR?.status === "below_stop"
+      ? "var(--al-bearish)"
+      : activeRR?.status === "above_resistance"
+        ? "var(--al-amber-bold)"
+        : activeRR?.rrRatio != null && activeRR.rrRatio >= 2.0
+          ? "var(--al-bullish)"
+          : "var(--al-sector-ai)";
+
   const vsSma50Pct = sma50Entry
     ? ((spotPrice - sma50Entry.value) / sma50Entry.value) * 100
     : null;
@@ -903,6 +1160,19 @@ export function PriceLevelRuler({
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+          {activeRR?.rrRatio != null ? (
+            <span
+              data-testid="price-ruler-rr-pill"
+              data-rr-tier={rrTier(activeRR.rrRatio)}
+              title={`Reward-to-risk ratio: +${activeRR.upsidePct.toFixed(1)}% upside to Resistance ÷ ${activeRR.downsidePct.toFixed(1)}% downside to ${stopAnchorLabel} (${formatCurrencyPrice(activeRR.stopPrice, currencyPrefix)})`}
+              className="inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold"
+              style={rrPillStyle(activeRR.rrRatio)}
+            >
+              <Scale className="size-3 shrink-0" aria-hidden="true" />
+              {`${activeRR.rrRatio.toFixed(1)}:1 R:R`}
+            </span>
+          ) : null}
+
           {vsSma50Pct != null ? (
             <span
               data-testid="price-ruler-sma50-pill"
@@ -1008,7 +1278,12 @@ export function PriceLevelRuler({
       {/* Spatial horizontal ruler track */}
       {hasTacticalRuler ? (
         <>
-          <div className="relative mt-4 mb-2 max-w-full overflow-hidden px-2 pt-2.5 pb-6">
+          <div
+            className={cn(
+              "relative mt-4 mb-2 max-w-full overflow-hidden px-2 pb-6",
+              isSimulated ? "pt-5" : "pt-2.5",
+            )}
+          >
             <div
               className="relative h-2.5 w-full rounded-full bg-[var(--al-bar-track)] ring-1 ring-inset ring-[var(--al-outline)]/70"
               role="presentation"
@@ -1129,6 +1404,39 @@ export function PriceLevelRuler({
                   }}
                 />
               </div>
+
+              {/* Distinct Simulated Entry marker pin (preserves real Spot gold diamond) */}
+              {simulatedEntryPct != null && activeEntryPrice != null ? (
+                <div
+                  data-level-marker="simulated-entry"
+                  data-testid="price-ruler-simulated-marker"
+                  title={`Simulated entry: ${formatCurrencyPrice(activeEntryPrice, currencyPrefix)}`}
+                  className="absolute top-1/2 z-[12] -translate-x-1/2 -translate-y-1/2"
+                  style={{ left: `${simulatedEntryPct.toFixed(2)}%` }}
+                >
+                  <span
+                    className={cn(
+                      "pointer-events-none absolute bottom-full mb-1 whitespace-nowrap text-[9px] font-extrabold uppercase tracking-wider",
+                      simulatedEntryPct <= 14
+                        ? "left-0"
+                        : simulatedEntryPct >= 86
+                          ? "right-0"
+                          : "left-1/2 -translate-x-1/2",
+                    )}
+                    style={{ color: simulatedEntryColor }}
+                  >
+                    Sim
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="block size-3.5 rounded-full border-2 border-[var(--al-surface-elevated)]"
+                    style={{
+                      backgroundColor: simulatedEntryColor,
+                      boxShadow: `0 0 0 2px color-mix(in srgb, ${simulatedEntryColor} 36%, transparent)`,
+                    }}
+                  />
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -1190,6 +1498,192 @@ export function PriceLevelRuler({
               );
             })}
           </div>
+
+          {/* Interactive Entry Scenario & R:R Simulator Bar */}
+          {hasEntrySimulator && resistanceEntry && stopAnchor ? (
+            <div
+              data-testid="price-ruler-entry-simulator"
+              className="al-surface-elevated mt-3 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3"
+            >
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <span className="al-eyebrow inline-flex items-center gap-1.5">
+                  <Crosshair className="size-3 shrink-0 text-[var(--al-gold)]" aria-hidden="true" />
+                  Entry scenario &amp; R:R simulator
+                </span>
+
+                <div
+                  role="group"
+                  aria-label="Entry scenario"
+                  className="flex min-w-0 flex-wrap items-center gap-1.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={activeScenario === "spot"}
+                    data-active={activeScenario === "spot"}
+                    onClick={() => selectScenario("spot")}
+                    title={isSimulated ? "Reset to Spot" : "Simulate entry at Spot"}
+                    className="al-chip-btn px-2.5 py-1 text-[11px]"
+                  >
+                    Spot
+                  </button>
+                  {canSimulateSma20 && sma20Entry ? (
+                    <button
+                      type="button"
+                      aria-pressed={activeScenario === "sma20"}
+                      data-active={activeScenario === "sma20"}
+                      onClick={() => selectScenario("sma20")}
+                      title={`Simulate pullback entry at 20d SMA (${formatCurrencyPrice(sma20Entry.value, currencyPrefix)})`}
+                      className="al-chip-btn px-2.5 py-1 text-[11px]"
+                    >
+                      20d SMA
+                    </button>
+                  ) : null}
+                  {canSimulateSma50 && sma50Entry ? (
+                    <button
+                      type="button"
+                      aria-pressed={activeScenario === "sma50"}
+                      data-active={activeScenario === "sma50"}
+                      onClick={() => selectScenario("sma50")}
+                      title={`Simulate pullback entry at 50d SMA (${formatCurrencyPrice(sma50Entry.value, currencyPrefix)})`}
+                      className="al-chip-btn px-2.5 py-1 text-[11px]"
+                    >
+                      50d SMA
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-pressed={activeScenario === "custom"}
+                    data-active={activeScenario === "custom"}
+                    onClick={() => selectScenario("custom")}
+                    title="Simulate custom entry price"
+                    className="al-chip-btn px-2.5 py-1 text-[11px]"
+                  >
+                    Custom
+                  </button>
+                </div>
+              </div>
+
+              {activeScenario === "custom" ? (
+                <div className="mt-2.5 flex min-w-0 flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+                    <span>Entry ({currencyPrefix})</span>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      min="0.01"
+                      aria-label="Custom entry price"
+                      value={customDraft}
+                      onChange={(event) => handleCustomDraftChange(event.target.value)}
+                      onBlur={handleCustomDraftBlur}
+                      className="h-8 w-28 min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 tabular-nums font-mono text-xs font-bold text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+                    />
+                  </label>
+                  <span className="text-[11px] text-[var(--al-on-surface-muted)]">
+                    Stop {formatCurrencyPrice(stopAnchor.value, currencyPrefix)} · Target{" "}
+                    {formatCurrencyPrice(resistanceEntry.value, currencyPrefix)}
+                  </span>
+                </div>
+              ) : null}
+
+              {/* Instant live R:R readout */}
+              <div className="mt-2.5 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/65 pt-2 text-xs">
+                {isSimulated ? (
+                  <>
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                      {activeRR && activeRR.status === "valid" && activeRR.rrRatio != null ? (
+                        <>
+                          <span
+                            data-testid="price-ruler-scenario-readout"
+                            className="min-w-0 tabular-nums font-mono text-[11px] font-semibold text-[var(--al-on-surface)]"
+                          >
+                            {`Entry ${formatCurrencyPrice(activeRR.entryPrice, currencyPrefix)} · Upside +${activeRR.upsidePct.toFixed(1)}% · Risk -${activeRR.downsidePct.toFixed(1)}% · ${activeRR.rrRatio.toFixed(1)}:1 R:R`}
+                          </span>
+                          <span
+                            data-testid="price-ruler-scenario-badge"
+                            className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                            style={rrPillStyle(activeRR.rrRatio)}
+                          >
+                            {activeRR.rrRatio >= 2.0
+                              ? "Asymmetric setup"
+                              : activeRR.rrRatio >= 1.2
+                                ? "Balanced R:R"
+                                : "Tight R:R"}
+                          </span>
+                        </>
+                      ) : activeRR && activeRR.status === "below_stop" ? (
+                        <>
+                          <span
+                            data-testid="price-ruler-scenario-readout"
+                            className="min-w-0 tabular-nums font-mono text-[11px] font-semibold text-[var(--al-on-surface)]"
+                          >
+                            {`Entry ${formatCurrencyPrice(activeRR.entryPrice, currencyPrefix)} is at or below ${stopAnchor.label} (${formatCurrencyPrice(stopAnchor.value, currencyPrefix)})`}
+                          </span>
+                          <span
+                            data-testid="price-ruler-scenario-badge"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                            style={{
+                              backgroundColor: "var(--al-red-bg)",
+                              color: "var(--al-red-fg)",
+                              borderColor:
+                                "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
+                            }}
+                          >
+                            <ShieldAlert className="size-3 shrink-0" aria-hidden="true" />
+                            Below stop
+                          </span>
+                        </>
+                      ) : activeRR && activeRR.status === "above_resistance" ? (
+                        <>
+                          <span
+                            data-testid="price-ruler-scenario-readout"
+                            className="min-w-0 tabular-nums font-mono text-[11px] font-semibold text-[var(--al-on-surface)]"
+                          >
+                            {`Entry ${formatCurrencyPrice(activeRR.entryPrice, currencyPrefix)} is at or above Resistance (${formatCurrencyPrice(resistanceEntry.value, currencyPrefix)})`}
+                          </span>
+                          <span
+                            data-testid="price-ruler-scenario-badge"
+                            className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                            style={{
+                              backgroundColor: "var(--al-amber-bg)",
+                              color: "var(--al-amber-fg)",
+                              borderColor:
+                                "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
+                            }}
+                          >
+                            Above target
+                          </span>
+                        </>
+                      ) : (
+                        <span
+                          data-testid="price-ruler-scenario-readout"
+                          className="text-[11px] text-[var(--al-on-surface-muted)]"
+                        >
+                          Enter a positive entry price to calculate R:R asymmetry.
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => selectScenario("spot")}
+                      title="Reset to Spot"
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    >
+                      <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
+                      Reset
+                    </button>
+                  </>
+                ) : (
+                  <p className="min-w-0 text-[11px] leading-5 text-[var(--al-on-surface-muted)]">
+                    {spotRR?.rrRatio != null
+                      ? `Spot baseline: +${spotRR.upsidePct.toFixed(1)}% upside to Resistance vs -${spotRR.downsidePct.toFixed(1)}% risk to ${stopAnchor.label}. Pick a pullback or custom price to test R:R asymmetry.`
+                      : `Select a pullback level or enter a custom price between ${stopAnchor.label} and Resistance to simulate R:R asymmetry.`}
+                  </p>
+                )}
+              </div>
+            </div>
+          ) : null}
         </>
       ) : null}
 

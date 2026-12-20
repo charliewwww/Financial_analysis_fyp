@@ -1,12 +1,23 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LineChart } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { Filter, LineChart, RotateCcw, X } from "lucide-react";
 
-import { fetchPerformance, resolveOutcomes, type PerformanceBreakdown, type PerformanceCall } from "@/lib/api";
-import { useMarket } from "@/lib/market-context";
+import {
+  fetchPerformance,
+  resolveOutcomes,
+  type PerformanceBreakdown,
+  type PerformanceCall,
+  type PerformanceReport,
+} from "@/lib/api";
+import { useMarket, type MarketId } from "@/lib/market-context";
 import { ErrorState } from "@/components/StateMessage";
 import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
 import { HubSubNav } from "@/components/HubSubNav";
@@ -20,15 +31,63 @@ import {
 import { PERFORMANCE_SUB_NAV } from "@/lib/hub-nav";
 import { Skeleton } from "@/components/ui/skeleton";
 
+type PerformanceReportWithHorizon = PerformanceReport & {
+  by_horizon?: PerformanceBreakdown[];
+};
+
+const TICKER_COMPANY_LABELS: Record<string, string> = {
+  // US core equities
+  NVDA: "NVIDIA",
+  MSFT: "Microsoft",
+  LLY: "Eli Lilly",
+  AAPL: "Apple",
+  TSLA: "Tesla",
+  AMZN: "Amazon",
+  GOOGL: "Alphabet",
+  META: "Meta",
+  AMD: "AMD",
+  TSM: "TSMC",
+  AVGO: "Broadcom",
+  SMCI: "Super Micro",
+  CEG: "Constellation Energy",
+  VST: "Vistra",
+  ANET: "Arista Networks",
+  COHR: "Coherent",
+  LITE: "Lumentum",
+  CIEN: "Ciena",
+  RKLB: "Rocket Lab",
+  ASTS: "AST SpaceMobile",
+  LMT: "Lockheed Martin",
+  NOC: "Northrop Grumman",
+  BA: "Boeing",
+  // HKEX bilingual labels
+  "0700.HK": "Tencent 騰訊",
+  "9988.HK": "Alibaba 阿里巴巴",
+  "1299.HK": "AIA 友邦",
+  "0005.HK": "HSBC 滙豐",
+  "3690.HK": "Meituan 美團",
+  "1810.HK": "Xiaomi 小米",
+  "9618.HK": "JD.com 京東",
+  "0981.HK": "SMIC 中芯國際",
+  "1211.HK": "BYD 比亞迪",
+  "9888.HK": "Baidu 百度",
+  "0388.HK": "HKEX 港交所",
+  "0941.HK": "China Mobile 中移動",
+  "2318.HK": "Ping An 中國平安",
+  "9999.HK": "NetEase 網易",
+  "2020.HK": "ANTA 安踏",
+};
+
 function pct(value: number | null | undefined, digits = 1): string {
-  if (value == null || Number.isNaN(value)) return "—";
+  if (value == null || !Number.isFinite(value)) return "—";
   return `${(value * 100).toFixed(digits)}%`;
 }
 
 function points(value: number | null | undefined, digits = 2): string {
-  if (value == null || Number.isNaN(value)) return "—";
-  const sign = value > 0 ? "+" : "";
-  return `${sign}${value.toFixed(digits)}%`;
+  if (value == null || !Number.isFinite(value)) return "—";
+  const rounded = Number(value.toFixed(digits));
+  const sign = rounded > 0 ? "+" : "";
+  return `${sign}${rounded.toFixed(digits)}%`;
 }
 
 function hitRateBarColor(hitRate: number | null | undefined): string {
@@ -38,22 +97,236 @@ function hitRateBarColor(hitRate: number | null | undefined): string {
   return "var(--al-bearish)";
 }
 
-function BreakdownTable({ title, rows }: { title: string; rows: PerformanceBreakdown[] }) {
+function signedReturnColor(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value) || Number(value.toFixed(2)) === 0) {
+    return "var(--al-on-surface-muted)";
+  }
+  return value > 0 ? "var(--al-green-fg)" : "var(--al-red-fg)";
+}
+
+function normalizeHorizonKey(raw: string): "5" | "63" | "252" | null {
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return null;
+  if (cleaned === "5" || cleaned === "5d" || cleaned === "short" || /\b5d\b/.test(cleaned)) {
+    return "5";
+  }
+  if (
+    cleaned === "63" ||
+    cleaned === "63d" ||
+    cleaned === "medium" ||
+    /\b63d\b/.test(cleaned) ||
+    /\b3m\b/.test(cleaned)
+  ) {
+    return "63";
+  }
+  if (
+    cleaned === "252" ||
+    cleaned === "252d" ||
+    cleaned === "long" ||
+    /\b252d\b/.test(cleaned) ||
+    /\b1y\b/.test(cleaned)
+  ) {
+    return "252";
+  }
+  const stripped = cleaned.replace(/d$/i, "");
+  if (stripped === "5" || stripped === "63" || stripped === "252") {
+    return stripped;
+  }
+  return null;
+}
+
+function horizonChipLabel(value: string): string {
+  if (value === "5") return "Short · 5d";
+  if (value === "63") return "Medium · 3m";
+  if (value === "252") return "Long · 1y";
+  return `${value}d`;
+}
+
+interface TickerAttributionRow {
+  ticker: string;
+  companyLabel: string | null;
+  market: MarketId;
+  benchmark: "SPY" | "^HSI";
+  scored: number;
+  correct: number;
+  pending: number;
+  total: number;
+  hitRate: number | null;
+  avgReturnPct: number | null;
+  avgExcessPct: number | null;
+}
+
+function aggregateTickerAttribution(calls: PerformanceCall[]): TickerAttributionRow[] {
+  const buckets = new Map<
+    string,
+    {
+      ticker: string;
+      market: MarketId;
+      scored: number;
+      correct: number;
+      pending: number;
+      total: number;
+      returnSum: number;
+      returnCount: number;
+      excessSum: number;
+      excessCount: number;
+    }
+  >();
+
+  for (const call of calls) {
+    const ticker = (call.ticker ?? "").trim().toUpperCase();
+    if (!ticker) continue;
+    const isHk = ticker.endsWith(".HK") || call.market?.toLowerCase() === "hk";
+    let entry = buckets.get(ticker);
+    if (!entry) {
+      entry = {
+        ticker,
+        market: isHk ? "hk" : "us",
+        scored: 0,
+        correct: 0,
+        pending: 0,
+        total: 0,
+        returnSum: 0,
+        returnCount: 0,
+        excessSum: 0,
+        excessCount: 0,
+      };
+      buckets.set(ticker, entry);
+    }
+
+    entry.total += 1;
+    if (call.correct != null) {
+      entry.scored += 1;
+      if (call.correct) {
+        entry.correct += 1;
+      }
+    } else if (call.change_pct == null) {
+      entry.pending += 1;
+    }
+
+    if (typeof call.change_pct === "number" && Number.isFinite(call.change_pct)) {
+      entry.returnSum += call.change_pct;
+      entry.returnCount += 1;
+    }
+    if (typeof call.excess_return_pct === "number" && Number.isFinite(call.excess_return_pct)) {
+      entry.excessSum += call.excess_return_pct;
+      entry.excessCount += 1;
+    }
+  }
+
+  const rows: TickerAttributionRow[] = Array.from(buckets.values()).map((entry) => ({
+    ticker: entry.ticker,
+    companyLabel: TICKER_COMPANY_LABELS[entry.ticker] ?? null,
+    market: entry.market,
+    benchmark: entry.market === "hk" ? "^HSI" : "SPY",
+    scored: entry.scored,
+    correct: entry.correct,
+    pending: entry.pending,
+    total: entry.total,
+    hitRate: entry.scored > 0 ? entry.correct / entry.scored : null,
+    avgReturnPct: entry.returnCount > 0 ? entry.returnSum / entry.returnCount : null,
+    avgExcessPct: entry.excessCount > 0 ? entry.excessSum / entry.excessCount : null,
+  }));
+
+  rows.sort((a, b) => {
+    if (b.scored !== a.scored) return b.scored - a.scored;
+    const hrA = a.hitRate ?? -1;
+    const hrB = b.hitRate ?? -1;
+    if (hrB !== hrA) return hrB - hrA;
+    if (b.pending !== a.pending) return b.pending - a.pending;
+    return a.ticker.localeCompare(b.ticker);
+  });
+
+  return rows;
+}
+
+interface BreakdownTableProps {
+  title: string;
+  rows: PerformanceBreakdown[];
+  activeKey?: string;
+  onSelect?: (key: string) => void;
+  testId?: string;
+}
+
+function BreakdownTable({
+  title,
+  rows,
+  activeKey,
+  onSelect,
+  testId,
+}: BreakdownTableProps) {
   if (!rows.length) return null;
+
+  const isInteractive = typeof onSelect === "function";
+  const normalizedActive = activeKey?.trim().toLowerCase() ?? "";
+  const hasActiveRow =
+    isInteractive &&
+    normalizedActive.length > 0 &&
+    rows.some((row) => row.key.trim().toLowerCase() === normalizedActive);
+
   return (
-    <section className="al-glass min-w-0 space-y-3.5 p-5">
-      <h2 className="text-lg">{title}</h2>
-      <div className="space-y-3">
+    <section
+      data-testid={testId}
+      className="al-glass min-w-0 max-w-full space-y-3.5 p-4 sm:p-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <h2 className="text-lg">{title}</h2>
+        {isInteractive ? (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span style={{ color: "var(--al-on-surface-muted)" }}>
+              Click any row to cross-filter
+            </span>
+            <span
+              className="inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider"
+              style={
+                hasActiveRow
+                  ? {
+                      backgroundColor:
+                        "color-mix(in srgb, var(--al-gold) 15%, var(--al-surface-elevated))",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                      color: "var(--al-on-surface)",
+                    }
+                  : {
+                      backgroundColor: "var(--al-gray-bg)",
+                      borderColor: "transparent",
+                      color: "var(--al-gray-fg)",
+                    }
+              }
+            >
+              {hasActiveRow ? "Active" : "Filter"}
+            </span>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="space-y-2.5">
         {rows.map((row) => {
           const pctValue =
             row.hit_rate == null || !Number.isFinite(row.hit_rate)
               ? 0
               : Math.max(0, Math.min(100, row.hit_rate * 100));
           const fillColor = hitRateBarColor(row.hit_rate);
-          return (
-            <div key={row.key} className="space-y-1.5 text-sm">
+          const isActive =
+            isInteractive &&
+            normalizedActive.length > 0 &&
+            row.key.trim().toLowerCase() === normalizedActive;
+
+          const rowContent = (
+            <>
               <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-3">
-                <div className="truncate font-medium">{row.key}</div>
+                <div className="flex min-w-0 items-center gap-2">
+                  {isActive ? (
+                    <span
+                      aria-hidden="true"
+                      className="inline-block size-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: "var(--al-gold)" }}
+                    />
+                  ) : null}
+                  <span className="truncate font-medium text-[var(--al-on-surface)]">
+                    {row.key}
+                  </span>
+                </div>
                 <div className="shrink-0 tabular-nums text-xs">
                   <span
                     className="font-semibold"
@@ -87,10 +360,347 @@ function BreakdownTable({ title, rows }: { title: string; rows: PerformanceBreak
                   }}
                 />
               </div>
+            </>
+          );
+
+          if (isInteractive) {
+            return (
+              <button
+                key={row.key}
+                type="button"
+                onClick={() => onSelect(row.key)}
+                aria-pressed={isActive}
+                data-active={isActive}
+                className="al-row-interactive block w-full min-w-0 space-y-1.5 rounded-xl border px-3 py-2 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                style={{
+                  borderColor: isActive ? "var(--al-gold)" : "var(--al-outline)",
+                  backgroundColor: isActive
+                    ? "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))"
+                    : "transparent",
+                  boxShadow: isActive
+                    ? "0 2px 10px color-mix(in srgb, var(--al-gold) 16%, transparent)"
+                    : undefined,
+                }}
+              >
+                {rowContent}
+              </button>
+            );
+          }
+
+          return (
+            <div key={row.key} className="space-y-1.5 text-sm">
+              {rowContent}
             </div>
           );
         })}
       </div>
+    </section>
+  );
+}
+
+interface ActiveFilterChip {
+  id: string;
+  label: string;
+  value: string;
+  ariaLabel: string;
+  onRemove: () => void;
+}
+
+function ActiveFilterBanner({
+  chips,
+  isUpdating,
+  onResetAll,
+}: {
+  chips: ActiveFilterChip[];
+  isUpdating: boolean;
+  onResetAll: () => void;
+}) {
+  if (!chips.length) return null;
+
+  return (
+    <section
+      role="region"
+      aria-label="Active filters"
+      data-testid="active-filters-banner"
+      className="al-glass flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5"
+      style={{
+        borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+      }}
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <span className="al-eyebrow mr-1 inline-flex shrink-0 items-center gap-1.5">
+          <Filter className="size-3 shrink-0" aria-hidden="true" style={{ color: "var(--al-gold)" }} />
+          Active filters
+        </span>
+        {chips.map((chip) => (
+          <button
+            key={chip.id}
+            type="button"
+            onClick={chip.onRemove}
+            aria-label={chip.ariaLabel}
+            data-testid={`active-filter-chip-${chip.id}`}
+            className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            style={{
+              backgroundColor:
+                "color-mix(in srgb, var(--al-gold) 13%, var(--al-surface-elevated))",
+              borderColor:
+                "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+              color: "var(--al-on-surface)",
+            }}
+          >
+            <span className="shrink-0 text-[11px] font-medium" style={{ color: "var(--al-on-surface-muted)" }}>
+              {chip.label}:
+            </span>
+            <span className="truncate font-mono text-[11px] font-bold">
+              {chip.value}
+            </span>
+            <X className="size-3 shrink-0" aria-hidden="true" style={{ color: "var(--al-gold)" }} />
+          </button>
+        ))}
+        {isUpdating ? (
+          <span className="text-[11px] font-medium" style={{ color: "var(--al-on-surface-muted)" }}>
+            Updating…
+          </span>
+        ) : null}
+      </div>
+
+      <button
+        type="button"
+        onClick={onResetAll}
+        className="al-chip-btn shrink-0"
+      >
+        <RotateCcw className="size-3" aria-hidden="true" />
+        Reset all
+      </button>
+    </section>
+  );
+}
+
+function PerTickerAttribution({
+  rows,
+  selectedTicker,
+  onToggleTicker,
+  onClearTicker,
+}: {
+  rows: TickerAttributionRow[];
+  selectedTicker: string | null;
+  onToggleTicker: (ticker: string) => void;
+  onClearTicker: () => void;
+}) {
+  return (
+    <section
+      data-testid="ticker-attribution-section"
+      className="al-glass min-w-0 max-w-full space-y-3.5 p-4 sm:p-5"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="al-eyebrow">Attribution matrix</div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-2">
+            <h2 className="text-lg">Per-Ticker Attribution</h2>
+            {selectedTicker ? (
+              <span
+                data-testid="ticker-attribution-active-badge"
+                className="inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold"
+                style={{
+                  backgroundColor:
+                    "color-mix(in srgb, var(--al-gold) 15%, var(--al-surface-elevated))",
+                  borderColor:
+                    "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                  color: "var(--al-on-surface)",
+                }}
+              >
+                Filtered: {selectedTicker}
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {selectedTicker ? (
+            <button
+              type="button"
+              onClick={onClearTicker}
+              className="al-chip-btn"
+            >
+              Show all tickers
+            </button>
+          ) : (
+            <span className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+              Click any ticker to drill down
+            </span>
+          )}
+        </div>
+      </div>
+
+      {rows.length === 0 ? (
+        <div
+          role="status"
+          className="rounded-xl border border-dashed px-4 py-5 text-center text-xs"
+          style={{
+            borderColor: "var(--al-outline)",
+            color: "var(--al-on-surface-muted)",
+          }}
+        >
+          No calls to attribute in this filter yet.
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {rows.map((row) => {
+            const isSelected =
+              selectedTicker != null &&
+              selectedTicker.trim().toUpperCase() === row.ticker;
+            const pctValue =
+              row.hitRate == null || !Number.isFinite(row.hitRate)
+                ? 0
+                : Math.max(0, Math.min(100, row.hitRate * 100));
+            const fillColor = hitRateBarColor(row.hitRate);
+
+            return (
+              <div
+                key={row.ticker}
+                data-testid={`ticker-attribution-row-${row.ticker}`}
+                data-active={isSelected}
+                className="al-row-interactive flex min-w-0 items-start gap-2 rounded-xl border p-2.5 sm:items-center sm:gap-3 sm:px-3.5 sm:py-3"
+                style={{
+                  borderColor: isSelected ? "var(--al-gold)" : "var(--al-outline)",
+                  backgroundColor: isSelected
+                    ? "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))"
+                    : "transparent",
+                  boxShadow: isSelected
+                    ? "0 2px 10px color-mix(in srgb, var(--al-gold) 16%, transparent)"
+                    : undefined,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => onToggleTicker(row.ticker)}
+                  aria-pressed={isSelected}
+                  data-active={isSelected}
+                  className="grid min-w-0 flex-1 cursor-pointer grid-cols-1 gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,1.35fr)_auto] sm:items-center sm:gap-4"
+                >
+                  {/* Ticker & company label */}
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isSelected ? (
+                        <span
+                          aria-hidden="true"
+                          className="inline-block size-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: "var(--al-gold)" }}
+                        />
+                      ) : null}
+                      <span className="font-mono text-sm font-bold text-[var(--al-on-surface)]">
+                        {row.ticker}
+                      </span>
+                      {row.pending > 0 ? (
+                        <span
+                          className="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+                          style={{
+                            backgroundColor: "var(--al-gray-bg)",
+                            color: "var(--al-gray-fg)",
+                          }}
+                        >
+                          {row.pending} pending
+                        </span>
+                      ) : null}
+                    </div>
+                    {row.companyLabel ? (
+                      <div
+                        className="truncate text-xs"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {row.companyLabel}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* Hit-rate progress bar */}
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-baseline justify-between gap-2 text-xs tabular-nums">
+                      <span
+                        className="font-semibold"
+                        style={{
+                          color:
+                            row.hitRate == null
+                              ? "var(--al-on-surface-muted)"
+                              : "var(--al-on-surface)",
+                        }}
+                      >
+                        {row.hitRate == null ? "—" : pct(row.hitRate)}
+                      </span>
+                      <span style={{ color: "var(--al-on-surface-muted)" }}>
+                        {row.scored > 0
+                          ? `${row.correct}/${row.scored}`
+                          : "awaiting"}
+                      </span>
+                    </div>
+                    <div
+                      className="bar-track"
+                      role="progressbar"
+                      aria-label={`${row.ticker} hit rate`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(pctValue)}
+                    >
+                      <div
+                        className="bar-fill al-bar-fill-smooth"
+                        style={{
+                          width: `${pctValue.toFixed(1)}%`,
+                          backgroundColor: fillColor,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Avg Return & Avg Excess vs benchmark */}
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:justify-end">
+                    <div className="min-w-[70px] sm:text-right">
+                      <div
+                        className="text-[10px] font-semibold uppercase tracking-wider"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        Avg Return
+                      </div>
+                      <div
+                        className="font-mono text-xs font-semibold tabular-nums"
+                        style={{ color: signedReturnColor(row.avgReturnPct) }}
+                      >
+                        {points(row.avgReturnPct)}
+                      </div>
+                    </div>
+                    <div className="min-w-[78px] sm:text-right">
+                      <div
+                        className="text-[10px] font-semibold uppercase tracking-wider"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        vs {row.benchmark}
+                      </div>
+                      <div
+                        className="font-mono text-xs font-semibold tabular-nums"
+                        style={{ color: signedReturnColor(row.avgExcessPct) }}
+                      >
+                        {points(row.avgExcessPct)}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+
+                <Link
+                  href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
+                  title={`Open ${row.ticker} on Decision Desk`}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  style={{
+                    borderColor: "var(--al-outline)",
+                    backgroundColor: "var(--al-surface-elevated)",
+                    color: "var(--al-on-surface)",
+                  }}
+                >
+                  Desk ↗
+                </Link>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }
@@ -109,18 +719,30 @@ export default function PerformancePage() {
   const [agent, setAgent] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [tickerSelection, setTickerSelection] = useState<{
+    market: MarketId;
+    symbol: string;
+  } | null>(null);
+
+  const selectedTicker =
+    tickerSelection && tickerSelection.market === market
+      ? tickerSelection.symbol
+      : null;
+
+  const trimmedAgent = agent.trim();
 
   const report = useQuery({
-    queryKey: ["performance", { market, source, horizon, agent, dateFrom, dateTo }],
+    queryKey: ["performance", { market, source, horizon, agent: trimmedAgent, dateFrom, dateTo }],
     queryFn: () =>
       fetchPerformance({
         market,
         source,
         horizon,
-        agent: agent || undefined,
+        agent: trimmedAgent || undefined,
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
       }),
+    placeholderData: keepPreviousData,
   });
 
   const resolve = useMutation({
@@ -132,6 +754,22 @@ export default function PerformancePage() {
     },
   });
 
+  const reportCalls = report.data?.calls;
+
+  const tickerAttributionRows = useMemo(
+    () => aggregateTickerAttribution(reportCalls ?? []),
+    [reportCalls],
+  );
+
+  const visibleCalls = useMemo(() => {
+    const allCalls = reportCalls ?? [];
+    if (!selectedTicker) return allCalls;
+    const target = selectedTicker.trim().toUpperCase();
+    return allCalls.filter(
+      (call) => (call.ticker ?? "").trim().toUpperCase() === target,
+    );
+  }, [reportCalls, selectedTicker]);
+
   if (report.isLoading) {
     return (
       <div className="space-y-4">
@@ -141,17 +779,102 @@ export default function PerformancePage() {
     );
   }
   if (report.isError || !report.data) {
-    return <ErrorState detail="The performance report could not be loaded." onRetry={() => report.refetch()} />;
+    return (
+      <ErrorState
+        detail="The performance report could not be loaded."
+        onRetry={() => report.refetch()}
+      />
+    );
   }
 
-  const data = report.data;
+  const data = report.data as PerformanceReportWithHorizon;
   const lastEquity = data.equity_curve.at(-1)?.equity ?? 1;
+  const byHorizonRows = data.by_horizon ?? [];
+  const activeHorizonRowKey =
+    horizon === "all"
+      ? undefined
+      : byHorizonRows.find((row) => normalizeHorizonKey(row.key) === horizon)?.key ??
+        horizon;
+
+  const handleToggleTicker = (ticker: string) => {
+    const normalized = ticker.trim().toUpperCase();
+    setTickerSelection((prev) =>
+      prev && prev.market === market && prev.symbol === normalized
+        ? null
+        : { market, symbol: normalized },
+    );
+  };
+
+  const handleResetAllFilters = () => {
+    setAgent("");
+    setHorizon("all");
+    setSource("all");
+    setTickerSelection(null);
+    setDateFrom("");
+    setDateTo("");
+  };
+
+  const activeFilterChips: ActiveFilterChip[] = [];
+  if (trimmedAgent) {
+    activeFilterChips.push({
+      id: "agent",
+      label: "Analyst",
+      value: trimmedAgent,
+      ariaLabel: `Remove analyst filter ${trimmedAgent}`,
+      onRemove: () => setAgent(""),
+    });
+  }
+  if (horizon !== "all") {
+    activeFilterChips.push({
+      id: "horizon",
+      label: "Horizon",
+      value: horizonChipLabel(horizon),
+      ariaLabel: "Remove horizon filter",
+      onRemove: () => setHorizon("all"),
+    });
+  }
+  if (source !== "all") {
+    activeFilterChips.push({
+      id: "source",
+      label: "Source",
+      value: source === "house" ? "House" : "Analyst",
+      ariaLabel: "Remove source filter",
+      onRemove: () => setSource("all"),
+    });
+  }
+  if (selectedTicker) {
+    activeFilterChips.push({
+      id: "ticker",
+      label: "Ticker",
+      value: selectedTicker,
+      ariaLabel: `Remove ticker filter ${selectedTicker}`,
+      onRemove: () => setTickerSelection(null),
+    });
+  }
+  if (dateFrom) {
+    activeFilterChips.push({
+      id: "dateFrom",
+      label: "From",
+      value: dateFrom,
+      ariaLabel: "Remove start date filter",
+      onRemove: () => setDateFrom(""),
+    });
+  }
+  if (dateTo) {
+    activeFilterChips.push({
+      id: "dateTo",
+      label: "To",
+      value: dateTo,
+      ariaLabel: "Remove end date filter",
+      onRemove: () => setDateTo(""),
+    });
+  }
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 max-w-full space-y-6">
       <HubSubNav items={PERFORMANCE_SUB_NAV} ariaLabel="Performance navigation" />
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-        <div>
+        <div className="min-w-0">
           <div className="al-eyebrow">Evaluation</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Performance</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -169,7 +892,7 @@ export default function PerformancePage() {
           type="button"
           onClick={() => resolve.mutate()}
           disabled={resolve.isPending}
-          className="al-gold-gradient rounded-full px-5 py-2 text-sm font-semibold disabled:opacity-60"
+          className="al-gold-gradient shrink-0 self-start rounded-full px-5 py-2 text-sm font-semibold disabled:opacity-60 md:self-auto"
         >
           {resolve.isPending ? "Scoring…" : "Resolve now"}
         </button>
@@ -186,7 +909,7 @@ export default function PerformancePage() {
 
       <section
         aria-label="Performance filters"
-        className="al-glass flex flex-col gap-3 p-3.5"
+        className="al-glass flex min-w-0 max-w-full flex-col gap-3 p-3.5"
       >
         <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-2.5">
           {/* Horizon filter group */}
@@ -319,8 +1042,14 @@ export default function PerformancePage() {
         <MetricChip label="Excess vs benchmark" value={points(data.avg_excess_followed_pct)} sub="Same window as the index" />
       </section>
 
+      <ActiveFilterBanner
+        chips={activeFilterChips}
+        isUpdating={report.isFetching && !report.isLoading}
+        onResetAll={handleResetAllFilters}
+      />
+
       <div className="grid gap-4 xl:grid-cols-2">
-        <section className="al-glass min-w-0 space-y-4 p-5">
+        <section className="al-glass min-w-0 max-w-full space-y-4 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <LineChart className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
@@ -344,7 +1073,7 @@ export default function PerformancePage() {
           />
         </section>
 
-        <section className="al-glass min-w-0 space-y-4 p-5">
+        <section className="al-glass min-w-0 max-w-full space-y-4 p-4 sm:p-5">
           <div className="space-y-1">
             <h2 className="text-lg">House paper portfolio</h2>
             <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -363,15 +1092,43 @@ export default function PerformancePage() {
         </section>
       </div>
 
-      <section className="al-glass min-w-0 space-y-3 p-5">
-        <h2 className="text-lg">Recent outcome streak</h2>
-        <OutcomeStreakRibbon calls={data.calls} />
-      </section>
-
       <div className="grid gap-4 lg:grid-cols-2">
-        <BreakdownTable title="By analyst" rows={data.by_agent} />
-        <BreakdownTable title="House vs analysts" rows={data.by_source} />
-        <section className="al-glass min-w-0 space-y-4 p-5">
+        <BreakdownTable
+          title="By analyst"
+          rows={data.by_agent}
+          activeKey={trimmedAgent || undefined}
+          onSelect={(key) =>
+            setAgent((prev) =>
+              prev.trim().toLowerCase() === key.trim().toLowerCase() ? "" : key,
+            )
+          }
+          testId="breakdown-by-agent"
+        />
+        <BreakdownTable
+          title="House vs analysts"
+          rows={data.by_source}
+          activeKey={source === "all" ? undefined : source}
+          onSelect={(key) => {
+            const normalized = key.trim().toLowerCase();
+            if (normalized !== "analyst" && normalized !== "house") return;
+            setSource((prev) => (prev === normalized ? "all" : normalized));
+          }}
+          testId="breakdown-by-source"
+        />
+        {byHorizonRows.length > 0 ? (
+          <BreakdownTable
+            title="By horizon"
+            rows={byHorizonRows}
+            activeKey={activeHorizonRowKey}
+            onSelect={(key) => {
+              const mapped = normalizeHorizonKey(key);
+              if (!mapped) return;
+              setHorizon((prev) => (prev === mapped ? "all" : mapped));
+            }}
+            testId="breakdown-by-horizon"
+          />
+        ) : null}
+        <section className="al-glass min-w-0 max-w-full space-y-4 p-4 sm:p-5">
           <div className="space-y-1">
             <h2 className="text-lg">Calibration</h2>
             <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -386,24 +1143,103 @@ export default function PerformancePage() {
             brierScore={data.brier_score}
           />
         </section>
-        <BreakdownTable title="By market" rows={data.by_market} />
+        <BreakdownTable
+          title="By market"
+          rows={data.by_market}
+          testId="breakdown-by-market"
+        />
       </div>
 
-      <section className="al-glass min-w-0 space-y-3 p-5">
-        <h2 className="text-lg">Calls</h2>
+      <PerTickerAttribution
+        rows={tickerAttributionRows}
+        selectedTicker={selectedTicker}
+        onToggleTicker={handleToggleTicker}
+        onClearTicker={() => setTickerSelection(null)}
+      />
+
+      <section className="al-glass min-w-0 max-w-full space-y-3 p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg">Recent outcome streak</h2>
+          {selectedTicker ? (
+            <span
+              className="tabular-nums text-xs font-medium"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Showing {visibleCalls.length} of {data.calls.length} calls
+            </span>
+          ) : null}
+        </div>
+        <OutcomeStreakRibbon
+          calls={visibleCalls}
+          activeFilterLabel={selectedTicker}
+        />
+      </section>
+
+      <section
+        data-testid="scored-calls-section"
+        className="al-glass min-w-0 max-w-full space-y-3 p-4 sm:p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-lg">Calls</h2>
+            {selectedTicker ? (
+              <span
+                data-testid="calls-ticker-badge"
+                className="inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold"
+                style={{
+                  backgroundColor:
+                    "color-mix(in srgb, var(--al-gold) 15%, var(--al-surface-elevated))",
+                  borderColor:
+                    "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                  color: "var(--al-on-surface)",
+                }}
+              >
+                {selectedTicker} · {visibleCalls.length} of {data.calls.length}
+              </span>
+            ) : (
+              <span
+                className="tabular-nums text-xs"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {data.calls.length} total
+              </span>
+            )}
+          </div>
+        </div>
+
         <div className="space-y-2">
-          {data.calls.length === 0 ? (
+          {visibleCalls.length === 0 ? (
             <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-              No directional calls in this filter yet.
+              {selectedTicker
+                ? `No calls for ${selectedTicker} in this filter yet.`
+                : "No directional calls in this filter yet."}
             </p>
           ) : (
-            data.calls.map((call, index) => {
+            visibleCalls.map((call, index) => {
               const result = resultPill(call);
               const rowKey = `${call.source}-${call.id}-${index}`;
+              const companyLabel =
+                TICKER_COMPANY_LABELS[(call.ticker ?? "").trim().toUpperCase()] ??
+                null;
               const inner = (
-                <div className="al-row-interactive grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: "var(--al-outline)" }}>
+                <div
+                  className="al-row-interactive grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl border px-3.5 py-2.5"
+                  style={{ borderColor: "var(--al-outline)" }}
+                >
                   <div className="min-w-0">
-                    <div className="font-mono text-sm font-semibold">{call.ticker}</div>
+                    <div className="flex min-w-0 items-baseline gap-2">
+                      <span className="shrink-0 font-mono text-sm font-semibold">
+                        {call.ticker}
+                      </span>
+                      {companyLabel ? (
+                        <span
+                          className="truncate text-xs"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {companyLabel}
+                        </span>
+                      ) : null}
+                    </div>
                     <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
                       {call.source === "house" ? "House" : call.agent_name || "Analyst"} · {call.direction}
                       {call.created_at
@@ -420,11 +1256,11 @@ export default function PerformancePage() {
                 </div>
               );
               return call.signal_card_id ? (
-                <Link key={rowKey} href={`/signals/${call.signal_card_id}`}>
+                <Link key={rowKey} href={`/signals/${call.signal_card_id}`} className="block min-w-0">
                   {inner}
                 </Link>
               ) : (
-                <div key={rowKey}>{inner}</div>
+                <div key={rowKey} className="min-w-0">{inner}</div>
               );
             })
           )}

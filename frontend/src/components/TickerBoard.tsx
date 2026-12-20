@@ -175,12 +175,60 @@ function normalizeTicker(value: string): string {
   return value.trim().toUpperCase().replace(/\s+/g, "");
 }
 
+const DEFAULT_COMPARE_PEERS = [
+  "NVDA",
+  "MSFT",
+  "LLY",
+  "0700.HK",
+  "9988.HK",
+  "1299.HK",
+] as const;
+
+function resolveComparePeer(primary: string, candidate?: string | null): string {
+  const normPrimary = normalizeTicker(primary);
+  const normCandidate = candidate ? normalizeTicker(candidate) : "";
+  if (normCandidate && normCandidate !== normPrimary) {
+    return normCandidate;
+  }
+  return (
+    DEFAULT_COMPARE_PEERS.find((symbol) => symbol !== normPrimary) ??
+    (normPrimary === "NVDA" ? "MSFT" : "NVDA")
+  );
+}
+
 function readCompareFromLocation(): string | null {
   if (typeof window === "undefined") return null;
   const raw = new URLSearchParams(window.location.search).get("compare");
   if (!raw) return null;
   const normalized = normalizeTicker(raw);
   return normalized.length > 0 ? normalized : null;
+}
+
+function syncBoardUrlParams(params: {
+  ticker?: string | null;
+  compare?: string | null;
+}) {
+  if (typeof window === "undefined") return;
+  try {
+    const url = new URL(window.location.href);
+    if (params.ticker !== undefined) {
+      const cleanTicker = params.ticker ? normalizeTicker(params.ticker) : "";
+      if (cleanTicker) url.searchParams.set("ticker", cleanTicker);
+      else url.searchParams.delete("ticker");
+    }
+    if (params.compare !== undefined) {
+      const cleanCompare = params.compare ? normalizeTicker(params.compare) : "";
+      if (cleanCompare) url.searchParams.set("compare", cleanCompare);
+      else url.searchParams.delete("compare");
+    }
+    const nextRelative = `${url.pathname}${url.search}${url.hash}`;
+    const currentRelative = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextRelative !== currentRelative) {
+      window.history.replaceState(null, "", nextRelative);
+    }
+  } catch {
+    /* ignore restricted history environments */
+  }
 }
 
 function pickFocusTicker(sector: MarketSectorCatalogItem | undefined): string {
@@ -1979,17 +2027,41 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     onError: () => setActiveRunsState({ key: activeRunsKey, runs: [] }),
   });
 
+  function selectBoardTicker(rawTicker: string) {
+    const next = normalizeTicker(rawTicker);
+    if (!next) return;
+    setScope("ticker");
+    setDraftTicker(next);
+    setTicker(next);
+    if (compareOpen) {
+      const nextPeer = resolveComparePeer(next, comparePeer);
+      setComparePeer(nextPeer);
+      lastSyncedCompareRef.current = nextPeer;
+      syncBoardUrlParams({ ticker: next, compare: nextPeer });
+    }
+  }
+
+  function toggleCompareMode() {
+    if (compareOpen) {
+      setCompareOpen(false);
+      lastSyncedCompareRef.current = null;
+      syncBoardUrlParams({ ticker: visibleTicker, compare: null });
+      return;
+    }
+    const nextPeer = resolveComparePeer(visibleTicker, comparePeer);
+    setComparePeer(nextPeer);
+    setCompareOpen(true);
+    lastSyncedCompareRef.current = nextPeer;
+    syncBoardUrlParams({ ticker: visibleTicker, compare: nextPeer });
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (scope === "sector") {
       setSectorFocusTicker(effectiveSectorFocusTicker);
       return;
     }
-    const next = normalizeTicker(draftTicker);
-    if (!next) return;
-    setScope("ticker");
-    setDraftTicker(next);
-    setTicker(next);
+    selectBoardTicker(draftTicker);
   }
 
   function runBoard() {
@@ -2125,7 +2197,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
                     compareOpen && "al-gold-gradient border-transparent font-semibold",
                   )}
                   style={compareOpen ? { color: "var(--al-gold-on)" } : undefined}
-                  onClick={() => setCompareOpen((prev) => !prev)}
+                  onClick={toggleCompareMode}
                   disabled={!normalizeTicker(visibleTicker)}
                 >
                   <Scale data-icon="inline-start" className="size-4" aria-hidden />
@@ -2157,6 +2229,13 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
           primaryCards={prioritizedCards}
           agents={agentItems}
           initialPeerTicker={comparePeer}
+          onPeerChange={(nextPeer) => {
+            const cleaned = normalizeTicker(nextPeer);
+            if (!cleaned) return;
+            setComparePeer(cleaned);
+            lastSyncedCompareRef.current = cleaned;
+            syncBoardUrlParams({ ticker: visibleTicker, compare: cleaned });
+          }}
           onSwapPrimary={(nextPeer) => {
             const nextPrimary = normalizeTicker(nextPeer);
             if (!nextPrimary) return;
@@ -2164,9 +2243,10 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
             setScope("ticker");
             setDraftTicker(nextPrimary);
             setTicker(nextPrimary);
-            if (prevPrimary && prevPrimary !== nextPrimary) {
-              setComparePeer(prevPrimary);
-            }
+            const swappedPeer = resolveComparePeer(nextPrimary, prevPrimary);
+            setComparePeer(swappedPeer);
+            lastSyncedCompareRef.current = swappedPeer;
+            syncBoardUrlParams({ ticker: nextPrimary, compare: swappedPeer });
           }}
           onSelectPrimary={(nextTicker) => {
             const cleaned = normalizeTicker(nextTicker);
@@ -2175,8 +2255,14 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
             setDraftTicker(cleaned);
             setTicker(cleaned);
             setCompareOpen(false);
+            lastSyncedCompareRef.current = null;
+            syncBoardUrlParams({ ticker: cleaned, compare: null });
           }}
-          onClose={() => setCompareOpen(false)}
+          onClose={() => {
+            setCompareOpen(false);
+            lastSyncedCompareRef.current = null;
+            syncBoardUrlParams({ ticker: visibleTicker, compare: null });
+          }}
         />
       ) : null}
 
@@ -2214,11 +2300,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
             >
               <button
                 type="button"
-                onClick={() => {
-                  setScope("ticker");
-                  setDraftTicker(symbol);
-                  setTicker(symbol);
-                }}
+                onClick={() => selectBoardTicker(symbol)}
                 className="font-mono hover:underline"
               >
                 {symbol}
@@ -2336,10 +2418,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
             <button
               key={item}
               type="button"
-              onClick={() => {
-                setDraftTicker(item);
-                setTicker(item);
-              }}
+              onClick={() => selectBoardTicker(item)}
               data-active={item === visibleTicker}
               className="al-chip-btn font-mono"
             >
