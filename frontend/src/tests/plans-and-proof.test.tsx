@@ -1322,8 +1322,8 @@ describe("PerformancePage Export Audit Ledger (.csv)", () => {
   });
 });
 
-describe("Cycle 57C Quad-Flagship Proof & Supply-Chain Ripple Sanitization", () => {
-  it("highlights Quad-Flagship $0.00 live proof, 1R/2R/3R scale-out alerts, Gaps >=3% filter, and 12/12 full-app parity on /plans and in Copy Executive Brief", async () => {
+describe("Cycle 59C 6/6 Flagship $0.00 Proof & Supply-Chain Ripple Sanitization", () => {
+  it("highlights 6/6 Flagship $0.00 live proof (37/37 claims, 89.0% mean, LLY 92%, 1299.HK 82%), 5/5 single-flight 1–11ms feeds, 1-Click Arm Alerts in 30s Blitz, 1R/2R/3R scale-out alerts, Gaps >=3% filter, and 12/12 full-app parity on /plans and in Copy Executive Brief", async () => {
     const api = await import("@/lib/api");
     vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
 
@@ -1342,10 +1342,15 @@ describe("Cycle 57C Quad-Flagship Proof & Supply-Chain Ripple Sanitization", () 
       const ollamaCard = within(edgeStrip).getByTestId(
         "hk-us-edge-card-local-ollama-audit",
       );
+      expect(ollamaCard).toHaveTextContent("$0.00 · 37/37 Claims");
       expect(ollamaCard).toHaveTextContent(
-        "MSFT 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88%",
+        "MSFT 92% · LLY 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88% · 1299.HK 82%",
       );
-      expect(ollamaCard).toHaveTextContent(/24\/24.*100% verified claims/i);
+      expect(ollamaCard).toHaveTextContent("LLY 92%");
+      expect(ollamaCard).toHaveTextContent("1299.HK 82%");
+      expect(ollamaCard).toHaveTextContent(/37\/37.*100% verified claims/i);
+      expect(ollamaCard).toHaveTextContent(/89\.0% mean/i);
+      expect(ollamaCard).toHaveTextContent("6/6 Stage-2 Dossiers");
 
       const boardLotCard = within(edgeStrip).getByTestId(
         "hk-us-edge-card-hkex-board-lots",
@@ -1356,14 +1361,26 @@ describe("Cycle 57C Quad-Flagship Proof & Supply-Chain Ripple Sanitization", () 
       const commuteCard = within(edgeStrip).getByTestId(
         "hk-us-edge-card-commute-brief",
       );
+      expect(commuteCard).toHaveTextContent("5/5 single-flight");
+      expect(commuteCard).toHaveTextContent("1–11ms");
+      expect(commuteCard).toHaveTextContent("1-Click Arm Alerts");
       expect(commuteCard).toHaveTextContent("Live Overnight 1D % Gap Alerts");
       expect(commuteCard).toHaveTextContent("Gaps ≥3% Filter");
       expect(commuteCard).toHaveTextContent(
         "12/12 Full-App Structured Markdown + Print / PDF Parity",
       );
 
+      const starterCard = screen.getByTestId("tier-card-starter");
+      expect(starterCard).toHaveTextContent("6/6 Flagship Sweep");
+      expect(starterCard).toHaveTextContent("LLY 92%");
+      expect(starterCard).toHaveTextContent("1299.HK 82%");
+      expect(starterCard).toHaveTextContent("37/37 claims · 89.0% mean");
+      expect(starterCard).toHaveTextContent("5/5 single-flight");
+      expect(starterCard).toHaveTextContent("1-Click Arm Alerts in 30s Blitz Drawer");
+
       const proCard = screen.getByTestId("tier-card-pro");
       expect(proCard).toHaveTextContent("1R / 2R / 3R Scale-Out Profit Ladder");
+      expect(proCard).toHaveTextContent("1-Click Arm Alerts in 30s Blitz");
       expect(proCard).toHaveTextContent("Gaps ≥3% Filter");
       expect(proCard).toHaveTextContent("12/12 Full-App Markdown + Print / PDF Parity");
 
@@ -1372,9 +1389,18 @@ describe("Cycle 57C Quad-Flagship Proof & Supply-Chain Ripple Sanitization", () 
       });
       expect(writeTextMock).toHaveBeenCalledTimes(1);
       const briefMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
-      expect(briefMd).toContain("Quad-Flagship Zero-Key `$0.00` Live Proof Record");
-      expect(briefMd).toContain("MSFT 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88%");
-      expect(briefMd).toContain("24/24 (100%) verified claims at `$0.00` marginal API cost");
+      expect(briefMd).toContain("6/6 Complete US + HKEX Flagship `$0.00` Live Proof Record");
+      expect(briefMd).toContain(
+        "MSFT 92% · LLY 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88% · 1299.HK 82%",
+      );
+      expect(briefMd).toContain("LLY 92%");
+      expect(briefMd).toContain("1299.HK 82%");
+      expect(briefMd).toContain("37/37 (100%) verified claims");
+      expect(briefMd).toContain("89.0% mean audited evidence");
+      expect(briefMd).toContain("6/6 coherent Stage-2 Dossiers at `$0.00` marginal API cost");
+      expect(briefMd).toContain("5/5 Single-Flight (`1–11ms`)");
+      expect(briefMd).toContain("5/5 single-flight coalesced live endpoints (`1–11ms` warm)");
+      expect(briefMd).toContain("30s Blitz Drawer with 1-Click `Arm Alerts`");
       expect(briefMd).toContain("`1R / 2R / 3R` Scale-Out Profit Ladder");
       expect(briefMd).toContain("1-Click Armed Scale-Out Alerts");
       expect(briefMd).toContain("Live Overnight `1D %` Gap Alerts");

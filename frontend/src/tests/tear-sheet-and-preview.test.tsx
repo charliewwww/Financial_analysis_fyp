@@ -33,10 +33,17 @@ import {
   clearAllLevelAlerts,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import {
+  TRADE_JOURNAL_STORAGE_KEY,
+  addTradeJournalEntry,
+  clearTradeJournal,
+  readTradeJournal,
+} from "@/lib/trade-journal-store";
 import { MarketProvider } from "@/lib/market-context";
 import {
   InstantThesisPulseModal,
   clearInstantPulseCatalystCache,
+  computePulseTradePlanDraft,
 } from "@/components/InstantThesisPulseModal";
 import { SignalCardItem } from "@/components/SignalCard";
 import SignalDetailPage from "@/app/signals/[id]/page";
@@ -263,6 +270,7 @@ function renderWithQuery(ui: React.ReactElement) {
 beforeEach(() => {
   window.localStorage.clear();
   clearAllLevelAlerts();
+  clearTradeJournal();
   clearInstantPulseCatalystCache();
   mockedPathname = "/signals/121";
   mockFetchSignalCard.mockResolvedValue(NVDA_CARD);
@@ -284,6 +292,7 @@ afterEach(() => {
   cleanup();
   window.localStorage.clear();
   clearAllLevelAlerts();
+  clearTradeJournal();
   clearInstantPulseCatalystCache();
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -1226,5 +1235,403 @@ describe("InstantThesisPulseModal event-risk countdown & HKEX min-lot affordabil
       within(noLevelsDrawer).queryByTestId("pulse-arm-alerts-btn"),
     ).not.toBeInTheDocument();
     noLevelsView.unmount();
+  });
+});
+
+// ── 6. InstantThesisPulseModal 1-Click Log Plan to Trade Journal (Cycle 59A) ──
+
+describe("InstantThesisPulseModal 1-click Log Plan to Trade Journal", () => {
+  it("computes authentic HKEX board-lot multiples (0700.HK → 100, 1299.HK → 200), US integer shares (NVDA), SHORT geometry, and saved localStorage sizer prefs", () => {
+    // 1. 0700.HK default HKD prefs (HK$250k, 1% risk = HK$2,500) -> multiple of 100
+    const hk0700 = computePulseTradePlanDraft({
+      ticker: "0700.HK",
+      companyName: "Tencent 騰訊",
+      consensusSignal: "BULLISH",
+      priceLevels: { spot: 341.0, stop: 334.4, resistance: 359.2 },
+    });
+    expect(hk0700).not.toBeNull();
+    expect(hk0700).toMatchObject({
+      ticker: "0700.HK",
+      companyName: "Tencent 騰訊",
+      direction: "LONG",
+      stance: "BULLISH",
+      currency: "HKD",
+      currencyPrefix: "HK$",
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: 359.2,
+      plannedRr: 2.76,
+      riskPerShare: 6.6,
+      accountSize: 250_000,
+      riskPct: 1,
+      boardLotSize: 100,
+      lots: 3,
+      shares: 300,
+      notional: 102_300,
+      riskAmount: 1_980,
+      sizeLabel: "300 sh (3 lots)",
+    });
+    expect(hk0700!.shares % 100).toBe(0);
+
+    // 2. 0700.HK wider stop (HK$341 -> HK$318) with no resistance -> 1 board lot (100 sh)
+    const hk0700OneLot = computePulseTradePlanDraft({
+      ticker: "0700.HK",
+      consensusSignal: "BULLISH",
+      priceLevels: { spot: 341.0, stop: 318.0, resistance: null },
+    });
+    expect(hk0700OneLot).toMatchObject({
+      boardLotSize: 100,
+      lots: 1,
+      shares: 100,
+      targetPrice: null,
+      plannedRr: null,
+      sizeLabel: "100 sh (1 lot)",
+    });
+
+    // 3. 1299.HK (AIA: 200 sh/lot) -> exact multiple of 200 + 1-lot floor on small account
+    const hk1299 = computePulseTradePlanDraft({
+      ticker: "1299.HK",
+      consensusSignal: "BULLISH",
+      priceLevels: { spot: 60.0, stop: 55.0, resistance: 70.0 },
+    });
+    expect(hk1299).toMatchObject({
+      ticker: "1299.HK",
+      currency: "HKD",
+      boardLotSize: 200,
+      lots: 2,
+      shares: 400,
+      plannedRr: 2,
+      sizeLabel: "400 sh (2 lots)",
+    });
+    expect(hk1299!.shares % 200).toBe(0);
+
+    const hk1299SmallAcct = computePulseTradePlanDraft({
+      ticker: "1299.HK",
+      consensusSignal: "BULLISH",
+      priceLevels: { spot: 60.0, stop: 55.0, resistance: 70.0 },
+      savedPrefs: { accountHkd: 100_000, riskPct: 0.5 },
+    });
+    expect(hk1299SmallAcct).toMatchObject({
+      boardLotSize: 200,
+      lots: 1,
+      shares: 200,
+      sizeLabel: "200 sh (1 lot)",
+    });
+    expect(hk1299SmallAcct!.shares % 200).toBe(0);
+
+    // 4. US stock NVDA default USD prefs ($25k, 1% = $250) -> integer shares
+    const nvdaDefault = computePulseTradePlanDraft({
+      ticker: "nvda",
+      consensusSignal: "BULLISH",
+      priceLevels: { spot: 196.4, stop: 182.0, resistance: 229.2 },
+    });
+    expect(nvdaDefault).toMatchObject({
+      ticker: "NVDA",
+      direction: "LONG",
+      currency: "USD",
+      currencyPrefix: "$",
+      boardLotSize: null,
+      lots: null,
+      shares: 17,
+      notional: 3_338.8,
+      riskAmount: 244.8,
+      riskPct: 1,
+      plannedRr: 2.28,
+      sizeLabel: "17 shares",
+    });
+
+    // 5. Respects persisted sizer prefs in localStorage ("marketpulse-trade-sizer")
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 100_000, accountHkd: 500_000, riskPct: 2 }),
+    );
+    const nvdaSaved = computePulseTradePlanDraft({
+      ticker: "NVDA",
+      consensusSignal: "BULLISH",
+      priceLevels: { spot: 196.4, stop: 182.0, resistance: 229.2 },
+    });
+    expect(nvdaSaved).toMatchObject({
+      accountSize: 100_000,
+      riskPct: 2,
+      maxRiskAmount: 2_000,
+      shares: 138,
+      sizeLabel: "138 shares",
+    });
+
+    const hk0700Saved = computePulseTradePlanDraft({
+      ticker: "0700.HK",
+      consensusSignal: "BULLISH",
+      priceLevels: { spot: 341.0, stop: 318.0, resistance: 380.0 },
+    });
+    expect(hk0700Saved).toMatchObject({
+      accountSize: 500_000,
+      riskPct: 2,
+      maxRiskAmount: 10_000,
+      boardLotSize: 100,
+      lots: 4,
+      shares: 400,
+      sizeLabel: "400 sh (4 lots)",
+    });
+
+    // 6. SHORT setup when stop > entry
+    const shortDraft = computePulseTradePlanDraft({
+      ticker: "NVDA",
+      consensusSignal: "BEARISH",
+      priceLevels: { spot: 196.4, stop: 210.0, resistance: 170.0 },
+      savedPrefs: { accountUsd: 25_000, riskPct: 1 },
+    });
+    expect(shortDraft).toMatchObject({
+      direction: "SHORT",
+      stance: "BEARISH",
+      targetPrice: 170,
+      plannedRr: 1.94,
+    });
+
+    // 7. Invalid / incomplete levels return null
+    expect(
+      computePulseTradePlanDraft({
+        ticker: "NVDA",
+        consensusSignal: "BULLISH",
+        priceLevels: null,
+      }),
+    ).toBeNull();
+    expect(
+      computePulseTradePlanDraft({
+        ticker: "NVDA",
+        consensusSignal: "BULLISH",
+        priceLevels: { spot: 196.4, stop: null, resistance: 229.2 },
+      }),
+    ).toBeNull();
+    expect(
+      computePulseTradePlanDraft({
+        ticker: "NVDA",
+        consensusSignal: "BULLISH",
+        priceLevels: { spot: 196.4, stop: 196.4, resistance: 229.2 },
+      }),
+    ).toBeNull();
+  });
+
+  it("logs a sized HKEX plan from InstantThesisPulseModal with 2.5s emerald confirmation, prevents double-click spam, and reflects existing active plans", async () => {
+    const hk341Card: SignalCard = {
+      ...HK_CARD,
+      id: 5901,
+      ticker: "0700.HK",
+      price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          current_price: 341.0,
+          support_level: 334.4,
+          resistance_level: 359.2,
+        },
+      ],
+    };
+
+    const view = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[hk341Card]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    const logBtn = within(drawer).getByTestId("pulse-log-journal-btn");
+    const armBtn = within(drawer).getByTestId("pulse-arm-alerts-btn");
+
+    // Placed in the same wrapping footer row right beside Arm Alerts
+    expect(logBtn.parentElement).toBe(armBtn.parentElement);
+    expect(logBtn).toHaveAttribute("type", "button");
+    expect(logBtn).toHaveAttribute("data-logged", "false");
+    expect(logBtn).toHaveAttribute("data-in-journal", "false");
+    expect(logBtn).toHaveTextContent("Log Plan");
+    expect(logBtn).toHaveAttribute(
+      "title",
+      "Log 300 sh (3 lots) · Entry HK$341.00 · Stop HK$334.40 to Trade Journal",
+    );
+    expect(logBtn).toHaveAttribute(
+      "aria-label",
+      "Log 0700.HK trade plan (300 sh (3 lots)) to journal",
+    );
+    expect(logBtn.className).toContain("al-chip-btn");
+    expect(logBtn.className).toContain("min-w-0");
+    expect(logBtn.className).toContain("max-w-full");
+    expect(logBtn.className).toContain("whitespace-nowrap");
+
+    vi.useFakeTimers();
+
+    // Click to log plan -> persists to trade-journal-store and flips to emerald ✓ Logged
+    fireEvent.click(logBtn);
+
+    expect(logBtn).toHaveAttribute("data-logged", "true");
+    expect(logBtn).toHaveAttribute("data-in-journal", "true");
+    expect(logBtn).toBeDisabled();
+    expect(logBtn).toHaveTextContent("✓ Logged");
+    expect(logBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+    expect(logBtn.style.color).toBe("var(--al-green-fg)");
+
+    const entriesAfterFirstClick = readTradeJournal();
+    expect(entriesAfterFirstClick).toHaveLength(1);
+    expect(entriesAfterFirstClick[0]).toMatchObject({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: 359.2,
+      plannedRr: 2.76,
+      shares: 300,
+      lots: 3,
+      lotSize: 100,
+      notional: 102_300,
+      riskAmount: 1_980,
+      riskPct: 1,
+      status: "planned",
+    });
+    expect(entriesAfterFirstClick[0].note).toContain("30s Brief");
+    expect(window.localStorage.getItem(TRADE_JOURNAL_STORAGE_KEY)).not.toBeNull();
+
+    // Guard against double-click spam during the 2.5s confirmation window
+    fireEvent.click(logBtn);
+    expect(readTradeJournal()).toHaveLength(1);
+
+    // Still confirming at 2.4s, then transitions cleanly to "In Journal" at 2.5s
+    act(() => {
+      vi.advanceTimersByTime(2400);
+    });
+    expect(logBtn).toHaveAttribute("data-logged", "true");
+    expect(logBtn).toHaveTextContent("✓ Logged");
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(logBtn).toHaveAttribute("data-logged", "false");
+    expect(logBtn).toHaveAttribute("data-in-journal", "true");
+    expect(logBtn).not.toBeDisabled();
+    expect(logBtn).toHaveTextContent("In Journal");
+    expect(logBtn.getAttribute("title")).toContain("In Journal (1 active)");
+
+    vi.useRealTimers();
+    view.unmount();
+
+    // Pre-existing active US plan + saved localStorage prefs
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 100_000, accountHkd: 250_000, riskPct: 2 }),
+    );
+    addTradeJournalEntry({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 190,
+      stopPrice: 178,
+      targetPrice: 220,
+      plannedRr: 2.5,
+      shares: 20,
+      notional: 3800,
+      riskAmount: 240,
+      riskPct: 1,
+      status: "open",
+    });
+
+    const nvdaView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+    const nvdaDrawer = await screen.findByTestId("instant-brief-drawer");
+    const nvdaLogBtn = within(nvdaDrawer).getByTestId("pulse-log-journal-btn");
+    expect(nvdaLogBtn).toHaveAttribute("data-in-journal", "true");
+    expect(nvdaLogBtn).toHaveAttribute("data-logged", "false");
+    expect(nvdaLogBtn).toHaveTextContent("In Journal");
+    expect(nvdaLogBtn.getAttribute("title")).toContain("138 shares");
+
+    vi.useFakeTimers();
+    fireEvent.click(nvdaLogBtn);
+    expect(nvdaLogBtn).toHaveAttribute("data-logged", "true");
+    expect(nvdaLogBtn).toHaveTextContent("✓ Logged");
+    const allEntries = readTradeJournal();
+    expect(allEntries[0]).toMatchObject({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      shares: 138,
+      lots: null,
+      lotSize: null,
+      riskPct: 2,
+      status: "planned",
+    });
+    // Unmounting mid-confirmation cleans up timeout safely
+    nvdaView.unmount();
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    vi.useRealTimers();
+  });
+
+  it("omits pulse-log-journal-btn gracefully when valid spot/stop levels are absent", async () => {
+    // 1. No price levels at all
+    const noLevelsCard: SignalCard = {
+      ...HK_CARD,
+      id: 5902,
+      ticker: "0700.HK",
+      key_risk: "Macro slowdown.",
+      numerical_claims: [],
+      price_snapshot: undefined,
+      technical_snapshot: undefined,
+    };
+    mockFetchSignalCard.mockResolvedValueOnce(null);
+
+    const noLevelsView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[noLevelsCard]}
+        onClose={vi.fn()}
+      />,
+    );
+    const noLevelsDrawer = await screen.findByTestId("instant-brief-drawer");
+    await waitFor(() => {
+      expect(mockFetchSignalCard).toHaveBeenCalledWith(5902);
+    });
+    expect(
+      within(noLevelsDrawer).queryByTestId("pulse-log-journal-btn"),
+    ).not.toBeInTheDocument();
+    noLevelsView.unmount();
+
+    // 2. Spot + resistance only (no stop level) -> Arm Alerts shows, Log Plan omits cleanly
+    const resistanceOnlyCard: SignalCard = {
+      ...HK_CARD,
+      id: 5903,
+      ticker: "0700.HK",
+      key_risk: "Regulatory headline risk.",
+      numerical_claims: [],
+      price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          current_price: 341.0,
+          resistance_level: 380.0,
+        },
+      ],
+    };
+
+    const resOnlyView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[resistanceOnlyCard]}
+        onClose={vi.fn()}
+      />,
+    );
+    const resOnlyDrawer = await screen.findByTestId("instant-brief-drawer");
+    expect(
+      within(resOnlyDrawer).getByTestId("pulse-arm-alerts-btn"),
+    ).toBeInTheDocument();
+    expect(
+      within(resOnlyDrawer).queryByTestId("pulse-log-journal-btn"),
+    ).not.toBeInTheDocument();
+    resOnlyView.unmount();
   });
 });

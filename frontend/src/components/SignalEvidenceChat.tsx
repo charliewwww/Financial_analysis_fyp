@@ -128,6 +128,157 @@ function parseAssistantBlocks(content: string): AssistantBlock[] {
   return blocks;
 }
 
+export type EvidenceChatExportMessage = Pick<
+  LocalMessage,
+  "role" | "content" | "citations" | "limitations" | "grounded"
+>;
+
+function stripSourceTags(text: string): string {
+  return text
+    .replace(/[ \t]*\[SOURCE:\s*[^\]]*(?:\]|$)/gi, "")
+    .replace(/[ \t]+([.,;:!?])/g, "$1")
+    .replace(/[ \t]{2,}/g, " ");
+}
+
+function formatCitationBullet(citation: SignalChatCitation): string | null {
+  const label = stripSourceTags(stripBoldMarkers(citation.label ?? "")).trim();
+  const source = stripSourceTags(stripBoldMarkers(citation.source ?? "")).trim();
+  const url = (citation.url ?? "").trim();
+  const detail = [source, url].filter(Boolean).join(" ");
+  if (label && detail) return `- ${label}: ${detail}`;
+  const fallback = label || detail;
+  return fallback ? `- ${fallback}` : null;
+}
+
+function formatAnswerBodyForTranscript(content: string): string {
+  const blocks = parseAssistantBlocks(content);
+  if (!blocks.length) {
+    return content
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((line) => stripSourceTags(stripBoldMarkers(line)).trim())
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  const formattedBlocks: string[] = [];
+  for (const block of blocks) {
+    if (block.type === "list") {
+      const items = block.items
+        .map((item) => stripSourceTags(stripBoldMarkers(item)).trim())
+        .filter(Boolean)
+        .map((item) => `- ${item}`);
+      if (items.length) {
+        formattedBlocks.push(items.join("\n"));
+      }
+    } else {
+      const lines = block.text
+        .split("\n")
+        .map((line) => stripSourceTags(stripBoldMarkers(line)).trim())
+        .filter(Boolean);
+      if (lines.length) {
+        formattedBlocks.push(lines.join("\n"));
+      }
+    }
+  }
+
+  return formattedBlocks.join("\n\n");
+}
+
+export function buildEvidenceChatTranscriptMarkdown(
+  messages: ReadonlyArray<EvidenceChatExportMessage>,
+  ticker?: string,
+  title?: string,
+): string {
+  interface TranscriptTurn {
+    question: string | null;
+    answers: EvidenceChatExportMessage[];
+  }
+
+  const turns: TranscriptTurn[] = [];
+  for (const message of messages) {
+    if (message.role === "user") {
+      const cleanedQuestion = stripSourceTags(stripBoldMarkers(message.content ?? ""))
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!cleanedQuestion) continue;
+      turns.push({ question: cleanedQuestion, answers: [] });
+    } else if (message.role === "assistant") {
+      const current = turns[turns.length - 1];
+      if (current && (current.answers.length === 0 || current.question !== null)) {
+        current.answers.push(message);
+      } else {
+        turns.push({ question: null, answers: [message] });
+      }
+    }
+  }
+
+  const nonEmptyTurns = turns.filter(
+    (turn) => turn.question !== null || turn.answers.length > 0,
+  );
+  if (!nonEmptyTurns.length) return "";
+
+  const normalizedTicker = ticker?.trim().toUpperCase() ?? "";
+  const hasTicker =
+    normalizedTicker.length > 0 && normalizedTicker !== "SIGNAL CARD";
+  const heading = hasTicker
+    ? `## [${normalizedTicker}] Ask Desk Evidence Q&A`
+    : "## Ask Desk Evidence Q&A";
+
+  const cleanedTitle = title
+    ? stripSourceTags(stripBoldMarkers(title)).replace(/\s+/g, " ").trim()
+    : "";
+
+  const turnCount = nonEmptyTurns.length;
+  const headerLines = [heading];
+  if (cleanedTitle) {
+    headerLines.push(`Context: ${cleanedTitle}`);
+  }
+  headerLines.push(
+    `${turnCount} Q&A ${turnCount === 1 ? "turn" : "turns"} · Grounded Evidence Digest`,
+  );
+
+  const sections: string[] = [headerLines.join("\n")];
+
+  nonEmptyTurns.forEach((turn, idx) => {
+    const turnBlocks: string[] = [
+      turn.question
+        ? `### Q${idx + 1}: ${turn.question}`
+        : `### Q${idx + 1}: Evidence Follow-Up`,
+    ];
+
+    for (const answer of turn.answers) {
+      const answerLabel = answer.grounded ? "**Answer (Grounded):**" : "**Answer:**";
+      const body = formatAnswerBodyForTranscript(answer.content ?? "");
+      turnBlocks.push(body ? `${answerLabel}\n${body}` : answerLabel);
+
+      const sourceBullets = (answer.citations ?? [])
+        .map(formatCitationBullet)
+        .filter((line): line is string => Boolean(line));
+      if (sourceBullets.length) {
+        turnBlocks.push(`Sources:\n${sourceBullets.join("\n")}`);
+      }
+
+      const limitationBullets = (answer.limitations ?? [])
+        .map((item) => stripSourceTags(stripBoldMarkers(item)).replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+        .map((item) => `- ${item}`);
+      if (limitationBullets.length) {
+        turnBlocks.push(`Limitations:\n${limitationBullets.join("\n")}`);
+      }
+    }
+
+    sections.push(turnBlocks.join("\n\n"));
+  });
+
+  return sections
+    .join("\n\n")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .trim();
+}
+
 function buildCitedAnswerDigest(
   message: Pick<LocalMessage, "content" | "citations">,
   ticker?: string,
@@ -242,6 +393,67 @@ function CopyAnswerButton({
         )}
       </button>
     </div>
+  );
+}
+
+function CopyTranscriptButton({
+  messages,
+  ticker,
+  title,
+}: {
+  messages: LocalMessage[];
+  ticker?: string;
+  title?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  async function handleCopy() {
+    const markdown = buildEvidenceChatTranscriptMarkdown(messages, ticker, title);
+    if (!markdown) return;
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok) return;
+    setCopied(true);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 2000);
+  }
+
+  return (
+    <button
+      type="button"
+      data-testid="chat-copy-qa-btn"
+      aria-label="Copy full Q&A digest"
+      onClick={handleCopy}
+      className={cn(
+        "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        copied
+          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+      )}
+    >
+      {copied ? (
+        <span>✓ Copied Q&A</span>
+      ) : (
+        <>
+          <Copy className="size-3 shrink-0" aria-hidden />
+          <span>Copy Q&A</span>
+        </>
+      )}
+    </button>
   );
 }
 
@@ -383,6 +595,10 @@ export function SignalEvidenceChat({
     () => suggestions.filter((item) => item.trim()).slice(0, compact ? 3 : 4),
     [compact, suggestions],
   );
+  const hasAssistantReply = useMemo(
+    () => messages.some((message) => message.role === "assistant"),
+    [messages],
+  );
 
   function ask(question: string) {
     const trimmed = question.trim();
@@ -407,7 +623,9 @@ export function SignalEvidenceChat({
   return (
     <section
       className={cn(
-        showHeader ? "al-glass relative overflow-hidden p-5" : "relative overflow-hidden p-5",
+        showHeader
+          ? "relative overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-sm)]"
+          : "relative overflow-hidden p-5",
         className,
       )}
     >
@@ -421,7 +639,7 @@ export function SignalEvidenceChat({
 
       {showHeader ? (
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <div className="al-eyebrow">Evidence chat</div>
             <h2 className="mt-1 text-lg">{title}</h2>
             {ticker ? (
@@ -430,10 +648,19 @@ export function SignalEvidenceChat({
               </p>
             ) : null}
           </div>
-          <Pill variant={disabled ? "gray" : "gold"} className="normal-case">
-            <ShieldCheck className="size-3" aria-hidden />
-            Evidence scoped
-          </Pill>
+          <div className="flex flex-wrap items-center gap-2">
+            {hasAssistantReply ? (
+              <CopyTranscriptButton messages={messages} ticker={ticker} title={title} />
+            ) : null}
+            <Pill variant={disabled ? "gray" : "gold"} className="normal-case">
+              <ShieldCheck className="size-3" aria-hidden />
+              Evidence scoped
+            </Pill>
+          </div>
+        </div>
+      ) : hasAssistantReply ? (
+        <div className="mb-2 flex items-center justify-end">
+          <CopyTranscriptButton messages={messages} ticker={ticker} title={title} />
         </div>
       ) : null}
 
@@ -452,7 +679,7 @@ export function SignalEvidenceChat({
             <div
               key={message.id}
               className={cn(
-                "max-w-[92%] border px-3.5 py-2.5 text-sm leading-6 transition-colors",
+                "max-w-[92%] min-w-0 break-words border px-3.5 py-2.5 text-sm leading-6 transition-colors",
                 message.role === "user"
                   ? "ml-auto rounded-2xl rounded-br-sm border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/60 text-[var(--al-on-surface)] dark:bg-[var(--al-gold-container)]/45"
                   : "mr-auto rounded-2xl rounded-bl-sm border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs",

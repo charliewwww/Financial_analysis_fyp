@@ -434,16 +434,16 @@ export function FloatingEvidenceChat() {
     <aside
       ref={panelRef}
       role="dialog"
+      data-testid="floating-chat-dialog"
       aria-label="MarketPulse evidence chat"
       tabIndex={-1}
-      className={cn(
-        "fixed bottom-4 right-3 z-50 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border outline-none sm:bottom-5 sm:right-5",
-        "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] shadow-2xl",
-      )}
+      className="fixed bottom-4 right-3 z-50 min-w-0 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl outline-none dark:bg-[#161e2e] sm:bottom-5 sm:right-5"
       style={{
         width: expanded
           ? "min(640px, calc(100vw - 1.5rem))"
           : "min(392px, calc(100vw - 1.5rem))",
+        opacity: 1,
+        isolation: "isolate",
       }}
     >
       {/* Signature 2px warm-gold top hairline */}
@@ -509,13 +509,14 @@ export function FloatingEvidenceChat() {
       </div>
 
       <div
+        data-testid="floating-chat-body"
         className={cn(
-          "max-h-[calc(100dvh-7rem)] overflow-y-auto border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
+          "min-w-0 max-h-[calc(100dvh-7rem)] overflow-x-hidden overflow-y-auto border-t border-[var(--al-outline)] bg-white dark:bg-[#161e2e]",
           expanded && "max-h-[calc(100dvh-5rem)]",
           minimized && "hidden",
         )}
       >
-        <div className="space-y-3 border-b border-[var(--al-outline)] bg-[var(--al-surface)] p-3.5">
+        <div className="min-w-0 space-y-3 border-b border-[var(--al-outline)] bg-[var(--al-surface)] p-3.5">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="al-eyebrow">Evidence target</div>
@@ -658,9 +659,10 @@ export function FloatingEvidenceChat() {
         <SignalEvidenceChat
           cardId={activeCard?.id}
           ticker={displayTicker}
+          title={title}
           compact={!expanded}
           showHeader={false}
-          className="rounded-none border-0 bg-transparent p-3.5 shadow-none backdrop-blur-none"
+          className="min-w-0 rounded-none border-0 bg-white p-3.5 shadow-none dark:bg-[#161e2e]"
         />
       </div>
     </aside>

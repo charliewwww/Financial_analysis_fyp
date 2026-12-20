@@ -1044,4 +1044,233 @@ describe("SignalEvidenceChat (HKEX commuter quick-asks & copy cited answer)", ()
       }
     }
   });
+
+  it("formats multi-turn Q&A transcripts via buildEvidenceChatTranscriptMarkdown with ticker, grounded tag, citations, limitations, and zero raw tag leaks", async () => {
+    const { buildEvidenceChatTranscriptMarkdown } = await import(
+      "@/components/SignalEvidenceChat"
+    );
+
+    const md = buildEvidenceChatTranscriptMarkdown(
+      [
+        { role: "user", content: "Key HK$ support & invalidation?" },
+        {
+          role: "assistant",
+          grounded: true,
+          content:
+            "**Tencent (0700.HK) levels [SOURCE: HKEX 2026]:**\n- **Support:** HK$374.20 aligns with 50d SMA [SOURCE: Market Snapshot]\n• **Invalidation:** Daily close below HK$365.00",
+          citations: [
+            {
+              label: "HKEX Filing",
+              source_type: "source",
+              source: "hkexnews.hk",
+              url: "https://hkexnews.hk/0700",
+              quote: "Buyback pace maintained.",
+            },
+            {
+              label: "Market Snapshot",
+              source_type: "snapshot",
+              source: "Yahoo Finance",
+              url: null,
+              quote: "Spot HK$388.40",
+            },
+          ],
+          limitations: ["Intraday Southbound flow lags by 15 minutes."],
+        },
+        { role: "user", content: "Southbound & China macro risks?" },
+        {
+          role: "assistant",
+          grounded: false,
+          content: "FX volatility and ad-spend seasonality remain secondary watch items.",
+          citations: [],
+          limitations: [],
+        },
+      ],
+      "0700.hk",
+      "Tencent Q2 Evidence Check",
+    );
+
+    expect(md.startsWith("## [0700.HK] Ask Desk Evidence Q&A\n")).toBe(true);
+    expect(md).toContain("Context: Tencent Q2 Evidence Check");
+    expect(md).toContain("2 Q&A turns · Grounded Evidence Digest");
+    expect(md).toContain("### Q1: Key HK$ support & invalidation?");
+    expect(md).toContain("**Answer (Grounded):**");
+    expect(md).toContain("Tencent (0700.HK) levels:");
+    expect(md).toContain("- Support: HK$374.20 aligns with 50d SMA");
+    expect(md).toContain("- Invalidation: Daily close below HK$365.00");
+    expect(md).toContain("Sources:\n- HKEX Filing: hkexnews.hk https://hkexnews.hk/0700\n- Market Snapshot: Yahoo Finance");
+    expect(md).toContain("Limitations:\n- Intraday Southbound flow lags by 15 minutes.");
+    expect(md).toContain("### Q2: Southbound & China macro risks?");
+    expect(md).toContain("**Answer:**\nFX volatility and ad-spend seasonality remain secondary watch items.");
+    expect(md).not.toContain("[SOURCE:");
+    expect(md).not.toContain("**Tencent");
+    expect(md).not.toContain("**Support:**");
+    for (const line of md.split("\n")) {
+      expect(line).toBe(line.trimEnd());
+    }
+
+    // Fallback header when ticker is omitted or "SIGNAL CARD"
+    const genericMd = buildEvidenceChatTranscriptMarkdown(
+      [
+        { role: "user", content: "What changed?" },
+        { role: "assistant", grounded: true, content: "Order backlog rose 18% YoY." },
+      ],
+      "signal card",
+    );
+    expect(genericMd.startsWith("## Ask Desk Evidence Q&A\n")).toBe(true);
+    expect(genericMd).not.toContain("Context:");
+    expect(genericMd).toContain("1 Q&A turn · Grounded Evidence Digest");
+
+    // Empty message array produces empty string
+    expect(buildEvidenceChatTranscriptMarkdown([], "NVDA")).toBe("");
+  });
+
+  it("hides chat-copy-qa-btn before any assistant reply, shows it after replies arrive, copies full Markdown Q&A, flips to ✓ Copied Q&A, and renders zero al-glass", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      const api = await import("@/lib/api");
+      vi.mocked(api.askSignalEvidence)
+        .mockResolvedValueOnce({
+          answer: "**CoWoS checks** confirm Blackwell ramp [SOURCE: Supply Check].",
+          citations: [
+            {
+              label: "SEC 10-Q",
+              source_type: "source",
+              source: "sec.gov",
+              url: "https://sec.gov/nvda-10q",
+              quote: "Data center demand remains supply constrained.",
+            },
+          ],
+          limitations: ["Check reflects Taiwan channel sample."],
+          grounded: true,
+          suggested_questions: ["What would invalidate this?"],
+        })
+        .mockResolvedValueOnce({
+          answer: "- **Invalidation:** Rack yield slip beyond Q3.",
+          citations: [],
+          limitations: [],
+          grounded: true,
+          suggested_questions: [],
+        });
+
+      const { SignalEvidenceChat } = await import("@/components/SignalEvidenceChat");
+      const { container } = renderWithProviders(
+        <SignalEvidenceChat
+          cardId={101}
+          ticker="NVDA"
+          title="NVDA Supply Chain Desk"
+        />,
+      );
+
+      // Zero al-glass surface classes remain on SignalEvidenceChat
+      expect(container.querySelector(".al-glass")).toBeNull();
+      const rootSection = container.querySelector("section");
+      expect(rootSection?.className).toContain("bg-[var(--al-surface-card)]");
+      expect(rootSection?.className).not.toContain("al-glass");
+
+      // Hidden while chat is empty
+      expect(screen.queryByTestId("chat-copy-qa-btn")).not.toBeInTheDocument();
+
+      // Turn 1
+      fireEvent.click(screen.getByRole("button", { name: "What changed?" }));
+      const copyQaBtn = await screen.findByTestId("chat-copy-qa-btn");
+      expect(copyQaBtn).toHaveAttribute("aria-label", "Copy full Q&A digest");
+      expect(copyQaBtn).toHaveTextContent("Copy Q&A");
+
+      // Turn 2
+      fireEvent.click(
+        screen.getByRole("button", { name: "What would invalidate this?" }),
+      );
+      expect(
+        await screen.findByText("Invalidation: Rack yield slip beyond Q3."),
+      ).toBeInTheDocument();
+
+      // Click Copy Q&A -> copies full 2-turn Markdown transcript and flips to ✓ Copied Q&A
+      fireEvent.click(copyQaBtn);
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+      const copiedMd = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(copiedMd).toContain("## [NVDA] Ask Desk Evidence Q&A");
+      expect(copiedMd).toContain("Context: NVDA Supply Chain Desk");
+      expect(copiedMd).toContain("2 Q&A turns · Grounded Evidence Digest");
+      expect(copiedMd).toContain("### Q1: What changed?");
+      expect(copiedMd).toContain("CoWoS checks confirm Blackwell ramp.");
+      expect(copiedMd).not.toContain("[SOURCE:");
+      expect(copiedMd).toContain("- SEC 10-Q: sec.gov https://sec.gov/nvda-10q");
+      expect(copiedMd).toContain("- Check reflects Taiwan channel sample.");
+      expect(copiedMd).toContain("### Q2: What would invalidate this?");
+      expect(copiedMd).toContain("- Invalidation: Rack yield slip beyond Q3.");
+
+      expect(await screen.findByTestId("chat-copy-qa-btn")).toHaveTextContent(
+        "✓ Copied Q&A",
+      );
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
+  });
+
+  it("hardens FloatingEvidenceChat dialog with data-testid, solid-opaque bg-white/dark:bg-[#161e2e], isolation: isolate, zero al-glass, and compact Copy Q&A strip", async () => {
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({ id: 101, ticker: "NVDA", agent_id: 1 });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(nvdaCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [nvdaCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+    vi.mocked(api.askSignalEvidence).mockResolvedValue({
+      answer: "Hyperscaler orders accelerated sequentially.",
+      citations: [],
+      limitations: [],
+      grounded: true,
+      suggested_questions: [],
+    });
+
+    const { FloatingEvidenceChat } = await import("@/components/FloatingEvidenceChat");
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+    expect(dialog).toHaveAttribute("role", "dialog");
+    expect(dialog).toHaveAttribute("aria-label", "MarketPulse evidence chat");
+    expect(dialog.className).toContain("bg-white");
+    expect(dialog.className).toContain("dark:bg-[#161e2e]");
+    expect(dialog.className).toContain("border-[var(--al-outline)]");
+    expect(dialog.className).toContain("shadow-2xl");
+    expect(dialog.className).toContain("min-w-0");
+    expect(dialog.className).toContain("max-w-[calc(100vw-1.5rem)]");
+    expect(dialog.className).not.toContain("al-glass");
+    expect(dialog.className).not.toContain("backdrop-blur");
+    expect(dialog.style.isolation).toBe("isolate");
+    expect(dialog.querySelector(".al-glass")).toBeNull();
+
+    const body = within(dialog).getByTestId("floating-chat-body");
+    expect(body.className).toContain("bg-white");
+    expect(body.className).toContain("dark:bg-[#161e2e]");
+    expect(body.className).toContain("min-w-0");
+
+    // Copy Q&A button hidden before any assistant response, appears in compact strip after reply
+    expect(within(dialog).queryByTestId("chat-copy-qa-btn")).not.toBeInTheDocument();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "What changed?" }));
+    const copyQaBtn = await within(dialog).findByTestId("chat-copy-qa-btn");
+    expect(copyQaBtn).toHaveTextContent("Copy Q&A");
+  });
 });

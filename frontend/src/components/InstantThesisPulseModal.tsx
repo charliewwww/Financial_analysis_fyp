@@ -7,8 +7,10 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Bell,
   BellRing,
+  BookmarkPlus,
   Calendar,
   Check,
+  ClipboardCheck,
   Copy,
   FileText,
   MessageSquareText,
@@ -36,6 +38,12 @@ import {
   type ExtractedPriceLevels,
 } from "@/lib/price-levels";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  addTradeJournalEntry,
+  useTradeJournal,
+  type TradeJournalCurrencyPrefix,
+  type TradeJournalDirection,
+} from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 import type { Signal, SignalCard } from "@/types/api";
 import { Pill, type PillVariant } from "@/components/primitives";
@@ -58,6 +66,11 @@ const INSTANT_PULSE_CATALYST_TTL_MS = 10 * 60 * 1000;
 const PULSE_IMMINENT_EARNINGS_DAYS = 14;
 const PULSE_IMMINENT_DIVIDEND_DAYS = 14;
 const PULSE_UPCOMING_EARNINGS_DAYS = 90;
+const PULSE_TRADE_SIZER_STORAGE_KEY = "marketpulse-trade-sizer";
+const PULSE_DEFAULT_USD_ACCOUNT = 25_000;
+const PULSE_DEFAULT_HKD_ACCOUNT = 250_000;
+const PULSE_DEFAULT_RISK_PCT = 1;
+const PULSE_LOG_CONFIRM_MS = 2500;
 
 const PULSE_SHORT_MONTHS = [
   "Jan",
@@ -952,6 +965,231 @@ function buildBriefPriceLevels(
   };
 }
 
+export interface PulseTradeSizerPrefs {
+  accountUsd?: number | null;
+  accountHkd?: number | null;
+  riskPct?: number | null;
+  accountSize?: number | null;
+}
+
+export interface PulseTradePlanDraftInput {
+  ticker: string;
+  companyName?: string | null;
+  consensusSignal?: Signal | string | null;
+  priceLevels:
+    | Pick<BriefPriceLevelsView, "spot" | "stop" | "resistance">
+    | {
+        spot?: number | null;
+        stop?: number | null;
+        resistance?: number | null;
+        spotRR?: number | null;
+        currency?: "USD" | "HKD";
+      }
+    | null
+    | undefined;
+  savedPrefs?: PulseTradeSizerPrefs | null;
+}
+
+export interface PulseTradePlanDraft {
+  ticker: string;
+  companyName: string | null;
+  direction: TradeJournalDirection;
+  stance: Signal;
+  currency: "USD" | "HKD";
+  currencyPrefix: TradeJournalCurrencyPrefix;
+  entryPrice: number;
+  stopPrice: number;
+  targetPrice: number | null;
+  plannedRr: number | null;
+  riskPerShare: number;
+  accountSize: number;
+  riskPct: number;
+  actualRiskPct: number;
+  maxRiskAmount: number;
+  boardLotSize: number | null;
+  lots: number | null;
+  shares: number;
+  notional: number;
+  riskAmount: number;
+  sizeLabel: string;
+  note: string;
+}
+
+export function readPulseTradeSizerPrefs(): {
+  accountUsd: number;
+  accountHkd: number;
+  riskPct: number;
+} {
+  const defaults = {
+    accountUsd: PULSE_DEFAULT_USD_ACCOUNT,
+    accountHkd: PULSE_DEFAULT_HKD_ACCOUNT,
+    riskPct: PULSE_DEFAULT_RISK_PCT,
+  };
+  if (typeof window === "undefined") return defaults;
+  try {
+    const raw = window.localStorage.getItem(PULSE_TRADE_SIZER_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as PulseTradeSizerPrefs;
+    const accountUsd = isPositiveFinite(parsed.accountUsd)
+      ? parsed.accountUsd
+      : isPositiveFinite(parsed.accountSize)
+        ? parsed.accountSize
+        : defaults.accountUsd;
+    const accountHkd = isPositiveFinite(parsed.accountHkd)
+      ? parsed.accountHkd
+      : defaults.accountHkd;
+    const riskPct =
+      isPositiveFinite(parsed.riskPct) && parsed.riskPct <= 100
+        ? parsed.riskPct
+        : defaults.riskPct;
+    return { accountUsd, accountHkd, riskPct };
+  } catch {
+    return defaults;
+  }
+}
+
+export function computePulseTradePlanDraft(
+  input: PulseTradePlanDraftInput,
+): PulseTradePlanDraft | null {
+  const normalizedTicker = input.ticker.trim().toUpperCase();
+  if (!normalizedTicker || !input.priceLevels) return null;
+
+  const rawSpot = input.priceLevels.spot;
+  const rawStop = input.priceLevels.stop;
+  if (!isPositiveFinite(rawSpot) || !isPositiveFinite(rawStop)) return null;
+
+  const entryPrice = round2(rawSpot);
+  const stopPrice = round2(rawStop);
+  if (
+    !isPositiveFinite(entryPrice) ||
+    !isPositiveFinite(stopPrice) ||
+    entryPrice === stopPrice
+  ) {
+    return null;
+  }
+
+  const riskPerShare = round2(Math.abs(entryPrice - stopPrice));
+  if (!isPositiveFinite(riskPerShare)) return null;
+
+  const direction: TradeJournalDirection =
+    stopPrice > entryPrice ? "SHORT" : "LONG";
+  const stance = normalizeSignal(input.consensusSignal);
+  const isHk = marketForTicker(normalizedTicker) === "hk";
+  const currency: "USD" | "HKD" = isHk ? "HKD" : "USD";
+  const currencyPrefix: TradeJournalCurrencyPrefix = isHk ? "HK$" : "$";
+  const boardLotSize = isHk
+    ? (getHkexBoardLotSize(normalizedTicker) ?? 100)
+    : null;
+
+  const stored =
+    input.savedPrefs !== undefined ? null : readPulseTradeSizerPrefs();
+  const accountUsd = isPositiveFinite(input.savedPrefs?.accountUsd)
+    ? input.savedPrefs.accountUsd
+    : isPositiveFinite(input.savedPrefs?.accountSize)
+      ? input.savedPrefs.accountSize
+      : (stored?.accountUsd ?? PULSE_DEFAULT_USD_ACCOUNT);
+  const accountHkd = isPositiveFinite(input.savedPrefs?.accountHkd)
+    ? input.savedPrefs.accountHkd
+    : (stored?.accountHkd ?? PULSE_DEFAULT_HKD_ACCOUNT);
+  const riskPct =
+    isPositiveFinite(input.savedPrefs?.riskPct) &&
+    input.savedPrefs.riskPct <= 100
+      ? input.savedPrefs.riskPct
+      : (stored?.riskPct ?? PULSE_DEFAULT_RISK_PCT);
+
+  const accountSize = isHk ? accountHkd : accountUsd;
+  const maxRiskAmount = round2(accountSize * (riskPct / 100));
+  const rawShares = Math.floor(maxRiskAmount / riskPerShare);
+  const maxAffordableShares = Math.floor(accountSize / entryPrice);
+
+  let shares: number;
+  let lots: number | null;
+  if (boardLotSize != null) {
+    const riskLots = Math.floor(rawShares / boardLotSize);
+    const maxAffordableLots = Math.floor(maxAffordableShares / boardLotSize);
+    const sizedLots = Math.min(riskLots, maxAffordableLots);
+    lots = Math.max(1, sizedLots);
+    shares = lots * boardLotSize;
+  } else {
+    lots = null;
+    const cappedShares =
+      maxAffordableShares > 0
+        ? Math.min(rawShares, maxAffordableShares)
+        : rawShares;
+    shares = Math.max(1, cappedShares);
+  }
+
+  const rawResistance = input.priceLevels.resistance;
+  let targetPrice: number | null = null;
+  if (isPositiveFinite(rawResistance)) {
+    const roundedTarget = round2(rawResistance);
+    if (
+      (direction === "LONG" && roundedTarget > entryPrice) ||
+      (direction === "SHORT" && roundedTarget < entryPrice)
+    ) {
+      targetPrice = roundedTarget;
+    }
+  }
+
+  const plannedRr =
+    targetPrice != null
+      ? round2(Math.abs(targetPrice - entryPrice) / riskPerShare)
+      : null;
+
+  const notional = round2(shares * entryPrice);
+  const riskAmount = round2(shares * riskPerShare);
+  const actualRiskPct =
+    accountSize > 0 ? round2((riskAmount / accountSize) * 100) : round2(riskPct);
+
+  const sizeLabel =
+    boardLotSize != null && lots != null
+      ? `${shares.toLocaleString("en-US")} sh (${lots.toLocaleString("en-US")} ${lots === 1 ? "lot" : "lots"})`
+      : `${shares.toLocaleString("en-US")} ${shares === 1 ? "share" : "shares"}`;
+
+  const resolvedCompanyName =
+    input.companyName?.trim() ||
+    TICKER_COMPANY_FALLBACK[normalizedTicker] ||
+    null;
+
+  const noteParts: string[] = [
+    "30s Brief",
+    `Spot ${formatBriefPrice(entryPrice, currency)}`,
+    `Stop ${formatBriefPrice(stopPrice, currency)}`,
+  ];
+  if (targetPrice != null) {
+    noteParts.push(
+      plannedRr != null
+        ? `Target ${formatBriefPrice(targetPrice, currency)} (${plannedRr.toFixed(1)}:1 R:R)`
+        : `Target ${formatBriefPrice(targetPrice, currency)}`,
+    );
+  }
+
+  return {
+    ticker: normalizedTicker,
+    companyName: resolvedCompanyName,
+    direction,
+    stance,
+    currency,
+    currencyPrefix,
+    entryPrice,
+    stopPrice,
+    targetPrice,
+    plannedRr,
+    riskPerShare,
+    accountSize,
+    riskPct: round2(riskPct),
+    actualRiskPct,
+    maxRiskAmount,
+    boardLotSize,
+    lots,
+    shares,
+    notional,
+    riskAmount,
+    sizeLabel,
+    note: noteParts.join(" · "),
+  };
+}
+
 export function formatInstantBriefClipboardText(input: {
   ticker: string;
   consensusSignal: Signal;
@@ -1059,6 +1297,8 @@ export function InstantThesisPulseModal({
   const open = normalizedTicker.length > 0;
   const [copiedTicker, setCopiedTicker] = React.useState<string | null>(null);
   const copyTimerRef = React.useRef<number | null>(null);
+  const [loggedTicker, setLoggedTicker] = React.useState<string | null>(null);
+  const logTimerRef = React.useRef<number | null>(null);
   const bodyScrollRef = React.useRef<HTMLDivElement | null>(null);
 
   const normalizedQueue = React.useMemo(() => {
@@ -1118,6 +1358,9 @@ export function InstantThesisPulseModal({
       if (copyTimerRef.current != null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      if (logTimerRef.current != null) {
+        window.clearTimeout(logTimerRef.current);
+      }
     };
   }, []);
 
@@ -1126,7 +1369,12 @@ export function InstantThesisPulseModal({
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
+    if (logTimerRef.current != null) {
+      window.clearTimeout(logTimerRef.current);
+      logTimerRef.current = null;
+    }
     setCopiedTicker(null);
+    setLoggedTicker(null);
     onClose();
   }, [onClose]);
 
@@ -1139,7 +1387,12 @@ export function InstantThesisPulseModal({
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
       }
+      if (logTimerRef.current != null) {
+        window.clearTimeout(logTimerRef.current);
+        logTimerRef.current = null;
+      }
       setCopiedTicker(null);
+      setLoggedTicker(null);
       if (bodyScrollRef.current) {
         bodyScrollRef.current.scrollTop = 0;
       }
@@ -1522,6 +1775,35 @@ export function InstantThesisPulseModal({
         isPositiveFinite(priceLevels.resistance)),
   );
 
+  const journalEntries = useTradeJournal();
+  const activeTickerJournalCount = React.useMemo(() => {
+    if (!normalizedTicker) return 0;
+    let count = 0;
+    for (const entry of journalEntries) {
+      if (
+        entry.ticker.trim().toUpperCase() === normalizedTicker &&
+        (entry.status === "planned" || entry.status === "open")
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [journalEntries, normalizedTicker]);
+  const hasActiveJournalPlan = activeTickerJournalCount > 0;
+
+  const pulseTradePlanDraft = React.useMemo(() => {
+    if (!open || !normalizedTicker || !priceLevels || !brief) return null;
+    return computePulseTradePlanDraft({
+      ticker: normalizedTicker,
+      companyName:
+        companyName?.trim() ||
+        TICKER_COMPANY_FALLBACK[normalizedTicker] ||
+        null,
+      consensusSignal: brief.consensusSignal,
+      priceLevels,
+    });
+  }, [open, normalizedTicker, companyName, brief, priceLevels]);
+
   const spotForMinTicket = React.useMemo(() => {
     if (priceLevels != null && isPositiveFinite(priceLevels.spot)) {
       return priceLevels.spot;
@@ -1660,6 +1942,7 @@ export function InstantThesisPulseModal({
   if (!open || !isClient || !brief) return null;
 
   const isCopied = copiedTicker === normalizedTicker;
+  const isJustLogged = loggedTicker === normalizedTicker;
 
   const resolvedCompanyName =
     companyName?.trim() || TICKER_COMPANY_FALLBACK[normalizedTicker] || null;
@@ -1737,6 +2020,66 @@ export function InstantThesisPulseModal({
       armedSpot: spot,
     });
   }
+
+  function handleLogPulsePlan() {
+    if (!normalizedTicker || !pulseTradePlanDraft || isJustLogged) return;
+    const freshDraft =
+      computePulseTradePlanDraft({
+        ticker: normalizedTicker,
+        companyName: resolvedCompanyName,
+        consensusSignal: brief?.consensusSignal ?? "NEUTRAL",
+        priceLevels,
+      }) ?? pulseTradePlanDraft;
+
+    addTradeJournalEntry({
+      ticker: freshDraft.ticker,
+      currencyPrefix: freshDraft.currencyPrefix,
+      direction: freshDraft.direction,
+      stance: freshDraft.stance,
+      entryPrice: freshDraft.entryPrice,
+      stopPrice: freshDraft.stopPrice,
+      targetPrice: freshDraft.targetPrice,
+      plannedRr: freshDraft.plannedRr,
+      shares: freshDraft.shares,
+      lots: freshDraft.lots,
+      lotSize: freshDraft.boardLotSize,
+      notional: freshDraft.notional,
+      riskAmount: freshDraft.riskAmount,
+      riskPct: freshDraft.riskPct,
+      note: freshDraft.note,
+      status: "planned",
+    });
+
+    setLoggedTicker(normalizedTicker);
+    if (logTimerRef.current != null) {
+      window.clearTimeout(logTimerRef.current);
+    }
+    logTimerRef.current = window.setTimeout(() => {
+      setLoggedTicker(null);
+      logTimerRef.current = null;
+    }, PULSE_LOG_CONFIRM_MS);
+  }
+
+  const logPlanEntryLabel = pulseTradePlanDraft
+    ? formatBriefPrice(
+        pulseTradePlanDraft.entryPrice,
+        pulseTradePlanDraft.currency,
+      )
+    : null;
+  const logPlanStopLabel = pulseTradePlanDraft
+    ? formatBriefPrice(
+        pulseTradePlanDraft.stopPrice,
+        pulseTradePlanDraft.currency,
+      )
+    : null;
+  const logPlanTooltip =
+    pulseTradePlanDraft && logPlanEntryLabel && logPlanStopLabel
+      ? isJustLogged
+        ? `Logged ${pulseTradePlanDraft.sizeLabel} · Entry ${logPlanEntryLabel} · Stop ${logPlanStopLabel} to Trade Journal`
+        : hasActiveJournalPlan
+          ? `In Journal (${activeTickerJournalCount} active) · Click to log ${pulseTradePlanDraft.sizeLabel} · Entry ${logPlanEntryLabel} · Stop ${logPlanStopLabel}`
+          : `Log ${pulseTradePlanDraft.sizeLabel} · Entry ${logPlanEntryLabel} · Stop ${logPlanStopLabel} to Trade Journal`
+      : undefined;
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex justify-end">
@@ -2394,6 +2737,73 @@ export function InstantThesisPulseModal({
                       aria-hidden="true"
                     />
                     <span className="truncate">Arm Alerts</span>
+                  </>
+                )}
+              </button>
+            ) : null}
+
+            {pulseTradePlanDraft ? (
+              <button
+                type="button"
+                data-testid="pulse-log-journal-btn"
+                data-logged={isJustLogged ? "true" : "false"}
+                data-in-journal={
+                  isJustLogged || hasActiveJournalPlan ? "true" : "false"
+                }
+                disabled={isJustLogged}
+                onClick={handleLogPulsePlan}
+                title={logPlanTooltip}
+                aria-label={
+                  isJustLogged
+                    ? `Logged ${normalizedTicker} trade plan to journal`
+                    : hasActiveJournalPlan
+                      ? `Log another ${normalizedTicker} plan (${pulseTradePlanDraft.sizeLabel}, ${activeTickerJournalCount} active in journal)`
+                      : `Log ${normalizedTicker} trade plan (${pulseTradePlanDraft.sizeLabel}) to journal`
+                }
+                className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-default disabled:opacity-100"
+                style={
+                  isJustLogged
+                    ? {
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                      }
+                    : hasActiveJournalPlan
+                      ? {
+                          borderColor:
+                            "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                          backgroundColor: "var(--al-gold-container)",
+                          color: "var(--al-on-surface)",
+                        }
+                      : undefined
+                }
+              >
+                {isJustLogged ? (
+                  <>
+                    <ClipboardCheck
+                      className="size-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">✓ Logged</span>
+                  </>
+                ) : hasActiveJournalPlan ? (
+                  <>
+                    <ClipboardCheck
+                      className="size-3.5 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">In Journal</span>
+                  </>
+                ) : (
+                  <>
+                    <BookmarkPlus
+                      className="size-3.5 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">Log Plan</span>
                   </>
                 )}
               </button>
