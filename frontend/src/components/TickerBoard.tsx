@@ -822,6 +822,49 @@ function decisionStatusLabel(trust: ReturnType<typeof buildTickerTrustSummary>):
   return "Watchlist only";
 }
 
+export interface BoardTrustBadge {
+  label: string;
+  variant: PillVariant;
+  usableCount: number;
+  thinCount: number;
+}
+
+export function resolveBoardTrustBadge(
+  trust: ReturnType<typeof buildTickerTrustSummary>,
+  cards: SignalCard[],
+): BoardTrustBadge {
+  let usableCount = 0;
+  let thinCount = 0;
+
+  for (const card of cards) {
+    const evaluation = evaluateSignalCard(card);
+    const isGrounded =
+      evaluation.hasSummary &&
+      evaluation.hasCatalyst &&
+      evaluation.hasRisk &&
+      evaluation.sourceCount > 0 &&
+      !evaluation.validation.failed;
+    if (isGrounded) usableCount += 1;
+    else thinCount += 1;
+  }
+
+  if (trust.state === "insufficient_evidence" && usableCount > 0 && thinCount > 0) {
+    return {
+      label: `${thinCount} partial-evidence desk${thinCount === 1 ? "" : "s"}`,
+      variant: "amber",
+      usableCount,
+      thinCount,
+    };
+  }
+
+  return {
+    label: trust.stateLabel,
+    variant: TRUST_VARIANT[trust.state],
+    usableCount,
+    thinCount,
+  };
+}
+
 function unlockActions(trust: ReturnType<typeof buildTickerTrustSummary>): string[] {
   const actions = trust.checks
     .filter((check) => !check.passed)
@@ -1393,6 +1436,7 @@ function DecisionHero({
   const risk = stripCitationTags(firstMeaningful(liveCards, (card) => card.key_risk)) || null;
   const actions = unlockActions(trust);
   const decisionStatus = decisionStatusLabel(trust);
+  const trustBadge = resolveBoardTrustBadge(trust, liveCards);
   const avgConviction = averageStatedConviction(liveCards);
 
   return (
@@ -1439,7 +1483,7 @@ function DecisionHero({
                     {bilingualName}
                   </span>
                 ) : null}
-                <Pill variant={TRUST_VARIANT[trust.state]}>{trust.stateLabel}</Pill>
+                <Pill variant={trustBadge.variant}>{trustBadge.label}</Pill>
                 <Pill variant={POSTURE_VARIANT[trust.posture]}>
                   <PostureGlyph signal={trust.posture} className="size-3" />
                   {consensusLabel(trust.posture)}
@@ -1614,9 +1658,10 @@ function DecisionBrief({
   const summary = stripCitationTags(firstMeaningful(cards, (card) => card.one_line)) || null;
   const domains = sourceDomains(cards);
   const ripple = latest?.supply_chain_impact?.slice(0, 4) ?? [];
+  const trustBadge = resolveBoardTrustBadge(trust, cards);
   const headline = mode === "recommendation" && trust.recommendationAllowed
     ? recommendationLabel(trust.posture)
-    : trust.stateLabel;
+    : trustBadge.label;
 
   return (
     <section className="al-glass p-5 space-y-5">
@@ -1625,7 +1670,7 @@ function DecisionBrief({
           <div className="al-eyebrow">Decision brief</div>
           <h2 className="mt-1 text-xl">{headline}</h2>
         </div>
-        <Pill variant={mode === "recommendation" && trust.recommendationAllowed ? "green" : TRUST_VARIANT[trust.state]}>
+        <Pill variant={mode === "recommendation" && trust.recommendationAllowed ? "green" : trustBadge.variant}>
           {mode === "recommendation" ? "recommendation mode" : "support mode"}
         </Pill>
       </div>
@@ -2622,6 +2667,10 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     () => buildTickerTrustSummary(liveCards, agentItems.length),
     [agentItems.length, liveCards]
   );
+  const trustBadge = useMemo(
+    () => resolveBoardTrustBadge(trust, liveCards),
+    [trust, liveCards]
+  );
   const prioritizedCards = useMemo(
     () => prioritizeConsensusCards(liveCards, trust.posture),
     [liveCards, trust.posture]
@@ -3227,16 +3276,22 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
           <MetricChip label="Posture" value={consensusLabel(trust.posture)} sub={trust.analystAgreement.detail} className="min-w-full" hint="The board's overall lean — bullish, bearish or neutral — based on how the analysts line up. It is not a recommendation on its own." />
           <MetricChip label="Avg evidence score" value={averageConfidence == null ? "-" : `${averageConfidence}%`} sub="source/validation weighted" className="min-w-full" hint="Average strength of the analysts' evidence, weighted by how well claims were sourced and passed validation. Higher means better-backed, not 'more bullish'." />
           <MetricChip label="Trust score" value={`${trust.evidenceScore}%`} sub={trust.evidenceQuality} className="min-w-full" hint="How much weight to put on this read right now: a blend of analyst agreement, data freshness and how many claims checked out against real numbers." />
-          <div className="al-glass flex items-center justify-between gap-3 p-4">
-            <div>
+          <div
+            className="al-glass flex flex-wrap items-center justify-between gap-2 p-4"
+            data-testid="run-queue-tile"
+          >
+            <div className="min-w-0">
               <div className="al-eyebrow">Run queue</div>
               <div className="mt-1 text-sm font-semibold">
                 {runs.isError ? "Offline" : activeRunCount ? `${activeRunCount} active` : `${recentRuns.length} recent`}
               </div>
             </div>
-            <Pill variant={runs.isError ? "amber" : activeRunCount ? "gold" : TRUST_VARIANT[trust.state]}>
-              <Activity className="size-3" aria-hidden />
-              {runs.isError ? "api issue" : activeRunCount ? "running" : trust.stateLabel}
+            <Pill
+              data-testid="run-queue-status-pill"
+              variant={runs.isError ? "amber" : activeRunCount ? "gold" : trustBadge.variant}
+            >
+              <Activity className="size-3 shrink-0" aria-hidden />
+              {runs.isError ? "api issue" : activeRunCount ? "running" : trustBadge.label}
             </Pill>
           </div>
         </section>

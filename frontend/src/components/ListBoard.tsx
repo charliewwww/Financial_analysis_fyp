@@ -17,6 +17,7 @@ import {
   ArrowLeftRight,
   ArrowUpDown,
   Briefcase,
+  Download,
   Heart,
   Info,
   LoaderCircle,
@@ -63,6 +64,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   useOvernight,
 } from "@/components/overnight/OvernightContext";
+import { downloadMarkdownFile } from "@/lib/tear-sheet";
 import { formatCostUsd, summarizeSpend } from "@/lib/token-cost";
 import { cn } from "@/lib/utils";
 import type { AgentSummary, HorizonMap, Signal, SignalCard } from "@/types/api";
@@ -701,6 +703,147 @@ function scannedLabel(epochSeconds: number | undefined): string {
   return date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 }
 
+const QUICK_FILTER_LABELS: Record<QuickFilter, string> = {
+  all: "All",
+  covered: "Covered",
+  bullish: "Bullish",
+  mixed: "Mixed",
+  neutral: "Neutral",
+  bearish: "Bearish",
+  favourites: "Favourites",
+  setups: "Setups",
+};
+
+const SORT_LABELS: Record<SortKey, string> = {
+  "1d": "1D",
+  "1w": "1W",
+  ticker: "A–Z",
+};
+
+function escapeMarkdownCell(value: string): string {
+  return value.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+export function watchlistPacketFilename(
+  market: string,
+  date: Date = new Date(),
+): string {
+  const slug =
+    market
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "us";
+  const isoDate = Number.isNaN(date.getTime())
+    ? new Date().toISOString().slice(0, 10)
+    : date.toISOString().slice(0, 10);
+  return `marketpulse-watchlist-${slug}-${isoDate}.md`;
+}
+
+function buildWatchlistPacketMarkdown(params: {
+  market: string;
+  currency: string;
+  investorLens: InvestorLens;
+  quickFilter: QuickFilter;
+  sector: string;
+  query: string;
+  sort: SortKey;
+  totalUniverseCount: number;
+  visibleRows: QuoteRow[];
+  deskByTicker: Map<string, TickerDeskSummary>;
+  setupCueByTicker: Map<string, WeeklySetupCue>;
+  setupByTicker: Map<string, TacticalSetup>;
+  generatedAt?: Date;
+}): string {
+  const {
+    market,
+    currency,
+    investorLens,
+    quickFilter,
+    sector,
+    query,
+    sort,
+    totalUniverseCount,
+    visibleRows,
+    deskByTicker,
+    setupCueByTicker,
+    setupByTicker,
+    generatedAt = new Date(),
+  } = params;
+
+  const marketLabel = market.trim().toLowerCase() === "hk" ? "HKEX" : "US";
+  const lensOption = INVESTOR_LENS_OPTIONS.find((opt) => opt.id === investorLens);
+  const lensLabel = lensOption?.label ?? "All";
+  const dateStamp = Number.isNaN(generatedAt.getTime())
+    ? new Date().toISOString().slice(0, 10)
+    : generatedAt.toISOString().slice(0, 10);
+
+  let activeSetupCount = 0;
+  for (const row of visibleRows) {
+    const key = row.ticker.trim().toUpperCase();
+    if (setupCueByTicker.has(key)) activeSetupCount += 1;
+  }
+
+  const scopeParts = [
+    `Filter: ${QUICK_FILTER_LABELS[quickFilter]}`,
+    `Sector: ${sector === "all" ? "All sectors" : sector}`,
+    query ? `Search: ${query}` : null,
+    `Sort: ${SORT_LABELS[sort]}`,
+  ].filter(Boolean);
+
+  const totalRowsText =
+    totalUniverseCount > 0 && visibleRows.length !== totalUniverseCount
+      ? `${visibleRows.length} (of ${totalUniverseCount})`
+      : `${visibleRows.length}`;
+
+  const lines: string[] = [
+    `# MarketPulse Watchlist Packet — ${marketLabel} (${dateStamp})`,
+    "",
+    `- Market: ${marketLabel}`,
+    `- Lens: ${lensLabel}`,
+    `- Scope: ${scopeParts.join(" · ")}`,
+    `- Total rows: ${totalRowsText}`,
+    `- Active setups: ${activeSetupCount}`,
+    "",
+    "| Ticker | Name | Sector | Price | 1D % | 1W % | Desk Consensus | Evidence | Setup Cue |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+  ];
+
+  for (const row of visibleRows) {
+    const key = row.ticker.trim().toUpperCase();
+    const desk = deskByTicker.get(key);
+    const weeklyCue = setupCueByTicker.get(key);
+    const tacticalSetup = setupByTicker.get(key);
+
+    const companyName = TICKER_COMPANY_NAMES[key] ?? "—";
+    const sectorCell = row.sectors.join(" · ") || "—";
+    const pricePrefix = currency === "HKD" || key.endsWith(".HK") ? "HK$" : "$";
+    const priceCell =
+      row.price != null ? `${pricePrefix}${priceText(row.price)}` : "—";
+    const oneDayCell = pctText(row.change_1d_pct);
+    const oneWeekCell = pctText(row.change_1w_pct);
+    const consensusCell = desk
+      ? desk.avgConviction != null
+        ? `${desk.consensus} (${desk.avgConviction.toFixed(1)}/5)`
+        : desk.consensus
+      : "—";
+    const evidenceCell =
+      desk?.avgEvidencePct != null ? `${desk.avgEvidencePct}%` : "—";
+    const setupCueCell = weeklyCue?.label ?? tacticalSetup?.label ?? "—";
+
+    lines.push(
+      `| ${escapeMarkdownCell(row.ticker)} | ${escapeMarkdownCell(companyName)} | ${escapeMarkdownCell(sectorCell)} | ${escapeMarkdownCell(priceCell)} | ${escapeMarkdownCell(oneDayCell)} | ${escapeMarkdownCell(oneWeekCell)} | ${escapeMarkdownCell(consensusCell)} | ${escapeMarkdownCell(evidenceCell)} | ${escapeMarkdownCell(setupCueCell)} |`,
+    );
+  }
+
+  lines.push("");
+  lines.push(
+    "> Not financial advice. Generated by MarketPulse for research & educational use.",
+  );
+
+  return lines.join("\n");
+}
+
 export function ListBoard() {
   const { market } = useMarket();
   const queryClient = useQueryClient();
@@ -732,8 +875,20 @@ export function ListBoard() {
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const [legendOpen, setLegendOpen] = useState(false);
   const [selectedCompareTickers, setSelectedCompareTickers] = useState<string[]>([]);
+  const [exportedPacket, setExportedPacket] = useState(false);
+  const exportTimerRef = useRef<number | null>(null);
   const rowNodeRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+
+  useEffect(
+    () => () => {
+      if (exportTimerRef.current != null) {
+        window.clearTimeout(exportTimerRef.current);
+        exportTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const toggleCompareTicker = useCallback((rawTicker: string) => {
     const normalized = rawTicker.trim().toUpperCase();
@@ -1291,6 +1446,36 @@ export function ListBoard() {
     setQuickFilter((prev) => (prev === target ? "all" : target));
   }
 
+  function handleExportWatchlistPacket() {
+    if (visible.length === 0) return;
+    const now = new Date();
+    const filename = watchlistPacketFilename(market, now);
+    const markdown = buildWatchlistPacketMarkdown({
+      market,
+      currency,
+      investorLens,
+      quickFilter,
+      sector: effectiveSector,
+      query: query.trim(),
+      sort,
+      totalUniverseCount: rows.length,
+      visibleRows: visible,
+      deskByTicker,
+      setupCueByTicker,
+      setupByTicker,
+      generatedAt: now,
+    });
+    downloadMarkdownFile(filename, markdown);
+    setExportedPacket(true);
+    if (exportTimerRef.current != null) {
+      window.clearTimeout(exportTimerRef.current);
+    }
+    exportTimerRef.current = window.setTimeout(() => {
+      setExportedPacket(false);
+      exportTimerRef.current = null;
+    }, 2000);
+  }
+
   return (
     <div className="min-w-0 max-w-full space-y-5">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -1679,7 +1864,7 @@ export function ListBoard() {
             ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
             <span
               data-testid="list-keyboard-hint"
               title="Keyboard triage: J/K to move rows, I to open 30s brief, Esc to clear"
@@ -1695,12 +1880,47 @@ export function ListBoard() {
               {visible.length} of {rows.length || "—"} · {currency}
               {when ? ` · ${when}` : ""}
             </span>
-            <span className="ml-auto inline-flex items-center gap-1" role="group" aria-label="Sort stocks">
-              <ArrowUpDown className="mr-0.5 size-3.5" aria-hidden />
-              <SortChip active={sort === "1d"} onClick={() => setSort("1d")}>1D</SortChip>
-              <SortChip active={sort === "1w"} onClick={() => setSort("1w")}>1W</SortChip>
-              <SortChip active={sort === "ticker"} onClick={() => setSort("ticker")}>A–Z</SortChip>
-            </span>
+            <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1" role="group" aria-label="Sort stocks">
+                <ArrowUpDown className="mr-0.5 size-3.5" aria-hidden />
+                <SortChip active={sort === "1d"} onClick={() => setSort("1d")}>1D</SortChip>
+                <SortChip active={sort === "1w"} onClick={() => setSort("1w")}>1W</SortChip>
+                <SortChip active={sort === "ticker"} onClick={() => setSort("ticker")}>A–Z</SortChip>
+              </span>
+              <button
+                type="button"
+                data-testid="list-export-packet-btn"
+                onClick={handleExportWatchlistPacket}
+                disabled={visible.length === 0}
+                title={
+                  visible.length === 0
+                    ? "No visible stocks to export"
+                    : `Export ${visible.length} visible ${visible.length === 1 ? "stock" : "stocks"} as Markdown packet`
+                }
+                className={cn(
+                  "al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "disabled:cursor-not-allowed disabled:opacity-50",
+                )}
+                style={
+                  exportedPacket
+                    ? {
+                        borderColor: "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                      }
+                    : undefined
+                }
+              >
+                {exportedPacket ? (
+                  <span>✓ Exported</span>
+                ) : (
+                  <>
+                    <Download className="size-3 shrink-0" aria-hidden />
+                    <span>Export (.md)</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
 

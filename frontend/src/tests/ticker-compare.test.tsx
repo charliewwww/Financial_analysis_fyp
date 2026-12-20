@@ -966,3 +966,407 @@ describe("TickerComparePanel Head-to-Head Edge Summary & Copy Compare Brief", ()
     }
   });
 });
+
+// ── 6. Live Price/R:R Strip & Trade Plan Execution Bridges (Cycle 32A) ───────
+
+describe("TickerComparePanel Live Price Levels & Trade Plan Bridges", () => {
+  it("renders compare-levels-NVDA ($) and compare-levels-0700.HK (HK$), omits when unavailable, and includes Price & Spot R:R in buildCompareBriefMarkdown", async () => {
+    const api = await import("@/lib/api");
+
+    // Lead card (#4101) has no snapshot; sibling card (#4102) carries rich price + technical snapshots.
+    const NVDA_LEVEL_CARDS: SignalCard[] = [
+      makeCard({
+        id: 4101,
+        ticker: "NVDA",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 5,
+        confidence: 0.9,
+      }),
+      makeCard({
+        id: 4102,
+        ticker: "NVDA",
+        agent_id: 2,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.86,
+        price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "NVDA",
+            support_level: 190.0,
+            resistance_level: 212.4,
+          },
+        ],
+      }),
+    ];
+
+    const TENCENT_LEVEL_CARDS: SignalCard[] = [
+      makeCard({
+        id: 4201,
+        ticker: "0700.HK",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.8,
+        key_catalyst: "WeChat Video Accounts monetization scaling.",
+        key_risk: "Macro ad spend softness.",
+        price_snapshot: [{ ticker: "0700.HK", price: 485.6, currency: "HKD" }],
+        technical_snapshot: [
+          {
+            ticker: "0700.HK",
+            support_level: 465.0,
+            resistance_level: 515.0,
+          },
+        ],
+      }),
+      makeCard({
+        id: 4202,
+        ticker: "0700.HK",
+        agent_id: 2,
+        signal: "NEUTRAL",
+        conviction: 3,
+        confidence: 0.74,
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: TENCENT_LEVEL_CARDS,
+          total: TENCENT_LEVEL_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "MSFT") {
+        return {
+          items: MSFT_CARDS,
+          total: MSFT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      const { TickerComparePanel, buildCompareBriefMarkdown } = await import(
+        "@/components/TickerComparePanel"
+      );
+
+      renderWithProviders(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_LEVEL_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      // NVDA ($): Spot $196.40, Stop/Support $190.00, Resistance $212.40, R:R (16.0 / 6.4) = 2.50:1 (emerald >= 2.0)
+      const nvdaLevels = await screen.findByTestId("compare-levels-NVDA");
+      expect(nvdaLevels).toHaveTextContent("Spot");
+      expect(nvdaLevels).toHaveTextContent("$196.40");
+      expect(nvdaLevels).toHaveTextContent("Stop / Support");
+      expect(nvdaLevels).toHaveTextContent("$190.00");
+      expect(nvdaLevels).toHaveTextContent("Resistance");
+      expect(nvdaLevels).toHaveTextContent("$212.40");
+      expect(nvdaLevels).toHaveTextContent("Spot R:R");
+      const nvdaRrValue = within(nvdaLevels).getByText("2.50:1");
+      expect(nvdaRrValue).toHaveAttribute("data-rr-tier", "favorable");
+      expect(nvdaRrValue.style.color).toBe("var(--al-green-fg)");
+
+      // 0700.HK (HK$): Spot HK$485.60, Stop/Support HK$465.00, Resistance HK$515.00, R:R (29.4 / 20.6) = 1.43:1 (calm neutral < 2.0)
+      const hkLevels = await screen.findByTestId("compare-levels-0700.HK");
+      expect(hkLevels).toHaveTextContent("HK$485.60");
+      expect(hkLevels).toHaveTextContent("HK$465.00");
+      expect(hkLevels).toHaveTextContent("HK$515.00");
+      const hkRrValue = within(hkLevels).getByText("1.43:1");
+      expect(hkRrValue).toHaveAttribute("data-rr-tier", "neutral");
+      expect(hkRrValue.style.color).toBe("");
+
+      // Copy Compare Brief includes the Price & Spot R:R row with both currencies
+      fireEvent.click(screen.getByTestId("compare-copy-brief-btn"));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+      const copiedMarkdown = writeText.mock.calls[0][0] as string;
+      expect(copiedMarkdown).toContain(
+        "| Price & Spot R:R | Spot $196.40 · Support $190.00 · Resistance $212.40 · R:R 2.50:1 | Spot HK$485.60 · Support HK$465.00 · Resistance HK$515.00 · R:R 1.43:1 |",
+      );
+
+      // Switching peer to MSFT (no price snapshots) cleanly omits compare-levels-MSFT (zero fake numbers)
+      fireEvent.click(screen.getByRole("button", { name: "MSFT" }));
+      await waitFor(() => {
+        expect(within(screen.getByTestId("compare-col-peer")).getByText("Microsoft")).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId("compare-levels-MSFT")).not.toBeInTheDocument();
+      expect(screen.getByTestId("compare-levels-NVDA")).toBeInTheDocument();
+
+      // Direct buildCompareBriefMarkdown check when only one leg carries price levels
+      const partialBrief = buildCompareBriefMarkdown(
+        {
+          ticker: "NVDA",
+          subtitle: "NVIDIA",
+          cards: [NVDA_LEVEL_CARDS[1]],
+          leadCard: NVDA_LEVEL_CARDS[1],
+          posture: "BULLISH",
+          avgConviction: 4.5,
+          avgEvidenceScore: 88,
+          bullishCount: 2,
+          bearishCount: 0,
+          neutralCount: 0,
+          specialistVotes: [],
+          leadHorizons: null,
+          topCatalyst: "Blackwell rack ramp.",
+          invalidationRisk: "Export controls.",
+          spot: 196.4,
+          support: 190.0,
+          resistance: 212.4,
+          spotRr: 2.5,
+          currencyPrefix: "$",
+        },
+        {
+          ticker: "0700.HK",
+          subtitle: "Tencent 騰訊",
+          cards: [TENCENT_CARDS[0]],
+          leadCard: TENCENT_CARDS[0],
+          posture: "BULLISH",
+          avgConviction: 4.0,
+          avgEvidenceScore: 78,
+          bullishCount: 1,
+          bearishCount: 0,
+          neutralCount: 0,
+          specialistVotes: [],
+          leadHorizons: null,
+          topCatalyst: "WeChat ad load.",
+          invalidationRisk: "Macro softness.",
+          spot: null,
+          support: null,
+          resistance: null,
+          spotRr: null,
+          currencyPrefix: "HK$",
+        },
+        null,
+      );
+      expect(partialBrief).toContain(
+        "| Price & Spot R:R | Spot $196.40 · Support $190.00 · Resistance $212.40 · R:R 2.50:1 | — |",
+      );
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+  });
+
+  it("renders 1-click Trade Plan bridges on both columns and compare-size-winner-link with exact #trade-discipline-planner links", async () => {
+    const api = await import("@/lib/api");
+
+    const STRONG_HK_CARDS: SignalCard[] = [
+      makeCard({
+        id: 5201,
+        ticker: "0700.HK",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 5,
+        confidence: 0.92,
+      }),
+      makeCard({
+        id: 5202,
+        ticker: "0700.HK",
+        agent_id: 2,
+        signal: "BULLISH",
+        conviction: 5,
+        confidence: 0.9,
+      }),
+      makeCard({
+        id: 5203,
+        ticker: "0700.HK",
+        agent_id: 3,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.88,
+      }),
+      makeCard({
+        id: 5204,
+        ticker: "0700.HK",
+        agent_id: 4,
+        signal: "BULLISH",
+        conviction: 5,
+        confidence: 0.9,
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: TENCENT_CARDS,
+          total: TENCENT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "MSFT") {
+        return {
+          items: MSFT_CARDS,
+          total: MSFT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    const onSelectPrimary = vi.fn();
+    const onClose = vi.fn();
+    const { TickerComparePanel } = await import("@/components/TickerComparePanel");
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const Wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>{children}</OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>
+    );
+
+    // Mount an in-page Trade Discipline Planner anchor to test same-ticker smooth scroll
+    const plannerEl = document.createElement("div");
+    plannerEl.id = "trade-discipline-planner";
+    const scrollIntoViewMock = vi.fn();
+    Object.defineProperty(plannerEl, "scrollIntoView", {
+      value: scrollIntoViewMock,
+      configurable: true,
+    });
+    document.body.appendChild(plannerEl);
+
+    try {
+      const { rerender } = render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onSelectPrimary={onSelectPrimary}
+          onClose={onClose}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      // Wait for peer cards and NVDA clear edge winner
+      const edgeBanner = await screen.findByTestId("compare-edge-summary");
+      await waitFor(() => {
+        expect(edgeBanner).toHaveAttribute("data-winner", "NVDA");
+      });
+
+      // Primary column Trade Plan link
+      const nvdaTradePlanLink = screen.getByTestId("compare-trade-plan-NVDA");
+      expect(nvdaTradePlanLink).toHaveTextContent("Trade Plan →");
+      expect(nvdaTradePlanLink).toHaveAttribute(
+        "href",
+        "/tickers?ticker=NVDA#trade-discipline-planner",
+      );
+
+      // Peer column Trade Plan link
+      const hkTradePlanLink = screen.getByTestId("compare-trade-plan-0700.HK");
+      expect(hkTradePlanLink).toHaveTextContent("Trade Plan →");
+      expect(hkTradePlanLink).toHaveAttribute(
+        "href",
+        "/tickers?ticker=0700.HK#trade-discipline-planner",
+      );
+
+      // Winner execution bridge inside compare-edge-summary
+      const sizeWinnerLink = within(edgeBanner).getByTestId("compare-size-winner-link");
+      expect(sizeWinnerLink).toHaveTextContent("Size NVDA in Trade Plan →");
+      expect(sizeWinnerLink).toHaveAttribute(
+        "href",
+        "/tickers?ticker=NVDA#trade-discipline-planner",
+      );
+
+      // Clicking Primary Trade Plan link closes compare and smoothly scrolls to #trade-discipline-planner
+      fireEvent.click(nvdaTradePlanLink);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "start",
+      });
+
+      // Clicking Peer Trade Plan link delegates primary switch to 0700.HK
+      fireEvent.click(hkTradePlanLink);
+      expect(onSelectPrimary).toHaveBeenCalledWith("0700.HK");
+
+      // Split decision (NVDA vs MSFT) omits compare-size-winner-link
+      rerender(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="MSFT"
+          onSwapPrimary={vi.fn()}
+          onSelectPrimary={onSelectPrimary}
+          onClose={onClose}
+        />,
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId("compare-edge-summary")).toHaveAttribute(
+          "data-winner",
+          "NONE",
+        );
+      });
+      expect(
+        screen.queryByTestId("compare-size-winner-link"),
+      ).not.toBeInTheDocument();
+
+      // Clear HKEX peer winner renders Size 0700.HK in Trade Plan → with exact HKEX #trade-discipline-planner href
+      vi.mocked(api.fetchSignals).mockResolvedValueOnce({
+        items: STRONG_HK_CARDS,
+        total: STRONG_HK_CARDS.length,
+        page: 1,
+        page_size: 20,
+      });
+      qc.removeQueries({ queryKey: ["signals", "compare", "0700.HK"] });
+      rerender(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onSelectPrimary={onSelectPrimary}
+          onClose={onClose}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("compare-edge-summary")).toHaveAttribute(
+          "data-winner",
+          "0700.HK",
+        );
+      });
+      const hkWinnerLink = screen.getByTestId("compare-size-winner-link");
+      expect(hkWinnerLink).toHaveTextContent("Size 0700.HK in Trade Plan →");
+      expect(hkWinnerLink).toHaveAttribute(
+        "href",
+        "/tickers?ticker=0700.HK#trade-discipline-planner",
+      );
+      fireEvent.click(hkWinnerLink);
+      expect(onSelectPrimary).toHaveBeenCalledWith("0700.HK");
+    } finally {
+      plannerEl.remove();
+    }
+  });
+});

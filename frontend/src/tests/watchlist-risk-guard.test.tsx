@@ -25,12 +25,13 @@
  */
 
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getHktDateKey } from "@/lib/commute-review-store";
 import { MarketProvider } from "@/lib/market-context";
+import { buildTickerTrustSummary } from "@/lib/trust";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import {
   WatchlistRiskGuard,
@@ -39,6 +40,7 @@ import {
 } from "@/components/WatchlistRiskGuard";
 import { FloatingEvidenceChat } from "@/components/FloatingEvidenceChat";
 import { ListBoard } from "@/components/ListBoard";
+import { resolveBoardTrustBadge } from "@/components/TickerBoard";
 import PerformancePage from "@/app/performance/page";
 import type { MarketQuotesResponse, PerformanceReport } from "@/lib/api";
 import type { AgentSummary, SignalCard } from "@/types/api";
@@ -54,12 +56,19 @@ vi.mock("@/lib/api", () => ({
   createBatch: vi.fn(),
   fetchAgents: vi.fn().mockResolvedValue([]),
   fetchBatch: vi.fn(),
+  fetchChiefVerdict: vi.fn(),
   fetchLatestSignal: vi.fn(),
   fetchMarketQuotes: vi.fn(),
+  fetchMarkets: vi.fn(),
+  fetchMarketSectorCatalog: vi.fn(),
+  fetchMe: vi.fn(),
+  fetchModelCatalog: vi.fn(),
   fetchPerformance: vi.fn(),
   fetchRun: vi.fn(),
+  fetchRuns: vi.fn(),
   fetchSignalCard: vi.fn(),
   fetchSignals: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 12 }),
+  fetchVectorDbStats: vi.fn(),
   fetchWatchlist: vi.fn().mockResolvedValue([]),
   logoUrl: (ticker: string) => `/api/logo/${encodeURIComponent(ticker)}`,
   previewBatch: vi.fn(),
@@ -67,6 +76,7 @@ vi.mock("@/lib/api", () => ({
   resolveOutcomes: vi.fn(),
   retryBatch: vi.fn(),
   triggerBoardRun: vi.fn(),
+  triggerSectorSynthesis: vi.fn(),
 }));
 
 beforeEach(() => {
@@ -77,6 +87,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.clearAllMocks();
   document.body.style.overflow = "";
 });
@@ -2112,5 +2123,293 @@ describe("ListBoard 2-Row Quick-Compare Selection (Track 30B)", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("list-compare-floating-bar")).not.toBeInTheDocument();
     expect(nvdaCompareBtn).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
+describe("ListBoard 1-Click Watchlist Packet Export (.md) & Partial-Evidence Label (Track 32C)", () => {
+  it("downloads a structured Markdown table (marketpulse-watchlist-us-*.md) for currently filtered watchlist rows, consensus signals, and setup cues, and flips to Exported", async () => {
+    const api = await import("@/lib/api");
+
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 4,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 2.4,
+          change_1w_pct: 5.1,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "AMD",
+          sectors: ["AI & Semiconductors"],
+          price: 162.0,
+          change_1d_pct: -1.2,
+          change_1w_pct: -2.5,
+          volume: 28_000_000,
+          error: null,
+        },
+        {
+          ticker: "LLY",
+          sectors: ["Healthcare"],
+          price: 785.0,
+          change_1d_pct: -1.4,
+          change_1w_pct: -3.8,
+          volume: 4_100_000,
+          error: null,
+        },
+        {
+          ticker: "PLTR",
+          sectors: ["Cloud & Software"],
+          price: 94.0,
+          change_1d_pct: 0.6,
+          change_1w_pct: 1.2,
+          volume: 52_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    const makeCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 1,
+      ticker: "NVDA",
+      run_id: "run-1",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      one_line: "Demand check.",
+      key_catalyst: "Orders",
+      key_risk: "Supply",
+      confidence: 0.88,
+      signal_type: "supply_chain",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-06-10T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({ id: 1, ticker: "NVDA", signal: "BULLISH", conviction: 5, confidence: 0.9 }),
+        makeCard({ id: 2, ticker: "AMD", signal: "BULLISH", conviction: 4, confidence: 0.82 }),
+        makeCard({ id: 3, ticker: "LLY", signal: "BEARISH", conviction: 4, confidence: 0.84 }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const exportBtn = await screen.findByTestId("list-export-packet-btn");
+    await waitFor(() => expect(exportBtn).not.toBeDisabled());
+    expect(exportBtn.className).toContain("al-chip-btn");
+    expect(exportBtn).toHaveTextContent("Export (.md)");
+
+    // Filter to Bullish + Commuter lens so only NVDA and AMD are visible (LLY and PLTR excluded)
+    const quickGroup = screen.getByRole("group", { name: /quick desk intuition filters/i });
+    fireEvent.click(within(quickGroup).getByRole("button", { name: /bullish/i }));
+
+    const lensGroup = screen.getByRole("group", { name: /investor lens/i });
+    fireEvent.click(within(lensGroup).getByRole("button", { name: /commuter/i }));
+
+    expect(
+      screen.getAllByTestId("list-quote-row").map((el) => el.getAttribute("data-ticker")),
+    ).toEqual(["NVDA", "AMD"]);
+
+    let capturedBlob: Blob | null = null;
+    let capturedFilename = "";
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        capturedBlob = obj as Blob;
+        return "blob:mock-watchlist-packet";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        capturedFilename = this.download;
+      });
+
+    try {
+      vi.useFakeTimers();
+
+      fireEvent.click(exportBtn);
+
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(capturedFilename).toMatch(
+        /^marketpulse-watchlist-us-\d{4}-\d{2}-\d{2}\.md$/,
+      );
+      expect(capturedBlob).not.toBeNull();
+
+      // Immediately flips calmly to ✓ Exported and reverts after 2s
+      expect(exportBtn).toHaveTextContent("✓ Exported");
+
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(exportBtn).toHaveTextContent("✓ Exported");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(exportBtn).toHaveTextContent("Export (.md)");
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-watchlist-packet");
+    } finally {
+      vi.useRealTimers();
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+
+    const markdown = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(reader.error ?? new Error("Failed to read Blob"));
+      reader.readAsText(capturedBlob!);
+    });
+    expect(markdown).toContain("Market: US");
+    expect(markdown).toContain("Lens: Commuter");
+    expect(markdown).toContain("Total rows: 2 (of 4)");
+    expect(markdown).toContain("Active setups: 2");
+    expect(markdown).toContain(
+      "| Ticker | Name | Sector | Price | 1D % | 1W % | Desk Consensus | Evidence | Setup Cue |",
+    );
+    expect(markdown).toContain(
+      "| NVDA | NVIDIA | AI & Semiconductors | $196.40 | +2.4% | +5.1% | BULLISH (5.0/5) | 90% | High-evid trend |",
+    );
+    expect(markdown).toContain(
+      "| AMD | AMD | AI & Semiconductors | $162.00 | -1.2% | -2.5% | BULLISH (4.0/5) | 82% | Pullback entry |",
+    );
+    expect(markdown).not.toContain("| LLY |");
+    expect(markdown).not.toContain("| PLTR |");
+  });
+
+  it("replaces alarming insufficient evidence with accurate partial-evidence desk label on mixed boards while reserving insufficient evidence for zero grounded cards", () => {
+    const now = new Date("2026-06-12T12:00:00Z");
+    const groundedCard = (id: number, agentId: number): SignalCard => ({
+      id,
+      ticker: "0700.HK",
+      run_id: `run-${id}`,
+      agent_id: agentId,
+      signal: "BULLISH",
+      conviction: 4,
+      one_line: "WeChat Video Accounts monetization and cloud AI accelerate operating leverage.",
+      key_catalyst: "Mini-shop GMV expansion and domestic gaming releases drive margin growth.",
+      key_risk: "Regulatory tightening or ad spend slowdown could cap earnings growth.",
+      confidence: 0.86,
+      signal_type: "FUNDAMENTAL_SHIFT",
+      conviction_stated: true,
+      validation_score: "2/2 claims verified",
+      supply_chain_impact: [],
+      sources: [
+        {
+          url: "https://www1.hkexnews.hk/tencent-q1.pdf",
+          title: "Tencent Q1 Filing",
+          domain: "hkexnews.hk",
+        },
+      ],
+      numerical_claims: [
+        { claim: "Ad revenue +20% YoY", verified: true, source: "HKEX" },
+      ],
+      sector_context: "HK Tech",
+      created_at: "2026-06-12T10:00:00Z",
+      status: "active",
+    });
+
+    const thinCard = (id: number, agentId: number): SignalCard => ({
+      ...groundedCard(id, agentId),
+      confidence: 0.49,
+      sources: [],
+      numerical_claims: [],
+      validation_score: "Technical only",
+    });
+
+    // 3 grounded desks + 1 thin Technical-only desk -> "1 partial-evidence desk" (amber)
+    const mixedOneThin = [
+      groundedCard(1, 1),
+      groundedCard(2, 2),
+      groundedCard(3, 3),
+      thinCard(4, 4),
+    ];
+    const mixedOneTrust = buildTickerTrustSummary(mixedOneThin, 4, now);
+    expect(mixedOneTrust.state).toBe("insufficient_evidence");
+    expect(resolveBoardTrustBadge(mixedOneTrust, mixedOneThin)).toEqual({
+      label: "1 partial-evidence desk",
+      variant: "amber",
+      usableCount: 3,
+      thinCount: 1,
+    });
+
+    // 2 grounded desks + 2 thin desks -> plural "2 partial-evidence desks" (amber)
+    const mixedTwoThin = [
+      groundedCard(1, 1),
+      groundedCard(2, 2),
+      thinCard(3, 3),
+      thinCard(4, 4),
+    ];
+    const mixedTwoTrust = buildTickerTrustSummary(mixedTwoThin, 4, now);
+    expect(resolveBoardTrustBadge(mixedTwoTrust, mixedTwoThin)).toEqual({
+      label: "2 partial-evidence desks",
+      variant: "amber",
+      usableCount: 2,
+      thinCount: 2,
+    });
+
+    // 0 grounded desks -> preserves "Insufficient evidence" (red)
+    const allThin = [thinCard(1, 1), thinCard(2, 2)];
+    const allThinTrust = buildTickerTrustSummary(allThin, 4, now);
+    expect(resolveBoardTrustBadge(allThinTrust, allThin)).toEqual({
+      label: "Insufficient evidence",
+      variant: "red",
+      usableCount: 0,
+      thinCount: 2,
+    });
+
+    // 0 cards -> preserves "Insufficient evidence" (red)
+    const emptyTrust = buildTickerTrustSummary([], 4, now);
+    expect(resolveBoardTrustBadge(emptyTrust, [])).toEqual({
+      label: "Insufficient evidence",
+      variant: "red",
+      usableCount: 0,
+      thinCount: 0,
+    });
   });
 });

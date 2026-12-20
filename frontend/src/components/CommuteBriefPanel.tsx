@@ -9,10 +9,13 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
+  Bell,
+  BellRing,
   Check,
   ChevronDown,
   Clock,
   Copy,
+  Download,
   RefreshCw,
   Scale,
   SlidersHorizontal,
@@ -22,7 +25,13 @@ import {
 
 import { createBatch } from "@/lib/api";
 import { stripCitationTags } from "@/lib/citations";
+import { armTickerPlanAlerts, useLevelAlerts } from "@/lib/level-alerts-store";
 import { marketForTicker, type MarketId } from "@/lib/market-context";
+import {
+  extractPriceLevels,
+  type ExtractedPriceLevels,
+} from "@/lib/price-levels";
+import { downloadMarkdownFile } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 import type { Signal, SignalCard } from "@/types/api";
 import { Pill, type PillVariant } from "@/components/primitives";
@@ -91,6 +100,8 @@ export interface CommuteBriefRow {
   deskCount: number;
   avgEvidencePct: number | null;
   bottomLine: string;
+  catalyst?: string | null;
+  cards?: SignalCard[];
   bucket: TriageBucket;
   inWatchlist: boolean;
   comparePeer: string;
@@ -551,6 +562,23 @@ export function buildCommuteBriefRows(
     const cleanBottomLine =
       stripCitationTags(rawThesis) || "4-desk consensus ready to inspect.";
 
+    const rawCatalyst =
+      (leadCard.key_catalyst?.trim() ? leadCard.key_catalyst : null) ??
+      rankedPool.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
+      deskCards.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
+      null;
+    const cleanCatalyst = rawCatalyst
+      ? stripCitationTags(rawCatalyst) || null
+      : null;
+
+    const seenRowCardIds = new Set<number>();
+    const orderedRowCards: SignalCard[] = [];
+    for (const card of [...rankedPool, ...deskCards]) {
+      if (seenRowCardIds.has(card.id)) continue;
+      seenRowCardIds.add(card.id);
+      orderedRowCards.push(card);
+    }
+
     const bucket = classifyTriageBucket({
       consensusSignal,
       bullish,
@@ -570,6 +598,8 @@ export function buildCommuteBriefRows(
       deskCount: deskCards.length,
       avgEvidencePct,
       bottomLine: cleanBottomLine,
+      catalyst: cleanCatalyst,
+      cards: orderedRowCards,
       bucket,
       inWatchlist: watchlistSet.has(ticker),
     });
@@ -663,6 +693,494 @@ export function formatCommuteDigestText(
   return `${headerLines.join("\n")}\n\n${sections.join("\n\n")}`;
 }
 
+// ── Price-Level Extraction, Morning Desk Packet (.md) & Action Alert Targets ─
+
+type SnapshotRow = Record<string, unknown>;
+
+type SignalCardWithRawState = SignalCard & {
+  prices_snapshot?: SnapshotRow[];
+  technicals_snapshot?: SnapshotRow[];
+  raw_pipeline_state?:
+    | string
+    | {
+        prices?: unknown;
+        technicals?: unknown;
+        [key: string]: unknown;
+      }
+    | null;
+};
+
+interface ActionAlertTarget {
+  ticker: string;
+  currencyPrefix: string;
+  spot: number;
+  entryPrice: number;
+  entryLabel: string;
+  stopPrice: number;
+  targetPrice: number;
+}
+
+function round2(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function isPositiveFinite(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function coerceSnapshotArray(value: unknown): SnapshotRow[] | undefined {
+  if (Array.isArray(value)) {
+    const rows = value.filter(
+      (item): item is SnapshotRow =>
+        item != null && typeof item === "object" && !Array.isArray(item),
+    );
+    return rows.length > 0 ? rows : undefined;
+  }
+  if (value != null && typeof value === "object") {
+    return [value as SnapshotRow];
+  }
+  return undefined;
+}
+
+function parseRawPipelineState(
+  raw: SignalCardWithRawState["raw_pipeline_state"],
+): { prices?: SnapshotRow[]; technicals?: SnapshotRow[] } | null {
+  if (!raw) return null;
+  let obj: Record<string, unknown> | null = null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  } else if (typeof raw === "object" && !Array.isArray(raw)) {
+    obj = raw as Record<string, unknown>;
+  }
+  if (!obj) return null;
+  const prices = coerceSnapshotArray(obj.prices);
+  const technicals = coerceSnapshotArray(obj.technicals);
+  if (!prices && !technicals) return null;
+  return { prices, technicals };
+}
+
+function normalizeCardTelemetry(card: SignalCard): SignalCard {
+  const extended = card as SignalCardWithRawState;
+  const hasPriceRows =
+    (Array.isArray(card.price_snapshot) && card.price_snapshot.length > 0) ||
+    (Array.isArray(extended.prices_snapshot) &&
+      extended.prices_snapshot.length > 0);
+  const hasTechRows =
+    (Array.isArray(card.technical_snapshot) &&
+      card.technical_snapshot.length > 0) ||
+    (Array.isArray(extended.technicals_snapshot) &&
+      extended.technicals_snapshot.length > 0);
+
+  if (hasPriceRows && hasTechRows) return card;
+
+  const rawState = parseRawPipelineState(extended.raw_pipeline_state);
+  if (!rawState) return card;
+
+  return {
+    ...card,
+    price_snapshot: hasPriceRows ? card.price_snapshot : rawState.prices,
+    technical_snapshot: hasTechRows
+      ? card.technical_snapshot
+      : rawState.technicals,
+  };
+}
+
+function resolveRowPriceLevels(
+  cards: readonly SignalCard[] | undefined,
+  ticker: string,
+  consensusSignal?: Signal,
+): ExtractedPriceLevels {
+  const normalizedTicker = ticker.trim().toUpperCase();
+  const merged: ExtractedPriceLevels = {
+    currency: normalizedTicker.endsWith(".HK") ? "HKD" : "USD",
+    spotPrice: null,
+    sma20: null,
+    sma50: null,
+    supportPrice: null,
+    resistancePrice: null,
+    invalidationPrice: null,
+    week52Low: null,
+    week52High: null,
+  };
+
+  if (!cards || cards.length === 0) return merged;
+
+  const orderedCards = consensusSignal
+    ? [
+        ...cards.filter((c) => normalizeSignal(c.signal) === consensusSignal),
+        ...cards.filter((c) => normalizeSignal(c.signal) !== consensusSignal),
+      ]
+    : [...cards];
+
+  const normalized = orderedCards.map(normalizeCardTelemetry);
+  const extracted = normalized.map((card) => ({
+    card,
+    levels: extractPriceLevels(card),
+  }));
+
+  for (const { levels } of extracted) {
+    if (levels.currency === "HKD") merged.currency = "HKD";
+    if (merged.spotPrice == null && isPositiveFinite(levels.spotPrice)) {
+      merged.spotPrice = levels.spotPrice;
+    }
+    if (merged.sma20 == null && isPositiveFinite(levels.sma20)) {
+      merged.sma20 = levels.sma20;
+    }
+    if (merged.sma50 == null && isPositiveFinite(levels.sma50)) {
+      merged.sma50 = levels.sma50;
+    }
+    if (merged.supportPrice == null && isPositiveFinite(levels.supportPrice)) {
+      merged.supportPrice = levels.supportPrice;
+    }
+    if (
+      merged.invalidationPrice == null &&
+      isPositiveFinite(levels.invalidationPrice)
+    ) {
+      merged.invalidationPrice = levels.invalidationPrice;
+    }
+    if (
+      merged.resistancePrice == null &&
+      isPositiveFinite(levels.resistancePrice)
+    ) {
+      merged.resistancePrice = levels.resistancePrice;
+    }
+    if (merged.week52Low == null && isPositiveFinite(levels.week52Low)) {
+      merged.week52Low = levels.week52Low;
+    }
+    if (merged.week52High == null && isPositiveFinite(levels.week52High)) {
+      merged.week52High = levels.week52High;
+    }
+  }
+
+  // Secondary pass when spot resides on one desk card and support/resistance text on another.
+  if (
+    merged.spotPrice != null &&
+    (merged.supportPrice == null ||
+      merged.resistancePrice == null ||
+      merged.invalidationPrice == null)
+  ) {
+    for (const { card, levels } of extracted) {
+      if (levels.spotPrice != null) continue;
+      const supplemented = extractPriceLevels({
+        ...card,
+        price_snapshot: [
+          {
+            ticker: card.ticker || normalizedTicker,
+            price: merged.spotPrice,
+            currency: merged.currency,
+          },
+        ],
+      });
+      if (
+        merged.supportPrice == null &&
+        isPositiveFinite(supplemented.supportPrice)
+      ) {
+        merged.supportPrice = supplemented.supportPrice;
+      }
+      if (
+        merged.invalidationPrice == null &&
+        isPositiveFinite(supplemented.invalidationPrice)
+      ) {
+        merged.invalidationPrice = supplemented.invalidationPrice;
+      }
+      if (
+        merged.resistancePrice == null &&
+        isPositiveFinite(supplemented.resistancePrice)
+      ) {
+        merged.resistancePrice = supplemented.resistancePrice;
+      }
+    }
+  }
+
+  return merged;
+}
+
+function formatLevelPrice(value: number, prefix: string): string {
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatKeyLevelsCell(
+  levels: ExtractedPriceLevels,
+  market: MarketId,
+): string {
+  const spot = isPositiveFinite(levels.spotPrice) ? levels.spotPrice : null;
+  const stop =
+    spot != null
+      ? (isPositiveFinite(levels.supportPrice) && levels.supportPrice < spot
+          ? levels.supportPrice
+          : null) ??
+        (isPositiveFinite(levels.invalidationPrice) &&
+        levels.invalidationPrice < spot
+          ? levels.invalidationPrice
+          : null) ??
+        (isPositiveFinite(levels.supportPrice) ? levels.supportPrice : null)
+      : isPositiveFinite(levels.supportPrice)
+        ? levels.supportPrice
+        : null;
+  const target =
+    spot != null
+      ? (isPositiveFinite(levels.resistancePrice) &&
+        levels.resistancePrice > spot
+          ? levels.resistancePrice
+          : null) ??
+        (isPositiveFinite(levels.resistancePrice)
+          ? levels.resistancePrice
+          : null)
+      : isPositiveFinite(levels.resistancePrice)
+        ? levels.resistancePrice
+        : null;
+
+  if (spot == null && stop == null && target == null) return "—";
+
+  const prefix = levels.currency === "HKD" || market === "hk" ? "HK$" : "$";
+  return [spot, stop, target]
+    .map((val) => (val != null ? formatLevelPrice(val, prefix) : "—"))
+    .join(" / ");
+}
+
+function resolveActionAlertTarget(
+  row: CommuteBriefRow,
+): ActionAlertTarget | null {
+  const levels = resolveRowPriceLevels(
+    row.cards,
+    row.ticker,
+    row.consensusSignal,
+  );
+  if (!isPositiveFinite(levels.spotPrice)) return null;
+
+  const rawSpot = levels.spotPrice;
+  const rawSupport =
+    (isPositiveFinite(levels.supportPrice) && levels.supportPrice < rawSpot
+      ? levels.supportPrice
+      : null) ??
+    (isPositiveFinite(levels.invalidationPrice) &&
+    levels.invalidationPrice < rawSpot
+      ? levels.invalidationPrice
+      : null);
+  const rawResistance =
+    isPositiveFinite(levels.resistancePrice) && levels.resistancePrice > rawSpot
+      ? levels.resistancePrice
+      : null;
+
+  if (rawSupport == null || rawResistance == null) return null;
+
+  const spot = round2(rawSpot);
+  const stopPrice = round2(rawSupport);
+  const targetPrice = round2(rawResistance);
+  if (!(spot > 0 && stopPrice > 0 && stopPrice < spot && targetPrice > spot)) {
+    return null;
+  }
+
+  let entryPrice = spot;
+  let entryLabel = "Limit Entry";
+
+  if (isPositiveFinite(levels.sma20)) {
+    const roundedSma20 = round2(levels.sma20);
+    if (roundedSma20 > stopPrice && roundedSma20 < spot) {
+      entryPrice = roundedSma20;
+      entryLabel = "Entry (20d SMA)";
+    }
+  }
+
+  if (entryPrice === spot) {
+    const pullback = round2(spot * 0.99);
+    if (pullback > stopPrice && pullback < spot) {
+      entryPrice = pullback;
+      entryLabel = "Entry (-1% pullback)";
+    } else {
+      const midpoint = round2((spot + stopPrice) / 2);
+      if (midpoint > stopPrice && midpoint < spot) {
+        entryPrice = midpoint;
+        entryLabel = "Entry (pullback)";
+      } else {
+        const tickAboveStop = round2(stopPrice + 0.01);
+        if (tickAboveStop < spot) {
+          entryPrice = tickAboveStop;
+          entryLabel = "Entry (pullback)";
+        }
+      }
+    }
+  }
+
+  const currencyPrefix =
+    levels.currency === "HKD" || row.market === "hk" ? "HK$" : "$";
+
+  return {
+    ticker: row.ticker,
+    currencyPrefix,
+    spot,
+    entryPrice,
+    entryLabel,
+    stopPrice,
+    targetPrice,
+  };
+}
+
+function formatHktDateStamp(date: Date): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Hong_Kong",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(date);
+    const map = new Map(parts.map((p) => [p.type, p.value]));
+    const year = map.get("year");
+    const month = map.get("month");
+    const day = map.get("day");
+    if (year && month && day) return `${year}-${month}-${day}`;
+  } catch {
+    /* fallback to ISO UTC date */
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+function resolvePacketScopeInfo(
+  marketScope: CommuteMarketScope | MarketId,
+  rows: readonly CommuteBriefRow[],
+  activeMarket?: MarketId,
+): { scopeLabel: string; scopeSlug: string } {
+  if (marketScope === "hk") {
+    return { scopeLabel: "HKEX Only", scopeSlug: "hk" };
+  }
+  if (marketScope === "us") {
+    return { scopeLabel: "US Only", scopeSlug: "us" };
+  }
+  if (marketScope === "active") {
+    const inferredMarket: MarketId =
+      activeMarket ??
+      (rows.length > 0 && rows.every((row) => row.market === "hk")
+        ? "hk"
+        : "us");
+    return inferredMarket === "hk"
+      ? { scopeLabel: "HKEX Only", scopeSlug: "hk" }
+      : { scopeLabel: "US Only", scopeSlug: "us" };
+  }
+  return { scopeLabel: "US & HKEX", scopeSlug: "combined" };
+}
+
+function escapeMarkdownTableCell(text: string): string {
+  return text.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+/**
+ * Pure helper generating an institutional, zero-prose-wall offline Markdown
+ * Morning Desk Packet across non-empty triage buckets.
+ */
+export function buildMorningPacketMarkdown(
+  rows: readonly CommuteBriefRow[],
+  session?: MarketSessionSnapshot | null,
+  marketScope: CommuteMarketScope | MarketId = "combined",
+  now?: Date,
+  activeMarket?: MarketId,
+): string {
+  const effectiveDate = now ?? new Date();
+  const dateStamp = formatHktDateStamp(effectiveDate);
+  const effectiveSession =
+    session ?? (now ? computeMarketSessions(effectiveDate) : null);
+  const { scopeLabel } = resolvePacketScopeInfo(
+    marketScope,
+    rows,
+    activeMarket,
+  );
+
+  const buckets: TriageBucket[] = ["action", "watch", "ignore"];
+  const grouped: Record<TriageBucket, CommuteBriefRow[]> = {
+    action: [],
+    watch: [],
+    ignore: [],
+  };
+  for (const row of rows) {
+    grouped[row.bucket].push(row);
+  }
+
+  const lines: string[] = [
+    `# MarketPulse Morning Desk Packet (${scopeLabel} · ${dateStamp})`,
+    "",
+  ];
+
+  const metaParts: string[] = [];
+  if (effectiveSession) {
+    metaParts.push(
+      `**Sessions:** HKEX: ${effectiveSession.hkexLabel} | US Market: ${effectiveSession.usLabel} (${effectiveSession.hktTime} HKT)`,
+    );
+  }
+  metaParts.push(
+    `**Triage:** ${grouped.action.length} Action / Review · ${grouped.watch.length} Watch Levels · ${grouped.ignore.length} Safe to Ignore`,
+  );
+  lines.push(metaParts.join(" · "));
+  lines.push("");
+
+  let renderedBuckets = 0;
+  for (const bucket of buckets) {
+    const bucketRows = grouped[bucket];
+    if (bucketRows.length === 0) continue;
+    renderedBuckets += 1;
+
+    lines.push(`## ${TRIAGE_META[bucket].label} (${bucketRows.length})`);
+    lines.push("");
+    lines.push(
+      "| Ticker | Market | Consensus | Desk Split | Key Levels (Spot / Stop / Target) | Catalyst / Watchpoint |",
+    );
+    lines.push("| --- | --- | --- | --- | --- | --- |");
+
+    for (const row of bucketRows) {
+      const tickerCell = escapeMarkdownTableCell(
+        row.displayName ? `${row.ticker} (${row.displayName})` : row.ticker,
+      );
+      const marketCell = row.market === "hk" ? "HKEX" : "US";
+      const consensusCell = escapeMarkdownTableCell(
+        row.avgEvidencePct != null
+          ? `${row.consensusSignal} (${row.avgEvidencePct}%)`
+          : row.consensusSignal,
+      );
+      const splitCell = `${row.bullish}B · ${row.neutral}H · ${row.bearish}S`;
+      const levels = resolveRowPriceLevels(
+        row.cards,
+        row.ticker,
+        row.consensusSignal,
+      );
+      const levelsCell = escapeMarkdownTableCell(
+        formatKeyLevelsCell(levels, row.market),
+      );
+      const rawWatchpoint =
+        stripCitationTags(row.catalyst) ||
+        stripCitationTags(row.bottomLine) ||
+        "—";
+      const catalystCell = escapeMarkdownTableCell(rawWatchpoint);
+
+      lines.push(
+        `| ${tickerCell} | ${marketCell} | ${consensusCell} | ${splitCell} | ${levelsCell} | ${catalystCell} |`,
+      );
+    }
+    lines.push("");
+  }
+
+  if (renderedBuckets === 0) {
+    lines.push("_No covered signals available for this scope._");
+    lines.push("");
+  }
+
+  lines.push(
+    "> Generated by MarketPulse · Zero-lookahead multi-desk triage · Not financial advice.",
+  );
+
+  return lines.join("\n");
+}
+
 export function CommuteBriefPanel({
   cards,
   activeMarket,
@@ -678,20 +1196,34 @@ export function CommuteBriefPanel({
   const [marketScope, setMarketScope] =
     useState<CommuteMarketScope>("combined");
   const [copied, setCopied] = useState(false);
+  const [packetSaved, setPacketSaved] = useState(false);
+  const [alertConfirmNotice, setAlertConfirmNotice] = useState<string | null>(
+    null,
+  );
   const [routineOpen, setRoutineOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const packetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const alertConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (packetTimerRef.current) clearTimeout(packetTimerRef.current);
+      if (alertConfirmTimerRef.current) {
+        clearTimeout(alertConfirmTimerRef.current);
+      }
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     };
   }, []);
+
+  const allAlerts = useLevelAlerts();
 
   const liveTickMs = useSyncExternalStore(
     subscribeClock,
@@ -759,6 +1291,38 @@ export function CommuteBriefPanel({
     [visibleRows],
   );
 
+  const eligibleAlertTargets = useMemo<ActionAlertTarget[]>(() => {
+    const targets: ActionAlertTarget[] = [];
+    for (const row of rows) {
+      if (row.bucket !== "action") continue;
+      const target = resolveActionAlertTarget(row);
+      if (target) targets.push(target);
+    }
+    return targets;
+  }, [rows]);
+
+  const armedTickerSet = useMemo(() => {
+    const out = new Set<string>();
+    for (const rule of allAlerts) {
+      const sym = rule.ticker.trim().toUpperCase();
+      if (sym) out.add(sym);
+    }
+    return out;
+  }, [allAlerts]);
+
+  const armedEligibleCount = useMemo(
+    () =>
+      eligibleAlertTargets.reduce(
+        (count, target) => count + (armedTickerSet.has(target.ticker) ? 1 : 0),
+        0,
+      ),
+    [eligibleAlertTargets, armedTickerSet],
+  );
+
+  const allEligibleArmed =
+    eligibleAlertTargets.length > 0 &&
+    armedEligibleCount === eligibleAlertTargets.length;
+
   const normalizedReviewed = useMemo(() => {
     const out = new Set<string>();
     if (!reviewedTickers) return out;
@@ -817,6 +1381,71 @@ export function CommuteBriefPanel({
       copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
     } catch {
       /* ignore clipboard permission errors */
+    }
+  }
+
+  function handleDownloadMorningPacket() {
+    if (rows.length === 0) return;
+    const packetDate = now ?? new Date();
+    const packetSessions = sessions ?? computeMarketSessions(packetDate);
+    const { scopeSlug } = resolvePacketScopeInfo(
+      marketScope,
+      rows,
+      activeMarket,
+    );
+    const dateStamp = formatHktDateStamp(packetDate);
+    const filename = `marketpulse-morning-packet-${scopeSlug}-${dateStamp}.md`;
+    const markdown = buildMorningPacketMarkdown(
+      rows,
+      packetSessions,
+      marketScope,
+      packetDate,
+      activeMarket,
+    );
+    downloadMarkdownFile(filename, markdown);
+    setPacketSaved(true);
+    if (packetTimerRef.current) clearTimeout(packetTimerRef.current);
+    packetTimerRef.current = setTimeout(() => {
+      setPacketSaved(false);
+      packetTimerRef.current = null;
+    }, 2000);
+  }
+
+  function handleArmActionAlerts() {
+    if (eligibleAlertTargets.length === 0) return;
+    const targetsToArm = allEligibleArmed
+      ? eligibleAlertTargets
+      : eligibleAlertTargets.filter(
+          (target) => !armedTickerSet.has(target.ticker),
+        );
+
+    let armedNow = 0;
+    for (const target of targetsToArm) {
+      const created = armTickerPlanAlerts({
+        ticker: target.ticker,
+        currencyPrefix: target.currencyPrefix,
+        entryPrice: target.entryPrice,
+        entryLabel: target.entryLabel,
+        stopPrice: target.stopPrice,
+        targetPrice: target.targetPrice,
+        armedSpot: target.spot,
+      });
+      if (created.length > 0) armedNow += 1;
+    }
+
+    if (armedNow > 0) {
+      const verb = allEligibleArmed ? "Synced" : "Armed";
+      const noun = armedNow === 1 ? "ticker" : "tickers";
+      setAlertConfirmNotice(
+        `${verb} ${armedNow} action ${noun} · view in alert bell`,
+      );
+      if (alertConfirmTimerRef.current) {
+        clearTimeout(alertConfirmTimerRef.current);
+      }
+      alertConfirmTimerRef.current = setTimeout(() => {
+        setAlertConfirmNotice(null);
+        alertConfirmTimerRef.current = null;
+      }, 2500);
     }
   }
 
@@ -1237,13 +1866,13 @@ export function CommuteBriefPanel({
 
       {/* Office-Worker "Zero-Sleep" Actions Bar */}
       <div className="border-t border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/45 px-4 py-3 sm:px-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => void handleCopyBrief()}
               disabled={visibleRows.length === 0}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
             >
               {copied ? (
                 <>
@@ -1260,11 +1889,79 @@ export function CommuteBriefPanel({
 
             <button
               type="button"
+              data-testid="commute-download-packet-btn"
+              onClick={handleDownloadMorningPacket}
+              disabled={rows.length === 0}
+              title="Download offline Morning Desk Packet (.md)"
+              className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs text-[var(--al-on-surface)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              style={
+                packetSaved
+                  ? {
+                      borderColor: "var(--al-gold)",
+                      backgroundColor:
+                        "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                      color: "var(--al-gold)",
+                    }
+                  : undefined
+              }
+            >
+              {packetSaved ? (
+                <span>
+                  <span aria-hidden="true">✓</span> Packet saved
+                </span>
+              ) : (
+                <>
+                  <Download className="size-3.5 shrink-0" aria-hidden />
+                  <span>Morning Packet (.md)</span>
+                </>
+              )}
+            </button>
+
+            {eligibleAlertTargets.length > 0 ? (
+              <button
+                type="button"
+                data-testid="commute-arm-active-alerts-btn"
+                aria-pressed={allEligibleArmed}
+                data-armed={allEligibleArmed ? "true" : "false"}
+                onClick={handleArmActionAlerts}
+                title={
+                  allEligibleArmed
+                    ? `Entry, Stop & Target alerts armed for ${armedEligibleCount} Action / Review ${armedEligibleCount === 1 ? "ticker" : "tickers"}`
+                    : `Arm Entry, Stop & Target alerts for ${eligibleAlertTargets.length} Action / Review ${eligibleAlertTargets.length === 1 ? "ticker" : "tickers"}`
+                }
+                className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                style={
+                  allEligibleArmed
+                    ? {
+                        borderColor: "var(--al-gold)",
+                        backgroundColor:
+                          "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                        color: "var(--al-gold)",
+                      }
+                    : undefined
+                }
+              >
+                {allEligibleArmed ? (
+                  <>
+                    <BellRing className="size-3.5 shrink-0" aria-hidden />
+                    <span>{`Action Alerts Armed (${armedEligibleCount})`}</span>
+                  </>
+                ) : (
+                  <>
+                    <Bell className="size-3.5 shrink-0" aria-hidden />
+                    <span>{`Arm Action Alerts (${eligibleAlertTargets.length})`}</span>
+                  </>
+                )}
+              </button>
+            ) : null}
+
+            <button
+              type="button"
               aria-expanded={routineOpen}
               aria-controls="commute-routine-panel"
               onClick={() => setRoutineOpen((prev) => !prev)}
               className={cn(
-                "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                 routineOpen
                   ? "border-[var(--al-gold)]/60 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]"
                   : "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
@@ -1285,7 +1982,21 @@ export function CommuteBriefPanel({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {alertConfirmNotice ? (
+              <span
+                role="status"
+                data-testid="commute-arm-alerts-status"
+                className="inline-flex max-w-full items-center gap-1.5 text-[11px] font-medium text-[var(--al-on-surface-muted)]"
+              >
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 shrink-0 rounded-full"
+                  style={{ background: "var(--al-gold)" }}
+                />
+                <span>{alertConfirmNotice}</span>
+              </span>
+            ) : null}
             {refreshNotice ? (
               <span
                 role="status"

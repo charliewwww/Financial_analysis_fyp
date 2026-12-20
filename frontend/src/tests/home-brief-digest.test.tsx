@@ -11,6 +11,7 @@
 
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -25,6 +26,11 @@ import {
   OPEN_EVIDENCE_CHAT_EVENT,
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
+import {
+  LEVEL_ALERTS_STORAGE_KEY,
+  clearAllLevelAlerts,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
 import type { PerformanceReport } from "@/lib/api";
 import type { Signal, SignalCard } from "@/types/api";
@@ -1787,5 +1793,417 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     expect(resolveInstantBriefComparePeer("PLTR", ["PLTR", "CRWD", "SNOW"])).toBe(
       "CRWD",
     );
+  });
+
+  it("downloads offline Morning Desk Packet (.md) with triage tables, cleaned catalysts, extracted Spot/Stop/Target levels, and flips to Packet saved", async () => {
+    const api = await import("@/lib/api");
+    const {
+      buildCommuteBriefRows,
+      buildMorningPacketMarkdown,
+      computeMarketSessions,
+    } = await import("@/components/CommuteBriefPanel");
+
+    async function readBlobText(blob: Blob): Promise<string> {
+      if (typeof blob.text === "function") {
+        return blob.text();
+      }
+      return new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () =>
+          reject(reader.error ?? new Error("FileReader failed"));
+        reader.readAsText(blob);
+      });
+    }
+
+    const hkEmbeddedCard = {
+      ...makeCard("0700.HK", 1, "BULLISH", 4, {
+        confidence: 0.9,
+        one_line:
+          "Tencent evergreen gaming and Video Accounts expand gross margin [SOURCE: HKEX 2026 Interim].",
+        key_catalyst:
+          "HK$100B buyback pace plus AI ad targeting rollout [SOURCE: HKEX Filing p.8].",
+      }),
+      raw_pipeline_state: {
+        prices: [{ ticker: "0700.HK", price: 388.4, currency: "HKD" }],
+        technicals: [
+          {
+            ticker: "0700.HK",
+            current_price: 388.4,
+            support_level: 368.0,
+            resistance_level: 439.4,
+          },
+        ],
+      },
+    } as SignalCard;
+
+    const cards: SignalCard[] = [
+      // Action / Review (US): NVDA with hydrated price_snapshot + technical_snapshot + citation tag in catalyst
+      makeCard("NVDA", 1, "BULLISH", 4, {
+        confidence: 0.88,
+        one_line:
+          "Blackwell GB200 rack shipments accelerate hyperscaler demand [SOURCE: SEC 10-Q p.14].",
+        key_catalyst:
+          "Hyperscaler capex raise and sovereign AI cluster orders [SOURCE: Earnings Call].",
+        price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "NVDA",
+            current_price: 196.4,
+            sma_20: 192.0,
+            support_level: 186.34,
+            resistance_level: 207.2,
+          },
+        ],
+      }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("NVDA", 3, "NEUTRAL", 3, { confidence: 0.82 }),
+      makeCard("NVDA", 4, "BEARISH", 3, { confidence: 0.8 }),
+
+      // Action / Review (HKEX): 0700.HK with raw_pipeline_state telemetry
+      hkEmbeddedCard,
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("0700.HK", 3, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("0700.HK", 4, "NEUTRAL", 3, { confidence: 0.82 }),
+
+      // Watch Levels (US): LLY split desks, no price levels -> "—"
+      makeCard("LLY", 1, "BULLISH", 4, {
+        confidence: 0.86,
+        key_catalyst: "GLP-1 supply ramp update [SOURCE: FDA Notice].",
+      }),
+      makeCard("LLY", 2, "BULLISH", 3, { confidence: 0.84 }),
+      makeCard("LLY", 3, "BEARISH", 4, { confidence: 0.84 }),
+      makeCard("LLY", 4, "BEARISH", 3, { confidence: 0.82 }),
+
+      // Safe to Ignore (US): AAPL all neutral, no price levels -> "—"
+      makeCard("AAPL", 1, "NEUTRAL", 2, {
+        confidence: 0.82,
+        key_catalyst: "Services run-rate steady; no near-term catalyst edge.",
+      }),
+      makeCard("AAPL", 2, "NEUTRAL", 2, { confidence: 0.8 }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 80,
+    });
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+
+    let capturedBlob: Blob | null = null;
+    let capturedDownloadFilename = "";
+
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        capturedBlob = obj as Blob;
+        return "blob:mock-morning-packet";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        capturedDownloadFilename = this.download;
+      });
+
+    try {
+      const { default: HomePage } = await import("@/app/page");
+      renderHomePage(<HomePage />);
+
+      const briefSection = await screen.findByRole("region", {
+        name: /60-second commute brief/i,
+      });
+      await within(briefSection).findByTestId("commute-row-NVDA");
+
+      const packetBtn = within(briefSection).getByTestId(
+        "commute-download-packet-btn",
+      );
+      expect(packetBtn.className).toContain("al-chip-btn");
+      expect(packetBtn).toHaveTextContent("Morning Packet (.md)");
+
+      vi.useFakeTimers();
+      fireEvent.click(packetBtn);
+
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(capturedDownloadFilename).toMatch(
+        /^marketpulse-morning-packet-combined-\d{4}-\d{2}-\d{2}\.md$/,
+      );
+      expect(packetBtn).toHaveTextContent("Packet saved");
+
+      act(() => {
+        vi.advanceTimersByTime(1100);
+      });
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith(
+        "blob:mock-morning-packet",
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(packetBtn).toHaveTextContent("Morning Packet (.md)");
+      vi.useRealTimers();
+
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      const markdown = await readBlobText(capturedBlob!);
+
+      expect(markdown).toContain("# MarketPulse Morning Desk Packet (US & HKEX · ");
+      expect(markdown).toContain("HKEX:");
+      expect(markdown).toContain("US Market:");
+      expect(markdown).toContain("HKT)");
+      expect(markdown).toContain("## Action / Review (2)");
+      expect(markdown).toContain("## Watch Levels (1)");
+      expect(markdown).toContain("## Safe to Ignore (1)");
+      expect(markdown).toContain(
+        "| Ticker | Market | Consensus | Desk Split | Key Levels (Spot / Stop / Target) | Catalyst / Watchpoint |",
+      );
+      expect(markdown).toContain("$196.40 / $186.34 / $207.20");
+      expect(markdown).toContain("HK$388.40 / HK$368.00 / HK$439.40");
+      expect(markdown).toContain(
+        "| LLY (Eli Lilly) | US | NEUTRAL (84%) | 2B · 0H · 2S | — | GLP-1 supply ramp update. |",
+      );
+      expect(markdown).toContain(
+        "| AAPL (Apple) | US | NEUTRAL (81%) | 0B · 2H · 0S | — | Services run-rate steady; no near-term catalyst edge. |",
+      );
+      expect(markdown).toContain(
+        "Hyperscaler capex raise and sovereign AI cluster orders.",
+      );
+      expect(markdown).toContain(
+        "HK$100B buyback pace plus AI ad targeting rollout.",
+      );
+      expect(markdown).not.toContain("[SOURCE:");
+      expect(markdown).toContain(
+        "Generated by MarketPulse · Zero-lookahead multi-desk triage · Not financial advice.",
+      );
+
+      // Verify pure helper omits empty buckets and honors explicit fixed clock & US scope
+      const fixedDate = new Date("2026-06-15T02:15:00Z");
+      const usActionOnlyRows = buildCommuteBriefRows(cards, "us").filter(
+        (row) => row.market === "us" && row.bucket === "action",
+      );
+      const usPacket = buildMorningPacketMarkdown(
+        usActionOnlyRows,
+        computeMarketSessions(fixedDate),
+        "active",
+        fixedDate,
+        "us",
+      );
+      expect(usPacket).toContain(
+        "# MarketPulse Morning Desk Packet (US Only · 2026-06-15)",
+      );
+      expect(usPacket).toContain("## Action / Review (1)");
+      expect(usPacket).not.toContain("## Watch Levels");
+      expect(usPacket).not.toContain("## Safe to Ignore");
+    } finally {
+      vi.useRealTimers();
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
+
+  it("arms Entry / Stop / Target alerts with armedSpot into localStorage for eligible Action / Review tickers in 1 click, flips to Action Alerts Armed, and omits the button when 0 Action rows have price levels", async () => {
+    const api = await import("@/lib/api");
+
+    // 1. When 0 Action / Review rows have hydrated price levels (even if a Watch Levels row does), omit button cleanly
+    const noActionLevelsCards: SignalCard[] = [
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("LLY", 1, "BULLISH", 4, {
+        confidence: 0.84,
+        price_snapshot: [{ ticker: "LLY", price: 820, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "LLY",
+            current_price: 820,
+            support_level: 780,
+            resistance_level: 890,
+          },
+        ],
+      }),
+      makeCard("LLY", 2, "BEARISH", 4, { confidence: 0.84 }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: noActionLevelsCards,
+      total: noActionLevelsCards.length,
+      page: 1,
+      page_size: 80,
+    });
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+
+    const { default: HomePage } = await import("@/app/page");
+    const emptyView = renderHomePage(<HomePage />);
+    const emptyBrief = await screen.findByRole("region", {
+      name: /60-second commute brief/i,
+    });
+    await within(emptyBrief).findByTestId("commute-row-NVDA");
+    expect(
+      within(emptyBrief).queryByTestId("commute-arm-active-alerts-btn"),
+    ).not.toBeInTheDocument();
+    emptyView.unmount();
+
+    // 2. Render with 2 eligible Action / Review tickers (NVDA w/ sma20 + 0700.HK w/ -1% fallback),
+    //    1 unhydrated Action / Review ticker (MSFT), and 1 Watch Levels ticker w/ levels (LLY)
+    const hkActionCard = {
+      ...makeCard("0700.HK", 1, "BULLISH", 4, { confidence: 0.9 }),
+      raw_pipeline_state: {
+        prices: [{ ticker: "0700.HK", price: 388.4, currency: "HKD" }],
+        technicals: [
+          {
+            ticker: "0700.HK",
+            current_price: 388.4,
+            support_level: 368.0,
+            resistance_level: 439.4,
+          },
+        ],
+      },
+    } as SignalCard;
+
+    const mixedCards: SignalCard[] = [
+      // Action / Review (US) — eligible with sma20 between support & spot
+      makeCard("NVDA", 1, "BULLISH", 4, {
+        confidence: 0.88,
+        price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "NVDA",
+            current_price: 196.4,
+            sma_20: 192.0,
+            support_level: 186.34,
+            resistance_level: 207.2,
+          },
+        ],
+      }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+
+      // Action / Review (HKEX) — eligible without sma20 -> falls back to round2(spot * 0.99) = 384.52
+      hkActionCard,
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+
+      // Action / Review (US) — no price levels -> NOT eligible
+      makeCard("MSFT", 1, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("MSFT", 2, "BULLISH", 4, { confidence: 0.84 }),
+
+      // Watch Levels (US) — has valid price levels, but Watch bucket MUST NOT be armed
+      makeCard("LLY", 1, "BULLISH", 4, {
+        confidence: 0.84,
+        price_snapshot: [{ ticker: "LLY", price: 820, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "LLY",
+            current_price: 820,
+            support_level: 780,
+            resistance_level: 890,
+          },
+        ],
+      }),
+      makeCard("LLY", 2, "BEARISH", 4, { confidence: 0.84 }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: mixedCards,
+      total: mixedCards.length,
+      page: 1,
+      page_size: 80,
+    });
+
+    try {
+      renderHomePage(<HomePage />);
+      const briefSection = await screen.findByRole("region", {
+        name: /60-second commute brief/i,
+      });
+      await within(briefSection).findByTestId("commute-row-NVDA");
+
+      const armBtn = within(briefSection).getByTestId(
+        "commute-arm-active-alerts-btn",
+      );
+      expect(armBtn.className).toContain("al-chip-btn");
+      expect(armBtn).toHaveTextContent("Arm Action Alerts (2)");
+      expect(armBtn).toHaveAttribute("aria-pressed", "false");
+      expect(armBtn).toHaveAttribute("data-armed", "false");
+
+      // Click once -> arms NVDA + 0700.HK (6 total rules) with armedSpot in localStorage
+      fireEvent.click(armBtn);
+
+      expect(armBtn).toHaveTextContent("Action Alerts Armed (2)");
+      expect(armBtn).toHaveAttribute("aria-pressed", "true");
+      expect(armBtn).toHaveAttribute("data-armed", "true");
+      expect(
+        within(briefSection).getByTestId("commute-arm-alerts-status"),
+      ).toHaveTextContent(/Armed 2 action tickers/i);
+
+      const stored = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+      ) as LevelAlertRule[];
+
+      expect(stored).toHaveLength(6);
+      expect(stored.some((r) => r.ticker === "MSFT")).toBe(false);
+      expect(stored.some((r) => r.ticker === "LLY")).toBe(false);
+
+      expect(stored.find((r) => r.id === "NVDA:entry")).toMatchObject({
+        ticker: "NVDA",
+        kind: "entry",
+        price: 192,
+        direction: "below",
+        currencyPrefix: "$",
+        armedSpot: 196.4,
+      });
+      expect(stored.find((r) => r.id === "NVDA:stop")).toMatchObject({
+        ticker: "NVDA",
+        kind: "stop",
+        price: 186.34,
+        direction: "below",
+        currencyPrefix: "$",
+        armedSpot: 196.4,
+      });
+      expect(stored.find((r) => r.id === "NVDA:target")).toMatchObject({
+        ticker: "NVDA",
+        kind: "target",
+        price: 207.2,
+        direction: "above",
+        currencyPrefix: "$",
+        armedSpot: 196.4,
+      });
+
+      expect(stored.find((r) => r.id === "0700.HK:entry")).toMatchObject({
+        ticker: "0700.HK",
+        kind: "entry",
+        price: 384.52,
+        direction: "below",
+        currencyPrefix: "HK$",
+        armedSpot: 388.4,
+      });
+      expect(stored.find((r) => r.id === "0700.HK:stop")).toMatchObject({
+        ticker: "0700.HK",
+        kind: "stop",
+        price: 368,
+        direction: "below",
+        currencyPrefix: "HK$",
+        armedSpot: 388.4,
+      });
+      expect(stored.find((r) => r.id === "0700.HK:target")).toMatchObject({
+        ticker: "0700.HK",
+        kind: "target",
+        price: 439.4,
+        direction: "above",
+        currencyPrefix: "HK$",
+        armedSpot: 388.4,
+      });
+
+      // Clearing alerts via store reactively flips the button back to Arm Action Alerts (2)
+      act(() => {
+        clearAllLevelAlerts();
+      });
+      expect(armBtn).toHaveTextContent("Arm Action Alerts (2)");
+      expect(armBtn).toHaveAttribute("aria-pressed", "false");
+    } finally {
+      clearAllLevelAlerts();
+    }
   });
 });

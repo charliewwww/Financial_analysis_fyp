@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import type { FormEvent } from "react";
+import type { FormEvent, MouseEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -13,17 +13,22 @@ import {
   Minus,
   Scale,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   TrendingDown,
   TrendingUp,
   X,
 } from "lucide-react";
 
-import { fetchSignals } from "@/lib/api";
+import * as api from "@/lib/api";
 import { sortAgents } from "@/lib/agent-catalog";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
 import { marketForTicker } from "@/lib/market-context";
+import {
+  extractPriceLevels,
+  type ExtractedPriceLevels,
+} from "@/lib/price-levels";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   buildTickerTrustSummary,
@@ -130,6 +135,11 @@ export interface ColumnMetrics {
   leadHorizons: HorizonMap | null;
   topCatalyst: string | null;
   invalidationRisk: string | null;
+  spot?: number | null;
+  support?: number | null;
+  resistance?: number | null;
+  spotRr?: number | null;
+  currencyPrefix?: "$" | "HK$";
 }
 
 export interface HeadToHeadEdgeSummary {
@@ -217,6 +227,299 @@ function classifyCanonicalDesk(
   if (type.includes("momentum")) return "Momentum";
   if (type.includes("value")) return "Value";
   if (type.includes("risk")) return "Risk";
+  return null;
+}
+
+type SnapshotRow = Record<string, unknown>;
+
+type SignalCardWithTelemetryAliases = SignalCard & {
+  prices_snapshot?: SnapshotRow[];
+  technicals_snapshot?: SnapshotRow[];
+  raw_pipeline_state?:
+    | string
+    | {
+        prices?: unknown;
+        technicals?: unknown;
+        [key: string]: unknown;
+      }
+    | null;
+};
+
+function isPositiveFinite(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function coerceSnapshotArray(value: unknown): SnapshotRow[] | undefined {
+  if (Array.isArray(value)) {
+    const rows = value.filter(
+      (item): item is SnapshotRow =>
+        item != null && typeof item === "object" && !Array.isArray(item),
+    );
+    return rows.length > 0 ? rows : undefined;
+  }
+  if (value != null && typeof value === "object") {
+    return [value as SnapshotRow];
+  }
+  return undefined;
+}
+
+function parseRawPipelineState(
+  raw: SignalCardWithTelemetryAliases["raw_pipeline_state"],
+): { prices?: SnapshotRow[]; technicals?: SnapshotRow[] } | null {
+  if (!raw) return null;
+  let obj: Record<string, unknown> | null = null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  } else if (typeof raw === "object" && !Array.isArray(raw)) {
+    obj = raw as Record<string, unknown>;
+  }
+  if (!obj) return null;
+  const prices = coerceSnapshotArray(obj.prices);
+  const technicals = coerceSnapshotArray(obj.technicals);
+  if (!prices && !technicals) return null;
+  return { prices, technicals };
+}
+
+function normalizeCardTelemetry(card: SignalCard): SignalCard {
+  const extended = card as SignalCardWithTelemetryAliases;
+  const hasPriceRows =
+    (Array.isArray(card.price_snapshot) && card.price_snapshot.length > 0) ||
+    (Array.isArray(extended.prices_snapshot) &&
+      extended.prices_snapshot.length > 0);
+  const hasTechRows =
+    (Array.isArray(card.technical_snapshot) &&
+      card.technical_snapshot.length > 0) ||
+    (Array.isArray(extended.technicals_snapshot) &&
+      extended.technicals_snapshot.length > 0);
+
+  if (hasPriceRows && hasTechRows) return card;
+
+  const rawState = parseRawPipelineState(extended.raw_pipeline_state);
+  if (!rawState) return card;
+
+  return {
+    ...card,
+    price_snapshot: hasPriceRows ? card.price_snapshot : rawState.prices,
+    technical_snapshot: hasTechRows
+      ? card.technical_snapshot
+      : rawState.technicals,
+  };
+}
+
+function telemetryRichnessScore(card: SignalCard): number {
+  const normalized = normalizeCardTelemetry(
+    card,
+  ) as SignalCardWithTelemetryAliases;
+  const hasPrices =
+    (Array.isArray(normalized.price_snapshot) &&
+      normalized.price_snapshot.length > 0) ||
+    (Array.isArray(normalized.prices_snapshot) &&
+      normalized.prices_snapshot.length > 0);
+  const hasTech =
+    (Array.isArray(normalized.technical_snapshot) &&
+      normalized.technical_snapshot.length > 0) ||
+    (Array.isArray(normalized.technicals_snapshot) &&
+      normalized.technicals_snapshot.length > 0);
+  return (hasPrices ? 2 : 0) + (hasTech ? 2 : 0);
+}
+
+function mergeHydratedCard(
+  cards: SignalCard[],
+  hydrated: SignalCard | null,
+): SignalCard[] {
+  if (!hydrated) return cards;
+  const normalizedHydrated = normalizeCardTelemetry(hydrated);
+  let replaced = false;
+  const merged = cards.map((card) => {
+    if (card.id === normalizedHydrated.id) {
+      replaced = true;
+      return {
+        ...card,
+        price_snapshot: card.price_snapshot?.length
+          ? card.price_snapshot
+          : normalizedHydrated.price_snapshot,
+        technical_snapshot: card.technical_snapshot?.length
+          ? card.technical_snapshot
+          : normalizedHydrated.technical_snapshot,
+      };
+    }
+    return card;
+  });
+  return replaced ? merged : cards;
+}
+
+function extractLegPriceLevels(
+  prioritizedCards: SignalCard[],
+  normalizedTicker: string,
+): {
+  spot: number | null;
+  support: number | null;
+  resistance: number | null;
+  spotRr: number | null;
+  currencyPrefix: "$" | "HK$";
+} {
+  const defaultPrefix: "$" | "HK$" = normalizedTicker.endsWith(".HK")
+    ? "HK$"
+    : "$";
+  if (!prioritizedCards.length) {
+    return {
+      spot: null,
+      support: null,
+      resistance: null,
+      spotRr: null,
+      currencyPrefix: defaultPrefix,
+    };
+  }
+
+  // Prioritize cards with embedded price/technical snapshots first, preserving card priority on ties.
+  const orderedCards = prioritizedCards
+    .map((card, index) => ({
+      card: normalizeCardTelemetry(card),
+      score: telemetryRichnessScore(card),
+      index,
+    }))
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((entry) => entry.card);
+
+  const merged: ExtractedPriceLevels = {
+    currency: normalizedTicker.endsWith(".HK") ? "HKD" : "USD",
+    spotPrice: null,
+    sma20: null,
+    sma50: null,
+    supportPrice: null,
+    resistancePrice: null,
+    invalidationPrice: null,
+    week52Low: null,
+    week52High: null,
+  };
+
+  for (const card of orderedCards) {
+    const levels = extractPriceLevels(card);
+    if (levels.currency === "HKD") merged.currency = "HKD";
+    if (merged.spotPrice == null && isPositiveFinite(levels.spotPrice)) {
+      merged.spotPrice = levels.spotPrice;
+    }
+    if (merged.sma20 == null && isPositiveFinite(levels.sma20)) {
+      merged.sma20 = levels.sma20;
+    }
+    if (merged.sma50 == null && isPositiveFinite(levels.sma50)) {
+      merged.sma50 = levels.sma50;
+    }
+    if (merged.supportPrice == null && isPositiveFinite(levels.supportPrice)) {
+      merged.supportPrice = levels.supportPrice;
+    }
+    if (
+      merged.invalidationPrice == null &&
+      isPositiveFinite(levels.invalidationPrice)
+    ) {
+      merged.invalidationPrice = levels.invalidationPrice;
+    }
+    if (
+      merged.resistancePrice == null &&
+      isPositiveFinite(levels.resistancePrice)
+    ) {
+      merged.resistancePrice = levels.resistancePrice;
+    }
+  }
+
+  const currencyPrefix: "$" | "HK$" =
+    merged.currency === "HKD" || normalizedTicker.endsWith(".HK")
+      ? "HK$"
+      : "$";
+  const spot = isPositiveFinite(merged.spotPrice) ? merged.spotPrice : null;
+  if (spot == null) {
+    return {
+      spot: null,
+      support: null,
+      resistance: null,
+      spotRr: null,
+      currencyPrefix,
+    };
+  }
+
+  const support =
+    (isPositiveFinite(merged.supportPrice) && merged.supportPrice < spot
+      ? merged.supportPrice
+      : null) ??
+    (isPositiveFinite(merged.invalidationPrice) &&
+    merged.invalidationPrice < spot
+      ? merged.invalidationPrice
+      : null) ??
+    (isPositiveFinite(merged.sma50) && merged.sma50 < spot
+      ? merged.sma50
+      : null) ??
+    (isPositiveFinite(merged.supportPrice) ? merged.supportPrice : null);
+
+  const resistance =
+    (isPositiveFinite(merged.resistancePrice) && merged.resistancePrice > spot
+      ? merged.resistancePrice
+      : null) ??
+    (isPositiveFinite(merged.resistancePrice) ? merged.resistancePrice : null);
+
+  let spotRr: number | null = null;
+  if (
+    support != null &&
+    resistance != null &&
+    spot > support &&
+    resistance > spot
+  ) {
+    const risk = spot - support;
+    const reward = resistance - spot;
+    const ratio = risk > 0 ? reward / risk : NaN;
+    if (Number.isFinite(ratio) && ratio > 0) {
+      spotRr = ratio;
+    }
+  }
+
+  return {
+    spot,
+    support,
+    resistance,
+    spotRr,
+    currencyPrefix,
+  };
+}
+
+function resolveCurrencyPrefix(leg: ColumnMetrics): "$" | "HK$" {
+  if (leg.currencyPrefix === "HK$" || leg.currencyPrefix === "$") {
+    return leg.currencyPrefix;
+  }
+  return normalizeTicker(leg.ticker).endsWith(".HK") ? "HK$" : "$";
+}
+
+function formatComparePrice(
+  value: number | null | undefined,
+  prefix: "$" | "HK$",
+): string {
+  if (!isPositiveFinite(value)) return "—";
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function resolveLegSpotRr(leg: ColumnMetrics): number | null {
+  if (isPositiveFinite(leg.spotRr)) return leg.spotRr;
+  if (
+    leg.spotRr === undefined &&
+    isPositiveFinite(leg.spot) &&
+    isPositiveFinite(leg.support) &&
+    isPositiveFinite(leg.resistance) &&
+    leg.spot > leg.support &&
+    leg.resistance > leg.spot
+  ) {
+    const ratio = (leg.resistance - leg.spot) / (leg.spot - leg.support);
+    return Number.isFinite(ratio) && ratio > 0 ? ratio : null;
+  }
   return null;
 }
 
@@ -339,6 +642,8 @@ function buildColumnMetrics(
     prioritized.find((card) => hasHorizonCall(card.horizons))?.horizons ??
     null;
 
+  const priceLevels = extractLegPriceLevels(prioritized, normalized);
+
   return {
     ticker: normalized,
     subtitle: tickerSubtitle(normalized),
@@ -354,6 +659,11 @@ function buildColumnMetrics(
     leadHorizons,
     topCatalyst: pickFirstText(prioritized, (card) => card.key_catalyst),
     invalidationRisk: pickFirstText(prioritized, (card) => card.key_risk),
+    spot: priceLevels.spot,
+    support: priceLevels.support,
+    resistance: priceLevels.resistance,
+    spotRr: priceLevels.spotRr,
+    currencyPrefix: priceLevels.currencyPrefix,
   };
 }
 
@@ -644,6 +954,23 @@ function formatBriefDeskSplit(leg: ColumnMetrics): string {
   return `${leg.bullishCount}B · ${leg.neutralCount}N · ${leg.bearishCount}S`;
 }
 
+function formatBriefPriceLevelsCell(leg: ColumnMetrics): string {
+  if (!isPositiveFinite(leg.spot)) return "—";
+  const prefix = resolveCurrencyPrefix(leg);
+  const parts: string[] = [`Spot ${formatComparePrice(leg.spot, prefix)}`];
+  if (isPositiveFinite(leg.support)) {
+    parts.push(`Support ${formatComparePrice(leg.support, prefix)}`);
+  }
+  if (isPositiveFinite(leg.resistance)) {
+    parts.push(`Resistance ${formatComparePrice(leg.resistance, prefix)}`);
+  }
+  const spotRr = resolveLegSpotRr(leg);
+  if (spotRr != null) {
+    parts.push(`R:R ${spotRr.toFixed(2)}:1`);
+  }
+  return parts.join(" · ");
+}
+
 /**
  * Build a crisp, zero-prose Markdown side-by-side comparison brief for clipboard sharing.
  */
@@ -683,6 +1010,11 @@ export function buildCompareBriefMarkdown(
   lines.push(
     `| Desk Split | ${formatBriefDeskSplit(primary)} | ${formatBriefDeskSplit(peer)} |`,
   );
+  if (isPositiveFinite(primary.spot) || isPositiveFinite(peer.spot)) {
+    lines.push(
+      `| Price & Spot R:R | ${formatBriefPriceLevelsCell(primary)} | ${formatBriefPriceLevelsCell(peer)} |`,
+    );
+  }
   lines.push(
     `| Key Catalyst | ${cleanBriefTableCell(primary.topCatalyst)} | ${cleanBriefTableCell(peer.topCatalyst)} |`,
   );
@@ -754,14 +1086,22 @@ function CompareColumnCard({
   metrics,
   loading = false,
   onSelectPrimary,
+  onOpenTradePlan,
 }: {
   role: "primary" | "peer";
   metrics: ColumnMetrics;
   loading?: boolean;
   onSelectPrimary?: (ticker: string) => void;
+  onOpenTradePlan: (
+    ticker: string,
+    event: MouseEvent<HTMLAnchorElement>,
+  ) => void;
 }) {
   const isPrimary = role === "primary";
   const hasCards = metrics.cards.length > 0;
+  const currencyPrefix = resolveCurrencyPrefix(metrics);
+  const spotRr = resolveLegSpotRr(metrics);
+  const tradePlanHref = `/tickers?ticker=${encodeURIComponent(metrics.ticker)}#trade-discipline-planner`;
 
   return (
     <article
@@ -917,6 +1257,86 @@ function CompareColumnCard({
             </div>
           </div>
 
+          {/* Live Price & Risk/Reward Strip (omitted cleanly when no levels exist) */}
+          {isPositiveFinite(metrics.spot) ? (
+            <div
+              data-testid={`compare-levels-${metrics.ticker}`}
+              aria-label={`${metrics.ticker} live price and risk/reward levels`}
+              className="grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-outline)]/70 sm:grid-cols-4 md:grid-cols-2 xl:grid-cols-4"
+            >
+              <div className="min-w-0 bg-[var(--al-surface-card)] px-2.5 py-2">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                  Spot
+                </div>
+                <div className="mt-0.5 truncate font-mono text-xs font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                  {formatComparePrice(metrics.spot, currencyPrefix)}
+                </div>
+              </div>
+
+              <div className="min-w-0 bg-[var(--al-surface-card)] px-2.5 py-2">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                  Stop / Support
+                </div>
+                <div
+                  className={cn(
+                    "mt-0.5 truncate font-mono text-xs font-bold tabular-nums",
+                    isPositiveFinite(metrics.support)
+                      ? "text-[var(--al-on-surface)]"
+                      : "text-[var(--al-on-surface-muted)]",
+                  )}
+                >
+                  {formatComparePrice(metrics.support, currencyPrefix)}
+                </div>
+              </div>
+
+              <div className="min-w-0 bg-[var(--al-surface-card)] px-2.5 py-2">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                  Resistance
+                </div>
+                <div
+                  className={cn(
+                    "mt-0.5 truncate font-mono text-xs font-bold tabular-nums",
+                    isPositiveFinite(metrics.resistance)
+                      ? "text-[var(--al-on-surface)]"
+                      : "text-[var(--al-on-surface-muted)]",
+                  )}
+                >
+                  {formatComparePrice(metrics.resistance, currencyPrefix)}
+                </div>
+              </div>
+
+              <div className="min-w-0 bg-[var(--al-surface-card)] px-2.5 py-2">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                  Spot R:R
+                </div>
+                <div
+                  data-rr-tier={
+                    spotRr != null
+                      ? spotRr >= 2.0
+                        ? "favorable"
+                        : "neutral"
+                      : "none"
+                  }
+                  className={cn(
+                    "mt-0.5 truncate font-mono text-xs font-extrabold tabular-nums",
+                    spotRr != null
+                      ? spotRr >= 2.0
+                        ? ""
+                        : "text-[var(--al-on-surface)]"
+                      : "text-[var(--al-on-surface-muted)]",
+                  )}
+                  style={
+                    spotRr != null && spotRr >= 2.0
+                      ? { color: "var(--al-green-fg)" }
+                      : undefined
+                  }
+                >
+                  {spotRr != null ? `${spotRr.toFixed(2)}:1` : "—"}
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {/* 4-Specialist Vote Alignment Row */}
           <div className="space-y-1.5">
             <div className="al-eyebrow">Specialist alignment</div>
@@ -1041,31 +1461,54 @@ function CompareColumnCard({
             </div>
           </div>
 
-          {/* Column Footer Link */}
-          <div className="mt-auto flex items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5 text-xs">
-            {isPrimary ? (
-              metrics.leadCard ? (
+          {/* Column Footer Link + 1-Click Trade Plan Execution Bridge */}
+          <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5 text-xs">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+              {isPrimary ? (
+                metrics.leadCard ? (
+                  <Link
+                    href={`/signals/${metrics.leadCard.id}`}
+                    className="inline-flex items-center gap-1 font-semibold hover:underline"
+                    style={{ color: "var(--al-gold)" }}
+                  >
+                    Lead memo #{metrics.leadCard.id} ↗
+                  </Link>
+                ) : (
+                  <span className="text-[var(--al-on-surface-muted)]">Active desk</span>
+                )
+              ) : (
                 <Link
-                  href={`/signals/${metrics.leadCard.id}`}
+                  href={`/tickers?ticker=${encodeURIComponent(metrics.ticker)}`}
+                  onClick={() => onSelectPrimary?.(metrics.ticker)}
                   className="inline-flex items-center gap-1 font-semibold hover:underline"
                   style={{ color: "var(--al-gold)" }}
                 >
-                  Lead memo #{metrics.leadCard.id} ↗
+                  Open full desk →
                 </Link>
-              ) : (
-                <span className="text-[var(--al-on-surface-muted)]">Active desk</span>
-              )
-            ) : (
+              )}
+
               <Link
-                href={`/tickers?ticker=${encodeURIComponent(metrics.ticker)}`}
-                onClick={() => onSelectPrimary?.(metrics.ticker)}
-                className="inline-flex items-center gap-1 font-semibold hover:underline"
-                style={{ color: "var(--al-gold)" }}
+                href={tradePlanHref}
+                data-testid={`compare-trade-plan-${metrics.ticker}`}
+                onClick={(event) => onOpenTradePlan(metrics.ticker, event)}
+                title={`Size ${metrics.ticker} in Trade Discipline Planner`}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98]",
+                  "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)]",
+                  "hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                )}
               >
-                Open full desk →
+                <ShieldCheck
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden
+                />
+                <span>Trade Plan →</span>
               </Link>
-            )}
-            <span className="tabular-nums text-[11px] text-[var(--al-on-surface-muted)]">
+            </div>
+
+            <span className="tabular-nums shrink-0 text-[11px] text-[var(--al-on-surface-muted)]">
               {metrics.bullishCount}B · {metrics.neutralCount}N · {metrics.bearishCount}S
             </span>
           </div>
@@ -1132,26 +1575,145 @@ export function TickerComparePanel({
 
   const peerSignalsQuery = useQuery({
     queryKey: ["signals", "compare", peerTicker],
-    queryFn: () => fetchSignals({ ticker: peerTicker, page: 1, page_size: 20 }),
+    queryFn: () =>
+      api.fetchSignals({ ticker: peerTicker, page: 1, page_size: 20 }),
     enabled: peerTicker.length > 0,
     retry: false,
     staleTime: 30_000,
   });
 
-  const primaryMetrics = useMemo(
+  const primaryBaseMetrics = useMemo(
     () => buildColumnMetrics(normalizedPrimary, primaryCards, agents),
     [normalizedPrimary, primaryCards, agents],
   );
 
-  const peerMetrics = useMemo(
-    () =>
-      buildColumnMetrics(
-        peerTicker,
-        peerSignalsQuery.data?.items ?? [],
-        agents,
-      ),
-    [peerTicker, peerSignalsQuery.data?.items, agents],
+  const peerRawCards = useMemo(
+    () => peerSignalsQuery.data?.items ?? [],
+    [peerSignalsQuery.data?.items],
   );
+
+  const peerBaseMetrics = useMemo(
+    () => buildColumnMetrics(peerTicker, peerRawCards, agents),
+    [peerTicker, peerRawCards, agents],
+  );
+
+  const primaryLeadId = primaryBaseMetrics.leadCard?.id ?? null;
+  const peerLeadId = peerBaseMetrics.leadCard?.id ?? null;
+  const primaryNeedsHydration =
+    primaryLeadId != null && !isPositiveFinite(primaryBaseMetrics.spot);
+  const peerNeedsHydration =
+    peerLeadId != null &&
+    !peerSignalsQuery.isLoading &&
+    !isPositiveFinite(peerBaseMetrics.spot);
+
+  // Hydrate full price/technical snapshots when list payloads omitted raw_pipeline_state;
+  // shares queryKey with TickerBoard's leadDetail for instant cache hits on the primary leg.
+  const primaryDetailQuery = useQuery({
+    queryKey: ["signal-detail-levels", primaryLeadId],
+    queryFn: async () => {
+      if (typeof api.fetchSignalCard !== "function" || primaryLeadId == null) {
+        return null;
+      }
+      try {
+        return (await api.fetchSignalCard(primaryLeadId)) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    enabled:
+      primaryNeedsHydration && typeof api.fetchSignalCard === "function",
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const peerDetailQuery = useQuery({
+    queryKey: ["signal-detail-levels", peerLeadId],
+    queryFn: async () => {
+      if (typeof api.fetchSignalCard !== "function" || peerLeadId == null) {
+        return null;
+      }
+      try {
+        return (await api.fetchSignalCard(peerLeadId)) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    enabled: peerNeedsHydration && typeof api.fetchSignalCard === "function",
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const primaryMetrics = useMemo(() => {
+    const hydrated =
+      primaryDetailQuery.data &&
+      primaryDetailQuery.data.id === primaryLeadId &&
+      normalizeTicker(primaryDetailQuery.data.ticker) === normalizedPrimary
+        ? primaryDetailQuery.data
+        : null;
+    if (!hydrated) return primaryBaseMetrics;
+    return buildColumnMetrics(
+      normalizedPrimary,
+      mergeHydratedCard(primaryCards, hydrated),
+      agents,
+    );
+  }, [
+    primaryDetailQuery.data,
+    primaryLeadId,
+    normalizedPrimary,
+    primaryBaseMetrics,
+    primaryCards,
+    agents,
+  ]);
+
+  const peerMetrics = useMemo(() => {
+    const hydrated =
+      peerDetailQuery.data &&
+      peerDetailQuery.data.id === peerLeadId &&
+      normalizeTicker(peerDetailQuery.data.ticker) === peerTicker
+        ? peerDetailQuery.data
+        : null;
+    if (!hydrated) return peerBaseMetrics;
+    return buildColumnMetrics(
+      peerTicker,
+      mergeHydratedCard(peerRawCards, hydrated),
+      agents,
+    );
+  }, [
+    peerDetailQuery.data,
+    peerLeadId,
+    peerTicker,
+    peerBaseMetrics,
+    peerRawCards,
+    agents,
+  ]);
+
+  function handleOpenTradePlan(
+    targetTicker: string,
+    event: MouseEvent<HTMLAnchorElement>,
+  ) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    const normalizedTarget = normalizeTicker(targetTicker);
+    if (!normalizedTarget) return;
+
+    if (normalizedTarget === normalizedPrimary) {
+      const plannerEl =
+        typeof document !== "undefined"
+          ? document.getElementById("trade-discipline-planner")
+          : null;
+      if (plannerEl && typeof plannerEl.scrollIntoView === "function") {
+        event.preventDefault();
+        onClose();
+        plannerEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      onClose();
+      return;
+    }
+
+    onSelectPrimary?.(normalizedTarget);
+  }
 
   const relativeEdge = useMemo(() => {
     if (peerSignalsQuery.isLoading) return null;
@@ -1376,6 +1938,30 @@ export function TickerComparePanel({
           <p className="min-w-0 flex-1 break-words text-xs font-medium leading-5 text-[var(--al-on-surface)]">
             {edgeSummary.headline}
           </p>
+          {edgeSummary.winnerTicker ? (
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(edgeSummary.winnerTicker)}#trade-discipline-planner`}
+              data-testid="compare-size-winner-link"
+              onClick={(event) =>
+                handleOpenTradePlan(edgeSummary.winnerTicker!, event)
+              }
+              className={cn(
+                "inline-flex max-w-full shrink-0 items-center gap-1.5 self-start rounded-full border px-3 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] sm:self-auto",
+                "border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/75 text-[var(--al-amber-fg)]",
+                "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              )}
+            >
+              <ShieldCheck
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span className="truncate">
+                Size {edgeSummary.winnerTicker} in Trade Plan →
+              </span>
+            </Link>
+          ) : null}
         </div>
       ) : null}
 
@@ -1385,12 +1971,14 @@ export function TickerComparePanel({
           role="primary"
           metrics={primaryMetrics}
           onSelectPrimary={onSelectPrimary}
+          onOpenTradePlan={handleOpenTradePlan}
         />
         <CompareColumnCard
           role="peer"
           metrics={peerMetrics}
           loading={peerSignalsQuery.isLoading}
           onSelectPrimary={onSelectPrimary}
+          onOpenTradePlan={handleOpenTradePlan}
         />
       </div>
 
