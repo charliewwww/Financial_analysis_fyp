@@ -610,6 +610,44 @@ export function buildBrokerOrderPlanText(
   return lines.join("\n");
 }
 
+function resolveArmedEntryAlert(
+  plan: ComputedTradePlan,
+  sma20: number | null,
+): { price: number; label: string } {
+  if (plan.entryAnchor !== "spot") {
+    return {
+      price: plan.entryPrice,
+      label:
+        plan.entryAnchor === "sma20" ? "Entry (20d SMA)" : "Entry (50d SMA)",
+    };
+  }
+
+  if (isPositiveFinite(sma20)) {
+    const roundedSma20 = round2(sma20);
+    if (roundedSma20 > plan.stopPrice && roundedSma20 < plan.entryPrice) {
+      return { price: roundedSma20, label: "Entry (20d SMA)" };
+    }
+  }
+
+  const pullback = round2(plan.entryPrice * 0.99);
+  if (pullback > plan.stopPrice && pullback < plan.entryPrice) {
+    return { price: pullback, label: "Entry (-1% pullback)" };
+  }
+
+  if (plan.entryPrice > plan.stopPrice) {
+    const midpoint = round2((plan.entryPrice + plan.stopPrice) / 2);
+    if (midpoint > plan.stopPrice && midpoint < plan.entryPrice) {
+      return { price: midpoint, label: "Entry (pullback)" };
+    }
+  }
+
+  return {
+    price:
+      pullback > 0 && pullback < plan.entryPrice ? pullback : plan.entryPrice,
+    label: "Entry (-1% pullback)",
+  };
+}
+
 function GuardrailIcon({ status }: { status: GuardrailStatus }) {
   if (status === "pass") {
     return (
@@ -882,12 +920,15 @@ export function TradeDisciplinePlanner({
       removeTickerAlerts(ticker);
       return;
     }
+    const entryAlert = resolveArmedEntryAlert(plan, sma20);
     armTickerPlanAlerts({
       ticker,
       currencyPrefix: plan.currencyPrefix,
-      entryPrice: plan.entryPrice,
+      entryPrice: entryAlert.price,
+      entryLabel: entryAlert.label,
       stopPrice: plan.stopPrice,
       targetPrice: plan.baseTarget,
+      armedSpot: spot,
     });
   }
 

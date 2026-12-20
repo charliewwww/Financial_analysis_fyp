@@ -18,12 +18,14 @@ export interface LevelAlertRule {
   direction: LevelAlertDirection;
   currencyPrefix: string;
   createdAt: string;
+  armedSpot?: number | null;
 }
 
 export interface EvaluatedLevelAlert extends LevelAlertRule {
   spot: number | null;
   distancePct: number | null;
   status: LevelAlertStatus;
+  quoteDiverged: boolean;
 }
 
 export interface LevelAlertsEvaluation {
@@ -39,9 +41,12 @@ export interface ArmTickerPlanAlertsInput {
   entryPrice: number;
   stopPrice: number;
   targetPrice: number;
+  entryLabel?: string;
+  armedSpot?: number | null;
 }
 
 const APPROACHING_THRESHOLD_PCT = 2.0;
+const QUOTE_DIVERGENCE_THRESHOLD = 0.2;
 const FLOAT_EPSILON = 1e-9;
 
 const STATUS_RANK: Readonly<Record<LevelAlertStatus, number>> = {
@@ -113,6 +118,9 @@ function parseLevelAlerts(raw: string): readonly LevelAlertRule[] {
       }
 
       seenIds.add(id);
+      const armedSpot = isPositiveFinite(record.armedSpot)
+        ? round2(record.armedSpot)
+        : undefined;
       valid.push({
         id,
         ticker,
@@ -128,6 +136,7 @@ function parseLevelAlerts(raw: string): readonly LevelAlertRule[] {
           ticker,
         ),
         createdAt: typeof record.createdAt === "string" ? record.createdAt : "",
+        ...(armedSpot != null ? { armedSpot } : {}),
       });
     }
 
@@ -216,6 +225,22 @@ export function evaluateLevelAlerts(
         spot,
         distancePct: null,
         status: "watching",
+        quoteDiverged: false,
+      };
+    }
+
+    if (
+      alert.armedSpot != null &&
+      isPositiveFinite(alert.armedSpot) &&
+      Math.abs(spot - alert.armedSpot) / alert.armedSpot >
+        QUOTE_DIVERGENCE_THRESHOLD + FLOAT_EPSILON
+    ) {
+      return {
+        ...alert,
+        spot,
+        distancePct: null,
+        status: "watching",
+        quoteDiverged: true,
       };
     }
 
@@ -227,6 +252,7 @@ export function evaluateLevelAlerts(
           spot,
           distancePct: 0,
           status: "triggered",
+          quoteDiverged: false,
         };
       }
       const distancePct = ((spot - alert.price) / alert.price) * 100;
@@ -237,6 +263,7 @@ export function evaluateLevelAlerts(
         spot,
         distancePct,
         status: isApproaching ? "approaching" : "watching",
+        quoteDiverged: false,
       };
     }
 
@@ -248,6 +275,7 @@ export function evaluateLevelAlerts(
         spot,
         distancePct: 0,
         status: "triggered",
+        quoteDiverged: false,
       };
     }
     const distancePct = ((alert.price - spot) / alert.price) * 100;
@@ -258,6 +286,7 @@ export function evaluateLevelAlerts(
       spot,
       distancePct,
       status: isApproaching ? "approaching" : "watching",
+      quoteDiverged: false,
     };
   });
 
@@ -292,6 +321,13 @@ export function armTickerPlanAlerts(
 
   const currencyPrefix = normalizeCurrencyPrefix(input.currencyPrefix, sym);
   const createdAt = new Date().toISOString();
+  const armedSpot = isPositiveFinite(input.armedSpot)
+    ? round2(input.armedSpot)
+    : undefined;
+  const entryLabel =
+    typeof input.entryLabel === "string" && input.entryLabel.trim()
+      ? input.entryLabel.trim()
+      : DEFAULT_KIND_LABEL.entry;
 
   const nextForTicker: LevelAlertRule[] = [];
   if (isPositiveFinite(input.entryPrice)) {
@@ -299,11 +335,12 @@ export function armTickerPlanAlerts(
       id: `${sym}:entry`,
       ticker: sym,
       kind: "entry",
-      label: DEFAULT_KIND_LABEL.entry,
+      label: entryLabel,
       price: round2(input.entryPrice),
       direction: "below",
       currencyPrefix,
       createdAt,
+      ...(armedSpot != null ? { armedSpot } : {}),
     });
   }
   if (isPositiveFinite(input.stopPrice)) {
@@ -316,6 +353,7 @@ export function armTickerPlanAlerts(
       direction: "below",
       currencyPrefix,
       createdAt,
+      ...(armedSpot != null ? { armedSpot } : {}),
     });
   }
   if (isPositiveFinite(input.targetPrice)) {
@@ -328,6 +366,7 @@ export function armTickerPlanAlerts(
       direction: "above",
       currencyPrefix,
       createdAt,
+      ...(armedSpot != null ? { armedSpot } : {}),
     });
   }
 

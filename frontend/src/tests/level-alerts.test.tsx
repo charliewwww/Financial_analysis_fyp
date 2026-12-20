@@ -6,6 +6,7 @@
 
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -16,6 +17,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppNav } from "@/components/AppNav";
+import { MobileNav } from "@/components/MobileNav";
 import {
   TradeDisciplinePlanner,
   type TradeDisciplinePlannerProps,
@@ -261,17 +263,66 @@ describe("evaluateLevelAlerts & level-alerts-store", () => {
     expect(afterRemove).toHaveLength(5);
     expect(afterRemove.some((r) => r.id === "0700.HK:stop")).toBe(false);
   });
+
+  it("marks >20% divergent quotes (armedSpot: 196.40, spot: 141.22) as watching with quoteDiverged: true instead of firing false triggered alarms, while live quotes within 20% trigger accurately", () => {
+    const armed = armTickerPlanAlerts({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      entryPrice: 188.5,
+      entryLabel: "Entry (20d SMA)",
+      stopPrice: 180,
+      targetPrice: 215,
+      armedSpot: 196.4,
+    });
+
+    expect(armed).toHaveLength(3);
+    for (const rule of armed) {
+      expect(rule.armedSpot).toBe(196.4);
+    }
+
+    // Demo/sandbox feed diverges by 28.1% ($141.22 vs $196.40) -> NEVER fire false red stop alarm
+    const diverged = evaluateLevelAlerts(armed, new Map([["NVDA", 141.22]]));
+    expect(diverged.totalCount).toBe(3);
+    expect(diverged.triggeredCount).toBe(0);
+    expect(diverged.approachingCount).toBe(0);
+    for (const item of diverged.items) {
+      expect(item.status).toBe("watching");
+      expect(item.quoteDiverged).toBe(true);
+      expect(item.distancePct).toBeNull();
+      expect(item.spot).toBe(141.22);
+      expect(item.armedSpot).toBe(196.4);
+    }
+
+    // Exact armed spot ($196.40) -> 0% divergence, all levels cleanly Watching (zero instant trigger)
+    const atAnchor = evaluateLevelAlerts(armed, new Map([["NVDA", 196.4]]));
+    expect(atAnchor.triggeredCount).toBe(0);
+    expect(atAnchor.items.every((item) => !item.quoteDiverged)).toBe(true);
+    expect(atAnchor.items.every((item) => item.status === "watching")).toBe(true);
+
+    // Genuine live pullback within 20% ($187.00 -> -4.8%) triggers Entry accurately
+    const pullback = evaluateLevelAlerts(armed, new Map([["NVDA", 187]]));
+    expect(pullback.triggeredCount).toBe(1);
+    expect(pullback.items.every((item) => !item.quoteDiverged)).toBe(true);
+    expect(pullback.items.find((item) => item.kind === "entry")?.status).toBe("triggered");
+    expect(pullback.items.find((item) => item.kind === "stop")?.status).toBe("watching");
+
+    // Genuine stop breach within 20% ($178.00 -> -9.4%) triggers Entry & Stop accurately
+    const stopHit = evaluateLevelAlerts(armed, new Map([["NVDA", 178]]));
+    expect(stopHit.triggeredCount).toBe(2);
+    expect(stopHit.items.every((item) => !item.quoteDiverged)).toBe(true);
+    expect(stopHit.items.find((item) => item.kind === "stop")?.status).toBe("triggered");
+  });
 });
 
 describe("TradeDisciplinePlanner 1-click Arm Level Alerts", () => {
-  it("arms 3 alerts (Entry, Stop, Target), persists to localStorage, updates to Alerts Armed (3), and toggles off cleanly", () => {
+  it("arms 3 alerts (Entry strictly below Spot via 20d SMA, Stop, Target), persists armedSpot to localStorage, updates to Alerts Armed (3), and toggles off cleanly", () => {
     renderPlanner();
 
     const armBtn = screen.getByTestId("trade-planner-arm-alerts-btn");
     expect(armBtn).toHaveTextContent("Arm Level Alerts");
     expect(armBtn).toHaveAttribute("aria-pressed", "false");
 
-    // 1. Arm alerts in one click
+    // 1. Arm alerts in one click from default Spot ($200) -> uses sma20 ($195) for Entry alert
     fireEvent.click(armBtn);
 
     expect(armBtn).toHaveTextContent("Alerts Armed (3)");
@@ -291,10 +342,13 @@ describe("TradeDisciplinePlanner 1-click Arm Level Alerts", () => {
       id: "NVDA:entry",
       ticker: "NVDA",
       kind: "entry",
-      price: 200,
+      label: "Entry (20d SMA)",
+      price: 195,
       direction: "below",
       currencyPrefix: "$",
+      armedSpot: 200,
     });
+    expect(entry!.price).toBeLessThan(200);
     expect(stop).toMatchObject({
       id: "NVDA:stop",
       ticker: "NVDA",
@@ -302,6 +356,7 @@ describe("TradeDisciplinePlanner 1-click Arm Level Alerts", () => {
       price: 190,
       direction: "below",
       currencyPrefix: "$",
+      armedSpot: 200,
     });
     expect(target).toMatchObject({
       id: "NVDA:target",
@@ -310,6 +365,7 @@ describe("TradeDisciplinePlanner 1-click Arm Level Alerts", () => {
       price: 220,
       direction: "above",
       currencyPrefix: "$",
+      armedSpot: 200,
     });
 
     // 2. Clicking again disarms NVDA alerts cleanly
@@ -318,6 +374,62 @@ describe("TradeDisciplinePlanner 1-click Arm Level Alerts", () => {
     expect(armBtn).toHaveTextContent("Arm Level Alerts");
     expect(armBtn).toHaveAttribute("aria-pressed", "false");
     expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
+  });
+
+  it("falls back to -1% pullback or entry/stop midpoint when arming from Spot without a valid sma20, and keeps exact entryPrice for explicit 20d/50d SMA anchors", () => {
+    // 1. sma20 above Spot -> uses -1% pullback (196.40 * 0.99 = 194.44)
+    renderPlanner({
+      spot: 196.4,
+      sma20: 202,
+      sma50: 185,
+      support: 180,
+      resistance: 220,
+    });
+    fireEvent.click(screen.getByTestId("trade-planner-arm-alerts-btn"));
+    let stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    let entry = stored.find((r) => r.kind === "entry");
+    expect(entry?.price).toBe(194.44);
+    expect(entry?.armedSpot).toBe(196.4);
+
+    // 2. Tight stop (< 1% below Spot) with no sma20 -> uses midpoint between Spot (100) and Stop (99.50) = 99.75
+    cleanup();
+    clearAllLevelAlerts();
+    renderPlanner({
+      spot: 100,
+      sma20: null,
+      sma50: null,
+      support: 99.5,
+      resistance: 108,
+    });
+    fireEvent.click(screen.getByTestId("trade-planner-arm-alerts-btn"));
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    entry = stored.find((r) => r.kind === "entry");
+    expect(entry?.price).toBe(99.75);
+    expect(entry?.armedSpot).toBe(100);
+
+    // 3. Explicit 50d SMA anchor keeps plan.entryPrice exact ($192.00)
+    cleanup();
+    clearAllLevelAlerts();
+    renderPlanner({
+      spot: 200,
+      sma20: 195,
+      sma50: 192,
+      support: 190,
+      resistance: 220,
+    });
+    const anchorGroup = screen.getByRole("group", { name: /entry anchor/i });
+    fireEvent.click(within(anchorGroup).getByRole("button", { name: "50d SMA" }));
+    fireEvent.click(screen.getByTestId("trade-planner-arm-alerts-btn"));
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    entry = stored.find((r) => r.kind === "entry");
+    expect(entry?.price).toBe(192);
+    expect(entry?.armedSpot).toBe(200);
   });
 });
 
@@ -337,7 +449,10 @@ describe("AppNav quiet Level Alerts bell & solid-surface popover", () => {
 
     const popover = screen.getByTestId("nav-alerts-popover");
     expect(popover).toBeInTheDocument();
+    expect(popover.parentElement).toBe(document.body);
+    expect(popover.className).toContain("fixed");
     expect(popover.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(popover.style.backgroundColor).toBe("var(--al-surface-elevated)");
     expect(popover.className).not.toContain("backdrop-blur");
     expect(popover.className).not.toContain("al-glass");
 
@@ -375,7 +490,7 @@ describe("AppNav quiet Level Alerts bell & solid-surface popover", () => {
         {
           ticker: "NVDA",
           sectors: ["us_technology"],
-          price: 198, // <= 200 entry (Triggered), ~4.2% above 190 stop (Watching), ~10% below 220 target (Watching)
+          price: 194, // <= 195 entry (Triggered), ~2.1% above 190 stop (Watching), ~11.8% below 220 target (Watching)
           change_1d_pct: -1.2,
           change_1w_pct: 2.1,
           volume: 42_000_000,
@@ -428,9 +543,13 @@ describe("AppNav quiet Level Alerts bell & solid-surface popover", () => {
     expect(within(popover).getByText("Entry")).toBeInTheDocument();
     expect(within(popover).getByText("Stop")).toBeInTheDocument();
     expect(within(popover).getByText("Target")).toBeInTheDocument();
-    expect(within(popover).getByText("≤ $200.00")).toBeInTheDocument();
+    expect(within(popover).getByText("≤ $195.00")).toBeInTheDocument();
     expect(within(popover).getByText("≤ $190.00")).toBeInTheDocument();
     expect(within(popover).getByText("≥ $220.00")).toBeInTheDocument();
+
+    // Clicking inside the portaled popover does not close it (outside-click ignores popoverRef)
+    fireEvent.mouseDown(popover);
+    expect(screen.getByTestId("nav-alerts-popover")).toBeInTheDocument();
 
     // Dismiss individual alert -> badge drops to 2 and TradeDisciplinePlanner updates to Alerts Armed (2)
     fireEvent.click(screen.getByTestId("nav-alert-dismiss-NVDA:entry"));
@@ -476,5 +595,108 @@ describe("AppNav quiet Level Alerts bell & solid-surface popover", () => {
     const watchingPills = within(popover).getAllByText("Watching");
     expect(watchingPills).toHaveLength(3);
     expect(within(popover).getByText("≤ HK$520.00")).toBeInTheDocument();
+  });
+
+  it("portals nav-alerts-popover into document.body with solid opaque surface and shows calm divergent-quote caption without false red alarm", async () => {
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      scanned_at: 1_700_000_000,
+      count: 1,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["us_technology"],
+          price: 141.22, // 28.1% below armedSpot 196.40 -> divergent sandbox quote
+          change_1d_pct: -0.5,
+          change_1w_pct: 1.0,
+          volume: 30_000_000,
+          error: null,
+        },
+      ],
+    });
+
+    armTickerPlanAlerts({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      entryPrice: 188.5,
+      entryLabel: "Entry (20d SMA)",
+      stopPrice: 180,
+      targetPrice: 215,
+      armedSpot: 196.4,
+    });
+
+    render(<AppNav />);
+    fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+
+    const popover = screen.getByTestId("nav-alerts-popover");
+    expect(popover.parentElement).toBe(document.body);
+    expect(popover.style.position).toBe("fixed");
+    expect(popover.style.backgroundColor).toBe("var(--al-surface-elevated)");
+    expect(popover.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(popover.className).not.toContain("backdrop-blur");
+
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+      expect(
+        within(popover).getAllByText("Plan anchor $196.40 · quote feed differs"),
+      ).toHaveLength(3);
+    });
+
+    // Zero false red Triggered alarm & all pills remain calm Watching
+    expect(within(popover).queryByText("Triggered")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("nav-alerts-status-dot")).not.toBeInTheDocument();
+    expect(within(popover).getAllByText("Watching")).toHaveLength(3);
+  });
+});
+
+describe("MobileNav commuter Level Alerts access", () => {
+  it("shows warm-gold count badge on menu trigger and surfaces armed alerts in mobile-nav-alerts-section with ticker links, individual dismiss, and Clear all", async () => {
+    // 1. With 0 alerts armed: no badge and no mobile-nav-alerts-section in drawer
+    render(<MobileNav />);
+    expect(screen.queryByTestId("mobile-nav-alerts-badge")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /open navigation menu/i }));
+    expect(screen.queryByTestId("mobile-nav-alerts-section")).not.toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // 2. Arm HKEX alerts -> badge updates reactively to 3 and drawer displays mobile-nav-alerts-section
+    act(() => {
+      armTickerPlanAlerts({
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        entryPrice: 510,
+        entryLabel: "Entry (20d SMA)",
+        stopPrice: 495,
+        targetPrice: 570,
+        armedSpot: 520,
+      });
+    });
+
+    expect(screen.getByTestId("mobile-nav-alerts-badge")).toHaveTextContent("3");
+    fireEvent.click(screen.getByRole("button", { name: /open navigation menu/i }));
+
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledWith("hk");
+    });
+
+    const section = screen.getByTestId("mobile-nav-alerts-section");
+    expect(section).toBeInTheDocument();
+    const tickerLinks = within(section).getAllByRole("link", { name: "0700.HK" });
+    expect(tickerLinks).toHaveLength(3);
+    for (const link of tickerLinks) {
+      expect(link).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+    }
+    expect(within(section).getByText("≤ HK$510.00")).toBeInTheDocument();
+    expect(within(section).getByText("≤ HK$495.00")).toBeInTheDocument();
+    expect(within(section).getByText("≥ HK$570.00")).toBeInTheDocument();
+
+    // 3. Individual dismiss drops badge to 2
+    fireEvent.click(screen.getByTestId("mobile-nav-alert-dismiss-0700.HK:entry"));
+    expect(screen.queryByTestId("mobile-nav-alert-row-0700.HK:entry")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mobile-nav-alerts-badge")).toHaveTextContent("2");
+
+    // 4. Clear all removes section and badge cleanly
+    fireEvent.click(screen.getByTestId("mobile-nav-alerts-clear-all"));
+    expect(screen.queryByTestId("mobile-nav-alerts-section")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mobile-nav-alerts-badge")).not.toBeInTheDocument();
   });
 });

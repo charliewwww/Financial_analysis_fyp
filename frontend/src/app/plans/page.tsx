@@ -5,14 +5,18 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
+  BellRing,
   Briefcase,
   Check,
   Clock,
+  Cpu,
   FileSearch,
+  Layers,
   Lock,
   Minus,
   Scale,
   ShieldCheck,
+  Sunrise,
   TrendingUp,
   X,
 } from "lucide-react";
@@ -113,6 +117,13 @@ const COMPARISON_ROWS: readonly ComparisonRow[] = [
     marketPulse: "Built-in R:R & lot sizing",
   },
   {
+    capability: "HKEX Board-Lot Sizer & Overnight Heat Guard",
+    manual: "Manual spreadsheet",
+    genericAi: "Odd-lot guesses",
+    terminal: "Partial (enterprise setup)",
+    marketPulse: "Exact lots + 5% heat cap",
+  },
+  {
     capability: "On-Demand Structured Institutional Tear-Sheet Dossier",
     manual: "3+ hrs per stock",
     genericAi: "Unstructured prose",
@@ -149,6 +160,59 @@ const DESK_FEATURES: readonly string[] = [
   "Team Watchlist & Batch Nightly Scans (up to 100 tickers)",
   "Programmatic JSON/CSV Audit Ledger Export",
   "Dedicated On-Prem / Private Ollama Deployment Guide",
+];
+
+interface HkUsCapability {
+  id: string;
+  metricBadge: string;
+  title: string;
+  proof: string;
+  ctaText: string;
+  href: string;
+  icon: typeof Layers;
+}
+
+const HK_US_EDGE_CAPABILITIES: readonly HkUsCapability[] = [
+  {
+    id: "hkex-board-lots",
+    metricBadge: "100 / 200 / 400 sh/lot",
+    title: "Authentic HKEX Board-Lot Sizing",
+    proof:
+      "Auto-rounds 0700.HK (100 sh/lot), 1299.HK (200), and 0005.HK (400) to valid board lots with 1-click pullback & risk recovery.",
+    ctaText: "Try on 0700.HK",
+    href: "/tickers?ticker=0700.HK",
+    icon: Layers,
+  },
+  {
+    id: "commute-brief",
+    metricBadge: "08:15 HKT · 60s",
+    title: "Unified 08:15 HKT US + HKEX Commute Brief",
+    proof:
+      "Triage overnight US moves and pre-open HKEX setups together in 60 seconds with J/K/I/R keyboard blitz & cross-app sync.",
+    ctaText: "Open Commute Brief",
+    href: "/",
+    icon: Sunrise,
+  },
+  {
+    id: "sleep-well-heat-alerts",
+    metricBadge: "≤ 5% Heat Cap",
+    title: "Sleep-Well Heat Budget & 1-Click Level Alerts",
+    proof:
+      "Cap total overnight stop-loss risk below a 5% Sleep-Well ceiling and arm Entry / Stop / Target alerts straight to the top nav bell.",
+    ctaText: "Inspect Watchlist Risk",
+    href: "/list",
+    icon: BellRing,
+  },
+  {
+    id: "local-ollama-audit",
+    metricBadge: "$0.00 / board",
+    title: "Local $0.00 Ollama + Auditable CSV/JSON Proof",
+    proof:
+      "Auto-detects local RTX/Apple Silicon models (qwen3.5:9b, $0.00/board) alongside zero-lookahead 5-day CSV & JSON audit exports.",
+    ctaText: "Verify Track Record",
+    href: "/performance",
+    icon: Cpu,
+  },
 ];
 
 interface PersonaWorkflow {
@@ -712,6 +776,87 @@ export default function PlansPage() {
             data-testid="plans-comparison-scroll-fade"
             className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-[var(--al-surface-elevated)]/90 via-[var(--al-surface-elevated)]/45 to-transparent md:hidden"
           />
+        </div>
+      </section>
+
+      {/* Section 3A — Built Specifically for HK & US Investors Verified Capability Strip */}
+      <section
+        data-testid="plans-hk-us-edge-strip"
+        aria-label="Built specifically for HK and US investors"
+        className="min-w-0 space-y-4"
+      >
+        <div className="flex min-w-0 flex-wrap items-end justify-between gap-2">
+          <div className="min-w-0">
+            <div className="al-eyebrow">HK &amp; US INVESTOR EDGE</div>
+            <h2 className="mt-1 text-xl text-[var(--al-on-surface)]">
+              Built Specifically for HK &amp; US Investors
+            </h2>
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+            <ShieldCheck
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden
+            />
+            <span>Shipped live today · try every workflow in 1 click</span>
+          </span>
+        </div>
+
+        <div className="grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+          {HK_US_EDGE_CAPABILITIES.map((cap) => {
+            const Icon = cap.icon;
+            return (
+              <article
+                key={cap.id}
+                data-testid={`hk-us-edge-card-${cap.id}`}
+                className="al-glass flex min-w-0 flex-col justify-between p-4"
+              >
+                <div className="min-w-0 space-y-3">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]"
+                    >
+                      <Icon
+                        className="size-4"
+                        style={{ color: "var(--al-gold)" }}
+                      />
+                    </span>
+                    <span
+                      className="inline-flex max-w-full items-center truncate rounded-full border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/35 px-2.5 py-0.5 font-mono text-[10px] font-bold tracking-tight tabular-nums"
+                      style={{ color: "var(--al-gold)" }}
+                    >
+                      {cap.metricBadge}
+                    </span>
+                  </div>
+
+                  <div className="min-w-0 space-y-1.5">
+                    <h3 className="text-sm font-extrabold leading-snug text-[var(--al-on-surface)]">
+                      {cap.title}
+                    </h3>
+                    <p className="break-words text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                      {cap.proof}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 border-t border-[var(--al-outline)]/70 pt-3">
+                  <Link
+                    href={cap.href}
+                    className="inline-flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                  >
+                    <span className="truncate">{cap.ctaText}</span>{" "}
+                    <span
+                      className="shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                    >
+                      →
+                    </span>
+                  </Link>
+                </div>
+              </article>
+            );
+          })}
         </div>
       </section>
 

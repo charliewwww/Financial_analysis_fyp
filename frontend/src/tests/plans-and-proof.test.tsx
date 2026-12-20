@@ -8,6 +8,7 @@
  * 6. Home `/` Verified Rationale Strip linking cleanly to `/plans`.
  * 7. Verifiable `Export Audit (.json)` & RFC-4180 `Export CSV` downloads & confirmations on `/performance`.
  * 8. Sticky compact billing/currency selector bar on `/plans`.
+ * 9. Built Specifically for HK & US Investors verified capability strip (`plans-hk-us-edge-strip`) + HKEX Board-Lot Sizer comparison row.
  */
 
 import React from "react";
@@ -578,6 +579,97 @@ describe("PlansPage (/plans)", () => {
         name: /Inspect Sample Dossier/i,
       }),
     ).toHaveAttribute("href", "/tickers?ticker=NVDA");
+  });
+
+  it("renders the Built Specifically for HK & US Investors strip with all 4 capability cards, live links, and the HKEX Board-Lot Sizer comparison row", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const { default: PlansPage } = await import("@/app/plans/page");
+    renderWithProviders(<PlansPage />);
+
+    // 4-Card HK & US Capability Showcase Strip
+    const edgeStrip = screen.getByTestId("plans-hk-us-edge-strip");
+    expect(edgeStrip).toBeInTheDocument();
+    expect(
+      within(edgeStrip).getByRole("heading", {
+        name: /Built Specifically for HK & US Investors/i,
+      }),
+    ).toBeInTheDocument();
+
+    // Card 1: Authentic HKEX Board-Lot Sizing
+    const boardLotCard = within(edgeStrip).getByTestId(
+      "hk-us-edge-card-hkex-board-lots",
+    );
+    expect(
+      within(boardLotCard).getByRole("heading", {
+        name: /Authentic HKEX Board-Lot Sizing/i,
+      }),
+    ).toBeInTheDocument();
+    expect(boardLotCard).toHaveTextContent("0700.HK (100 sh/lot)");
+    expect(boardLotCard).toHaveTextContent("1299.HK (200)");
+    expect(boardLotCard).toHaveTextContent("0005.HK (400)");
+    expect(
+      within(boardLotCard).getByRole("link", { name: /Try on 0700\.HK/i }),
+    ).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+
+    // Card 2: Unified 08:15 HKT US + HKEX Commute Brief
+    const commuteCard = within(edgeStrip).getByTestId(
+      "hk-us-edge-card-commute-brief",
+    );
+    expect(
+      within(commuteCard).getByRole("heading", {
+        name: /Unified 08:15 HKT US \+ HKEX Commute Brief/i,
+      }),
+    ).toBeInTheDocument();
+    expect(commuteCard).toHaveTextContent("J/K/I/R");
+    expect(
+      within(commuteCard).getByRole("link", { name: /Open Commute Brief/i }),
+    ).toHaveAttribute("href", "/");
+
+    // Card 3: Sleep-Well Heat Budget & 1-Click Level Alerts
+    const heatCard = within(edgeStrip).getByTestId(
+      "hk-us-edge-card-sleep-well-heat-alerts",
+    );
+    expect(
+      within(heatCard).getByRole("heading", {
+        name: /Sleep-Well Heat Budget & 1-Click Level Alerts/i,
+      }),
+    ).toBeInTheDocument();
+    expect(heatCard).toHaveTextContent("5% Sleep-Well ceiling");
+    expect(
+      within(heatCard).getByRole("link", { name: /Inspect Watchlist Risk/i }),
+    ).toHaveAttribute("href", "/list");
+
+    // Card 4: Local $0.00 Ollama + Auditable CSV/JSON Proof
+    const ollamaCard = within(edgeStrip).getByTestId(
+      "hk-us-edge-card-local-ollama-audit",
+    );
+    expect(
+      within(ollamaCard).getByRole("heading", {
+        name: /Local \$0\.00 Ollama \+ Auditable CSV\/JSON Proof/i,
+      }),
+    ).toBeInTheDocument();
+    expect(ollamaCard).toHaveTextContent("qwen3.5:9b");
+    expect(ollamaCard).toHaveTextContent("$0.00/board");
+    expect(
+      within(ollamaCard).getByRole("link", { name: /Verify Track Record/i }),
+    ).toHaveAttribute("href", "/performance");
+
+    // Comparison Matrix includes HKEX Board-Lot Sizer & Overnight Heat Guard row
+    const comparisonSection = screen.getByRole("region", {
+      name: /why marketpulse wins comparison matrix/i,
+    });
+    const table = within(comparisonSection).getByRole("table");
+    const hkexRowHeader = within(table).getByRole("rowheader", {
+      name: "HKEX Board-Lot Sizer & Overnight Heat Guard",
+    });
+    const hkexRow = hkexRowHeader.closest("tr");
+    expect(hkexRow).not.toBeNull();
+    expect(hkexRow!).toHaveTextContent("Manual spreadsheet");
+    expect(hkexRow!).toHaveTextContent("Odd-lot guesses");
+    expect(hkexRow!).toHaveTextContent("Partial (enterprise setup)");
+    expect(hkexRow!).toHaveTextContent("Exact lots + 5% heat cap");
   });
 });
 

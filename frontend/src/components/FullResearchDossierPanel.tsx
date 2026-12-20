@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import {
@@ -301,6 +301,286 @@ function computeScenarioEv(
       ? ((weightedTarget - spotPrice) / spotPrice) * 100
       : null;
   return { weightedTarget, weightedReturnPct };
+}
+
+const KNOWN_COMPANY_NAMES: Readonly<Record<string, string>> = {
+  NVDA: "NVIDIA Corporation",
+  TSM: "Taiwan Semiconductor",
+  MSFT: "Microsoft Corporation",
+  AAPL: "Apple Inc.",
+  AMD: "Advanced Micro Devices",
+  AVGO: "Broadcom Inc.",
+  ASML: "ASML Holding",
+  AMZN: "Amazon.com",
+  GOOGL: "Alphabet Inc.",
+  META: "Meta Platforms",
+  LLY: "Eli Lilly",
+  "0700.HK": "Tencent Holdings",
+  "9988.HK": "Alibaba Group",
+  "3690.HK": "Meituan",
+  "9618.HK": "JD.com",
+  "1810.HK": "Xiaomi Corporation",
+  "0981.HK": "SMIC",
+  "1299.HK": "AIA Group",
+};
+
+function cleanExecMemoText(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw
+    .replace(/[ \t]*\[SOURCE:\s*[^\]]+\]/gi, "")
+    .replace(/[ \t]*\[\d{1,2}\]/g, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/[ \t]+([.,;:!?])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function escapeMemoCell(raw: string | null | undefined): string {
+  return cleanExecMemoText(raw).replaceAll("|", "\\|") || "—";
+}
+
+function escapeRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function extractDossierCompanyName(dossier: TickerDossier): string | null {
+  const symbol = normalizeTicker(dossier.ticker);
+  const firstPrice = dossier.raw_data_locker?.prices?.[0];
+  if (firstPrice) {
+    for (const key of ["company_name", "name", "shortName"] as const) {
+      const val = firstPrice[key];
+      if (typeof val === "string" && val.trim() && val.trim().toUpperCase() !== symbol) {
+        return val.trim();
+      }
+    }
+  }
+
+  const escaped = escapeRegexLiteral(symbol);
+  const headingMatch = dossier.full_markdown.match(
+    new RegExp(`^#\\s+(.+?)\\s*\\(${escaped}\\)`, "m"),
+  );
+  if (headingMatch?.[1]?.trim()) {
+    return cleanExecMemoText(headingMatch[1]);
+  }
+
+  const summarySources = [
+    dossier.executive_summary,
+    dossier.sections[0]?.key_takeaway ?? "",
+  ];
+  const inlinePattern = new RegExp(`^([A-Za-z0-9&.,'\\- ]+?)\\s*\\(${escaped}\\)`);
+  for (const src of summarySources) {
+    const cleaned = cleanExecMemoText(src);
+    const match = cleaned.match(inlinePattern);
+    if (match?.[1]?.trim()) {
+      return match[1].trim();
+    }
+  }
+
+  return KNOWN_COMPANY_NAMES[symbol] ?? null;
+}
+
+function extractHardInvalidationStop(dossier: TickerDossier, prefix: string): string {
+  const orderedSections = [
+    ...dossier.sections.filter(
+      (s) =>
+        s.id.toLowerCase().includes("technical") ||
+        s.title.toLowerCase().includes("technical"),
+    ),
+    ...dossier.sections.filter(
+      (s) =>
+        !s.id.toLowerCase().includes("technical") &&
+        !s.title.toLowerCase().includes("technical"),
+    ),
+  ];
+
+  for (const sec of orderedSections) {
+    for (const tbl of sec.tables ?? []) {
+      for (const row of tbl.rows ?? []) {
+        const label = cleanExecMemoText(row[0]);
+        if (/invalidation|hard\s+stop/i.test(label)) {
+          const price = cleanExecMemoText(row[1]);
+          const pct = cleanExecMemoText(row[2]);
+          const role = cleanExecMemoText(row[3]);
+          const core = [price, pct ? `(${pct})` : ""].filter(Boolean).join(" ");
+          if (core) {
+            return role ? `${core} — ${role}` : core;
+          }
+        }
+      }
+    }
+  }
+
+  for (const sec of orderedSections) {
+    for (const bullet of sec.bullets ?? []) {
+      if (/stop|invalidation|discipline/i.test(bullet.lead)) {
+        const detail = cleanExecMemoText(bullet.detail);
+        if (detail) return detail;
+      }
+    }
+  }
+
+  const baseInv = cleanExecMemoText(
+    dossier.scenarios.find((s) => s.case === "Base")?.invalidation,
+  );
+  if (baseInv) return baseInv;
+
+  const bullInv = cleanExecMemoText(
+    dossier.scenarios.find((s) => s.case === "Bull")?.invalidation,
+  );
+  if (bullInv) return bullInv;
+
+  const supportVal = dossier.raw_data_locker?.technicals?.[0]?.support_level;
+  if (typeof supportVal === "number" && Number.isFinite(supportVal)) {
+    return `${fmtPrice(supportVal, prefix)} technical support`;
+  }
+
+  return "Verify technical support shelf before sizing.";
+}
+
+function extractPrimaryRisk(dossier: TickerDossier, topTakeaways: string[]): string {
+  const seen = new Set(topTakeaways.map((item) => item.toLowerCase()));
+  const riskSection = dossier.sections.find(
+    (s) =>
+      s.id.toLowerCase().includes("premortem") ||
+      s.id.toLowerCase().includes("risk") ||
+      s.title.toLowerCase().includes("pre-mortem"),
+  );
+
+  const riskTakeaway = cleanExecMemoText(riskSection?.key_takeaway);
+  if (riskTakeaway && !seen.has(riskTakeaway.toLowerCase())) {
+    return riskTakeaway;
+  }
+
+  const failureRow = riskSection?.tables?.[0]?.rows?.[0];
+  if (failureRow?.length) {
+    const vector = cleanExecMemoText(failureRow[0]);
+    const warning = cleanExecMemoText(failureRow[1]);
+    if (vector && warning) return `${vector}: ${warning}`;
+    if (vector || warning) return vector || warning;
+  }
+
+  for (const sec of dossier.sections) {
+    for (const col of sec.columns ?? []) {
+      if (col.tone === "bear" && col.items.length > 0) {
+        const bearItem = cleanExecMemoText(col.items[0]);
+        if (bearItem) return bearItem;
+      }
+    }
+  }
+
+  if (riskTakeaway) return riskTakeaway;
+
+  const bearTrigger = cleanExecMemoText(
+    dossier.scenarios.find((s) => s.case === "Bear")?.trigger,
+  );
+  if (bearTrigger) return bearTrigger;
+
+  return "Monitor downside catalyst drift and enforce hard stop.";
+}
+
+/**
+ * Build a tight, zero-prose, structured 60s institutional Executive Memo
+ * formatted cleanly for Notion, WhatsApp, Obsidian, or Slack.
+ */
+export function buildDossierExecMemo(
+  dossier: TickerDossier,
+  options?: { prefix?: string; spotPrice?: number | null },
+): string {
+  const symbol = normalizeTicker(dossier.ticker);
+  const resolvedPrefix =
+    options?.prefix ?? currencyPrefix(symbol, dossier.raw_data_locker);
+  const rawSpot = dossier.raw_data_locker?.prices?.[0]?.price;
+  const resolvedSpot =
+    options?.spotPrice !== undefined
+      ? options.spotPrice
+      : typeof rawSpot === "number" && Number.isFinite(rawSpot)
+        ? rawSpot
+        : null;
+
+  const companyName = extractDossierCompanyName(dossier);
+  const { weightedTarget, weightedReturnPct } = computeScenarioEv(
+    dossier.scenarios,
+    resolvedSpot,
+  );
+
+  const headerTitle = companyName
+    ? `${symbol} (${companyName}) · MarketPulse Institutional Tear-Sheet`
+    : `${symbol} · MarketPulse Institutional Tear-Sheet`;
+
+  const evSegment =
+    weightedTarget != null
+      ? `${fmtPrice(weightedTarget, resolvedPrefix)}${
+          weightedReturnPct != null ? ` (${fmtSignedPct(weightedReturnPct)})` : ""
+        }`
+      : resolvedSpot != null
+        ? `${fmtPrice(resolvedSpot, resolvedPrefix)} spot`
+        : "N/A";
+
+  const topTakeaways: string[] = [];
+  const seenTakeaways = new Set<string>();
+  for (const sec of dossier.sections) {
+    const cleaned = cleanExecMemoText(sec.key_takeaway);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seenTakeaways.has(key)) continue;
+    seenTakeaways.add(key);
+    topTakeaways.push(cleaned);
+    if (topTakeaways.length >= 3) break;
+  }
+
+  if (topTakeaways.length === 0) {
+    const execFallback = cleanExecMemoText(dossier.executive_summary);
+    if (execFallback) {
+      topTakeaways.push(execFallback);
+      seenTakeaways.add(execFallback.toLowerCase());
+    }
+    for (const sec of dossier.sections) {
+      if (topTakeaways.length >= 3) break;
+      const summary = cleanExecMemoText(sec.summary);
+      if (!summary || seenTakeaways.has(summary.toLowerCase())) continue;
+      seenTakeaways.add(summary.toLowerCase());
+      topTakeaways.push(summary);
+    }
+  }
+
+  const hardStop = extractHardInvalidationStop(dossier, resolvedPrefix);
+  const primaryRisk = extractPrimaryRisk(dossier, topTakeaways);
+
+  const lines: string[] = [
+    `# ${headerTitle}`,
+    `Consensus: ${dossier.consensus_signal} · EV: ${evSegment} · Evidence: ${dossier.evidence_score_pct}%`,
+    "",
+  ];
+
+  if (dossier.scenarios.length > 0) {
+    lines.push("## Scenario Matrix");
+    lines.push("| Case | Prob | Target | Return | Invalidation |");
+    lines.push("| --- | --- | --- | --- | --- |");
+    for (const sc of dossier.scenarios) {
+      lines.push(
+        `| ${escapeMemoCell(sc.case)} | ${sc.probability_pct}% | ${fmtPrice(sc.target_price, resolvedPrefix)} | ${fmtSignedPct(sc.expected_return_pct)} | ${escapeMemoCell(sc.invalidation)} |`,
+      );
+    }
+    lines.push("");
+  }
+
+  if (topTakeaways.length > 0) {
+    lines.push("## Top 3 Key Takeaways");
+    for (const item of topTakeaways) {
+      lines.push(`- ${item}`);
+    }
+    lines.push("");
+  }
+
+  lines.push("## Risk & Invalidation");
+  lines.push(`- **Hard Invalidation Stop:** ${hardStop}`);
+  lines.push(`- **Primary Risk:** ${primaryRisk}`);
+  lines.push("");
+  lines.push(
+    `_Generated by MarketPulse (${formatDateShort(dossier.generated_at)}) · Research & educational use only._`,
+  );
+
+  return lines.join("\n");
 }
 
 function metricToneStyle(tone?: DossierMetricItem["tone"]): React.CSSProperties {
@@ -1564,9 +1844,26 @@ export function FullResearchDossierPanel({
   const [activeTab, setActiveTab] = useState<DossierTab>("report");
   const [activeSectionId, setActiveSectionId] = useState<string>("executive-summary");
   const [copied, setCopied] = useState(false);
+  const [execMemoCopied, setExecMemoCopied] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const [activeCiteLabel, setActiveCiteLabel] = useState<string | null>(null);
+
+  const copiedTimerRef = useRef<number | null>(null);
+  const execMemoTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current != null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+      if (execMemoTimerRef.current != null) {
+        window.clearTimeout(execMemoTimerRef.current);
+        execMemoTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const dossierQuery = useQuery<TickerDossier | null>({
     queryKey: ["ticker-dossier", symbol],
@@ -1641,9 +1938,31 @@ export function FullResearchDossierPanel({
     const ok = await copyTextToClipboard(dossier.full_markdown);
     if (ok) {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      if (copiedTimerRef.current != null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copiedTimerRef.current = null;
+      }, 2000);
     }
   }, [dossier]);
+
+  const handleCopyExecMemo = useCallback(async () => {
+    if (!dossier) return;
+    const memo = buildDossierExecMemo(dossier, { prefix, spotPrice });
+    const ok = await copyTextToClipboard(memo);
+    if (ok) {
+      setExecMemoCopied(true);
+      if (execMemoTimerRef.current != null) {
+        window.clearTimeout(execMemoTimerRef.current);
+      }
+      execMemoTimerRef.current = window.setTimeout(() => {
+        setExecMemoCopied(false);
+        execMemoTimerRef.current = null;
+      }, 2000);
+    }
+  }, [dossier, prefix, spotPrice]);
 
   const handleDownloadMarkdown = useCallback(() => {
     if (!dossier?.full_markdown) return;
@@ -1898,6 +2217,34 @@ export function FullResearchDossierPanel({
             <Printer className="size-3.5" aria-hidden />
             Print / PDF
           </Button>
+          <button
+            type="button"
+            data-testid="dossier-copy-exec-memo"
+            onClick={handleCopyExecMemo}
+            className="al-chip-btn al-print-hide text-xs print:hidden"
+            style={
+              execMemoCopied
+                ? {
+                    borderColor: "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
+                    background: "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                    color: "var(--al-gold)",
+                  }
+                : {
+                    borderColor: "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
+                    color: "var(--al-on-surface)",
+                  }
+            }
+            title={`Copy 60s structured Executive Memo for ${dossier.ticker}`}
+          >
+            {execMemoCopied ? (
+              <span>✓ Memo copied</span>
+            ) : (
+              <>
+                <Copy className="size-3.5" style={{ color: "var(--al-gold)" }} aria-hidden />
+                <span>Copy Exec Memo</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 

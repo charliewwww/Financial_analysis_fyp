@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   FactorAngleMatrix,
   scoreToGrade,
+  summarizeFactorTension,
   type FactorAngleMatrixProps,
 } from "@/components/FactorAngleMatrix";
 import { DeskQuickJumpBar } from "@/components/TickerBoard";
@@ -530,6 +531,111 @@ describe("FactorAngleMatrix", () => {
     const auditRow = screen.getByTestId("factor-row-evidence-audit");
     expect(auditRow).toHaveTextContent(/3\/4 claims audited/);
     expect(auditRow).not.toHaveTextContent(/16/);
+  });
+
+  it("renders split-debate tension spotlight and dispatches marketpulse-open-chat with tailored debate prompt", () => {
+    renderMatrix();
+
+    const strip = screen.getByTestId("factor-matrix-tension-strip");
+    expect(strip).toBeInTheDocument();
+    expect(strip).toHaveAttribute("data-tension-mode", "split");
+    expect(strip).toHaveTextContent(
+      /Sharpest tension: Bullish Supply Chain & Momentum vs Bearish Risk — verify stop discipline before sizing\./i,
+    );
+
+    const askBtn = screen.getByTestId("factor-matrix-ask-debate-btn");
+    expect(askBtn).toHaveTextContent(/Ask Co-Pilot About This Tension →/i);
+    expect(askBtn.className).toContain("print:hidden");
+
+    const dispatched: Array<OpenEvidenceChatDetail & { prompt?: string }> = [];
+    const listener = (evt: Event) => {
+      dispatched.push(
+        (evt as CustomEvent<OpenEvidenceChatDetail & { prompt?: string }>).detail,
+      );
+    };
+    window.addEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+    try {
+      fireEvent.click(askBtn);
+    } finally {
+      window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+    }
+
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]?.ticker).toBe("NVDA");
+    expect(dispatched[0]?.prompt).toMatch(/NVDA/);
+    expect(dispatched[0]?.prompt).toMatch(/Supply Chain & Momentum/i);
+    expect(dispatched[0]?.prompt).toMatch(/Bearish Risk/i);
+  });
+
+  it("renders high-alignment spotlight when 4+ angles are constructive with no bearish desk and tailors the Co-Pilot prompt", () => {
+    const alignedCards = makeSampleCards().map((card) => ({
+      ...card,
+      signal: "BULLISH" as const,
+      conviction: 4,
+    }));
+    renderMatrix({
+      cards: alignedCards,
+      priceRow: { ticker: "NVDA", price: 196.4, pe_ratio: 22.0, currency: "USD" },
+    });
+
+    const strip = screen.getByTestId("factor-matrix-tension-strip");
+    expect(strip).toBeInTheDocument();
+    expect(strip).toHaveAttribute("data-tension-mode", "aligned");
+    expect(strip).toHaveTextContent(
+      /High-alignment setup: 6\/6 angles constructive with clean technical & evidence backing\./i,
+    );
+
+    const dispatched: Array<OpenEvidenceChatDetail & { prompt?: string }> = [];
+    const listener = (evt: Event) => {
+      dispatched.push(
+        (evt as CustomEvent<OpenEvidenceChatDetail & { prompt?: string }>).detail,
+      );
+    };
+    window.addEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+    try {
+      fireEvent.click(screen.getByTestId("factor-matrix-ask-debate-btn"));
+    } finally {
+      window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+    }
+
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]?.ticker).toBe("NVDA");
+    expect(dispatched[0]?.prompt).toMatch(/high-alignment setup on NVDA/i);
+    expect(dispatched[0]?.prompt).toMatch(/6\/6 constructive angles/i);
+  });
+
+  it("summarizeFactorTension handles empty arrays cleanly and flags bearish-only caution alignment", () => {
+    expect(summarizeFactorTension([], "NVDA")).toBeNull();
+
+    const cautionSummary = summarizeFactorTension(
+      [
+        {
+          id: "supply-chain",
+          label: "Supply Chain & Moat",
+          grade: "D",
+          score: 36,
+          read: "BEARISH 4/5 · 2 headwinds",
+          targetIds: [],
+          cardId: 1,
+          signal: "BEARISH",
+        },
+        {
+          id: "risk-invalidation",
+          label: "Risk & Invalidation",
+          grade: "D",
+          score: 42,
+          read: "BEARISH 4/5 · Stop -8.5% ($180.00)",
+          targetIds: [],
+          cardId: 2,
+          signal: "BEARISH",
+        },
+      ],
+      "NVDA",
+    );
+
+    expect(cautionSummary?.mode).toBe("caution");
+    expect(cautionSummary?.headline).toMatch(/Defensive setup: Bearish Supply Chain & Risk/i);
+    expect(cautionSummary?.prompt).toMatch(/Audit the bearish setup on NVDA/i);
   });
 });
 

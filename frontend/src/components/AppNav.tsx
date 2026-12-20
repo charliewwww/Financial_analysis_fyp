@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -160,7 +161,7 @@ function linkClass(active: boolean, mobile = false): string {
     : `${base} text-muted-foreground hover:bg-muted/55 hover:text-foreground`;
 }
 
-function formatAlertPrice(price: number, prefix: string): string {
+export function formatAlertPrice(price: number, prefix: string): string {
   if (!Number.isFinite(price)) return `${prefix}0.00`;
   return `${prefix}${price.toLocaleString("en-US", {
     minimumFractionDigits: 2,
@@ -168,19 +169,19 @@ function formatAlertPrice(price: number, prefix: string): string {
   })}`;
 }
 
-function alertKindLabel(kind: LevelAlertKind): string {
+export function alertKindLabel(kind: LevelAlertKind): string {
   if (kind === "entry") return "Entry";
   if (kind === "stop") return "Stop";
   return "Target";
 }
 
-function alertKindColor(kind: LevelAlertKind): string {
+export function alertKindColor(kind: LevelAlertKind): string {
   if (kind === "stop") return "var(--al-red-fg)";
   if (kind === "target") return "var(--al-green-fg)";
   return "var(--al-gold)";
 }
 
-function alertStatusMeta(alert: EvaluatedLevelAlert): {
+export function alertStatusMeta(alert: EvaluatedLevelAlert): {
   label: string;
   style: React.CSSProperties;
 } {
@@ -224,6 +225,51 @@ function alertStatusMeta(alert: EvaluatedLevelAlert): {
   };
 }
 
+export function formatAlertSubtitle(alert: EvaluatedLevelAlert): string {
+  if (alert.quoteDiverged && alert.armedSpot != null) {
+    return `Plan anchor ${formatAlertPrice(alert.armedSpot, alert.currencyPrefix)} · quote feed differs`;
+  }
+  if (alert.spot != null) {
+    return alert.status === "triggered"
+      ? `Spot ${formatAlertPrice(alert.spot, alert.currencyPrefix)} · level hit`
+      : `Spot ${formatAlertPrice(alert.spot, alert.currencyPrefix)} · ${alert.distancePct?.toFixed(1)}% away`;
+  }
+  return alert.label;
+}
+
+const ALERTS_POPOVER_MARGIN = 12;
+const ALERTS_POPOVER_MAX_WIDTH = 352; // 22rem
+const ALERTS_POPOVER_FALLBACK_POS: { top: number; left?: number; right?: number } = {
+  top: 60,
+  right: 16,
+};
+
+function computeAlertsPopoverPosition(
+  trigger: HTMLElement | null,
+): { top: number; left?: number; right?: number } {
+  if (typeof window === "undefined" || !trigger) {
+    return ALERTS_POPOVER_FALLBACK_POS;
+  }
+  const rect = trigger.getBoundingClientRect();
+  const hasLayoutRect =
+    rect.width > 0 || rect.height > 0 || rect.bottom > 0 || rect.right > 0;
+  if (!hasLayoutRect) {
+    return ALERTS_POPOVER_FALLBACK_POS;
+  }
+  const viewportWidth = window.innerWidth || 1024;
+  const popoverWidth = Math.min(
+    ALERTS_POPOVER_MAX_WIDTH,
+    Math.max(240, viewportWidth - ALERTS_POPOVER_MARGIN * 2),
+  );
+  const idealLeft = rect.right - popoverWidth;
+  const clampedLeft = Math.max(
+    ALERTS_POPOVER_MARGIN,
+    Math.min(idealLeft, viewportWidth - popoverWidth - ALERTS_POPOVER_MARGIN),
+  );
+  const top = Math.max(ALERTS_POPOVER_MARGIN, Math.round(rect.bottom + 8));
+  return { top, left: Math.round(clampedLeft) };
+}
+
 export function AppNav({ mobile = false }: { mobile?: boolean }) {
   const pathname = usePathname() || "/";
   const [openedPath, setOpenedPath] = React.useState<string | null>(null);
@@ -233,10 +279,16 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     () => new Map(),
   );
   const [quotesBusy, setQuotesBusy] = React.useState(false);
+  const [popoverPos, setPopoverPos] = React.useState<{
+    top: number;
+    left?: number;
+    right?: number;
+  }>(ALERTS_POPOVER_FALLBACK_POS);
   const menuRef = React.useRef<HTMLDivElement>(null);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const alertsRef = React.useRef<HTMLDivElement>(null);
   const alertsTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const popoverRef = React.useRef<HTMLDivElement>(null);
 
   const alerts = useLevelAlerts();
   const evaluatedAlerts = React.useMemo(
@@ -305,11 +357,16 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     };
   }, [toolsOpen]);
 
-  // Close Level Alerts popover on outside click or Escape (restoring focus to bell).
+  // Close Level Alerts popover on outside click or Escape (restoring focus to bell)
+  // and reposition on window resize/scroll while portaled into document.body.
   React.useEffect(() => {
     if (!alertsOpen) return;
     function onDocClick(e: MouseEvent) {
-      if (!alertsRef.current?.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        !alertsRef.current?.contains(target) &&
+        !popoverRef.current?.contains(target)
+      ) {
         setAlertsOpenedPath(null);
         setQuotesBusy(false);
       }
@@ -321,11 +378,21 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
         alertsTriggerRef.current?.focus();
       }
     }
+    function onViewportChange() {
+      setPopoverPos(computeAlertsPopoverPosition(alertsTriggerRef.current));
+    }
     document.addEventListener("mousedown", onDocClick);
     document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onViewportChange, { passive: true });
+    window.addEventListener("scroll", onViewportChange, {
+      passive: true,
+      capture: true,
+    });
     return () => {
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
     };
   }, [alertsOpen]);
 
@@ -383,6 +450,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
       setAlertsOpenedPath(null);
       setQuotesBusy(false);
     } else {
+      setPopoverPos(computeAlertsPopoverPosition(alertsTriggerRef.current));
       setAlertsOpenedPath(pathname);
       if (alerts.length > 0 && typeof fetchMarketQuotes === "function") {
         setQuotesBusy(true);
@@ -660,144 +728,154 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
           )}
         </button>
 
-        {alertsOpen && (
-          <div
-            id="nav-level-alerts-popover"
-            role="dialog"
-            aria-label="Price level alerts"
-            data-testid="nav-alerts-popover"
-            className="absolute right-0 mt-2 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-xl z-50"
-          >
-            {/* Subtle warm-gold editorial hairline */}
-            <span
-              aria-hidden="true"
-              className="pointer-events-none block h-[2px] w-full"
-              style={{
-                background:
-                  "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
-              }}
-            />
-
-            {/* Header */}
+        {alertsOpen &&
+          typeof document !== "undefined" &&
+          createPortal(
             <div
-              className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5"
-              style={{ borderColor: "var(--al-outline)" }}
+              ref={popoverRef}
+              id="nav-level-alerts-popover"
+              role="dialog"
+              aria-label="Price level alerts"
+              data-testid="nav-alerts-popover"
+              className="fixed z-[70] w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xl"
+              style={{
+                position: "fixed",
+                top: popoverPos.top,
+                ...(popoverPos.left != null
+                  ? { left: popoverPos.left }
+                  : { right: popoverPos.right ?? 16 }),
+                backgroundColor: "var(--al-surface-elevated)",
+                opacity: 1,
+                isolation: "isolate",
+              }}
             >
-              <div className="min-w-0">
-                <div className="text-xs font-bold leading-4 text-[var(--al-on-surface)]">
-                  Price Level Alerts
-                </div>
-                {evaluatedAlerts.totalCount > 0 ? (
-                  <div className="mt-0.5 font-mono text-[10px] leading-3 text-[var(--al-on-surface-muted)] tabular-nums">
-                    {quotesBusy
-                      ? `Checking live quotes · ${evaluatedAlerts.totalCount} armed`
-                      : evaluatedAlerts.triggeredCount > 0
-                        ? `${evaluatedAlerts.triggeredCount} triggered · ${evaluatedAlerts.totalCount} armed`
-                        : evaluatedAlerts.approachingCount > 0
-                          ? `${evaluatedAlerts.approachingCount} near level · ${evaluatedAlerts.totalCount} armed`
-                          : `${evaluatedAlerts.totalCount} armed`}
+              {/* Subtle warm-gold editorial hairline */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none block h-[2px] w-full"
+                style={{
+                  background:
+                    "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+                }}
+              />
+
+              {/* Header */}
+              <div
+                className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5"
+                style={{ borderColor: "var(--al-outline)" }}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold leading-4 text-[var(--al-on-surface)]">
+                    Price Level Alerts
                   </div>
+                  {evaluatedAlerts.totalCount > 0 ? (
+                    <div className="mt-0.5 font-mono text-[10px] leading-3 text-[var(--al-on-surface-muted)] tabular-nums">
+                      {quotesBusy
+                        ? `Checking live quotes · ${evaluatedAlerts.totalCount} armed`
+                        : evaluatedAlerts.triggeredCount > 0
+                          ? `${evaluatedAlerts.triggeredCount} triggered · ${evaluatedAlerts.totalCount} armed`
+                          : evaluatedAlerts.approachingCount > 0
+                            ? `${evaluatedAlerts.approachingCount} near level · ${evaluatedAlerts.totalCount} armed`
+                            : `${evaluatedAlerts.totalCount} armed`}
+                    </div>
+                  ) : null}
+                </div>
+
+                {evaluatedAlerts.totalCount > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="nav-alerts-clear-all"
+                    onClick={() => {
+                      clearAllLevelAlerts();
+                      setQuotesBusy(false);
+                    }}
+                    className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/60 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  >
+                    Clear all
+                  </button>
                 ) : null}
               </div>
 
-              {evaluatedAlerts.totalCount > 0 ? (
-                <button
-                  type="button"
-                  data-testid="nav-alerts-clear-all"
-                  onClick={() => {
-                    clearAllLevelAlerts();
-                    setQuotesBusy(false);
-                  }}
-                  className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/60 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              {/* Body */}
+              {evaluatedAlerts.items.length === 0 ? (
+                <div className="space-y-2.5 px-3.5 py-4">
+                  <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                    No price alerts armed yet. Open any stock&apos;s Sleep-Well Trade Plan to arm Entry, Stop, and Target alerts in one click.
+                  </p>
+                  <Link
+                    href="/tickers"
+                    onClick={() => setAlertsOpenedPath(null)}
+                    className="inline-flex items-center text-xs font-semibold text-[var(--al-gold)] transition-opacity hover:opacity-85"
+                  >
+                    Open Decision Desk →
+                  </Link>
+                </div>
+              ) : (
+                <ul
+                  aria-label="Armed price level alerts"
+                  className="max-h-80 divide-y overflow-y-auto"
+                  style={{ borderColor: "var(--al-outline)" }}
                 >
-                  Clear all
-                </button>
-              ) : null}
-            </div>
+                  {evaluatedAlerts.items.map((alert) => {
+                    const statusMeta = alertStatusMeta(alert);
+                    const kindLabel = alertKindLabel(alert.kind);
+                    const dirSymbol = alert.direction === "below" ? "≤" : "≥";
+                    return (
+                      <li
+                        key={alert.id}
+                        data-testid={`nav-alert-row-${alert.id}`}
+                        className="flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors hover:bg-[var(--al-hover)]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Link
+                              href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}`}
+                              onClick={() => setAlertsOpenedPath(null)}
+                              className="font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] hover:text-[var(--al-gold)]"
+                            >
+                              {alert.ticker}
+                            </Link>
+                            <span
+                              className="text-[11px] font-semibold"
+                              style={{ color: alertKindColor(alert.kind) }}
+                            >
+                              {kindLabel}
+                            </span>
+                            <span className="font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)]">
+                              {`${dirSymbol} ${formatAlertPrice(alert.price, alert.currencyPrefix)}`}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate font-mono text-[10px] leading-4 text-[var(--al-on-surface-muted)] tabular-nums">
+                            {formatAlertSubtitle(alert)}
+                          </div>
+                        </div>
 
-            {/* Body */}
-            {evaluatedAlerts.items.length === 0 ? (
-              <div className="space-y-2.5 px-3.5 py-4">
-                <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
-                  No price alerts armed yet. Open any stock&apos;s Sleep-Well Trade Plan to arm Entry, Stop, and Target alerts in one click.
-                </p>
-                <Link
-                  href="/tickers"
-                  onClick={() => setAlertsOpenedPath(null)}
-                  className="inline-flex items-center text-xs font-semibold text-[var(--al-gold)] transition-opacity hover:opacity-85"
-                >
-                  Open Decision Desk →
-                </Link>
-              </div>
-            ) : (
-              <ul
-                aria-label="Armed price level alerts"
-                className="max-h-80 divide-y overflow-y-auto"
-                style={{ borderColor: "var(--al-outline)" }}
-              >
-                {evaluatedAlerts.items.map((alert) => {
-                  const statusMeta = alertStatusMeta(alert);
-                  const kindLabel = alertKindLabel(alert.kind);
-                  const dirSymbol = alert.direction === "below" ? "≤" : "≥";
-                  return (
-                    <li
-                      key={alert.id}
-                      data-testid={`nav-alert-row-${alert.id}`}
-                      className="flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors hover:bg-[var(--al-hover)]"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Link
-                            href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}`}
-                            onClick={() => setAlertsOpenedPath(null)}
-                            className="font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] hover:text-[var(--al-gold)]"
-                          >
-                            {alert.ticker}
-                          </Link>
+                        <div className="flex shrink-0 items-center gap-1.5">
                           <span
-                            className="text-[11px] font-semibold"
-                            style={{ color: alertKindColor(alert.kind) }}
+                            data-status={alert.status}
+                            className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold leading-4 whitespace-nowrap"
+                            style={statusMeta.style}
                           >
-                            {kindLabel}
+                            {statusMeta.label}
                           </span>
-                          <span className="font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)]">
-                            {`${dirSymbol} ${formatAlertPrice(alert.price, alert.currencyPrefix)}`}
-                          </span>
+                          <button
+                            type="button"
+                            data-testid={`nav-alert-dismiss-${alert.id}`}
+                            aria-label={`Dismiss ${alert.ticker} ${kindLabel} alert`}
+                            onClick={() => removeLevelAlert(alert.id)}
+                            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/70 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                          >
+                            <X className="size-3.5" aria-hidden />
+                          </button>
                         </div>
-                        <div className="mt-0.5 truncate font-mono text-[10px] leading-4 text-[var(--al-on-surface-muted)] tabular-nums">
-                          {alert.spot != null
-                            ? alert.status === "triggered"
-                              ? `Spot ${formatAlertPrice(alert.spot, alert.currencyPrefix)} · level hit`
-                              : `Spot ${formatAlertPrice(alert.spot, alert.currencyPrefix)} · ${alert.distancePct?.toFixed(1)}% away`
-                            : alert.label}
-                        </div>
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <span
-                          data-status={alert.status}
-                          className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold leading-4 whitespace-nowrap"
-                          style={statusMeta.style}
-                        >
-                          {statusMeta.label}
-                        </span>
-                        <button
-                          type="button"
-                          data-testid={`nav-alert-dismiss-${alert.id}`}
-                          aria-label={`Dismiss ${alert.ticker} ${kindLabel} alert`}
-                          onClick={() => removeLevelAlert(alert.id)}
-                          className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/70 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                        >
-                          <X className="size-3.5" aria-hidden />
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>,
+            document.body,
+          )}
       </div>
 
       <KeyboardShortcutsModal

@@ -3,9 +3,9 @@
 import * as React from "react";
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { Layers } from "lucide-react";
+import { Layers, MessageSquare } from "lucide-react";
 
-import { openEvidenceChat } from "@/lib/chat-events";
+import { openEvidenceChat, type OpenEvidenceChatDetail } from "@/lib/chat-events";
 import type { ExtractedPriceLevels } from "@/lib/price-levels";
 import {
   isMeaningfulText,
@@ -34,6 +34,20 @@ export interface FactorAngleRow {
   read: string;
   targetIds: string[];
   cardId: number | null;
+  signal?: Signal | null;
+}
+
+export type FactorTensionMode = "split" | "aligned" | "caution";
+
+export interface FactorTensionSummary {
+  mode: FactorTensionMode;
+  badge: string;
+  headline: string;
+  strongest: FactorAngleRow;
+  weakest: FactorAngleRow;
+  constructiveCount: number;
+  bearishCount: number;
+  prompt: string;
 }
 
 export interface ComputedFactorMatrix {
@@ -596,6 +610,7 @@ export function computeFactorAngleMatrix(input: {
       read: supplyRead,
       targetIds: ["specialist-debate-matrix", "research-dossier-panel"],
       cardId: supplyCard?.id ?? leadCardId,
+      signal: supplyCard?.signal ?? null,
     },
     {
       id: "technical-momentum",
@@ -605,6 +620,7 @@ export function computeFactorAngleMatrix(input: {
       read: momRead,
       targetIds: ["price-level-ruler", "trade-discipline-planner", "specialist-debate-matrix"],
       cardId: momentumCard?.id ?? leadCardId,
+      signal: momentumCard?.signal ?? null,
     },
     {
       id: "valuation-margin",
@@ -614,6 +630,7 @@ export function computeFactorAngleMatrix(input: {
       read: valRead,
       targetIds: ["research-dossier-panel", "specialist-debate-matrix"],
       cardId: valueCard?.id ?? leadCardId,
+      signal: valueCard?.signal ?? null,
     },
     {
       id: "risk-invalidation",
@@ -623,6 +640,7 @@ export function computeFactorAngleMatrix(input: {
       read: riskRead,
       targetIds: ["trade-discipline-planner", "specialist-debate-matrix"],
       cardId: riskCard?.id ?? leadCardId,
+      signal: riskCard?.signal ?? null,
     },
     {
       id: "filing-citations",
@@ -632,6 +650,7 @@ export function computeFactorAngleMatrix(input: {
       read: filingRead,
       targetIds: ["research-dossier-panel", "trust-checklist"],
       cardId: leadCardId,
+      signal: null,
     },
     {
       id: "evidence-audit",
@@ -641,6 +660,7 @@ export function computeFactorAngleMatrix(input: {
       read: auditRead,
       targetIds: ["trust-checklist", "research-dossier-panel"],
       cardId: leadCardId,
+      signal: null,
     },
   ];
 
@@ -656,6 +676,182 @@ export function computeFactorAngleMatrix(input: {
   };
 }
 
+const SHORT_ANGLE_LABEL: Record<FactorAngleId, string> = {
+  "supply-chain": "Supply Chain",
+  "technical-momentum": "Momentum",
+  "valuation-margin": "Valuation",
+  "risk-invalidation": "Risk",
+  "filing-citations": "Filings",
+  "evidence-audit": "Evidence Audit",
+};
+
+function shortAngleName(row: FactorAngleRow): string {
+  return SHORT_ANGLE_LABEL[row.id] ?? row.label;
+}
+
+function inferRowSignal(row: FactorAngleRow): Signal | null {
+  if (row.signal) return row.signal;
+  const upper = row.read.trim().toUpperCase();
+  if (upper.startsWith("BULLISH")) return "BULLISH";
+  if (upper.startsWith("BEARISH")) return "BEARISH";
+  if (upper.startsWith("NEUTRAL")) return "NEUTRAL";
+  return null;
+}
+
+function dragActionCue(angleId: FactorAngleId): string {
+  switch (angleId) {
+    case "risk-invalidation":
+      return "verify stop discipline before sizing.";
+    case "valuation-margin":
+      return "stress-test multiple & margin-of-safety before sizing.";
+    case "technical-momentum":
+      return "confirm trend reclaim before adding exposure.";
+    case "supply-chain":
+      return "verify supply-chain ripple exposure before sizing.";
+    case "filing-citations":
+    case "evidence-audit":
+      return "verify primary filing & claim evidence before sizing.";
+  }
+}
+
+function joinAnglePair(rows: FactorAngleRow[]): string {
+  if (rows.length >= 2) {
+    return `${shortAngleName(rows[0])} & ${shortAngleName(rows[1])}`;
+  }
+  return rows[0] ? shortAngleName(rows[0]) : "";
+}
+
+/**
+ * Pure helper summarizing the sharpest cross-desk edge or tension across the
+ * 6 computed factor angles, plus a tailored Co-Pilot debate prompt.
+ */
+export function summarizeFactorTension(
+  angles: FactorAngleRow[],
+  ticker?: string,
+): FactorTensionSummary | null {
+  if (!angles.length) return null;
+
+  const symbol = (ticker ?? "").trim().toUpperCase();
+  const targetLabel = symbol || "this ticker";
+
+  const bullish = angles
+    .filter((row) => inferRowSignal(row) === "BULLISH")
+    .sort((a, b) => b.score - a.score);
+  const bearish = angles
+    .filter((row) => inferRowSignal(row) === "BEARISH")
+    .sort((a, b) => a.score - b.score);
+  const constructive = angles
+    .filter((row) => {
+      const stance = inferRowSignal(row);
+      if (stance === "BULLISH") return true;
+      if (stance === "BEARISH") return false;
+      if (stance === "NEUTRAL") return row.score >= 78;
+      return row.score >= 73;
+    })
+    .sort((a, b) => b.score - a.score);
+  const weak = angles
+    .filter((row) => row.score < 57)
+    .sort((a, b) => a.score - b.score);
+
+  const byScoreDesc = [...angles].sort((a, b) => b.score - a.score);
+  const byScoreAsc = [...angles].sort((a, b) => a.score - b.score);
+
+  const strongest = bullish[0] ?? constructive[0] ?? byScoreDesc[0];
+  let weakest = bearish[0] ?? byScoreAsc[0];
+  if (weakest.id === strongest.id && byScoreAsc.length > 1) {
+    weakest = byScoreAsc.find((row) => row.id !== strongest.id) ?? weakest;
+  }
+
+  // 1. Explicit directional clash (Bullish vs Bearish)
+  if (bullish.length > 0 && bearish.length > 0) {
+    const bullPair = joinAnglePair(bullish);
+    const bearPair = joinAnglePair(bearish);
+    const cue = dragActionCue(weakest.id);
+    return {
+      mode: "split",
+      badge: "Desk Tension",
+      headline: `Sharpest tension: Bullish ${bullPair} vs Bearish ${bearPair} — ${cue}`,
+      strongest,
+      weakest,
+      constructiveCount: constructive.length,
+      bearishCount: bearish.length,
+      prompt: `Reconcile the sharpest desk tension on ${targetLabel}: Bullish ${bullPair} vs Bearish ${bearPair} (${weakest.read}). Which side carries stronger verified evidence, and what invalidation stop settles the debate?`,
+    };
+  }
+
+  // 2. Constructive thesis vs material factor drag (C/D score divergence >= 20 pts)
+  if (
+    constructive.length > 0 &&
+    weak.length > 0 &&
+    strongest.score - weakest.score >= 20 &&
+    bearish.length === 0
+  ) {
+    const cue = dragActionCue(weakest.id);
+    return {
+      mode: "split",
+      badge: "Factor Tension",
+      headline: `Sharpest tension: Constructive ${shortAngleName(strongest)} (${strongest.grade}) vs weak ${shortAngleName(weakest)} (${weakest.grade}) — ${cue}`,
+      strongest,
+      weakest,
+      constructiveCount: constructive.length,
+      bearishCount: 0,
+      prompt: `Stress-test the tension on ${targetLabel} between strong ${strongest.label} (${strongest.grade}, ${strongest.score}/100) and weaker ${weakest.label} (${weakest.grade}, ${weakest.score}/100). What verified evidence resolves this drag before sizing?`,
+    };
+  }
+
+  // 3. Bearish / defensive consensus without bullish desk offset
+  if (bearish.length > 0 && bullish.length === 0) {
+    const bearPair = joinAnglePair(bearish);
+    return {
+      mode: "caution",
+      badge: "Risk Caution",
+      headline: `Defensive setup: Bearish ${bearPair} (${weakest.grade}) with no bullish desk offset — defend stop levels before sizing.`,
+      strongest,
+      weakest,
+      constructiveCount: constructive.length,
+      bearishCount: bearish.length,
+      prompt: `Audit the bearish setup on ${targetLabel} (${bearPair}, ${weakest.read}). What concrete catalyst or technical reclaim would invalidate the bear case?`,
+    };
+  }
+
+  // 4. High-alignment constructive setup (4+ constructive angles, zero bearish, no weak drag)
+  if (constructive.length >= 4 && bearish.length === 0 && weak.length === 0) {
+    const momRow = angles.find((row) => row.id === "technical-momentum");
+    const filingRow = angles.find((row) => row.id === "filing-citations");
+    const auditRow = angles.find((row) => row.id === "evidence-audit");
+    const cleanTechAndEvidence =
+      (momRow?.score ?? 0) >= 73 &&
+      ((filingRow?.score ?? 0) >= 73 || (auditRow?.score ?? 0) >= 73);
+
+    const headline = cleanTechAndEvidence
+      ? `High-alignment setup: ${constructive.length}/${angles.length} angles constructive with clean technical & evidence backing.`
+      : `High-alignment setup: ${constructive.length}/${angles.length} angles constructive, led by ${shortAngleName(strongest)} (${strongest.grade}) with ${shortAngleName(weakest)} (${weakest.grade}) as watchpoint.`;
+
+    return {
+      mode: "aligned",
+      badge: "High Alignment",
+      headline,
+      strongest,
+      weakest,
+      constructiveCount: constructive.length,
+      bearishCount: 0,
+      prompt: `Challenge the high-alignment setup on ${targetLabel} (${constructive.length}/${angles.length} constructive angles, led by ${strongest.label} ${strongest.grade}). What hidden risk in ${weakest.label} (${weakest.grade}) could still break the thesis?`,
+    };
+  }
+
+  // 5. Balanced / neutral read
+  return {
+    mode: "aligned",
+    badge: "Balanced Read",
+    headline: `Balanced setup: ${shortAngleName(strongest)} (${strongest.grade}) leads while ${shortAngleName(weakest)} (${weakest.grade}) lags — await a decisive catalyst.`,
+    strongest,
+    weakest,
+    constructiveCount: constructive.length,
+    bearishCount: bearish.length,
+    prompt: `Evaluate the balanced setup on ${targetLabel} where ${strongest.label} (${strongest.grade}) leads and ${weakest.label} (${weakest.grade}) lags. What catalyst would create clear directional edge?`,
+  };
+}
+
 export function FactorAngleMatrix({
   ticker,
   cards,
@@ -667,6 +863,8 @@ export function FactorAngleMatrix({
   ecosystemPeers,
 }: FactorAngleMatrixProps) {
   const [activeAngleId, setActiveAngleId] = useState<FactorAngleId | null>(null);
+
+  const symbol = ticker.trim().toUpperCase();
 
   const matrix = useMemo(
     () =>
@@ -683,9 +881,21 @@ export function FactorAngleMatrix({
     [ticker, cards, agents, priceLevels, priceRow, technicalRow, currencyPrefix, ecosystemPeers],
   );
 
+  const tension = useMemo(
+    () => (matrix ? summarizeFactorTension(matrix.rows, symbol) : null),
+    [matrix, symbol],
+  );
+
   if (!matrix) return null;
 
-  const symbol = ticker.trim().toUpperCase();
+  function handleAskTension() {
+    if (!tension) return;
+    const detail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: symbol,
+      prompt: tension.prompt,
+    };
+    openEvidenceChat(detail);
+  }
 
   function handleInspectRow(row: FactorAngleRow) {
     setActiveAngleId(row.id);
@@ -740,6 +950,81 @@ export function FactorAngleMatrix({
           <span className="opacity-75">{" · "}{matrix.compositeScore}/100</span>
         </span>
       </div>
+
+      {/* Cross-Desk Disagreement Spotlight + 1-Click Co-Pilot Debate Launch */}
+      {tension ? (
+        <div
+          data-testid="factor-matrix-tension-strip"
+          data-tension-mode={tension.mode}
+          className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-l-[3px] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+          style={
+            tension.mode === "split"
+              ? {
+                  borderColor: "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
+                  borderLeftColor: "var(--al-gold)",
+                  background: "color-mix(in srgb, var(--al-gold) 6%, var(--al-surface-elevated))",
+                }
+              : {
+                  borderColor: "var(--al-outline)",
+                  borderLeftColor:
+                    tension.mode === "caution"
+                      ? "var(--al-on-surface-muted)"
+                      : "var(--al-gold)",
+                  background: "var(--al-surface-elevated)",
+                }
+          }
+        >
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className="font-mono text-[10px] font-bold uppercase tracking-wider"
+                style={{
+                  color:
+                    tension.mode === "caution"
+                      ? "var(--al-on-surface-muted)"
+                      : "var(--al-gold)",
+                }}
+              >
+                {tension.badge}
+              </span>
+              <span
+                className="text-[10px]"
+                style={{ color: "var(--al-on-surface-muted)" }}
+                aria-hidden="true"
+              >
+                ·
+              </span>
+              <span
+                className="font-mono text-[10px] tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {tension.strongest.grade} vs {tension.weakest.grade}
+              </span>
+            </div>
+            <p className="min-w-0 break-words text-xs font-medium leading-5 text-foreground [overflow-wrap:anywhere]">
+              {tension.headline}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            data-testid="factor-matrix-ask-debate-btn"
+            onClick={handleAskTension}
+            className="al-chip-btn max-w-full shrink-0 self-start text-left text-[11px] font-semibold sm:self-center print:hidden"
+            style={{
+              borderColor: "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
+              color: "var(--al-on-surface)",
+            }}
+          >
+            <MessageSquare
+              className="size-3 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span>Ask Co-Pilot About This Tension →</span>
+          </button>
+        </div>
+      ) : null}
 
       {/* 6-Row Matrix */}
       <div

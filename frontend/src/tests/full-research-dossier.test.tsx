@@ -23,7 +23,10 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { FullResearchDossierPanel } from "@/components/FullResearchDossierPanel";
+import {
+  buildDossierExecMemo,
+  FullResearchDossierPanel,
+} from "@/components/FullResearchDossierPanel";
 import * as api from "@/lib/api";
 import type { TickerDossier } from "@/lib/api";
 import {
@@ -786,5 +789,82 @@ describe("FullResearchDossierPanel", () => {
     for (const btn of challengeButtons) {
       expect(btn.className).toContain("print:hidden");
     }
+  });
+
+  it("copies a structured zero-prose 60s Executive Memo on click, flips to Memo copied for 2s, and hides in print", async () => {
+    const sample = makeSampleDossier();
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(sample);
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const { unmount } = renderPanel(
+      <FullResearchDossierPanel ticker="NVDA" hasStage1Cards />,
+    );
+
+    expect(
+      await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+    ).toBeInTheDocument();
+
+    const execMemoBtn = screen.getByTestId("dossier-copy-exec-memo");
+    expect(execMemoBtn).toHaveTextContent(/Copy Exec Memo/i);
+    expect(execMemoBtn.className).toContain("al-chip-btn");
+    expect(execMemoBtn.className).toContain("print:hidden");
+
+    fireEvent.click(execMemoBtn);
+
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByTestId("dossier-copy-exec-memo")).toHaveTextContent(
+      /Memo copied/i,
+    );
+
+    const copiedText = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+    // Header & Verdict/Valuation
+    expect(copiedText).toContain(
+      "NVDA (NVIDIA Corporation) · MarketPulse Institutional Tear-Sheet",
+    );
+    expect(copiedText).toContain(
+      "Consensus: BULLISH · EV: $206.94 (+5.37%) · Evidence: 92%",
+    );
+    // Compact Scenario Matrix rows
+    expect(copiedText).toContain("## Scenario Matrix");
+    expect(copiedText).toContain(
+      "| Bull | 35% | $222.74 | +13.41% | Failed breakout back below $192.10 SMA50. |",
+    );
+    expect(copiedText).toContain(
+      "| Base | 45% | $207.20 | +5.50% | Weekly close below $190.00 support. |",
+    );
+    expect(copiedText).toContain(
+      "| Bear | 20% | $178.72 | -9.00% | High-volume reclaim above $207.20 resistance. |",
+    );
+    // Top 3 Key Takeaways (structured, zero full-markdown prose wall)
+    expect(copiedText).toContain("## Top 3 Key Takeaways");
+    expect(copiedText).toContain(
+      "NVIDIA Corporation (NVDA) screens BULLISH (2 Bull / 1 Neutral / 1 Bear)",
+    );
+    expect(copiedText).toContain(
+      "Supply Chain desk scores NVDA BULLISH (5/5) on tight CoWoS-L wafer allocation.",
+    );
+    expect(copiedText).toContain(
+      "At $196.40 (31.4x P/E / 3.18% earnings yield), upside beyond Base requires EPS delivery.",
+    );
+    expect(copiedText).not.toContain("Full markdown body.");
+    // Hard Invalidation Stop & Primary Risk
+    expect(copiedText).toContain("## Risk & Invalidation");
+    expect(copiedText).toContain("**Hard Invalidation Stop:** $190.00 (-3.26%) — Thesis stop trigger");
+    expect(copiedText).toContain(
+      "**Primary Risk:** Thesis fails within 1–4 weeks if NVDA loses $190.00 support alongside gross-margin compression.",
+    );
+
+    // Pure helper matches clipboard output deterministically
+    expect(buildDossierExecMemo(sample)).toBe(copiedText);
+
+    // Unmounting while the 2s copied timer is pending should clean up cleanly with no warnings
+    unmount();
   });
 });
