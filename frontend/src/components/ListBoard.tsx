@@ -24,6 +24,7 @@ import {
   Info,
   LoaderCircle,
   MessageSquareText,
+  Printer,
   RefreshCw,
   Scale,
   ScanSearch,
@@ -848,15 +849,49 @@ function priceText(price: number | null): string {
   });
 }
 
+const LIST_GAP_THRESHOLD_PCT = 3.0;
+const LIST_GAP_TOOLTIP =
+  "Large ≥3% single-session move — verify stop & sizing before market open";
+
+export interface ListGapBadge {
+  tone: "green" | "red";
+  rounded1: number;
+  title: string;
+}
+
+export function roundPct1(value: number): number {
+  return (
+    (Math.sign(value) * Math.round((Math.abs(value) + Number.EPSILON) * 10)) /
+    10
+  );
+}
+
+export function deriveListGapBadge(
+  pct: number | null | undefined,
+): ListGapBadge | null {
+  if (pct == null || !Number.isFinite(pct)) return null;
+  const rounded1 = roundPct1(pct);
+  if (Math.abs(rounded1) < LIST_GAP_THRESHOLD_PCT) return null;
+  return {
+    tone: rounded1 > 0 ? "green" : "red",
+    rounded1,
+    title: LIST_GAP_TOOLTIP,
+  };
+}
+
 function pctText(value: number | null): string {
-  if (value == null) return "—";
-  const sign = value > 0 ? "+" : "";
-  return `${sign}${value.toFixed(1)}%`;
+  if (value == null || !Number.isFinite(value)) return "—";
+  const rounded1 = roundPct1(value);
+  if (rounded1 === 0) return "0.0%";
+  const sign = rounded1 > 0 ? "+" : "";
+  return `${sign}${rounded1.toFixed(1)}%`;
 }
 
 function pctColor(value: number | null): string {
-  if (value == null || value === 0) return "var(--al-on-surface-muted)";
-  return value > 0 ? "var(--al-bullish)" : "var(--al-bearish)";
+  if (value == null || !Number.isFinite(value)) return "var(--al-on-surface-muted)";
+  const rounded1 = roundPct1(value);
+  if (rounded1 === 0) return "var(--al-on-surface-muted)";
+  return rounded1 > 0 ? "var(--al-bullish)" : "var(--al-bearish)";
 }
 
 function volumeText(value: number | null): string {
@@ -1776,8 +1811,79 @@ export function ListBoard() {
     }, 2000);
   }
 
+  function handlePrintSheet() {
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  }
+
+  const printMarketLabel =
+    market === "hk" ? "Hong Kong (HKEX)" : "US Equities";
+  const printLensLabel = activeLensMeta?.label ?? "All";
+  const printFilterLabel = QUICK_FILTER_LABELS[quickFilter];
+  const printDateStamp = new Date().toISOString().slice(0, 10);
+
   return (
     <div className="min-w-0 max-w-full space-y-5">
+      {/* Print-Only Institutional Watchlist Masthead (uses <section> so @media print preserves it) */}
+      <section
+        data-testid="list-print-masthead"
+        aria-label="Watchlist and universe sheet print masthead"
+        className="al-print-block hidden border-b-2 border-[var(--al-gold)] pb-3 mb-4 print:block"
+      >
+        <div
+          aria-hidden="true"
+          className="mb-2 h-[2px] w-full"
+          style={{ backgroundColor: "var(--al-gold)" }}
+        />
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            MarketPulse · Watchlist &amp; Universe Sheet
+          </div>
+          <span
+            suppressHydrationWarning
+            className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            {printDateStamp}
+            {when ? ` · ${when}` : ""}
+          </span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Market:
+            </strong>{" "}
+            {printMarketLabel}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Lens:
+            </strong>{" "}
+            {printLensLabel}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Filter:
+            </strong>{" "}
+            {printFilterLabel}
+            {effectiveSector !== "all" ? ` · ${effectiveSector}` : ""}
+            {query.trim() ? ` · "${query.trim()}"` : ""}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Tickers:
+            </strong>{" "}
+            {rows.length > 0
+              ? `${visible.length} of ${rows.length} visible`
+              : `${visible.length} visible`}{" "}
+            · {metrics.covered} covered
+          </span>
+        </div>
+      </section>
+
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="al-eyebrow">Tracked universe</div>
@@ -2180,7 +2286,7 @@ export function ListBoard() {
               {visible.length} of {rows.length || "—"} · {currency}
               {when ? ` · ${when}` : ""}
             </span>
-            <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+            <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1" role="group" aria-label="Sort stocks">
                 <ArrowUpDown className="mr-0.5 size-3.5" aria-hidden />
                 <SortChip active={sort === "1d"} onClick={() => setSort("1d")}>1D</SortChip>
@@ -2254,6 +2360,16 @@ export function ListBoard() {
                     <span>Export (.md)</span>
                   </>
                 )}
+              </button>
+              <button
+                type="button"
+                data-testid="list-print-sheet-btn"
+                onClick={handlePrintSheet}
+                title="Print or save Watchlist & Universe Sheet as PDF"
+                className="al-chip-btn al-print-hide shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
+              >
+                <Printer className="size-3 shrink-0" aria-hidden="true" />
+                <span>Print Sheet</span>
               </button>
             </div>
           </div>
@@ -2546,12 +2662,12 @@ export function ListBoard() {
         >
           <span className="w-28 lg:w-36">Ticker</span>
           <span className="min-w-0 flex-1">Sectors · Setup</span>
-          <span className="w-20 text-right">Price</span>
-          <span className="w-16 text-right">1D</span>
+          <span className="w-[4.75rem] text-right lg:w-20">Price</span>
+          <span className="w-[5.75rem] text-right">1D</span>
           <span className="hidden w-16 text-right lg:block">1W</span>
           <span className="hidden w-14 text-right xl:block">Vol</span>
           <span className="w-[11.5rem] text-right lg:w-[14.5rem]">Desk Signal</span>
-          <span className="w-[10.75rem] text-right lg:w-[12.25rem]">Actions</span>
+          <span className="w-[10.75rem] text-right print:hidden lg:w-[12.25rem]">Actions</span>
         </div>
         {quotes.isLoading ? (
           <div className="divide-y divide-[var(--al-outline)] p-3" aria-busy="true">
@@ -2691,7 +2807,7 @@ export function ListBoard() {
           data-testid="list-compare-floating-bar"
           role="region"
           aria-label="Quick compare selection"
-          className="fixed bottom-16 left-1/2 z-40 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-white px-3.5 py-2 shadow-xl dark:bg-[#161e2e] sm:bottom-5 sm:gap-2"
+          className="fixed bottom-16 left-1/2 z-40 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-white px-3.5 py-2 shadow-xl dark:bg-[#161e2e] print:hidden sm:bottom-5 sm:gap-2"
         >
           {selectedCompareTickers.length === 1 ? (
             <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-[var(--al-on-surface)]">
@@ -3261,7 +3377,7 @@ function RowActions({
   const tickerKey = ticker.trim().toUpperCase();
 
   return (
-    <span className="flex w-[5.75rem] shrink-0 flex-wrap items-center justify-end gap-0.5 sm:w-[10.75rem] sm:flex-nowrap lg:w-[12.25rem] lg:gap-1">
+    <span className="flex w-[5.75rem] shrink-0 flex-wrap items-center justify-end gap-0.5 print:hidden sm:w-[10.75rem] sm:flex-nowrap lg:w-[12.25rem] lg:gap-1">
       {covered && onOpenQuickBrief ? (
         <button
           type="button"
@@ -3445,6 +3561,7 @@ function QuoteLine({
   const tickerKey = row.ticker.trim().toUpperCase();
   const resolvedSetupCue =
     setupCue !== undefined ? setupCue : deriveWeeklySetupCue(row.change_1w_pct, desk);
+  const gapBadge = deriveListGapBadge(row.change_1d_pct);
 
   return (
     <li
@@ -3453,7 +3570,7 @@ function QuoteLine({
       data-ticker={row.ticker}
       data-keyboard-focused={keyboardFocused ? "true" : undefined}
       className={cn(
-        "al-row-interactive flex min-w-0 items-center border-b border-[var(--al-outline)] pr-2 last:border-b-0 sm:pr-2.5",
+        "al-row-interactive al-print-block flex min-w-0 items-center border-b border-[var(--al-outline)] pr-2 last:border-b-0 sm:pr-2.5",
         keyboardFocused &&
           "relative z-10 ring-2 ring-[var(--al-gold)]/70 ring-inset bg-[var(--al-gold-container)]/15",
       )}
@@ -3513,15 +3630,43 @@ function QuoteLine({
               <TacticalSetupBadge setup={setup} />
             )}
           </span>
-          <span className="order-2 w-[4.25rem] shrink-0 text-right font-mono text-sm font-semibold tabular-nums text-[var(--al-on-surface)] sm:w-[4.5rem] md:order-3 md:w-20">
+          <span className="order-2 shrink-0 text-right font-mono text-sm font-semibold tabular-nums text-[var(--al-on-surface)] sm:w-[4.5rem] md:order-3 md:w-[4.75rem] lg:w-20">
             {priceText(row.price)}
           </span>
-          <span className="order-3 flex w-[3.25rem] shrink-0 flex-col items-end sm:w-14 md:order-4 md:w-16">
-            <span
-              className="font-mono text-sm font-semibold leading-tight tabular-nums"
-              style={{ color: pctColor(row.change_1d_pct) }}
-            >
-              {pctText(row.change_1d_pct)}
+          <span className="order-3 flex min-w-[3.25rem] shrink-0 flex-col items-end sm:min-w-14 md:order-4 md:w-[5.75rem]">
+            <span className="inline-flex max-w-full items-center justify-end gap-1">
+              {gapBadge ? (
+                <span
+                  data-testid={`list-gap-badge-${row.ticker}`}
+                  data-gap-tone={gapBadge.tone}
+                  title={gapBadge.title}
+                  className={cn(
+                    "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-bold leading-none tabular-nums",
+                    gapBadge.tone === "green"
+                      ? "border-[var(--al-green-bold)]/40"
+                      : "border-[var(--al-red-bold)]/40",
+                  )}
+                  style={
+                    gapBadge.tone === "green"
+                      ? {
+                          backgroundColor: "var(--al-green-bg)",
+                          color: "var(--al-green-fg)",
+                        }
+                      : {
+                          backgroundColor: "var(--al-red-bg)",
+                          color: "var(--al-red-fg)",
+                        }
+                  }
+                >
+                  Gap
+                </span>
+              ) : null}
+              <span
+                className="font-mono text-sm font-semibold leading-tight whitespace-nowrap tabular-nums"
+                style={{ color: pctColor(row.change_1d_pct) }}
+              >
+                {pctText(row.change_1d_pct)}
+              </span>
             </span>
             <RelativeStrengthBar value={row.change_1d_pct} maxAbs={maxAbs1d} />
           </span>

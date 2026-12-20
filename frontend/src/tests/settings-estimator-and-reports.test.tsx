@@ -10,7 +10,7 @@
  */
 
 import React from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -288,6 +288,178 @@ describe("SettingsPage (4-Desk Cost Estimator & Configuration Readiness Check)",
       "e.g. google/gemini-2.5-flash",
     ) as HTMLInputElement;
     expect(modelInput.value).toBe("qwen2.5:14b");
+  });
+
+  it("renders the Zero-Key $0.00 Local Proof strip, copies active/detected Ollama .env snippet with emerald fallback confirmation, and exports only default", async () => {
+    mockedPathname = "/settings";
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchLocalLlmRuntime).mockResolvedValue({
+      reachable: true,
+      base_url: "http://127.0.0.1:11434/v1",
+      server_provider: "ollama",
+      server_model: "qwen3.5:9b",
+      llm_max_concurrency: 2,
+      deepseek_disabled: true,
+      models: [
+        { name: "qwen3.5:9b", size_gb: 6.1, family: "qwen3" },
+        { name: "llama3.2:8b", size_gb: 4.7, family: "llama" },
+      ],
+    });
+
+    // Next.js 16 page.tsx contract: strictly export default ONLY
+    const settingsModule = await import("@/app/settings/page");
+    expect(Object.keys(settingsModule)).toEqual(["default"]);
+    const SettingsPage = settingsModule.default;
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const originalExecCommand = Object.getOwnPropertyDescriptor(document, "execCommand");
+    const execCommandMock = vi.fn().mockReturnValue(false);
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      writable: true,
+      value: execCommandMock,
+    });
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const { unmount } = renderWithProviders(<SettingsPage />);
+
+      const probeCard = screen.getByTestId("settings-local-ollama-probe");
+      const llamaChip = await within(probeCard).findByTestId(
+        "settings-ollama-model-llama3.2:8b",
+      );
+
+      const proofStrip = within(probeCard).getByTestId("settings-ollama-proof-strip");
+      expect(proofStrip).toHaveTextContent(
+        "Zero-key $0.00 proof: 91% evidence on 0700.HK (6/6 HK$ claims) · 89% on NVDA (7/7 claims, live SEC filings + 6 macro indicators)",
+      );
+      expect(proofStrip.className).toContain("flex-wrap");
+      expect(proofStrip.className).toContain("min-w-0");
+      expect(proofStrip.className).toContain("max-w-full");
+
+      const copyBtn = within(proofStrip).getByTestId("settings-copy-ollama-env-btn");
+      expect(copyBtn).toHaveTextContent("Copy Local .env");
+
+      vi.useFakeTimers();
+
+      // 1. Copies detected model (qwen3.5:9b) via navigator.clipboard and flips to emerald
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      const expectedQwenSnippet = [
+        "# MarketPulse — Zero-Key $0.00 Local Ollama Setup",
+        "# SEC EDGAR filings & 6-indicator macro fallback work out of the box (no paid keys required)",
+        "LLM_PROVIDER=ollama",
+        "OLLAMA_BASE_URL=http://127.0.0.1:11434/v1",
+        "REASONING_MODEL=qwen3.5:9b",
+        "FAST_MODEL=qwen3.5:9b",
+        "DISABLE_DEEPSEEK=1",
+      ].join("\n");
+
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      expect(writeTextMock).toHaveBeenLastCalledWith(expectedQwenSnippet);
+      expect(copyBtn).toHaveTextContent("✓ Copied .env");
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Confirmation reverts cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Local .env");
+
+      // 2. Selecting another detected model updates the snippet and clipboard rejection
+      //    still falls back to focused-textarea execCommand + emerald confirmation
+      fireEvent.click(llamaChip);
+      writeTextMock.mockRejectedValueOnce(new Error("Clipboard permission denied"));
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      const copiedLlamaSnippet = String(writeTextMock.mock.calls[1]?.[0] ?? "");
+      expect(copiedLlamaSnippet).toContain("LLM_PROVIDER=ollama");
+      expect(copiedLlamaSnippet).toContain("OLLAMA_BASE_URL=http://127.0.0.1:11434/v1");
+      expect(copiedLlamaSnippet).toContain("REASONING_MODEL=llama3.2:8b");
+      expect(copiedLlamaSnippet).toContain("FAST_MODEL=llama3.2:8b");
+      expect(copiedLlamaSnippet).toContain("DISABLE_DEEPSEEK=1");
+      expect(execCommandMock).toHaveBeenCalledWith("copy");
+      expect(copyBtn).toHaveTextContent("✓ Copied .env");
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+      // 3. Unmounting mid-timer cleans up timeout cleanly without React warnings
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      errorSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+      if (originalExecCommand) {
+        Object.defineProperty(document, "execCommand", originalExecCommand);
+      } else {
+        delete (document as { execCommand?: unknown }).execCommand;
+      }
+    }
+  });
+
+  it("falls back to qwen3.5:9b in Copy Local .env when Ollama is offline and no local model is selected", async () => {
+    mockedPathname = "/settings";
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchLocalLlmRuntime).mockResolvedValue({
+      reachable: false,
+      base_url: "http://127.0.0.1:11434/v1",
+      server_provider: "openrouter",
+      server_model: "google/gemma-4-31b-it",
+      llm_max_concurrency: 2,
+      deepseek_disabled: false,
+      models: [],
+    });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: SettingsPage } = await import("@/app/settings/page");
+      renderWithProviders(<SettingsPage />);
+
+      const proofStrip = screen.getByTestId("settings-ollama-proof-strip");
+      const copyBtn = within(proofStrip).getByTestId("settings-copy-ollama-env-btn");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      const copiedSnippet = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(copiedSnippet).toContain("LLM_PROVIDER=ollama");
+      expect(copiedSnippet).toContain("REASONING_MODEL=qwen3.5:9b");
+      expect(copiedSnippet).toContain("FAST_MODEL=qwen3.5:9b");
+      expect(copiedSnippet).toContain("DISABLE_DEEPSEEK=1");
+      expect(copyBtn).toHaveTextContent("✓ Copied .env");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
   });
 });
 

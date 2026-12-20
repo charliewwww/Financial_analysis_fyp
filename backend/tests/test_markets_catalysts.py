@@ -28,9 +28,11 @@ from app.api.routes.markets import (
     clear_inflight_tasks,
     clear_quote_cache,
     clear_regime_cache,
+    clear_sector_cache,
     get_market_fx,
     get_market_quotes,
     get_market_regime,
+    get_market_sectors,
     warm_market_caches_async,
 )
 
@@ -123,6 +125,13 @@ def _reset_quote_cache():
     clear_quote_cache()
     yield
     clear_quote_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_sector_cache():
+    clear_sector_cache()
+    yield
+    clear_sector_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -2230,3 +2239,314 @@ class TestSingleFlightCoalescing:
             assert markets_routes._INFLIGHT_TASKS == {}
         finally:
             release.set()
+
+    @staticmethod
+    def _sample_sector_card(sector: dict) -> dict:
+        constituents = sector.get("constituents", [])
+        leader_ticker = constituents[0] if constituents else sector["instrument"]
+        laggard_ticker = constituents[-1] if constituents else sector["instrument"]
+        return {
+            "id": sector["id"],
+            "name": sector["name"],
+            "instrument": {
+                "ticker": sector["instrument"],
+                "name": sector.get("instrument_name", sector["instrument"]),
+                "price": 225.5,
+                "change_1w_pct": 2.4,
+                "change_1m_pct": 6.1,
+            },
+            "cap_weighted_change_1w_pct": 2.85,
+            "breadth": {
+                "advancers": max(len(constituents) - 2, 1),
+                "decliners": 2 if len(constituents) > 2 else 0,
+                "total": len(constituents),
+            },
+            "constituent_count": len(constituents),
+            "top_movers": [
+                {
+                    "ticker": leader_ticker,
+                    "price": 140.0,
+                    "change_1w_pct": 5.2,
+                    "market_cap": 3_400_000_000_000,
+                }
+            ],
+            "bottom_movers": [
+                {
+                    "ticker": laggard_ticker,
+                    "price": 24.0,
+                    "change_1w_pct": -1.8,
+                    "market_cap": 105_000_000_000,
+                }
+            ],
+        }
+
+    async def test_sectors_coalesces_concurrent_cold_calls_and_isolates_mutations(
+        self, monkeypatch
+    ):
+        loop = asyncio.get_running_loop()
+        call_count = 0
+        started = asyncio.Event()
+        release = threading.Event()
+
+        def _fake_fetch_market_sectors(sector_defs: list[dict]) -> list[dict]:
+            nonlocal call_count
+            call_count += 1
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=2.0)
+            return [self._sample_sector_card(s) for s in sector_defs]
+
+        monkeypatch.setattr(
+            markets_routes, "_fetch_market_sectors", _fake_fetch_market_sectors
+        )
+
+        tasks = [
+            asyncio.create_task(get_market_sectors(market="us")) for _ in range(5)
+        ]
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            assert "sectors:us" in markets_routes._INFLIGHT_TASKS
+            assert call_count == 1
+        finally:
+            release.set()
+
+        results = await asyncio.gather(*tasks)
+
+        assert call_count == 1
+        assert "sectors:us" not in markets_routes._INFLIGHT_TASKS
+        assert "us" in markets_routes._SECTOR_CACHE
+        assert len(results) == 5
+        expected_sector_count = len(markets_routes.MARKETS["us"]["sectors"])
+        for payload in results:
+            assert payload["market"] == {
+                "id": "us",
+                "name": "United States",
+                "currency": "USD",
+            }
+            assert len(payload["sectors"]) == expected_sector_count
+            assert payload == results[0]
+
+        # Mutating one caller's response (including nested instrument, breadth,
+        # top_movers, and bottom_movers) must never leak to siblings or cache.
+        original_name = results[1]["sectors"][0]["name"]
+        original_top_ticker = results[1]["sectors"][0]["top_movers"][0]["ticker"]
+        original_bottom_ticker = results[1]["sectors"][0]["bottom_movers"][0]["ticker"]
+        original_advancers = results[1]["sectors"][0]["breadth"]["advancers"]
+
+        results[0]["sectors"][0]["name"] = "MUTATED"
+        results[0]["sectors"][0]["instrument"]["price"] = -999.0
+        results[0]["sectors"][0]["breadth"]["advancers"] = -1
+        results[0]["sectors"][0]["top_movers"][0]["price"] = -1.0
+        results[0]["sectors"][0]["top_movers"].append({"ticker": "FAKE"})
+        results[0]["sectors"][0]["bottom_movers"][0]["ticker"] = "FAKE"
+        results[0]["sectors"].clear()
+
+        assert len(results[1]["sectors"]) == expected_sector_count
+        assert results[1]["sectors"][0]["name"] == original_name
+        assert results[1]["sectors"][0]["instrument"]["price"] == 225.5
+        assert results[1]["sectors"][0]["breadth"]["advancers"] == original_advancers
+        assert len(results[1]["sectors"][0]["top_movers"]) == 1
+        assert results[1]["sectors"][0]["top_movers"][0]["ticker"] == original_top_ticker
+        assert results[1]["sectors"][0]["top_movers"][0]["price"] == 140.0
+        assert (
+            results[1]["sectors"][0]["bottom_movers"][0]["ticker"]
+            == original_bottom_ticker
+        )
+
+        cached_sectors = markets_routes._SECTOR_CACHE["us"][1]
+        assert len(cached_sectors) == expected_sector_count
+        assert cached_sectors[0]["name"] == original_name
+        assert cached_sectors[0]["instrument"]["price"] == 225.5
+        assert cached_sectors[0]["breadth"]["advancers"] == original_advancers
+        assert len(cached_sectors[0]["top_movers"]) == 1
+        assert cached_sectors[0]["top_movers"][0]["price"] == 140.0
+        assert cached_sectors[0]["bottom_movers"][0]["ticker"] == original_bottom_ticker
+
+        # Subsequent cache hits serve from cache without invoking fetch again,
+        # and also return isolated clones.
+        warm = await get_market_sectors(market="us")
+        assert call_count == 1
+        assert warm == results[1]
+        warm["sectors"][0]["instrument"]["price"] = -777.0
+        warm["sectors"][0]["bottom_movers"].clear()
+        assert markets_routes._SECTOR_CACHE["us"][1][0]["instrument"]["price"] == 225.5
+        assert len(markets_routes._SECTOR_CACHE["us"][1][0]["bottom_movers"]) == 1
+
+    async def test_sectors_separate_markets_run_concurrently_without_blocking_event_loop(
+        self, monkeypatch
+    ):
+        loop = asyncio.get_running_loop()
+        event_loop_thread = threading.current_thread()
+        lock = threading.Lock()
+        seen_ids: list[str] = []
+        worker_threads: set[threading.Thread] = set()
+        us_started = asyncio.Event()
+        hk_started = asyncio.Event()
+        release = threading.Event()
+
+        def _fake_weighted_sector_read(sector: dict) -> dict:
+            with lock:
+                seen_ids.append(sector["id"])
+                worker_threads.add(threading.current_thread())
+            if sector["id"].startswith("hk_"):
+                loop.call_soon_threadsafe(hk_started.set)
+            else:
+                loop.call_soon_threadsafe(us_started.set)
+            release.wait(timeout=2.0)
+            return self._sample_sector_card(sector)
+
+        monkeypatch.setattr(
+            markets_routes, "_weighted_sector_read", _fake_weighted_sector_read
+        )
+
+        us_task = asyncio.create_task(get_market_sectors(market="us"))
+        hk_task = asyncio.create_task(get_market_sectors(market="hk"))
+        loop_ticks = 0
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(us_started.wait(), hk_started.wait()),
+                timeout=2.0,
+            )
+            await asyncio.sleep(0)
+
+            assert "sectors:us" in markets_routes._INFLIGHT_TASKS
+            assert "sectors:hk" in markets_routes._INFLIGHT_TASKS
+            assert (
+                markets_routes._INFLIGHT_TASKS["sectors:us"]
+                is not markets_routes._INFLIGHT_TASKS["sectors:hk"]
+            )
+
+            # Prove the asyncio event loop remains responsive while both
+            # sector worker pools are blocked on Yahoo Finance I/O.
+            for _ in range(3):
+                await asyncio.sleep(0.005)
+                loop_ticks += 1
+            assert loop_ticks == 3
+        finally:
+            release.set()
+
+        us_res, hk_res = await asyncio.gather(us_task, hk_task)
+
+        assert event_loop_thread not in worker_threads
+        assert len(worker_threads) >= 1
+        assert "sectors:us" not in markets_routes._INFLIGHT_TASKS
+        assert "sectors:hk" not in markets_routes._INFLIGHT_TASKS
+        assert set(markets_routes._SECTOR_CACHE.keys()) == {"us", "hk"}
+
+        expected_us_ids = [s["id"] for s in markets_routes.MARKETS["us"]["sectors"]]
+        expected_hk_ids = [s["id"] for s in markets_routes.MARKETS["hk"]["sectors"]]
+        assert us_res["market"]["id"] == "us"
+        assert hk_res["market"]["id"] == "hk"
+        assert [s["id"] for s in us_res["sectors"]] == expected_us_ids
+        assert [s["id"] for s in hk_res["sectors"]] == expected_hk_ids
+        assert sorted(seen_ids) == sorted(expected_us_ids + expected_hk_ids)
+
+        # Verify clear_sector_cache() clears _SECTOR_CACHE and only sectors:* inflight keys
+        dummy_sector_task = asyncio.create_task(asyncio.sleep(10.0))
+        dummy_quote_task = asyncio.create_task(asyncio.sleep(10.0))
+        try:
+            markets_routes._INFLIGHT_TASKS["sectors:us"] = dummy_sector_task
+            markets_routes._INFLIGHT_WAITERS[dummy_sector_task] = 1
+            markets_routes._INFLIGHT_TASKS["quotes:us"] = dummy_quote_task
+            markets_routes._INFLIGHT_WAITERS[dummy_quote_task] = 1
+
+            clear_sector_cache()
+
+            assert markets_routes._SECTOR_CACHE == {}
+            assert "sectors:us" not in markets_routes._INFLIGHT_TASKS
+            assert dummy_sector_task not in markets_routes._INFLIGHT_WAITERS
+            assert markets_routes._INFLIGHT_TASKS.get("quotes:us") is dummy_quote_task
+            assert markets_routes._INFLIGHT_WAITERS.get(dummy_quote_task) == 1
+        finally:
+            dummy_sector_task.cancel()
+            dummy_quote_task.cancel()
+            await asyncio.gather(
+                dummy_sector_task, dummy_quote_task, return_exceptions=True
+            )
+
+    async def test_sectors_exception_cleans_up_inflight_key_for_subsequent_retry(
+        self, monkeypatch
+    ):
+        loop = asyncio.get_running_loop()
+        state = {"calls": 0, "fail": True}
+        started = asyncio.Event()
+        release = threading.Event()
+
+        def _flaky_fetch_market_sectors(sector_defs: list[dict]) -> list[dict]:
+            state["calls"] += 1
+            if state["fail"]:
+                loop.call_soon_threadsafe(started.set)
+                release.wait(timeout=2.0)
+                raise RuntimeError("Yahoo sectors 503")
+            return [self._sample_sector_card(s) for s in sector_defs]
+
+        monkeypatch.setattr(
+            markets_routes, "_fetch_market_sectors", _flaky_fetch_market_sectors
+        )
+
+        tasks = [
+            asyncio.create_task(get_market_sectors(market="us")) for _ in range(3)
+        ]
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            assert "sectors:us" in markets_routes._INFLIGHT_TASKS
+        finally:
+            release.set()
+
+        outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+
+        assert state["calls"] == 1
+        assert all(isinstance(out, RuntimeError) for out in outcomes)
+        assert "sectors:us" not in markets_routes._INFLIGHT_TASKS
+        assert "us" not in markets_routes._SECTOR_CACHE
+
+        # Subsequent retry must succeed cleanly and populate the cache
+        state["fail"] = False
+        recovered = await get_market_sectors(market="us")
+        assert state["calls"] == 2
+        assert recovered["market"]["id"] == "us"
+        assert len(recovered["sectors"]) == len(markets_routes.MARKETS["us"]["sectors"])
+        assert "us" in markets_routes._SECTOR_CACHE
+        assert "sectors:us" not in markets_routes._INFLIGHT_TASKS
+
+        # Follow-up read hits warm cache without calling fetch again
+        warm = await get_market_sectors(market="us")
+        assert state["calls"] == 2
+        assert warm == recovered
+
+    def test_sectors_endpoint_http_cache_hit_and_ttl_expiry(self, client, monkeypatch):
+        calls = 0
+
+        def _fake_fetch_market_sectors(sector_defs: list[dict]) -> list[dict]:
+            nonlocal calls
+            calls += 1
+            return [self._sample_sector_card(s) for s in sector_defs]
+
+        monkeypatch.setattr(
+            markets_routes, "_fetch_market_sectors", _fake_fetch_market_sectors
+        )
+
+        r1 = client.get("/api/v1/markets/sectors?market=us")
+        assert r1.status_code == 200
+        body1 = r1.json()
+        assert body1["market"]["id"] == "us"
+        assert len(body1["sectors"]) == len(markets_routes.MARKETS["us"]["sectors"])
+        assert calls == 1
+
+        # Warm hit within 5-minute TTL serves from cache with zero extra fetches
+        r2 = client.get("/api/v1/markets/sectors?market=us")
+        assert r2.status_code == 200
+        assert r2.json() == body1
+        assert calls == 1
+
+        # Expire cache past _SECTOR_TTL_SECONDS -> triggers fresh fetch
+        cached_ts, cached_list = markets_routes._SECTOR_CACHE["us"]
+        markets_routes._SECTOR_CACHE["us"] = (
+            cached_ts - markets_routes._SECTOR_TTL_SECONDS - 1.0,
+            cached_list,
+        )
+        r3 = client.get("/api/v1/markets/sectors?market=us")
+        assert r3.status_code == 200
+        assert r3.json() == body1
+        assert calls == 2

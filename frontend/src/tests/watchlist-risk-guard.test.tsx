@@ -57,6 +57,7 @@ import { FloatingEvidenceChat } from "@/components/FloatingEvidenceChat";
 import {
   ListBoard,
   clearListCatalystCache,
+  deriveListGapBadge,
   formatListCatalystPill,
 } from "@/components/ListBoard";
 import {
@@ -5432,5 +5433,348 @@ describe("Track 44B — Live Event-Risk Countdown Pills on /list & PortfolioRisk
     expect(
       screen.queryByTestId("allocator-halve-earnings-btn"),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("ListBoard Gap ±3.0% badges & Print Sheet (Track 53B)", () => {
+  it("renders list-gap-badge-* with symmetric 1-decimal ±3.0% threshold (emerald >= +3.0%, crimson <= -3.0%) and omits cleanly on +2.94% or null", async () => {
+    const api = await import("@/lib/api");
+
+    // Symmetric 1-decimal rounding helper checks
+    expect(deriveListGapBadge(2.96)).toEqual({
+      tone: "green",
+      rounded1: 3,
+      title: "Large ≥3% single-session move — verify stop & sizing before market open",
+    });
+    expect(deriveListGapBadge(2.95)?.tone).toBe("green");
+    expect(deriveListGapBadge(-2.95)?.tone).toBe("red");
+    expect(deriveListGapBadge(-2.96)?.rounded1).toBe(-3);
+    expect(deriveListGapBadge(-3.4)?.tone).toBe("red");
+    expect(deriveListGapBadge(2.94)).toBeNull();
+    expect(deriveListGapBadge(-2.94)).toBeNull();
+    expect(deriveListGapBadge(0)).toBeNull();
+    expect(deriveListGapBadge(null)).toBeNull();
+    expect(deriveListGapBadge(Number.NaN)).toBeNull();
+    expect(deriveListGapBadge(Number.POSITIVE_INFINITY)).toBeNull();
+
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 5,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 2.96,
+          change_1w_pct: 4.1,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "TSLA",
+          sectors: ["EV & Autonomy"],
+          price: 248.1,
+          change_1d_pct: -3.4,
+          change_1w_pct: -5.2,
+          volume: 65_000_000,
+          error: null,
+        },
+        {
+          ticker: "AMD",
+          sectors: ["AI & Semiconductors"],
+          price: 162.0,
+          change_1d_pct: -2.96,
+          change_1w_pct: -1.8,
+          volume: 28_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 2.94,
+          change_1w_pct: 3.1,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "AAPL",
+          sectors: ["Consumer Tech"],
+          price: 225.5,
+          change_1d_pct: null,
+          change_1w_pct: null,
+          volume: 30_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    // +2.96% rounds symmetrically to +3.0% -> emerald Gap badge
+    const nvdaBadge = await screen.findByTestId("list-gap-badge-NVDA");
+    expect(nvdaBadge).toHaveTextContent("Gap");
+    expect(nvdaBadge).toHaveAttribute("data-gap-tone", "green");
+    expect(nvdaBadge).toHaveAttribute(
+      "title",
+      "Large ≥3% single-session move — verify stop & sizing before market open",
+    );
+    expect(nvdaBadge.className).toContain("whitespace-nowrap");
+    expect(nvdaBadge.style.backgroundColor).toBe("var(--al-green-bg)");
+    expect(nvdaBadge.style.color).toBe("var(--al-green-fg)");
+    const nvdaRow = nvdaBadge.closest('[data-testid="list-quote-row"]');
+    expect(nvdaRow).not.toBeNull();
+    expect(nvdaRow).toHaveTextContent("+3.0%");
+
+    // -3.4% -> crimson Gap badge
+    const tslaBadge = screen.getByTestId("list-gap-badge-TSLA");
+    expect(tslaBadge).toHaveTextContent("Gap");
+    expect(tslaBadge).toHaveAttribute("data-gap-tone", "red");
+    expect(tslaBadge).toHaveAttribute(
+      "title",
+      "Large ≥3% single-session move — verify stop & sizing before market open",
+    );
+    expect(tslaBadge.className).toContain("whitespace-nowrap");
+    expect(tslaBadge.style.backgroundColor).toBe("var(--al-red-bg)");
+    expect(tslaBadge.style.color).toBe("var(--al-red-fg)");
+    expect(tslaBadge.closest('[data-testid="list-quote-row"]')).toHaveTextContent(
+      "-3.4%",
+    );
+
+    // -2.96% rounds symmetrically to -3.0% -> crimson Gap badge
+    const amdBadge = screen.getByTestId("list-gap-badge-AMD");
+    expect(amdBadge).toHaveTextContent("Gap");
+    expect(amdBadge).toHaveAttribute("data-gap-tone", "red");
+    expect(amdBadge.closest('[data-testid="list-quote-row"]')).toHaveTextContent(
+      "-3.0%",
+    );
+
+    // +2.94% (+2.9%) and null omit Gap badge cleanly
+    expect(screen.queryByTestId("list-gap-badge-MSFT")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("list-gap-badge-AAPL")).not.toBeInTheDocument();
+    const rows = screen.getAllByTestId("list-quote-row");
+    const msftRow = rows.find((el) => el.getAttribute("data-ticker") === "MSFT");
+    expect(msftRow).toHaveTextContent("+2.9%");
+  });
+
+  it("renders Print Sheet button (print:hidden) calling window.print() and <section> list-print-masthead with active market, lens/filter, and visible/covered counts", async () => {
+    const api = await import("@/lib/api");
+
+    const usQuotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 3,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 3.5,
+          change_1w_pct: 5.2,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "LLY",
+          sectors: ["Healthcare"],
+          price: 785.0,
+          change_1d_pct: -1.4,
+          change_1w_pct: -2.1,
+          volume: 4_100_000,
+          error: null,
+        },
+        {
+          ticker: "PLTR",
+          sectors: ["Cloud & Software"],
+          price: 92.5,
+          change_1d_pct: 0.8,
+          change_1w_pct: 1.5,
+          volume: 55_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    const makeCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 5301,
+      ticker: "NVDA",
+      run_id: "run-5301",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      one_line: "Demand remains robust.",
+      key_catalyst: "Blackwell ramp",
+      key_risk: "Supply constraint",
+      confidence: 0.9,
+      signal_type: "supply_chain",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-12-20T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(usQuotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({ id: 5301, ticker: "NVDA", signal: "BULLISH" }),
+        makeCard({ id: 5302, ticker: "LLY", signal: "BEARISH" }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 100,
+    });
+
+    const printSpy = vi
+      .spyOn(window, "print")
+      .mockImplementation(() => {});
+
+    const renderList = () => {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      return render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>
+              <ListBoard />
+            </OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+    };
+
+    try {
+      const view = renderList();
+
+      await screen.findAllByTestId("list-quote-row");
+
+      // Print Sheet button sits cleanly beside Export (.md) with .al-chip-btn & print:hidden
+      const printBtn = screen.getByTestId("list-print-sheet-btn");
+      expect(printBtn).toHaveTextContent("Print Sheet");
+      expect(printBtn.className).toContain("al-chip-btn");
+      expect(printBtn.className).toContain("print:hidden");
+      expect(printBtn.parentElement?.className).toContain("flex-wrap");
+      expect(printBtn.parentElement?.className).toContain("min-w-0");
+      expect(printBtn.parentElement?.className).toContain("max-w-full");
+
+      fireEvent.click(printBtn);
+      expect(printSpy).toHaveBeenCalledTimes(1);
+
+      // Print-Only Institutional Masthead uses <section> (never <header>) with hidden print:block
+      const masthead = screen.getByTestId("list-print-masthead");
+      expect(masthead.tagName).toBe("SECTION");
+      expect(masthead).toHaveClass("hidden", "print:block", "al-print-block");
+      expect(masthead.className).toContain("border-b-2");
+      expect(masthead.className).toContain("border-[var(--al-gold)]");
+      expect(masthead).toHaveTextContent(
+        "MarketPulse · Watchlist & Universe Sheet",
+      );
+      expect(masthead.textContent).toMatch(/\d{4}-\d{2}-\d{2}/);
+      expect(masthead).toHaveTextContent("Market: US Equities");
+      expect(masthead).toHaveTextContent("Lens: All");
+      expect(masthead).toHaveTextContent("Filter: All");
+      expect(masthead).toHaveTextContent("3 of 3 visible · 2 covered");
+
+      // Filtering updates lens, filter, and visible counts live in the print masthead
+      const quickGroup = screen.getByRole("group", {
+        name: /quick desk intuition filters/i,
+      });
+      fireEvent.click(within(quickGroup).getByRole("button", { name: /bullish/i }));
+      const lensGroup = screen.getByRole("group", { name: /investor lens/i });
+      fireEvent.click(within(lensGroup).getByRole("button", { name: /commuter/i }));
+
+      expect(masthead).toHaveTextContent("Lens: Commuter");
+      expect(masthead).toHaveTextContent("Filter: Bullish");
+      expect(masthead).toHaveTextContent("1 of 3 visible · 2 covered");
+
+      // HKEX market reflects Hong Kong (HKEX) label and HK counts
+      view.unmount();
+      window.localStorage.setItem("marketpulse-market", "hk");
+      window.localStorage.removeItem("marketpulse-investor-lens");
+
+      vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+        market: { id: "hk", name: "HK", currency: "HKD" },
+        scanned_at: Math.floor(Date.now() / 1000),
+        count: 2,
+        rows: [
+          {
+            ticker: "0700.HK",
+            sectors: ["HK Tech"],
+            price: 412.6,
+            change_1d_pct: 3.2,
+            change_1w_pct: 4.5,
+            volume: 18_000_000,
+            error: null,
+          },
+          {
+            ticker: "9988.HK",
+            sectors: ["HK Tech"],
+            price: 88.4,
+            change_1d_pct: -0.9,
+            change_1w_pct: 1.2,
+            volume: 24_000_000,
+            error: null,
+          },
+        ],
+      });
+      vi.mocked(api.fetchSignals).mockResolvedValue({
+        items: [makeCard({ id: 5310, ticker: "0700.HK", signal: "BULLISH" })],
+        total: 1,
+        page: 1,
+        page_size: 100,
+      });
+
+      renderList();
+      await screen.findByTestId("list-gap-badge-0700.HK");
+
+      const hkMasthead = screen.getByTestId("list-print-masthead");
+      expect(hkMasthead.tagName).toBe("SECTION");
+      expect(hkMasthead).toHaveTextContent("Market: Hong Kong (HKEX)");
+      expect(hkMasthead).toHaveTextContent("2 of 2 visible · 1 covered");
+    } finally {
+      printSpy.mockRestore();
+    }
   });
 });

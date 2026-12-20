@@ -102,6 +102,15 @@ def clear_inflight_tasks() -> None:
     _INFLIGHT_WAITERS.clear()
 
 
+def clear_sector_cache() -> None:
+    """Clear the cached market sector snapshots (useful in tests)."""
+    _SECTOR_CACHE.clear()
+    for key in [k for k in _INFLIGHT_TASKS if k.startswith("sectors:")]:
+        task = _INFLIGHT_TASKS.pop(key, None)
+        if task is not None:
+            _INFLIGHT_WAITERS.pop(task, None)
+
+
 def clear_quote_cache() -> None:
     """Clear the cached market quote boards (useful in tests)."""
     _QUOTE_CACHE.clear()
@@ -319,6 +328,33 @@ def _weighted_sector_read(sector: dict) -> dict:
     }
 
 
+def _clone_sectors_list(sectors: list[dict]) -> list[dict]:
+    """Return deep-safe copies of sector snapshot cards to prevent cache mutation."""
+    cloned: list[dict] = []
+    for sector in sectors:
+        item = dict(sector)
+        if isinstance(item.get("instrument"), dict):
+            item["instrument"] = dict(item["instrument"])
+        if isinstance(item.get("breadth"), dict):
+            item["breadth"] = dict(item["breadth"])
+        for movers_key in ("top_movers", "bottom_movers"):
+            movers = item.get(movers_key)
+            if isinstance(movers, list):
+                item[movers_key] = [
+                    dict(row) if isinstance(row, dict) else row for row in movers
+                ]
+        cloned.append(item)
+    return cloned
+
+
+def _fetch_market_sectors(sector_defs: list[dict]) -> list[dict]:
+    """Fetch all sector snapshots for a market concurrently in a worker pool."""
+    if not sector_defs:
+        return []
+    with ThreadPoolExecutor(max_workers=min(len(sector_defs) or 1, 4)) as pool:
+        return list(pool.map(_weighted_sector_read, sector_defs))
+
+
 @router.get(
     "/markets/sectors",
     summary="Real sector snapshots for a market",
@@ -331,7 +367,8 @@ def _weighted_sector_read(sector: dict) -> dict:
 async def get_market_sectors(
     market: str = Query("us", description="Market id: 'us' or 'hk'"),
 ) -> dict:
-    market_id = (market or "us").strip().lower()
+    raw_market = market if isinstance(market, str) else getattr(market, "default", "us")
+    market_id = (raw_market or "us").strip().lower()
     market_cfg = get_market(market_id)
     if market_cfg is None:
         market_id = "us"
@@ -340,12 +377,18 @@ async def get_market_sectors(
     cached = _SECTOR_CACHE.get(market_id)
     now = time.time()
     if cached and (now - cached[0]) < _SECTOR_TTL_SECONDS:
-        sectors = cached[1]
+        sectors = _clone_sectors_list(cached[1])
     else:
         sector_defs = market_cfg.get("sectors", [])
-        with ThreadPoolExecutor(max_workers=min(len(sector_defs) or 1, 4)) as pool:
-            sectors = list(pool.map(_weighted_sector_read, sector_defs))
-        _SECTOR_CACHE[market_id] = (now, sectors)
+
+        async def _load() -> list[dict]:
+            fetched = await asyncio.to_thread(_fetch_market_sectors, sector_defs)
+            _SECTOR_CACHE[market_id] = (time.time(), _clone_sectors_list(fetched))
+            return _clone_sectors_list(fetched)
+
+        sectors = _clone_sectors_list(
+            await _run_single_flight(f"sectors:{market_id}", _load)
+        )
 
     return {
         "market": {
