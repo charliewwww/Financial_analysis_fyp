@@ -17,6 +17,7 @@ import {
 import {
   Bell,
   BellRing,
+  Calendar,
   Check,
   ChevronDown,
   Clock,
@@ -779,6 +780,243 @@ const NEWER_RUN_THRESHOLD_MS = 10 * 60 * 1000;
 const SESSION_COMPAT_WINDOW_MS = 6 * 60 * 60 * 1000;
 const SNAPSHOT_COMPAT_SPOT_DRIFT = 0.03;
 const MAX_HYDRATED_BRIEF_TICKERS = 8;
+const MAX_CATALYST_FETCH_TICKERS = 12;
+const MAX_CATALYST_CHIPS = 5;
+const IMMINENT_EARNINGS_DAYS = 14;
+const SOON_DIVIDEND_DAYS = 7;
+const MAX_DIVIDEND_DAYS = 14;
+
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+const commuteCatalystCache = new Map<string, api.MarketCatalystItem>();
+
+/** Clear the in-memory commute catalyst cache (primarily for isolated tests). */
+export function clearCommuteCatalystCache(): void {
+  commuteCatalystCache.clear();
+}
+
+export type CommuteCatalystTone = "imminent" | "dividend_soon" | "neutral";
+
+export interface CommuteCatalystChip {
+  ticker: string;
+  kind: "earnings" | "dividend";
+  tone: CommuteCatalystTone;
+  daysUntil: number;
+  dateIso: string | null;
+  shortDate: string | null;
+  detailText: string;
+  summaryText: string;
+  title: string;
+  href: string;
+}
+
+type CatalystLookupInput =
+  | ReadonlyMap<string, api.MarketCatalystItem>
+  | Readonly<Record<string, api.MarketCatalystItem>>
+  | readonly api.MarketCatalystItem[]
+  | null
+  | undefined;
+
+function formatShortCatalystDate(
+  isoDate: string | null | undefined,
+): string | null {
+  if (!isoDate) return null;
+  const match = isoDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  const monthIdx = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  if (
+    monthIdx < 0 ||
+    monthIdx > 11 ||
+    !Number.isFinite(day) ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+  return `${SHORT_MONTHS[monthIdx]} ${day}`;
+}
+
+function toCatalystMap(
+  input: CatalystLookupInput,
+): Map<string, api.MarketCatalystItem> {
+  const out = new Map<string, api.MarketCatalystItem>();
+  if (!input) return out;
+  if (input instanceof Map) {
+    for (const [key, item] of input.entries()) {
+      const sym = key.trim().toUpperCase();
+      if (sym && item) out.set(sym, item);
+    }
+    return out;
+  }
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      const sym = item?.ticker?.trim().toUpperCase();
+      if (sym) out.set(sym, item);
+    }
+    return out;
+  }
+  for (const [key, item] of Object.entries(input)) {
+    const sym = key.trim().toUpperCase();
+    if (sym && item) out.set(sym, item);
+  }
+  return out;
+}
+
+/**
+ * Pure helper selecting and sorting the nearest upcoming earnings/dividend
+ * event chips for the active commute brief scope.
+ */
+export function buildUpcomingCatalystChips(
+  tickers: readonly string[],
+  catalysts: CatalystLookupInput,
+  maxItems: number = MAX_CATALYST_CHIPS,
+): CommuteCatalystChip[] {
+  const lookup = toCatalystMap(catalysts);
+  if (lookup.size === 0 || tickers.length === 0) return [];
+
+  const seen = new Set<string>();
+  const chips: CommuteCatalystChip[] = [];
+
+  for (const rawTicker of tickers) {
+    const ticker = rawTicker.trim().toUpperCase();
+    if (!ticker || seen.has(ticker)) continue;
+    seen.add(ticker);
+
+    const item = lookup.get(ticker);
+    if (!item) continue;
+
+    const earningsDays =
+      item.earnings_date &&
+      typeof item.days_to_earnings === "number" &&
+      Number.isFinite(item.days_to_earnings) &&
+      item.days_to_earnings >= 0
+        ? Math.round(item.days_to_earnings)
+        : null;
+
+    const dividendDays =
+      typeof item.days_to_dividend === "number" &&
+      Number.isFinite(item.days_to_dividend) &&
+      item.days_to_dividend >= 0 &&
+      item.days_to_dividend <= MAX_DIVIDEND_DAYS
+        ? Math.round(item.days_to_dividend)
+        : null;
+
+    if (earningsDays == null && dividendDays == null) continue;
+
+    let kind: "earnings" | "dividend";
+    let daysUntil: number;
+    let tone: CommuteCatalystTone;
+
+    if (earningsDays != null && earningsDays <= IMMINENT_EARNINGS_DAYS) {
+      kind = "earnings";
+      daysUntil = earningsDays;
+      tone = "imminent";
+    } else if (
+      dividendDays != null &&
+      (earningsDays == null || dividendDays < earningsDays)
+    ) {
+      kind = "dividend";
+      daysUntil = dividendDays;
+      tone = dividendDays <= SOON_DIVIDEND_DAYS ? "dividend_soon" : "neutral";
+    } else if (earningsDays != null) {
+      kind = "earnings";
+      daysUntil = earningsDays;
+      tone = "neutral";
+    } else {
+      continue;
+    }
+
+    const daysLabel = daysUntil === 0 ? "today" : `${daysUntil}d`;
+    const href = `/tickers?ticker=${encodeURIComponent(ticker)}#trade-discipline-planner`;
+
+    if (kind === "earnings") {
+      const dateIso = item.earnings_date?.trim() || null;
+      const shortDate = formatShortCatalystDate(dateIso);
+      const eventPrefix = shortDate ? `Earnings ${shortDate}` : "Earnings";
+      const detailText = `${eventPrefix} · ${daysLabel}`;
+      const summaryText = `${ticker} ${eventPrefix} (${daysLabel})`;
+      const epsSuffix =
+        typeof item.eps_estimate_avg === "number" &&
+        Number.isFinite(item.eps_estimate_avg)
+          ? ` · Est. EPS ${item.eps_estimate_avg.toFixed(2)}`
+          : "";
+      const riskSuffix =
+        daysUntil <= IMMINENT_EARNINGS_DAYS
+          ? " — binary event risk; open Trade Plan"
+          : " — open Trade Plan";
+      const title = `${ticker} ${item.is_earnings_estimate ? "estimated " : ""}earnings on ${dateIso ?? "upcoming date"}${epsSuffix}${riskSuffix}`;
+
+      chips.push({
+        ticker,
+        kind,
+        tone,
+        daysUntil,
+        dateIso,
+        shortDate,
+        detailText,
+        summaryText,
+        title,
+        href,
+      });
+    } else {
+      const dateIso =
+        item.ex_dividend_date?.trim() || item.dividend_date?.trim() || null;
+      const shortDate = formatShortCatalystDate(dateIso);
+      const eventPrefix = shortDate ? `Div ${shortDate}` : "Div";
+      const detailText = `${eventPrefix} · ${daysLabel}`;
+      const summaryText = `${ticker} ${eventPrefix} (${daysLabel})`;
+      const dateNote = item.ex_dividend_date
+        ? `ex-dividend on ${item.ex_dividend_date}`
+        : item.dividend_date
+          ? `dividend on ${item.dividend_date}`
+          : "upcoming dividend";
+      const title = `${ticker} ${dateNote} — open Trade Plan`;
+
+      chips.push({
+        ticker,
+        kind,
+        tone,
+        daysUntil,
+        dateIso,
+        shortDate,
+        detailText,
+        summaryText,
+        title,
+        href,
+      });
+    }
+  }
+
+  const toneRank: Record<CommuteCatalystTone, number> = {
+    imminent: 0,
+    dividend_soon: 1,
+    neutral: 2,
+  };
+
+  chips.sort((a, b) => {
+    if (a.daysUntil !== b.daysUntil) return a.daysUntil - b.daysUntil;
+    if (toneRank[a.tone] !== toneRank[b.tone]) {
+      return toneRank[a.tone] - toneRank[b.tone];
+    }
+    return a.ticker.localeCompare(b.ticker);
+  });
+
+  return chips.slice(0, maxItems);
+}
 
 interface CommuteRowLevelsView {
   currencyPrefix: "$" | "HK$";
@@ -1334,6 +1572,7 @@ export function buildMorningPacketMarkdown(
   marketScope: CommuteMarketScope | MarketId = "combined",
   now?: Date,
   activeMarket?: MarketId,
+  catalysts?: CatalystLookupInput,
 ): string {
   const effectiveDate = now ?? new Date();
   const dateStamp = formatHktDateStamp(effectiveDate);
@@ -1370,6 +1609,16 @@ export function buildMorningPacketMarkdown(
     `**Triage:** ${grouped.action.length} Action / Review · ${grouped.watch.length} Watch Levels · ${grouped.ignore.length} Safe to Ignore`,
   );
   lines.push(metaParts.join(" · "));
+
+  const catalystChips = buildUpcomingCatalystChips(
+    rows.map((row) => row.ticker),
+    catalysts,
+  );
+  if (catalystChips.length > 0) {
+    lines.push(
+      `**Upcoming Catalysts:** ${catalystChips.map((chip) => chip.summaryText).join(" · ")}`,
+    );
+  }
   lines.push("");
 
   let renderedBuckets = 0;
@@ -1522,6 +1771,81 @@ export function CommuteBriefPanel({
         ? allRows
         : allRows.filter((row) => row.market === activeMarket),
     [allRows, marketScope, activeMarket],
+  );
+
+  // Lazily fetch upcoming Earnings & Dividend catalysts for up to 12 scoped tickers
+  // using an in-memory cache and safe guards so offline/unmocked environments never warn.
+  const catalystTickers = useMemo(() => {
+    if (isLoading) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const row of scopedBaseRows) {
+      const sym = row.ticker.trim().toUpperCase();
+      if (!sym || seen.has(sym)) continue;
+      seen.add(sym);
+      out.push(sym);
+      if (out.length >= MAX_CATALYST_FETCH_TICKERS) break;
+    }
+    return out;
+  }, [isLoading, scopedBaseRows]);
+  const catalystTickerKey = catalystTickers.join(",");
+
+  const [catalystsByTicker, setCatalystsByTicker] = useState<
+    Record<string, api.MarketCatalystItem>
+  >(() => Object.fromEntries(commuteCatalystCache.entries()));
+
+  useEffect(() => {
+    if (!catalystTickerKey) return;
+    if (typeof api.fetchMarketCatalysts !== "function") return;
+    const tickers = catalystTickerKey.split(",").filter(Boolean);
+    const missing = tickers.filter(
+      (ticker) => !commuteCatalystCache.has(ticker),
+    );
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    const pending = api.fetchMarketCatalysts(missing);
+    if (!pending || typeof pending.then !== "function") return;
+
+    void pending
+      .then((res) => {
+        if (cancelled || !res || !Array.isArray(res.items)) return;
+        const updates: Record<string, api.MarketCatalystItem> = {};
+        for (const item of res.items) {
+          const sym = item?.ticker?.trim().toUpperCase();
+          if (!sym) continue;
+          commuteCatalystCache.set(sym, item);
+          updates[sym] = item;
+        }
+        if (Object.keys(updates).length > 0) {
+          setCatalystsByTicker((prev) => ({ ...prev, ...updates }));
+        }
+      })
+      .catch(() => {
+        /* non-blocking enhancement: omit catalyst radar cleanly on API error */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [catalystTickerKey]);
+
+  const scopedCatalystMap = useMemo(() => {
+    const map = new Map<string, api.MarketCatalystItem>();
+    for (const ticker of catalystTickers) {
+      const item =
+        catalystsByTicker[ticker] ?? commuteCatalystCache.get(ticker);
+      if (item) map.set(ticker, item);
+    }
+    return map;
+  }, [catalystTickers, catalystsByTicker]);
+
+  const upcomingCatalysts = useMemo(
+    () =>
+      isLoading
+        ? []
+        : buildUpcomingCatalystChips(catalystTickers, scopedCatalystMap),
+    [isLoading, catalystTickers, scopedCatalystMap],
   );
 
   // Lazy lead-card telemetry hydration for Action / Review (first) & Watch Levels rows
@@ -1746,6 +2070,7 @@ export function CommuteBriefPanel({
       marketScope,
       packetDate,
       activeMarket,
+      scopedCatalystMap,
     );
     downloadMarkdownFile(filename, markdown);
     setPacketSaved(true);
@@ -2036,6 +2361,58 @@ export function CommuteBriefPanel({
           ) : null}
         </div>
       </div>
+
+      {/* Compact Upcoming Event Radar (Earnings & Dividends, omitted when 0 events) */}
+      {upcomingCatalysts.length > 0 ? (
+        <div
+          data-testid="commute-catalyst-radar"
+          aria-label="Upcoming earnings and dividend catalysts"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/25 px-4 py-2 sm:px-5"
+        >
+          <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
+            <Calendar className="size-3 shrink-0" aria-hidden="true" />
+            <span>Upcoming Catalysts</span>
+          </span>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+            {upcomingCatalysts.map((chip) => (
+              <Link
+                key={chip.ticker}
+                href={chip.href}
+                data-testid={`commute-catalyst-chip-${chip.ticker}`}
+                data-catalyst-kind={chip.kind}
+                data-catalyst-tone={chip.tone}
+                title={chip.title}
+                className={cn(
+                  "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  chip.tone === "neutral" &&
+                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                )}
+                style={
+                  chip.tone === "imminent"
+                    ? {
+                        borderColor:
+                          "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
+                        backgroundColor: "var(--al-amber-bg)",
+                        color: "var(--al-amber-fg)",
+                      }
+                    : chip.tone === "dividend_soon"
+                      ? {
+                          borderColor:
+                            "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                          backgroundColor:
+                            "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-elevated))",
+                          color: "var(--al-on-surface)",
+                        }
+                      : undefined
+                }
+              >
+                <span className="font-mono font-bold">{chip.ticker}</span>{" "}
+                <span>{chip.detailText}</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {/* Scannable Commute Table (Single-DOM Responsive Tear-Sheet) */}
       <div className="min-w-0 px-4 py-3 sm:px-5">

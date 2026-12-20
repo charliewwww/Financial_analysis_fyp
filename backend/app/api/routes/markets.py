@@ -1,4 +1,4 @@
-"""Markets router — US/HK universes, quick-picks, and real sector reads.
+"""Markets router — US/HK universes, quick-picks, real sector reads, and catalysts.
 
 Endpoints (under /api/v1):
 
@@ -7,6 +7,8 @@ Endpoints (under /api/v1):
                                 a tradable instrument (sector ETF / index)
                                 plus a market-cap weighted breadth aggregate
                                 of the constituent basket.
+    GET /markets/catalysts      Upcoming earnings & dividend event-risk guard
+                                for up to 20 US/HKEX tickers (1-hour cache).
 
 This is read-only market data (no LLM). Results are cached in-process for a
 short TTL because the underlying Yahoo Finance calls are slow.
@@ -15,8 +17,12 @@ short TTL because the underlying Yahoo Finance calls are slow.
 from __future__ import annotations
 
 import asyncio
+import math
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Query
 
@@ -36,6 +42,30 @@ _SECTOR_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _SECTOR_TTL_SECONDS = 300  # 5 minutes
 _QUOTE_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _QUOTE_TTL_SECONDS = 120
+_CATALYSTS_TTL_SECONDS = 3600  # 1 hour per-ticker cache
+_catalyst_cache: dict[str, tuple[float, dict]] = {}
+
+_CATALYST_TICKER_RE = re.compile(r"^[A-Z0-9.\-^]{1,16}$")
+_CATALYST_MAX_TICKERS = 20
+_CALENDAR_KNOWN_KEYS = frozenset(
+    {
+        "Earnings Date",
+        "Is Earnings Date Estimate",
+        "Earnings Average",
+        "Earnings Low",
+        "Earnings High",
+        "Revenue Average",
+        "Revenue Low",
+        "Revenue High",
+        "Ex-Dividend Date",
+        "Dividend Date",
+    }
+)
+
+
+def clear_catalyst_cache() -> None:
+    """Clear the per-ticker catalyst cache (useful in tests)."""
+    _catalyst_cache.clear()
 
 
 def _market_universe(market_cfg: dict) -> list[dict]:
@@ -258,3 +288,310 @@ async def get_market_quotes(
         "count": len(rows),
         "rows": rows,
     }
+
+
+def _is_nullish(value: Any) -> bool:
+    """Return True for None, NaN, pandas NaT/NA without importing pandas."""
+    if value is None:
+        return True
+    if type(value).__name__ in {"NaTType", "NAType"}:
+        return True
+    try:
+        if value != value:
+            return True
+    except Exception:
+        return True
+    return False
+
+
+def _coerce_date(value: Any) -> date | None:
+    """Parse a date/datetime/Timestamp/ISO string/epoch into a pure date."""
+    if _is_nullish(value) or isinstance(value, bool):
+        return None
+    if hasattr(value, "to_pydatetime"):
+        try:
+            value = value.to_pydatetime()
+        except Exception:
+            return None
+    if isinstance(value, datetime):
+        try:
+            return date(value.year, value.month, value.day)
+        except (TypeError, ValueError):
+            return None
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return date.fromisoformat(text)
+        except ValueError:
+            pass
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00")).date()
+        except ValueError:
+            pass
+        if len(text) >= 10:
+            try:
+                return date.fromisoformat(text[:10])
+            except ValueError:
+                return None
+        return None
+    if isinstance(value, (int, float)):
+        if not math.isfinite(value) or value <= 0:
+            return None
+        try:
+            return datetime.fromtimestamp(value, tz=timezone.utc).date()
+        except (OverflowError, OSError, ValueError):
+            return None
+    return None
+
+
+def _pick_calendar_date(raw: Any, today: date) -> date | None:
+    """Pick earliest upcoming date >= today, or first valid date if all past."""
+    if raw is None:
+        return None
+    if isinstance(raw, (list, tuple, set)):
+        candidates = raw
+    elif hasattr(raw, "__iter__") and not isinstance(raw, (str, bytes, dict)):
+        candidates = list(raw)
+    else:
+        candidates = [raw]
+
+    parsed: list[date] = []
+    for item in candidates:
+        dt = _coerce_date(item)
+        if dt is not None:
+            parsed.append(dt)
+    if not parsed:
+        return None
+
+    upcoming = [dt for dt in parsed if dt >= today]
+    if upcoming:
+        return min(upcoming)
+    return parsed[0]
+
+
+def _coerce_finite_float(value: Any, decimals: int | None = None) -> float | None:
+    """Convert value to a finite float (optionally rounded), else None."""
+    if _is_nullish(value) or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return round(num, decimals) if decimals is not None else num
+
+
+def _coerce_bool(value: Any, default: bool = True) -> bool:
+    """Parse boolean flag with a safe default when missing/null."""
+    if _is_nullish(value):
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"false", "0", "no", "f", "n"}:
+            return False
+        if lowered in {"true", "1", "yes", "t", "y"}:
+            return True
+        return default
+    return bool(value)
+
+
+def _dataframe_to_calendar_dict(cal: Any) -> dict | None:
+    """Convert an older yfinance DataFrame calendar into a plain dict."""
+    if getattr(cal, "empty", True):
+        return None
+    index_labels = list(getattr(cal, "index", []))
+    col_labels = list(getattr(cal, "columns", []))
+    result: dict[str, Any] = {}
+
+    if any(str(k) in _CALENDAR_KNOWN_KEYS for k in index_labels):
+        rows = cal.to_dict(orient="index")
+        for key, col_map in rows.items():
+            vals = [v for v in col_map.values() if not _is_nullish(v)]
+            if not vals:
+                continue
+            key_str = str(key)
+            result[key_str] = vals if key_str == "Earnings Date" else vals[0]
+        return result or None
+
+    if any(str(k) in _CALENDAR_KNOWN_KEYS for k in col_labels):
+        cols = cal.to_dict(orient="list")
+        for key, vals_raw in cols.items():
+            vals = [v for v in vals_raw if not _is_nullish(v)]
+            if not vals:
+                continue
+            key_str = str(key)
+            result[key_str] = vals if key_str == "Earnings Date" else vals[0]
+        return result or None
+
+    raw = cal.to_dict()
+    return raw if isinstance(raw, dict) and raw else None
+
+
+def _load_yfinance_calendar(ticker: str) -> dict | None:
+    """Lazily fetch raw yfinance.Ticker(ticker).calendar (never raises)."""
+    try:
+        import yfinance as yf  # lazy import keeps app startup fast
+
+        cal = yf.Ticker(ticker).calendar
+        if cal is None:
+            return None
+        if isinstance(cal, dict):
+            return dict(cal) if cal else None
+        if hasattr(cal, "to_dict") and hasattr(cal, "empty"):
+            return _dataframe_to_calendar_dict(cal)
+        return None
+    except Exception:
+        return None
+
+
+def _normalize_calendar_payload(
+    ticker: str,
+    cal: dict | None,
+    today: date | None = None,
+) -> dict:
+    """Normalize a raw yfinance calendar dict into the Catalyst API item contract."""
+    symbol = (ticker or "").strip().upper()
+    if isinstance(today, datetime):
+        ref_date = today.date()
+    elif today is not None:
+        ref_date = today
+    else:
+        ref_date = datetime.now(timezone.utc).date()
+
+    data = cal if isinstance(cal, dict) else {}
+
+    earnings_dt = _pick_calendar_date(data.get("Earnings Date"), ref_date)
+    earnings_date = earnings_dt.isoformat() if earnings_dt is not None else None
+    days_to_earnings = (
+        (earnings_dt - ref_date).days
+        if earnings_dt is not None and earnings_dt >= ref_date
+        else None
+    )
+
+    is_earnings_estimate = _coerce_bool(
+        data.get("Is Earnings Date Estimate"), default=True
+    )
+    eps_estimate_avg = _coerce_finite_float(data.get("Earnings Average"), decimals=2)
+    eps_estimate_low = _coerce_finite_float(data.get("Earnings Low"), decimals=2)
+    eps_estimate_high = _coerce_finite_float(data.get("Earnings High"), decimals=2)
+    revenue_estimate_avg = _coerce_finite_float(data.get("Revenue Average"))
+
+    ex_div_dt = _pick_calendar_date(data.get("Ex-Dividend Date"), ref_date)
+    div_dt = _pick_calendar_date(data.get("Dividend Date"), ref_date)
+    ex_dividend_date = ex_div_dt.isoformat() if ex_div_dt is not None else None
+    dividend_date = div_dt.isoformat() if div_dt is not None else None
+
+    upcoming_div_deltas = [
+        (dt - ref_date).days
+        for dt in (ex_div_dt, div_dt)
+        if dt is not None and dt >= ref_date
+    ]
+    days_to_dividend = min(upcoming_div_deltas) if upcoming_div_deltas else None
+
+    if days_to_earnings is not None and 0 <= days_to_earnings <= 7:
+        event_risk_level = "imminent"
+    elif days_to_earnings is not None and 8 <= days_to_earnings <= 21:
+        event_risk_level = "approaching"
+    elif days_to_dividend is not None and 0 <= days_to_dividend <= 7:
+        event_risk_level = "dividend_soon"
+    else:
+        event_risk_level = "clear"
+
+    return {
+        "ticker": symbol,
+        "earnings_date": earnings_date,
+        "days_to_earnings": days_to_earnings,
+        "is_earnings_estimate": is_earnings_estimate,
+        "eps_estimate_avg": eps_estimate_avg,
+        "eps_estimate_low": eps_estimate_low,
+        "eps_estimate_high": eps_estimate_high,
+        "revenue_estimate_avg": revenue_estimate_avg,
+        "ex_dividend_date": ex_dividend_date,
+        "dividend_date": dividend_date,
+        "days_to_dividend": days_to_dividend,
+        "event_risk_level": event_risk_level,
+    }
+
+
+def _parse_catalyst_tickers(raw: str) -> list[str]:
+    """Deduplicate, uppercase, validate, and cap comma-separated ticker symbols."""
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for token in (raw or "").split(","):
+        sym = token.strip().upper()
+        if not sym or sym in seen or not _CATALYST_TICKER_RE.match(sym):
+            continue
+        seen.add(sym)
+        cleaned.append(sym)
+        if len(cleaned) >= _CATALYST_MAX_TICKERS:
+            break
+    return cleaned
+
+
+def _fetch_catalysts_batch(
+    tickers: list[str],
+    today: date,
+) -> list[tuple[str, dict, bool]]:
+    """Fetch and normalize calendar payloads for uncached tickers concurrently."""
+    if not tickers:
+        return []
+
+    def _fetch_one(sym: str) -> tuple[str, dict, bool]:
+        try:
+            cal = _load_yfinance_calendar(sym)
+            return sym, _normalize_calendar_payload(sym, cal, today=today), True
+        except Exception:
+            return sym, _normalize_calendar_payload(sym, None, today=today), False
+
+    workers = min(6, len(tickers))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(_fetch_one, tickers))
+
+
+@router.get(
+    "/markets/catalysts",
+    summary="Upcoming earnings & dividend event-risk catalysts",
+    description=(
+        "Returns upcoming earnings dates, EPS & revenue consensus estimates, "
+        "ex-dividend / dividend dates, and an event-risk level for up to 20 "
+        "US or HKEX tickers. Cached per-ticker for 1 hour."
+    ),
+)
+async def get_market_catalysts(
+    tickers: str = Query("", description="Comma-separated ticker symbols (max 20)"),
+) -> dict:
+    requested = _parse_catalyst_tickers(tickers)
+    now_dt = datetime.now(timezone.utc)
+    as_of = now_dt.isoformat()
+    if not requested:
+        return {"as_of": as_of, "items": []}
+
+    now_ts = time.time()
+    today = now_dt.date()
+
+    resolved: dict[str, dict] = {}
+    missing: list[str] = []
+    for sym in requested:
+        cached = _catalyst_cache.get(sym)
+        if cached and (now_ts - cached[0]) < _CATALYSTS_TTL_SECONDS:
+            resolved[sym] = dict(cached[1])
+        else:
+            missing.append(sym)
+
+    if missing:
+        fetched = await asyncio.to_thread(_fetch_catalysts_batch, missing, today)
+        store_ts = time.time()
+        for sym, item, cacheable in fetched:
+            resolved[sym] = item
+            if cacheable:
+                _catalyst_cache[sym] = (store_ts, dict(item))
+
+    items = [resolved[sym] for sym in requested]
+    return {"as_of": as_of, "items": items}

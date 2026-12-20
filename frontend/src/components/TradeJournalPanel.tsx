@@ -1,0 +1,780 @@
+"use client";
+
+import Link from "next/link";
+import * as React from "react";
+import { useMemo, useState } from "react";
+import {
+  ArrowUpRight,
+  BookOpen,
+  Compass,
+  Download,
+  Trash2,
+  X,
+} from "lucide-react";
+
+import { Pill, type PillVariant } from "@/components/primitives";
+import {
+  buildTradeJournalCsv,
+  clearTradeJournal,
+  computeJournalDisciplineStats,
+  removeTradeJournalEntry,
+  updateTradeJournalStatus,
+  useTradeJournal,
+  type TradeJournalEntry,
+  type TradeJournalStatus,
+} from "@/lib/trade-journal-store";
+import { cn } from "@/lib/utils";
+
+type JournalFilter = "all" | "active" | "closed" | "skipped";
+
+const STATUS_OPTIONS: ReadonlyArray<{
+  value: TradeJournalStatus;
+  label: string;
+}> = [
+  { value: "planned", label: "Planned" },
+  { value: "open", label: "Open" },
+  { value: "hit_target", label: "Hit Target" },
+  { value: "stopped", label: "Stopped" },
+  { value: "skipped", label: "Skipped" },
+];
+
+function fmtPrice(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0.00`;
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtCash(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  const abs = Math.round((Math.abs(value) + Number.EPSILON) * 100) / 100;
+  const hasCents = Math.abs(abs - Math.round(abs)) >= 0.005;
+  return `${prefix}${abs.toLocaleString("en-US", {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtRiskPct(value: number): string {
+  if (!Number.isFinite(value)) return "0.0";
+  if (Math.abs(value * 10 - Math.round(value * 10)) >= 0.01) {
+    return value.toFixed(2);
+  }
+  return value.toFixed(1);
+}
+
+function fmtPct(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+function fmtLoggedDate(iso: string): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function formatSizeLabel(entry: TradeJournalEntry): string {
+  if (entry.lotSize != null && entry.lots != null) {
+    const lotWord = entry.lots === 1 ? "lot" : "lots";
+    return `${entry.shares.toLocaleString("en-US")} sh (${entry.lots.toLocaleString("en-US")} ${lotWord})`;
+  }
+  return `${entry.shares.toLocaleString("en-US")} ${entry.shares === 1 ? "share" : "shares"}`;
+}
+
+function stancePillVariant(stance: string): PillVariant {
+  const norm = stance.trim().toUpperCase();
+  if (norm === "BULLISH") return "green";
+  if (norm === "BEARISH") return "red";
+  if (norm === "MIXED" || norm === "NEUTRAL") return "amber";
+  return "gray";
+}
+
+function statusSelectStyle(status: TradeJournalStatus): React.CSSProperties {
+  if (status === "hit_target") {
+    return {
+      backgroundColor: "var(--al-green-bg)",
+      color: "var(--al-green-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+    };
+  }
+  if (status === "stopped") {
+    return {
+      backgroundColor: "var(--al-red-bg)",
+      color: "var(--al-red-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
+    };
+  }
+  if (status === "open") {
+    return {
+      backgroundColor:
+        "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-card))",
+      color: "var(--al-gold)",
+      borderColor: "color-mix(in srgb, var(--al-gold) 42%, transparent)",
+    };
+  }
+  if (status === "skipped") {
+    return {
+      backgroundColor: "var(--al-surface-card)",
+      color: "var(--al-on-surface-muted)",
+      borderColor: "var(--al-outline)",
+    };
+  }
+  return {
+    backgroundColor: "var(--al-surface-card)",
+    color: "var(--al-on-surface)",
+    borderColor: "var(--al-outline)",
+  };
+}
+
+function matchesFilter(
+  entry: TradeJournalEntry,
+  filter: JournalFilter,
+): boolean {
+  if (filter === "all") return true;
+  if (filter === "active") {
+    return entry.status === "planned" || entry.status === "open";
+  }
+  if (filter === "closed") {
+    return entry.status === "hit_target" || entry.status === "stopped";
+  }
+  return entry.status === "skipped";
+}
+
+function triggerCsvDownload(csv: string, filename: string): void {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+    return;
+  }
+  const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => {
+    if (typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+  }, 1000);
+}
+
+export function TradeJournalPanel() {
+  const entries = useTradeJournal();
+  const [filter, setFilter] = useState<JournalFilter>("all");
+
+  const stats = useMemo(
+    () => computeJournalDisciplineStats(entries),
+    [entries],
+  );
+
+  const counts = useMemo(() => {
+    let active = 0;
+    let closed = 0;
+    let skipped = 0;
+    let hitTarget = 0;
+    for (const entry of entries) {
+      if (entry.status === "planned" || entry.status === "open") {
+        active += 1;
+      } else if (entry.status === "hit_target") {
+        closed += 1;
+        hitTarget += 1;
+      } else if (entry.status === "stopped") {
+        closed += 1;
+      } else if (entry.status === "skipped") {
+        skipped += 1;
+      }
+    }
+    return { all: entries.length, active, closed, skipped, hitTarget };
+  }, [entries]);
+
+  const filteredEntries = useMemo(
+    () => entries.filter((entry) => matchesFilter(entry, filter)),
+    [entries, filter],
+  );
+
+  function handleExportCsv() {
+    if (entries.length === 0) return;
+    const csv = buildTradeJournalCsv(entries);
+    const stamp = new Date().toISOString().slice(0, 10);
+    triggerCsvDownload(csv, `marketpulse-trade-journal-${stamp}.csv`);
+  }
+
+  function handleStatusChange(id: string, value: string) {
+    updateTradeJournalStatus(id, value as TradeJournalStatus);
+  }
+
+  const filterOptions: ReadonlyArray<{
+    id: JournalFilter;
+    label: string;
+    count: number;
+  }> = [
+    { id: "all", label: "All", count: counts.all },
+    { id: "active", label: "Active (Planned/Open)", count: counts.active },
+    { id: "closed", label: "Closed", count: counts.closed },
+    { id: "skipped", label: "Skipped", count: counts.skipped },
+  ];
+
+  return (
+    <section
+      id="trade-journal"
+      data-testid="trade-journal-panel"
+      aria-label="Personal Trade Plan Journal"
+      className="al-glass scroll-mt-24 min-w-0 max-w-full overflow-hidden p-5 sm:p-6 space-y-4"
+    >
+      {/* Header Toolbar */}
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <BookOpen
+            className="mt-0.5 size-4 shrink-0"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden="true"
+          />
+          <div className="min-w-0">
+            <div className="al-eyebrow">Trade discipline ledger</div>
+            <h2 className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]">
+              Personal Trade Plan Journal
+            </h2>
+            <p
+              className="mt-0.5 text-xs"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Track planned entries, hard stops, R:R discipline, and closed outcomes.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="journal-export-csv-btn"
+            onClick={handleExportCsv}
+            disabled={entries.length === 0}
+            className={cn(
+              "al-chip-btn px-3 py-1.5 text-xs font-semibold",
+              entries.length === 0 && "cursor-not-allowed opacity-45",
+            )}
+          >
+            <Download className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Export CSV</span>
+          </button>
+          <button
+            type="button"
+            data-testid="journal-clear-btn"
+            onClick={clearTradeJournal}
+            disabled={entries.length === 0}
+            className={cn(
+              "al-chip-btn px-3 py-1.5 text-xs font-semibold",
+              entries.length === 0 && "cursor-not-allowed opacity-45",
+            )}
+          >
+            <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Clear</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 4-Tile Plan Discipline KPI Strip */}
+      <div
+        data-testid="journal-kpi-strip"
+        className="grid min-w-0 grid-cols-2 gap-2.5 lg:grid-cols-4"
+      >
+        <div
+          data-testid="journal-kpi-total"
+          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+        >
+          <div className="al-eyebrow truncate">Logged Plans</div>
+          <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+            {stats.total}
+          </div>
+          <div
+            className="mt-0.5 truncate text-[11px] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {stats.openCount} active · {stats.closedCount} closed
+          </div>
+        </div>
+
+        <div
+          data-testid="journal-kpi-stop-pct"
+          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+        >
+          <div className="al-eyebrow truncate">Defined Stop %</div>
+          <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+            {stats.withDefinedStopPct != null
+              ? `${fmtPct(stats.withDefinedStopPct)}%`
+              : "—"}
+          </div>
+          <div
+            className="mt-0.5 truncate text-[11px] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {stats.avgRiskPct != null
+              ? `Avg ${fmtRiskPct(stats.avgRiskPct)}% risk / trade`
+              : "Hard-stop check"}
+          </div>
+        </div>
+
+        <div
+          data-testid="journal-kpi-avg-rr"
+          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+        >
+          <div className="al-eyebrow truncate">Avg Planned R:R</div>
+          <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+            {stats.avgPlannedRr != null ? `${stats.avgPlannedRr.toFixed(1)}:1` : "—"}
+          </div>
+          <div
+            className="mt-0.5 truncate text-[11px]"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Base target asymmetry
+          </div>
+        </div>
+
+        <div
+          data-testid="journal-kpi-win-rate"
+          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+        >
+          <div className="al-eyebrow truncate">Closed Win Rate</div>
+          <div
+            className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums"
+            style={{
+              color:
+                stats.winRatePct == null
+                  ? "var(--al-on-surface)"
+                  : stats.winRatePct >= 50
+                    ? "var(--al-green-fg)"
+                    : "var(--al-red-fg)",
+            }}
+          >
+            {stats.winRatePct != null ? `${fmtPct(stats.winRatePct)}%` : "—"}
+          </div>
+          <div
+            className="mt-0.5 truncate text-[11px] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {stats.closedCount > 0
+              ? `${counts.hitTarget}/${stats.closedCount} hit target`
+              : "Mark closed outcomes"}
+          </div>
+        </div>
+      </div>
+
+      {/* Filter Pills */}
+      <div
+        role="group"
+        aria-label="Filter trade journal"
+        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+      >
+        {filterOptions.map((opt) => {
+          const active = filter === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              data-testid={`journal-filter-${opt.id}`}
+              aria-pressed={active}
+              data-active={active ? "true" : "false"}
+              onClick={() => setFilter(opt.id)}
+              className="al-chip-btn px-3 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              <span>{opt.label}</span>
+              <span className="font-mono text-[11px] opacity-75">
+                {opt.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Empty State vs Ledger */}
+      {entries.length === 0 ? (
+        <div
+          data-testid="journal-empty-state"
+          className="flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed p-4 sm:flex-row sm:items-center"
+          style={{ borderColor: "var(--al-outline)" }}
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-sm font-semibold text-[var(--al-on-surface)]">
+              No trade plans logged yet
+            </p>
+            <p
+              className="text-xs"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Size a setup on /tickers and click Log to Journal to track stops, R:R, and outcomes.
+            </p>
+          </div>
+          <Link
+            href="/tickers"
+            className="al-gold-gradient inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
+            style={{ color: "var(--al-gold-on)" }}
+          >
+            <Compass className="size-3.5" aria-hidden="true" />
+            Open Trade Sizer →
+          </Link>
+        </div>
+      ) : filteredEntries.length === 0 ? (
+        <div
+          data-testid="journal-filter-empty"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed px-4 py-3 text-xs"
+          style={{
+            borderColor: "var(--al-outline)",
+            color: "var(--al-on-surface-muted)",
+          }}
+        >
+          <span>No plans match this filter yet.</span>
+          <button
+            type="button"
+            onClick={() => setFilter("all")}
+            className="font-semibold hover:underline"
+            style={{ color: "var(--al-gold)" }}
+          >
+            Show all ({entries.length})
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* Mobile Stacked Cards (< md, 0px overflow at 390x844) */}
+          <div
+            data-testid="journal-mobile-cards"
+            className="space-y-2.5 md:hidden"
+          >
+            {filteredEntries.map((entry) => (
+              <article
+                key={entry.id}
+                data-testid={`journal-mobile-card-${entry.id}`}
+                className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 p-3.5 space-y-2.5"
+              >
+                <div className="flex min-w-0 items-start justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <Link
+                      href={`/tickers?ticker=${encodeURIComponent(entry.ticker)}#trade-discipline-planner`}
+                      className="inline-flex items-center gap-1 font-mono text-sm font-bold tracking-tight text-[var(--al-on-surface)] hover:underline"
+                    >
+                      <span>{entry.ticker}</span>
+                      <ArrowUpRight
+                        className="size-3.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                    </Link>
+                    <Pill
+                      variant={entry.direction === "LONG" ? "green" : "red"}
+                      className="text-[10px]"
+                    >
+                      {entry.direction}
+                    </Pill>
+                    <Pill
+                      variant={stancePillVariant(entry.stance)}
+                      className="text-[10px]"
+                    >
+                      {entry.stance}
+                    </Pill>
+                    <span
+                      className="text-[11px] tabular-nums"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {fmtLoggedDate(entry.createdAt)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`journal-mobile-remove-btn-${entry.id}`}
+                    aria-label={`Remove ${entry.ticker} plan`}
+                    onClick={() => removeTradeJournalEntry(entry.id)}
+                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:text-[var(--al-on-surface)]"
+                  >
+                    <X className="size-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
+                  <span className="font-semibold text-[var(--al-on-surface)]">
+                    {formatSizeLabel(entry)} ·{" "}
+                    {fmtCash(entry.notional, entry.currencyPrefix)}
+                  </span>
+                  <span
+                    className="font-bold"
+                    style={{ color: "var(--al-red-fg)" }}
+                  >
+                    -{fmtCash(entry.riskAmount, entry.currencyPrefix)} ·{" "}
+                    {fmtRiskPct(entry.riskPct)}%
+                  </span>
+                </div>
+
+                <div className="grid min-w-0 grid-cols-3 gap-1.5 rounded-lg border border-[var(--al-outline)]/75 bg-[var(--al-surface-card)]/70 px-2.5 py-2 font-mono text-[11px] tabular-nums">
+                  <div className="min-w-0">
+                    <div
+                      className="text-[10px] uppercase"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Entry
+                    </div>
+                    <div className="truncate font-bold text-[var(--al-on-surface)]">
+                      {fmtPrice(entry.entryPrice, entry.currencyPrefix)}
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div
+                      className="text-[10px] uppercase"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Stop
+                    </div>
+                    <div
+                      className="truncate font-bold"
+                      style={{ color: "var(--al-red-fg)" }}
+                    >
+                      {fmtPrice(entry.stopPrice, entry.currencyPrefix)}
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div
+                      className="text-[10px] uppercase"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Target
+                    </div>
+                    <div
+                      className="truncate font-bold"
+                      style={{ color: "var(--al-green-fg)" }}
+                    >
+                      {entry.targetPrice != null
+                        ? fmtPrice(entry.targetPrice, entry.currencyPrefix)
+                        : "—"}
+                    </div>
+                  </div>
+                </div>
+
+                {entry.note ? (
+                  <p
+                    title={entry.note}
+                    className="min-w-0 truncate text-[11px]"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {entry.note}
+                  </p>
+                ) : null}
+
+                <div className="flex min-w-0 items-center justify-between gap-2 pt-0.5">
+                  <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                    {entry.plannedRr != null
+                      ? `Planned ${entry.plannedRr.toFixed(1)}:1 R`
+                      : "Planned R:R —"}
+                  </span>
+                  <select
+                    data-testid={`journal-mobile-status-select-${entry.id}`}
+                    aria-label={`Mobile status for ${entry.ticker}`}
+                    value={entry.status}
+                    onChange={(event) =>
+                      handleStatusChange(entry.id, event.target.value)
+                    }
+                    style={statusSelectStyle(entry.status)}
+                    className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
+                  >
+                    {STATUS_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </article>
+            ))}
+          </div>
+
+          {/* Desktop Institutional Table (>= md) */}
+          <div
+            data-testid="journal-desktop-table"
+            className="hidden overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 md:block"
+          >
+            <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+              <thead>
+                <tr
+                  className="border-b text-[11px] uppercase tracking-wider"
+                  style={{
+                    borderColor: "var(--al-outline)",
+                    color: "var(--al-on-surface-muted)",
+                  }}
+                >
+                  <th className="px-4 py-2.5 font-semibold">Ticker</th>
+                  <th className="px-3 py-2.5 font-semibold">Setup</th>
+                  <th className="px-3 py-2.5 font-semibold">Levels</th>
+                  <th className="px-3 py-2.5 font-semibold">Risk</th>
+                  <th className="px-3 py-2.5 font-semibold">Status</th>
+                  <th className="px-3 py-2.5 text-right font-semibold">
+                    <span className="sr-only">Remove</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody
+                className="divide-y"
+                style={{ borderColor: "var(--al-outline)" }}
+              >
+                {filteredEntries.map((entry) => (
+                  <tr
+                    key={entry.id}
+                    data-testid={`journal-row-${entry.id}`}
+                    className="align-middle transition-colors hover:bg-[var(--al-surface-card)]/55"
+                  >
+                    {/* Ticker */}
+                    <td className="px-4 py-3">
+                      <div className="flex flex-col gap-1">
+                        <Link
+                          href={`/tickers?ticker=${encodeURIComponent(entry.ticker)}#trade-discipline-planner`}
+                          className="group inline-flex w-fit items-center gap-1 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] hover:underline"
+                        >
+                          <span>{entry.ticker}</span>
+                          <ArrowUpRight
+                            className="size-3 shrink-0 opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden="true"
+                          />
+                        </Link>
+                        <div className="flex items-center gap-1.5">
+                          <Pill
+                            variant={stancePillVariant(entry.stance)}
+                            className="text-[10px]"
+                          >
+                            {entry.stance}
+                          </Pill>
+                          <span
+                            className="text-[10px] tabular-nums"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            {fmtLoggedDate(entry.createdAt)}
+                          </span>
+                        </div>
+                      </div>
+                    </td>
+
+                    {/* Setup */}
+                    <td className="px-3 py-3">
+                      <div className="flex flex-col gap-0.5">
+                        <div className="flex items-center gap-1.5 font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
+                          <Pill
+                            variant={entry.direction === "LONG" ? "green" : "red"}
+                            className="text-[10px]"
+                          >
+                            {entry.direction}
+                          </Pill>
+                          <span>{formatSizeLabel(entry)}</span>
+                        </div>
+                        <div
+                          className="font-mono text-[11px] tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {fmtCash(entry.notional, entry.currencyPrefix)}
+                        </div>
+                        {entry.note ? (
+                          <div
+                            title={entry.note}
+                            className="max-w-[210px] truncate text-[11px]"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            {entry.note}
+                          </div>
+                        ) : null}
+                      </div>
+                    </td>
+
+                    {/* Levels */}
+                    <td className="px-3 py-3 font-mono tabular-nums">
+                      <div className="flex flex-col gap-0.5">
+                        <div className="text-[11px] text-[var(--al-on-surface)]">
+                          <span style={{ color: "var(--al-on-surface-muted)" }}>
+                            E{" "}
+                          </span>
+                          <span className="font-bold">
+                            {fmtPrice(entry.entryPrice, entry.currencyPrefix)}
+                          </span>
+                          <span style={{ color: "var(--al-on-surface-muted)" }}>
+                            {" · "}S{" "}
+                          </span>
+                          <span
+                            className="font-bold"
+                            style={{ color: "var(--al-red-fg)" }}
+                          >
+                            {fmtPrice(entry.stopPrice, entry.currencyPrefix)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px]">
+                          <span style={{ color: "var(--al-on-surface-muted)" }}>
+                            T{" "}
+                          </span>
+                          <span
+                            className="font-bold"
+                            style={{ color: "var(--al-green-fg)" }}
+                          >
+                            {entry.targetPrice != null
+                              ? fmtPrice(entry.targetPrice, entry.currencyPrefix)
+                              : "—"}
+                          </span>
+                          {entry.plannedRr != null ? (
+                            <Pill variant="gold" className="text-[10px]">
+                              {entry.plannedRr.toFixed(1)}:1 R
+                            </Pill>
+                          ) : null}
+                        </div>
+                      </div>
+                    </td>
+
+                    {/* Risk */}
+                    <td className="px-3 py-3 font-mono font-bold tabular-nums">
+                      <span style={{ color: "var(--al-red-fg)" }}>
+                        -{fmtCash(entry.riskAmount, entry.currencyPrefix)} ·{" "}
+                        {fmtRiskPct(entry.riskPct)}%
+                      </span>
+                    </td>
+
+                    {/* Status */}
+                    <td className="px-3 py-3">
+                      <select
+                        data-testid={`journal-status-select-${entry.id}`}
+                        aria-label={`Status for ${entry.ticker}`}
+                        value={entry.status}
+                        onChange={(event) =>
+                          handleStatusChange(entry.id, event.target.value)
+                        }
+                        style={statusSelectStyle(entry.status)}
+                        className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
+                      >
+                        {STATUS_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+
+                    {/* Remove */}
+                    <td className="px-3 py-3 text-right">
+                      <button
+                        type="button"
+                        data-testid={`journal-remove-btn-${entry.id}`}
+                        aria-label={`Remove ${entry.ticker} journal entry`}
+                        onClick={() => removeTradeJournalEntry(entry.id)}
+                        className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:text-[var(--al-on-surface)]"
+                      >
+                        <X className="size-3.5" aria-hidden="true" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

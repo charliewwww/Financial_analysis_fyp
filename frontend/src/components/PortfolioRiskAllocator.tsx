@@ -14,6 +14,7 @@ import {
   Bell,
   BellRing,
   Calculator,
+  Calendar,
   Copy,
   LoaderCircle,
   ShieldCheck,
@@ -219,11 +220,43 @@ interface ParsedTradeSizerPrefs {
 }
 
 const allocatorCardCache = new Map<string, SignalCard>();
+const allocatorCatalystCache = new Map<string, api.MarketCatalystItem>();
+const IMMINENT_EARNINGS_DAYS = 14;
 let memoryRiskPct: AllocatorRiskPct = DEFAULT_RISK_PCT;
 
-/** Clear the in-memory lead-card hydration cache (primarily for isolated tests). */
+/** Clear the in-memory lead-card & catalyst hydration caches (primarily for isolated tests). */
 export function clearPortfolioAllocatorCache(): void {
   allocatorCardCache.clear();
+  allocatorCatalystCache.clear();
+}
+
+interface ImminentEarningsInfo {
+  days: number;
+  label: string;
+  title: string;
+}
+
+function getImminentEarningsInfo(
+  row: AllocatedPositionRow,
+  catalyst: api.MarketCatalystItem | undefined,
+): ImminentEarningsInfo | null {
+  if (row.status !== "sized" || !catalyst) return null;
+  const rawDays = catalyst.days_to_earnings;
+  if (
+    typeof rawDays !== "number" ||
+    !Number.isFinite(rawDays) ||
+    rawDays < 0 ||
+    rawDays > IMMINENT_EARNINGS_DAYS
+  ) {
+    return null;
+  }
+  const days = Math.round(rawDays);
+  const label = days === 0 ? "Earnings today" : `Earnings in ${days}d`;
+  const dateText = catalyst.earnings_date?.trim();
+  const title = dateText
+    ? `Earnings on ${dateText} — consider smaller size for overnight gap risk`
+    : "Earnings within 14d — consider smaller size for overnight gap risk";
+  return { days, label, title };
 }
 
 function round2(value: number): number {
@@ -1632,6 +1665,9 @@ export function PortfolioRiskAllocator({
   const [hydratedByKey, setHydratedByKey] = useState<
     Record<string, SignalCard | null>
   >({});
+  const [catalystsByTicker, setCatalystsByTicker] = useState<
+    Record<string, api.MarketCatalystItem>
+  >(() => Object.fromEntries(allocatorCatalystCache.entries()));
   const [copiedTicket, setCopiedTicket] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [armStopsStatus, setArmStopsStatus] = useState<string | null>(null);
@@ -1774,6 +1810,49 @@ export function PortfolioRiskAllocator({
     };
   }, [pendingHydrationTargets]);
 
+  // Lazily fetch upcoming earnings catalysts for active allocator candidates
+  // (guarded, cached in-memory, and cancelled cleanly on unmount).
+  const catalystTickerKey = useMemo(
+    () => activeCandidates.map((row) => row.ticker).filter(Boolean).join(","),
+    [activeCandidates],
+  );
+
+  useEffect(() => {
+    if (!catalystTickerKey) return;
+    if (typeof api.fetchMarketCatalysts !== "function") return;
+    const tickers = catalystTickerKey.split(",").filter(Boolean);
+    const missing = tickers.filter(
+      (ticker) => !allocatorCatalystCache.has(ticker),
+    );
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    const pending = api.fetchMarketCatalysts(missing);
+    if (!pending || typeof pending.then !== "function") return;
+
+    void pending
+      .then((res) => {
+        if (cancelled || !res || !Array.isArray(res.items)) return;
+        const updates: Record<string, api.MarketCatalystItem> = {};
+        for (const item of res.items) {
+          const sym = normalizeTicker(item?.ticker ?? "");
+          if (!sym) continue;
+          allocatorCatalystCache.set(sym, item);
+          updates[sym] = item;
+        }
+        if (Object.keys(updates).length > 0) {
+          setCatalystsByTicker((prev) => ({ ...prev, ...updates }));
+        }
+      })
+      .catch(() => {
+        /* non-blocking enhancement: omit earnings badges if catalyst endpoint is unavailable */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [catalystTickerKey]);
+
   const allocation = useMemo(() => {
     const candidateInputs: AllocationCandidateInput[] = activeCandidates.map(
       (row) => {
@@ -1820,6 +1899,20 @@ export function PortfolioRiskAllocator({
     () => computePortfolioStressMetrics(allocation, gapShockPct),
     [allocation, gapShockPct],
   );
+
+  const imminentEarningsByTicker = useMemo(() => {
+    const map = new Map<string, ImminentEarningsInfo>();
+    for (const row of allocation.rows) {
+      const catalyst =
+        catalystsByTicker[row.ticker] ?? allocatorCatalystCache.get(row.ticker);
+      const info = getImminentEarningsInfo(row, catalyst);
+      if (info) {
+        map.set(row.ticker, info);
+      }
+    }
+    return map;
+  }, [allocation.rows, catalystsByTicker]);
+  const imminentEarningsCount = imminentEarningsByTicker.size;
 
   const eligibleStopRows = useMemo(
     () =>
@@ -2007,6 +2100,28 @@ export function PortfolioRiskAllocator({
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {imminentEarningsCount > 0 ? (
+            <span
+              data-testid="allocator-earnings-summary-badge"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums"
+              style={{
+                borderColor:
+                  "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
+                backgroundColor: "var(--al-amber-bg)",
+                color: "var(--al-amber-fg)",
+              }}
+            >
+              <Calendar className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {imminentEarningsCount}{" "}
+                {imminentEarningsCount === 1
+                  ? "setup reports"
+                  : "setups report"}{" "}
+                within 14d
+              </span>
+            </span>
+          ) : null}
+
           {allocation.wasHeatScaled ? (
             <span
               data-testid="allocator-heat-scaled-badge"
@@ -2449,7 +2564,11 @@ export function PortfolioRiskAllocator({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--al-outline)]/75">
-                {allocation.rows.map((row) => (
+                {allocation.rows.map((row) => {
+                  const imminentEarnings = imminentEarningsByTicker.get(
+                    row.ticker,
+                  );
+                  return (
                   <tr
                     key={row.ticker}
                     data-testid={`allocator-row-${row.ticker}`}
@@ -2471,6 +2590,25 @@ export function PortfolioRiskAllocator({
                           {row.name}
                         </span>
                       </Link>
+                      {imminentEarnings ? (
+                        <span
+                          data-testid={`allocator-earnings-badge-${row.ticker}`}
+                          title={imminentEarnings.title}
+                          className="mt-1 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                          style={{
+                            borderColor:
+                              "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
+                            backgroundColor: "var(--al-amber-bg)",
+                            color: "var(--al-amber-fg)",
+                          }}
+                        >
+                          <Calendar
+                            className="size-2.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>{imminentEarnings.label}</span>
+                        </span>
+                      ) : null}
                     </td>
 
                     <td className="px-3 py-2.5 align-middle">
@@ -2645,7 +2783,8 @@ export function PortfolioRiskAllocator({
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -2657,6 +2796,7 @@ export function PortfolioRiskAllocator({
           >
             {allocation.rows.map((row) => {
               const rowStress = stress.byTicker[row.ticker];
+              const imminentEarnings = imminentEarningsByTicker.get(row.ticker);
               const mobileLossDollars =
                 stress.isStressed && rowStress
                   ? rowStress.stressedLoss
@@ -2673,20 +2813,41 @@ export function PortfolioRiskAllocator({
                   className="min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3"
                 >
                   <div className="flex min-w-0 items-start justify-between gap-2">
-                    <Link
-                      href={`/tickers?ticker=${encodeURIComponent(row.ticker)}#trade-discipline-planner`}
-                      className="min-w-0 flex-1"
-                    >
-                      <span className="font-mono text-sm font-bold text-[var(--al-on-surface)]">
-                        {row.ticker}
-                      </span>
-                      <span
-                        className="block whitespace-normal break-words text-[11px] leading-snug"
-                        style={{ color: "var(--al-on-surface-muted)" }}
+                    <div className="min-w-0 flex-1">
+                      <Link
+                        href={`/tickers?ticker=${encodeURIComponent(row.ticker)}#trade-discipline-planner`}
+                        className="block min-w-0"
                       >
-                        {row.name}
-                      </span>
-                    </Link>
+                        <span className="font-mono text-sm font-bold text-[var(--al-on-surface)]">
+                          {row.ticker}
+                        </span>
+                        <span
+                          className="block whitespace-normal break-words text-[11px] leading-snug"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {row.name}
+                        </span>
+                      </Link>
+                      {imminentEarnings ? (
+                        <span
+                          data-testid={`allocator-mobile-earnings-badge-${row.ticker}`}
+                          title={imminentEarnings.title}
+                          className="mt-1 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                          style={{
+                            borderColor:
+                              "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
+                            backgroundColor: "var(--al-amber-bg)",
+                            color: "var(--al-amber-fg)",
+                          }}
+                        >
+                          <Calendar
+                            className="size-2.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>{imminentEarnings.label}</span>
+                        </span>
+                      ) : null}
+                    </div>
                     <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
                       <Pill variant={signalPillVariant(row.signal)}>
                         {row.signal}

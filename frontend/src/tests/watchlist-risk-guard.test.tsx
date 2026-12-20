@@ -61,7 +61,11 @@ import {
 } from "@/components/PortfolioRiskAllocator";
 import { fmtMoney, resolveBoardTrustBadge } from "@/components/TickerBoard";
 import PerformancePage from "@/app/performance/page";
-import type { MarketQuotesResponse, PerformanceReport } from "@/lib/api";
+import type {
+  MarketCatalystItem,
+  MarketQuotesResponse,
+  PerformanceReport,
+} from "@/lib/api";
 import type { AgentSummary, SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
@@ -77,6 +81,7 @@ vi.mock("@/lib/api", () => ({
   fetchBatch: vi.fn(),
   fetchChiefVerdict: vi.fn(),
   fetchLatestSignal: vi.fn(),
+  fetchMarketCatalysts: vi.fn(),
   fetchMarketQuotes: vi.fn(),
   fetchMarkets: vi.fn(),
   fetchMarketSectorCatalog: vi.fn(),
@@ -3732,5 +3737,213 @@ describe("Track 36C — PortfolioRiskAllocator mobile unclipped layout & 1-click
     });
     expect(screen.queryByTestId("allocator-arm-stops-status")).not.toBeInTheDocument();
     expect(armBtn).toHaveTextContent("Sized Stops Armed (1)");
+  });
+
+  it("renders inline amber earnings badge & header warning strictly for sized rows reporting within 14d while keeping distant/unsized rows clutter-free", async () => {
+    const api = await import("@/lib/api");
+
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 50_000, accountHkd: 250_000, riskPct: 1 }),
+    );
+    window.localStorage.setItem("mp_watchlist_risk_per_trade_pct_v1", "1");
+
+    const rows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "NVDA",
+        name: "NVIDIA",
+        signal: "BULLISH",
+        conviction: 5,
+        confidencePct: 90,
+        leadCardId: 3801,
+        cards: [
+          {
+            id: 3801,
+            ticker: "NVDA",
+            run_id: "run-3801",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 5,
+            one_line: "Blackwell demand strong.",
+            key_catalyst: "Earnings guidance",
+            key_risk: "Support $190",
+            confidence: 0.9,
+            signal_type: "momentum",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "NVDA", price: 200, currency: "USD" }],
+            technical_snapshot: [{ ticker: "NVDA", support_level: 190 }],
+            created_at: "2026-12-20T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+      {
+        ticker: "MSFT",
+        name: "Microsoft",
+        signal: "BULLISH",
+        conviction: 4,
+        confidencePct: 86,
+        leadCardId: 3802,
+        cards: [
+          {
+            id: 3802,
+            ticker: "MSFT",
+            run_id: "run-3802",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 4,
+            one_line: "Azure momentum steady.",
+            key_catalyst: "Enterprise AI seats",
+            key_risk: "Support $425",
+            confidence: 0.86,
+            signal_type: "fundamental",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "MSFT", price: 450, currency: "USD" }],
+            technical_snapshot: [{ ticker: "MSFT", support_level: 425 }],
+            created_at: "2026-12-20T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+      {
+        ticker: "AAPL",
+        name: "Apple",
+        signal: "BULLISH",
+        conviction: 3,
+        confidencePct: 78,
+        leadCardId: null,
+        cards: [],
+        quotePrice: 225, // Missing stop -> unsized, should never show earnings clutter
+      },
+    ];
+
+    const catalystItems: MarketCatalystItem[] = [
+      {
+        ticker: "NVDA",
+        earnings_date: "2026-12-24",
+        days_to_earnings: 4,
+        is_earnings_estimate: false,
+        eps_estimate_avg: 0.89,
+        eps_estimate_low: 0.84,
+        eps_estimate_high: 0.95,
+        revenue_estimate_avg: null,
+        ex_dividend_date: null,
+        dividend_date: null,
+        days_to_dividend: null,
+        event_risk_level: "imminent",
+      },
+      {
+        ticker: "MSFT",
+        earnings_date: "2027-01-29",
+        days_to_earnings: 40,
+        is_earnings_estimate: true,
+        eps_estimate_avg: 3.12,
+        eps_estimate_low: 3.05,
+        eps_estimate_high: 3.2,
+        revenue_estimate_avg: null,
+        ex_dividend_date: null,
+        dividend_date: null,
+        days_to_dividend: null,
+        event_risk_level: "clear",
+      },
+      {
+        ticker: "AAPL",
+        earnings_date: "2026-12-23",
+        days_to_earnings: 3,
+        is_earnings_estimate: false,
+        eps_estimate_avg: 2.35,
+        eps_estimate_low: 2.28,
+        eps_estimate_high: 2.42,
+        revenue_estimate_avg: null,
+        ex_dividend_date: null,
+        dividend_date: null,
+        days_to_dividend: null,
+        event_risk_level: "imminent",
+      },
+    ];
+
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: catalystItems,
+    });
+
+    const view = render(<PortfolioRiskAllocator rows={rows} market="us" />);
+
+    await waitFor(() => {
+      expect(api.fetchMarketCatalysts).toHaveBeenCalledWith([
+        "NVDA",
+        "MSFT",
+        "AAPL",
+      ]);
+    });
+
+    // Imminent <=14d sized row (NVDA) renders compact amber badge in desktop & mobile views
+    const nvdaBadge = await screen.findByTestId("allocator-earnings-badge-NVDA");
+    expect(nvdaBadge).toHaveTextContent("Earnings in 4d");
+    expect(nvdaBadge).toHaveAttribute(
+      "title",
+      "Earnings on 2026-12-24 — consider smaller size for overnight gap risk",
+    );
+    expect(nvdaBadge.style.backgroundColor).toBe("var(--al-amber-bg)");
+    expect(nvdaBadge.style.color).toBe("var(--al-amber-fg)");
+
+    const mobileCards = screen.getByTestId("allocator-mobile-cards");
+    const nvdaMobileRow = within(mobileCards).getByTestId(
+      "allocator-mobile-row-NVDA",
+    );
+    const nvdaMobileBadge = within(nvdaMobileRow).getByTestId(
+      "allocator-mobile-earnings-badge-NVDA",
+    );
+    expect(nvdaMobileBadge).toHaveTextContent("Earnings in 4d");
+    expect(nvdaMobileBadge).toHaveAttribute(
+      "title",
+      "Earnings on 2026-12-24 — consider smaller size for overnight gap risk",
+    );
+    expect(nvdaMobileRow.querySelectorAll(".truncate")).toHaveLength(0);
+
+    // Header summary counts only sized rows reporting within 14d (NVDA = 1; AAPL is unsized)
+    expect(
+      screen.getByTestId("allocator-earnings-summary-badge"),
+    ).toHaveTextContent("1 setup reports within 14d");
+
+    // Distant (>14d) MSFT and unsized AAPL render zero earnings badge clutter
+    expect(
+      screen.queryByTestId("allocator-earnings-badge-MSFT"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("allocator-mobile-earnings-badge-MSFT"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("allocator-earnings-badge-AAPL"),
+    ).not.toBeInTheDocument();
+
+    // Empty catalyst payload renders zero badges and zero header warning
+    view.unmount();
+    clearPortfolioAllocatorCache();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [],
+    });
+
+    render(<PortfolioRiskAllocator rows={rows} market="us" />);
+    await waitFor(() => {
+      expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      screen.queryByTestId("allocator-earnings-badge-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("allocator-earnings-summary-badge"),
+    ).not.toBeInTheDocument();
   });
 });

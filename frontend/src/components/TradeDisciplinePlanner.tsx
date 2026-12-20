@@ -1,11 +1,14 @@
 "use client";
 
+import Link from "next/link";
 import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bell,
   BellRing,
+  BookOpen,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -16,17 +19,23 @@ import {
 } from "lucide-react";
 
 import { Pill } from "@/components/primitives";
+import * as api from "@/lib/api";
+import type { MarketCatalystItem } from "@/lib/api";
 import {
   armTickerPlanAlerts,
   removeTickerAlerts,
   useLevelAlerts,
 } from "@/lib/level-alerts-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  addTradeJournalEntry,
+  useTradeJournal,
+} from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 
 export type TradeConsensusSignal = "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED";
 export type TradeEntryAnchor = "spot" | "sma20" | "sma50";
-export type TradeRiskPct = 0.5 | 1 | 2;
+export type TradeRiskPct = 0.25 | 0.5 | 1 | 2;
 export type GuardrailStatus = "pass" | "caution" | "flag";
 
 export interface TradeDisciplinePlannerProps {
@@ -192,7 +201,122 @@ function isPositiveFinite(value: number | null | undefined): value is number {
 }
 
 function isValidRiskPct(value: unknown): value is TradeRiskPct {
-  return value === 0.5 || value === 1 || value === 2;
+  return value === 0.25 || value === 0.5 || value === 1 || value === 2;
+}
+
+function computeHalvedRiskPct(current: TradeRiskPct): TradeRiskPct {
+  if (current === 2) return 1;
+  if (current === 1) return 0.5;
+  return 0.25;
+}
+
+function formatRiskPctText(value: number): string {
+  if (!Number.isFinite(value)) return "0.0";
+  if (Math.abs(value * 10 - Math.round(value * 10)) >= 0.01) {
+    return value.toFixed(2);
+  }
+  return value.toFixed(1);
+}
+
+const CATALYST_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface CatalystCacheEntry {
+  item: MarketCatalystItem | null;
+  fetchedAt: number;
+}
+
+const plannerCatalystCache = new Map<string, CatalystCacheEntry>();
+
+export function clearPlannerCatalystCache(): void {
+  plannerCatalystCache.clear();
+}
+
+function getCachedCatalyst(
+  ticker: string,
+): MarketCatalystItem | null | undefined {
+  const entry = plannerCatalystCache.get(ticker);
+  if (!entry) return undefined;
+  if (Date.now() - entry.fetchedAt > CATALYST_CACHE_TTL_MS) {
+    plannerCatalystCache.delete(ticker);
+    return undefined;
+  }
+  return entry.item;
+}
+
+function formatCatalystDate(isoDate: string | null | undefined): string | null {
+  if (!isoDate || typeof isoDate !== "string") return null;
+  const trimmed = isoDate.trim();
+  if (!trimmed) return null;
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]);
+    const day = Number(isoMatch[3]);
+    const utcDate = new Date(Date.UTC(year, month - 1, day));
+    if (!Number.isNaN(utcDate.getTime())) {
+      return utcDate.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        timeZone: "UTC",
+      });
+    }
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return trimmed;
+  return parsed.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function buildCatalystPillText(
+  catalyst: MarketCatalystItem | null,
+  currencyPrefix: string,
+): string | null {
+  if (!catalyst) return null;
+
+  const hasUpcomingEarnings =
+    Boolean(catalyst.earnings_date) &&
+    (catalyst.days_to_earnings == null ||
+      (Number.isFinite(catalyst.days_to_earnings) &&
+        catalyst.days_to_earnings >= 0));
+  if (hasUpcomingEarnings) {
+    const dateLabel = formatCatalystDate(catalyst.earnings_date);
+    if (dateLabel) {
+      const daysLabel =
+        catalyst.days_to_earnings != null &&
+        Number.isFinite(catalyst.days_to_earnings)
+          ? ` (${catalyst.days_to_earnings}d)`
+          : "";
+      const epsLabel =
+        typeof catalyst.eps_estimate_avg === "number" &&
+        Number.isFinite(catalyst.eps_estimate_avg)
+          ? ` · Est. EPS ${catalyst.eps_estimate_avg < 0 ? "-" : ""}${currencyPrefix}${Math.abs(catalyst.eps_estimate_avg).toFixed(2)}`
+          : "";
+      return `Next Earnings: ${dateLabel}${daysLabel}${epsLabel}`;
+    }
+  }
+
+  const rawDivDate = catalyst.dividend_date ?? catalyst.ex_dividend_date;
+  const hasUpcomingDividend =
+    Boolean(rawDivDate) &&
+    (catalyst.days_to_dividend == null ||
+      (Number.isFinite(catalyst.days_to_dividend) &&
+        catalyst.days_to_dividend >= 0));
+  if (hasUpcomingDividend) {
+    const divDateLabel = formatCatalystDate(rawDivDate);
+    if (divDateLabel) {
+      const daysLabel =
+        catalyst.days_to_dividend != null &&
+        Number.isFinite(catalyst.days_to_dividend)
+          ? ` (${catalyst.days_to_dividend}d)`
+          : "";
+      return `Dividend: ${divDateLabel}${daysLabel}`;
+    }
+  }
+
+  return null;
 }
 
 function readPersistedPrefs(): PersistedSizerPrefs {
@@ -561,7 +685,7 @@ export function buildBrokerOrderPlanText(
 ): string {
   const symbol = ticker.trim().toUpperCase() || "TICKER";
   const p = plan.currencyPrefix;
-  const riskBudgetStr = `${plan.riskPct.toFixed(1)}% (${fmtCash(plan.maxRiskDollars, p)})`;
+  const riskBudgetStr = `${formatRiskPctText(plan.riskPct)}% (${fmtCash(plan.maxRiskDollars, p)})`;
   const guardrailSummary = plan.guardrails
     .map((g) => `${g.label}: ${g.detail} [${g.status.toUpperCase()}]`)
     .join(" | ");
@@ -707,7 +831,14 @@ export function TradeDisciplinePlanner({
   }>({ ticker, anchor: "spot" });
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [loggedToJournal, setLoggedToJournal] = useState(false);
+  const journalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [catalystState, setCatalystState] = useState<{
+    ticker: string;
+    item: MarketCatalystItem | null;
+  } | null>(null);
   const allAlerts = useLevelAlerts();
+  const journalEntries = useTradeJournal();
   const normalizedTicker = ticker.trim().toUpperCase();
   const tickerAlerts = useMemo(
     () =>
@@ -717,12 +848,85 @@ export function TradeDisciplinePlanner({
     [allAlerts, normalizedTicker],
   );
   const hasArmedAlerts = tickerAlerts.length > 0;
+  const hasValidSpot = isPositiveFinite(spot);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (journalTimerRef.current) clearTimeout(journalTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!normalizedTicker || !hasValidSpot) return;
+    if (getCachedCatalyst(normalizedTicker) !== undefined) return;
+
+    let fetcher: typeof api.fetchMarketCatalysts | undefined;
+    try {
+      if (
+        "fetchMarketCatalysts" in api &&
+        typeof api.fetchMarketCatalysts === "function"
+      ) {
+        fetcher = api.fetchMarketCatalysts;
+      }
+    } catch {
+      return;
+    }
+    if (!fetcher) return;
+
+    let cancelled = false;
+    let request: Promise<api.MarketCatalystsResponse> | undefined;
+    try {
+      request = fetcher([normalizedTicker]);
+    } catch {
+      return;
+    }
+    if (!request || typeof request.then !== "function") return;
+
+    request
+      .then((res) => {
+        if (cancelled) return;
+        if (!res || !Array.isArray(res.items)) return;
+        const match =
+          res.items.find(
+            (item) => item.ticker.trim().toUpperCase() === normalizedTicker,
+          ) ??
+          res.items[0] ??
+          null;
+        plannerCatalystCache.set(normalizedTicker, {
+          item: match,
+          fetchedAt: Date.now(),
+        });
+        if (match !== null) {
+          setCatalystState({ ticker: normalizedTicker, item: match });
+        }
+      })
+      .catch(() => {
+        /* fail silently — planner stays math-ready offline */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [normalizedTicker, hasValidSpot]);
+
+  const cachedCatalyst = getCachedCatalyst(normalizedTicker);
+  const catalyst: MarketCatalystItem | null =
+    cachedCatalyst !== undefined
+      ? cachedCatalyst
+      : catalystState?.ticker === normalizedTicker
+        ? catalystState.item
+        : null;
+  const catalystPillText = buildCatalystPillText(catalyst, effectivePrefix);
+  const earningsDateLabel = formatCatalystDate(catalyst?.earnings_date);
+  const hasEarningsGapRisk =
+    catalyst != null &&
+    catalyst.days_to_earnings !== null &&
+    Number.isFinite(catalyst.days_to_earnings) &&
+    catalyst.days_to_earnings >= 0 &&
+    catalyst.days_to_earnings <= 14;
+  const halvedRiskPct = computeHalvedRiskPct(prefs.riskPct);
+  const isAtRiskFloor = prefs.riskPct <= 0.25;
 
   const activeAccountSize = isHk ? prefs.accountHkd : prefs.accountUsd;
   const activeAnchor: TradeEntryAnchor =
@@ -944,6 +1148,40 @@ export function TradeDisciplinePlanner({
     }, 2000);
   }
 
+  function handleLogToJournal() {
+    if (!plan) return;
+    const earningsTag =
+      hasEarningsGapRisk && catalyst?.days_to_earnings != null
+        ? ` · Earnings in ${catalyst.days_to_earnings}d${earningsDateLabel ? ` (${earningsDateLabel})` : ""}`
+        : "";
+    const note = `${plan.anchorLabel} entry · Stop ${plan.stopBasisLabel} (${fmtPrice(plan.stopPrice, plan.currencyPrefix)}) · ${plan.verdictLabel}${earningsTag}`;
+
+    addTradeJournalEntry({
+      ticker: normalizedTicker,
+      currencyPrefix: plan.isHk ? "HK$" : "$",
+      direction: "LONG",
+      stance: consensusSignal,
+      entryPrice: plan.entryPrice,
+      stopPrice: plan.stopPrice,
+      targetPrice: plan.baseTarget,
+      plannedRr: plan.isEntryInvalid ? null : round2(plan.rrBase),
+      shares: plan.shares,
+      lots: plan.boardLots,
+      lotSize: plan.boardLotSize,
+      notional: plan.positionCost,
+      riskAmount: plan.actualMaxLoss,
+      riskPct: plan.riskPct,
+      note,
+      status: "planned",
+    });
+
+    setLoggedToJournal(true);
+    if (journalTimerRef.current) clearTimeout(journalTimerRef.current);
+    journalTimerRef.current = setTimeout(() => {
+      setLoggedToJournal(false);
+    }, 2500);
+  }
+
   return (
     <section
       id="trade-discipline-planner"
@@ -971,14 +1209,41 @@ export function TradeDisciplinePlanner({
           >
             Set-and-forget limit order math &amp; anti-FOMO discipline before you step away.
           </p>
-          {plan.boardLotSize != null && plan.lotCost != null ? (
+          {(plan.boardLotSize != null && plan.lotCost != null) ||
+          catalystPillText != null ? (
             <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
-              <span
-                data-testid="trade-planner-hkex-lot-pill"
-                className="inline-flex max-w-full flex-wrap items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-foreground"
-              >
-                {`HKEX Board Lot · ${plan.boardLotSize.toLocaleString("en-US")} sh/lot · ~${fmtCash(plan.lotCost, plan.currencyPrefix)}/lot`}
-              </span>
+              {plan.boardLotSize != null && plan.lotCost != null ? (
+                <span
+                  data-testid="trade-planner-hkex-lot-pill"
+                  className="inline-flex max-w-full flex-wrap items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-foreground"
+                >
+                  {`HKEX Board Lot · ${plan.boardLotSize.toLocaleString("en-US")} sh/lot · ~${fmtCash(plan.lotCost, plan.currencyPrefix)}/lot`}
+                </span>
+              ) : null}
+              {catalystPillText != null ? (
+                <span
+                  data-testid="planner-catalyst-pill"
+                  className={cn(
+                    "inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
+                    !hasEarningsGapRisk &&
+                      "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-foreground",
+                  )}
+                  style={
+                    hasEarningsGapRisk ? statusPillStyle("caution") : undefined
+                  }
+                >
+                  <CalendarClock
+                    className="size-3 shrink-0"
+                    style={
+                      hasEarningsGapRisk
+                        ? undefined
+                        : { color: "var(--al-gold)" }
+                    }
+                    aria-hidden="true"
+                  />
+                  <span>{catalystPillText}</span>
+                </span>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -1109,6 +1374,7 @@ export function TradeDisciplinePlanner({
                   className="font-mono text-[11px] font-semibold tabular-nums"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
+                  {prefs.riskPct === 0.25 ? "0.25% · " : ""}
                   {fmtCash(plan.maxRiskDollars, plan.currencyPrefix)} cap
                 </span>
               </div>
@@ -1117,6 +1383,18 @@ export function TradeDisciplinePlanner({
                 aria-label="Max risk per trade"
                 className="flex min-w-0 flex-wrap items-center gap-1.5"
               >
+                {prefs.riskPct === 0.25 ? (
+                  <button
+                    type="button"
+                    aria-pressed={true}
+                    data-active={true}
+                    onClick={() => handleRiskChange(0.25)}
+                    className="al-chip-btn px-2.5 py-1 text-[11px]"
+                  >
+                    <span className="font-mono">0.25%</span>
+                    <span className="font-normal opacity-80">Event Cap</span>
+                  </button>
+                ) : null}
                 {RISK_OPTIONS.map((opt) => {
                   const active = prefs.riskPct === opt.value;
                   return (
@@ -1186,6 +1464,40 @@ export function TradeDisciplinePlanner({
               </div>
             </div>
           </div>
+
+          {/* Earnings Gap Risk Guard (<= 14 days to earnings) */}
+          {hasEarningsGapRisk && catalyst?.days_to_earnings != null ? (
+            <div
+              role="status"
+              data-testid="planner-earnings-guard"
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium leading-5"
+              style={statusPillStyle("caution")}
+            >
+              <div className="flex min-w-0 flex-1 items-start gap-2">
+                <AlertTriangle
+                  className="mt-0.5 size-4 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0">
+                  {`Earnings in ${catalyst.days_to_earnings}d${earningsDateLabel ? ` (${earningsDateLabel})` : ""} — overnight gap risk elevated. Consider halving risk or waiting for print.`}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="planner-halve-risk-btn"
+                disabled={isAtRiskFloor}
+                onClick={() => handleRiskChange(halvedRiskPct)}
+                className={cn(
+                  "al-chip-btn shrink-0 px-2.5 py-1 font-mono text-[11px] font-bold",
+                  isAtRiskFloor && "cursor-not-allowed opacity-60",
+                )}
+              >
+                {isAtRiskFloor
+                  ? "Risk Floor (0.25%)"
+                  : `Halve Risk (${halvedRiskPct}%)`}
+              </button>
+            </div>
+          ) : null}
 
           {/* Entry <= Stop Warning */}
           {plan.isEntryInvalid ? (
@@ -1632,6 +1944,43 @@ export function TradeDisciplinePlanner({
             </span>
 
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 al-print-hide print:hidden">
+              <button
+                type="button"
+                data-testid="planner-log-journal-btn"
+                onClick={handleLogToJournal}
+                className="al-chip-btn max-w-full px-3 py-1.5 text-xs"
+                style={
+                  loggedToJournal
+                    ? {
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                      }
+                    : undefined
+                }
+              >
+                {loggedToJournal ? (
+                  <span>✓ Logged to Journal</span>
+                ) : (
+                  <>
+                    <BookOpen className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Log to Journal</span>
+                  </>
+                )}
+              </button>
+
+              {loggedToJournal || journalEntries.length > 0 ? (
+                <Link
+                  href="/profile#trade-journal"
+                  data-testid="planner-journal-link"
+                  className="inline-flex shrink-0 items-center text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  style={{ color: "var(--al-gold)" }}
+                >
+                  {`Journal (${journalEntries.length}) →`}
+                </Link>
+              ) : null}
+
               <button
                 type="button"
                 data-testid="trade-planner-arm-alerts-btn"

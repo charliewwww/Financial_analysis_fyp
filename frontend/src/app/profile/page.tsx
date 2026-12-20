@@ -49,6 +49,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { Signal, UserUpdateRequest } from "@/types/api";
 import { Pill } from "@/components/primitives";
+import { TradeJournalPanel } from "@/components/TradeJournalPanel";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -1382,7 +1383,10 @@ export default function ProfilePage() {
         )}
       </section>
 
-      {/* 4. Workspace Preferences & Model Routing Card */}
+      {/* 5. Personal Trade Plan Journal & Discipline Ledger */}
+      <TradeJournalPanel />
+
+      {/* 6. Workspace Preferences & Model Routing Card */}
       <section aria-label="Workspace preferences and model routing" className="al-glass p-5 sm:p-6">
         <div className="mb-4 flex items-center gap-2">
           <SlidersHorizontal

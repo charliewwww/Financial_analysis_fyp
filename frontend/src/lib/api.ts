@@ -1100,3 +1100,50 @@ export async function downloadObservabilityCsv(path: string, filename: string): 
   link.click();
   URL.revokeObjectURL(url);
 }
+
+// ── Live Earnings & Dividend Event-Risk Catalysts ────────────────────────────
+
+export type CatalystEventRiskLevel =
+  | "imminent"
+  | "approaching"
+  | "dividend_soon"
+  | "clear";
+
+export interface MarketCatalystItem {
+  ticker: string;
+  earnings_date: string | null;
+  days_to_earnings: number | null;
+  is_earnings_estimate: boolean;
+  eps_estimate_avg: number | null;
+  eps_estimate_low: number | null;
+  eps_estimate_high: number | null;
+  revenue_estimate_avg: number | null;
+  ex_dividend_date: string | null;
+  dividend_date: string | null;
+  days_to_dividend: number | null;
+  event_risk_level: CatalystEventRiskLevel;
+}
+
+export interface MarketCatalystsResponse {
+  as_of: string;
+  items: MarketCatalystItem[];
+}
+
+export function fetchMarketCatalysts(
+  tickers: string[],
+): Promise<MarketCatalystsResponse> {
+  const cleaned = Array.from(
+    new Set(
+      tickers
+        .map((t) => t.trim().toUpperCase())
+        .filter((t) => t.length > 0),
+    ),
+  ).slice(0, 20);
+  if (cleaned.length === 0) {
+    return Promise.resolve({ as_of: new Date().toISOString(), items: [] });
+  }
+  const params = new URLSearchParams({ tickers: cleaned.join(",") });
+  return apiFetch<MarketCatalystsResponse>(
+    `/markets/catalysts?${params.toString()}`,
+  );
+}

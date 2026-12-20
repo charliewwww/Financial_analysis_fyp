@@ -32,7 +32,8 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
-import type { PerformanceReport } from "@/lib/api";
+import type { MarketCatalystItem, PerformanceReport } from "@/lib/api";
+import { clearCommuteCatalystCache } from "@/components/CommuteBriefPanel";
 import type { Signal, SignalCard } from "@/types/api";
 
 const mockPush = vi.fn();
@@ -67,6 +68,7 @@ vi.mock("@/lib/api", () => ({
   fetchSignalCard: vi.fn(),
   fetchPerformance: vi.fn(),
   fetchWatchlist: vi.fn(),
+  fetchMarketCatalysts: vi.fn(),
   createBatch: vi.fn(),
 }));
 
@@ -208,6 +210,7 @@ beforeEach(() => {
   nextCardId = 1;
   window.localStorage.clear();
   window.sessionStorage.clear();
+  clearCommuteCatalystCache();
   mockPush.mockReset();
 });
 
@@ -2452,5 +2455,174 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       revokeObjectUrlSpy.mockRestore();
       anchorClickSpy.mockRestore();
     }
+  });
+
+  it("renders Upcoming Event Radar sorted nearest-first with amber highlight on <=14d earnings, trade-plan links, Morning Packet summary, and omits cleanly when empty", async () => {
+    const api = await import("@/lib/api");
+    const {
+      CommuteBriefPanel,
+      buildCommuteBriefRows,
+      buildMorningPacketMarkdown,
+    } = await import("@/components/CommuteBriefPanel");
+
+    const cards: SignalCard[] = [
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("MSFT", 1, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("MSFT", 2, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("0700.HK", 1, "BULLISH", 4, { confidence: 0.9 }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+    ];
+
+    const catalystItems: MarketCatalystItem[] = [
+      {
+        ticker: "0700.HK",
+        earnings_date: "2027-03-17",
+        days_to_earnings: 86,
+        is_earnings_estimate: true,
+        eps_estimate_avg: null,
+        eps_estimate_low: null,
+        eps_estimate_high: null,
+        revenue_estimate_avg: null,
+        ex_dividend_date: null,
+        dividend_date: null,
+        days_to_dividend: null,
+        event_risk_level: "clear",
+      },
+      {
+        ticker: "MSFT",
+        earnings_date: "2026-12-26",
+        days_to_earnings: 5,
+        is_earnings_estimate: false,
+        eps_estimate_avg: 3.12,
+        eps_estimate_low: 3.04,
+        eps_estimate_high: 3.21,
+        revenue_estimate_avg: null,
+        ex_dividend_date: null,
+        dividend_date: null,
+        days_to_dividend: null,
+        event_risk_level: "imminent",
+      },
+      {
+        ticker: "NVDA",
+        earnings_date: "2027-02-24",
+        days_to_earnings: 66,
+        is_earnings_estimate: false,
+        eps_estimate_avg: 0.89,
+        eps_estimate_low: 0.84,
+        eps_estimate_high: 0.95,
+        revenue_estimate_avg: null,
+        ex_dividend_date: "2026-12-23",
+        dividend_date: "2027-01-08",
+        days_to_dividend: 2,
+        event_risk_level: "dividend_soon",
+      },
+    ];
+
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-21T00:00:00Z",
+      items: catalystItems,
+    });
+
+    const view = render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+
+    const radar = await screen.findByTestId("commute-catalyst-radar");
+    expect(within(radar).getByText("Upcoming Catalysts")).toBeInTheDocument();
+
+    // Sorted nearest-first across US + HKEX: NVDA (2d div), MSFT (5d earnings), 0700.HK (86d earnings)
+    const links = within(radar).getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("data-testid"))).toEqual([
+      "commute-catalyst-chip-NVDA",
+      "commute-catalyst-chip-MSFT",
+      "commute-catalyst-chip-0700.HK",
+    ]);
+
+    const nvdaChip = within(radar).getByTestId("commute-catalyst-chip-NVDA");
+    expect(nvdaChip).toHaveTextContent("NVDA Div Dec 23 · 2d");
+    expect(nvdaChip).toHaveAttribute("data-catalyst-kind", "dividend");
+    expect(nvdaChip).toHaveAttribute("data-catalyst-tone", "dividend_soon");
+    expect(nvdaChip).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA#trade-discipline-planner",
+    );
+
+    const msftChip = within(radar).getByTestId("commute-catalyst-chip-MSFT");
+    expect(msftChip).toHaveTextContent("MSFT Earnings Dec 26 · 5d");
+    expect(msftChip).toHaveAttribute("data-catalyst-kind", "earnings");
+    expect(msftChip).toHaveAttribute("data-catalyst-tone", "imminent");
+    expect(msftChip.style.backgroundColor).toBe("var(--al-amber-bg)");
+    expect(msftChip.style.color).toBe("var(--al-amber-fg)");
+    expect(msftChip).toHaveAttribute(
+      "href",
+      "/tickers?ticker=MSFT#trade-discipline-planner",
+    );
+    expect(msftChip.getAttribute("title")).toContain("Est. EPS 3.12");
+
+    const hkChip = within(radar).getByTestId("commute-catalyst-chip-0700.HK");
+    expect(hkChip).toHaveTextContent("0700.HK Earnings Mar 17 · 86d");
+    expect(hkChip).toHaveAttribute("data-catalyst-kind", "earnings");
+    expect(hkChip).toHaveAttribute("data-catalyst-tone", "neutral");
+    expect(hkChip).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0700.HK#trade-discipline-planner",
+    );
+
+    // Switching scope to US Only filters out 0700.HK cleanly without re-fetching cached tickers
+    const callCountBeforeScopeSwitch = vi.mocked(api.fetchMarketCatalysts).mock
+      .calls.length;
+    fireEvent.click(screen.getByTestId("commute-scope-active"));
+    expect(
+      within(radar).queryByTestId("commute-catalyst-chip-0700.HK"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(radar).getByTestId("commute-catalyst-chip-NVDA"),
+    ).toBeInTheDocument();
+    expect(
+      within(radar).getByTestId("commute-catalyst-chip-MSFT"),
+    ).toBeInTheDocument();
+    expect(vi.mocked(api.fetchMarketCatalysts).mock.calls.length).toBe(
+      callCountBeforeScopeSwitch,
+    );
+
+    // Morning Packet includes optional Upcoming Catalysts 1-line summary and stays backwards-compatible when omitted
+    const briefRows = buildCommuteBriefRows(cards, "us");
+    const packetWithCatalysts = buildMorningPacketMarkdown(
+      briefRows,
+      null,
+      "combined",
+      new Date("2026-12-21T00:00:00Z"),
+      "us",
+      catalystItems,
+    );
+    expect(packetWithCatalysts).toContain(
+      "**Upcoming Catalysts:** NVDA Div Dec 23 (2d) · MSFT Earnings Dec 26 (5d) · 0700.HK Earnings Mar 17 (86d)",
+    );
+
+    const packetWithoutCatalysts = buildMorningPacketMarkdown(
+      briefRows,
+      null,
+      "combined",
+      new Date("2026-12-21T00:00:00Z"),
+      "us",
+    );
+    expect(packetWithoutCatalysts).not.toContain("**Upcoming Catalysts:**");
+
+    // Empty response omits commute-catalyst-radar cleanly
+    view.unmount();
+    clearCommuteCatalystCache();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-21T00:00:00Z",
+      items: [],
+    });
+
+    render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+    await waitFor(() => {
+      expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(
+        callCountBeforeScopeSwitch + 1,
+      );
+    });
+    expect(
+      screen.queryByTestId("commute-catalyst-radar"),
+    ).not.toBeInTheDocument();
   });
 });
