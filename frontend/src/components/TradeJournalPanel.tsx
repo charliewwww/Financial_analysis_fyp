@@ -9,8 +9,10 @@ import {
   BellRing,
   BookOpen,
   Compass,
+  Copy,
   Download,
   NotebookPen,
+  Printer,
   Trash2,
   X,
 } from "lucide-react";
@@ -24,6 +26,7 @@ import {
   useLevelAlerts,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   buildTradeJournalCsv,
   clearTradeJournal,
@@ -41,9 +44,45 @@ import {
 } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 
-type JournalFilter = "all" | "active" | "closed" | "skipped";
-type JournalCurrencyFilter = "all" | "usd" | "hkd";
+export type JournalFilter = "all" | "active" | "closed" | "skipped";
+export type JournalCurrencyFilter = "all" | "usd" | "hkd";
 type JournalUnifiedCurrency = "hkd" | "usd";
+
+export interface TradeJournalBriefOptions {
+  /** All entries in the active currency scope (used for discipline KPIs; defaults to `entries`). */
+  currencyScopedEntries?: readonly TradeJournalEntry[];
+  /** Active currency scope filter (defaults to `"all"`). */
+  currencyFilter?: JournalCurrencyFilter;
+  /** Active status filter (defaults to `"all"`). */
+  statusFilter?: JournalFilter;
+  /** Optional live quotes map/record to enrich Open rows with unrealized P&L & live R-Multiple. */
+  livePricesByTicker?:
+    | ReadonlyMap<string, number>
+    | Readonly<Record<string, number>>;
+  /** Optional date override for deterministic ISO YYYY-MM-DD stamping (defaults to `new Date()`). */
+  now?: Date;
+}
+
+const CURRENCY_SCOPE_LABELS: Record<JournalCurrencyFilter, string> = {
+  all: "All Currencies",
+  usd: "USD ($)",
+  hkd: "HKD (HK$)",
+};
+
+const STATUS_FILTER_LABELS: Record<JournalFilter, string> = {
+  all: "All",
+  active: "Active (Planned/Open)",
+  closed: "Closed",
+  skipped: "Skipped",
+};
+
+const STATUS_DISPLAY_LABELS: Record<TradeJournalStatus, string> = {
+  planned: "Planned",
+  open: "Open",
+  hit_target: "Hit Target",
+  stopped: "Stopped",
+  skipped: "Skipped",
+};
 
 const JOURNAL_FX_CACHE_TTL_MS = 10 * 60 * 1000;
 
@@ -397,6 +436,212 @@ function triggerCsvDownload(csv: string, filename: string): void {
   }, 1000);
 }
 
+function escapeMarkdownTableCell(text: string): string {
+  return text
+    .replace(/\r?\n/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replaceAll("|", "\\|");
+}
+
+function lookupLivePrice(
+  livePricesByTicker:
+    | ReadonlyMap<string, number>
+    | Readonly<Record<string, number>>
+    | undefined,
+  ticker: string,
+): number | undefined {
+  if (!livePricesByTicker) return undefined;
+  const sym = normalizeTicker(ticker);
+  if (livePricesByTicker instanceof Map) {
+    const direct = livePricesByTicker.get(sym);
+    if (typeof direct === "number" && Number.isFinite(direct)) return direct;
+    for (const [k, v] of livePricesByTicker.entries()) {
+      if (normalizeTicker(k) === sym && Number.isFinite(v)) return v;
+    }
+    return undefined;
+  }
+  const record = livePricesByTicker as Readonly<Record<string, number>>;
+  if (typeof record[sym] === "number" && Number.isFinite(record[sym])) {
+    return record[sym];
+  }
+  for (const [k, v] of Object.entries(record)) {
+    if (normalizeTicker(k) === sym && Number.isFinite(v)) return v;
+  }
+  return undefined;
+}
+
+function formatEntryOutcomeCell(
+  entry: TradeJournalEntry,
+  livePricesByTicker?:
+    | ReadonlyMap<string, number>
+    | Readonly<Record<string, number>>,
+): string {
+  const realizedR = computeEntryRealizedR(entry);
+  if (realizedR != null) {
+    return fmtSignedR(realizedR);
+  }
+
+  if (entry.status === "open") {
+    const livePrice = lookupLivePrice(livePricesByTicker, entry.ticker);
+    const livePnl = computeOpenUnrealizedPnl(entry, livePrice);
+    if (livePnl) {
+      const parts: string[] = [
+        `Live ${fmtSignedMoney(livePnl.pnlAmount, entry.currencyPrefix)} (${fmtSignedPct(livePnl.pnlPct)})`,
+      ];
+      if (livePnl.rMultiple != null) {
+        parts.push(fmtSignedR(livePnl.rMultiple));
+      }
+      if (livePnl.nearStop) {
+        parts.push("Near stop");
+      } else if (livePnl.nearTarget) {
+        parts.push("Near target");
+      }
+      return parts.join(" · ");
+    }
+  }
+
+  return entry.plannedRr != null ? `${entry.plannedRr.toFixed(1)}:1 planned` : "—";
+}
+
+/**
+ * Build an institutional Markdown Trade Discipline Ledger summary reflecting
+ * the active currency scope, status filter, discipline KPIs, and visible entries.
+ * Pure & deterministic: performs no network I/O and escapes Markdown table delimiters.
+ */
+export function buildTradeJournalBriefMarkdown(
+  entries: readonly TradeJournalEntry[],
+  options?: TradeJournalBriefOptions,
+): string {
+  const currencyFilter: JournalCurrencyFilter = options?.currencyFilter ?? "all";
+  const statusFilter: JournalFilter = options?.statusFilter ?? "all";
+  const currencyScopeLabel = CURRENCY_SCOPE_LABELS[currencyFilter];
+  const statusFilterLabel = STATUS_FILTER_LABELS[statusFilter];
+  const stampDate =
+    options?.now instanceof Date && !Number.isNaN(options.now.getTime())
+      ? options.now
+      : new Date();
+  const isoDate = stampDate.toISOString().slice(0, 10);
+
+  const kpiEntries = options?.currencyScopedEntries ?? entries;
+  const stats = computeJournalDisciplineStats(kpiEntries);
+  const hitTargetCount = kpiEntries.filter(
+    (entry) => entry.status === "hit_target",
+  ).length;
+
+  const loggedPlansValue =
+    entries.length !== stats.total
+      ? `${stats.total} (${stats.openCount} active · ${stats.closedCount} closed · ${entries.length} shown)`
+      : `${stats.total} (${stats.openCount} active · ${stats.closedCount} closed)`;
+  const definedStopValue =
+    stats.withDefinedStopPct != null
+      ? `${fmtPct(stats.withDefinedStopPct)}%${
+          stats.avgRiskPct != null
+            ? ` (Avg ${fmtRiskPct(stats.avgRiskPct)}% risk/trade)`
+            : ""
+        }`
+      : "—";
+  const avgRrValue =
+    stats.avgPlannedRr != null ? `${stats.avgPlannedRr.toFixed(1)}:1` : "—";
+  const winRateValue =
+    stats.winRatePct != null && stats.closedCount > 0
+      ? `${fmtPct(stats.winRatePct)}% (${hitTargetCount}/${stats.closedCount} hit target)`
+      : "—";
+
+  const lines: string[] = [
+    `# MarketPulse Personal Trade Journal (${currencyScopeLabel} · ${statusFilterLabel} · ${isoDate})`,
+    "",
+    "## Discipline KPIs",
+    "",
+    "| Metric | Value |",
+    "| --- | --- |",
+    `| Logged Plans | ${escapeMarkdownTableCell(loggedPlansValue)} |`,
+    `| Defined Stop % | ${escapeMarkdownTableCell(definedStopValue)} |`,
+    `| Avg Planned R:R | ${escapeMarkdownTableCell(avgRrValue)} |`,
+    `| Closed Win Rate | ${escapeMarkdownTableCell(winRateValue)} |`,
+  ];
+
+  if (
+    stats.closedCount > 0 &&
+    stats.expectancyR != null &&
+    stats.totalRealizedR != null
+  ) {
+    lines.push(
+      `| Realized Expectancy | ${escapeMarkdownTableCell(`${fmtSignedR(stats.expectancyR)} avg (${fmtSignedR(stats.totalRealizedR)} net)`)} |`,
+    );
+  }
+
+  lines.push("", "## Trade Entries", "");
+
+  if (entries.length === 0) {
+    lines.push("_No trade entries in current view._");
+  } else {
+    lines.push(
+      "| Ticker | Side | Entry | Stop | Target | Size | Status | R / Outcome | Lesson |",
+    );
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+
+    for (const entry of entries) {
+      const tickerCell = escapeMarkdownTableCell(entry.ticker);
+      const sideCell = escapeMarkdownTableCell(entry.direction);
+      const entryCell = fmtPrice(entry.entryPrice, entry.currencyPrefix);
+      const stopCell = fmtPrice(entry.stopPrice, entry.currencyPrefix);
+      const targetCell =
+        entry.targetPrice != null
+          ? fmtPrice(entry.targetPrice, entry.currencyPrefix)
+          : "—";
+      const sizeCell = escapeMarkdownTableCell(formatSizeLabel(entry));
+      const statusCell = STATUS_DISPLAY_LABELS[entry.status];
+      const outcomeCell = escapeMarkdownTableCell(
+        formatEntryOutcomeCell(entry, options?.livePricesByTicker),
+      );
+      const rawLesson =
+        (typeof entry.lesson === "string" && entry.lesson.trim()) ||
+        (typeof entry.note === "string" && entry.note.trim()) ||
+        "";
+      const lessonCell = rawLesson ? escapeMarkdownTableCell(rawLesson) : "—";
+
+      lines.push(
+        `| ${tickerCell} | ${sideCell} | ${entryCell} | ${stopCell} | ${targetCell} | ${sizeCell} | ${statusCell} | ${outcomeCell} | ${lessonCell} |`,
+      );
+    }
+  }
+
+  lines.push(
+    "",
+    "> Generated by MarketPulse · Personal Trade Plan & Discipline Ledger · Not financial advice.",
+  );
+
+  return lines.join("\n");
+}
+
+function copyWithFocusedTextareaFallback(text: string): boolean {
+  if (typeof document === "undefined" || !text) return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return typeof document.execCommand === "function"
+      ? document.execCommand("copy")
+      : false;
+  } catch {
+    return false;
+  } finally {
+    if (textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+}
+
 function LivePnlBadge({
   entry,
   livePrice,
@@ -644,6 +889,20 @@ export function TradeJournalPanel() {
   const [livePricesByTicker, setLivePricesByTicker] = useState<
     ReadonlyMap<string, number>
   >(() => new Map());
+  const [copiedBrief, setCopiedBrief] = useState(false);
+  const copyBriefTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyBriefTimerRef.current !== null) {
+        window.clearTimeout(copyBriefTimerRef.current);
+        copyBriefTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const openMarketsKey = useMemo(() => {
     let hasUs = false;
@@ -864,6 +1123,47 @@ export function TradeJournalPanel() {
     );
   }
 
+  async function handleCopyBrief() {
+    if (visibleEntries.length === 0) return;
+    const markdown = buildTradeJournalBriefMarkdown(visibleEntries, {
+      currencyScopedEntries,
+      currencyFilter,
+      statusFilter: filter,
+      livePricesByTicker,
+    });
+    if (!markdown) return;
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      copyWithFocusedTextareaFallback(markdown);
+    }
+
+    if (!mountedRef.current) return;
+    setCopiedBrief(true);
+    if (copyBriefTimerRef.current !== null) {
+      window.clearTimeout(copyBriefTimerRef.current);
+    }
+    copyBriefTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedBrief(false);
+      }
+      copyBriefTimerRef.current = null;
+    }, 2000);
+  }
+
+  function handlePrintJournal() {
+    if (visibleEntries.length === 0) return;
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  }
+
   function handleStatusChange(id: string, value: string) {
     updateTradeJournalStatus(id, value as TradeJournalStatus);
   }
@@ -925,6 +1225,11 @@ export function TradeJournalPanel() {
     { id: "hkd", label: "HKD (HK$)", count: currencyCounts.hkd },
   ];
 
+  const currencyScopeLabel = CURRENCY_SCOPE_LABELS[currencyFilter];
+  const statusFilterLabel = STATUS_FILTER_LABELS[filter];
+  const printDateStamp = new Date().toISOString().slice(0, 10);
+  const showCopiedBrief = copiedBrief && visibleEntries.length > 0;
+
   return (
     <section
       id="trade-journal"
@@ -932,6 +1237,56 @@ export function TradeJournalPanel() {
       aria-label="Personal Trade Plan Journal"
       className="al-glass scroll-mt-24 min-w-0 max-w-full overflow-hidden p-5 sm:p-6 space-y-4"
     >
+      {/* Print-Only Institutional Discipline Ledger Masthead (uses <section> so @media print preserves it) */}
+      <section
+        data-testid="journal-print-masthead"
+        aria-label="Personal trade plan and discipline ledger print masthead"
+        className="al-print-block hidden border-b-2 border-[var(--al-gold)] pb-3 mb-4 print:block"
+      >
+        <div
+          aria-hidden="true"
+          className="mb-2 h-[2px] w-full"
+          style={{ backgroundColor: "var(--al-gold)" }}
+        />
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            MarketPulse · Personal Trade Plan &amp; Discipline Ledger
+          </div>
+          <span
+            suppressHydrationWarning
+            className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            {printDateStamp}
+          </span>
+        </div>
+        <div className="mt-1.5 flex min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Currency:
+            </strong>{" "}
+            {currencyScopeLabel}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Status:
+            </strong>{" "}
+            {statusFilterLabel}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Entries:
+            </strong>{" "}
+            {visibleEntries.length}{" "}
+            {visibleEntries.length === 1 ? "plan" : "plans"}
+            {currencyScopedEntries.length !== visibleEntries.length
+              ? ` of ${currencyScopedEntries.length}`
+              : ""}
+          </span>
+        </div>
+      </section>
+
       {/* Header Toolbar */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-2.5">
@@ -954,14 +1309,58 @@ export function TradeJournalPanel() {
           </div>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
+          <button
+            type="button"
+            data-testid="journal-copy-brief-btn"
+            onClick={() => void handleCopyBrief()}
+            disabled={visibleEntries.length === 0}
+            title={`Copy ${currencyScopeLabel} trade discipline ledger as Markdown`}
+            className={cn(
+              "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              visibleEntries.length === 0 && "cursor-not-allowed opacity-45",
+            )}
+            style={
+              showCopiedBrief
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                  }
+                : undefined
+            }
+          >
+            {showCopiedBrief ? (
+              <span>✓ Copied brief</span>
+            ) : (
+              <>
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copy Brief</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            data-testid="journal-print-btn"
+            onClick={handlePrintJournal}
+            disabled={visibleEntries.length === 0}
+            title="Print or save Personal Trade Plan & Discipline Ledger as PDF"
+            className={cn(
+              "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              visibleEntries.length === 0 && "cursor-not-allowed opacity-45",
+            )}
+          >
+            <Printer className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Print / PDF</span>
+          </button>
           <button
             type="button"
             data-testid="journal-export-csv-btn"
             onClick={handleExportCsv}
             disabled={currencyScopedEntries.length === 0}
             className={cn(
-              "al-chip-btn px-3 py-1.5 text-xs font-semibold",
+              "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold",
               currencyScopedEntries.length === 0 &&
                 "cursor-not-allowed opacity-45",
             )}
@@ -975,7 +1374,7 @@ export function TradeJournalPanel() {
             onClick={clearTradeJournal}
             disabled={entries.length === 0}
             className={cn(
-              "al-chip-btn px-3 py-1.5 text-xs font-semibold",
+              "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold",
               entries.length === 0 && "cursor-not-allowed opacity-45",
             )}
           >

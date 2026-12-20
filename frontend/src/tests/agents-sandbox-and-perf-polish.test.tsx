@@ -12,6 +12,7 @@
 
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -42,7 +43,10 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import * as api from "@/lib/api";
-import { AgentGallery } from "@/components/AgentGallery";
+import {
+  AgentGallery,
+  buildAgentSandboxMarkdown,
+} from "@/components/AgentGallery";
 import PerformancePage from "@/app/performance/page";
 
 function renderWithProviders(ui: React.ReactElement) {
@@ -654,6 +658,235 @@ describe("AgentGallery Desk Weighting Sandbox & Playbooks", () => {
         "href",
         `/performance?analyst=${encodeURIComponent(item.name)}`,
       );
+    }
+  });
+
+  it("copies structured sandbox Markdown on Risk-First with 2s emerald confirmation & clipboard fallback, invokes window.print(), and renders <section> agents-print-masthead", async () => {
+    vi.mocked(api.fetchAgents).mockResolvedValue(BUILTIN_AGENTS);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({
+          id: 301,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          confidence: 0.86,
+          created_at: "2026-12-15T12:00:00Z",
+        }),
+        makeSignalCard({
+          id: 302,
+          ticker: "NVDA",
+          agent_id: 2,
+          signal: "BULLISH",
+          conviction: 3,
+          confidence: 0.8,
+          created_at: "2026-12-15T12:01:00Z",
+        }),
+        makeSignalCard({
+          id: 303,
+          ticker: "NVDA",
+          agent_id: 3,
+          signal: "NEUTRAL",
+          conviction: 3,
+          confidence: 0.74,
+          created_at: "2026-12-15T12:02:00Z",
+        }),
+        makeSignalCard({
+          id: 304,
+          ticker: "NVDA",
+          agent_id: 4,
+          signal: "BEARISH",
+          conviction: 4,
+          confidence: 0.78,
+          created_at: "2026-12-15T12:03:00Z",
+        }),
+        makeSignalCard({
+          id: 305,
+          ticker: "MSFT",
+          agent_id: 3,
+          signal: "BEARISH",
+          conviction: 4,
+          created_at: "2026-12-15T11:30:00Z",
+        }),
+      ],
+      total: 5,
+      page: 1,
+      page_size: 40,
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const originalExecCommand = Object.getOwnPropertyDescriptor(
+      document,
+      "execCommand",
+    );
+    const execCommandMock = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      writable: true,
+      value: execCommandMock,
+    });
+
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const { unmount } = renderWithProviders(<AgentGallery />);
+
+      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const copyBtn = within(sandbox).getByTestId("agents-copy-sandbox-btn");
+      const printBtn = within(sandbox).getByTestId("agents-print-btn");
+
+      expect(copyBtn).toHaveClass("al-chip-btn", "print:hidden", "transition-shadow");
+      expect(copyBtn).toHaveTextContent("Copy Desk Weights");
+      expect(copyBtn.nextElementSibling).toBe(printBtn);
+
+      expect(printBtn).toHaveClass("al-chip-btn", "print:hidden", "transition-shadow");
+      expect(printBtn).toHaveTextContent("Print / PDF");
+
+      // Print-only institutional masthead must be <section> (never <header>) with hidden print:block
+      const masthead = screen.getByTestId("agents-print-masthead");
+      expect(masthead.tagName).toBe("SECTION");
+      expect(masthead).toHaveClass("al-print-block", "hidden", "print:block");
+      expect(masthead).toHaveTextContent(
+        "MarketPulse · Specialist Analyst Board & Weight Sandbox",
+      );
+      expect(masthead.textContent).toMatch(/\d{4}-\d{2}-\d{2}/);
+      expect(masthead).toHaveTextContent("Market: US Equities");
+      expect(masthead).toHaveTextContent("Ticker: NVDA");
+      expect(masthead).toHaveTextContent("Preset: Equal Weight");
+
+      // Print / PDF invokes window.print()
+      fireEvent.click(printBtn);
+      expect(printSpy).toHaveBeenCalledTimes(1);
+
+      // Switch to Risk-First preset -> masthead updates and copied Markdown reflects Risk-First & NVDA
+      fireEvent.click(
+        within(sandbox).getByRole("button", { name: "Risk-First" }),
+      );
+      expect(masthead).toHaveTextContent("Preset: Risk-First");
+
+      vi.useFakeTimers();
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const md = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(md).toMatch(
+        /^# MarketPulse Specialist Board & Weight Sandbox \(NVDA · Risk-First · \d{4}-\d{2}-\d{2}\)/,
+      );
+      expect(md).toContain(
+        "**Posture:** MIXED (Mixed Consensus) · **Weighted Score:** -6 (-27 pts vs Equal baseline +21) · **Active Preset:** Risk-First",
+      );
+      expect(md).toContain(
+        "| Desk | Weight | Signal | Conviction | Retrieval Stack |",
+      );
+      expect(md).toContain(
+        "| Supply Chain Analyst | 1.00× | BULLISH | 4/5 | PageIndex Filings · Hybrid RRF · Zero-Lookahead Memory |",
+      );
+      expect(md).toContain(
+        "| Momentum Analyst | 1.00× | BULLISH | 3/5 | Hybrid RRF · Zero-Lookahead Memory · PageIndex Filings |",
+      );
+      expect(md).toContain(
+        "| Value Analyst | 1.00× | NEUTRAL | 3/5 | PageIndex Filings · Hybrid RRF · Zero-Lookahead Memory |",
+      );
+      expect(md).toContain(
+        "| Risk Analyst | 2.00× | BEARISH | 4/5 | Zero-Lookahead Memory · PageIndex Filings · Hybrid RRF |",
+      );
+      expect(md).toContain(
+        "> Generated by MarketPulse · 4-Desk Adversarial Research Board · Not financial advice.",
+      );
+
+      // Emerald confirmation holds for 2000ms then reverts cleanly
+      expect(copyBtn).toHaveTextContent("✓ Copied weights");
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(copyBtn).toHaveTextContent("✓ Copied weights");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Desk Weights");
+
+      // Clipboard rejection triggers focused-textarea fallback, still flips to emerald, and cleans timer on unmount
+      writeText.mockRejectedValueOnce(new Error("Clipboard permission denied"));
+      execCommandMock.mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+      // Switch active ticker to MSFT to verify dynamic Markdown + masthead update on partial desk coverage
+      const tickerGroup = within(sandbox).getByRole("group", {
+        name: /Covered tickers/i,
+      });
+      fireEvent.click(within(tickerGroup).getByRole("button", { name: /MSFT/i }));
+      expect(masthead).toHaveTextContent("Ticker: MSFT");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(execCommandMock).toHaveBeenCalledWith("copy");
+      expect(copyBtn).toHaveTextContent("✓ Copied weights");
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+      const msftMd = String(writeText.mock.calls[1]?.[0] ?? "");
+      expect(msftMd).toContain("MSFT · Risk-First");
+      expect(msftMd).toContain("| Value Analyst | 1.00× | BEARISH | 4/5 |");
+      expect(msftMd).toContain("| Supply Chain Analyst | 1.00× | Unassigned | — |");
+
+      // Unmounting while confirmation timeout is pending cleans up cleanly with zero console errors
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      // Direct pure helper check with explicit dateStamp
+      const pureMd = buildAgentSandboxMarkdown({
+        ticker: "0700.hk",
+        presetLabel: "Equal Weight",
+        weights: { supply_chain: 1, momentum: 1, value: 1, risk: 1 },
+        cardsByDesk: {
+          supply_chain: makeSignalCard({
+            id: 401,
+            ticker: "0700.HK",
+            signal: "BULLISH",
+            conviction: 5,
+          }),
+        },
+        dateStamp: "2026-12-20",
+      });
+      expect(pureMd).toContain(
+        "# MarketPulse Specialist Board & Weight Sandbox (0700.HK · Equal Weight · 2026-12-20)",
+      );
+      expect(pureMd).toContain(
+        "| Supply Chain Analyst | 1.00× | BULLISH | 5/5 | PageIndex Filings · Hybrid RRF · Zero-Lookahead Memory |",
+      );
+    } finally {
+      vi.useRealTimers();
+      printSpy.mockRestore();
+      errorSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+      if (originalExecCommand) {
+        Object.defineProperty(document, "execCommand", originalExecCommand);
+      } else {
+        delete (document as { execCommand?: unknown }).execCommand;
+      }
     }
   });
 });

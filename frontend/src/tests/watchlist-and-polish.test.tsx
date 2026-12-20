@@ -10,7 +10,7 @@
  */
 
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -375,6 +375,262 @@ describe("SpendBoard (Cost-vs-Quality Frontier Metrics)", () => {
     expect(unitEconomics).toHaveTextContent("~$0.00");
     expect(unitEconomics).toHaveTextContent("100%");
     expect(screen.queryByText("Unpriced")).not.toBeInTheDocument();
+  });
+
+  it("renders print-only <section> masthead, copies structured Markdown brief for local $0.00 + cloud runs with 2s emerald confirmation, and invokes window.print()", async () => {
+    const api = await import("@/lib/api");
+    const cards: SignalCard[] = [
+      makeCard({
+        id: 401,
+        ticker: "NVDA",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+        confidence: 0.86,
+        validation_score: "PASSED",
+        created_at: "2026-06-12T10:00:00Z",
+      }),
+      makeCard({
+        id: 402,
+        ticker: "MSFT",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+        confidence: 0.84,
+        validation_score: "PASSED",
+        created_at: "2026-06-12T10:05:00Z",
+      }),
+      makeCard({
+        id: 403,
+        ticker: "AAPL",
+        llm_model: "google/gemini-2.5-flash",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+        confidence: 0.82,
+        validation_score: "PASSED",
+        created_at: "2026-06-12T10:10:00Z",
+      }),
+      makeCard({
+        id: 404,
+        ticker: "LLY",
+        llm_model: "google/gemini-2.5-flash",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+        confidence: 0.8,
+        validation_score: "PASSED",
+        created_at: "2026-06-12T10:15:00Z",
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+    try {
+      const { SpendBoard } = await import("@/components/SpendBoard");
+      renderWithProviders(<SpendBoard />);
+
+      await screen.findByTestId("spend-unit-economics");
+
+      const copyBtn = screen.getByTestId("spend-copy-brief-btn");
+      const printBtn = screen.getByTestId("spend-print-btn");
+
+      expect(copyBtn).toBeEnabled();
+      expect(copyBtn).toHaveClass("al-chip-btn", "print:hidden");
+      expect(copyBtn).toHaveTextContent("Copy Spend Brief");
+
+      expect(copyBtn.nextElementSibling).toBe(printBtn);
+      expect(printBtn).toBeEnabled();
+      expect(printBtn).toHaveClass("al-chip-btn", "print:hidden");
+      expect(printBtn).toHaveTextContent("Print / PDF");
+
+      const toolbar = copyBtn.parentElement as HTMLElement;
+      expect(toolbar.className).toContain("flex-wrap");
+      expect(toolbar.className).toContain("min-w-0");
+      expect(toolbar.className).toContain("max-w-full");
+
+      // Print-only institutional masthead uses <section> (never <header>)
+      const masthead = screen.getByTestId("spend-print-masthead");
+      expect(masthead.tagName).toBe("SECTION");
+      expect(masthead).toHaveClass("al-print-block", "hidden", "print:block");
+      expect(masthead).toHaveTextContent("MarketPulse · Token Spend & Cost Accounting");
+      expect(masthead.textContent).toMatch(/\d{4}-\d{2}-\d{2}/);
+      expect(masthead).toHaveTextContent("All Recorded Runs");
+      expect(masthead).toHaveTextContent("$0.0060");
+      expect(masthead).toHaveTextContent("50,000");
+      expect(masthead).toHaveTextContent("2 local $0.00 · 2 cloud");
+
+      // Print / PDF invokes window.print()
+      fireEvent.click(printBtn);
+      expect(printSpy).toHaveBeenCalledTimes(1);
+
+      vi.useFakeTimers();
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const md = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(md).toMatch(
+        /^# MarketPulse Token Spend & Cost Accounting \(\d{4}-\d{2}-\d{2}\)/,
+      );
+      expect(md).toContain("| Metric | Value |");
+      expect(md).toContain("| Total Estimated Spend | $0.0060 (avg $0.0015 / run) |");
+      expect(md).toContain("| Total Runs / Cards | 4 recorded (4 total cards) |");
+      expect(md).toContain("| Total Tokens | 50,000 (40,000 in · 10,000 out) |");
+      expect(md).toContain(
+        "| Local $0.00 Runs vs Priced Cloud Runs | 2 local $0.00 (50.0% of tokens) vs 2 priced cloud |",
+      );
+      expect(md).toContain("| Group | Calls | Tokens | Est. Cost |");
+      expect(md).toContain("| qwen3.5:9b | 2 | 25,000 (50.0%) | $0.00 (local) |");
+      expect(md).toContain("| google/gemini-2.5-flash | 2 | 25,000 (50.0%) | $0.0060 |");
+      expect(md).toContain(
+        "> Generated by MarketPulse · Real-time LLM Token & Cost Accounting.",
+      );
+
+      // Emerald confirmation holds for 2s then reverts cleanly
+      expect(copyBtn).toHaveTextContent("✓ Copied brief");
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(copyBtn).toHaveTextContent("✓ Copied brief");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Spend Brief");
+    } finally {
+      vi.useRealTimers();
+      printSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("handles clipboard rejection via focused-textarea fallback with emerald confirmation, cleans up timers on unmount, and caps buildSpendSummaryMarkdown breakdown at 8 rows", async () => {
+    const api = await import("@/lib/api");
+    const { summarizeSpend } = await import("@/lib/token-cost");
+    const { SpendBoard, buildSpendSummaryMarkdown } = await import("@/components/SpendBoard");
+
+    const cards: SignalCard[] = [
+      makeCard({
+        id: 501,
+        ticker: "0700.HK",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 12_000,
+        llm_completion_tokens: 3_000,
+        created_at: "2026-06-13T09:00:00Z",
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    const writeText = vi.fn().mockRejectedValue(new Error("Clipboard permission denied"));
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const originalExecCommand = Object.getOwnPropertyDescriptor(document, "execCommand");
+    const execCommandMock = vi.fn().mockReturnValue(false);
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      writable: true,
+      value: execCommandMock,
+    });
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const { unmount } = renderWithProviders(<SpendBoard />);
+
+      await screen.findByTestId("spend-unit-economics");
+      const copyBtn = screen.getByTestId("spend-copy-brief-btn");
+
+      vi.useFakeTimers();
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(execCommandMock).toHaveBeenCalledWith("copy");
+      expect(copyBtn).toHaveTextContent("✓ Copied brief");
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Unmount mid-timer to verify clean timeout cleanup
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      // Pure helper caps breakdown at 8 rows and omits breakdown on empty spend
+      const tenModels = Array.from({ length: 10 }, (_, idx) =>
+        makeCard({
+          id: 600 + idx,
+          ticker: `TKR${idx}`,
+          llm_model: `ollama/model-${idx}:8b`,
+          llm_prompt_tokens: (10 - idx) * 1_000,
+          llm_completion_tokens: 500,
+        }),
+      );
+      const cappedMd = buildSpendSummaryMarkdown(summarizeSpend(tenModels), {
+        dateStamp: "2026-12-20",
+      });
+      expect(cappedMd).toContain("# MarketPulse Token Spend & Cost Accounting (2026-12-20)");
+      const breakdownLines = cappedMd
+        .split("\n")
+        .filter((line) => line.startsWith("| ollama/model-"));
+      expect(breakdownLines).toHaveLength(8);
+      expect(cappedMd).not.toContain("ollama/model-8:8b");
+      expect(cappedMd).not.toContain("ollama/model-9:8b");
+
+      const emptyMd = buildSpendSummaryMarkdown(summarizeSpend([]), {
+        dateStamp: "2026-12-20",
+      });
+      expect(emptyMd).not.toContain("| Group | Calls | Tokens | Est. Cost |");
+      expect(emptyMd).toContain(
+        "> Generated by MarketPulse · Real-time LLM Token & Cost Accounting.",
+      );
+    } finally {
+      vi.useRealTimers();
+      errorSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+      if (originalExecCommand) {
+        Object.defineProperty(document, "execCommand", originalExecCommand);
+      } else {
+        delete (document as unknown as Record<string, unknown>).execCommand;
+      }
+    }
   });
 });
 

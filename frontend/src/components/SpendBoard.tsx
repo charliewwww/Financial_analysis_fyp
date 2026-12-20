@@ -1,14 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowUpRight,
   Coins,
+  Copy,
   Cpu,
   KeyRound,
   Layers,
+  Printer,
   Receipt,
   Settings2,
   ShieldCheck,
@@ -18,6 +20,7 @@ import {
 
 import { fetchSignals } from "@/lib/api";
 import { EMPTY_LLM_CREDS, readLlmCreds, type LlmCreds } from "@/lib/llm-creds";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import type { SignalCard } from "@/types/api";
 import {
   formatCostUsd,
@@ -135,7 +138,7 @@ function formatQualitySummary(
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-interface ModelBreakdownItem {
+export interface ModelBreakdownItem {
   model: string;
   runs: number;
   promptTokens: number;
@@ -149,6 +152,142 @@ interface ModelBreakdownItem {
   avgEvidencePct: number | null;
   passRatePct: number | null;
   color: string;
+}
+
+const ACTIVE_SPEND_SCOPE_LABEL = "All Recorded Runs";
+
+function escapeMarkdownCell(text: string): string {
+  return text.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+function copyWithFocusedTextareaFallback(text: string): boolean {
+  if (typeof document === "undefined" || !text) return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return typeof document.execCommand === "function"
+      ? document.execCommand("copy")
+      : false;
+  } catch {
+    return false;
+  } finally {
+    if (textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+}
+
+export interface SpendSummaryMarkdownOptions {
+  /** Precomputed model breakdown rows; computed from summary.lines when omitted. */
+  breakdown?: readonly ModelBreakdownItem[];
+  /** ISO YYYY-MM-DD date stamp override for deterministic output. */
+  dateStamp?: string;
+}
+
+/**
+ * Build a crisp institutional Markdown Token Spend & Cost Accounting brief.
+ * Pure & deterministic: performs no network I/O and invents no figures.
+ */
+export function buildSpendSummaryMarkdown(
+  summary: SpendSummary,
+  options?: SpendSummaryMarkdownOptions,
+): string {
+  const dateStamp = options?.dateStamp ?? new Date().toISOString().slice(0, 10);
+  const recordedLines = summary.lines.filter((line) => line.recorded);
+  const zeroCostRuns = recordedLines.filter((line) => line.estimatedCostUsd === 0).length;
+  const pricedCloudRuns = recordedLines.filter(
+    (line) => line.estimatedCostUsd != null && line.estimatedCostUsd > 0,
+  ).length;
+  const unpricedRuns = recordedLines.filter((line) => line.estimatedCostUsd == null).length;
+  const localZeroCostTokens = recordedLines.reduce(
+    (sum, line) => (isLocalZeroCostModel(line.model) ? sum + line.totalTokens : sum),
+    0,
+  );
+  const localZeroCostTokenSharePct =
+    summary.totalTokens > 0 ? (localZeroCostTokens / summary.totalTokens) * 100 : 0;
+  const localTokenShareText = formatTokenSharePct(
+    localZeroCostTokenSharePct,
+    localZeroCostTokens,
+  );
+
+  let spendValue = formatCostUsd(summary.estimatedCostUsd);
+  if (summary.recordedRuns > 0) {
+    if (summary.hasUnknownPrice) {
+      spendValue = `${formatCostUsd(summary.estimatedCostUsd)} (unpriced models excluded)`;
+    } else if (summary.estimatedCostUsd === 0) {
+      spendValue = "$0.00 (100% local zero-cost)";
+    } else {
+      const avgPerRun = summary.estimatedCostUsd / summary.recordedRuns;
+      spendValue = `${formatCostUsd(summary.estimatedCostUsd)} (avg ${formatCostUsd(avgPerRun)} / run)`;
+    }
+  }
+
+  const totalCards = summary.lines.length;
+  const runsValue =
+    summary.unrecordedRuns > 0
+      ? `${summary.recordedRuns.toLocaleString("en-US")} recorded (${totalCards.toLocaleString("en-US")} total ${totalCards === 1 ? "card" : "cards"} · ${summary.unrecordedRuns.toLocaleString("en-US")} unrecorded)`
+      : `${summary.recordedRuns.toLocaleString("en-US")} recorded (${totalCards.toLocaleString("en-US")} total ${totalCards === 1 ? "card" : "cards"})`;
+
+  const tokensValue = `${formatTokens(summary.totalTokens)} (${formatTokens(summary.promptTokens)} in · ${formatTokens(summary.completionTokens)} out)`;
+
+  const splitValue = `${zeroCostRuns.toLocaleString("en-US")} local $0.00 (${localTokenShareText} of tokens) vs ${pricedCloudRuns.toLocaleString("en-US")} priced cloud${
+    unpricedRuns > 0 ? ` · ${unpricedRuns.toLocaleString("en-US")} unpriced` : ""
+  }`;
+
+  const lines: string[] = [
+    `# MarketPulse Token Spend & Cost Accounting (${dateStamp})`,
+    "",
+    "| Metric | Value |",
+    "| --- | --- |",
+    `| Total Estimated Spend | ${escapeMarkdownCell(spendValue)} |`,
+    `| Total Runs / Cards | ${escapeMarkdownCell(runsValue)} |`,
+    `| Total Tokens | ${escapeMarkdownCell(tokensValue)} |`,
+    `| Local $0.00 Runs vs Priced Cloud Runs | ${escapeMarkdownCell(splitValue)} |`,
+  ];
+
+  const resolvedBreakdown =
+    options?.breakdown ?? buildModelBreakdown(summary.lines, summary.totalTokens);
+  const topGroups = resolvedBreakdown.slice(0, 8);
+
+  if (topGroups.length > 0) {
+    lines.push(
+      "",
+      "## Top Models Breakdown",
+      "",
+      "| Group | Calls | Tokens | Est. Cost |",
+      "| --- | --- | --- | --- |",
+    );
+
+    for (const item of topGroups) {
+      const costText =
+        item.estimatedCostUsd == null
+          ? "n/a"
+          : item.isZeroCost && isLocalZeroCostModel(item.model)
+            ? "$0.00 (local)"
+            : formatCostUsd(item.estimatedCostUsd);
+      const tokensText = `${formatTokens(item.totalTokens)} (${item.exactSharePct.toFixed(1)}%)`;
+      lines.push(
+        `| ${escapeMarkdownCell(item.model)} | ${item.runs.toLocaleString("en-US")} | ${tokensText} | ${costText} |`,
+      );
+    }
+  }
+
+  lines.push(
+    "",
+    "> Generated by MarketPulse · Real-time LLM Token & Cost Accounting.",
+  );
+
+  return lines.join("\n");
 }
 
 function buildModelBreakdown(
@@ -343,6 +482,20 @@ function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) 
 
 export function SpendBoard() {
   const [hoveredModel, setHoveredModel] = useState<string | null>(null);
+  const [copiedBrief, setCopiedBrief] = useState(false);
+  const copyBriefTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyBriefTimerRef.current !== null) {
+        window.clearTimeout(copyBriefTimerRef.current);
+        copyBriefTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const creds = useSyncExternalStore(
     subscribeStorage,
@@ -368,6 +521,45 @@ export function SpendBoard() {
   );
 
   const now = new Date();
+  const printDateStamp = now.toISOString().slice(0, 10);
+  const isExportDisabled = signals.isLoading || !summary;
+
+  async function handleCopySpendBrief() {
+    if (!summary) return;
+    const markdown = buildSpendSummaryMarkdown(summary, {
+      breakdown,
+    });
+    if (!markdown) return;
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      copyWithFocusedTextareaFallback(markdown);
+    }
+
+    if (!isMountedRef.current) return;
+    setCopiedBrief(true);
+    if (copyBriefTimerRef.current !== null) {
+      window.clearTimeout(copyBriefTimerRef.current);
+    }
+    copyBriefTimerRef.current = window.setTimeout(() => {
+      if (!isMountedRef.current) return;
+      setCopiedBrief(false);
+      copyBriefTimerRef.current = null;
+    }, 2000);
+  }
+
+  function handlePrintSpend() {
+    if (isExportDisabled) return;
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  }
   const recordedLines = summary?.lines.filter((line) => line.recorded) ?? [];
   const todayLines = recordedLines.filter((line) => isSameDay(line.createdAt, now));
   const todayCost = sumCost(todayLines);
@@ -436,7 +628,62 @@ export function SpendBoard() {
 
   return (
     <div className="min-w-0 max-w-full space-y-6">
-      <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+      {/* Print-Only Institutional Spend Masthead (uses <section> so @media print preserves it) */}
+      <section
+        data-testid="spend-print-masthead"
+        aria-label="Token spend and cost accounting print masthead"
+        className="al-print-block hidden border-b-2 border-[var(--al-gold)] pb-3 mb-4 print:block"
+      >
+        <div
+          aria-hidden="true"
+          className="mb-2 h-[2px] w-full"
+          style={{ backgroundColor: "var(--al-gold)" }}
+        />
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            MarketPulse · Token Spend &amp; Cost Accounting
+          </div>
+          <span
+            suppressHydrationWarning
+            className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            {printDateStamp}
+          </span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Window:
+            </strong>{" "}
+            {ACTIVE_SPEND_SCOPE_LABEL} ({hasByoKey ? "BYO API key" : "Default provider key"})
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Total Spend:
+            </strong>{" "}
+            {summary ? formatCostUsd(summary.estimatedCostUsd) : "—"}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Total Tokens:
+            </strong>{" "}
+            {summary ? formatTokens(summary.totalTokens) : "—"}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Runs:
+            </strong>{" "}
+            {summary
+              ? `${summary.recordedRuns.toLocaleString("en-US")} recorded (${zeroCostRunCount.toLocaleString("en-US")} local $0.00 · ${pricedCloudRunCount.toLocaleString("en-US")} cloud)`
+              : "—"}
+          </span>
+        </div>
+      </section>
+
+      <header className="flex min-w-0 max-w-full flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div className="flex min-w-0 items-start gap-3">
           <span
             className="mt-1 flex size-10 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/70"
@@ -473,12 +720,52 @@ export function SpendBoard() {
           </div>
         </div>
 
-        <Link href="/settings">
-          <Button variant="outline" className="rounded-full px-4 active:scale-[0.985]">
-            <Settings2 data-icon="inline-start" className="size-4" aria-hidden />
-            {hasByoKey ? "Manage BYO key" : "Configure BYO key"}
-          </Button>
-        </Link>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
+          <button
+            type="button"
+            data-testid="spend-copy-brief-btn"
+            onClick={() => void handleCopySpendBrief()}
+            disabled={isExportDisabled}
+            title="Copy structured Markdown token spend and cost accounting brief"
+            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            style={
+              copiedBrief
+                ? {
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                  }
+                : undefined
+            }
+          >
+            {copiedBrief ? (
+              <span>✓ Copied brief</span>
+            ) : (
+              <>
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copy Spend Brief</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            data-testid="spend-print-btn"
+            onClick={handlePrintSpend}
+            disabled={isExportDisabled}
+            title="Print or save Token Spend & Cost Accounting sheet as PDF"
+            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+          >
+            <Printer className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Print / PDF</span>
+          </button>
+          <Link href="/settings" className="max-w-full shrink-0 print:hidden">
+            <Button variant="outline" className="rounded-full px-4 active:scale-[0.985]">
+              <Settings2 data-icon="inline-start" className="size-4" aria-hidden />
+              {hasByoKey ? "Manage BYO key" : "Configure BYO key"}
+            </Button>
+          </Link>
+        </div>
       </header>
 
       {signals.isLoading ? (
@@ -579,7 +866,7 @@ export function SpendBoard() {
             <section
               data-testid="spend-unit-economics"
               aria-label="Full Board Unit Economics"
-              className="al-glass min-w-0 max-w-full space-y-4 p-4 sm:p-5"
+              className="al-glass al-print-block min-w-0 max-w-full space-y-4 p-4 sm:p-5"
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -714,7 +1001,7 @@ export function SpendBoard() {
 
           {breakdown.length > 0 ? (
             <section
-              className="al-glass min-w-0 space-y-4 p-4 sm:p-5"
+              className="al-glass al-print-block min-w-0 space-y-4 p-4 sm:p-5"
               onMouseLeave={() => setHoveredModel(null)}
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
