@@ -45,6 +45,18 @@ export interface CatalystRiskBalanceProps {
   className?: string;
 }
 
+export interface PriceLevelRulerProps {
+  ticker: string;
+  currency?: "USD" | "HKD" | string;
+  spotPrice?: number | null;
+  sma50?: number | null;
+  invalidationPrice?: number | null;
+  supportPrice?: number | null;
+  resistancePrice?: number | null;
+  signal?: IntuitionSignal | string;
+  className?: string;
+}
+
 // ── Geometry & Signal Helpers ─────────────────────────────────────────────────
 
 const GAUGE_CX = 90;
@@ -636,5 +648,396 @@ export function CatalystRiskBalance({
         </p>
       </article>
     </div>
+  );
+}
+
+// ── 5. PriceLevelRuler ────────────────────────────────────────────────────────
+
+type PriceLevelKind = "invalidation" | "support" | "sma50" | "spot" | "resistance";
+
+interface PriceLevelEntry {
+  id: PriceLevelKind;
+  label: string;
+  value: number;
+  color: string;
+  pct: number;
+  pctVsSpot: number;
+}
+
+function isPositiveFinite(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function formatCurrencyPrice(value: number, prefix: string): string {
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatSignedPct(pct: number): string {
+  if (!Number.isFinite(pct) || Math.abs(pct) < 0.05) return "0.0%";
+  return `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
+}
+
+/**
+ * PriceLevelRuler — Spatial institutional price-level geometry ruler mapping
+ * Spot, 50d SMA, Support, Resistance, and Invalidation/Stop along a single
+ * proportional scale with risk/trend zones and a mobile-safe legend strip.
+ */
+export function PriceLevelRuler({
+  ticker,
+  currency,
+  spotPrice,
+  sma50,
+  invalidationPrice,
+  supportPrice,
+  resistancePrice,
+  signal,
+  className,
+}: PriceLevelRulerProps) {
+  if (!isPositiveFinite(spotPrice)) return null;
+
+  const cleanTicker = ticker.trim() || "—";
+  const isHkd =
+    (currency ?? "").trim().toUpperCase() === "HKD" ||
+    cleanTicker.toUpperCase().endsWith(".HK");
+  const currencyPrefix = isHkd ? "HK$" : "$";
+
+  const rawLevels: Array<{
+    id: PriceLevelKind;
+    label: string;
+    value: number;
+    color: string;
+  }> = [];
+
+  if (isPositiveFinite(invalidationPrice)) {
+    rawLevels.push({
+      id: "invalidation",
+      label: "Invalidation",
+      value: invalidationPrice,
+      color: "var(--al-bearish)",
+    });
+  }
+  if (isPositiveFinite(supportPrice)) {
+    rawLevels.push({
+      id: "support",
+      label: "Support",
+      value: supportPrice,
+      color: "color-mix(in srgb, var(--al-bullish) 62%, var(--al-neutral))",
+    });
+  }
+  if (isPositiveFinite(sma50)) {
+    rawLevels.push({
+      id: "sma50",
+      label: "50d SMA",
+      value: sma50,
+      color: "var(--al-sector-ai)",
+    });
+  }
+  rawLevels.push({
+    id: "spot",
+    label: "Spot",
+    value: spotPrice,
+    color: "var(--al-gold)",
+  });
+  if (isPositiveFinite(resistancePrice)) {
+    rawLevels.push({
+      id: "resistance",
+      label: "Resistance",
+      value: resistancePrice,
+      color: "var(--al-bullish)",
+    });
+  }
+
+  if (rawLevels.length < 2) return null;
+
+  const values = rawLevels.map((item) => item.value);
+  const minVal = Math.min(...values);
+  const maxVal = Math.max(...values);
+  const range = maxVal - minVal;
+  const pad = Math.max(range * 0.12, spotPrice * 0.015);
+  const domainMin = minVal - pad;
+  const domainMax = maxVal + pad;
+  const domainSpan = domainMax - domainMin;
+
+  const toPct = (val: number) =>
+    Math.max(0, Math.min(100, ((val - domainMin) / domainSpan) * 100));
+
+  const levels: PriceLevelEntry[] = rawLevels
+    .map((item) => ({
+      ...item,
+      pct: toPct(item.value),
+      pctVsSpot: ((item.value - spotPrice) / spotPrice) * 100,
+    }))
+    .sort((a, b) => a.value - b.value);
+
+  const spotEntry = levels.find((item) => item.id === "spot")!;
+  const sma50Entry = levels.find((item) => item.id === "sma50");
+  const invalidationEntry = levels.find((item) => item.id === "invalidation");
+
+  const vsSma50Pct = sma50Entry
+    ? ((spotPrice - sma50Entry.value) / sma50Entry.value) * 100
+    : null;
+  const aboveSma50 = vsSma50Pct != null ? vsSma50Pct >= 0 : true;
+
+  const toInvalidationPct = invalidationEntry
+    ? ((invalidationEntry.value - spotPrice) / spotPrice) * 100
+    : null;
+  const tightRiskCushion =
+    toInvalidationPct != null && Math.abs(toInvalidationPct) <= 5;
+
+  const topAccent =
+    signal && signal.trim()
+      ? signalPalette(normalizeIntuitionSignal(signal)).accent
+      : "var(--al-gold)";
+
+  const trendZone =
+    sma50Entry != null
+      ? {
+          left: Math.min(sma50Entry.pct, spotEntry.pct),
+          width: Math.abs(spotEntry.pct - sma50Entry.pct),
+          color: aboveSma50
+            ? "color-mix(in srgb, var(--al-bullish) 22%, transparent)"
+            : "color-mix(in srgb, var(--al-bearish) 18%, transparent)",
+        }
+      : null;
+
+  const riskZone =
+    invalidationEntry != null
+      ? {
+          left: Math.min(invalidationEntry.pct, spotEntry.pct),
+          width: Math.abs(spotEntry.pct - invalidationEntry.pct),
+        }
+      : null;
+
+  return (
+    <section
+      aria-label={`${cleanTicker} price level geometry`}
+      className={cn(
+        "al-glass relative overflow-hidden p-4 sm:p-5",
+        className,
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className="absolute inset-x-0 top-0 h-[2px] opacity-85"
+        style={{ backgroundColor: topAccent }}
+      />
+
+      {/* Header: eyebrow, ticker badge, spot price, and distance pills */}
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="al-eyebrow">Price-level geometry</span>
+            <span className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 font-mono text-[11px] font-bold tracking-tight text-[var(--al-on-surface)]">
+              {cleanTicker}
+            </span>
+          </div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="tabular-nums font-mono text-xl font-extrabold tracking-tight text-[var(--al-on-surface)]">
+              {formatCurrencyPrice(spotPrice, currencyPrefix)}
+            </span>
+            <span className="text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+              Spot
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {vsSma50Pct != null ? (
+            <span
+              data-testid="price-ruler-sma50-pill"
+              className="inline-flex items-center rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold"
+              style={
+                aboveSma50
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 28%, transparent)",
+                    }
+                  : {
+                      backgroundColor: "var(--al-red-bg)",
+                      color: "var(--al-red-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bearish) 28%, transparent)",
+                    }
+              }
+            >
+              {`${formatSignedPct(vsSma50Pct)} vs SMA50`}
+            </span>
+          ) : null}
+
+          {toInvalidationPct != null ? (
+            <span
+              data-testid="price-ruler-invalidation-pill"
+              className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold"
+              style={
+                tightRiskCushion
+                  ? {
+                      backgroundColor: "var(--al-red-bg)",
+                      color: "var(--al-red-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
+                    }
+                  : {
+                      backgroundColor: "var(--al-amber-bg)",
+                      color: "var(--al-amber-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
+                    }
+              }
+            >
+              <ShieldAlert className="size-3 shrink-0" aria-hidden="true" />
+              {`${formatSignedPct(toInvalidationPct)} to Invalidation`}
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Spatial horizontal ruler track */}
+      <div className="relative mt-5 mb-6 px-1">
+        <div
+          className="relative h-2.5 w-full rounded-full bg-[var(--al-bar-track)] ring-1 ring-inset ring-[var(--al-outline)]/70"
+          role="presentation"
+        >
+          {/* Shaded zone overlays clipped neatly to rounded track */}
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-full">
+            {trendZone && trendZone.width > 0 ? (
+              <div
+                data-testid="price-ruler-trend-zone"
+                className="absolute inset-y-0"
+                style={{
+                  left: `${trendZone.left.toFixed(2)}%`,
+                  width: `${trendZone.width.toFixed(2)}%`,
+                  backgroundColor: trendZone.color,
+                }}
+              />
+            ) : null}
+
+            {riskZone && riskZone.width > 0 ? (
+              <div
+                data-testid="price-ruler-risk-zone"
+                className="absolute inset-y-0"
+                style={{
+                  left: `${riskZone.left.toFixed(2)}%`,
+                  width: `${riskZone.width.toFixed(2)}%`,
+                  backgroundColor:
+                    "color-mix(in srgb, var(--al-bearish) 28%, transparent)",
+                }}
+              />
+            ) : null}
+          </div>
+
+          {/* Positioned level ticks */}
+          {levels
+            .filter((item) => item.id !== "spot")
+            .map((item) => (
+              <div
+                key={item.id}
+                data-level-marker={item.id}
+                title={`${item.label}: ${formatCurrencyPrice(item.value, currencyPrefix)} (${formatSignedPct(item.pctVsSpot)} vs spot)`}
+                className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
+                style={{ left: `${item.pct.toFixed(2)}%` }}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "block rounded-full",
+                    item.id === "invalidation" ? "h-5 w-[3px]" : "h-4 w-[2.5px]",
+                  )}
+                  style={{ backgroundColor: item.color }}
+                />
+                {item.id === "invalidation" ? (
+                  <span
+                    className="pointer-events-none absolute top-full left-1/2 mt-1 -translate-x-1/2 whitespace-nowrap text-[9px] font-extrabold uppercase tracking-wider"
+                    style={{ color: "var(--al-bearish)" }}
+                  >
+                    Stop
+                  </span>
+                ) : null}
+              </div>
+            ))}
+
+          {/* Prominent warm-gold Spot Price pin */}
+          <div
+            data-level-marker="spot"
+            title={`Spot: ${formatCurrencyPrice(spotEntry.value, currencyPrefix)}`}
+            className="absolute top-1/2 z-10 -translate-x-1/2 -translate-y-1/2"
+            style={{ left: `${spotEntry.pct.toFixed(2)}%` }}
+          >
+            <span
+              aria-hidden="true"
+              className="block size-3.5 rotate-45 rounded-[3px] border-2 border-[var(--al-surface-elevated)]"
+              style={{
+                backgroundColor: "var(--al-gold)",
+                boxShadow:
+                  "0 0 0 2px color-mix(in srgb, var(--al-gold) 34%, transparent)",
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Compact mobile-safe Level Legend Strip */}
+      <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap sm:gap-2">
+        {levels.map((item) => {
+          const isSpot = item.id === "spot";
+          return (
+            <div
+              key={item.id}
+              data-level-legend={item.id}
+              className={cn(
+                "flex min-w-0 flex-col gap-0.5 rounded-lg border px-2.5 py-1.5 sm:flex-row sm:items-center sm:gap-2",
+                isSpot
+                  ? "bg-[var(--al-gold-container)]/35"
+                  : "bg-[var(--al-surface-elevated)]/75",
+              )}
+              style={{
+                borderColor: isSpot
+                  ? "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))"
+                  : "var(--al-outline)",
+              }}
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "shrink-0",
+                    isSpot
+                      ? "size-2 rotate-45 rounded-[1.5px]"
+                      : "size-2 rounded-full",
+                  )}
+                  style={{ backgroundColor: item.color }}
+                />
+                <span className="truncate text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+                  {item.label}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-baseline justify-between gap-1.5 tabular-nums font-mono sm:justify-start">
+                <span className="text-[11px] font-bold text-[var(--al-on-surface)]">
+                  {formatCurrencyPrice(item.value, currencyPrefix)}
+                </span>
+                <span
+                  className="text-[10px] font-semibold"
+                  style={{
+                    color: isSpot
+                      ? "var(--al-gold)"
+                      : item.pctVsSpot > 0
+                        ? "var(--al-green-fg)"
+                        : item.pctVsSpot < 0
+                          ? "var(--al-red-fg)"
+                          : "var(--al-on-surface-muted)",
+                  }}
+                >
+                  {isSpot ? "Current" : formatSignedPct(item.pctVsSpot)}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
   );
 }

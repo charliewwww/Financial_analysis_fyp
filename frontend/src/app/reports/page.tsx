@@ -1,9 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FileText } from "lucide-react";
+import {
+  ChevronRight,
+  FileText,
+  Gauge,
+  ShieldCheck,
+} from "lucide-react";
 
 import { fetchReports } from "@/lib/api";
 import type { ReportSummary } from "@/types/api";
@@ -12,9 +17,11 @@ import { ErrorState, EmptyState } from "@/components/StateMessage";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
-import { useMarket, MARKET_LABELS } from "@/lib/market-context";
+import { useMarket, MARKET_LABELS, type MarketId } from "@/lib/market-context";
 
 const PAGE_SIZE = 15;
+
+type ValidationFilter = "all" | "passed" | "warnings" | "failed";
 
 function fmtDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -27,41 +34,122 @@ function fmtDateTime(iso: string | null | undefined): string {
   });
 }
 
-function validationVariant(status: string | null): PillVariant {
-  if (!status) return "gray";
+function validationBucket(
+  status: string | null,
+): "passed" | "warnings" | "failed" | "other" {
+  if (!status) return "other";
   const s = status.toLowerCase();
-  if (s.includes("pass")) return "green";
-  if (s.includes("warn")) return "amber";
-  if (s.includes("fail")) return "red";
+  if (s.includes("pass")) return "passed";
+  if (s.includes("warn")) return "warnings";
+  if (s.includes("fail")) return "failed";
+  return "other";
+}
+
+function validationVariant(status: string | null): PillVariant {
+  const bucket = validationBucket(status);
+  if (bucket === "passed") return "green";
+  if (bucket === "warnings") return "amber";
+  if (bucket === "failed") return "red";
   return "gray";
+}
+
+function confidenceBarColor(score: number | null): string {
+  if (score == null) return "var(--al-on-surface-muted)";
+  if (score >= 7) return "var(--al-green-bold)";
+  if (score >= 5) return "var(--al-amber-bold)";
+  return "var(--al-red-bold)";
+}
+
+function ConfidenceMicroBar({ score }: { score: number | null }) {
+  const pct =
+    score != null ? Math.max(0, Math.min(100, (score / 10) * 100)) : 0;
+
+  return (
+    <div className="inline-flex items-center gap-2">
+      <div
+        className="h-1.5 w-14 shrink-0 overflow-hidden rounded-full"
+        style={{ background: "var(--al-bar-track)" }}
+        aria-hidden
+      >
+        <div
+          className="al-bar-fill-smooth h-full rounded-full"
+          style={{
+            width: `${pct}%`,
+            background: confidenceBarColor(score),
+          }}
+        />
+      </div>
+      <span
+        className="tabular-nums text-xs font-semibold"
+        style={{
+          color:
+            score != null
+              ? "var(--al-on-surface)"
+              : "var(--al-on-surface-muted)",
+        }}
+      >
+        {score != null ? `${score}/10` : "no score"}
+      </span>
+    </div>
+  );
 }
 
 function ReportRow({ report }: { report: ReportSummary }) {
   return (
     <Link
       href={`/reports/${report.id}`}
-      className="al-row-interactive grid grid-cols-[1fr_auto] items-center gap-3 rounded-xl border px-4 py-3 sm:grid-cols-[minmax(0,1fr)_120px_120px_150px]"
-      style={{ borderColor: "var(--al-outline)" }}
+      className="al-row-interactive group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl border px-4 py-3 sm:grid-cols-[minmax(0,1fr)_148px_124px_auto]"
+      style={{
+        borderColor: "var(--al-outline)",
+        background: "var(--al-surface-card)",
+      }}
     >
       <div className="min-w-0">
-        <div className="truncate text-sm font-semibold">{report.sector_name}</div>
-        <div className="mt-0.5 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+        <div className="truncate text-sm font-semibold group-hover:text-[var(--al-gold)] transition-colors">
+          {report.sector_name}
+        </div>
+        <div
+          className="mt-0.5 text-xs"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
           {fmtDateTime(report.created_at)}
         </div>
+        <div className="mt-2 flex flex-wrap items-center gap-2 sm:hidden">
+          <ConfidenceMicroBar score={report.confidence_score} />
+          <Pill variant={validationVariant(report.validation_status)}>
+            {report.validation_status ?? "unvalidated"}
+          </Pill>
+          <span
+            className="tabular-nums text-xs"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {report.news_used} news
+          </span>
+        </div>
       </div>
-      <div className="hidden sm:block">
-        <Pill variant={report.confidence_score != null && report.confidence_score >= 7 ? "green" : "gray"}>
-          {report.confidence_score != null ? `${report.confidence_score}/10` : "no score"}
-        </Pill>
+
+      <div className="hidden sm:flex sm:items-center">
+        <ConfidenceMicroBar score={report.confidence_score} />
       </div>
-      <div className="hidden sm:block">
+
+      <div className="hidden sm:flex sm:items-center">
         <Pill variant={validationVariant(report.validation_status)}>
           {report.validation_status ?? "unvalidated"}
         </Pill>
       </div>
-      <div className="flex items-center justify-end gap-2 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-        <span className="tabular-nums">{report.news_used} news</span>
+
+      <div
+        className="flex items-center justify-end gap-2 text-xs"
+        style={{ color: "var(--al-on-surface-muted)" }}
+      >
+        <span className="hidden tabular-nums sm:inline">
+          {report.news_used} news
+        </span>
         <Pill variant="gray">{report.status}</Pill>
+        <ChevronRight
+          className="size-4 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)]"
+          aria-hidden
+        />
       </div>
     </Link>
   );
@@ -69,11 +157,14 @@ function ReportRow({ report }: { report: ReportSummary }) {
 
 export default function ReportsPage() {
   const { market } = useMarket();
-  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState<{
+    market: MarketId;
+    page: number;
+  }>({ market, page: 1 });
+  const [validationFilter, setValidationFilter] =
+    useState<ValidationFilter>("all");
 
-  useEffect(() => {
-    setPage(1);
-  }, [market]);
+  const page = pagination.market === market ? pagination.page : 1;
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["reports", { page, market }],
@@ -82,6 +173,64 @@ export default function ReportsPage() {
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
 
+  const health = useMemo(() => {
+    const items = data?.items ?? [];
+    let passed = 0;
+    let warnings = 0;
+    let failed = 0;
+    let scoreSum = 0;
+    let scoredCount = 0;
+
+    for (const report of items) {
+      const bucket = validationBucket(report.validation_status);
+      if (bucket === "passed") passed += 1;
+      else if (bucket === "warnings") warnings += 1;
+      else if (bucket === "failed") failed += 1;
+
+      if (typeof report.confidence_score === "number") {
+        scoreSum += report.confidence_score;
+        scoredCount += 1;
+      }
+    }
+
+    const passedPct =
+      items.length > 0 ? Math.round((passed / items.length) * 100) : 0;
+    const avgConfidence = scoredCount > 0 ? scoreSum / scoredCount : null;
+
+    return {
+      totalOnPage: items.length,
+      passed,
+      warnings,
+      failed,
+      passedPct,
+      avgConfidence,
+      scoredCount,
+    };
+  }, [data]);
+
+  const filteredItems = useMemo(() => {
+    const items = data?.items ?? [];
+    if (validationFilter === "all") return items;
+    return items.filter(
+      (report) => validationBucket(report.validation_status) === validationFilter,
+    );
+  }, [data, validationFilter]);
+
+  const filterChips: ReadonlyArray<{
+    key: ValidationFilter;
+    label: string;
+    count: number;
+  }> = [
+    { key: "all", label: "All", count: health.totalOnPage },
+    { key: "passed", label: "Passed", count: health.passed },
+    { key: "warnings", label: "Warnings", count: health.warnings },
+    { key: "failed", label: "Failed", count: health.failed },
+  ];
+
+  function setPageForMarket(nextPage: number) {
+    setPagination({ market, page: nextPage });
+  }
+
   return (
     <div className="space-y-6">
       <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
@@ -89,18 +238,27 @@ export default function ReportsPage() {
         <div>
           <div className="al-eyebrow">Report archive</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Recent Reports</h1>
-          <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            Every full pipeline run is archived here with its confidence score and validation status. Open one to read the
-            full analysis, predictions, and the raw data it was built on.
+          <p
+            className="mt-2 max-w-3xl text-sm leading-6"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Every full pipeline run is archived here with its confidence score
+            and validation status. Open one to read the full analysis,
+            predictions, and the raw data it was built on.
           </p>
         </div>
         <Pill variant="gold">
-          <FileText className="size-3.5" aria-hidden /> {MARKET_LABELS[market].short} · {data?.total ?? "—"} archived
+          <FileText className="size-3.5" aria-hidden />{" "}
+          {MARKET_LABELS[market].short} · {data?.total ?? "—"} archived
         </Pill>
       </header>
 
       {isError ? (
-        <ErrorState title="Failed to load reports" detail={String(error)} onRetry={() => refetch()} />
+        <ErrorState
+          title="Failed to load reports"
+          detail={String(error)}
+          onRetry={() => refetch()}
+        />
       ) : null}
 
       {isLoading ? (
@@ -110,11 +268,132 @@ export default function ReportsPage() {
           ))}
         </div>
       ) : data && data.items.length > 0 ? (
-        <section className="space-y-2">
-          {data.items.map((report) => (
-            <ReportRow key={report.id} report={report} />
-          ))}
-        </section>
+        <div className="space-y-4">
+          {/* Compact Archive Health Strip */}
+          <section
+            aria-label="Archive health"
+            className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+          >
+            <div className="al-glass flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <div className="al-metric-chip-label">Total archived</div>
+                <div className="al-metric-chip-value mt-0.5 tabular-nums">
+                  {data.total}
+                </div>
+                <div className="al-metric-chip-sub">
+                  {totalPages > 1
+                    ? `Showing ${data.items.length} on page ${page}`
+                    : `${MARKET_LABELS[market].short} pipeline runs`}
+                </div>
+              </div>
+              <FileText
+                className="size-5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+            </div>
+
+            <div className="al-glass flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <div className="al-metric-chip-label">Passed validation</div>
+                <div className="al-metric-chip-value mt-0.5 flex items-baseline gap-1.5 tabular-nums">
+                  <span>{health.passed}</span>
+                  <span
+                    className="text-xs font-semibold"
+                    style={{ color: "var(--al-green-bold)" }}
+                  >
+                    {health.passedPct}%
+                  </span>
+                </div>
+                <div className="al-metric-chip-sub">
+                  {health.passed} of {health.totalOnPage} on this page
+                </div>
+              </div>
+              <ShieldCheck
+                className="size-5 shrink-0"
+                style={{ color: "var(--al-green-bold)" }}
+                aria-hidden
+              />
+            </div>
+
+            <div className="al-glass flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <div className="al-metric-chip-label">Avg confidence</div>
+                <div className="al-metric-chip-value mt-0.5 tabular-nums">
+                  {health.avgConfidence != null
+                    ? `${health.avgConfidence.toFixed(1)}/10`
+                    : "—"}
+                </div>
+                <div className="al-metric-chip-sub">
+                  {health.scoredCount > 0
+                    ? `${health.scoredCount} scored report${health.scoredCount === 1 ? "" : "s"}`
+                    : "No scores yet"}
+                </div>
+              </div>
+              <Gauge
+                className="size-5 shrink-0"
+                style={{ color: confidenceBarColor(health.avgConfidence) }}
+                aria-hidden
+              />
+            </div>
+          </section>
+
+          {/* Quick Validation Filter Chips */}
+          <div
+            className="flex flex-wrap items-center gap-2"
+            role="group"
+            aria-label="Filter reports by validation status"
+          >
+            {filterChips.map((chip) => {
+              const active = validationFilter === chip.key;
+              return (
+                <button
+                  key={chip.key}
+                  type="button"
+                  onClick={() => setValidationFilter(chip.key)}
+                  data-active={active ? "true" : undefined}
+                  aria-pressed={active}
+                  className="al-chip-btn"
+                >
+                  <span>{chip.label}</span>
+                  <span
+                    className="tabular-nums opacity-80"
+                    aria-label={`${chip.count} reports`}
+                  >
+                    {chip.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Report List */}
+          {filteredItems.length > 0 ? (
+            <section className="space-y-2">
+              {filteredItems.map((report) => (
+                <ReportRow key={report.id} report={report} />
+              ))}
+            </section>
+          ) : (
+            <div className="al-glass flex flex-col items-center justify-center gap-3 px-6 py-10 text-center">
+              <p
+                className="text-sm"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                No reports match the{" "}
+                <strong className="text-foreground">{validationFilter}</strong>{" "}
+                filter on this page.
+              </p>
+              <button
+                type="button"
+                onClick={() => setValidationFilter("all")}
+                className="al-chip-btn"
+              >
+                Show all reports
+              </button>
+            </div>
+          )}
+        </div>
       ) : (
         <EmptyState
           title="No reports yet"
@@ -125,17 +404,19 @@ export default function ReportsPage() {
       {totalPages > 1 ? (
         <div className="flex items-center justify-center gap-4 pt-2">
           <button
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            type="button"
+            onClick={() => setPageForMarket(Math.max(1, page - 1))}
             disabled={page === 1}
             className="text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
           >
             ← Previous
           </button>
-          <span className="text-sm text-muted-foreground">
+          <span className="tabular-nums text-sm text-muted-foreground">
             Page {page} of {totalPages}
           </span>
           <button
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            type="button"
+            onClick={() => setPageForMarket(Math.min(totalPages, page + 1))}
             disabled={page === totalPages}
             className="text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
           >

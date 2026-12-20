@@ -417,7 +417,7 @@ function ValueChainPositionRail({
                     style={{ background: stageColor, opacity: 0.8 }}
                   />
                 )}
-                <span className="truncate">{layer.name}</span>
+                <span className="whitespace-normal text-left leading-snug">{layer.name}</span>
                 {isActive ? (
                   <span
                     className="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none"
@@ -909,7 +909,7 @@ export default function SupplyChainPage() {
                 <Network className="size-5 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
               </div>
             </div>
-            <div className="flex gap-2 overflow-x-auto pb-1">
+            <div className="al-no-scrollbar flex gap-2 overflow-x-auto pb-1">
               {chain.companies.map((company) => {
                 const companySignal = getSignalForTicker(signalMap, company.ticker);
                 const isSelected = activeCompany?.ticker === company.ticker;

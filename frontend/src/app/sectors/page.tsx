@@ -461,40 +461,52 @@ function SectorPulseCard({ sector }: { sector: SectorRead }) {
 
       {hasMovers ? (
         <div className="flex flex-wrap gap-2 pt-1 text-xs">
-          {sector.top_movers.map((m) => (
-            <Link
-              key={`top-${m.ticker}`}
-              href={`/tickers?ticker=${encodeURIComponent(m.ticker)}`}
-              title={`Open ${m.ticker} on the Decision Desk`}
-              className="al-chip-btn px-2.5 py-1 font-mono tabular-nums hover:-translate-y-0.5 hover:shadow-[0_0_12px_rgba(22,163,74,0.22)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-              style={{
-                color: "var(--al-bullish)",
-                borderColor: "color-mix(in srgb, var(--al-bullish) 30%, var(--al-outline))",
-                background: "color-mix(in srgb, var(--al-bullish) 8%, var(--al-surface-card))",
-              }}
-            >
-              <TrendingUp className="size-3 shrink-0" aria-hidden />
-              <span className="font-bold">{m.ticker}</span>
-              <span>{pct(m.change_1w_pct)}</span>
-            </Link>
-          ))}
-          {sector.bottom_movers.map((m) => (
-            <Link
-              key={`bot-${m.ticker}`}
-              href={`/tickers?ticker=${encodeURIComponent(m.ticker)}`}
-              title={`Open ${m.ticker} on the Decision Desk`}
-              className="al-chip-btn px-2.5 py-1 font-mono tabular-nums hover:-translate-y-0.5 hover:shadow-[0_0_12px_rgba(220,38,38,0.22)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-              style={{
-                color: "var(--al-bearish)",
-                borderColor: "color-mix(in srgb, var(--al-bearish) 30%, var(--al-outline))",
-                background: "color-mix(in srgb, var(--al-bearish) 8%, var(--al-surface-card))",
-              }}
-            >
-              <TrendingDown className="size-3 shrink-0" aria-hidden />
-              <span className="font-bold">{m.ticker}</span>
-              <span>{pct(m.change_1w_pct)}</span>
-            </Link>
-          ))}
+          {[...sector.top_movers.map((m) => ({ ...m, slot: "top" as const })), ...sector.bottom_movers.map((m) => ({ ...m, slot: "bot" as const }))].map((m) => {
+            const val = m.change_1w_pct;
+            const isPositive = val != null && !Number.isNaN(val) && val > 0;
+            const isNegative = val != null && !Number.isNaN(val) && val < 0;
+            // Only paint red/down-arrow when the return is genuinely negative;
+            // positive stocks sitting in the relative laggards slot use a calm muted-positive style.
+            const isMutedPositiveLaggard = m.slot === "bot" && isPositive;
+            const toneColor = isNegative
+              ? "var(--al-bearish)"
+              : isPositive
+                ? isMutedPositiveLaggard
+                  ? "var(--al-on-surface-muted)"
+                  : "var(--al-bullish)"
+                : "var(--al-on-surface-muted)";
+            const borderColor = isNegative
+              ? "color-mix(in srgb, var(--al-bearish) 30%, var(--al-outline))"
+              : isPositive && !isMutedPositiveLaggard
+                ? "color-mix(in srgb, var(--al-bullish) 30%, var(--al-outline))"
+                : "var(--al-outline)";
+            const background = isNegative
+              ? "color-mix(in srgb, var(--al-bearish) 8%, var(--al-surface-card))"
+              : isPositive && !isMutedPositiveLaggard
+                ? "color-mix(in srgb, var(--al-bullish) 8%, var(--al-surface-card))"
+                : "var(--al-surface-card)";
+            return (
+              <Link
+                key={`${m.slot}-${m.ticker}`}
+                href={`/tickers?ticker=${encodeURIComponent(m.ticker)}`}
+                title={`Open ${m.ticker} on the Decision Desk (${pct(val)} 1W)`}
+                className="al-chip-btn px-2.5 py-1 font-mono tabular-nums hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                style={{ color: toneColor, borderColor, background }}
+              >
+                {isNegative ? (
+                  <TrendingDown className="size-3 shrink-0" aria-hidden />
+                ) : isPositive ? (
+                  <TrendingUp
+                    className="size-3 shrink-0"
+                    style={{ color: "var(--al-bullish)" }}
+                    aria-hidden
+                  />
+                ) : null}
+                <span className="font-bold text-foreground">{m.ticker}</span>
+                <span>{pct(val)}</span>
+              </Link>
+            );
+          })}
         </div>
       ) : null}
     </article>

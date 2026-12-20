@@ -223,7 +223,15 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
 
     calibration = _calibration(brier_pairs)
     latest: dict[str, dict[str, Any]] = {}
-    ordered = sorted(calls, key=lambda c: (c.get("created_at") or "", c.get("id") or 0))
+    ordered = sorted(
+        calls,
+        key=lambda c: (
+            1 if c.get("source") == "house" else 0,
+            1 if c.get("change_pct") is not None else 0,
+            c.get("created_at") or "",
+            c.get("id") or 0,
+        ),
+    )
     for call in ordered:
         if not call.get("ticker"):
             continue

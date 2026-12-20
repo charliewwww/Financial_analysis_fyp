@@ -959,7 +959,7 @@ export function ListBoard() {
 
         {sectors.length > 0 ? (
           <div
-            className="flex items-center gap-1.5 overflow-x-auto border-t border-[var(--al-outline)]/70 pt-2.5 pb-0.5"
+            className="al-no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--al-outline)]/70 pt-2.5 pb-0.5"
             role="group"
             aria-label="Filter by sector"
           >

@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   ArrowRight,
+  Crown,
   FilePenLine,
   PlayCircle,
   Scale,
@@ -17,14 +18,43 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import { createAgentSkill, deleteAgent, fetchAgents } from "@/lib/api";
+import * as api from "@/lib/api";
+import type { PerformanceBreakdown } from "@/lib/api";
 import { sortAgents } from "@/lib/agent-catalog";
+import { useMarket } from "@/lib/market-context";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Pill } from "@/components/primitives";
 import { cn } from "@/lib/utils";
 
 const MIN_INSTRUCTIONS_CHARS = 40;
+
+function getFetchPerformanceFn(): typeof api.fetchPerformance | null {
+  try {
+    const fn = api.fetchPerformance;
+    return typeof fn === "function" ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveHitRate(stat: PerformanceBreakdown | undefined): number | null {
+  if (!stat || stat.n <= 0) return null;
+  if (typeof stat.hit_rate === "number" && Number.isFinite(stat.hit_rate)) {
+    return Math.max(0, Math.min(1, stat.hit_rate));
+  }
+  return Math.max(0, Math.min(1, stat.correct / stat.n));
+}
+
+function hitRatePalette(hitRate: number): { bar: string; fg: string } {
+  if (hitRate >= 0.6) {
+    return { bar: "var(--al-bullish)", fg: "var(--al-green-fg)" };
+  }
+  if (hitRate >= 0.45) {
+    return { bar: "var(--al-amber-bold)", fg: "var(--al-amber-fg)" };
+  }
+  return { bar: "var(--al-bearish)", fg: "var(--al-red-fg)" };
+}
 
 function agentRoleMeta(
   name: string,
@@ -71,6 +101,7 @@ function agentRoleMeta(
 }
 
 export function AgentGallery() {
+  const { market } = useMarket();
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -79,7 +110,20 @@ export function AgentGallery() {
 
   const agents = useQuery({
     queryKey: ["agents"],
-    queryFn: fetchAgents,
+    queryFn: () => api.fetchAgents(),
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const fetchPerformanceFn = getFetchPerformanceFn();
+
+  const performance = useQuery({
+    queryKey: ["agent-performance", market],
+    queryFn: async () =>
+      fetchPerformanceFn
+        ? (await fetchPerformanceFn({ market, source: "analyst", horizon: "5" })) ?? null
+        : null,
+    enabled: fetchPerformanceFn !== null,
     retry: false,
     staleTime: 60_000,
   });
@@ -88,6 +132,35 @@ export function AgentGallery() {
     () => sortAgents(agents.data ?? []),
     [agents.data],
   );
+
+  const statsByAgent = useMemo(() => {
+    const map = new Map<string, PerformanceBreakdown>();
+    const rows = performance.data?.by_agent ?? [];
+    for (const row of rows) {
+      if (!row?.key) continue;
+      map.set(row.key.trim().toLowerCase(), row);
+    }
+    return map;
+  }, [performance.data?.by_agent]);
+
+  const topAgentId = useMemo(() => {
+    let bestId: number | null = null;
+    let bestRate = -1;
+    let bestCount = -1;
+
+    for (const agent of items) {
+      const stat = statsByAgent.get(agent.name.trim().toLowerCase());
+      const rate = resolveHitRate(stat);
+      if (!stat || stat.n < 1 || rate == null || rate < 0.5) continue;
+      if (rate > bestRate || (rate === bestRate && stat.n > bestCount)) {
+        bestId = agent.id;
+        bestRate = rate;
+        bestCount = stat.n;
+      }
+    }
+
+    return bestId;
+  }, [items, statsByAgent]);
 
   const counts = useMemo(() => {
     let builtin = 0;
@@ -102,7 +175,7 @@ export function AgentGallery() {
   const createSkill = useMutation({
     mutationFn: () => {
       const cleanName = name.trim();
-      return createAgentSkill({
+      return api.createAgentSkill({
         name: cleanName,
         description: description.trim() || null,
         skill_name: `${cleanName} Skill`,
@@ -119,7 +192,7 @@ export function AgentGallery() {
   });
 
   const removeAgent = useMutation({
-    mutationFn: (agentId: number) => deleteAgent(agentId),
+    mutationFn: (agentId: number) => api.deleteAgent(agentId),
     onSettled: () => {
       setPendingDeleteId(null);
       queryClient.invalidateQueries({ queryKey: ["agents"] });
@@ -224,19 +297,28 @@ export function AgentGallery() {
             const role = agentRoleMeta(agent.name, agent.is_builtin);
             const RoleIcon = role.icon;
             const isDeleting = removeAgent.isPending && pendingDeleteId === agent.id;
+            const stat = statsByAgent.get(agent.name.trim().toLowerCase());
+            const hitRate = resolveHitRate(stat);
+            const hasScoredCalls = stat != null && stat.n > 0 && hitRate != null;
+            const hitPct = hitRate != null ? hitRate * 100 : 0;
+            const palette = hitRate != null ? hitRatePalette(hitRate) : null;
+            const isTopDesk = topAgentId === agent.id;
 
             return (
               <article
                 key={agent.id}
-                className="al-glass al-card-interactive group relative flex min-h-[192px] flex-col overflow-hidden p-5"
+                className={cn(
+                  "al-glass al-card-interactive group relative flex min-h-[228px] flex-col overflow-hidden p-5",
+                  isTopDesk && "border-[var(--al-gold)]/45",
+                )}
               >
                 <span
                   aria-hidden
                   className="absolute inset-x-0 top-0 h-[2px] opacity-80 transition-opacity duration-150 group-hover:opacity-100"
-                  style={{ background: role.accent }}
+                  style={{ background: isTopDesk ? "var(--al-gold)" : role.accent }}
                 />
 
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-2.5">
                   <div className="flex min-w-0 items-start gap-3">
                     <span
                       className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] shadow-2xs transition-transform duration-150 group-hover:scale-[1.03]"
@@ -254,14 +336,95 @@ export function AgentGallery() {
                       </div>
                     </div>
                   </div>
-                  <Pill variant={agent.is_builtin ? "gold" : "green"} className="shrink-0 normal-case">
-                    {agent.is_builtin ? "Built-in" : "Custom"}
-                  </Pill>
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                    {isTopDesk ? (
+                      <span
+                        data-testid="top-performing-desk-badge"
+                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide"
+                        style={{
+                          backgroundColor: "var(--al-gold-container)",
+                          color: "var(--al-gold)",
+                          borderColor:
+                            "color-mix(in srgb, var(--al-gold) 38%, transparent)",
+                        }}
+                      >
+                        <Crown className="size-3 shrink-0" aria-hidden />
+                        Top Performing Desk
+                      </span>
+                    ) : null}
+                    <Pill variant={agent.is_builtin ? "gold" : "green"} className="shrink-0 normal-case">
+                      {agent.is_builtin ? "Built-in" : "Custom"}
+                    </Pill>
+                  </div>
                 </div>
 
                 <p className="mt-3.5 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
                   {agent.description ?? "Specialist MarketPulse analyst."}
                 </p>
+
+                {/* Desk Track-Record Strip */}
+                <div
+                  data-testid="agent-track-record-strip"
+                  className="mt-4 mb-3.5 rounded-xl border border-[var(--al-outline)]/75 bg-[var(--al-surface-elevated)]/70 px-3 py-2.5"
+                >
+                  {hasScoredCalls && palette ? (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                          5d track record
+                        </span>
+                        <div className="flex items-baseline gap-1.5 tabular-nums font-mono text-[11px]">
+                          <span className="font-bold" style={{ color: palette.fg }}>
+                            {`${hitPct.toFixed(1)}% hit`}
+                          </span>
+                          <span className="text-[var(--al-on-surface-muted)]" aria-hidden>
+                            ·
+                          </span>
+                          <span className="text-[var(--al-on-surface-muted)]">
+                            {`${stat.correct}/${stat.n} scored`}
+                          </span>
+                        </div>
+                      </div>
+                      <div
+                        role="progressbar"
+                        aria-label={`${agent.name} 5d hit rate`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(hitPct)}
+                        className="h-1 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+                      >
+                        <div
+                          className="al-bar-fill-smooth h-full rounded-full"
+                          style={{
+                            width: `${hitPct.toFixed(1)}%`,
+                            backgroundColor: palette.bar,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                          5d track record
+                        </span>
+                        <span
+                          className="inline-flex items-center rounded-full border border-[var(--al-outline)] px-2 py-0.5 text-[10px] font-semibold"
+                          style={{
+                            backgroundColor: "var(--al-gray-bg)",
+                            color: "var(--al-gray-fg)",
+                          }}
+                        >
+                          Awaiting 5d scored calls
+                        </span>
+                      </div>
+                      <div
+                        aria-hidden="true"
+                        className="h-1 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+                      />
+                    </div>
+                  )}
+                </div>
 
                 <div className="mt-auto flex items-center justify-between gap-3 border-t border-[var(--al-outline)]/70 pt-3.5">
                   <span className="font-mono text-xs tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>

@@ -45,6 +45,7 @@ import type { HorizonMap, Prediction, Signal, SignalCard } from "@/types/api";
 import { HorizonBadges, HorizonCard, hasHorizonCall } from "@/components/HorizonCalls";
 import {
   ConvictionPips,
+  PriceLevelRuler,
   SignalCompassGauge,
 } from "@/components/IntuitionSignals";
 import { HubSubNav } from "@/components/HubSubNav";
@@ -123,6 +124,213 @@ function fmtMoney(value: unknown): string {
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+type SnapshotRow = Record<string, unknown>;
+type SignalCardWithSnapshotAliases = SignalCard & {
+  prices_snapshot?: SnapshotRow[];
+  technicals_snapshot?: SnapshotRow[];
+};
+
+interface ExtractedPriceLevels {
+  currency: "USD" | "HKD";
+  spotPrice: number | null;
+  sma50: number | null;
+  supportPrice: number | null;
+  resistancePrice: number | null;
+  invalidationPrice: number | null;
+}
+
+const SPOT_PRICE_RE =
+  /(?:spot|current)\s+price\s*[:=]?\s*(?:(?:at|of|is|near)\s+)?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/i;
+
+const SMA50_AFTER_RE =
+  /(?:50-?(?:day\s+)?SMA|SMA\s*-?50)\s*(?:\(|[:=]\s*|(?:at|of|is|near)\s+)?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/i;
+
+const SMA50_BEFORE_RE =
+  /(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\s+(?:50-?(?:day\s+)?SMA|SMA\s*-?50)\b/i;
+
+const SINGLE_PRICE_SCAN_RE =
+  /(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/gi;
+
+const INVALIDATION_BELOW_RE =
+  /(?:\bbelow|\bunder|\bbreak(?:s|ing)?\s+below|\bdrop(?:s|ping)?\s+below|\bclose(?:s|d)?\s+below|\bloss\s+of|\blos(?:e|es|ing)\s+support\s+(?:at|near))\s+(?:(?!above\b|over\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?/i;
+
+const INVALIDATION_ABOVE_RE =
+  /(?:\babove|\bover|\bbreakout\s+above|\breclaim(?:s|ing)?(?:\s+of)?|\bmove(?:s|ing)?\s+above|\bclose(?:s|d)?\s+above)\s+(?:(?!below\b|under\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?/i;
+
+function parsePositiveNumber(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }
+  if (typeof value === "string") {
+    const cleaned = value.trim().replaceAll(",", "");
+    if (!cleaned) return null;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+function findMatchingSnapshotRow(rows: SnapshotRow[], targetTicker: string): SnapshotRow | null {
+  for (const row of rows) {
+    const rowTicker = (asText(row.ticker) || asText(row.symbol)).toUpperCase();
+    if (rowTicker && rowTicker === targetTicker) {
+      return row;
+    }
+  }
+  if (rows.length === 1) {
+    const row = rows[0];
+    if (!asText(row.ticker) && !asText(row.symbol)) {
+      return row;
+    }
+  }
+  return null;
+}
+
+function parseSma50FromText(text: string): number | null {
+  if (!text) return null;
+  const afterMatch = text.match(SMA50_AFTER_RE);
+  if (afterMatch) {
+    const n = parsePositiveNumber(afterMatch[1]);
+    if (n != null) return n;
+  }
+  const beforeMatch = text.match(SMA50_BEFORE_RE);
+  if (beforeMatch) {
+    const n = parsePositiveNumber(beforeMatch[1]);
+    if (n != null) return n;
+  }
+  return null;
+}
+
+function extractInvalidationFromText(
+  rawText: string | null | undefined,
+  signal: Signal,
+  spotPrice: number,
+): number | null {
+  const text = asText(rawText)
+    .replace(/\[SOURCE:\s*[^\]]+\]/gi, "")
+    .replace(/\[\d+\]/g, "")
+    .trim();
+  if (!text) return null;
+
+  // Only plot when an explicit single price trigger is named (avoid dual-sided ranges).
+  const distinctPrices = new Set<number>();
+  for (const match of text.matchAll(SINGLE_PRICE_SCAN_RE)) {
+    const n = parsePositiveNumber(match[1]);
+    if (n != null) distinctPrices.add(n);
+  }
+  if (distinctPrices.size !== 1) return null;
+
+  const belowMatch = text.match(INVALIDATION_BELOW_RE);
+  const aboveMatch = text.match(INVALIDATION_ABOVE_RE);
+  if (belowMatch && aboveMatch) return null;
+
+  const direction: "below" | "above" | null = belowMatch
+    ? "below"
+    : aboveMatch
+      ? "above"
+      : null;
+  const candidate = parsePositiveNumber(belowMatch?.[1] ?? aboveMatch?.[1]);
+  if (!direction || candidate == null) return null;
+
+  // Reject unrelated figures further than ±35% from spot.
+  if (Math.abs(candidate - spotPrice) / spotPrice > 0.35) return null;
+
+  // Validate directionally against the card's stance.
+  if (signal === "BULLISH") {
+    return direction === "below" && candidate < spotPrice ? candidate : null;
+  }
+  if (signal === "BEARISH") {
+    return direction === "above" && candidate > spotPrice ? candidate : null;
+  }
+  return (direction === "below" && candidate < spotPrice) ||
+    (direction === "above" && candidate > spotPrice)
+    ? candidate
+    : null;
+}
+
+/**
+ * Pure helper extracting real numeric price levels from a SignalCard's snapshots,
+ * numerical claims, and explicit invalidation text without inventing numbers.
+ */
+function extractPriceLevels(card: SignalCard): ExtractedPriceLevels {
+  const targetTicker = card.ticker.trim().toUpperCase();
+  const extended = card as SignalCardWithSnapshotAliases;
+  const priceRows = card.price_snapshot?.length
+    ? card.price_snapshot
+    : (extended.prices_snapshot ?? []);
+  const technicalRows = card.technical_snapshot?.length
+    ? card.technical_snapshot
+    : (extended.technicals_snapshot ?? []);
+
+  const priceRow = findMatchingSnapshotRow(priceRows, targetTicker);
+  const techRow = findMatchingSnapshotRow(technicalRows, targetTicker);
+
+  const rawCurrency = asText(priceRow?.currency).toUpperCase();
+  const currency: "USD" | "HKD" =
+    rawCurrency === "HKD" || targetTicker.endsWith(".HK") ? "HKD" : "USD";
+
+  // Prioritize numerical claims explicitly mentioning this card's ticker.
+  const orderedClaims = [...(card.numerical_claims ?? [])].sort((a, b) => {
+    const aHas = a.claim.toUpperCase().includes(targetTicker) ? 1 : 0;
+    const bHas = b.claim.toUpperCase().includes(targetTicker) ? 1 : 0;
+    return bHas - aHas;
+  });
+
+  // 1. Spot price: price snapshot -> technical snapshot -> numerical claims.
+  let spotPrice =
+    parsePositiveNumber(priceRow?.price) ??
+    parsePositiveNumber(priceRow?.current_price) ??
+    parsePositiveNumber(techRow?.current_price) ??
+    parsePositiveNumber(techRow?.price);
+
+  if (spotPrice == null) {
+    for (const item of orderedClaims) {
+      const match = item.claim.match(SPOT_PRICE_RE);
+      const parsed = match ? parsePositiveNumber(match[1]) : null;
+      if (parsed != null) {
+        spotPrice = parsed;
+        break;
+      }
+    }
+  }
+
+  // 2. 50-day SMA: technical snapshot -> numerical claims -> key_risk.
+  let sma50 = parsePositiveNumber(techRow?.sma_50);
+  if (sma50 == null) {
+    for (const item of orderedClaims) {
+      const parsed = parseSma50FromText(item.claim);
+      if (parsed != null) {
+        sma50 = parsed;
+        break;
+      }
+    }
+  }
+  if (sma50 == null && card.key_risk) {
+    sma50 = parseSma50FromText(card.key_risk);
+  }
+
+  // 3. Support & resistance strictly from technical snapshot.
+  const supportPrice = parsePositiveNumber(techRow?.support_level);
+  const resistancePrice = parsePositiveNumber(techRow?.resistance_level);
+
+  // 4. Directional invalidation trigger validated against spot (±35%).
+  let invalidationPrice: number | null = null;
+  if (spotPrice != null) {
+    invalidationPrice =
+      extractInvalidationFromText(card.key_risk, card.signal, spotPrice) ??
+      extractInvalidationFromText(card.horizons?.short?.invalidated_if, card.signal, spotPrice);
+  }
+
+  return {
+    currency,
+    spotPrice,
+    sma50,
+    supportPrice,
+    resistancePrice,
+    invalidationPrice,
+  };
 }
 
 function parseBreadcrumbSegments(sectionPath: string | null | undefined): string[] {
@@ -978,6 +1186,19 @@ export default function SignalDetailPage() {
 
   const richSources = useMemo(() => (card ? buildRichSources(card) : []), [card]);
 
+  const priceLevels = useMemo(
+    () => (card ? extractPriceLevels(card) : null),
+    [card],
+  );
+  const hasPriceLevels = Boolean(
+    priceLevels &&
+      priceLevels.spotPrice != null &&
+      (priceLevels.sma50 != null ||
+        priceLevels.invalidationPrice != null ||
+        priceLevels.supportPrice != null ||
+        priceLevels.resistancePrice != null),
+  );
+
   const sections = useMemo(
     () =>
       parsed.sections.length
@@ -1249,6 +1470,19 @@ export default function SignalDetailPage() {
             );
           })}
         </nav>
+      ) : null}
+
+      {hasPriceLevels && priceLevels ? (
+        <PriceLevelRuler
+          ticker={card.ticker}
+          currency={priceLevels.currency}
+          spotPrice={priceLevels.spotPrice}
+          sma50={priceLevels.sma50}
+          invalidationPrice={priceLevels.invalidationPrice}
+          supportPrice={priceLevels.supportPrice}
+          resistancePrice={priceLevels.resistancePrice}
+          signal={card.signal}
+        />
       ) : null}
 
       <section id="overview" className="grid scroll-mt-20 gap-5 lg:grid-cols-[0.82fr_1.18fr]">

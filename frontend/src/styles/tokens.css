@@ -414,6 +414,24 @@
       transparent 72%
     );
   }
+
+  /* Clean horizontal chip/pill scroll strips without intrusive native tracks */
+  .al-no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .al-no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Synchronous zero-flash theme snap: suppress all CSS transitions during the
+   single frame where .dark is toggled on <html>. */
+html.al-theme-switching *,
+html.al-theme-switching *::before,
+html.al-theme-switching *::after {
+  transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
