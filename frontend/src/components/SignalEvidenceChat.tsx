@@ -65,7 +65,10 @@ function nextId(role: LocalMessage["role"]): string {
 function toHistory(messages: LocalMessage[]): SignalChatTurn[] {
   return messages.slice(-6).map((message) => ({
     role: message.role,
-    content: message.content,
+    content:
+      message.role === "assistant"
+        ? sanitizeAssistantAnswerText(message.content)
+        : message.content,
   }));
 }
 
@@ -134,10 +137,158 @@ export type EvidenceChatExportMessage = Pick<
 >;
 
 function stripSourceTags(text: string): string {
+  if (!/\[SOURCE:/i.test(text)) return text;
   return text
-    .replace(/[ \t]*\[SOURCE:\s*[^\]]*(?:\]|$)/gi, "")
-    .replace(/[ \t]+([.,;:!?])/g, "$1")
-    .replace(/[ \t]{2,}/g, " ");
+    .split("\n")
+    .map((line) => {
+      if (!/\[SOURCE:/i.test(line)) return line;
+      return line
+        .replace(/[ \t]*\[SOURCE:\s*[^\]\r\n]*(?:\]|$)/gi, "")
+        .replace(/[ \t]+([.,;:!?])/g, "$1")
+        .replace(/[ \t]{2,}/g, " ")
+        .trim();
+    })
+    .join("\n");
+}
+
+function stripThinkBlocks(text: string): string {
+  let cleaned = text.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "");
+  const strayCloseMatch = cleaned.match(/^[\s\S]*?<\/think>\s*([\s\S]+)$/i);
+  if (strayCloseMatch && strayCloseMatch[1].trim()) {
+    cleaned = strayCloseMatch[1];
+  }
+  return cleaned.trim();
+}
+
+function stripSurroundingCodeFences(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("```")) return trimmed;
+
+  const closedMatch = trimmed.match(
+    /^```[a-zA-Z0-9_-]*[ \t]*\r?\n?([\s\S]*?)\r?\n?```$/,
+  );
+  if (closedMatch && !closedMatch[1].includes("```")) {
+    return closedMatch[1].trim();
+  }
+
+  const openJsonMatch = trimmed.match(/^```(?:json)?[ \t]*\r?\n?(\{[\s\S]*)$/i);
+  if (openJsonMatch) {
+    return openJsonMatch[1].trim();
+  }
+
+  return trimmed;
+}
+
+function extractTruncatedJsonAnswer(raw: string): string | null {
+  const keyMatch = /(?:^|[{,\s])"answer"\s*:\s*"/.exec(raw);
+  if (!keyMatch) return null;
+
+  let i = keyMatch.index + keyMatch[0].length;
+  let out = "";
+
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === "\\") {
+      if (i + 1 >= raw.length) {
+        break;
+      }
+      const next = raw[i + 1];
+      if (next === '"') {
+        out += '"';
+        i += 2;
+      } else if (next === "\\") {
+        out += "\\";
+        i += 2;
+      } else if (next === "/") {
+        out += "/";
+        i += 2;
+      } else if (next === "n") {
+        out += "\n";
+        i += 2;
+      } else if (next === "r") {
+        out += "\r";
+        i += 2;
+      } else if (next === "t") {
+        out += "\t";
+        i += 2;
+      } else if (next === "b") {
+        out += "\b";
+        i += 2;
+      } else if (next === "f") {
+        out += "\f";
+        i += 2;
+      } else if (next === "u") {
+        const hex = raw.slice(i + 2, i + 6);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          out += String.fromCharCode(parseInt(hex, 16));
+          i += 6;
+        } else if (i + 6 > raw.length) {
+          break;
+        } else {
+          out += next;
+          i += 2;
+        }
+      } else {
+        out += next;
+        i += 2;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      break;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+function unwrapJsonAnswer(text: string): string {
+  let current = text.trim();
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    const candidate = stripSurroundingCodeFences(stripThinkBlocks(current));
+    if (!candidate.startsWith("{") || !candidate.includes('"answer"')) {
+      return candidate;
+    }
+
+    let extracted: string | null = null;
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (
+        parsed !== null &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        typeof (parsed as { answer?: unknown }).answer === "string"
+      ) {
+        extracted = (parsed as { answer: string }).answer;
+      }
+    } catch {
+      extracted = extractTruncatedJsonAnswer(candidate);
+    }
+
+    if (extracted === null) {
+      return candidate;
+    }
+
+    const next = stripSurroundingCodeFences(stripThinkBlocks(extracted));
+    if (next === current) {
+      return next;
+    }
+    current = next;
+  }
+
+  return current;
+}
+
+export function sanitizeAssistantAnswerText(raw: string): string {
+  if (typeof raw !== "string") return "";
+  const normalized = raw.replace(/\r\n/g, "\n");
+  const unwrapped = unwrapJsonAnswer(normalized).replace(/\r\n/g, "\n");
+  return stripSourceTags(unwrapped).trim();
 }
 
 function formatCitationBullet(citation: SignalChatCitation): string | null {
@@ -249,7 +400,9 @@ export function buildEvidenceChatTranscriptMarkdown(
 
     for (const answer of turn.answers) {
       const answerLabel = answer.grounded ? "**Answer (Grounded):**" : "**Answer:**";
-      const body = formatAnswerBodyForTranscript(answer.content ?? "");
+      const body = formatAnswerBodyForTranscript(
+        sanitizeAssistantAnswerText(answer.content ?? ""),
+      );
       turnBlocks.push(body ? `${answerLabel}\n${body}` : answerLabel);
 
       const sourceBullets = (answer.citations ?? [])
@@ -288,7 +441,7 @@ function buildCitedAnswerDigest(
     normalizedTicker && normalizedTicker !== "SIGNAL CARD"
       ? `[${normalizedTicker}] `
       : "";
-  const body = `${prefix}${message.content.trim()}`;
+  const body = `${prefix}${sanitizeAssistantAnswerText(message.content)}`;
   const citations = message.citations ?? [];
   if (!citations.length) {
     return body;
@@ -307,9 +460,10 @@ function buildCitedAnswerDigest(
 }
 
 function AssistantMessageBody({ content }: { content: string }) {
-  const blocks = useMemo(() => parseAssistantBlocks(content), [content]);
+  const sanitized = useMemo(() => sanitizeAssistantAnswerText(content), [content]);
+  const blocks = useMemo(() => parseAssistantBlocks(sanitized), [sanitized]);
   if (!blocks.length) {
-    return <div className="whitespace-pre-wrap">{stripBoldMarkers(content)}</div>;
+    return <div className="whitespace-pre-wrap">{stripBoldMarkers(sanitized)}</div>;
   }
 
   return (

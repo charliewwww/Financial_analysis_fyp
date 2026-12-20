@@ -1256,7 +1256,7 @@ describe("SignalEvidenceChat (HKEX commuter quick-asks & copy cited answer)", ()
     expect(dialog.className).toContain("border-[var(--al-outline)]");
     expect(dialog.className).toContain("shadow-2xl");
     expect(dialog.className).toContain("min-w-0");
-    expect(dialog.className).toContain("max-w-[calc(100vw-1.5rem)]");
+    expect(dialog.className).toContain("sm:max-w-[calc(100vw-2.5rem)]");
     expect(dialog.className).not.toContain("al-glass");
     expect(dialog.className).not.toContain("backdrop-blur");
     expect(dialog.style.isolation).toBe("isolate");
@@ -1272,5 +1272,230 @@ describe("SignalEvidenceChat (HKEX commuter quick-asks & copy cited answer)", ()
     fireEvent.click(await within(dialog).findByRole("button", { name: "What changed?" }));
     const copyQaBtn = await within(dialog).findByTestId("chat-copy-qa-btn");
     expect(copyQaBtn).toHaveTextContent("Copy Q&A");
+  });
+
+  it("pins FloatingEvidenceChat dialog inside both mobile viewport edges via left-3 right-3 w-auto with responsive desktop sm:w-[392px]/sm:w-[640px] and zero inline 100vw width", async () => {
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({ id: 101, ticker: "NVDA", agent_id: 1 });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(nvdaCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [nvdaCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { FloatingEvidenceChat } = await import("@/components/FloatingEvidenceChat");
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    // Mobile edge-pinning classes prevent 100vw vs clientWidth scrollbar-width left-edge clipping
+    expect(dialog.className).toContain("left-3");
+    expect(dialog.className).toContain("right-3");
+    expect(dialog.className).toContain("w-auto");
+    expect(dialog.className).toContain("sm:left-auto");
+    expect(dialog.className).toContain("sm:right-5");
+    expect(dialog.className).toContain("sm:max-w-[calc(100vw-2.5rem)]");
+    expect(dialog.className).toContain("sm:w-[392px]");
+    expect(dialog.className).not.toContain("sm:w-[640px]");
+
+    // No inline width / 100vw style; solid opaque isolation retained
+    expect(dialog.style.width).toBe("");
+    expect(dialog.getAttribute("style") ?? "").not.toContain("100vw");
+    expect(dialog.style.opacity).toBe("1");
+    expect(dialog.style.isolation).toBe("isolate");
+    expect(dialog.className).toContain("bg-white");
+    expect(dialog.className).toContain("dark:bg-[#161e2e]");
+    expect(dialog.className).not.toContain("al-glass");
+    expect(dialog.className).not.toContain("backdrop-blur");
+
+    // Expanding toggles sm:w-[392px] -> sm:w-[640px] while keeping mobile left-3 right-3 and zero inline width
+    fireEvent.click(within(dialog).getByRole("button", { name: "Expand evidence chat" }));
+    expect(dialog.className).toContain("sm:w-[640px]");
+    expect(dialog.className).not.toContain("sm:w-[392px]");
+    expect(dialog.className).toContain("left-3");
+    expect(dialog.className).toContain("right-3");
+    expect(dialog.style.width).toBe("");
+    expect(dialog.getAttribute("style") ?? "").not.toContain("100vw");
+
+    // Shrinking restores sm:w-[392px]
+    fireEvent.click(within(dialog).getByRole("button", { name: "Shrink evidence chat" }));
+    expect(dialog.className).toContain("sm:w-[392px]");
+    expect(dialog.className).not.toContain("sm:w-[640px]");
+  });
+
+  it("sanitizeAssistantAnswerText cleanly unwraps valid JSON, truncated JSON with escapes, <think> blocks, code fences, and leaves plain prose untouched", async () => {
+    const { sanitizeAssistantAnswerText } = await import(
+      "@/components/SignalEvidenceChat"
+    );
+
+    // 1. Valid JSON payload
+    expect(
+      sanitizeAssistantAnswerText(
+        JSON.stringify({
+          answer:
+            "Blackwell shipments rose 22% QoQ.\n- CoWoS capacity expanded\n- Gross margin held 74%",
+          citations: [],
+          grounded: true,
+        }),
+      ),
+    ).toBe(
+      "Blackwell shipments rose 22% QoQ.\n- CoWoS capacity expanded\n- Gross margin held 74%",
+    );
+
+    // 2. Truncated JSON missing closing quote & brace with escaped characters and [SOURCE:...] token
+    const truncatedJson =
+      '{ "answer": "The primary change is \\"Blackwell\\" demand.\\n- Margin:\\t74%\\\\verified [SOURCE: SEC 10-Q]';
+    expect(sanitizeAssistantAnswerText(truncatedJson)).toBe(
+      'The primary change is "Blackwell" demand.\n- Margin:\t74%\\verified',
+    );
+
+    // 3. <think>...</think> prefix + fenced JSON + [SOURCE:...]
+    const thinkFencedJson =
+      '<think>Cross-checking HKEX filing and channel checks.\nValidating numbers.</think>\n```json\n{\n  "answer": "Buyback pace accelerated in Q2 [SOURCE: HKEX Filing].",\n  "grounded": true\n}\n```';
+    expect(sanitizeAssistantAnswerText(thinkFencedJson)).toBe(
+      "Buyback pace accelerated in Q2.",
+    );
+
+    // 4. <think>...</think> prefix + truncated unclosed ```json fence
+    const thinkTruncatedFenced =
+      '<think>Analyzing risks</think>\n```json\n{"answer": "Export caps remain the main overhang.\\n- Hyperscaler capex pacing';
+    expect(sanitizeAssistantAnswerText(thinkTruncatedFenced)).toBe(
+      "Export caps remain the main overhang.\n- Hyperscaler capex pacing",
+    );
+
+    // 5. <think>...</think> prefix before plain prose
+    expect(
+      sanitizeAssistantAnswerText(
+        "<think>Checking flows...</think>\n\nSouthbound inflows rose HK$4.2B over 5 sessions.",
+      ),
+    ).toBe("Southbound inflows rose HK$4.2B over 5 sessions.");
+
+    // 6. Clean plain prose & bullet lists remain completely untouched
+    const cleanProse =
+      "**NVDA key takeaways:**\n- **Catalyst:** CoWoS capacity up 25%\n• **Risk:** Export control tightening";
+    expect(sanitizeAssistantAnswerText(cleanProse)).toBe(cleanProse);
+  });
+
+  it("renders unwrapped prose in SignalEvidenceChat bubble, single-answer Copy, and full-thread Copy Q&A with zero raw JSON or <think> leakage", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      const api = await import("@/lib/api");
+      vi.mocked(api.askSignalEvidence)
+        .mockResolvedValueOnce({
+          answer:
+            '<think>Reviewing 10-Q figures</think>\n{ "answer": "The primary change is \\"Blackwell\\" rack volume rising 25%.\\n- **CoWoS:** Supply tight through Q4 [SOURCE: SEC 10-Q]',
+          citations: [
+            {
+              label: "SEC 10-Q",
+              source_type: "source",
+              source: "sec.gov",
+              url: "https://sec.gov/nvda-10q",
+              quote: "Rack demand remains supply constrained.",
+            },
+          ],
+          limitations: [],
+          grounded: true,
+          suggested_questions: ["What would invalidate this?"],
+        })
+        .mockResolvedValueOnce({
+          answer:
+            '```json\n{"answer": "Invalidation triggers below 50d SMA.\\n- Watch hyperscaler capex guidance", "grounded": true}\n```',
+          citations: [],
+          limitations: [],
+          grounded: true,
+          suggested_questions: [],
+        });
+
+      const { SignalEvidenceChat } = await import("@/components/SignalEvidenceChat");
+      renderWithProviders(
+        <SignalEvidenceChat
+          cardId={101}
+          ticker="NVDA"
+          title="NVDA Supply Chain Desk"
+        />,
+      );
+
+      // Turn 1: truncated JSON + <think> + [SOURCE:...]
+      fireEvent.click(screen.getByRole("button", { name: "What changed?" }));
+
+      const log = screen.getByRole("log", { name: /evidence chat messages/i });
+      expect(
+        await within(log).findByText(
+          'The primary change is "Blackwell" rack volume rising 25%.',
+        ),
+      ).toBeInTheDocument();
+      expect(
+        within(log).getByText("CoWoS: Supply tight through Q4"),
+      ).toBeInTheDocument();
+      expect(log.textContent).not.toContain('"answer"');
+      expect(log.textContent).not.toContain("{ ");
+      expect(log.textContent).not.toContain("<think>");
+      expect(log.textContent).not.toContain("[SOURCE:");
+
+      // Single-answer Copy unwraps cleanly too
+      fireEvent.click(screen.getByTestId("chat-copy-answer-btn"));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+      const copiedSingle = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(copiedSingle).toContain(
+        '[NVDA] The primary change is "Blackwell" rack volume rising 25%.',
+      );
+      expect(copiedSingle).toContain("- **CoWoS:** Supply tight through Q4");
+      expect(copiedSingle).not.toContain('"answer"');
+      expect(copiedSingle).not.toContain("<think>");
+      expect(copiedSingle).not.toContain("[SOURCE:");
+
+      // Turn 2: fenced valid JSON
+      fireEvent.click(
+        screen.getByRole("button", { name: "What would invalidate this?" }),
+      );
+      expect(
+        await within(log).findByText("Invalidation triggers below 50d SMA."),
+      ).toBeInTheDocument();
+      expect(
+        within(log).getByText("Watch hyperscaler capex guidance"),
+      ).toBeInTheDocument();
+
+      // Full-thread Copy Q&A Markdown output unwraps both turns cleanly
+      fireEvent.click(screen.getByTestId("chat-copy-qa-btn"));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(2);
+      });
+      const copiedMd = String(writeText.mock.calls[1]?.[0] ?? "");
+      expect(copiedMd).toContain("### Q1: What changed?");
+      expect(copiedMd).toContain(
+        'The primary change is "Blackwell" rack volume rising 25%.',
+      );
+      expect(copiedMd).toContain("- CoWoS: Supply tight through Q4");
+      expect(copiedMd).toContain("### Q2: What would invalidate this?");
+      expect(copiedMd).toContain("Invalidation triggers below 50d SMA.");
+      expect(copiedMd).toContain("- Watch hyperscaler capex guidance");
+      expect(copiedMd).not.toContain('"answer"');
+      expect(copiedMd).not.toContain("<think>");
+      expect(copiedMd).not.toContain("```json");
+      expect(copiedMd).not.toContain("[SOURCE:");
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
   });
 });

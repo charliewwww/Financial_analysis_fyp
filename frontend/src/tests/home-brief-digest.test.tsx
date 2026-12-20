@@ -28,6 +28,7 @@ import {
 } from "@/lib/chat-events";
 import {
   LEVEL_ALERTS_STORAGE_KEY,
+  armTickerPlanAlerts,
   clearAllLevelAlerts,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
@@ -4387,5 +4388,541 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       screen.queryByTestId("commute-filter-gaps"),
     ).not.toBeInTheDocument();
     zeroGapsView.unmount();
+  });
+
+  it("computes deterministic Morning Readiness summary counts, posture priority ladder, ±3.0% rounding parity, and exportLine via computeCommuteReadinessSummary", async () => {
+    const {
+      buildCommuteBriefRows,
+      buildMorningPacketMarkdown,
+      computeCommuteReadinessSummary,
+      computeMarketSessions,
+    } = await import("@/components/CommuteBriefPanel");
+
+    const cards: SignalCard[] = [
+      // Action #1 (US): NVDA
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      // Action #2 (US): MSFT
+      makeCard("MSFT", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("MSFT", 2, "BULLISH", 4, { confidence: 0.84 }),
+      // Watch #1 (US): LLY (split)
+      makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.82 }),
+      makeCard("LLY", 2, "BEARISH", 4, { confidence: 0.82 }),
+      // Ignore #1 (US): AAPL
+      makeCard("AAPL", 1, "NEUTRAL", 2, { confidence: 0.8 }),
+      makeCard("AAPL", 2, "NEUTRAL", 2, { confidence: 0.8 }),
+      // Watch #2 (HKEX): 0700.HK (split)
+      makeCard("0700.HK", 1, "BULLISH", 3, { confidence: 0.82 }),
+      makeCard("0700.HK", 2, "BEARISH", 3, { confidence: 0.82 }),
+      // Ignore #2 (HKEX): 9988.HK
+      makeCard("9988.HK", 1, "NEUTRAL", 2, { confidence: 0.78 }),
+      makeCard("9988.HK", 2, "NEUTRAL", 2, { confidence: 0.78 }),
+    ];
+
+    const rows = buildCommuteBriefRows(cards, "us");
+    expect(rows).toHaveLength(6);
+
+    const quotes = {
+      NVDA: { change1dPct: 2.96, price: 196.4 }, // rounds to +3.0% -> IS a gap
+      MSFT: { change1dPct: 2.94, price: 428.1 }, // rounds to +2.9% -> NOT a gap
+      LLY: { change1dPct: -1.4, price: 812.5 },
+      "0700.HK": { change1dPct: -0.5, price: 388.4 },
+    };
+
+    const catalysts: MarketCatalystItem[] = [
+      {
+        ticker: "MSFT",
+        earnings_date: "2026-12-26",
+        days_to_earnings: 5,
+        is_earnings_estimate: false,
+        eps_estimate_avg: 3.12,
+        eps_estimate_low: null,
+        eps_estimate_high: null,
+        revenue_estimate_avg: null,
+        ex_dividend_date: "2026-12-24",
+        dividend_date: "2027-01-05",
+        days_to_dividend: 3, // dual imminent event on same ticker counts once
+        event_risk_level: "imminent",
+      },
+      {
+        ticker: "0700.HK",
+        earnings_date: "2027-03-17",
+        days_to_earnings: 86, // > 14d -> not imminent
+        is_earnings_estimate: true,
+        eps_estimate_avg: null,
+        eps_estimate_low: null,
+        eps_estimate_high: null,
+        revenue_estimate_avg: null,
+        ex_dividend_date: null,
+        dividend_date: null,
+        days_to_dividend: null,
+        event_risk_level: "clear",
+      },
+      {
+        ticker: "TSLA", // out-of-scope ticker must be ignored
+        earnings_date: "2026-12-23",
+        days_to_earnings: 2,
+        is_earnings_estimate: false,
+        eps_estimate_avg: null,
+        eps_estimate_low: null,
+        eps_estimate_high: null,
+        revenue_estimate_avg: null,
+        ex_dividend_date: null,
+        dividend_date: null,
+        days_to_dividend: null,
+        event_risk_level: "imminent",
+      },
+    ];
+
+    const fullSummary = computeCommuteReadinessSummary({
+      rows,
+      quotes,
+      catalysts,
+      armedAlertsCount: 3,
+      activePlansCount: 1,
+      reviewedTickers: new Set(["NVDA", "MSFT", "OUT_OF_SCOPE"]),
+    });
+
+    expect(fullSummary).toEqual({
+      actionCount: 2,
+      gapCount: 1,
+      imminentEventCount: 1,
+      armedAlertsCount: 3,
+      activePlansCount: 1,
+      reviewedCount: 2,
+      totalScopedCount: 6,
+      headlineStatus: "Gap watch",
+      exportLine:
+        "Readiness: 2 Action · 1 Gap (≥3%) · 1 Event ≤14d · 3 Alerts · 1 Active Plan · 2/6 Reviewed",
+    });
+
+    // Posture ladder: Blitz complete > Gap watch > Event guard > Action ready > Monitor
+    expect(
+      computeCommuteReadinessSummary({
+        rows,
+        quotes,
+        catalysts,
+        reviewedCount: 6,
+      }).headlineStatus,
+    ).toBe("Blitz complete");
+
+    expect(
+      computeCommuteReadinessSummary({
+        rows,
+        catalysts,
+      }).headlineStatus,
+    ).toBe("Event guard");
+
+    expect(
+      computeCommuteReadinessSummary({
+        rows,
+      }).headlineStatus,
+    ).toBe("Action ready");
+
+    const ignoreOnlyRows = rows.filter((row) => row.bucket === "ignore");
+    expect(
+      computeCommuteReadinessSummary({
+        rows: ignoreOnlyRows,
+      }).headlineStatus,
+    ).toBe("Monitor");
+
+    expect(
+      computeCommuteReadinessSummary({
+        rows: [],
+      }).headlineStatus,
+    ).toBe("Monitor");
+
+    // buildMorningPacketMarkdown embeds **Readiness:** when provided and omits cleanly when omitted
+    const fixedDate = new Date("2026-12-21T02:15:00Z");
+    const mdWithReadiness = buildMorningPacketMarkdown(
+      rows,
+      computeMarketSessions(fixedDate),
+      "combined",
+      fixedDate,
+      "us",
+      catalysts,
+      null,
+      quotes,
+      fullSummary,
+    );
+    expect(mdWithReadiness).toContain(
+      "**Readiness:** 2 Action · 1 Gap (≥3%) · 1 Event ≤14d · 3 Alerts · 1 Active Plan · 2/6 Reviewed",
+    );
+
+    const mdWithoutReadiness = buildMorningPacketMarkdown(
+      rows,
+      computeMarketSessions(fixedDate),
+      "combined",
+      fixedDate,
+      "us",
+    );
+    expect(mdWithoutReadiness).not.toContain("**Readiness:**");
+  });
+
+  it("renders 1-Line Morning Readiness Cockpit Strip with 6 live indicators, interactive Action/Gaps filter toggles, /profile#trade-journal link, restrained accents, Print Masthead, Copy Brief, and Morning Packet (.md) readiness lines", async () => {
+    const api = await import("@/lib/api");
+    const { CommuteBriefPanel } = await import(
+      "@/components/CommuteBriefPanel"
+    );
+
+    async function readBlobText(blob: Blob): Promise<string> {
+      if (typeof blob.text === "function") {
+        return blob.text();
+      }
+      return new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () =>
+          reject(reader.error ?? new Error("FileReader failed"));
+        reader.readAsText(blob);
+      });
+    }
+
+    const cards: SignalCard[] = [
+      // Action #1 (US): NVDA (+3.6% gap)
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      // Action #2 (US): MSFT (+1.2%, imminent 5d earnings)
+      makeCard("MSFT", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("MSFT", 2, "BULLISH", 4, { confidence: 0.84 }),
+      // Watch (US): LLY (-1.1%)
+      makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.82 }),
+      makeCard("LLY", 2, "BEARISH", 4, { confidence: 0.82 }),
+      // Ignore (HKEX): 0700.HK (-0.4%, 86d earnings -> not imminent)
+      makeCard("0700.HK", 1, "NEUTRAL", 2, { confidence: 0.8 }),
+      makeCard("0700.HK", 2, "NEUTRAL", 2, { confidence: 0.8 }),
+    ];
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) =>
+      market === "hk"
+        ? {
+            market: { id: "hk", name: "Hong Kong (HKEX)", currency: "HKD" },
+            scanned_at: 1766270000,
+            count: 1,
+            rows: [
+              {
+                ticker: "0700.HK",
+                sectors: ["internet"],
+                price: 388.4,
+                change_1d_pct: -0.4,
+                change_1w_pct: 0.2,
+                volume: 20_000_000,
+                error: null,
+              },
+            ],
+          }
+        : {
+            market: { id: "us", name: "US Equities", currency: "USD" },
+            scanned_at: 1766270000,
+            count: 3,
+            rows: [
+              {
+                ticker: "NVDA",
+                sectors: ["ai"],
+                price: 196.4,
+                change_1d_pct: 3.6,
+                change_1w_pct: 5.1,
+                volume: 45_000_000,
+                error: null,
+              },
+              {
+                ticker: "MSFT",
+                sectors: ["ai"],
+                price: 428.1,
+                change_1d_pct: 1.2,
+                change_1w_pct: 2.0,
+                volume: 19_000_000,
+                error: null,
+              },
+              {
+                ticker: "LLY",
+                sectors: ["pharma"],
+                price: 812.5,
+                change_1d_pct: -1.1,
+                change_1w_pct: -0.6,
+                volume: 3_000_000,
+                error: null,
+              },
+            ],
+          },
+    );
+
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-21T00:00:00Z",
+      items: [
+        {
+          ticker: "MSFT",
+          earnings_date: "2026-12-26",
+          days_to_earnings: 5,
+          is_earnings_estimate: false,
+          eps_estimate_avg: 3.12,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+        {
+          ticker: "0700.HK",
+          earnings_date: "2027-03-17",
+          days_to_earnings: 86,
+          is_earnings_estimate: true,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "clear",
+        },
+      ],
+    });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    let capturedBlob: Blob | null = null;
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        capturedBlob = obj as Blob;
+        return "blob:mock-readiness-packet";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      // Seed 3 live armed price alerts and 1 active (+ 1 closed) trade plan
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 192,
+        entryLabel: "Entry (20d SMA)",
+        stopPrice: 186.34,
+        targetPrice: 207.2,
+        armedSpot: 196.4,
+      });
+      addTradeJournalEntry({
+        id: "readiness-active-plan-1",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        stance: "BULLISH",
+        entryPrice: 192,
+        stopPrice: 186.34,
+        targetPrice: 207.2,
+        plannedRr: 2.68,
+        shares: 20,
+        notional: 3840,
+        riskAmount: 113.2,
+        riskPct: 1,
+        status: "planned",
+      });
+      addTradeJournalEntry({
+        id: "readiness-closed-plan-1",
+        ticker: "MSFT",
+        currencyPrefix: "$",
+        stance: "BULLISH",
+        entryPrice: 410,
+        stopPrice: 395,
+        targetPrice: 440,
+        plannedRr: 2,
+        shares: 10,
+        notional: 4100,
+        riskAmount: 150,
+        riskPct: 0.75,
+        status: "hit_target",
+      });
+
+      const fixedNow = new Date("2026-12-21T00:15:00Z"); // 08:15 HKT
+      const view = render(
+        <CommuteBriefPanel
+          cards={cards}
+          activeMarket="us"
+          reviewedTickers={new Set(["NVDA"])}
+          now={fixedNow}
+        />,
+      );
+
+      // Wait for live quotes & catalysts to hydrate
+      await screen.findByTestId("commute-move-1d-NVDA");
+      await screen.findByTestId("commute-catalyst-chip-MSFT");
+
+      const strip = screen.getByTestId("commute-readiness-strip");
+      expect(strip).toHaveClass("print:hidden");
+      expect(within(strip).getByText("08:15 Readiness")).toBeInTheDocument();
+      expect(
+        within(strip).getByTestId("readiness-posture-label"),
+      ).toHaveTextContent("Gap watch");
+
+      // All 6 readiness indicators render with exact live counts & restrained accents
+      const actionPill = within(strip).getByTestId("readiness-action-pill");
+      expect(actionPill).toHaveTextContent("2 Action");
+      expect(actionPill).toHaveAttribute("aria-pressed", "false");
+
+      const gapsPill = within(strip).getByTestId("readiness-gaps-pill");
+      expect(gapsPill).toHaveTextContent("1 Gap");
+      expect(gapsPill).toHaveAttribute("data-tone", "amber");
+      expect(gapsPill).toHaveAttribute("aria-pressed", "false");
+      expect(gapsPill).not.toBeDisabled();
+      expect(gapsPill.style.backgroundColor).toBe("var(--al-amber-bg)");
+      expect(gapsPill.style.color).toBe("var(--al-amber-fg)");
+
+      const eventsPill = within(strip).getByTestId("readiness-events-pill");
+      expect(eventsPill).toHaveTextContent("1 Event ≤14d");
+      expect(eventsPill).toHaveAttribute("data-tone", "amber");
+      expect(eventsPill.style.backgroundColor).toBe("var(--al-amber-bg)");
+      expect(eventsPill.style.color).toBe("var(--al-amber-fg)");
+
+      const alertsPill = within(strip).getByTestId("readiness-alerts-pill");
+      expect(alertsPill).toHaveTextContent("3 Armed");
+
+      const plansLink = within(strip).getByTestId("readiness-plans-link");
+      expect(plansLink).toHaveTextContent("1 Plan");
+      expect(plansLink).toHaveAttribute("href", "/profile#trade-journal");
+
+      const reviewedPill = within(strip).getByTestId("readiness-reviewed-pill");
+      expect(reviewedPill).toHaveTextContent("1/4 Reviewed");
+      expect(reviewedPill).toHaveAttribute("data-complete", "false");
+      expect(reviewedPill.style.backgroundColor).toBe("");
+
+      // 1. Clicking readiness-action-pill filters strictly to Action rows, clicking again resets to All
+      fireEvent.click(actionPill);
+      expect(actionPill).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("commute-row-NVDA")).toBeInTheDocument();
+      expect(screen.getByTestId("commute-row-MSFT")).toBeInTheDocument();
+      expect(screen.queryByTestId("commute-row-LLY")).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("commute-row-0700.HK"),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(actionPill);
+      expect(actionPill).toHaveAttribute("aria-pressed", "false");
+      expect(screen.getByTestId("commute-row-LLY")).toBeInTheDocument();
+      expect(screen.getByTestId("commute-row-0700.HK")).toBeInTheDocument();
+
+      // 2. Clicking readiness-gaps-pill filters strictly to ≥±3.0% gap rows, clicking again resets to All
+      fireEvent.click(gapsPill);
+      expect(gapsPill).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("commute-row-NVDA")).toBeInTheDocument();
+      expect(screen.queryByTestId("commute-row-MSFT")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("commute-row-LLY")).not.toBeInTheDocument();
+
+      fireEvent.click(gapsPill);
+      expect(gapsPill).toHaveAttribute("aria-pressed", "false");
+      expect(screen.getByTestId("commute-row-MSFT")).toBeInTheDocument();
+
+      // 3. Print masthead, Copy 60s Brief, and Morning Packet (.md) all include the Readiness summary
+      const expectedSummary =
+        "Readiness: 2 Action · 1 Gap (≥3%) · 1 Event ≤14d · 3 Alerts · 1 Active Plan · 1/4 Reviewed";
+
+      const masthead = screen.getByTestId("commute-print-masthead");
+      expect(
+        within(masthead).getByTestId("commute-print-readiness"),
+      ).toHaveTextContent(expectedSummary);
+
+      fireEvent.click(screen.getByRole("button", { name: /Copy 60s Brief/i }));
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledTimes(1);
+      });
+      const copiedText = writeTextMock.mock.calls[0]?.[0] as string;
+      expect(copiedText).toContain(expectedSummary);
+
+      fireEvent.click(screen.getByTestId("commute-download-packet-btn"));
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      const downloadedMd = await readBlobText(capturedBlob!);
+      expect(downloadedMd).toContain(
+        "**Readiness:** 2 Action · 1 Gap (≥3%) · 1 Event ≤14d · 3 Alerts · 1 Active Plan · 1/4 Reviewed",
+      );
+
+      view.unmount();
+
+      // 4. Zero gaps / zero events stay calm muted; 100% reviewed enables subtle emerald check + Blitz complete posture
+      clearCommuteQuotesCache();
+      clearCommuteCatalystCache();
+      clearAllLevelAlerts();
+      clearTradeJournal();
+      vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+        market: { id: "us", name: "US Equities", currency: "USD" },
+        scanned_at: 1766270000,
+        count: 0,
+        rows: [],
+      });
+      vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+        as_of: "2026-12-21T00:00:00Z",
+        items: [],
+      });
+
+      const calmView = render(
+        <CommuteBriefPanel
+          cards={cards}
+          activeMarket="us"
+          reviewedTickers={new Set(["NVDA", "MSFT", "LLY", "0700.HK"])}
+          now={fixedNow}
+        />,
+      );
+
+      const calmStrip = screen.getByTestId("commute-readiness-strip");
+      expect(
+        within(calmStrip).getByTestId("readiness-posture-label"),
+      ).toHaveTextContent("Blitz complete");
+      const calmGaps = within(calmStrip).getByTestId("readiness-gaps-pill");
+      expect(calmGaps).toHaveTextContent("0 Gaps");
+      expect(calmGaps).toHaveAttribute("data-tone", "muted");
+      expect(calmGaps).toBeDisabled();
+      expect(calmGaps.style.backgroundColor).toBe("");
+
+      const calmEvents = within(calmStrip).getByTestId("readiness-events-pill");
+      expect(calmEvents).toHaveTextContent("0 Events ≤14d");
+      expect(calmEvents).toHaveAttribute("data-tone", "muted");
+      expect(calmEvents.style.backgroundColor).toBe("");
+
+      expect(
+        within(calmStrip).getByTestId("readiness-alerts-pill"),
+      ).toHaveTextContent("0 Armed");
+      expect(
+        within(calmStrip).getByTestId("readiness-plans-link"),
+      ).toHaveTextContent("0 Plans");
+
+      const doneReviewed = within(calmStrip).getByTestId(
+        "readiness-reviewed-pill",
+      );
+      expect(doneReviewed).toHaveTextContent("4/4 Reviewed");
+      expect(doneReviewed).toHaveAttribute("data-complete", "true");
+      expect(doneReviewed.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(doneReviewed.style.color).toBe("var(--al-green-fg)");
+      calmView.unmount();
+
+      // 5. Omitted cleanly while loading or when 0 rows exist
+      const loadingView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" isLoading />,
+      );
+      expect(
+        screen.queryByTestId("commute-readiness-strip"),
+      ).not.toBeInTheDocument();
+      loadingView.unmount();
+
+      render(<CommuteBriefPanel cards={[]} activeMarket="us" />);
+      expect(
+        screen.queryByTestId("commute-readiness-strip"),
+      ).not.toBeInTheDocument();
+    } finally {
+      act(() => {
+        clearAllLevelAlerts();
+        clearTradeJournal();
+      });
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
   });
 });

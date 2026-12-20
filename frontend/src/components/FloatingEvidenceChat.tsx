@@ -437,11 +437,10 @@ export function FloatingEvidenceChat() {
       data-testid="floating-chat-dialog"
       aria-label="MarketPulse evidence chat"
       tabIndex={-1}
-      className="fixed bottom-4 right-3 z-50 min-w-0 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl outline-none dark:bg-[#161e2e] sm:bottom-5 sm:right-5"
+      className={`fixed bottom-4 left-3 right-3 z-50 w-auto min-w-0 overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl outline-none dark:bg-[#161e2e] sm:bottom-5 sm:left-auto sm:right-5 sm:max-w-[calc(100vw-2.5rem)] ${
+        expanded ? "sm:w-[640px]" : "sm:w-[392px]"
+      }`}
       style={{
-        width: expanded
-          ? "min(640px, calc(100vw - 1.5rem))"
-          : "min(392px, calc(100vw - 1.5rem))",
         opacity: 1,
         isolation: "isolate",
       }}

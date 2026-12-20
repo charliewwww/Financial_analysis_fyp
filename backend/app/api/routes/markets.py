@@ -59,7 +59,14 @@ _fx_cache: tuple[float, dict] | None = None
 _T = TypeVar("_T")
 _INFLIGHT_TASKS: dict[str, asyncio.Task[Any]] = {}
 _INFLIGHT_WAITERS: dict[asyncio.Task[Any], int] = {}
-_WARMUP_SINGLE_FLIGHT_KEYS: tuple[str, ...] = ("regime", "fx", "quotes:us", "quotes:hk")
+_WARMUP_SINGLE_FLIGHT_KEYS: tuple[str, ...] = (
+    "regime",
+    "fx",
+    "quotes:us",
+    "quotes:hk",
+    "sectors:us",
+    "sectors:hk",
+)
 _FX_USDHKD_SYMBOL = "HKD=X"
 _FX_USDHKD_FALLBACK_RATE = 7.78
 _FX_USDHKD_MIN_RATE = 7.50
@@ -1122,11 +1129,12 @@ async def warm_market_caches_async(
     tickers: tuple[str, ...] = FLAGSHIP_WARMUP_TICKERS,
     timeout_seconds: float = 20.0,
 ) -> dict[str, int]:
-    """Pre-warm regime, flagship catalyst, FX, and quote board caches concurrently without raising.
+    """Pre-warm regime, flagship catalyst, FX, quote board, and sector caches concurrently without raising.
 
     Scheduled as a non-blocking background task on FastAPI startup so the first
-    visit to `/`, `/list`, and `/profile` serves macro regime, flagship
-    catalysts, live USD/HKD FX, and US/HKEX quote boards from warm cache.
+    visit to `/`, `/list`, `/sectors`, and `/profile` serves macro regime,
+    flagship catalysts, live USD/HKD FX, US/HKEX quote boards, and US/HKEX
+    sector snapshots from warm cache.
     """
     started = time.perf_counter()
     tickers_csv = ",".join(tickers)
@@ -1141,6 +1149,8 @@ async def warm_market_caches_async(
             fx_res,
             quotes_us_res,
             quotes_hk_res,
+            sectors_us_res,
+            sectors_hk_res,
         ) = await asyncio.wait_for(
             asyncio.gather(
                 get_market_regime(),
@@ -1148,6 +1158,8 @@ async def warm_market_caches_async(
                 get_market_fx(),
                 get_market_quotes(market="us", refresh=False),
                 get_market_quotes(market="hk", refresh=False),
+                get_market_sectors(market="us"),
+                get_market_sectors(market="hk"),
                 return_exceptions=True,
             ),
             timeout=timeout_seconds,
@@ -1208,16 +1220,35 @@ async def warm_market_caches_async(
         if isinstance(raw_hk_rows, list):
             quotes_hk_count = len(raw_hk_rows)
 
+    sectors_us_count = 0
+    if isinstance(sectors_us_res, BaseException):
+        logger.warning("Market US sectors warmup failed: %s", sectors_us_res)
+    elif isinstance(sectors_us_res, dict):
+        raw_us_sectors = sectors_us_res.get("sectors")
+        if isinstance(raw_us_sectors, list):
+            sectors_us_count = len(raw_us_sectors)
+
+    sectors_hk_count = 0
+    if isinstance(sectors_hk_res, BaseException):
+        logger.warning("Market HK sectors warmup failed: %s", sectors_hk_res)
+    elif isinstance(sectors_hk_res, dict):
+        raw_hk_sectors = sectors_hk_res.get("sectors")
+        if isinstance(raw_hk_sectors, list):
+            sectors_hk_count = len(raw_hk_sectors)
+
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     logger.debug(
         "Market cache warmup complete in %.0fms "
-        "(regime_indices=%d, catalysts=%d, fx_warmed=%d, quotes_us=%d, quotes_hk=%d).",
+        "(regime_indices=%d, catalysts=%d, fx_warmed=%d, quotes_us=%d, quotes_hk=%d, "
+        "sectors_us=%d, sectors_hk=%d).",
         elapsed_ms,
         valid_index_count,
         len(catalyst_items),
         fx_warmed,
         quotes_us_count,
         quotes_hk_count,
+        sectors_us_count,
+        sectors_hk_count,
     )
     return {
         "regime_indices": valid_index_count,

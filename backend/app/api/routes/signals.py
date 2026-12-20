@@ -24,6 +24,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Annotated
 from typing import Any
@@ -185,33 +187,301 @@ def _build_signal_evidence_pack(
     return "\n".join(row for row in rows if row.strip()), citations
 
 
+_THINK_CLOSED_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_THINK_UNCLOSED_RE = re.compile(r"<think>.*$", re.IGNORECASE | re.DOTALL)
+_FENCED_JSON_CLOSED_RE = re.compile(
+    r"```(?:json)?[ \t]*\r?\n?(\{[\s\S]*?)\r?\n?[ \t]*```",
+    re.IGNORECASE,
+)
+_FENCED_JSON_OPEN_RE = re.compile(
+    r"```(?:json)?[ \t]*\r?\n?(\{[\s\S]*)$",
+    re.IGNORECASE,
+)
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
+_ANSWER_KEY_RE = re.compile(r'"answer"\s*:\s*')
+_GROUNDED_KEY_RE = re.compile(r'"grounded"\s*:\s*(true|false)\b', re.IGNORECASE)
+_JSON_OBJECT_START_RE = re.compile(r'^\{\s*(?:"|$)')
+_INLINE_CITATION_RE = re.compile(r"\[([^\[\]]+)\]")
+_KNOWN_CHAT_KEYS = ("citations", "limitations", "grounded", "answer")
+_JSON_SIMPLE_ESCAPES = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+
+
 def _strip_json_fence(raw: str) -> str:
-    text = raw.strip()
+    text = _THINK_CLOSED_RE.sub("", raw or "")
+    text = _THINK_UNCLOSED_RE.sub("", text).strip()
+
+    if text.startswith("```") and re.search(r"```\s*$", text):
+        stripped = re.sub(r"^```(?:[A-Za-z0-9_-]+)?[ \t]*\r?\n?", "", text, count=1)
+        stripped = re.sub(r"\r?\n?[ \t]*```\s*$", "", stripped, count=1)
+        return stripped.strip()
+
+    fenced = _FENCED_JSON_CLOSED_RE.search(text)
+    if fenced:
+        return fenced.group(1).strip()
+
+    open_fenced = _FENCED_JSON_OPEN_RE.search(text)
+    if open_fenced:
+        return open_fenced.group(1).strip()
+
     if text.startswith("```"):
-        lines = text.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        text = "\n".join(lines).strip()
+        stripped = re.sub(r"^```(?:[A-Za-z0-9_-]+)?[ \t]*\r?\n?", "", text, count=1)
+        return stripped.strip()
+
     return text
+
+
+def _try_parse_json_dict(candidate: str) -> dict[str, Any] | None:
+    if not candidate:
+        return None
+    for strict in (True, False):
+        try:
+            parsed = json.loads(candidate, strict=strict)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+
+    repaired = _TRAILING_COMMA_RE.sub(r"\1", candidate)
+    if repaired != candidate:
+        try:
+            parsed = json.loads(repaired, strict=False)
+        except json.JSONDecodeError:
+            return None
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _is_answer_closing_quote(text: str, quote_pos: int) -> bool:
+    """Return True when ``text[quote_pos]`` terminates the JSON ``answer`` field."""
+    rest = text[quote_pos + 1 :].lstrip()
+    if not rest or rest[0] == "}":
+        return True
+    if rest[0] == ",":
+        after_comma = rest[1:].lstrip()
+        if not after_comma or after_comma[0] == "}":
+            return True
+        if re.match(r'^"[A-Za-z_][A-Za-z0-9_]*"\s*:', after_comma):
+            return True
+        if after_comma[0] == '"':
+            partial_key = after_comma[1:]
+            if any(key.startswith(partial_key) for key in _KNOWN_CHAT_KEYS):
+                return True
+        return False
+    if re.match(r'^"(?:citations|limitations|grounded)"\s*:', rest):
+        return True
+    return False
+
+
+def _scan_json_string(
+    text: str,
+    quote_pos: int,
+    *,
+    closing_quote_check: Callable[[str, int], bool] | None = None,
+) -> tuple[str, int, bool]:
+    """Scan a JSON string starting at ``quote_pos``, tolerating truncation at EOF."""
+    chars: list[str] = []
+    i = quote_pos + 1
+    n = len(text)
+    hex_digits = "0123456789abcdefABCDEF"
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            if i + 1 >= n:
+                return "".join(chars), n, False
+            nxt = text[i + 1]
+            if nxt in _JSON_SIMPLE_ESCAPES:
+                chars.append(_JSON_SIMPLE_ESCAPES[nxt])
+                i += 2
+                continue
+            if nxt == "u":
+                if i + 6 <= n and all(c in hex_digits for c in text[i + 2 : i + 6]):
+                    code = int(text[i + 2 : i + 6], 16)
+                    if (
+                        0xD800 <= code <= 0xDBFF
+                        and i + 12 <= n
+                        and text[i + 6 : i + 8] == "\\u"
+                        and all(c in hex_digits for c in text[i + 8 : i + 12])
+                    ):
+                        low = int(text[i + 8 : i + 12], 16)
+                        if 0xDC00 <= low <= 0xDFFF:
+                            codepoint = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                            chars.append(chr(codepoint))
+                            i += 12
+                            continue
+                    chars.append(chr(code))
+                    i += 6
+                    continue
+                if i + 6 > n:
+                    return "".join(chars), n, False
+                chars.append("u")
+                i += 2
+                continue
+            chars.append(nxt)
+            i += 2
+            continue
+        if ch == '"':
+            if closing_quote_check is None or closing_quote_check(text, i):
+                return "".join(chars), i + 1, True
+            chars.append('"')
+            i += 1
+            continue
+        chars.append(ch)
+        i += 1
+    return "".join(chars), n, False
+
+
+def _extract_json_string_array(
+    text: str,
+    key: str,
+    *,
+    include_unclosed: bool = False,
+) -> list[str] | None:
+    match = re.search(rf'"{re.escape(key)}"\s*:\s*\[', text)
+    if not match:
+        return None
+    items: list[str] = []
+    i = match.end()
+    n = len(text)
+    while i < n:
+        while i < n and text[i] in " \t\r\n,":
+            i += 1
+        if i >= n or text[i] == "]":
+            break
+        if text[i] != '"':
+            break
+        value, i, closed = _scan_json_string(text, i)
+        if closed or include_unclosed:
+            items.append(value)
+        if not closed:
+            break
+    return items
+
+
+def _extract_chat_json_payload(raw: str) -> dict[str, Any] | None:
+    """Multi-stage JSON extraction and truncated-payload recovery for Evidence Chat."""
+    cleaned = _strip_json_fence(raw)
+    if not cleaned:
+        return None
+
+    # Stage 2: Direct strict & control-char-tolerant JSON parsing.
+    parsed = _try_parse_json_dict(cleaned)
+    if parsed is not None:
+        return parsed
+
+    # Stage 3: Preamble/epilogue surrounding a JSON object `{ ... }`.
+    decoder = json.JSONDecoder(strict=False)
+    fallback_obj: dict[str, Any] | None = None
+    pos = cleaned.find("{")
+    while pos != -1:
+        try:
+            obj, _ = decoder.raw_decode(cleaned, pos)
+            if isinstance(obj, dict):
+                if "answer" in obj:
+                    return obj
+                if fallback_obj is None:
+                    fallback_obj = obj
+        except json.JSONDecodeError:
+            pass
+        pos = cleaned.find("{", pos + 1)
+    if fallback_obj is not None:
+        return fallback_obj
+
+    first_brace = cleaned.find("{")
+    last_brace = cleaned.rfind("}")
+    if first_brace != -1 and last_brace > first_brace:
+        parsed = _try_parse_json_dict(cleaned[first_brace : last_brace + 1])
+        if parsed is not None:
+            return parsed
+
+    # Stage 4: Truncated / malformed JSON object recovery (never leak raw `{ "answer": ... }`).
+    answer_key_match = _ANSWER_KEY_RE.search(cleaned)
+    looks_like_json_object = bool(answer_key_match) or bool(_JSON_OBJECT_START_RE.match(cleaned))
+    if not looks_like_json_object:
+        return None
+
+    recovered: dict[str, Any] = {}
+    outside = cleaned
+    if answer_key_match:
+        value_start = answer_key_match.end()
+        if value_start < len(cleaned) and cleaned[value_start] == '"':
+            answer_val, answer_end, _ = _scan_json_string(
+                cleaned,
+                value_start,
+                closing_quote_check=_is_answer_closing_quote,
+            )
+            recovered["answer"] = answer_val
+            outside = cleaned[: answer_key_match.start()] + " " + cleaned[answer_end:]
+
+    citations = _extract_json_string_array(outside, "citations", include_unclosed=True)
+    if citations is not None:
+        recovered["citations"] = citations
+
+    limitations = _extract_json_string_array(outside, "limitations", include_unclosed=False)
+    if limitations is not None:
+        recovered["limitations"] = limitations
+
+    grounded_match = _GROUNDED_KEY_RE.search(outside)
+    if grounded_match:
+        recovered["grounded"] = grounded_match.group(1).lower() == "true"
+
+    if not recovered.get("answer") and "limitations" not in recovered:
+        recovered["limitations"] = ["The model returned an incomplete structured response."]
+
+    return recovered
+
+
+def _match_inline_citations(
+    answer: str,
+    available: dict[str, SignalChatCitation],
+) -> list[SignalChatCitation]:
+    if not answer or not available:
+        return []
+    matched: list[SignalChatCitation] = []
+    seen: set[str] = set()
+    for match in _INLINE_CITATION_RE.finditer(answer):
+        label = match.group(1).strip()
+        if label in available and label not in seen:
+            seen.add(label)
+            matched.append(available[label])
+    return matched
 
 
 def _parse_chat_response(raw: str, citations: list[SignalChatCitation]) -> SignalChatResponse:
     available = {item.label: item for item in citations}
-    try:
-        parsed = json.loads(_strip_json_fence(raw))
-        data = parsed if isinstance(parsed, dict) else {}
-    except json.JSONDecodeError:
+    data = _extract_chat_json_payload(raw)
+    if data is None:
+        cleaned_prose = _strip_json_fence(raw)
         data = {
-            "answer": raw,
+            "answer": cleaned_prose,
             "citations": [],
             "limitations": ["The model returned text instead of the expected structured response."],
         }
 
-    answer = _compact_text(data.get("answer") or "The evidence pack is not sufficient to answer that question.", limit=2400)
+    answer = _compact_text(
+        data.get("answer") or "The evidence pack is not sufficient to answer that question.",
+        limit=2400,
+    )
     requested_labels = data.get("citations") if isinstance(data.get("citations"), list) else []
-    response_citations = [available[label] for label in requested_labels if isinstance(label, str) and label in available]
+    response_citations: list[SignalChatCitation] = []
+    seen_labels: set[str] = set()
+    for label in requested_labels:
+        if isinstance(label, str) and label in available and label not in seen_labels:
+            seen_labels.add(label)
+            response_citations.append(available[label])
+
+    if not response_citations and data.get("grounded") is not False:
+        response_citations = _match_inline_citations(answer, available)
+
     limitations = [
         _compact_text(item, limit=260)
         for item in (data.get("limitations") if isinstance(data.get("limitations"), list) else [])
@@ -631,7 +901,8 @@ async def chat_signal_card(
         "You are MarketPulse Evidence Chat. Answer only from the provided signal-card evidence pack "
         "and optional Decision Desk context. Do not provide personalized financial advice, trade instructions, "
         "or facts outside the evidence. If the evidence is insufficient, say that clearly. "
-        "Return valid JSON only with keys: answer (string), citations (array of exact labels from Available citations), "
+        "Return a single compact valid JSON object only (no markdown fences, no commentary outside JSON) "
+        "with keys: answer (string), citations (array of exact labels from Available citations), "
         "limitations (array of strings), grounded (boolean). Keep the answer concise."
     )
     prompt = (
@@ -647,7 +918,7 @@ async def chat_signal_card(
             prompt,
             system_prompt,
             temperature=0.1,
-            max_tokens=900,
+            max_tokens=1200,
             langfuse_name="signal_evidence_chat",
             langfuse_metadata={"signal_card_id": card_id, "ticker": card.ticker},
         )

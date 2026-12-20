@@ -666,6 +666,7 @@ export function formatCommuteDigestText(
     scope?: CommuteMarketScope;
     activeMarket?: MarketId;
     quotes?: CommuteQuotesLookupInput;
+    readiness?: CommuteReadinessSummary | null;
   },
 ): string {
   const quoteLookup = toLiveQuotesMap(options.quotes);
@@ -680,6 +681,9 @@ export function formatCommuteDigestText(
     headerLines.push(
       `HKEX: ${options.sessions.hkexLabel} | US Market: ${options.sessions.usLabel} (${options.sessions.hktTime} HKT)`,
     );
+  }
+  if (options.readiness) {
+    headerLines.push(options.readiness.exportLine);
   }
 
   const formatRowLine = (row: CommuteBriefRow): string => {
@@ -1419,6 +1423,156 @@ export function buildUpcomingCatalystChips(
   return chips.slice(0, maxItems);
 }
 
+export type CommuteReadinessPosture =
+  | "Blitz complete"
+  | "Gap watch"
+  | "Event guard"
+  | "Action ready"
+  | "Monitor";
+
+export interface CommuteReadinessSummaryInput {
+  rows: readonly CommuteBriefRow[];
+  quotes?: CommuteQuotesLookupInput;
+  catalysts?: CatalystLookupInput;
+  armedAlertsCount?: number;
+  activePlansCount?: number;
+  reviewedTickers?: ReadonlySet<string> | readonly string[] | null;
+  reviewedCount?: number;
+}
+
+export interface CommuteReadinessSummary {
+  actionCount: number;
+  gapCount: number;
+  imminentEventCount: number;
+  armedAlertsCount: number;
+  activePlansCount: number;
+  reviewedCount: number;
+  totalScopedCount: number;
+  headlineStatus: CommuteReadinessPosture;
+  exportLine: string;
+}
+
+function isImminentCatalystItem(
+  item: api.MarketCatalystItem | undefined,
+): boolean {
+  if (!item) return false;
+  const hasImminentEarnings =
+    typeof item.days_to_earnings === "number" &&
+    Number.isFinite(item.days_to_earnings) &&
+    item.days_to_earnings >= 0 &&
+    Math.round(item.days_to_earnings) <= IMMINENT_EARNINGS_DAYS;
+  const hasImminentDividend =
+    typeof item.days_to_dividend === "number" &&
+    Number.isFinite(item.days_to_dividend) &&
+    item.days_to_dividend >= 0 &&
+    Math.round(item.days_to_dividend) <= MAX_DIVIDEND_DAYS;
+  return hasImminentEarnings || hasImminentDividend;
+}
+
+/**
+ * Pure helper unifying the 6 morning readiness signals for the active commute
+ * brief scope into deterministic counts, a calm institutional posture, and a
+ * 1-line summary string for Copy Brief, Morning Packet (.md), and Print Sheet.
+ */
+export function computeCommuteReadinessSummary(
+  input: CommuteReadinessSummaryInput,
+): CommuteReadinessSummary {
+  const rows = input.rows ?? [];
+  const quoteLookup = toLiveQuotesMap(input.quotes);
+  const catalystLookup = toCatalystMap(input.catalysts);
+
+  let reviewedSet: Set<string> | null = null;
+  if (input.reviewedTickers != null) {
+    reviewedSet = new Set<string>();
+    for (const raw of input.reviewedTickers) {
+      const cleaned = raw.trim().toUpperCase();
+      if (cleaned) reviewedSet.add(cleaned);
+    }
+  }
+
+  let actionCount = 0;
+  let gapCount = 0;
+  let imminentEventCount = 0;
+  let reviewedFromSet = 0;
+  const seenEventTickers = new Set<string>();
+
+  for (const row of rows) {
+    const ticker = row.ticker.trim().toUpperCase();
+    if (row.bucket === "action") {
+      actionCount += 1;
+    }
+    if (
+      buildCommuteMove1dView(quoteLookup.get(ticker)?.change1dPct)?.isGap ===
+      true
+    ) {
+      gapCount += 1;
+    }
+    if (ticker && !seenEventTickers.has(ticker)) {
+      seenEventTickers.add(ticker);
+      if (isImminentCatalystItem(catalystLookup.get(ticker))) {
+        imminentEventCount += 1;
+      }
+    }
+    if (reviewedSet && ticker && reviewedSet.has(ticker)) {
+      reviewedFromSet += 1;
+    }
+  }
+
+  const totalScopedCount = rows.length;
+  const armedAlertsCount =
+    typeof input.armedAlertsCount === "number" &&
+    Number.isFinite(input.armedAlertsCount) &&
+    input.armedAlertsCount > 0
+      ? Math.floor(input.armedAlertsCount)
+      : 0;
+  const activePlansCount =
+    typeof input.activePlansCount === "number" &&
+    Number.isFinite(input.activePlansCount) &&
+    input.activePlansCount > 0
+      ? Math.floor(input.activePlansCount)
+      : 0;
+  const reviewedCount =
+    reviewedSet != null
+      ? reviewedFromSet
+      : typeof input.reviewedCount === "number" &&
+          Number.isFinite(input.reviewedCount) &&
+          input.reviewedCount > 0
+        ? Math.min(Math.floor(input.reviewedCount), totalScopedCount)
+        : 0;
+
+  let headlineStatus: CommuteReadinessPosture = "Monitor";
+  if (totalScopedCount > 0 && reviewedCount >= totalScopedCount) {
+    headlineStatus = "Blitz complete";
+  } else if (gapCount > 0) {
+    headlineStatus = "Gap watch";
+  } else if (imminentEventCount > 0) {
+    headlineStatus = "Event guard";
+  } else if (actionCount > 0) {
+    headlineStatus = "Action ready";
+  }
+
+  const metricsLine = [
+    `${actionCount} Action`,
+    `${gapCount} ${gapCount === 1 ? "Gap" : "Gaps"} (≥3%)`,
+    `${imminentEventCount} ${imminentEventCount === 1 ? "Event" : "Events"} ≤14d`,
+    `${armedAlertsCount} ${armedAlertsCount === 1 ? "Alert" : "Alerts"}`,
+    `${activePlansCount} Active ${activePlansCount === 1 ? "Plan" : "Plans"}`,
+    `${reviewedCount}/${totalScopedCount} Reviewed`,
+  ].join(" · ");
+
+  return {
+    actionCount,
+    gapCount,
+    imminentEventCount,
+    armedAlertsCount,
+    activePlansCount,
+    reviewedCount,
+    totalScopedCount,
+    headlineStatus,
+    exportLine: `Readiness: ${metricsLine}`,
+  };
+}
+
 interface CommuteRowLevelsView {
   currencyPrefix: "$" | "HK$";
   spotLabel: string;
@@ -1976,6 +2130,7 @@ export function buildMorningPacketMarkdown(
   catalysts?: CatalystLookupInput,
   regime?: api.MarketRegimeResponse | null,
   quotes?: CommuteQuotesLookupInput,
+  readiness?: CommuteReadinessSummary | null,
 ): string {
   const effectiveDate = now ?? new Date();
   const dateStamp = formatHktDateStamp(effectiveDate);
@@ -2029,6 +2184,10 @@ export function buildMorningPacketMarkdown(
     lines.push(
       `**Upcoming Catalysts:** ${catalystChips.map((chip) => chip.summaryText).join(" · ")}`,
     );
+  }
+  if (readiness) {
+    const readinessBody = readiness.exportLine.replace(/^Readiness:\s*/, "");
+    lines.push(`**Readiness:** ${readinessBody}`);
   }
   lines.push("");
 
@@ -2617,6 +2776,42 @@ export function CommuteBriefPanel({
     return count;
   }, [rows, normalizedReviewed]);
 
+  const readinessSummary = useMemo(
+    () =>
+      computeCommuteReadinessSummary({
+        rows: scopedBaseRows,
+        quotes: scopedQuotesMap,
+        catalysts: scopedCatalystMap,
+        armedAlertsCount: allAlerts.length,
+        activePlansCount: activeJournalCount,
+        reviewedTickers: normalizedReviewed,
+      }),
+    [
+      scopedBaseRows,
+      scopedQuotesMap,
+      scopedCatalystMap,
+      allAlerts.length,
+      activeJournalCount,
+      normalizedReviewed,
+    ],
+  );
+
+  const isAllReviewed =
+    readinessSummary.totalScopedCount > 0 &&
+    readinessSummary.reviewedCount >= readinessSummary.totalScopedCount;
+
+  const imminentEventsTooltip = useMemo(() => {
+    if (readinessSummary.imminentEventCount === 0) {
+      return "No earnings or dividend events within 14 days in this scope";
+    }
+    const imminentSummaries = upcomingCatalysts
+      .filter((chip) => chip.daysUntil <= IMMINENT_EARNINGS_DAYS)
+      .map((chip) => chip.summaryText);
+    return imminentSummaries.length > 0
+      ? `Imminent events ≤14d: ${imminentSummaries.join(" · ")}`
+      : `${readinessSummary.imminentEventCount} imminent earnings or dividend ${readinessSummary.imminentEventCount === 1 ? "event" : "events"} within 14 days`;
+  }, [readinessSummary.imminentEventCount, upcomingCatalysts]);
+
   const blitzPlan = useMemo(() => {
     if (rows.length === 0) return null;
     let pool: CommuteBriefRow[];
@@ -2704,6 +2899,7 @@ export function CommuteBriefPanel({
       scope: marketScope,
       activeMarket,
       quotes: scopedQuotesMap,
+      readiness: readinessSummary,
     });
     try {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -2737,6 +2933,7 @@ export function CommuteBriefPanel({
       scopedCatalystMap,
       marketRegime,
       scopedQuotesMap,
+      readinessSummary,
     );
     downloadMarkdownFile(filename, markdown);
     setPacketSaved(true);
@@ -2934,6 +3131,17 @@ export function CommuteBriefPanel({
             {regimeTape.note ? <span>— {regimeTape.note}</span> : null}
           </div>
         ) : null}
+        {rows.length > 0 ? (
+          <div
+            data-testid="commute-print-readiness"
+            className="mt-1 font-mono text-[11px] leading-4 tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Readiness:
+            </strong>{" "}
+            {readinessSummary.exportLine.replace(/^Readiness:\s*/, "")}
+          </div>
+        ) : null}
       </section>
 
       {/* Header Strip with Live HK / US Session Clocks */}
@@ -3024,6 +3232,248 @@ export function CommuteBriefPanel({
           </div>
         </div>
       </div>
+
+      {/* 1-Line Morning Readiness Cockpit Strip (hidden while loading/empty & on print) */}
+      {!isLoading && scopedBaseRows.length > 0 ? (
+        <div className="al-print-hide border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)]/25 px-4 py-2.5 print:hidden sm:px-5">
+          <div
+            data-testid="commute-readiness-strip"
+            aria-label="Morning readiness cockpit"
+            className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-2 print:hidden"
+          >
+            <div className="flex shrink-0 items-center gap-1.5 pr-0.5">
+              <span className="text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
+                08:15 Readiness
+              </span>
+              <span
+                data-testid="readiness-posture-label"
+                className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-2 py-0.5 text-[10px] font-semibold tracking-tight text-[var(--al-on-surface)]"
+              >
+                {readinessSummary.headlineStatus}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              data-testid="readiness-action-pill"
+              data-active={activeFilter === "action" ? "true" : "false"}
+              aria-pressed={activeFilter === "action"}
+              title={
+                activeFilter === "action"
+                  ? "Showing Action / Review setups — click to show all"
+                  : "Filter brief to Action / Review setups"
+              }
+              onClick={() =>
+                setActiveFilter((prev) =>
+                  prev === "action" ? "all" : "action",
+                )
+              }
+              className={cn(
+                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold leading-4 tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                activeFilter === "action"
+                  ? "border-[var(--al-gold)]/65 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
+                  : readinessSummary.actionCount > 0
+                    ? "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/75 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/50"
+                    : "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              <span>{`${readinessSummary.actionCount} Action`}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="readiness-gaps-pill"
+              data-active={activeFilter === "gaps" ? "true" : "false"}
+              data-tone={readinessSummary.gapCount > 0 ? "amber" : "muted"}
+              aria-pressed={activeFilter === "gaps"}
+              disabled={
+                readinessSummary.gapCount === 0 && activeFilter !== "gaps"
+              }
+              title={
+                readinessSummary.gapCount > 0
+                  ? activeFilter === "gaps"
+                    ? "Showing ≥3.0% gap movers — click to show all"
+                    : "Filter brief to ≥3.0% overnight gap movers"
+                  : "No ≥3.0% single-session gap movers in this scope"
+              }
+              onClick={() => {
+                if (
+                  readinessSummary.gapCount === 0 &&
+                  activeFilter !== "gaps"
+                ) {
+                  return;
+                }
+                setActiveFilter((prev) => (prev === "gaps" ? "all" : "gaps"));
+              }}
+              className={cn(
+                "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold leading-4 tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                readinessSummary.gapCount > 0 || activeFilter === "gaps"
+                  ? "cursor-pointer"
+                  : "cursor-default",
+                activeFilter === "gaps"
+                  ? "border-[var(--al-gold)]/65 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
+                  : readinessSummary.gapCount === 0 &&
+                      "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)]",
+              )}
+              style={
+                activeFilter !== "gaps" && readinessSummary.gapCount > 0
+                  ? {
+                      borderColor:
+                        "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
+                      backgroundColor: "var(--al-amber-bg)",
+                      color: "var(--al-amber-fg)",
+                    }
+                  : undefined
+              }
+            >
+              <Zap
+                className="size-3 shrink-0"
+                style={
+                  activeFilter === "gaps"
+                    ? { color: "var(--al-gold)" }
+                    : readinessSummary.gapCount > 0
+                      ? { color: "var(--al-amber-bold)" }
+                      : undefined
+                }
+                aria-hidden="true"
+              />
+              <span>
+                {`${readinessSummary.gapCount} ${readinessSummary.gapCount === 1 ? "Gap" : "Gaps"}`}
+              </span>
+            </button>
+
+            <span
+              data-testid="readiness-events-pill"
+              data-tone={
+                readinessSummary.imminentEventCount > 0 ? "amber" : "muted"
+              }
+              title={imminentEventsTooltip}
+              className={cn(
+                "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] leading-4 tabular-nums",
+                readinessSummary.imminentEventCount > 0
+                  ? "font-semibold"
+                  : "border-[var(--al-outline)] bg-transparent font-medium text-[var(--al-on-surface-muted)]",
+              )}
+              style={
+                readinessSummary.imminentEventCount > 0
+                  ? {
+                      borderColor:
+                        "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
+                      backgroundColor: "var(--al-amber-bg)",
+                      color: "var(--al-amber-fg)",
+                    }
+                  : undefined
+              }
+            >
+              <Calendar className="size-3 shrink-0" aria-hidden="true" />
+              <span>
+                {`${readinessSummary.imminentEventCount} ${readinessSummary.imminentEventCount === 1 ? "Event" : "Events"} ≤14d`}
+              </span>
+            </span>
+
+            <span
+              data-testid="readiness-alerts-pill"
+              data-armed-count={readinessSummary.armedAlertsCount}
+              title={
+                readinessSummary.armedAlertsCount > 0
+                  ? `${readinessSummary.armedAlertsCount} armed price ${readinessSummary.armedAlertsCount === 1 ? "alert" : "alerts"} live in your alert bell`
+                  : "No armed price alerts yet"
+              }
+              className={cn(
+                "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] px-2.5 py-0.5 font-mono text-[11px] leading-4 tabular-nums",
+                readinessSummary.armedAlertsCount > 0
+                  ? "bg-[var(--al-surface-elevated)]/75 font-semibold text-[var(--al-on-surface)]"
+                  : "bg-transparent font-medium text-[var(--al-on-surface-muted)]",
+              )}
+            >
+              {readinessSummary.armedAlertsCount > 0 ? (
+                <BellRing
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+              ) : (
+                <Bell className="size-3 shrink-0" aria-hidden="true" />
+              )}
+              <span>{`${readinessSummary.armedAlertsCount} Armed`}</span>
+            </span>
+
+            <Link
+              href="/profile#trade-journal"
+              data-testid="readiness-plans-link"
+              data-active-plans={readinessSummary.activePlansCount}
+              title={
+                readinessSummary.activePlansCount > 0
+                  ? `Open ${readinessSummary.activePlansCount} active trade ${readinessSummary.activePlansCount === 1 ? "plan" : "plans"} in Trade Journal`
+                  : "Open Trade Journal"
+              }
+              className={cn(
+                "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] leading-4 tabular-nums no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                readinessSummary.activePlansCount > 0
+                  ? "font-semibold"
+                  : "border-[var(--al-outline)] bg-transparent font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+              )}
+              style={
+                readinessSummary.activePlansCount > 0
+                  ? {
+                      borderColor:
+                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                      backgroundColor:
+                        "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-card))",
+                      color: "var(--al-on-surface)",
+                    }
+                  : undefined
+              }
+            >
+              <BookOpen
+                className="size-3 shrink-0"
+                style={
+                  readinessSummary.activePlansCount > 0
+                    ? { color: "var(--al-gold)" }
+                    : undefined
+                }
+                aria-hidden="true"
+              />
+              <span>
+                {`${readinessSummary.activePlansCount} ${readinessSummary.activePlansCount === 1 ? "Plan" : "Plans"}`}
+              </span>
+            </Link>
+
+            <span
+              data-testid="readiness-reviewed-pill"
+              data-complete={isAllReviewed ? "true" : "false"}
+              title={
+                isAllReviewed
+                  ? `All ${readinessSummary.totalScopedCount} scoped tickers reviewed today`
+                  : `${readinessSummary.reviewedCount} of ${readinessSummary.totalScopedCount} scoped tickers reviewed today`
+              }
+              className={cn(
+                "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] leading-4 tabular-nums",
+                isAllReviewed
+                  ? "font-semibold"
+                  : "border-[var(--al-outline)] bg-transparent font-medium text-[var(--al-on-surface-muted)]",
+              )}
+              style={
+                isAllReviewed
+                  ? {
+                      borderColor:
+                        "color-mix(in srgb, var(--al-green-bold) 36%, var(--al-outline))",
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                    }
+                  : undefined
+              }
+            >
+              {isAllReviewed ? (
+                <Check className="size-3 shrink-0" aria-hidden="true" />
+              ) : null}
+              <span>
+                {`${readinessSummary.reviewedCount}/${readinessSummary.totalScopedCount} Reviewed`}
+              </span>
+            </span>
+          </div>
+        </div>
+      ) : null}
 
       {/* 3-Bucket Action Triage Bar */}
       <div className="flex min-w-0 max-w-full flex-col gap-2 border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)]/40 px-4 py-3 print:hidden sm:flex-row sm:items-center sm:justify-between sm:px-5">

@@ -315,6 +315,33 @@ class TestSignalsEndpoints:
         assert "Export controls" in resp.json()["answer"]
         assert resp.json()["grounded"] is True
 
+    def test_signal_chat_recovers_truncated_json_and_uses_higher_max_tokens(self, client):
+        card = SignalCardSchema(**_signal_card_dict(
+            key_catalyst="Hyperscaler demand is accelerating.",
+            key_risk="Export controls could limit sales.",
+            numerical_claims=[{"claim": "Revenue +12%", "verified": True, "source": "10-Q"}],
+            sources=[{"url": "https://example.com/a", "title": "Reuters story", "domain": "reuters.com", "summary": "AI demand rose."}],
+        ))
+        truncated_json = (
+            '{ "answer": "The primary change this week was accelerating hyperscaler AI demand.", '
+            '"citations": ["analysis: catalyst"'
+        )
+        with (
+            patch("app.api.routes.signals.signal_repo.get_signal_card", new_callable=AsyncMock) as card_mock,
+            patch("app.api.routes.signals.call_llm_fast", return_value=truncated_json) as llm_mock,
+        ):
+            card_mock.return_value = card
+            resp = client.post("/api/v1/signals/1/chat", json={"question": "What changed?"})
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["answer"] == "The primary change this week was accelerating hyperscaler AI demand."
+        assert "{" not in body["answer"]
+        assert '"answer"' not in body["answer"]
+        assert [item["label"] for item in body["citations"]] == ["analysis: catalyst"]
+        assert body["grounded"] is True
+        assert llm_mock.call_args.kwargs["max_tokens"] >= 1200
+
     def test_get_signal_card_predictions(self, client):
         card = SignalCardSchema(**_signal_card_dict())
         pred = PredictionSchema(id=1, ticker="NVDA", signal_card_id=1)
@@ -349,6 +376,194 @@ class TestSignalsEndpoints:
             m.return_value = card
             resp = client.get("/api/v1/signals/latest/NVDA")
         assert resp.status_code == 200
+
+
+class TestSignalChatJsonRecovery:
+    @staticmethod
+    def _sample_citations():
+        from app.schemas.analysis import SignalChatCitation
+
+        return [
+            SignalChatCitation(
+                label="analysis: catalyst",
+                source_type="analysis",
+                source="",
+                quote="Hyperscaler AI capex accelerated this week.",
+            ),
+            SignalChatCitation(
+                label="claim: 1",
+                source_type="claim",
+                source="10-Q",
+                quote="Data center revenue grew +12% QoQ.",
+            ),
+            SignalChatCitation(
+                label="source: reuters.com",
+                source_type="source",
+                source="reuters.com",
+                url="https://example.com/reuters",
+                quote="Cloud buyers expanded GPU orders.",
+            ),
+        ]
+
+    def test_standard_valid_json(self):
+        from app.api.routes.signals import _parse_chat_response
+
+        raw = (
+            '{"answer":"Hyperscaler orders rose 12% QoQ.",'
+            '"citations":["analysis: catalyst","claim: 1"],'
+            '"limitations":["Single-quarter data point."],'
+            '"grounded":true}'
+        )
+        res = _parse_chat_response(raw, self._sample_citations())
+
+        assert res.answer == "Hyperscaler orders rose 12% QoQ."
+        assert [c.label for c in res.citations] == ["analysis: catalyst", "claim: 1"]
+        assert res.limitations == ["Single-quarter data point."]
+        assert res.grounded is True
+
+    def test_markdown_fenced_json_with_think_preamble_and_unclosed_trailing_think(self):
+        from app.api.routes.signals import _parse_chat_response
+
+        raw = (
+            "<think>\nLet me check the catalyst and 10-Q claim before answering.\n</think>\n"
+            "```json\n"
+            '{\n'
+            '  "answer": "Cloud buyers expanded GPU orders this week.",\n'
+            '  "citations": ["source: reuters.com", "analysis: catalyst"],\n'
+            '  "limitations": [],\n'
+            '  "grounded": true\n'
+            "}\n"
+            "```\n"
+            "<think>verifying citation labels..."
+        )
+        res = _parse_chat_response(raw, self._sample_citations())
+
+        assert res.answer == "Cloud buyers expanded GPU orders this week."
+        assert "<think>" not in res.answer
+        assert [c.label for c in res.citations] == ["source: reuters.com", "analysis: catalyst"]
+        assert res.limitations == []
+        assert res.grounded is True
+
+    def test_preamble_and_epilogue_prose_wrapping_json(self):
+        from app.api.routes.signals import _parse_chat_response
+
+        raw = (
+            "Here is the grounded JSON summary per {evidence}:\n"
+            '{"answer": "Data center revenue grew +12% QoQ on hyperscaler demand.", '
+            '"citations": ["claim: 1"], "limitations": ["No margin breakdown provided."], "grounded": true}\n'
+            "Let me know if you want to inspect {risks} next."
+        )
+        res = _parse_chat_response(raw, self._sample_citations())
+
+        assert res.answer == "Data center revenue grew +12% QoQ on hyperscaler demand."
+        assert [c.label for c in res.citations] == ["claim: 1"]
+        assert res.limitations == ["No margin breakdown provided."]
+        assert res.grounded is True
+
+    def test_truncated_json_inside_citations_recovers_answer_and_citations(self):
+        from app.api.routes.signals import _parse_chat_response
+
+        raw = (
+            '{ "answer": "The primary change this week was accelerating hyperscaler AI capex.", '
+            '"citations": ["analysis: catalyst"'
+        )
+        res = _parse_chat_response(raw, self._sample_citations())
+
+        assert res.answer == "The primary change this week was accelerating hyperscaler AI capex."
+        assert "{" not in res.answer
+        assert '"answer"' not in res.answer
+        assert [c.label for c in res.citations] == ["analysis: catalyst"]
+        assert res.grounded is True
+
+    def test_truncated_json_mid_answer_recovers_clean_text_and_inline_citations(self):
+        from app.api.routes.signals import _parse_chat_response
+
+        # Truncated mid-"answer" string with inline [label] references
+        raw_with_inline = (
+            '{ "answer": "The primary change this week was accelerating hyperscaler capex '
+            '[analysis: catalyst] supported by +12% revenue growth [claim: 1] and expanding GPU'
+        )
+        res = _parse_chat_response(raw_with_inline, self._sample_citations())
+
+        assert res.answer == (
+            "The primary change this week was accelerating hyperscaler capex "
+            "[analysis: catalyst] supported by +12% revenue growth [claim: 1] and expanding GPU"
+        )
+        assert "{" not in res.answer
+        assert '"answer"' not in res.answer
+        assert [c.label for c in res.citations] == ["analysis: catalyst", "claim: 1"]
+        assert res.grounded is True
+
+        # Truncated mid-"answer" string with JSON escape sequences and a dangling backslash
+        raw_with_escapes = (
+            '```json\n{ "answer": "Management cited \\"strong AI capex\\"\\n'
+            'while noting\\tnear-term supply limits\\u2014see filing\\'
+        )
+        res_escaped = _parse_chat_response(raw_with_escapes, self._sample_citations())
+
+        assert res_escaped.answer == 'Management cited "strong AI capex" while noting near-term supply limits\u2014see filing'
+        assert "{" not in res_escaped.answer
+        assert '"answer"' not in res_escaped.answer
+        assert "\\n" not in res_escaped.answer
+        assert not res_escaped.answer.endswith("\\")
+
+        # Truncated before any answer text starts must never leak raw JSON
+        raw_empty_answer = '{ "answer": "'
+        res_empty = _parse_chat_response(raw_empty_answer, self._sample_citations())
+        assert "{" not in res_empty.answer
+        assert '"answer"' not in res_empty.answer
+        assert res_empty.answer == "The evidence pack is not sufficient to answer that question."
+        assert res_empty.grounded is False
+
+    def test_json_with_raw_unescaped_newlines_inside_answer(self):
+        from app.api.routes.signals import _parse_chat_response
+
+        raw = (
+            '{\n'
+            '  "answer": "Primary driver: hyperscaler AI capex accelerated.\n'
+            'Secondary confirmation: data center revenue grew +12% QoQ.",\n'
+            '  "citations": ["analysis: catalyst", "claim: 1"],\n'
+            '  "limitations": [],\n'
+            '  "grounded": true\n'
+            '}'
+        )
+        res = _parse_chat_response(raw, self._sample_citations())
+
+        assert res.answer == (
+            "Primary driver: hyperscaler AI capex accelerated. "
+            "Secondary confirmation: data center revenue grew +12% QoQ."
+        )
+        assert [c.label for c in res.citations] == ["analysis: catalyst", "claim: 1"]
+        assert res.grounded is True
+
+    def test_malformed_json_with_unescaped_inner_quotes_recovers_cleanly(self):
+        from app.api.routes.signals import _parse_chat_response
+
+        raw = (
+            '{"answer": "Analysts called it a "pivotal quarter" for GPU demand.", '
+            '"citations": ["source: reuters.com"], "limitations": ["Headline summary only."], "grounded": true}'
+        )
+        res = _parse_chat_response(raw, self._sample_citations())
+
+        assert res.answer == 'Analysts called it a "pivotal quarter" for GPU demand.'
+        assert [c.label for c in res.citations] == ["source: reuters.com"]
+        assert res.limitations == ["Headline summary only."]
+        assert res.grounded is True
+
+    def test_plain_non_json_prose_fallback(self):
+        from app.api.routes.signals import _parse_chat_response
+
+        raw = (
+            "<think>Checking the signal card notes.</think>\n"
+            "Hyperscaler AI demand accelerated this week, though export controls remain a risk."
+        )
+        res = _parse_chat_response(raw, self._sample_citations())
+
+        assert res.answer == "Hyperscaler AI demand accelerated this week, though export controls remain a risk."
+        assert "<think>" not in res.answer
+        assert res.citations == []
+        assert res.limitations == ["The model returned text instead of the expected structured response."]
+        assert res.grounded is False
 
 
 # ══════════════════════════════════════════════════════════════════
