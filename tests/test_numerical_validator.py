@@ -344,4 +344,37 @@ class TestOvernightRegressionFixes:
         rsi_vals = {c.ticker: c.claimed_value for c in result.checks if c.claim_type == "rsi"}
         assert rsi_vals == {"NVDA": 54.6, "LLY": 71.4}
 
+    def test_32cell_eval_regression_support_resistance_clause_bounds_and_segments(self):
+        analysis = (
+            "NVDA trades at $199.90 (+6.7% above SMA50 at $187.40), mid-range between "
+            "$195.20 support and $212.45 resistance. Data Center revenue reached $39.1B (+42% YoY). "
+            "Net margin: 54.2%, yet 71.3% early-ramp GM stays solid. Trading +4.0% above SMA50.\n"
+            "TSLA automotive gross margin compression to 16.4% and Megapack energy storage gross margin of 28.9% "
+            "favor downside toward $375.00.\n"
+            "3690.HK sits in a standoff between HK$135.50 and HK$151.80 after its bounce off RSI 29.4; "
+            "current RSI(14) is 46.5."
+        )
+        prices = [
+            {"ticker": "NVDA", "price": 199.90, "revenue_ttm": 154.2e9, "gross_margin": 0.713, "profit_margin": 0.542},
+            {"ticker": "TSLA", "price": 399.15, "gross_margin": 0.178, "profit_margin": 0.078},
+            {"ticker": "3690.HK", "price": 142.85},
+        ]
+        technicals = [
+            {"ticker": "NVDA", "sma_50": 187.40, "support_level": 195.20, "resistance_level": 212.45},
+            {"ticker": "TSLA", "support_level": 375.00},
+            {"ticker": "3690.HK", "rsi_14": 46.5, "support_level": 135.50, "resistance_level": 151.80},
+        ]
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        assert result.hard_discrepancy_count == 0
+        nvda_verified = {(c.claim_type, c.claimed_value) for c in result.checks if c.ticker == "NVDA" and c.status == "VERIFIED"}
+        assert ("price", 199.90) in nvda_verified
+        assert ("sma_50", 187.40) in nvda_verified
+        assert ("support_level", 195.20) in nvda_verified
+        assert ("resistance_level", 212.45) in nvda_verified
+        assert ("margin", 71.3) in nvda_verified
+        assert ("margin", 54.2) in nvda_verified
+
+
 

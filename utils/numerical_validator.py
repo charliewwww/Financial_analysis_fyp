@@ -40,6 +40,7 @@ _UNCHECKED_CLAIM_TYPES = {
     "money_delta",
     "money_historical",
     "margin_historical",
+    "rsi_historical",
     "percent_generic",
 }
 
@@ -327,24 +328,46 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
                     if not (0.5 < value < 25000):
                         continue  # Skip implausible stock prices
                     claim_type = _classify_price_claim(line, match.start(), match.end())
+                elif claim_type == "rsi":
+                    before_rsi = line[max(0, match.start() - 35):match.start()].lower()
+                    if re.search(
+                        r'\b(?:off|from|prior|previous|last\s+week(?:\'?s)?|prior\s+week(?:\'?s)?|bounce\s+off|rebound\s+from|recovered\s+from)\s+$',
+                        before_rsi,
+                    ):
+                        claim_type = "rsi_historical"
                 elif claim_type == "margin":
-                    if _is_historical_or_estimated(line, match.start(), match.end()):
+                    tight_margin = _clip_to_subclause(line, match.start(), match.end(), left_pad=45, right_pad=30).lower()
+                    if (
+                        _is_historical_or_estimated(line, match.start(), match.end())
+                        or _is_segment_metric(tight_margin)
+                    ):
                         claim_type = "margin_historical"
                 elif claim_type == "percent":
-                    # Only classify a generic % as margin when "margin" is right next to it
-                    local_pct = line[max(0, match.start() - 35):min(len(line), match.end() + 35)].lower()
-                    if "margin" in local_pct and not _has_non_margin_pct_cue(local_pct):
-                        if _is_historical_or_estimated(line, match.start(), match.end()):
+                    # Only classify a generic % as margin when "margin" (or "GM") is in the
+                    # same tight subclause without competing non-margin return/move cues.
+                    tight_pct = _clip_to_subclause(line, match.start(), match.end(), left_pad=48, right_pad=28)
+                    local_pct = tight_pct.lower()
+                    has_margin_word = ("margin" in local_pct) or (re.search(r'\bgm\b', local_pct) is not None)
+                    signed_delta = match.group(1).startswith(("+", "-"))
+                    if has_margin_word and not signed_delta and not _has_non_margin_pct_cue(local_pct):
+                        if (
+                            _is_historical_or_estimated(line, match.start(), match.end())
+                            or _is_segment_metric(local_pct)
+                        ):
                             claim_type = "margin_historical"
                         else:
                             claim_type = "margin"
                     else:
                         claim_type = "percent_generic"
 
-                # Get surrounding context for the claim text
-                start = max(0, match.start() - 35)
-                end = min(len(line), match.end() + 35)
-                context = line[start:end].strip()
+                # Get surrounding context for the claim text (clause-clipped for margins
+                # so an adjacent clause's "net margin" cannot override "gross margin" / "GM").
+                if claim_type in ("margin", "margin_historical"):
+                    context = _clip_to_subclause(line, match.start(), match.end(), left_pad=40, right_pad=30).strip()
+                else:
+                    start = max(0, match.start() - 35)
+                    end = min(len(line), match.end() + 35)
+                    context = line[start:end].strip()
 
                 claims.append(ClaimCheck(
                     claim_text=context,
@@ -532,6 +555,7 @@ _PRICE_LEVEL_CUES = (
     "target", "stop-loss", "stop loss", "stop at", "invalidation", "invalidate",
     "break below", "break above", "below ", "above ", "reclaim", "retest",
     "re-test", "pullback", "dip to", "rally to", "move toward", "move to ",
+    "toward ", "towards ", "downside to", "upside to",
     "drop to", "fall to", "cut to", "raised to", "implying", "implied",
     "average price", "repurchase", "buyback",
     "versus ", "vs ", "vs. ", "earnings per share", "eps", "dividend", "asp",
@@ -559,15 +583,24 @@ _MONEY_DELTA_CUES = (
 
 _HISTORICAL_PERIOD_RE = re.compile(
     r"(?:\bQ[1-4]\b|\bquarter(?:ly)?\b|\b10-Q\b|\b10-K\b|\bFY\s*20\d{2}\b|"
+    r"\bItem\s+[12]A?\b|\bp\.\s*\d+\b|"
     r"\bin\s+20(?:1\d|2\d)\b|\b20(?:1\d|2\d)\s+revenue\b|\byear\s+ago\b|"
     r"\bprior\s+year\b|\bexpansion\s+from\b|\bexpanding\s+to\b|\[estimate)",
     re.IGNORECASE,
+)
+
+_SEGMENT_METRIC_CUES = (
+    "data center", "datacenter", "automotive", "megapack", "energy storage",
+    "cloud ", "gaming ", "advertising", "services ", "segment",
+    "core local", "local commerce", "new initiatives", "keeta",
+    "life & health", "vonb", "incretin", "mounjaro", "zepbound",
 )
 
 _NON_MARGIN_PCT_CUES = (
     "yield", "treasury", "rate", "cpi", "inflation", "gdp", "unemployment",
     "drop", "rally", "gain", "return", "weekly", "monthly", "yoy", "qoq",
     "from high", "from 52", "move", "decline", "growth", "surged", "fell",
+    "above sma", "below sma", "1w", "1m", "3m", "settled", "bps",
 )
 
 
@@ -588,11 +621,17 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     raw_before = line[max(0, start - 55):start].lower()
     raw_after = line[end:min(len(line), end + 35)].lower()
 
-    # Check explicit range notation like "$1228 – $1252" or "$190-$200" before clipping
+    # Check explicit range notation like "$1228 – $1252", "$190-$200", or "between HK$135.50 and HK$151.80"
     if re.match(r'^\s*[–—-]\s*(?:hk)?\$?\d', raw_after) or re.search(r'(?:hk)?\$\d+(?:\.\d{1,2})?\s*[–—-]\s*$', raw_before):
         local_range = f"{raw_before} {raw_after}"
         if "52-week" in local_range or "52w" in local_range:
             return "week_52_low" if re.match(r'^\s*[–—-]\s*(?:hk)?\$?\d', raw_after) else "week_52_high"
+        return "price_level"
+
+    if (
+        re.search(r'\bbetween\s+$', raw_before)
+        and re.match(r'^\s+(?:and|to)\s+(?:hk)?\$\d', raw_after)
+    ) or re.search(r'\bbetween\s+(?:hk)?\$\d[\d,]*(?:\.\d{1,2})?\s+(?:and|to)\s+$', raw_before):
         return "price_level"
 
     # Product/service pricing like "$1,000+/month" is not a share price
@@ -603,10 +642,11 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     if re.search(r'\bfrom\s*~?\s*$', raw_before) and re.match(r'^\s+to\s+~?(?:hk)?\$', raw_after):
         return "price_level"
 
-    # Clip before/after at sentence/clause boundaries and neighboring dollar figures
-    # so a label from a previous or next price never contaminates this price.
+    # Clip before/after at sentence/clause boundaries, coordinating conjunctions,
+    # and neighboring dollar figures so a label from a previous or next price
+    # (e.g. "$195.20 support and $212.45 resistance") never contaminates this price.
     before = raw_before
-    for sep in (". ", "; ", ", "):
+    for sep in (". ", "; ", ", ", " and ", " or ", " vs ", " vs. ", " toward ", " towards ", " after ", " while "):
         pos = before.rfind(sep)
         if pos != -1:
             before = before[pos + len(sep):]
@@ -634,19 +674,29 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
     if best_before_type is not None:
         return best_before_type
 
-    # Otherwise check immediately AFTER this price (e.g., "$192.53 support", "$162.85 52-week low")
-    best_after_pos = 10**9
-    best_after_type: str | None = None
-    for pat, label in _TECH_PRICE_PATTERNS:
-        m = re.search(pat, after[:25])
-        if m and m.start() < best_after_pos:
-            best_after_pos = m.start()
-            best_after_type = label
-    if best_after_type is not None:
-        return best_after_type
+    # Otherwise check immediately AFTER this price (e.g., "$192.53 support",
+    # "$1,102.40 SMA20 support", "$162.85 52-week low"), ignoring relative
+    # parenthetical distance clauses like "(+6.7% above SMA50)".
+    after_mod = after[:30]
+    if not re.match(r'^\s*\(\s*[+-]?\d', after_mod):
+        for cut in (" above ", " below ", " vs ", " vs. ", " versus ", " at ", " on ", " with ", " and ", " or ", " after ", " toward ", " towards "):
+            pos = after_mod.find(cut)
+            if pos != -1:
+                after_mod = after_mod[:pos]
+        best_after_pos = 10**9
+        best_after_type: str | None = None
+        for pat, label in _TECH_PRICE_PATTERNS:
+            m = re.search(pat, after_mod)
+            if m and m.start() < best_after_pos:
+                best_after_pos = m.start()
+                best_after_type = label
+        if best_after_type is not None:
+            return best_after_type
 
     # Other non-spot levels (targets, stops, buyback avg prices, comparative EPS, thresholds)
     if any(cue in before for cue in _PRICE_LEVEL_CUES):
+        return "price_level"
+    if re.search(r'\b(?:toward|towards)\s+~?$', raw_before):
         return "price_level"
     if any(cue in after[:25] for cue in ("target", "stop", "level", "floor", "ceiling")):
         return "price_level"
@@ -663,17 +713,21 @@ def _has_non_margin_pct_cue(local_lower: str) -> bool:
     return any(cue in local_lower for cue in _NON_MARGIN_PCT_CUES)
 
 
+def _is_segment_metric(local_lower: str) -> bool:
+    return any(cue in local_lower for cue in _SEGMENT_METRIC_CUES)
+
+
 def _clip_to_subclause(line: str, start: int, end: int, left_pad: int = 45, right_pad: int = 40) -> str:
     """Slice a tight local window clipped at sentence/clause boundaries."""
     lo = max(0, start - left_pad)
     hi = min(len(line), end + right_pad)
     left_slice = line[lo:start]
     right_slice = line[end:hi]
-    for sep in (". ", "; ", " — ", " - ", ", "):
+    for sep in (". ", "; ", " — ", " - ", "), ", ") ", ", "):
         pos = left_slice.rfind(sep)
         if pos != -1:
             left_slice = left_slice[pos + len(sep):]
-    for sep in (". ", "; ", " — ", ", "):
+    for sep in (". ", "; ", " — ", "), ", ", "):
         pos = right_slice.find(sep)
         if pos != -1:
             right_slice = right_slice[:pos]
@@ -684,9 +738,11 @@ def _money_kind(line: str, start: int = 0, end: int | None = None) -> str:
     """Classify a $B/$T/$M figure using its clause-bounded local window."""
     if end is None:
         raw_local = line
+        sentence_local = line
         tight_local = line.lower()
     else:
         raw_local = _clip_to_subclause(line, start, end, left_pad=55, right_pad=45)
+        sentence_local = _local_clause(line, start, end)
         tight_local = raw_local.lower()
 
     # Delta / flow / move figures ("$1T market cap decline", "~$217B in market value")
@@ -694,13 +750,20 @@ def _money_kind(line: str, start: int = 0, end: int | None = None) -> str:
     if any(cue in tight_local for cue in _MONEY_DELTA_CUES):
         return "money_delta"
 
-    # Quarterly or prior fiscal-year SEC filing numbers are not TTM snapshot figures.
-    if _HISTORICAL_PERIOD_RE.search(raw_local):
+    # Quarterly, segment, or prior fiscal-year SEC filing numbers are not TTM snapshot figures.
+    if (
+        _HISTORICAL_PERIOD_RE.search(raw_local)
+        or _HISTORICAL_PERIOD_RE.search(sentence_local)
+        or _is_segment_metric(tight_local)
+    ):
         return "money_historical"
 
     revenue = any(word in tight_local for word in ("revenue", "sales", "top line", "top-line"))
     cap = any(word in tight_local for word in ("market cap", "market-cap", "market capitalization", "valuation"))
     if revenue and not cap:
+        # YoY growth phrases like "revenue +56% YoY to $19.8B" on single-quarter filings
+        if re.search(r'\byoy\b|\bqoq\b|\bbeat\b', sentence_local, re.IGNORECASE):
+            return "money_historical"
         return "revenue"
     if cap and not revenue:
         return "market_cap"
@@ -709,9 +772,9 @@ def _money_kind(line: str, start: int = 0, end: int | None = None) -> str:
 
 def _margin_kind(text: str) -> str:
     lower = text.lower()
-    if "gross" in lower:
+    if "gross" in lower or re.search(r'\bgm\b', lower):
         return "gross"
-    if "operating" in lower:
+    if "operating" in lower or re.search(r'\bopm\b', lower):
         return "operating"
     if "net" in lower or "profit" in lower:
         return "net"

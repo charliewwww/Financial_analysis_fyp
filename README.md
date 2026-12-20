@@ -83,7 +83,18 @@ To avoid leaking future information during model evaluation, `evals/run_backtest
 
 > **Honest Interpretation:** Against a ~33% three-class random baseline (`BULLISH / BEARISH / NEUTRAL`), 7–9 graded runs per model is **statistically underpowered with no detectable directional edge**. Instead of cherry-picking wins, this benchmark surfaced three concrete engineering bottlenecks — double analyst passes, noisy number-check warnings, and cross-ticker sector retrieval — which drove the December 2026 pipeline redesign documented in [PLAN_EXPERIENCE_2026-12.md](PLAN_EXPERIENCE_2026-12.md) and [TODO_ACCURACY_AND_PREDICTIONS.md](TODO_ACCURACY_AND_PREDICTIONS.md).
 >
-> Full per-run traces and raw JSON sidecars live in [`evals/backtest_results/`](evals/backtest_results/), the offline validation upgrade replay lives in [`evals/overnight_upgrade_report.md`](evals/overnight_upgrade_report.md), the 24-query Hybrid RAG / PageIndex / Zero-Lookahead Memory benchmark lives in [`evals/rag_memory_benchmark.md`](evals/rag_memory_benchmark.md), and the v2 architecture evaluation (`Gemini Helium (Medium)` vs July 9 baseline) lives in [`evals/v2_architecture_eval_report.md`](evals/v2_architecture_eval_report.md).
+> Full per-run traces and raw JSON sidecars live in [`evals/backtest_results/`](evals/backtest_results/), the offline validation upgrade replay lives in [`evals/overnight_upgrade_report.md`](evals/overnight_upgrade_report.md), the 24-query Hybrid RAG / PageIndex / Zero-Lookahead Memory benchmark lives in [`evals/rag_memory_benchmark.md`](evals/rag_memory_benchmark.md), the initial 6-cell v2 baseline comparison lives in [`evals/v2_architecture_eval_report.md`](evals/v2_architecture_eval_report.md), and the statistically meaningful **32-cell US + HKEX multi-market evaluation** (`n = 32 >= 30`, `Gemini Helium (Medium)`) lives in [`evals/v2_32cell_eval_report.md`](evals/v2_32cell_eval_report.md).
+
+### 32-Cell Multi-Market v2 Evaluation (`NVDA`, `MSFT`, `LLY`, `TSLA`, `0700.HK`, `9988.HK`, `1299.HK`, `3690.HK` × 4 Weekly Cutoffs)
+
+| Strategy / Model | Overall Hit | Active Dir. Hit (`BUY`/`SELL`) | Dir. 95% Wilson CI | Binomial `p` | Coverage % | Active Excess vs `SPY`/`^HSI` | Brier (↓) | Spearman IC |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **MarketPulse v2 · `Gemini Helium (Medium)`** | **85.2%** (23/27) | **80.0%** (16/20) | [58.4%, 91.9%] | **0.0139** | 62.5% | **+2.08%** | **0.1986** | **+0.6117** |
+| Baseline · Coin Flip (50% Random) | 50.0% (16/32) | 50.0% (16/32) | [33.6%, 66.4%] | 1.0000 | 100.0% | +0.00% | 0.2500 | +0.0000 |
+| Baseline · Always-Bullish | 50.0% (16/32) | 50.0% (16/32) | [33.6%, 66.4%] | 1.0000 | 100.0% | +0.38% | n/a | n/a |
+| Baseline · Prior-1W Momentum | 43.8% (14/32) | 43.8% (14/32) | [28.2%, 60.7%] | 0.5959 | 100.0% | -0.39% | n/a | -0.1989 |
+
+- **Integrity & Safety (32/32 cells):** `0` lookahead leaks, `0` hard numerical failures (`367` verified claims), `0` output quality gate failures/warnings, `98.8%` inline citation grounding (`2,087 / 2,112` markers; `100.0%` on HKEX bilingual English+CJK packets), and PageIndex filing citations verified across `30/32` cells. Full per-cell audit log in [`evals/v2_32cell_eval_report.md`](evals/v2_32cell_eval_report.md).
 
 ---
 
@@ -93,7 +104,7 @@ To avoid leaking future information during model evaluation, `evals/run_backtest
 backend/        FastAPI routes, async SQLAlchemy tables/repositories, batch engine,
                 logo cache, horizon math, performance & prediction resolvers, pytest suite
 frontend/       Next.js 16 UI (/list, /tickers, /signals, /performance, /observability,
-                /spend, /supply-chain, /agents, /reports), TanStack Query hooks, 135 Vitest tests
+                /spend, /supply-chain, /agents, /reports), TanStack Query hooks, 158 Vitest tests
 workflows/      LangGraph pipeline nodes (fetch → summarize → reflect → RAG → analyze → validate → score)
 agents/         Specialist analyst prompts, multi-provider LLM client (Ollama/DeepSeek/Gemini/OpenRouter)
 utils/          Numerical validator, deterministic output quality gate, prompt templates, structured JSON parser
