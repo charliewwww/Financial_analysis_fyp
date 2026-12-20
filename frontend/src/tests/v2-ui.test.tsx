@@ -26,6 +26,7 @@ import {
   linkifyCitations,
   parseInteractiveCitationHref,
   resolveCitationEntry,
+  stripCitationTags,
 } from "@/lib/citations";
 import { DESK_SUB_NAV, PERFORMANCE_SUB_NAV } from "@/lib/hub-nav";
 
@@ -250,5 +251,10 @@ describe("citations helpers", () => {
 
     const byTitle = resolveCitationEntry("SEC NVDA 10-Q", SAMPLE_SOURCES);
     expect(byTitle.sourceId).toBe("src-1");
+
+    expect(
+      stripCitationTags("Hyperscaler capex revisions up 14% YoY [SOURCE: Yahoo Finance]."),
+    ).toBe("Hyperscaler capex revisions up 14% YoY.");
+    expect(stripCitationTags(null)).toBe("");
   });
 });

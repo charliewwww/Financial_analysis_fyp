@@ -28,6 +28,7 @@ vi.mock("@/lib/api", () => ({
   removeFromWatchlist: vi.fn(),
   fetchMarkets: vi.fn(),
   fetchMarketSectorCatalog: vi.fn(),
+  fetchMe: vi.fn(),
   fetchModelCatalog: vi.fn(),
   fetchVectorDbStats: vi.fn(),
   fetchSignalCard: vi.fn(),

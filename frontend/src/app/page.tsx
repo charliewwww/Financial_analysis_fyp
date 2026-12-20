@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 
 import { fetchLatestSignal } from "@/lib/api";
+import { stripCitationTags } from "@/lib/citations";
 import { useMarket, marketForTicker } from "@/lib/market-context";
 import type { Signal, SignalCard } from "@/types/api";
 import { Button } from "@/components/ui/button";
@@ -63,8 +64,8 @@ const HUB_CARDS = [
     title: "Signals, Memos & Supply Chain",
     href: "/signals",
     subLinks: [
-      { label: "Reports Archive", href: "/reports" },
-      { label: "Supply Chain Map", href: "/supply-chain" },
+      { label: "Reports", href: "/reports" },
+      { label: "Supply Chain", href: "/supply-chain" },
     ],
     description:
       "Browse grounded signal cards with clickable PageIndex filing citations, archived full reports, and upstream-downstream ripple graphs.",
@@ -195,7 +196,7 @@ function LiveSignalPreview({ card, ticker }: { card: SignalCard | null; ticker: 
         </div>
 
         {card.one_line ? (
-          <p className="mt-3 text-sm leading-6">{card.one_line}</p>
+          <p className="mt-3 text-sm leading-6">{stripCitationTags(card.one_line)}</p>
         ) : null}
 
         <div className="mt-4 grid gap-3 text-xs sm:grid-cols-2">
@@ -203,7 +204,7 @@ function LiveSignalPreview({ card, ticker }: { card: SignalCard | null; ticker: 
             <div className="rounded-xl border border-border/70 bg-background/40 p-3">
               <div className="al-eyebrow">Catalyst</div>
               <p className="mt-1 line-clamp-2 leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-                {card.key_catalyst}
+                {stripCitationTags(card.key_catalyst)}
               </p>
             </div>
           ) : null}
@@ -211,7 +212,7 @@ function LiveSignalPreview({ card, ticker }: { card: SignalCard | null; ticker: 
             <div className="rounded-xl border border-border/70 bg-background/40 p-3">
               <div className="al-eyebrow">Invalidation risk</div>
               <p className="mt-1 line-clamp-2 leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-                {card.key_risk}
+                {stripCitationTags(card.key_risk)}
               </p>
             </div>
           ) : null}

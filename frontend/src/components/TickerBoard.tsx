@@ -33,6 +33,7 @@ import {
   fetchAgents,
   fetchMarkets,
   fetchMarketSectorCatalog,
+  fetchMe,
   fetchModelCatalog,
   fetchRun,
   fetchRuns,
@@ -50,6 +51,8 @@ import {
 import { BatchProgress, useActiveBatch } from "@/components/BatchProgress";
 import { useOvernight, OVERNIGHT_DEFAULT_CYCLE_DELAY_MS } from "@/components/overnight/OvernightContext";
 import { sortAgents } from "@/lib/agent-catalog";
+import { isAdminRole } from "@/lib/admin";
+import { stripCitationTags } from "@/lib/citations";
 import { useMarket, marketForTicker } from "@/lib/market-context";
 import { HorizonCard } from "@/components/HorizonCalls";
 import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
@@ -712,9 +715,9 @@ function VerdictPanel({
   totalAgents: number;
 }) {
   const recommendationOpen = trust.recommendationAllowed;
-  const summary = firstMeaningful(liveCards, (card) => card.one_line);
-  const catalyst = firstMeaningful(liveCards, (card) => card.key_catalyst);
-  const risk = firstMeaningful(liveCards, (card) => card.key_risk);
+  const summary = stripCitationTags(firstMeaningful(liveCards, (card) => card.one_line)) || null;
+  const catalyst = stripCitationTags(firstMeaningful(liveCards, (card) => card.key_catalyst)) || null;
+  const risk = stripCitationTags(firstMeaningful(liveCards, (card) => card.key_risk)) || null;
   const actions = unlockActions(trust);
   const decisionStatus = decisionStatusLabel(trust);
 
@@ -803,9 +806,9 @@ function DecisionBrief({
   trust: ReturnType<typeof buildTickerTrustSummary>;
 }) {
   const latest = trust.latestCard;
-  const catalyst = firstMeaningful(cards, (card) => card.key_catalyst);
-  const risk = firstMeaningful(cards, (card) => card.key_risk);
-  const summary = firstMeaningful(cards, (card) => card.one_line);
+  const catalyst = stripCitationTags(firstMeaningful(cards, (card) => card.key_catalyst)) || null;
+  const risk = stripCitationTags(firstMeaningful(cards, (card) => card.key_risk)) || null;
+  const summary = stripCitationTags(firstMeaningful(cards, (card) => card.one_line)) || null;
   const domains = sourceDomains(cards);
   const ripple = latest?.supply_chain_impact?.slice(0, 4) ?? [];
   const headline = mode === "recommendation" && trust.recommendationAllowed
@@ -1400,7 +1403,7 @@ function FirstRunGuide({
             {isPending ? "Launching…" : `Run the board on ${ticker || "ticker"}`}
           </Button>
           <span className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-            or pick another {market === "hk" ? "Hong Kong" : "US"} ticker above
+            {`or pick another ${market === "hk" ? "Hong Kong" : "US"} ticker above`}
           </span>
         </div>
       </div>
@@ -1471,6 +1474,14 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     });
   };
 
+  const me = useQuery({
+    queryKey: ["users", "me"],
+    queryFn: fetchMe,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const isAdmin = isAdminRole(me.data?.role);
+
   const agents = useQuery({
     queryKey: ["agents"],
     queryFn: fetchAgents,
@@ -1480,15 +1491,17 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
   const modelCatalog = useQuery({
     queryKey: ["model-catalog"],
     queryFn: fetchModelCatalog,
+    enabled: isAdmin,
     retry: false,
     staleTime: 5 * 60_000,
   });
   const vectorStats = useQuery({
     queryKey: ["vectordb-stats"],
     queryFn: fetchVectorDbStats,
+    enabled: isAdmin,
     retry: false,
     staleTime: 30_000,
-    refetchInterval: 60_000,
+    refetchInterval: isAdmin ? 60_000 : false,
   });
   const sectorCatalog = useQuery({
     queryKey: ["sector-catalog", market],
@@ -2101,7 +2114,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
             </button>
           ))}
           <span className="w-full text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-            Search any {market === "hk" ? "Hong Kong" : "US"} ticker above — every symbol gets news, price, technical and macro analysis. Deep supply-chain mapping currently covers AI &amp; Semiconductor names; other tickers show lighter supply-chain context.
+            {`Search any ${market === "hk" ? "Hong Kong" : "US"} ticker above`} — every symbol gets news, price, technical and macro analysis. Deep supply-chain mapping currently covers AI &amp; Semiconductor names; other tickers show lighter supply-chain context.
           </span>
         </div>
       ) : (

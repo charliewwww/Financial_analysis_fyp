@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -261,6 +262,13 @@ def _make_demo_sources(ticker: str, item: dict[str, Any], catalyst: str, agent_n
         if is_hk
         else f"https://www.sec.gov/edgar/browse/?ticker={ticker}"
     )
+    clean_catalyst = re.sub(r"\s*\[SOURCE:\s*[^\]]+\]", "", catalyst, flags=re.IGNORECASE).strip()
+    clean_catalyst = re.sub(r"\s+([.,;:!?])", r"\1", clean_catalyst)
+    filing_quote = (
+        f"MD&A disclosure ({ticker}): {clean_catalyst} Trailing P/E stands at {item['pe_ratio']:.1f}x; {item['notes']}."
+        if clean_catalyst
+        else f"MD&A disclosure ({ticker}): {item['notes']} (trailing P/E {item['pe_ratio']:.1f}x)."
+    )
     return [
         {
             "id": f"src-{ticker}-filing",
@@ -272,7 +280,7 @@ def _make_demo_sources(ticker: str, item: dict[str, Any], catalyst: str, agent_n
             if not is_hk
             else "Management Discussion & Analysis > Core Segment Revenue",
             "page_number": 14 if not is_hk else 8,
-            "quote": catalyst,
+            "quote": filing_quote,
             "summary": f"Primary filing disclosure supporting {ticker} operating momentum and margin visibility.",
             "retrieval_method": "page_index",
             "published": "2026-06-05",

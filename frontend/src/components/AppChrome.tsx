@@ -47,11 +47,11 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
         <nav className="mx-auto flex max-w-7xl items-center gap-2 px-3 py-2.5 sm:gap-4 sm:px-4 sm:py-3">
           <Link
             href="/"
-            className="group flex min-w-0 items-center gap-2 sm:mr-2 cursor-pointer"
+            className="group flex shrink-0 items-center gap-2 sm:mr-2 cursor-pointer"
             aria-label="MarketPulse — Desk"
           >
             <BrandMark size={24} aria-hidden />
-            <span className="truncate font-heading font-extrabold tracking-tight text-base transition-colors group-hover:text-[var(--al-gold)]">
+            <span className="hidden sm:inline whitespace-nowrap font-heading font-extrabold tracking-tight text-base transition-colors group-hover:text-[var(--al-gold)]">
               MarketPulse
             </span>
           </Link>

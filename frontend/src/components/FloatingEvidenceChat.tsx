@@ -76,8 +76,8 @@ export function FloatingEvidenceChat() {
   const isError = routeCardId != null ? detailCard.isError : latestCard.isError;
   const displayTicker = card?.ticker ?? (routeCardId != null ? "signal card" : ticker);
   const title = useMemo(
-    () => routeCardId != null ? `Signal #${routeCardId}` : `Latest ${displayTicker} card`,
-    [displayTicker, routeCardId]
+    () => (routeCardId != null ? `Signal #${routeCardId}` : `Latest ${displayTicker} card`),
+    [displayTicker, routeCardId],
   );
 
   function submitTicker(event: FormEvent<HTMLFormElement>) {
@@ -96,11 +96,15 @@ export function FloatingEvidenceChat() {
           setOpen(true);
           setMinimized(false);
         }}
-        className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 rounded-full border border-border bg-background px-4 py-3 text-sm font-semibold shadow-2xl transition hover:-translate-y-0.5 hover:bg-muted"
+        className={cn(
+          "al-gold-gradient fixed bottom-5 right-5 z-50 inline-flex cursor-pointer items-center gap-2 rounded-full border-0 px-4 py-2.5 text-sm font-semibold",
+          "text-[var(--al-gold-on)] shadow-[var(--al-shadow-gold-hi)] transition-all duration-150 active:scale-[0.985]",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+        )}
         aria-label="Open evidence chat"
       >
         <MessageSquareText className="size-4" aria-hidden />
-        Chat
+        <span>Chat</span>
       </button>
     );
   }
@@ -111,27 +115,37 @@ export function FloatingEvidenceChat() {
       role="dialog"
       aria-label="MarketPulse evidence chat"
       tabIndex={-1}
-      className="fixed bottom-4 right-3 z-50 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-border bg-background shadow-2xl outline-none sm:right-5"
-      style={{ width: expanded ? "min(640px, calc(100vw - 1.5rem))" : "min(380px, calc(100vw - 1.5rem))" }}
+      className={cn(
+        "fixed bottom-4 right-3 z-50 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border outline-none sm:right-5",
+        "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] shadow-2xl backdrop-blur-xl",
+      )}
+      style={{ width: expanded ? "min(640px, calc(100vw - 1.5rem))" : "min(392px, calc(100vw - 1.5rem))" }}
     >
-      <div className="flex h-10 items-center justify-between gap-3 bg-zinc-950 px-3 text-white dark:bg-zinc-900">
+      {/* Signature 2px warm-gold top hairline */}
+      <div
+        aria-hidden
+        className="h-[2px] w-full"
+        style={{ background: "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)" }}
+      />
+
+      <div className="flex h-11 items-center justify-between gap-3 bg-slate-950 px-3.5 text-slate-50 dark:bg-slate-900">
         <button
           type="button"
           onClick={() => minimized && setMinimized(false)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm font-semibold"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-sm font-semibold tracking-tight"
           aria-label={minimized ? "Expand evidence chat" : "Minimize evidence chat"}
         >
-          <MessageSquareText className="size-4 shrink-0" aria-hidden />
+          <MessageSquareText className="size-4 shrink-0" style={{ color: "var(--al-gold-light)" }} aria-hidden />
           <span className="truncate">MarketPulse Chat</span>
         </button>
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => setMinimized((value) => !value)}
-            className="rounded-md p-1 text-white/75 hover:bg-white/10 hover:text-white"
+            className="cursor-pointer rounded-lg p-1.5 text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95]"
             aria-label={minimized ? "Expand evidence chat" : "Minimize evidence chat"}
           >
-            {minimized ? <Maximize2 className="size-4" aria-hidden /> : <Minus className="size-4" aria-hidden />}
+            {minimized ? <Maximize2 className="size-3.5" aria-hidden /> : <Minus className="size-3.5" aria-hidden />}
           </button>
           <button
             type="button"
@@ -139,37 +153,40 @@ export function FloatingEvidenceChat() {
               setExpanded((value) => !value);
               setMinimized(false);
             }}
-            className="rounded-md p-1 text-white/75 hover:bg-white/10 hover:text-white"
+            className="cursor-pointer rounded-lg p-1.5 text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95]"
             aria-label={expanded ? "Shrink evidence chat" : "Expand evidence chat"}
           >
-            {expanded ? <Minimize2 className="size-4" aria-hidden /> : <Maximize2 className="size-4" aria-hidden />}
+            {expanded ? <Minimize2 className="size-3.5" aria-hidden /> : <Maximize2 className="size-3.5" aria-hidden />}
           </button>
           <button
             type="button"
             onClick={() => setOpen(false)}
-            className="rounded-md p-1 text-white/75 hover:bg-white/10 hover:text-white"
+            className="cursor-pointer rounded-lg p-1.5 text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95]"
             aria-label="Close evidence chat"
           >
-            <X className="size-4" aria-hidden />
+            <X className="size-3.5" aria-hidden />
           </button>
         </div>
       </div>
 
       <div
         className={cn(
-          "max-h-[calc(100dvh-7rem)] overflow-y-auto border-t border-border bg-background",
+          "max-h-[calc(100dvh-7rem)] overflow-y-auto border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
           expanded && "max-h-[calc(100dvh-5rem)]",
-          minimized && "hidden"
+          minimized && "hidden",
         )}
       >
-        <div className="space-y-3 border-b border-border p-3">
+        <div className="space-y-3 border-b border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="al-eyebrow">Evidence target</div>
-              <div className="mt-1 truncate text-sm font-semibold">{title}</div>
+              <div className="mt-0.5 truncate text-sm font-bold text-[var(--al-on-surface)]">{title}</div>
             </div>
-            <Pill variant={card ? (card.status === "needs_review" ? "amber" : "gold") : "gray"}>
-              {card?.status === "needs_review" ? "needs review" : card ? "evidence ready" : "no card"}
+            <Pill
+              variant={card ? (card.status === "needs_review" ? "amber" : "gold") : "gray"}
+              className="normal-case"
+            >
+              {card?.status === "needs_review" ? "Needs review" : card ? "Evidence ready" : "No card"}
             </Pill>
           </div>
 
@@ -178,22 +195,28 @@ export function FloatingEvidenceChat() {
               <input
                 value={draftTicker}
                 onChange={(event) => setDraftTicker(event.target.value)}
-                className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 font-mono text-sm outline-none focus:ring-2 focus:ring-ring"
+                className={cn(
+                  "h-9 min-w-0 flex-1 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 font-mono text-sm",
+                  "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
+                  "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                )}
                 aria-label="Chat ticker"
                 placeholder="NVDA"
               />
-              <Button type="submit" variant="outline" className="rounded-full">
-                <Search data-icon="inline-start" className="size-4" aria-hidden />
+              <Button type="submit" variant="outline" size="lg" className="rounded-full px-3.5 active:scale-[0.985]">
+                <Search data-icon="inline-start" className="size-3.5" aria-hidden />
                 Load
               </Button>
             </form>
           ) : null}
 
           {isLoading ? (
-            <p className="text-xs" aria-live="polite" style={{ color: "var(--al-on-surface-muted)" }}>Loading evidence...</p>
+            <p className="text-xs" aria-live="polite" style={{ color: "var(--al-on-surface-muted)" }}>
+              Loading evidence…
+            </p>
           ) : null}
           {isError ? (
-            <p className="text-xs text-amber-600 dark:text-amber-300" role="status">
+            <p className="text-xs text-amber-700 dark:text-amber-300" role="status">
               No signal card found for this target yet. Run the analyst board, then ask from the published evidence.
             </p>
           ) : null}
@@ -204,7 +227,7 @@ export function FloatingEvidenceChat() {
           ticker={displayTicker}
           compact={!expanded}
           showHeader={false}
-          className="rounded-none border-0 bg-transparent p-3 shadow-none"
+          className="rounded-none border-0 bg-transparent p-3.5 shadow-none"
         />
       </div>
     </aside>

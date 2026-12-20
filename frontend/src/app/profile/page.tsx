@@ -132,7 +132,7 @@ export default function ProfilePage() {
           <div className="flex justify-between">
             <span>Member since</span>
             <span className="text-foreground">
-              {new Date(profile.created_at).toLocaleDateString()}
+              {new Date(profile.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
             </span>
           </div>
           <div className="flex justify-between">

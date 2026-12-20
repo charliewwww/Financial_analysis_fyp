@@ -172,3 +172,16 @@ export function linkifyCitations(
   }
   return result;
 }
+
+/**
+ * Remove inline `[SOURCE: ...]` markers for compact plain-text previews
+ * where interactive Markdown citation pills are not rendered.
+ */
+export function stripCitationTags(text: string | null | undefined): string {
+  if (!text) return "";
+  return text
+    .replace(/\s*\[SOURCE:\s*[^\]]+\]/gi, "")
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}

@@ -1,10 +1,21 @@
 "use client";
 
 import Link from "next/link";
+import { useMemo, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Receipt } from "lucide-react";
+import {
+  ArrowUpRight,
+  Cpu,
+  KeyRound,
+  Layers,
+  Receipt,
+  Settings2,
+  Sparkles,
+  Wallet,
+} from "lucide-react";
 
 import { fetchSignals } from "@/lib/api";
+import { EMPTY_LLM_CREDS, readLlmCreds, type LlmCreds } from "@/lib/llm-creds";
 import type { SignalCard } from "@/types/api";
 import {
   formatCostUsd,
@@ -13,6 +24,9 @@ import {
   type SpendLine,
   type SpendSummary,
 } from "@/lib/token-cost";
+import { KpiCard, Pill } from "@/components/primitives";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 
 async function fetchAllSignals(): Promise<SignalCard[]> {
   const all: SignalCard[] = [];
@@ -26,6 +40,29 @@ async function fetchAllSignals(): Promise<SignalCard[]> {
     page += 1;
   }
   return all;
+}
+
+const subscribeStorage = (callback: () => void) => {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("storage", callback);
+  return () => window.removeEventListener("storage", callback);
+};
+
+let cachedCredsRaw: string | null | undefined = undefined;
+let cachedCredsObj: LlmCreds = EMPTY_LLM_CREDS;
+
+function getClientCredsSnapshot(): LlmCreds {
+  if (typeof window === "undefined") return EMPTY_LLM_CREDS;
+  const raw = window.localStorage.getItem("marketpulse-llm-creds");
+  if (raw !== cachedCredsRaw) {
+    cachedCredsRaw = raw;
+    cachedCredsObj = readLlmCreds();
+  }
+  return cachedCredsObj;
+}
+
+function getServerCredsSnapshot(): LlmCreds {
+  return EMPTY_LLM_CREDS;
 }
 
 function isSameDay(iso: string, now: Date): boolean {
@@ -45,7 +82,7 @@ function sumCost(lines: SpendLine[]): number {
 function formatWhen(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString(undefined, {
+  return date.toLocaleString("en-US", {
     month: "short",
     day: "numeric",
     hour: "numeric",
@@ -53,130 +90,445 @@ function formatWhen(iso: string): string {
   });
 }
 
-function TotalCard({
-  label,
-  value,
-  detail,
-}: {
-  label: string;
-  value: string;
-  detail: string;
-}) {
-  return (
-    <section className="al-glass p-4">
-      <div className="al-eyebrow">{label}</div>
-      <div className="mt-1 text-2xl font-semibold tracking-tight">{value}</div>
-      <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-        {detail}
-      </p>
-    </section>
-  );
+interface ModelBreakdownItem {
+  model: string;
+  runs: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number | null;
+  isZeroCost: boolean;
+  hasUnpriced: boolean;
+  sharePct: number;
 }
 
-function RunRow({ line }: { line: SpendLine }) {
+function buildModelBreakdown(lines: SpendLine[], totalTokens: number): ModelBreakdownItem[] {
+  const buckets = new Map<
+    string,
+    {
+      runs: number;
+      promptTokens: number;
+      completionTokens: number;
+      totalTokens: number;
+      costSum: number;
+      pricedRuns: number;
+      zeroCostRuns: number;
+      unpricedRuns: number;
+    }
+  >();
+
+  for (const line of lines) {
+    if (!line.recorded) continue;
+    const key = line.model || "Unspecified model";
+    const bucket = buckets.get(key) ?? {
+      runs: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      costSum: 0,
+      pricedRuns: 0,
+      zeroCostRuns: 0,
+      unpricedRuns: 0,
+    };
+    bucket.runs += 1;
+    bucket.promptTokens += line.promptTokens;
+    bucket.completionTokens += line.completionTokens;
+    bucket.totalTokens += line.totalTokens;
+    if (line.estimatedCostUsd == null) {
+      bucket.unpricedRuns += 1;
+    } else {
+      bucket.pricedRuns += 1;
+      bucket.costSum += line.estimatedCostUsd;
+      if (line.estimatedCostUsd === 0) bucket.zeroCostRuns += 1;
+    }
+    buckets.set(key, bucket);
+  }
+
+  return Array.from(buckets.entries())
+    .map(([model, bucket]) => ({
+      model,
+      runs: bucket.runs,
+      promptTokens: bucket.promptTokens,
+      completionTokens: bucket.completionTokens,
+      totalTokens: bucket.totalTokens,
+      estimatedCostUsd: bucket.pricedRuns > 0 ? bucket.costSum : null,
+      isZeroCost: bucket.pricedRuns > 0 && bucket.zeroCostRuns === bucket.runs && bucket.costSum === 0,
+      hasUnpriced: bucket.unpricedRuns > 0,
+      sharePct: totalTokens > 0 ? Math.round((bucket.totalTokens / totalTokens) * 100) : 0,
+    }))
+    .sort((a, b) => b.totalTokens - a.totalTokens || b.runs - a.runs);
+}
+
+function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) {
+  const isZeroCost = line.recorded && line.estimatedCostUsd === 0;
+  const isUnpriced = line.recorded && line.estimatedCostUsd == null;
+
   return (
-    <li className="rounded-xl border border-border px-3 py-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <Link href={`/signals/${line.id}`} className="font-mono text-sm font-semibold hover:underline">
-            {line.ticker}
-          </Link>
-          <div className="mt-0.5 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-            {formatWhen(line.createdAt)}
-            {line.model ? ` · ${line.model}` : ""}
+    <li className="al-row-interactive border-b border-[var(--al-outline)] last:border-b-0">
+      <Link
+        href={`/signals/${line.id}`}
+        className="group flex items-start justify-between gap-3 px-4 py-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50"
+      >
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-sm font-bold tracking-tight text-[var(--al-on-surface)] transition-colors duration-150 group-hover:text-[var(--al-gold)]">
+              {line.ticker}
+            </span>
+            {line.model ? (
+              <span className="rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                {line.model}
+              </span>
+            ) : null}
+            {isZeroCost ? (
+              <Pill variant="green" className="normal-case">Zero-cost</Pill>
+            ) : null}
+            {isByoModel ? (
+              <Pill variant="gold" className="normal-case">
+                <KeyRound className="size-2.5" aria-hidden />
+                BYO key
+              </Pill>
+            ) : null}
+            {isUnpriced ? (
+              <Pill variant="amber" className="normal-case">Unpriced</Pill>
+            ) : null}
+            {!line.recorded ? (
+              <Pill variant="gray" className="normal-case">Not recorded</Pill>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+            <span className="tabular-nums">{formatWhen(line.createdAt)}</span>
+            {line.recorded ? (
+              <>
+                <span aria-hidden>·</span>
+                <span className="font-mono tabular-nums">
+                  {formatTokens(line.promptTokens)} in · {formatTokens(line.completionTokens)} out
+                </span>
+              </>
+            ) : null}
           </div>
         </div>
-        <div className="shrink-0 text-right text-sm font-semibold">
-          {line.recorded ? formatCostUsd(line.estimatedCostUsd) : "Not recorded"}
+
+        <div className="flex shrink-0 items-center gap-2.5 text-right">
+          <div>
+            <div
+              className="font-mono text-sm font-bold tabular-nums"
+              style={{
+                color: isZeroCost
+                  ? "var(--al-bullish)"
+                  : line.recorded
+                    ? "var(--al-on-surface)"
+                    : "var(--al-on-surface-muted)",
+              }}
+            >
+              {line.recorded ? formatCostUsd(line.estimatedCostUsd) : "—"}
+            </div>
+            {line.recorded ? (
+              <div className="font-mono text-[11px] tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
+                {formatTokens(line.totalTokens)} tok
+              </div>
+            ) : null}
+          </div>
+          <ArrowUpRight
+            className="size-4 shrink-0 text-[var(--al-on-surface-muted)] transition-all duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)]"
+            aria-hidden
+          />
         </div>
-      </div>
-      {line.recorded ? (
-        <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-          {formatTokens(line.promptTokens)} in · {formatTokens(line.completionTokens)} out
-        </div>
-      ) : null}
+      </Link>
     </li>
   );
 }
 
 export function SpendBoard() {
+  const creds = useSyncExternalStore(
+    subscribeStorage,
+    getClientCredsSnapshot,
+    getServerCredsSnapshot,
+  );
+  const hasByoKey = Boolean(creds.apiKey || creds.baseUrl);
+
   const signals = useQuery({
     queryKey: ["signals", "spend"],
     queryFn: fetchAllSignals,
   });
 
-  const summary: SpendSummary | null = signals.data ? summarizeSpend(signals.data) : null;
+  const summary: SpendSummary | null = useMemo(
+    () => (signals.data ? summarizeSpend(signals.data) : null),
+    [signals.data],
+  );
+
+  const breakdown = useMemo(
+    () => (summary ? buildModelBreakdown(summary.lines, summary.totalTokens) : []),
+    [summary],
+  );
+
   const now = new Date();
   const todayLines = summary?.lines.filter((line) => line.recorded && isSameDay(line.createdAt, now)) ?? [];
   const todayCost = sumCost(todayLines);
+  const avgCostPerRun =
+    summary && summary.recordedRuns > 0 ? summary.estimatedCostUsd / summary.recordedRuns : null;
+  const allZeroCost =
+    Boolean(summary && summary.recordedRuns > 0 && summary.estimatedCostUsd === 0 && !summary.hasUnknownPrice);
+  const promptPct =
+    summary && summary.totalTokens > 0
+      ? Math.round((summary.promptTokens / summary.totalTokens) * 100)
+      : 0;
+  const maxModelTokens = breakdown.reduce((max, item) => Math.max(max, item.totalTokens), 0);
 
   return (
     <div className="space-y-6">
-      <header className="flex items-start gap-3">
-        <Receipt className="mt-1 size-6 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
-        <div>
-          <div className="al-eyebrow">Usage</div>
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Run spend</h1>
-          <p className="mt-1 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            Estimated model cost for each finished analysis. DeepSeek Flash is priced at the
-            published cache-miss off-peak rate ($0.15 / 1M input, $0.60 / 1M output). Peak hours
-            are about twice that. This is a guide, not the invoice on your DeepSeek account.
-          </p>
+      <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+        <div className="flex items-start gap-3">
+          <span
+            className="mt-1 flex size-10 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/70"
+            style={{ color: "var(--al-gold)" }}
+          >
+            <Receipt className="size-5" aria-hidden />
+          </span>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="al-eyebrow">Usage &amp; accounting</span>
+              {hasByoKey ? (
+                <Pill variant="gold" className="normal-case">
+                  <KeyRound className="size-3" aria-hidden />
+                  BYO API key active
+                </Pill>
+              ) : (
+                <Pill variant="gray" className="normal-case">
+                  Default provider key
+                </Pill>
+              )}
+              {allZeroCost ? (
+                <Pill variant="green" className="normal-case">
+                  <Sparkles className="size-3" aria-hidden />
+                  Zero-cost local runs
+                </Pill>
+              ) : null}
+            </div>
+            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Run spend</h1>
+            <p className="mt-1.5 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
+              Estimated model cost for each finished analysis. DeepSeek Flash is priced at the published
+              cache-miss off-peak rate ($0.15 / 1M input, $0.60 / 1M output); local Ollama models show as
+              zero-cost. Figures are operational estimates rather than provider invoices.
+            </p>
+          </div>
         </div>
+
+        <Link href="/settings">
+          <Button variant="outline" className="rounded-full px-4 active:scale-[0.985]">
+            <Settings2 data-icon="inline-start" className="size-4" aria-hidden />
+            {hasByoKey ? "Manage BYO key" : "Configure BYO key"}
+          </Button>
+        </Link>
       </header>
 
       {signals.isLoading ? (
-        <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-          Adding up runs…
-        </p>
+        <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {Array.from({ length: 4 }).map((_, index) => (
+              <Skeleton key={index} className="h-28 rounded-2xl" />
+            ))}
+          </div>
+          <Skeleton className="h-44 rounded-2xl" />
+          <Skeleton className="h-64 rounded-2xl" />
+        </div>
       ) : null}
+
       {signals.isError ? (
-        <p className="text-sm text-red-600">Couldn’t load run history.</p>
+        <div className="al-glass flex flex-col items-start justify-between gap-3 p-5 sm:flex-row sm:items-center">
+          <div>
+            <p className="text-sm font-semibold text-destructive">Couldn’t load run history.</p>
+            <p className="mt-0.5 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+              Check the backend connection and try again.
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            className="rounded-full px-4 active:scale-[0.985]"
+            onClick={() => void signals.refetch()}
+          >
+            Retry
+          </Button>
+        </div>
       ) : null}
 
       {summary ? (
         <>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <TotalCard
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <KpiCard
               label="All recorded runs"
               value={formatCostUsd(summary.estimatedCostUsd)}
-              detail={`${summary.recordedRuns} run${summary.recordedRuns === 1 ? "" : "s"} · ${formatTokens(summary.totalTokens)} tokens`}
+              sub={
+                <span className="tabular-nums">
+                  {summary.recordedRuns} run{summary.recordedRuns === 1 ? "" : "s"} ·{" "}
+                  {formatTokens(summary.totalTokens)} tokens
+                </span>
+              }
+              adornment={
+                allZeroCost ? (
+                  <Pill variant="green" className="normal-case">Zero-cost</Pill>
+                ) : (
+                  <Wallet className="size-4" style={{ color: "var(--al-gold)" }} aria-hidden />
+                )
+              }
             />
-            <TotalCard
+            <KpiCard
               label="Today"
               value={formatCostUsd(todayCost)}
-              detail={`${todayLines.length} run${todayLines.length === 1 ? "" : "s"} finished today`}
+              sub={
+                <span className="tabular-nums">
+                  {todayLines.length} run{todayLines.length === 1 ? "" : "s"} finished today
+                </span>
+              }
+              adornment={
+                todayCost === 0 && todayLines.length > 0 ? (
+                  <Pill variant="green" className="normal-case">Zero-cost</Pill>
+                ) : null
+              }
             />
-            <TotalCard
+            <KpiCard
               label="Tokens"
               value={formatTokens(summary.totalTokens)}
-              detail={`${formatTokens(summary.promptTokens)} in · ${formatTokens(summary.completionTokens)} out`}
+              sub={
+                <div className="mt-1 space-y-1">
+                  <div className="bar-track h-1.5">
+                    <div className="bar-fill" style={{ width: `${promptPct}%` }} />
+                  </div>
+                  <span className="font-mono tabular-nums">
+                    {formatTokens(summary.promptTokens)} in · {formatTokens(summary.completionTokens)} out
+                  </span>
+                </div>
+              }
+              adornment={<Layers className="size-4" style={{ color: "var(--al-gold)" }} aria-hidden />}
+            />
+            <KpiCard
+              label="Avg per run"
+              value={avgCostPerRun == null ? "—" : formatCostUsd(avgCostPerRun)}
+              sub={
+                <span className="tabular-nums">
+                  {breakdown.length} model{breakdown.length === 1 ? "" : "s"} tracked
+                </span>
+              }
+              adornment={<Cpu className="size-4" style={{ color: "var(--al-gold)" }} aria-hidden />}
             />
           </div>
 
-          {summary.unrecordedRuns > 0 ? (
-            <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-              {summary.unrecordedRuns} earlier run{summary.unrecordedRuns === 1 ? "" : "s"} finished
-              before token totals were saved, so they show as not recorded and are left out of the total.
-            </p>
+          {breakdown.length > 0 ? (
+            <section className="al-glass p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="al-eyebrow">Model breakdown</div>
+                  <h2 className="mt-0.5 text-lg">Token &amp; cost distribution</h2>
+                </div>
+                <Pill variant="gold" className="normal-case tabular-nums">
+                  {breakdown.length} model{breakdown.length === 1 ? "" : "s"}
+                </Pill>
+              </div>
+
+              <div className="space-y-3.5">
+                {breakdown.map((item) => {
+                  const widthPct =
+                    maxModelTokens > 0
+                      ? Math.max(4, Math.round((item.totalTokens / maxModelTokens) * 100))
+                      : 0;
+                  return (
+                    <div key={item.model} className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span className="truncate font-mono font-semibold text-[var(--al-on-surface)]">
+                            {item.model}
+                          </span>
+                          <span className="tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
+                            {item.runs} run{item.runs === 1 ? "" : "s"}
+                          </span>
+                          {item.isZeroCost ? (
+                            <Pill variant="green" className="normal-case">Zero-cost</Pill>
+                          ) : null}
+                          {item.hasUnpriced ? (
+                            <Pill variant="amber" className="normal-case">Unpriced</Pill>
+                          ) : null}
+                          {hasByoKey && creds.model && item.model.toLowerCase() === creds.model.toLowerCase() ? (
+                            <Pill variant="gold" className="normal-case">BYO active</Pill>
+                          ) : null}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-3 font-mono tabular-nums">
+                          <span style={{ color: "var(--al-on-surface-muted)" }}>
+                            {formatTokens(item.totalTokens)} ({item.sharePct}%)
+                          </span>
+                          <span
+                            className="min-w-[4.5rem] text-right font-bold"
+                            style={{ color: item.isZeroCost ? "var(--al-bullish)" : "var(--al-on-surface)" }}
+                          >
+                            {item.estimatedCostUsd == null ? "n/a" : formatCostUsd(item.estimatedCostUsd)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="bar-track">
+                        <div
+                          className={item.isZeroCost ? "bar-fill bar-bullish" : "bar-fill"}
+                          style={{ width: `${widthPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
           ) : null}
-          {summary.hasUnknownPrice ? (
-            <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-              Some runs used a model without a price in this table. Their tokens are counted; their
-              dollars are not.
-            </p>
+
+          {summary.unrecordedRuns > 0 || summary.hasUnknownPrice ? (
+            <div className="flex flex-wrap gap-2 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+              {summary.unrecordedRuns > 0 ? (
+                <p className="rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2">
+                  {summary.unrecordedRuns} earlier run{summary.unrecordedRuns === 1 ? "" : "s"} finished before
+                  token totals were saved and are excluded from totals.
+                </p>
+              ) : null}
+              {summary.hasUnknownPrice ? (
+                <p className="rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2">
+                  Some runs used a model without a price entry. Their tokens are counted; dollars show as n/a.
+                </p>
+              ) : null}
+            </div>
           ) : null}
 
           {summary.lines.length === 0 ? (
-            <section className="al-glass p-6 text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-              No analysis runs yet. Start one from Stocks and it will show up here.
+            <section className="al-glass flex flex-col items-center justify-center gap-3 p-10 text-center">
+              <Receipt className="size-8" style={{ color: "var(--al-gold)" }} aria-hidden />
+              <div>
+                <p className="text-sm font-semibold">No analysis runs yet.</p>
+                <p className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                  Start an analyst board run from the Decision Desk and token accounting will appear here.
+                </p>
+              </div>
+              <Link href="/tickers">
+                <Button className="al-gold-gradient rounded-full border-0 px-4 font-semibold text-[var(--al-gold-on)] hover:text-[var(--al-gold-on)]">
+                  Open Decision Desk
+                </Button>
+              </Link>
             </section>
           ) : (
-            <ul className="space-y-2">
-              {summary.lines.map((line) => (
-                <RunRow key={line.id} line={line} />
-              ))}
-            </ul>
+            <section className="al-glass overflow-hidden">
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 px-4 py-3">
+                <span className="al-eyebrow">Recent runs</span>
+                <span className="font-mono text-xs tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
+                  {summary.lines.length} total
+                </span>
+              </div>
+              <ul>
+                {summary.lines.map((line) => (
+                  <RunRow
+                    key={line.id}
+                    line={line}
+                    isByoModel={Boolean(
+                      hasByoKey &&
+                        creds.model &&
+                        line.model &&
+                        line.model.toLowerCase() === creds.model.toLowerCase(),
+                    )}
+                  />
+                ))}
+              </ul>
+            </section>
           )}
         </>
       ) : null}

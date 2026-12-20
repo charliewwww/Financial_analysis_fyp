@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/card";
 import Link from "next/link";
 import { ArrowUpRight, Minus, TrendingDown, TrendingUp } from "lucide-react";
+import { stripCitationTags } from "@/lib/citations";
 import { formatDateTime } from "@/lib/format";
 
 const SIGNAL_COLORS: Record<string, string> = {
@@ -104,20 +105,20 @@ export function SignalCardItem({ card }: SignalCardProps) {
 
         <CardContent className="space-y-3">
           {card.one_line && (
-            <p className="text-sm leading-relaxed">{card.one_line}</p>
+            <p className="text-sm leading-relaxed">{stripCitationTags(card.one_line)}</p>
           )}
 
           <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
             {card.key_catalyst && (
               <div>
                 <span className="font-medium text-foreground">Catalyst</span>
-                <p className="mt-0.5 line-clamp-2">{card.key_catalyst}</p>
+                <p className="mt-0.5 line-clamp-2">{stripCitationTags(card.key_catalyst)}</p>
               </div>
             )}
             {card.key_risk && (
               <div>
                 <span className="font-medium text-foreground">Risk</span>
-                <p className="mt-0.5 line-clamp-2">{card.key_risk}</p>
+                <p className="mt-0.5 line-clamp-2">{stripCitationTags(card.key_risk)}</p>
               </div>
             )}
           </div>

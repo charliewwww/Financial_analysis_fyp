@@ -549,7 +549,9 @@ export default function AccuracyPage() {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="font-mono text-sm font-bold">{signal.ticker}</div>
-                    <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>{new Date(signal.created_at).toLocaleDateString()}</div>
+                    <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                      {new Date(signal.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+                    </div>
                   </div>
                   <Pill variant={SIGNAL_VARIANT[signal.signal]}>{signal.signal.toLowerCase()}</Pill>
                 </div>

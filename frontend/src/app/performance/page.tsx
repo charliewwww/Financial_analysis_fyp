@@ -303,15 +303,18 @@ export default function PerformancePage() {
               No directional calls in this filter yet.
             </p>
           ) : (
-            data.calls.map((call) => {
+            data.calls.map((call, index) => {
               const result = resultPill(call);
+              const rowKey = `${call.source}-${call.id}-${index}`;
               const inner = (
                 <div className="al-row-interactive grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: "var(--al-outline)" }}>
                   <div className="min-w-0">
                     <div className="font-mono text-sm font-semibold">{call.ticker}</div>
                     <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
                       {call.source === "house" ? "House" : call.agent_name || "Analyst"} · {call.direction}
-                      {call.created_at ? ` · ${new Date(call.created_at).toLocaleDateString()}` : ""}
+                      {call.created_at
+                        ? ` · ${new Date(call.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`
+                        : ""}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -323,11 +326,11 @@ export default function PerformancePage() {
                 </div>
               );
               return call.signal_card_id ? (
-                <Link key={`${call.source}-${call.id}`} href={`/signals/${call.signal_card_id}`}>
+                <Link key={rowKey} href={`/signals/${call.signal_card_id}`}>
                   {inner}
                 </Link>
               ) : (
-                <div key={`${call.source}-${call.id}`}>{inner}</div>
+                <div key={rowKey}>{inner}</div>
               );
             })
           )}
