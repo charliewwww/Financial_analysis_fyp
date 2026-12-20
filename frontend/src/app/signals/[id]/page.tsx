@@ -135,14 +135,23 @@ type SignalCardWithSnapshotAliases = SignalCard & {
 interface ExtractedPriceLevels {
   currency: "USD" | "HKD";
   spotPrice: number | null;
+  sma20: number | null;
   sma50: number | null;
   supportPrice: number | null;
   resistancePrice: number | null;
   invalidationPrice: number | null;
+  week52Low: number | null;
+  week52High: number | null;
 }
 
 const SPOT_PRICE_RE =
   /(?:spot|current)\s+price\s*[:=]?\s*(?:(?:at|of|is|near)\s+)?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/i;
+
+const SMA20_AFTER_RE =
+  /(?:20[-\s]?(?:day\s+|d\s+)?(?:SMA|MA|moving\s+average)|SMA\s*-?20)\s*(?:\(|[:=]\s*|(?:at|of|is|near)\s+)?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/i;
+
+const SMA20_BEFORE_RE =
+  /(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\s+(?:20[-\s]?(?:day\s+|d\s+)?(?:SMA|MA|moving\s+average)|SMA\s*-?20)\b/i;
 
 const SMA50_AFTER_RE =
   /(?:50-?(?:day\s+)?SMA|SMA\s*-?50)\s*(?:\(|[:=]\s*|(?:at|of|is|near)\s+)?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/i;
@@ -157,7 +166,16 @@ const INVALIDATION_BELOW_RE =
   /(?:\bbelow|\bunder|\bbreak(?:s|ing)?\s+below|\bdrop(?:s|ping)?\s+below|\bclose(?:s|d)?\s+below|\bloss\s+of|\blos(?:e|es|ing)\s+support\s+(?:at|near))\s+(?:(?!above\b|over\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?/i;
 
 const INVALIDATION_ABOVE_RE =
-  /(?:\babove|\bover|\bbreakout\s+above|\breclaim(?:s|ing)?(?:\s+of)?|\bmove(?:s|ing)?\s+above|\bclose(?:s|d)?\s+above)\s+(?:(?!below\b|under\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?/i;
+  /(?:\babove|\bover|\bbreakout\s+above|\breclaim(?:s|ing)?(?:\s+of)?|\bmove(?:s|ing)?\s+above|\bclose(?:s|d)?\s+above|\brall(?:y|ies|ying)\s+above|\bsurge(?:s|ing)?\s+above)\s+(?:(?!below\b|under\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?/i;
+
+const SUPPORT_TEXT_RE =
+  /(?:(?:\bsupport\s+(?:at|near|around|level(?:\s+of)?)\s+|\bbreakdown\s+below\s+|\bbreak(?:s|ing)?\s+below\s+|\bclose(?:s|d)?\s+below\s+|\bloss\s+of\s+|\bbelow\s+|\bunder\s+)(?:(?!above\b|over\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?|(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\s+support\b)/gi;
+
+const RESISTANCE_TEXT_RE =
+  /(?:(?:\bresistance\s+(?:at|near|around|level(?:\s+of)?)\s+|\bbreakout\s+above\s+|\breclaim(?:s|ing)?(?:\s+of)?\s+|\bclose(?:s|d)?\s+above\s+|\bmove(?:s|ing)?\s+above\s+|\brall(?:y|ies|ying)\s+above\s+|\bsurge(?:s|ing)?\s+above\s+|\babove\s+|\bover\s+)(?:(?!below\b|under\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?|(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\s+resistance\b)/gi;
+
+const SMA_PHRASE_RE =
+  /(?:20|50|200)[-\s]?(?:day|d)?\s*(?:SMA|MA|moving\s+average)|SMA\s*-?(?:20|50|200)\b/i;
 
 function parsePositiveNumber(value: unknown): number | null {
   if (typeof value === "number") {
@@ -188,6 +206,28 @@ function findMatchingSnapshotRow(rows: SnapshotRow[], targetTicker: string): Sna
   return null;
 }
 
+function stripInlineCitations(rawText: string | null | undefined): string {
+  return asText(rawText)
+    .replace(/\[SOURCE:\s*[^\]]+\]/gi, "")
+    .replace(/\[\d+\]/g, "")
+    .trim();
+}
+
+function parseSma20FromText(text: string): number | null {
+  if (!text) return null;
+  const afterMatch = text.match(SMA20_AFTER_RE);
+  if (afterMatch) {
+    const n = parsePositiveNumber(afterMatch[1]);
+    if (n != null) return n;
+  }
+  const beforeMatch = text.match(SMA20_BEFORE_RE);
+  if (beforeMatch) {
+    const n = parsePositiveNumber(beforeMatch[1]);
+    if (n != null) return n;
+  }
+  return null;
+}
+
 function parseSma50FromText(text: string): number | null {
   if (!text) return null;
   const afterMatch = text.match(SMA50_AFTER_RE);
@@ -203,15 +243,54 @@ function parseSma50FromText(text: string): number | null {
   return null;
 }
 
+function extractSupportFromText(
+  rawText: string | null | undefined,
+  spotPrice: number,
+): number | null {
+  const text = stripInlineCitations(rawText);
+  if (!text) return null;
+
+  for (const match of text.matchAll(SUPPORT_TEXT_RE)) {
+    if (SMA_PHRASE_RE.test(match[0])) continue;
+    const candidate = parsePositiveNumber(match[1] ?? match[2]);
+    if (
+      candidate != null &&
+      candidate < spotPrice &&
+      Math.abs(candidate - spotPrice) / spotPrice <= 0.35
+    ) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function extractResistanceFromText(
+  rawText: string | null | undefined,
+  spotPrice: number,
+): number | null {
+  const text = stripInlineCitations(rawText);
+  if (!text) return null;
+
+  for (const match of text.matchAll(RESISTANCE_TEXT_RE)) {
+    if (SMA_PHRASE_RE.test(match[0])) continue;
+    const candidate = parsePositiveNumber(match[1] ?? match[2]);
+    if (
+      candidate != null &&
+      candidate > spotPrice &&
+      Math.abs(candidate - spotPrice) / spotPrice <= 0.35
+    ) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function extractInvalidationFromText(
   rawText: string | null | undefined,
   signal: Signal,
   spotPrice: number,
 ): number | null {
-  const text = asText(rawText)
-    .replace(/\[SOURCE:\s*[^\]]+\]/gi, "")
-    .replace(/\[\d+\]/g, "")
-    .trim();
+  const text = stripInlineCitations(rawText);
   if (!text) return null;
 
   // Only plot when an explicit single price trigger is named (avoid dual-sided ranges).
@@ -296,7 +375,33 @@ function extractPriceLevels(card: SignalCard): ExtractedPriceLevels {
     }
   }
 
-  // 2. 50-day SMA: technical snapshot -> numerical claims -> key_risk.
+  // 2. 20-day SMA: technical snapshot -> numerical claims -> risk / horizon / prose text.
+  let sma20 =
+    parsePositiveNumber(techRow?.sma_20) ??
+    parsePositiveNumber(techRow?.sma20);
+  if (sma20 == null) {
+    const sma20Candidates = [
+      ...orderedClaims.map((item) => item.claim),
+      card.key_risk,
+      card.horizons?.short?.invalidated_if,
+      card.horizons?.short?.why,
+      card.one_line,
+      card.analysis_text,
+    ];
+    for (const rawText of sma20Candidates) {
+      if (!rawText) continue;
+      const parsed = parseSma20FromText(rawText);
+      if (
+        parsed != null &&
+        (spotPrice == null || Math.abs(parsed - spotPrice) / spotPrice <= 0.5)
+      ) {
+        sma20 = parsed;
+        break;
+      }
+    }
+  }
+
+  // 3. 50-day SMA: technical snapshot -> numerical claims -> key_risk.
   let sma50 = parsePositiveNumber(techRow?.sma_50);
   if (sma50 == null) {
     for (const item of orderedClaims) {
@@ -311,10 +416,6 @@ function extractPriceLevels(card: SignalCard): ExtractedPriceLevels {
     sma50 = parseSma50FromText(card.key_risk);
   }
 
-  // 3. Support & resistance strictly from technical snapshot.
-  const supportPrice = parsePositiveNumber(techRow?.support_level);
-  const resistancePrice = parsePositiveNumber(techRow?.resistance_level);
-
   // 4. Directional invalidation trigger validated against spot (±35%).
   let invalidationPrice: number | null = null;
   if (spotPrice != null) {
@@ -323,13 +424,47 @@ function extractPriceLevels(card: SignalCard): ExtractedPriceLevels {
       extractInvalidationFromText(card.horizons?.short?.invalidated_if, card.signal, spotPrice);
   }
 
+  // 5. Support & resistance: technical snapshot first, with regex fallback on
+  // key_risk / short-horizon invalidation (capturing bearish upside triggers
+  // like "above $1,260" and neutral range boundaries).
+  let supportPrice = parsePositiveNumber(techRow?.support_level);
+  let resistancePrice = parsePositiveNumber(techRow?.resistance_level);
+
+  if (spotPrice != null) {
+    if (supportPrice == null) {
+      supportPrice =
+        extractSupportFromText(card.key_risk, spotPrice) ??
+        extractSupportFromText(card.horizons?.short?.invalidated_if, spotPrice);
+    }
+    if (resistancePrice == null) {
+      resistancePrice =
+        extractResistanceFromText(card.key_risk, spotPrice) ??
+        extractResistanceFromText(card.horizons?.short?.invalidated_if, spotPrice);
+    }
+  }
+
+  // 6. Optional 52-week range context from technical/price snapshots.
+  const week52Low =
+    parsePositiveNumber(techRow?.["52w_low"]) ??
+    parsePositiveNumber(techRow?.week_52_low) ??
+    parsePositiveNumber(priceRow?.week_52_low) ??
+    parsePositiveNumber(priceRow?.["52w_low"]);
+  const week52High =
+    parsePositiveNumber(techRow?.["52w_high"]) ??
+    parsePositiveNumber(techRow?.week_52_high) ??
+    parsePositiveNumber(priceRow?.week_52_high) ??
+    parsePositiveNumber(priceRow?.["52w_high"]);
+
   return {
     currency,
     spotPrice,
+    sma20,
     sma50,
     supportPrice,
     resistancePrice,
     invalidationPrice,
+    week52Low,
+    week52High,
   };
 }
 
@@ -493,7 +628,7 @@ function CitationPillWithPreview({
         onKeyDown={(e) => {
           if (e.key === "Escape") setOpen(false);
         }}
-        className="al-cite-pill mx-0 font-sans tracking-normal"
+        className="al-cite-pill mx-0 max-w-full font-sans tracking-normal"
         aria-describedby={open ? tooltipId : undefined}
         title={src ? undefined : `Inspect verified source: ${citeLabel}`}
       >
@@ -599,8 +734,9 @@ function MarkdownBlock({
   return (
     <div
       className={
-        className ??
-        "prose prose-sm max-w-none prose-headings:mt-0 prose-p:leading-7 prose-li:my-1 dark:prose-invert"
+        className
+          ? `min-w-0 max-w-full break-words [overflow-wrap:anywhere] ${className}`
+          : "prose prose-sm min-w-0 max-w-full break-words [overflow-wrap:anywhere] prose-headings:mt-0 prose-p:leading-7 prose-li:my-1 prose-code:break-words prose-pre:max-w-full prose-pre:overflow-x-auto dark:prose-invert"
       }
     >
       <ReactMarkdown
@@ -624,7 +760,7 @@ function MarkdownBlock({
               <a
                 href={url || "#source-pack"}
                 {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-                className="font-medium no-underline hover:underline"
+                className="break-words [overflow-wrap:anywhere] font-medium no-underline hover:underline"
                 style={{ color: "var(--al-gold)" }}
                 {...rest}
               >
@@ -632,6 +768,28 @@ function MarkdownBlock({
               </a>
             );
           },
+          code: ({ className: codeClassName, children: codeChildren, ...rest }) => (
+            <code
+              className={
+                codeClassName
+                  ? `break-words [overflow-wrap:anywhere] ${codeClassName}`
+                  : "break-words [overflow-wrap:anywhere]"
+              }
+              {...rest}
+            >
+              {codeChildren}
+            </code>
+          ),
+          pre: ({ children: preChildren, ...rest }) => (
+            <pre className="max-w-full overflow-x-auto rounded-lg" {...rest}>
+              {preChildren}
+            </pre>
+          ),
+          table: ({ children: tableChildren, ...rest }) => (
+            <div className="max-w-full overflow-x-auto">
+              <table {...rest}>{tableChildren}</table>
+            </div>
+          ),
         }}
       >
         {children}
@@ -657,9 +815,12 @@ function PredictionCard({ prediction }: { prediction: Prediction }) {
         : { label: "missed", variant: "red" as PillVariant };
 
   return (
-    <article className="rounded-xl border p-4" style={{ borderColor: "var(--al-outline)" }}>
+    <article
+      className="min-w-0 max-w-full overflow-hidden rounded-xl border p-4"
+      style={{ borderColor: "var(--al-outline)" }}
+    >
       <div className="flex items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <div className="font-mono text-lg font-bold">{prediction.ticker}</div>
           <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
             {fmtMoney(prediction.price_at_report)} at signal
@@ -673,17 +834,17 @@ function PredictionCard({ prediction }: { prediction: Prediction }) {
       </div>
 
       {prediction.ai_predicted_change ? (
-        <div className="mt-3 text-sm font-semibold">Expected move: {prediction.ai_predicted_change}</div>
+        <div className="mt-3 break-words text-sm font-semibold">Expected move: {prediction.ai_predicted_change}</div>
       ) : null}
       {prediction.ai_reasoning ? (
-        <p className="mt-3 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
+        <p className="mt-3 break-words text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
           {prediction.ai_reasoning}
         </p>
       ) : null}
       {prediction.ai_risk ? (
-        <div className="mt-3 flex gap-2 text-xs text-amber-600 dark:text-amber-400">
+        <div className="mt-3 flex min-w-0 gap-2 text-xs text-amber-600 dark:text-amber-400">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span>{prediction.ai_risk}</span>
+          <span className="min-w-0 break-words">{prediction.ai_risk}</span>
         </div>
       ) : null}
     </article>
@@ -732,9 +893,12 @@ function EvidenceCallouts({
   if (!hasCatalyst && !hasRisk && !hasRipple) return null;
 
   return (
-    <section id="catalyst-risk" className="grid scroll-mt-20 gap-4 lg:grid-cols-3">
+    <section
+      id="catalyst-risk"
+      className="grid min-w-0 max-w-full scroll-mt-20 gap-4 lg:grid-cols-3"
+    >
       {hasCatalyst ? (
-        <article className="al-glass relative">
+        <article className="al-glass relative min-w-0 max-w-full overflow-x-clip">
           <div className="overflow-hidden rounded-t-[calc(var(--al-radius-card)-1px)]">
             <div
               className="h-[2px] w-full"
@@ -762,7 +926,7 @@ function EvidenceCallouts({
               </div>
             </div>
           </div>
-          <div className="p-5 text-sm leading-7">
+          <div className="min-w-0 p-5 text-sm leading-7">
             <MarkdownBlock richSources={richSources} onCitationClick={onCitationClick}>
               {formatCitationsMarkdown(card.key_catalyst ?? "")}
             </MarkdownBlock>
@@ -771,7 +935,7 @@ function EvidenceCallouts({
       ) : null}
 
       {hasRisk ? (
-        <article className="al-glass relative">
+        <article className="al-glass relative min-w-0 max-w-full overflow-x-clip">
           <div className="overflow-hidden rounded-t-[calc(var(--al-radius-card)-1px)]">
             <div
               className="h-[2px] w-full"
@@ -799,7 +963,7 @@ function EvidenceCallouts({
               </div>
             </div>
           </div>
-          <div className="p-5 text-sm leading-7">
+          <div className="min-w-0 p-5 text-sm leading-7">
             <MarkdownBlock richSources={richSources} onCitationClick={onCitationClick}>
               {formatCitationsMarkdown(card.key_risk ?? "")}
             </MarkdownBlock>
@@ -808,7 +972,7 @@ function EvidenceCallouts({
       ) : null}
 
       {hasRipple ? (
-        <article className="al-glass relative overflow-hidden">
+        <article className="al-glass relative min-w-0 max-w-full overflow-hidden">
           <div
             className="h-[2px] w-full"
             style={{ backgroundColor: "var(--al-gold)" }}
@@ -861,7 +1025,7 @@ function EvidenceCallouts({
                     <span>{item.ticker}</span>
                   </span>
                   <span
-                    className="min-w-0 flex-1 text-xs leading-5"
+                    className="min-w-0 flex-1 break-words text-xs leading-5"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
                     {item.reason}
@@ -900,7 +1064,10 @@ function ClaimLedger({ card }: { card: SignalCard }) {
   });
 
   return (
-    <section id="numerical-claims" className="al-glass scroll-mt-20 space-y-4 p-5">
+    <section
+      id="numerical-claims"
+      className="al-glass min-w-0 max-w-full scroll-mt-20 space-y-4 overflow-x-clip p-5"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="al-eyebrow">Validation ledger</div>
@@ -980,7 +1147,7 @@ function ClaimLedger({ card }: { card: SignalCard }) {
         {visibleClaims.map((claim, index) => (
           <div
             key={`${claim.claim}-${index}`}
-            className="grid gap-2 rounded-xl border p-3 sm:grid-cols-[24px_1fr_auto] sm:items-start"
+            className="grid min-w-0 gap-2 rounded-xl border p-3 sm:grid-cols-[24px_1fr_auto] sm:items-start"
             style={{
               borderColor: claim.verified
                 ? "color-mix(in srgb, var(--al-bullish) 22%, var(--al-outline))"
@@ -992,10 +1159,10 @@ function ClaimLedger({ card }: { card: SignalCard }) {
             ) : (
               <AlertTriangle className="mt-0.5 size-4 text-amber-500" aria-hidden />
             )}
-            <div className="text-sm leading-6">
+            <div className="min-w-0 break-words text-sm leading-6">
               <div>{claim.claim}</div>
               {claim.source ? (
-                <div className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                <div className="break-words text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
                   {claim.source}
                 </div>
               ) : null}
@@ -1014,28 +1181,32 @@ function SnapshotTable({ title, rows, keys }: { title: string; rows: Array<Recor
   if (!rows.length) return null;
 
   return (
-    <section className="al-glass p-5 space-y-4">
+    <section className="al-glass min-w-0 max-w-full space-y-4 overflow-x-clip p-5">
       <div className="flex items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <div className="al-eyebrow">Market snapshot</div>
           <h2 className="text-lg">{title}</h2>
         </div>
         <Pill variant="gray">{rows.length} rows</Pill>
       </div>
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+      <div className="grid min-w-0 gap-3 md:grid-cols-2 xl:grid-cols-3">
         {rows.slice(0, 6).map((row, index) => {
           const ticker = asText(row.ticker) || asText(row.symbol) || `Item ${index + 1}`;
           return (
-            <article key={`${title}-${ticker}-${index}`} className="rounded-xl border p-4" style={{ borderColor: "var(--al-outline)" }}>
+            <article
+              key={`${title}-${ticker}-${index}`}
+              className="min-w-0 max-w-full overflow-hidden rounded-xl border p-4"
+              style={{ borderColor: "var(--al-outline)" }}
+            >
               <div className="font-mono text-sm font-bold">{ticker}</div>
               <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
                 {keys
                   .filter((key) => key !== "ticker" && row[key] != null && row[key] !== "")
                   .slice(0, 6)
                   .map((key) => (
-                    <div key={key}>
+                    <div key={key} className="min-w-0">
                       <div className="al-eyebrow">{key.replaceAll("_", " ")}</div>
-                      <div className="mt-1 tabular-nums">{String(row[key])}</div>
+                      <div className="mt-1 break-words tabular-nums">{String(row[key])}</div>
                     </div>
                   ))}
               </div>
@@ -1061,9 +1232,12 @@ function SourcePackGrid({
   if (!richSources.length && !card.news_summary) return null;
 
   return (
-    <section id="source-pack" className="al-glass scroll-mt-20 space-y-4 p-5">
+    <section
+      id="source-pack"
+      className="al-glass min-w-0 max-w-full scroll-mt-20 space-y-4 overflow-x-clip p-5"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <div className="al-eyebrow">Verified Source Pack</div>
           <h2 className="text-lg">Filings, news &amp; retrieved evidence</h2>
         </div>
@@ -1076,18 +1250,18 @@ function SourcePackGrid({
         </MarkdownBlock>
       ) : null}
 
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className="grid min-w-0 gap-3 md:grid-cols-2">
         {richSources.slice(0, 10).map((source, index) => {
           const snippet = (source.quote || source.summary || "").trim();
           const hasHttpUrl = Boolean(source.url && /^https?:\/\//i.test(source.url));
           return (
             <article
               key={`${source.id ?? source.url}-${index}`}
-              className="al-card-interactive flex flex-col justify-between rounded-xl border p-4"
+              className="al-card-interactive flex min-w-0 max-w-full flex-col justify-between overflow-hidden rounded-xl border p-4"
               style={{ borderColor: "var(--al-outline)", background: "var(--al-surface-card)" }}
               onClick={() => onInspectSource(source)}
             >
-              <div>
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="inline-flex size-5 items-center justify-center rounded border border-border font-mono text-[10px] font-bold">
@@ -1117,27 +1291,27 @@ function SourcePackGrid({
                   ) : null}
                 </div>
 
-                <h3 className="mt-2.5 text-sm font-semibold leading-6">
+                <h3 className="mt-2.5 break-words text-sm font-semibold leading-6">
                   {source.title || source.domain || `Source ${index + 1}`}
                 </h3>
 
                 {source.section_path ? (
-                  <p className="mt-1 flex items-center gap-1 text-xs font-medium" style={{ color: "var(--al-gold)" }}>
+                  <p className="mt-1 flex min-w-0 items-center gap-1 text-xs font-medium" style={{ color: "var(--al-gold)" }}>
                     <BookOpen className="size-3 shrink-0" aria-hidden />
                     <span className="truncate">{source.section_path}</span>
                   </p>
                 ) : null}
 
                 {snippet ? (
-                  <p className="mt-2 line-clamp-3 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+                  <p className="mt-2 line-clamp-3 break-words text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
                     {snippet}
                   </p>
                 ) : null}
               </div>
 
-              <div className="mt-3 flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+              <div className="mt-3 flex min-w-0 items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
                 <span className="truncate font-mono">{source.domain || source.source_type || "evidence"}</span>
-                <span className="font-semibold" style={{ color: "var(--al-gold)" }}>
+                <span className="shrink-0 font-semibold" style={{ color: "var(--al-gold)" }}>
                   Inspect →
                 </span>
               </div>
@@ -1193,10 +1367,14 @@ export default function SignalDetailPage() {
   const hasPriceLevels = Boolean(
     priceLevels &&
       priceLevels.spotPrice != null &&
-      (priceLevels.sma50 != null ||
+      (priceLevels.sma20 != null ||
+        priceLevels.sma50 != null ||
         priceLevels.invalidationPrice != null ||
         priceLevels.supportPrice != null ||
-        priceLevels.resistancePrice != null),
+        priceLevels.resistancePrice != null ||
+        (priceLevels.week52Low != null &&
+          priceLevels.week52High != null &&
+          priceLevels.week52High > priceLevels.week52Low)),
   );
 
   const sections = useMemo(
@@ -1276,7 +1454,7 @@ export default function SignalDetailPage() {
 
   if (isLoading) {
     return (
-      <div className="space-y-4">
+      <div className="min-w-0 max-w-full space-y-4 overflow-x-clip">
         <Skeleton className="h-10 w-52" />
         <Skeleton className="h-36 w-full rounded-2xl" />
         <Skeleton className="h-64 w-full rounded-2xl" />
@@ -1320,11 +1498,11 @@ export default function SignalDetailPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 max-w-full space-y-6 overflow-x-clip">
       <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
 
       {/* Executive Signal Hero */}
-      <header className="al-glass relative overflow-hidden">
+      <header className="al-glass relative min-w-0 max-w-full overflow-hidden">
         <div
           className="h-[3px] w-full"
           style={{ backgroundColor: SIGNAL_ACCENT_COLOR[card.signal] ?? "var(--al-gold)" }}
@@ -1405,7 +1583,7 @@ export default function SignalDetailPage() {
             </div>
 
             {/* Semicircular Directional Compass Gauge */}
-            <div className="shrink-0 self-start lg:self-center">
+            <div className="max-w-full shrink-0 self-start lg:self-center">
               <SignalCompassGauge
                 signal={card.signal}
                 conviction={card.conviction_stated === false ? null : card.conviction}
@@ -1417,9 +1595,9 @@ export default function SignalDetailPage() {
       </header>
 
       {parsed.thesis ? (
-        <section className="al-thesis-banner rounded-r-[var(--al-radius-card)]">
+        <section className="al-thesis-banner min-w-0 max-w-full overflow-x-clip rounded-r-[var(--al-radius-card)]">
           <div className="al-thesis-banner-label">Thesis</div>
-          <div className="al-thesis-banner-text">
+          <div className="al-thesis-banner-text min-w-0 break-words">
             <MarkdownBlock
               richSources={richSources}
               onCitationClick={handleCitationClick}
@@ -1435,6 +1613,7 @@ export default function SignalDetailPage() {
       <ProvenanceSummaryBar
         sources={richSources}
         ragMetadata={card.rag_metadata}
+        className="min-w-0 max-w-full"
         onInspect={() => {
           setActiveSourceId(null);
           setActiveLabel(null);
@@ -1446,7 +1625,7 @@ export default function SignalDetailPage() {
       {quickJumpItems.length > 1 ? (
         <nav
           aria-label="Signal detail sections"
-          className="sticky top-3 z-20 flex items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/92 px-3 py-2 shadow-sm backdrop-blur-md"
+          className="al-no-scrollbar sticky top-3 z-20 flex max-w-full items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/92 px-3 py-2 shadow-sm backdrop-blur-md"
         >
           <span className="al-eyebrow hidden shrink-0 pr-1 sm:inline">Jump to</span>
           {quickJumpItems.map((item) => {
@@ -1477,22 +1656,28 @@ export default function SignalDetailPage() {
           ticker={card.ticker}
           currency={priceLevels.currency}
           spotPrice={priceLevels.spotPrice}
+          sma20={priceLevels.sma20}
           sma50={priceLevels.sma50}
           invalidationPrice={priceLevels.invalidationPrice}
           supportPrice={priceLevels.supportPrice}
           resistancePrice={priceLevels.resistancePrice}
+          week52Low={priceLevels.week52Low}
+          week52High={priceLevels.week52High}
           signal={card.signal}
         />
       ) : null}
 
-      <section id="overview" className="grid scroll-mt-20 gap-5 lg:grid-cols-[0.82fr_1.18fr]">
-        <div className="al-glass flex flex-col items-center justify-center gap-3 p-5">
+      <section
+        id="overview"
+        className="grid min-w-0 max-w-full scroll-mt-20 gap-5 lg:grid-cols-[0.82fr_1.18fr]"
+      >
+        <div className="al-glass flex min-w-0 max-w-full flex-col items-center justify-center gap-3 p-5">
           <RingSVG score={score ?? 0} max={10} size={148} />
           <div className="text-center text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
             Evidence score on the analyst card scale.
           </div>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid min-w-0 max-w-full gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <MetricChip label="Signal" value={card.signal.toLowerCase()} hint="The analyst's directional read for this name — e.g. bullish, bearish or neutral." />
           <MetricChip label="Conviction" value={card.conviction_stated === false ? "not stated" : card.conviction == null ? "-" : `${card.conviction}/5`} hint="How strongly the analyst holds this view, from 1 (tentative) to 5 (high)." />
           {card.signal_type ? (
@@ -1536,7 +1721,7 @@ export default function SignalDetailPage() {
       </section>
 
       {showHorizons ? (
-        <div id="horizons" className="scroll-mt-20">
+        <div id="horizons" className="min-w-0 max-w-full scroll-mt-20 overflow-x-clip">
           <HorizonCard horizons={card.horizons} title="Call by horizon" />
         </div>
       ) : null}
@@ -1548,42 +1733,45 @@ export default function SignalDetailPage() {
       />
 
       {predictions && predictions.length > 0 ? (
-        <section className="al-glass space-y-4 p-5">
+        <section className="al-glass min-w-0 max-w-full space-y-4 overflow-x-clip p-5">
           <div className="flex items-center justify-between gap-3">
-            <div>
+            <div className="min-w-0">
               <div className="al-eyebrow">Signal predictions</div>
               <h2 className="text-xl">5-trading-day calls</h2>
             </div>
             <Pill variant="gold">{predictions.length} calls</Pill>
           </div>
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid min-w-0 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {predictions.map((prediction) => <PredictionCard key={prediction.id} prediction={prediction} />)}
           </div>
         </section>
       ) : null}
 
       {card.sufficiency_reasoning || card.data_sufficiency ? (
-        <section className="al-glass space-y-3 p-5">
+        <section className="al-glass min-w-0 max-w-full space-y-3 overflow-x-clip p-5">
           <div className="flex items-center gap-2">
             <Gauge className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
             <h2 className="text-lg">Data Quality</h2>
           </div>
           {card.data_sufficiency ? <Pill variant="gray">{card.data_sufficiency}</Pill> : null}
           {card.sufficiency_reasoning ? (
-            <p className="text-sm leading-7" style={{ color: "var(--al-on-surface-muted)" }}>{card.sufficiency_reasoning}</p>
+            <p className="break-words text-sm leading-7" style={{ color: "var(--al-on-surface-muted)" }}>{card.sufficiency_reasoning}</p>
           ) : null}
         </section>
       ) : null}
 
       {sections.length ? (
-        <section id="full-memo" className="scroll-mt-20 space-y-4">
+        <section id="full-memo" className="min-w-0 max-w-full scroll-mt-20 space-y-4">
           {sections.map((section) => {
             const Icon = SECTION_ICONS[section.heading.toUpperCase()] ?? FileText;
             return (
-              <article key={section.heading} className="al-glass p-5">
+              <article
+                key={section.heading}
+                className="al-glass min-w-0 max-w-full overflow-x-clip p-5"
+              >
                 <div className="mb-4 flex items-center gap-2">
-                  <Icon className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
-                  <h2 className="text-lg">{section.heading}</h2>
+                  <Icon className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
+                  <h2 className="min-w-0 break-words text-lg">{section.heading}</h2>
                 </div>
                 <MarkdownBlock richSources={richSources} onCitationClick={handleCitationClick}>
                   {formatCitationsMarkdown(section.content)}
@@ -1593,7 +1781,7 @@ export default function SignalDetailPage() {
           })}
         </section>
       ) : (
-        <section className="al-glass space-y-3 p-5">
+        <section className="al-glass min-w-0 max-w-full space-y-3 overflow-x-clip p-5">
           <div className="flex items-center gap-2">
             <FileText className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
             <h2 className="text-lg">Analysis</h2>

@@ -31,6 +31,7 @@ interface ProviderPreset {
   label: string;
   baseUrl: string;
   model: string;
+  requiresApiKey?: boolean;
   clearsAll?: boolean;
 }
 
@@ -40,12 +41,14 @@ const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     label: "Google Gemini (OpenAI-compat)",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
     model: "gemini-2.5-flash",
+    requiresApiKey: true,
   },
   {
     id: "openrouter",
     label: "OpenRouter",
     baseUrl: "https://openrouter.ai/api/v1",
     model: "google/gemini-2.5-flash",
+    requiresApiKey: true,
   },
   {
     id: "ollama",
@@ -133,6 +136,7 @@ export default function SettingsPage() {
   const [draft, setDraft] = useState<LlmCreds | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
 
   const creds = draft ?? savedCreds;
   const customActive = hasCustomConfig(savedCreds);
@@ -142,6 +146,18 @@ export default function SettingsPage() {
       draft.baseUrl.trim() !== savedCreds.baseUrl.trim() ||
       draft.model.trim() !== savedCreds.model.trim());
 
+  const pendingKeyPreset =
+    PROVIDER_PRESETS.find(
+      (preset) =>
+        preset.id === selectedPresetId &&
+        preset.requiresApiKey &&
+        creds.baseUrl.trim() === preset.baseUrl &&
+        creds.model.trim() === preset.model,
+    ) ?? null;
+
+  const showPresetActivationHint =
+    pendingKeyPreset !== null && (!creds.apiKey.trim() || hasUnsavedChanges);
+
   function update<K extends keyof LlmCreds>(key: K, value: string) {
     setDraft((prev) => ({ ...(prev ?? savedCreds), [key]: value }));
     setSavedNotice(false);
@@ -150,12 +166,14 @@ export default function SettingsPage() {
   function applyPreset(preset: ProviderPreset) {
     if (preset.clearsAll) {
       setDraft({ ...EMPTY_LLM_CREDS });
+      setSelectedPresetId(null);
     } else {
       setDraft((prev) => ({
         ...(prev ?? savedCreds),
         baseUrl: preset.baseUrl,
         model: preset.model,
       }));
+      setSelectedPresetId(preset.requiresApiKey ? preset.id : null);
     }
     setSavedNotice(false);
   }
@@ -164,6 +182,7 @@ export default function SettingsPage() {
     writeLlmCreds(creds);
     notifyCredsChange();
     setDraft(null);
+    setSelectedPresetId(null);
     setSavedNotice(true);
   }
 
@@ -171,6 +190,7 @@ export default function SettingsPage() {
     clearLlmCreds();
     notifyCredsChange();
     setDraft(null);
+    setSelectedPresetId(null);
     setSavedNotice(false);
   }
 
@@ -282,10 +302,11 @@ export default function SettingsPage() {
             color: "var(--al-on-surface-muted)",
           }}
         >
-          These credentials are stored <strong>only in this browser</strong> and attached
-          to each run you start. They are never saved on the server and never written to
-          logs. Leave them blank to use the platform&apos;s default provider. The tokens
-          you spend are billed to your own account.
+          These credentials are stored{" "}
+          <strong>only in this browser</strong>{" "}
+          and attached to each run you start. They are never saved on the server and never
+          written to logs. Leave them blank to use the platform&apos;s default provider.
+          The tokens you spend are billed to your own account.
         </div>
 
         {/* One-Click Provider Quick Presets */}
@@ -311,6 +332,28 @@ export default function SettingsPage() {
               );
             })}
           </div>
+          {showPresetActivationHint && pendingKeyPreset ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed"
+              style={{
+                borderColor: "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
+                background: "color-mix(in srgb, var(--al-gold) 10%, transparent)",
+                color: "var(--al-on-surface)",
+              }}
+            >
+              <KeyRound
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                Preset selected — add your API key below and click Save to activate{" "}
+                <strong className="font-semibold">{pendingKeyPreset.label}</strong>.
+              </span>
+            </div>
+          ) : null}
         </div>
 
         <label className="mb-4 block">

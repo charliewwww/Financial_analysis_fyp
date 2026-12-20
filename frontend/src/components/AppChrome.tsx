@@ -72,7 +72,7 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
           </div>
         </nav>
       </header>
-      <main className="flex-1 mx-auto w-full max-w-7xl px-4 py-6">
+      <main className="flex-1 mx-auto w-full max-w-7xl px-4 py-6 overflow-x-clip">
         <AuthGate>{children}</AuthGate>
       </main>
       <footer className="border-t border-border">

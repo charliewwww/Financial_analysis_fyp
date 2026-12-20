@@ -8,12 +8,13 @@ import {
   FileText,
   Gauge,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 
 import { fetchReports } from "@/lib/api";
 import type { ReportSummary } from "@/types/api";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ErrorState, EmptyState } from "@/components/StateMessage";
+import { ErrorState } from "@/components/StateMessage";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
@@ -227,6 +228,8 @@ export default function ReportsPage() {
     { key: "failed", label: "Failed", count: health.failed },
   ];
 
+  const defaultTicker = market === "hk" ? "0700.HK" : "NVDA";
+
   function setPageForMarket(nextPage: number) {
     setPagination({ market, page: nextPage });
   }
@@ -394,12 +397,103 @@ export default function ReportsPage() {
             </div>
           )}
         </div>
-      ) : (
-        <EmptyState
-          title="No reports yet"
-          detail="Run an analysis from the Decision Desk; finished runs are archived here automatically."
-        />
-      )}
+      ) : !isError ? (
+        <section
+          role="status"
+          aria-label="Empty report archive"
+          className="al-glass al-signal-glow-gold flex flex-col items-center gap-5 px-6 py-10 text-center sm:px-10 sm:py-12"
+        >
+          <div
+            className="flex size-12 items-center justify-center rounded-2xl border"
+            style={{
+              borderColor:
+                "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
+              background: "color-mix(in srgb, var(--al-gold) 12%, transparent)",
+            }}
+          >
+            <FileText
+              className="size-5"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden
+            />
+          </div>
+
+          <div className="max-w-md space-y-1.5">
+            <div className="al-eyebrow">
+              {MARKET_LABELS[market].short} Archive Ready
+            </div>
+            <h2 className="text-xl font-extrabold tracking-tight sm:text-2xl">
+              No reports yet
+            </h2>
+            <p
+              className="text-sm leading-relaxed"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Run an analysis from the Decision Desk; finished pipeline runs are
+              archived here automatically with full provenance.
+            </p>
+          </div>
+
+          <div
+            className="grid w-full max-w-xl grid-cols-1 gap-2.5 sm:grid-cols-3"
+            aria-label="What gets archived in each report"
+          >
+            <div
+              className="flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface-card)",
+                color: "var(--al-on-surface)",
+              }}
+            >
+              <Gauge
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>Confidence Score</span>
+            </div>
+            <div
+              className="flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface-card)",
+                color: "var(--al-on-surface)",
+              }}
+            >
+              <ShieldCheck
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-green-bold)" }}
+                aria-hidden
+              />
+              <span>Validation Status</span>
+            </div>
+            <div
+              className="flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface-card)",
+                color: "var(--al-on-surface)",
+              }}
+            >
+              <FileText
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>Evidence Count</span>
+            </div>
+          </div>
+
+          <Link
+            href={`/tickers?ticker=${encodeURIComponent(defaultTicker)}`}
+            className="al-gold-gradient inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          >
+            <Sparkles className="size-4 shrink-0" aria-hidden />
+            <span>Launch {defaultTicker} Analysis →</span>
+          </Link>
+        </section>
+      ) : null}
 
       {totalPages > 1 ? (
         <div className="flex items-center justify-center gap-4 pt-2">

@@ -143,23 +143,28 @@ export function AgentGallery() {
     return map;
   }, [performance.data?.by_agent]);
 
-  const topAgentId = useMemo(() => {
-    let bestId: number | null = null;
-    let bestRate = -1;
-    let bestCount = -1;
-
+  const topDesks = useMemo(() => {
+    const candidates: Array<{ id: number; rate: number; n: number }> = [];
     for (const agent of items) {
       const stat = statsByAgent.get(agent.name.trim().toLowerCase());
       const rate = resolveHitRate(stat);
       if (!stat || stat.n < 1 || rate == null || rate < 0.5) continue;
-      if (rate > bestRate || (rate === bestRate && stat.n > bestCount)) {
-        bestId = agent.id;
-        bestRate = rate;
-        bestCount = stat.n;
-      }
+      candidates.push({ id: agent.id, rate, n: stat.n });
     }
 
-    return bestId;
+    if (candidates.length === 0) {
+      return { ids: new Set<number>(), isTied: false };
+    }
+
+    const maxRate = Math.max(...candidates.map((c) => c.rate));
+    const rateLeaders = candidates.filter((c) => Math.abs(c.rate - maxRate) < 1e-9);
+    const maxCount = Math.max(...rateLeaders.map((c) => c.n));
+    const leaders = rateLeaders.filter((c) => c.n === maxCount);
+
+    return {
+      ids: new Set(leaders.map((c) => c.id)),
+      isTied: leaders.length > 1,
+    };
   }, [items, statsByAgent]);
 
   const counts = useMemo(() => {
@@ -302,7 +307,8 @@ export function AgentGallery() {
             const hasScoredCalls = stat != null && stat.n > 0 && hitRate != null;
             const hitPct = hitRate != null ? hitRate * 100 : 0;
             const palette = hitRate != null ? hitRatePalette(hitRate) : null;
-            const isTopDesk = topAgentId === agent.id;
+            const isTopDesk = topDesks.ids.has(agent.id);
+            const isUniqueTopDesk = isTopDesk && !topDesks.isTied;
 
             return (
               <article
@@ -315,7 +321,7 @@ export function AgentGallery() {
                 <span
                   aria-hidden
                   className="absolute inset-x-0 top-0 h-[2px] opacity-80 transition-opacity duration-150 group-hover:opacity-100"
-                  style={{ background: isTopDesk ? "var(--al-gold)" : role.accent }}
+                  style={{ background: isUniqueTopDesk ? "var(--al-gold)" : role.accent }}
                 />
 
                 <div className="flex flex-wrap items-start justify-between gap-2.5">
@@ -349,7 +355,7 @@ export function AgentGallery() {
                         }}
                       >
                         <Crown className="size-3 shrink-0" aria-hidden />
-                        Top Performing Desk
+                        {topDesks.isTied ? "Top Performing (Tied)" : "Top Performing Desk"}
                       </span>
                     ) : null}
                     <Pill variant={agent.is_builtin ? "gold" : "green"} className="shrink-0 normal-case">
@@ -479,7 +485,7 @@ export function AgentGallery() {
         </p>
       ) : null}
 
-      <section className="al-glass relative overflow-hidden p-5 sm:p-6">
+      <section className="al-glass relative overflow-hidden p-5 pb-16 sm:p-6 sm:pb-6">
         <span
           aria-hidden
           className="absolute inset-x-0 top-0 h-[2px]"

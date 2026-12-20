@@ -21,7 +21,7 @@ import {
 import { fetchSignals } from "@/lib/api";
 import type { Signal, SignalCard } from "@/types/api";
 import { useMarket, MARKET_LABELS, type MarketId } from "@/lib/market-context";
-import { SignalCardItem } from "@/components/SignalCard";
+import { DeskConsensusStrip, SignalCardItem, type DeskSplit } from "@/components/SignalCard";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { ConvictionPips } from "@/components/IntuitionSignals";
@@ -144,6 +144,50 @@ function effectiveConviction(card: SignalCard): number {
     : -1;
 }
 
+function isNewerCard(candidate: SignalCard, current: SignalCard): boolean {
+  const cMs = timestampMs(candidate.created_at);
+  const curMs = timestampMs(current.created_at);
+  if (cMs !== curMs) return cMs > curMs;
+  return candidate.id > current.id;
+}
+
+function buildDeskSplitByTicker(cards: SignalCard[]): Map<string, DeskSplit> {
+  const perTicker = new Map<string, Map<string, SignalCard>>();
+
+  for (const card of cards) {
+    const tickerKey = card.ticker.trim().toUpperCase();
+    if (!tickerKey) continue;
+    const slotKey = card.agent_id != null ? `agent:${card.agent_id}` : "default";
+
+    let byAgent = perTicker.get(tickerKey);
+    if (!byAgent) {
+      byAgent = new Map([[slotKey, card]]);
+      perTicker.set(tickerKey, byAgent);
+      continue;
+    }
+
+    const existing = byAgent.get(slotKey);
+    if (!existing || isNewerCard(card, existing)) {
+      byAgent.set(slotKey, card);
+    }
+  }
+
+  const result = new Map<string, DeskSplit>();
+  for (const [tickerKey, byAgent] of perTicker.entries()) {
+    let bullish = 0;
+    let neutral = 0;
+    let bearish = 0;
+    for (const card of byAgent.values()) {
+      if (card.signal === "BULLISH") bullish += 1;
+      else if (card.signal === "BEARISH") bearish += 1;
+      else neutral += 1;
+    }
+    result.set(tickerKey, { bullish, neutral, bearish });
+  }
+
+  return result;
+}
+
 function CardSkeleton() {
   return (
     <div className="rounded-xl border border-border p-4 space-y-3">
@@ -155,12 +199,15 @@ function CardSkeleton() {
 }
 
 /** Dense institutional row with stripped thesis, conviction pips, horizon badges & evidence score. */
-function SignalRow({ card }: { card: SignalCard }) {
+function SignalRow({ card, deskSplit }: { card: SignalCard; deskSplit?: DeskSplit }) {
   const Icon = SIGNAL_ICON[card.signal] ?? Minus;
   const stripeColor = SIGNAL_STRIPE_COLOR[card.signal] ?? "var(--al-amber-bold)";
   const cleanOneLine = stripCitationTags(card.one_line);
   const evidencePct = normalizeEvidencePct(card.confidence);
   const filingBacked = isPageIndexBacked(card);
+  const showDeskSplit =
+    deskSplit != null &&
+    deskSplit.bullish + deskSplit.neutral + deskSplit.bearish >= 2;
 
   return (
     <Link
@@ -202,8 +249,14 @@ function SignalRow({ card }: { card: SignalCard }) {
         </p>
       </div>
 
-      {/* Right intuition cluster: Horizons · Conviction · Evidence % · Timestamp · Signal Pill */}
+      {/* Right intuition cluster: Desk split · Horizons · Conviction · Evidence % · Timestamp · Signal Pill */}
       <div className="flex shrink-0 items-center gap-2.5">
+        {showDeskSplit ? (
+          <div className="hidden lg:inline-flex">
+            <DeskConsensusStrip deskSplit={deskSplit} compact />
+          </div>
+        ) : null}
+
         <div className="hidden sm:inline-flex">
           <HorizonBadges horizons={card.horizons} />
         </div>
@@ -289,6 +342,28 @@ export default function SignalsPage() {
         page_size: PAGE_SIZE,
       }),
   });
+
+  // Unfiltered active-market snapshot so direction/page filters preserve true cross-desk consensus splits.
+  const { data: marketSignals } = useQuery({
+    queryKey: ["signals-consensus", market],
+    queryFn: () =>
+      fetchSignals({
+        market,
+        page: 1,
+        page_size: 100,
+      }),
+    staleTime: 60_000,
+  });
+
+  const marketItems = marketSignals?.items;
+  const pageItems = data?.items;
+
+  const deskSplitByTicker = useMemo(() => {
+    const pool = marketItems?.length
+      ? [...marketItems, ...(pageItems ?? [])]
+      : (pageItems ?? []);
+    return buildDeskSplitByTicker(pool);
+  }, [marketItems, pageItems]);
 
   const sortedItems = useMemo(() => {
     const raw = data?.items ?? [];
@@ -757,13 +832,25 @@ export default function SignalsPage() {
             ? Array.from({ length: 8 }).map((_, i) => (
                 <Skeleton key={i} className="h-12 w-full rounded-xl" />
               ))
-            : sortedItems.map((card) => <SignalRow key={card.id} card={card} />)}
+            : sortedItems.map((card) => (
+                <SignalRow
+                  key={card.id}
+                  card={card}
+                  deskSplit={deskSplitByTicker.get(card.ticker.trim().toUpperCase())}
+                />
+              ))}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {isLoading
             ? Array.from({ length: 6 }).map((_, i) => <CardSkeleton key={i} />)
-            : sortedItems.map((card) => <SignalCardItem key={card.id} card={card} />)}
+            : sortedItems.map((card) => (
+                <SignalCardItem
+                  key={card.id}
+                  card={card}
+                  deskSplit={deskSplitByTicker.get(card.ticker.trim().toUpperCase())}
+                />
+              ))}
         </div>
       )}
 

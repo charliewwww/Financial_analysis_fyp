@@ -806,6 +806,9 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
 
                     demo_sources = _make_demo_sources(ticker, item, catalyst, agent_name)
                     demo_claims = _make_demo_numerical_claims(ticker, item)
+                    is_hk = ticker.endswith(".HK")
+                    price_entry = item["price_entry"]
+                    sma_50 = item["sma_50"]
                     raw_state = {
                         "analysis_text": (
                             f"## SIGNAL CARD\nSignal: {signal}\nConviction: {conviction}/5\n"
@@ -833,16 +836,20 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                         },
                         "prices": [{
                             "ticker": ticker,
-                            "price": item["price_entry"],
-                            "market_cap": item["market_cap"],
+                            "price": price_entry,
                             "pe_ratio": item["pe_ratio"],
+                            "market_cap": item["market_cap"],
                             "change_1w_pct": item["change_1w_prior"],
+                            "currency": "HKD" if is_hk else "USD",
                         }],
                         "technicals": [{
                             "ticker": ticker,
-                            "current_price": item["price_entry"],
+                            "current_price": price_entry,
+                            "sma_20": round(price_entry * 0.992, 2),
+                            "sma_50": sma_50,
+                            "support_level": round(min(price_entry, sma_50) * 0.97, 2),
+                            "resistance_level": round(max(price_entry, sma_50) * 1.055, 2),
                             "rsi_14": item["rsi"],
-                            "sma_50": item["sma_50"],
                         }],
                         "horizons": horizons,
                         "confidence_breakdown": {

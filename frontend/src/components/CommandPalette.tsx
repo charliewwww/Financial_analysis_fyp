@@ -27,6 +27,12 @@ import {
 
 import { fetchSignals } from "@/lib/api";
 import { marketForTicker, useMarket, type MarketId } from "@/lib/market-context";
+import {
+  getServerThemeSnapshot,
+  getThemeSnapshot,
+  subscribeTheme,
+  toggleTheme,
+} from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import type { Signal } from "@/types/api";
 
@@ -255,27 +261,6 @@ function useIsClient(): boolean {
   );
 }
 
-function readDomDarkTheme(): boolean {
-  if (typeof document === "undefined") return false;
-  return document.documentElement.classList.contains("dark");
-}
-
-function toggleDomTheme(): boolean {
-  if (typeof document === "undefined") return false;
-  const nextIsDark = !document.documentElement.classList.contains("dark");
-  if (nextIsDark) {
-    document.documentElement.classList.add("dark");
-  } else {
-    document.documentElement.classList.remove("dark");
-  }
-  try {
-    localStorage.setItem("marketpulse-theme", nextIsDark ? "dark" : "light");
-  } catch {
-    // Ignore storage quota / privacy mode errors.
-  }
-  return nextIsDark;
-}
-
 function normalizeCustomTicker(raw: string): string | null {
   const cleaned = raw.trim().toUpperCase();
   if (!cleaned || cleaned.includes(" ")) return null;
@@ -301,11 +286,16 @@ function matchesQuery(item: CommandItem, normalizedQuery: string): boolean {
 export function CommandPalette({ className }: CommandPaletteProps) {
   const isClient = useIsClient();
   const { market, setMarket } = useMarket();
+  const theme = React.useSyncExternalStore(
+    subscribeTheme,
+    getThemeSnapshot,
+    getServerThemeSnapshot,
+  );
+  const isDark = theme === "dark";
 
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [activeIndex, setActiveIndex] = React.useState(0);
-  const [isDark, setIsDark] = React.useState(false);
   const [signalSnapshots, setSignalSnapshots] = React.useState<Map<string, SignalSnapshot>>(
     () => new Map(cachedSignals),
   );
@@ -323,7 +313,6 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   }, []);
 
   const openPalette = React.useCallback(() => {
-    setIsDark(readDomDarkTheme());
     setQuery("");
     setActiveIndex(0);
     setOpen(true);
@@ -395,8 +384,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         setMarket(next);
         closePalette();
       } else if (action === "toggle-theme") {
-        const nextDark = toggleDomTheme();
-        setIsDark(nextDark);
+        toggleTheme();
         closePalette();
       }
     },

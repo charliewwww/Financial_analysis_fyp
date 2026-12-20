@@ -1,5 +1,6 @@
 "use client";
 
+import type { CSSProperties } from "react";
 import type { SignalCard } from "@/types/api";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -65,11 +66,209 @@ function evidenceBarColor(pct: number): string {
   return "var(--al-amber-bold)";
 }
 
-interface SignalCardProps {
-  card: SignalCard;
+export interface DeskSplit {
+  bullish: number;
+  neutral: number;
+  bearish: number;
 }
 
-export function SignalCardItem({ card }: SignalCardProps) {
+type ConsensusDotKind = "bullish" | "neutral" | "bearish";
+type ConsensusTone = "split" | "bullish" | "bearish" | "neutral" | "aligned";
+
+const MAX_CONSENSUS_DOTS = 8;
+
+interface DeskSplitSummary {
+  bullish: number;
+  neutral: number;
+  bearish: number;
+  total: number;
+  dots: ConsensusDotKind[];
+  label: string;
+  shortLabel: string;
+  tooltip: string;
+  tone: ConsensusTone;
+}
+
+function summarizeDeskSplit(split: DeskSplit): DeskSplitSummary | null {
+  const bullish = Math.max(0, Math.floor(split.bullish));
+  const neutral = Math.max(0, Math.floor(split.neutral));
+  const bearish = Math.max(0, Math.floor(split.bearish));
+  const total = bullish + neutral + bearish;
+  if (total < 2) return null;
+
+  const isContested = bullish > 0 && bearish > 0;
+  const maxCount = Math.max(bullish, neutral, bearish);
+  const isUnanimous = maxCount === total;
+
+  const dominantLabel =
+    bullish >= neutral && bullish >= bearish
+      ? "Bullish"
+      : bearish >= bullish && bearish >= neutral
+        ? "Bearish"
+        : "Neutral";
+
+  const compactRatio = [
+    bullish > 0 ? `${bullish}B` : null,
+    neutral > 0 ? `${neutral}H` : null,
+    bearish > 0 ? `${bearish}S` : null,
+  ]
+    .filter(Boolean)
+    .join("/");
+
+  let label: string;
+  let shortLabel: string;
+  let statusNote: string;
+  let tone: ConsensusTone;
+
+  if (isContested) {
+    label = `Split · ${compactRatio}`;
+    shortLabel = compactRatio;
+    statusNote = "Contested debate";
+    tone = "split";
+  } else if (isUnanimous) {
+    label = `${total}/${total} Unanimous`;
+    shortLabel = `${total}/${total}`;
+    statusNote = `Unanimous ${dominantLabel.toLowerCase()} board`;
+    tone = bullish === total ? "bullish" : bearish === total ? "bearish" : "neutral";
+  } else if (maxCount > total / 2) {
+    label = `${maxCount}/${total} Aligned`;
+    shortLabel = `${maxCount}/${total}`;
+    statusNote = `Aligned ${dominantLabel.toLowerCase()} lean`;
+    tone = "aligned";
+  } else {
+    label = `Mixed · ${compactRatio}`;
+    shortLabel = compactRatio;
+    statusNote = "Mixed desk stance";
+    tone = "aligned";
+  }
+
+  const dots: ConsensusDotKind[] = [
+    ...Array<ConsensusDotKind>(bullish).fill("bullish"),
+    ...Array<ConsensusDotKind>(neutral).fill("neutral"),
+    ...Array<ConsensusDotKind>(bearish).fill("bearish"),
+  ];
+
+  const tooltip = `Cross-desk consensus (${total} desks): ${bullish} Bullish · ${neutral} Neutral · ${bearish} Bearish — ${statusNote}`;
+
+  return {
+    bullish,
+    neutral,
+    bearish,
+    total,
+    dots,
+    label,
+    shortLabel,
+    tooltip,
+    tone,
+  };
+}
+
+function consensusDotStyle(kind: ConsensusDotKind): CSSProperties {
+  if (kind === "bullish") {
+    return {
+      backgroundColor: "var(--al-bullish)",
+      boxShadow: "0 0 5px color-mix(in srgb, var(--al-bullish) 60%, transparent)",
+    };
+  }
+  if (kind === "bearish") {
+    return {
+      backgroundColor: "var(--al-bearish)",
+      boxShadow: "0 0 5px color-mix(in srgb, var(--al-bearish) 60%, transparent)",
+    };
+  }
+  return {
+    backgroundColor: "var(--al-amber-bold)",
+    boxShadow: "0 0 5px color-mix(in srgb, var(--al-amber-bold) 50%, transparent)",
+  };
+}
+
+function consensusPillStyle(tone: ConsensusTone): CSSProperties {
+  if (tone === "split") {
+    return {
+      borderColor: "color-mix(in srgb, var(--al-amber-bold) 36%, var(--al-outline))",
+      backgroundColor: "color-mix(in srgb, var(--al-amber-bg) 55%, var(--al-surface-elevated))",
+      color: "var(--al-amber-fg)",
+    };
+  }
+  if (tone === "bullish") {
+    return {
+      borderColor: "color-mix(in srgb, var(--al-bullish) 32%, var(--al-outline))",
+      backgroundColor: "color-mix(in srgb, var(--al-green-bg) 50%, var(--al-surface-elevated))",
+      color: "var(--al-green-fg)",
+    };
+  }
+  if (tone === "bearish") {
+    return {
+      borderColor: "color-mix(in srgb, var(--al-bearish) 32%, var(--al-outline))",
+      backgroundColor: "color-mix(in srgb, var(--al-red-bg) 50%, var(--al-surface-elevated))",
+      color: "var(--al-red-fg)",
+    };
+  }
+  if (tone === "neutral") {
+    return {
+      borderColor: "color-mix(in srgb, var(--al-amber-bold) 30%, var(--al-outline))",
+      backgroundColor: "color-mix(in srgb, var(--al-amber-bg) 45%, var(--al-surface-elevated))",
+      color: "var(--al-amber-fg)",
+    };
+  }
+  return {
+    borderColor: "var(--al-outline)",
+    backgroundColor: "color-mix(in srgb, var(--al-surface-elevated) 85%, transparent)",
+    color: "var(--al-on-surface-muted)",
+  };
+}
+
+export function DeskConsensusStrip({
+  deskSplit,
+  compact = false,
+}: {
+  deskSplit?: DeskSplit;
+  compact?: boolean;
+}) {
+  if (!deskSplit) return null;
+  const summary = summarizeDeskSplit(deskSplit);
+  if (!summary) return null;
+
+  const visibleDots = summary.dots.slice(0, MAX_CONSENSUS_DOTS);
+  const overflowCount = summary.dots.length - visibleDots.length;
+
+  return (
+    <span
+      data-testid="desk-consensus-strip"
+      title={summary.tooltip}
+      aria-label={summary.tooltip}
+      className={
+        compact
+          ? "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-none tabular-nums"
+          : "inline-flex w-fit items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold leading-none tabular-nums"
+      }
+      style={consensusPillStyle(summary.tone)}
+    >
+      <span className="inline-flex shrink-0 items-center gap-1" aria-hidden="true">
+        {visibleDots.map((kind, idx) => (
+          <span
+            key={`${kind}-${idx}`}
+            className={compact ? "block size-1.5 rounded-full" : "block size-[7px] rounded-full"}
+            style={consensusDotStyle(kind)}
+          />
+        ))}
+        {overflowCount > 0 ? (
+          <span className="font-mono text-[9px] opacity-80">+{overflowCount}</span>
+        ) : null}
+      </span>
+      <span className="font-mono tracking-tight">
+        {compact ? summary.shortLabel : summary.label}
+      </span>
+    </span>
+  );
+}
+
+interface SignalCardProps {
+  card: SignalCard;
+  deskSplit?: DeskSplit;
+}
+
+export function SignalCardItem({ card, deskSplit }: SignalCardProps) {
   const colorClass = SIGNAL_COLORS[card.signal] ?? SIGNAL_COLORS["NEUTRAL"];
   const accentClass = SIGNAL_ACCENT[card.signal] ?? SIGNAL_ACCENT["NEUTRAL"];
   const SignalIcon = SIGNAL_ICON[card.signal] ?? Minus;
@@ -92,6 +291,12 @@ export function SignalCardItem({ card }: SignalCardProps) {
   const showHorizons = hasHorizonCall(card.horizons);
   const showProvenance = verifiedSourceCount > 0 || pageIndexSource != null;
   const hasCatalystOrRisk = Boolean(card.key_catalyst || card.key_risk);
+  const showDeskSplit =
+    deskSplit != null &&
+    Math.max(0, Math.floor(deskSplit.bullish)) +
+      Math.max(0, Math.floor(deskSplit.neutral)) +
+      Math.max(0, Math.floor(deskSplit.bearish)) >=
+      2;
 
   return (
     <Link href={`/signals/${card.id}`} className="block group focus-visible:outline-none">
@@ -126,6 +331,11 @@ export function SignalCardItem({ card }: SignalCardProps) {
               {showHorizons ? <HorizonBadges horizons={card.horizons} /> : null}
             </div>
           )}
+          {showDeskSplit ? (
+            <div className="mt-1.5 flex items-center">
+              <DeskConsensusStrip deskSplit={deskSplit} />
+            </div>
+          ) : null}
         </CardHeader>
 
         <CardContent className="flex-1 space-y-3">
