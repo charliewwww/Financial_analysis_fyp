@@ -153,6 +153,18 @@ export function fetchChiefVerdict(ticker: string): Promise<ChiefVerdict> {
   return apiFetch(`/signals/verdict/${encodeURIComponent(ticker)}`, { timeoutMs: 120_000 });
 }
 
+export function fetchStoredChiefVerdict(
+  ticker: string,
+  verdictId?: number | null
+): Promise<ChiefVerdict> {
+  if (verdictId != null) {
+    return apiFetch(`/signals/verdicts/stored/${verdictId}`);
+  }
+  return apiFetch(
+    `/signals/verdicts/stored/latest/${encodeURIComponent(ticker.trim().toUpperCase())}`
+  );
+}
+
 export function fetchChiefVerdictAccuracy(market?: string): Promise<ChiefVerdictAccuracy> {
   const qs = market ? `?market=${encodeURIComponent(market)}` : "";
   return apiFetch(`/signals/verdicts/accuracy${qs}`);
@@ -672,6 +684,7 @@ export interface PerformanceCall {
   correct: boolean | null;
   created_at: string | null;
   signal_card_id: number | null;
+  verdict_id?: number | null;
   market: string;
 }
 

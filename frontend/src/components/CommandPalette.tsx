@@ -5,8 +5,12 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
   Activity,
+  Archive,
   ArrowLeftRight,
   ArrowUpRight,
+  ClipboardCheck,
+  Clock,
+  Coins,
   Compass,
   CornerDownLeft,
   FileText,
@@ -14,7 +18,9 @@ import {
   LayoutDashboard,
   Minus,
   Moon,
+  PieChart,
   Search,
+  Settings,
   Sparkles,
   Star,
   Sun,
@@ -41,8 +47,20 @@ export interface CommandPaletteProps {
   className?: string;
 }
 
-type CommandGroupId = "compare" | "workspaces" | "tickers" | "actions";
+type CommandGroupId = "recent" | "compare" | "workspaces" | "tickers" | "actions";
 type PaletteActionId = "switch-market" | "toggle-theme";
+
+export const RECENT_CMDK_STORAGE_KEY = "marketpulse-recent-cmdk";
+const MAX_RECENT_ITEMS = 4;
+
+export interface RecentCommandEntry {
+  id: string;
+  label: string;
+  subtitle?: string;
+  href: string;
+  badge?: string;
+  targetMarket?: MarketId;
+}
 
 export interface PairCompareQuery {
   left: string;
@@ -130,7 +148,7 @@ const WORKSPACE_ITEMS: Omit<LinkCommandItem, "kind">[] = [
     subtitle: "Signal cards, sector memos & grounded citations",
     badge: "Hub",
     href: "/signals",
-    keywords: ["research", "signals", "memos", "reports", "cards"],
+    keywords: ["research", "signals", "memos", "cards", "citations", "evidence"],
     icon: FileText,
   },
   {
@@ -157,22 +175,23 @@ const WORKSPACE_ITEMS: Omit<LinkCommandItem, "kind">[] = [
     id: "hub-observability",
     group: "workspaces",
     label: "System Console",
-    subtitle: "Pipeline telemetry, latency & token spend",
+    subtitle: "Pipeline stage latency, RAG telemetry & diagnostics",
     badge: "Hub",
     href: "/observability",
-    keywords: ["system", "console", "observability", "telemetry", "spend", "logs", "pipeline"],
+    keywords: ["system", "console", "observability", "telemetry", "rag", "logs", "pipeline"],
     icon: Activity,
   },
 ];
 
 const GROUP_LABELS: Record<CommandGroupId, string> = {
+  recent: "Recent",
   compare: "Head-to-Head Compare",
   workspaces: "Workspaces",
   tickers: "Quick Tickers (US & HKEX)",
   actions: "Quick Actions",
 };
 
-const GROUP_ORDER: CommandGroupId[] = ["compare", "workspaces", "tickers", "actions"];
+const GROUP_ORDER: CommandGroupId[] = ["recent", "compare", "workspaces", "tickers", "actions"];
 
 const TICKER_PATTERN = /^[A-Z0-9]{1,6}(?:\.[A-Z]{1,3})?$/;
 
@@ -333,6 +352,125 @@ function buildCompareHref(left: string, right: string): string {
   return `/tickers?ticker=${encodeURIComponent(left)}&compare=${encodeURIComponent(right)}`;
 }
 
+function readRecentCommands(): RecentCommandEntry[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(RECENT_CMDK_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const valid: RecentCommandEntry[] = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== "object") continue;
+      const obj = entry as Record<string, unknown>;
+      const id = typeof obj.id === "string" ? obj.id.trim() : "";
+      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      const href = typeof obj.href === "string" ? obj.href.trim() : "";
+      if (!id || !label || !href || seen.has(href)) continue;
+      seen.add(href);
+      const subtitle =
+        typeof obj.subtitle === "string" && obj.subtitle.trim()
+          ? obj.subtitle.trim()
+          : undefined;
+      const badge =
+        typeof obj.badge === "string" && obj.badge.trim()
+          ? obj.badge.trim()
+          : undefined;
+      const targetMarket: MarketId | undefined =
+        obj.targetMarket === "us" || obj.targetMarket === "hk"
+          ? obj.targetMarket
+          : undefined;
+      valid.push({
+        id,
+        label,
+        ...(subtitle !== undefined ? { subtitle } : {}),
+        href,
+        ...(badge !== undefined ? { badge } : {}),
+        ...(targetMarket !== undefined ? { targetMarket } : {}),
+      });
+      if (valid.length >= MAX_RECENT_ITEMS) break;
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+function writeRecentCommands(entries: RecentCommandEntry[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (entries.length === 0) {
+      window.localStorage.removeItem(RECENT_CMDK_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(
+        RECENT_CMDK_STORAGE_KEY,
+        JSON.stringify(entries.slice(0, MAX_RECENT_ITEMS)),
+      );
+    }
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
+function parseRecentTickerMetadata(href: string): {
+  tickerSymbol?: string;
+  comparePair?: readonly [string, string];
+} {
+  const qIdx = href.indexOf("?");
+  if (qIdx < 0) return {};
+  try {
+    const params = new URLSearchParams(href.slice(qIdx + 1));
+    const ticker = params.get("ticker")?.trim().toUpperCase();
+    const compare = params.get("compare")?.trim().toUpperCase();
+    if (ticker && compare) {
+      return { comparePair: [ticker, compare] as const };
+    }
+    if (ticker) {
+      return { tickerSymbol: ticker };
+    }
+  } catch {
+    // Ignore malformed URL query parameters.
+  }
+  return {};
+}
+
+function toRecentEntry(item: LinkCommandItem): RecentCommandEntry | null {
+  if (item.group === "recent") {
+    const cleanId = item.id.replace(/^recent-\d+-/, "") || item.href;
+    return {
+      id: cleanId,
+      label: item.label,
+      ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
+      href: item.href,
+      ...(item.badge !== undefined ? { badge: item.badge } : {}),
+      ...(item.targetMarket !== undefined ? { targetMarket: item.targetMarket } : {}),
+    };
+  }
+  if (item.comparePair) {
+    const [left, right] = item.comparePair;
+    return {
+      id: `pair-${left}-${right}`,
+      label: `${left} vs ${right}`,
+      ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
+      href: item.href,
+      badge: item.badge ?? "Compare",
+      ...(item.targetMarket !== undefined ? { targetMarket: item.targetMarket } : {}),
+    };
+  }
+  if (item.tickerSymbol) {
+    return {
+      id: `ticker-${item.tickerSymbol}`,
+      label: item.tickerSymbol,
+      ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
+      href: item.href,
+      ...(item.badge !== undefined ? { badge: item.badge } : {}),
+      ...(item.targetMarket !== undefined ? { targetMarket: item.targetMarket } : {}),
+    };
+  }
+  return null;
+}
+
 function matchesQuery(item: CommandItem, normalizedQuery: string): boolean {
   if (!normalizedQuery) return true;
   const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
@@ -361,6 +499,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [activeIndex, setActiveIndex] = React.useState(0);
+  const [recentItems, setRecentItems] = React.useState<RecentCommandEntry[]>([]);
   const [signalSnapshots, setSignalSnapshots] = React.useState<Map<string, SignalSnapshot>>(
     () => new Map(cachedSignals),
   );
@@ -378,6 +517,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   }, []);
 
   const openPalette = React.useCallback(() => {
+    setRecentItems(readRecentCommands());
     setQuery("");
     setActiveIndex(0);
     setOpen(true);
@@ -403,6 +543,25 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     requestAnimationFrame(() => {
       triggerRef.current?.focus();
     });
+  }, []);
+
+  const recordRecentItem = React.useCallback((item: LinkCommandItem) => {
+    const entry = toRecentEntry(item);
+    if (!entry) return;
+    const existing = readRecentCommands();
+    const next = [entry, ...existing.filter((r) => r.href !== entry.href)].slice(
+      0,
+      MAX_RECENT_ITEMS,
+    );
+    writeRecentCommands(next);
+    setRecentItems(next);
+  }, []);
+
+  const clearRecentItems = React.useCallback(() => {
+    writeRecentCommands([]);
+    setRecentItems([]);
+    setActiveIndex(0);
+    inputRef.current?.focus();
   }, []);
 
   // Global Cmd+K / Ctrl+K shortcut & Escape dismissal.
@@ -536,6 +695,28 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         icon: Star,
       },
       {
+        id: "action-sectors",
+        kind: "link",
+        group: "actions",
+        label: "Sectors",
+        subtitle: "Sector breadth, cap-weighted performance & movers",
+        badge: "Desk",
+        href: "/sectors",
+        keywords: ["sectors", "breadth", "etf", "movers", "rotation", "industry", "desk"],
+        icon: PieChart,
+      },
+      {
+        id: "action-reports-archive",
+        kind: "link",
+        group: "actions",
+        label: "Reports Archive",
+        subtitle: "Archived full pipeline memos and validation audits",
+        badge: "Archive",
+        href: "/reports",
+        keywords: ["reports", "archive", "memos", "briefs", "audits", "history", "research"],
+        icon: Archive,
+      },
+      {
         id: "action-supply-chain",
         kind: "link",
         group: "actions",
@@ -546,14 +727,72 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         keywords: ["supply chain", "map", "graph", "ecosystem", "upstream", "downstream"],
         icon: Workflow,
       },
+      {
+        id: "action-track-record",
+        kind: "link",
+        group: "actions",
+        label: "Track Record",
+        subtitle: "Per-signal verification ledger, house calls & ablation",
+        badge: "Audit",
+        href: "/accuracy",
+        keywords: ["track record", "accuracy", "verification", "ledger", "house calls", "ablation"],
+        icon: ClipboardCheck,
+      },
+      {
+        id: "action-token-spend",
+        kind: "link",
+        group: "actions",
+        label: "Token Spend",
+        subtitle: "Per-run token accounting and estimated provider cost",
+        badge: "Spend",
+        href: "/spend",
+        keywords: ["token", "spend", "cost", "budget", "usage", "billing", "ollama", "llm", "system"],
+        icon: Coins,
+      },
+      {
+        id: "action-model-settings",
+        kind: "link",
+        group: "actions",
+        label: "Model Settings",
+        subtitle: "Browser-local LLM provider keys, base URL & default model",
+        badge: "Settings",
+        href: "/settings",
+        keywords: ["model", "settings", "config", "api key", "provider", "llm", "ollama", "openai", "gemini", "system"],
+        icon: Settings,
+      },
     ];
 
     return [...workspaceEntries, ...tickerEntries, ...actionEntries];
   }, [market, isDark]);
 
+  const recentCommandItems = React.useMemo<LinkCommandItem[]>(() => {
+    if (query.trim() !== "" || recentItems.length === 0) return [];
+    return recentItems.map((entry, idx) => {
+      const meta = parseRecentTickerMetadata(entry.href);
+      const isCompare = Boolean(meta.comparePair);
+      return {
+        id: `recent-${idx}-${entry.id}`,
+        kind: "link",
+        group: "recent",
+        label: entry.label,
+        subtitle: entry.subtitle,
+        badge: entry.badge,
+        href: entry.href,
+        targetMarket: entry.targetMarket,
+        tickerSymbol: meta.tickerSymbol,
+        comparePair: meta.comparePair,
+        keywords: [entry.label, entry.subtitle ?? "", entry.badge ?? ""],
+        icon: isCompare ? ArrowLeftRight : Clock,
+      };
+    });
+  }, [query, recentItems]);
+
   const filteredItems = React.useMemo<CommandItem[]>(() => {
     const normalized = query.trim().toLowerCase();
     const matched = allItems.filter((item) => matchesQuery(item, normalized));
+    if (!normalized) {
+      return [...recentCommandItems, ...matched];
+    }
 
     const pairQuery = parsePairCompareQuery(query);
     if (pairQuery) {
@@ -638,7 +877,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     }
 
     return matched;
-  }, [allItems, query]);
+  }, [allItems, query, recentCommandItems]);
 
   const clampedIndex =
     filteredItems.length === 0
@@ -862,12 +1101,26 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                   <div className="space-y-3">
                     {groupedSections.map((section) => (
                       <div key={section.id} role="group" aria-label={section.label}>
-                        <div className="al-eyebrow px-2.5 pb-1 pt-1">{section.label}</div>
+                        <div className="flex items-center justify-between gap-2 px-2.5 pb-1 pt-1">
+                          <div className="al-eyebrow">{section.label}</div>
+                          {section.id === "recent" ? (
+                            <button
+                              type="button"
+                              onClick={clearRecentItems}
+                              title="Clear recent inspections"
+                              className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-hover)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            >
+                              Clear
+                            </button>
+                          ) : null}
+                        </div>
                         <div className="space-y-1">
                           {section.entries.map(({ item, flatIndex }) => {
                             const selected = flatIndex === clampedIndex;
                             const Icon = item.icon;
-                            const isTicker = item.group === "tickers" && !item.highlight;
+                            const isTicker =
+                              (item.group === "tickers" && !item.highlight) ||
+                              (item.group === "recent" && Boolean(item.tickerSymbol));
                             const liveSnapshot = item.tickerSymbol
                               ? signalSnapshots.get(item.tickerSymbol)
                               : undefined;
@@ -1036,6 +1289,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                   href={item.href}
                                   onMouseEnter={() => setActiveIndex(flatIndex)}
                                   onClick={() => {
+                                    recordRecentItem(item);
                                     if (item.targetMarket) {
                                       setMarket(item.targetMarket);
                                     }

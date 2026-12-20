@@ -1085,6 +1085,7 @@ export default function PerformancePage() {
   } | null>(null);
   const [inspectedHouseCall, setInspectedHouseCall] = useState<{
     ticker: string;
+    verdictId: number | null;
     outcomeContext: HouseVerdictOutcomeContext;
   } | null>(null);
 
@@ -1688,6 +1689,7 @@ export default function PerformancePage() {
                           setInspectedCall(null);
                           setInspectedHouseCall({
                             ticker: call.ticker,
+                            verdictId: call.verdict_id ?? null,
                             outcomeContext: buildHouseCallOutcomeContext(call),
                           });
                         }}
@@ -1726,6 +1728,7 @@ export default function PerformancePage() {
 
       <HouseVerdictInspectDrawer
         ticker={inspectedHouseCall?.ticker ?? null}
+        verdictId={inspectedHouseCall?.verdictId ?? null}
         outcomeContext={inspectedHouseCall?.outcomeContext ?? null}
         onClose={() => setInspectedHouseCall(null)}
       />

@@ -1,0 +1,615 @@
+/**
+ * Unit tests for Cycle 13B:
+ * - buildReportTearSheetMarkdown & reportTearSheetFilename (US $ and HKEX HK$ reports,
+ *   metadata line, Executive Thesis, named analytical sections with [SOURCE:] stripped,
+ *   Directional Calls & Price Targets table, Grounded Citations & Provenance with PageIndex
+ *   section path & p. N, disclaimer footer)
+ * - ReportDetailPage (/reports/[id]):
+ *   - Institutional Tear-Sheet Export Cluster: Copy Report Brief (2s emerald "Copied brief"),
+ *     Download .md (Blob URL download), Print / PDF (window.print()), print-hidden chrome
+ *   - Interactive Evidence Lens: All (N) + non-zero categories only, warm-gold ring on matching
+ *     inline [N] pills (data-lens-state="match") across thesis & report sections, softening
+ *     non-matching [N] pills (opacity-40, data-lens-state="dimmed"), Source Pack filtering,
+ *     and clicking [1] / dimmed pills still opening CitationDrawer to the exact source
+ *   - HKEX currency formatting: HK$ on HKEX sector reports & .HK tickers instead of hardcoded $
+ * - SettingsPage selected gold preset badge high-contrast styling (bg-black/20 + dark:bg-black/15)
+ */
+
+import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  buildReportRichSources,
+  buildReportTearSheetMarkdown,
+  reportTearSheetFilename,
+} from "@/lib/tear-sheet";
+import { MarketProvider } from "@/lib/market-context";
+import ReportDetailPage from "@/app/reports/[id]/page";
+import SettingsPage from "@/app/settings/page";
+import type { ReportDetail } from "@/types/api";
+
+const mockFetchReport = vi.fn();
+
+let mockedParamsId = "1";
+let mockedPathname = "/reports/1";
+
+vi.mock("next/navigation", () => ({
+  useParams: () => ({ id: mockedParamsId }),
+  usePathname: () => mockedPathname,
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchReport: (...args: unknown[]) => mockFetchReport(...args),
+}));
+
+const US_SECTOR_REPORT: ReportDetail = {
+  id: 1,
+  sector_id: "ai_semiconductors",
+  sector_name: "AI & Semiconductors",
+  created_at: "2026-06-12T10:00:00Z",
+  status: "active",
+  confidence_score: 8.5,
+  validation_status: "PASSED",
+  news_used: 14,
+  analysis: [
+    "## THESIS",
+    "Blackwell rack deliveries accelerate datacenter capex across hyperscalers [1] while foundry utilization stays booked [2] [SOURCE: SEC NVDA 10-Q].",
+    "",
+    "## KEY DEVELOPMENTS",
+    "NVIDIA Form 10-Q confirms Data Center revenue surged 42% YoY [1] [SOURCE: SEC NVDA 10-Q].",
+    "",
+    "- CoWoS advanced packaging remains fully booked through Q4 [2].",
+    "- Macro Treasury yields stabilized near 4.25% [3].",
+    "",
+    "## RISK FACTORS",
+    "Export licensing updates could delay sovereign AI deliveries [1] [SOURCE: Risk Filing].",
+    "",
+    "## PRICE PREDICTIONS",
+    "**NVDA**: BULLISH | Expected move: +5% to +8%",
+    "- Reasoning: Hyperscaler capex revisions lift rack orders [SOURCE: Reuters].",
+    "- Key risk: Export rule tightening.",
+  ].join("\n"),
+  validation: "All quantitative claims verified against latest SEC filings and market snapshots.",
+  news_summary: "Supply-chain commentary confirms tight advanced packaging [2] and stable macro rates [3].",
+  predictions: [
+    {
+      id: 901,
+      signal_card_id: 121,
+      report_id: 1,
+      ticker: "NVDA",
+      price_at_report: 196.4,
+      change_1w_at_report: 3.1,
+      price_1w_later: 208.2,
+      actual_change_1w: 6.0,
+      checked_at: "2026-06-19T10:00:00Z",
+      prediction_correct: true,
+      ai_direction: "BULLISH",
+      ai_predicted_change: "+5% to +8%",
+      ai_reasoning: "Hyperscaler capex revisions lift Blackwell orders [SOURCE: Reuters].",
+      ai_risk: "Export rule tightening.",
+    },
+  ],
+  prices_snapshot: [
+    { ticker: "NVDA", price: 196.4, currency: "USD", change_1w_pct: 3.1 },
+  ],
+  technicals_snapshot: [
+    {
+      ticker: "NVDA",
+      price: 196.4,
+      rsi: 62.4,
+      trend: "UPTREND",
+      sma_20: 188.2,
+      sma_50: 176.5,
+    },
+  ],
+  filings_snapshot: [
+    {
+      id: "filing-1",
+      url: "https://www.sec.gov/Archives/edgar/data/1045810/nvda-10q.htm",
+      title: "NVIDIA Q1 FY2027 Form 10-Q",
+      domain: "sec.gov",
+      source_type: "sec_filing",
+      section_path: "Part I > Item 2 — MD&A > Data Center Revenue",
+      page_number: 14,
+      quote: "Data Center revenue increased 42% year-over-year driven by Blackwell demand.",
+      retrieval_method: "page_index",
+      published: "2026-05-28",
+      verified: true,
+    },
+  ],
+  news_snapshot: [
+    {
+      id: "news-1",
+      url: "https://www.reuters.com/technology/tsmc-cowos-2026",
+      title: "TSMC expands CoWoS packaging capacity",
+      domain: "reuters.com",
+      source_type: "web_news",
+      summary: "Foundry utilization for advanced packaging remains fully booked through Q4.",
+      retrieval_method: "hybrid_rrf",
+      published: "2026-06-10",
+      verified: true,
+    },
+    {
+      id: "macro-1",
+      url: "https://fred.stlouisfed.org/series/DGS10",
+      title: "10-Year Treasury Yield Macro Snapshot",
+      domain: "fred.stlouisfed.org",
+      source_type: "fred_macro",
+      summary: "US 10-year Treasury constant maturity rate stabilized near 4.25%.",
+      retrieval_method: "live_snapshot",
+      published: "2026-06-11",
+      verified: true,
+    },
+  ],
+  timing_snapshot: { total_seconds: 42 },
+};
+
+const HK_SECTOR_REPORT: ReportDetail = {
+  id: 3,
+  sector_id: "hk_china_tech",
+  sector_name: "HK China Tech",
+  created_at: "2026-06-12T08:00:00Z",
+  status: "active",
+  confidence_score: 9,
+  validation_status: "PASSED",
+  news_used: 9,
+  analysis: [
+    "## THESIS",
+    "WeChat AI monetization and HKEX southbound inflows lift internet platform margins [1] [SOURCE: HKEX 0700.HK Filing].",
+    "",
+    "## KEY DEVELOPMENTS",
+    "Tencent Video Accounts ad take-rate expanded 20% YoY in the interim report [1].",
+    "",
+    "## PRICE PREDICTIONS",
+    "**0700.HK**: BULLISH | Expected move: +4% to +7%",
+    "- Reasoning: AI-assisted ad targeting widens gross margins.",
+    "- Key risk: Macro retail softness.",
+    "**9988.HK**: NEUTRAL | Expected move: -1% to +2%",
+    "- Reasoning: Cloud AI growth offsets e-commerce subsidies.",
+    "- Key risk: Domestic competition.",
+  ].join("\n"),
+  validation: null,
+  news_summary: "HKEX filings confirm accelerating AI cloud revenue [1].",
+  predictions: [
+    {
+      id: 951,
+      signal_card_id: 215,
+      report_id: 3,
+      ticker: "0700.HK",
+      price_at_report: 520.0,
+      change_1w_at_report: 2.4,
+      price_1w_later: 548.5,
+      actual_change_1w: 5.5,
+      checked_at: "2026-06-19T08:00:00Z",
+      prediction_correct: true,
+      ai_direction: "BULLISH",
+      ai_predicted_change: "+4% to +7%",
+      ai_reasoning: "AI-assisted ad targeting widens gross margins.",
+      ai_risk: "Macro retail softness.",
+    },
+  ],
+  prices_snapshot: [
+    { ticker: "0700.HK", price: 520.0, currency: "HKD", change_1w_pct: 2.4 },
+    { ticker: "9988.HK", price: 118.4, currency: "HKD", change_1w_pct: 0.8 },
+  ],
+  technicals_snapshot: [
+    {
+      ticker: "0700.HK",
+      price: 520.0,
+      rsi: 61.2,
+      trend: "UPTREND",
+      sma_20: 508.5,
+      sma_50: 495.0,
+    },
+  ],
+  filings_snapshot: [
+    {
+      id: "hk-filing-1",
+      url: "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/0520/doc.pdf",
+      title: "Tencent 0700.HK Q1 2026 Interim Report",
+      domain: "www1.hkexnews.hk",
+      source_type: "hkex_filing",
+      section_path: "Management Discussion > AI Cloud",
+      page_number: 8,
+      quote: "Marketing services revenue expanded 20% YoY on AI-assisted targeting.",
+      retrieval_method: "page_index",
+      published: "2026-05-20",
+      verified: true,
+    },
+  ],
+  news_snapshot: [
+    {
+      id: "hk-news-1",
+      url: "https://www.scmp.com/tech/tencent-ai-cloud-2026",
+      title: "Southbound inflows boost Hong Kong tech platforms",
+      domain: "scmp.com",
+      source_type: "web_news",
+      summary: "Mainland institutional funds added HK$12B to Hang Seng Tech leaders.",
+      retrieval_method: "hybrid_rrf",
+      published: "2026-06-11",
+      verified: true,
+    },
+  ],
+  timing_snapshot: { total_seconds: 35 },
+};
+
+function renderWithProviders(ui: React.ReactElement) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MarketProvider>{ui}</MarketProvider>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  mockedParamsId = "1";
+  mockedPathname = "/reports/1";
+  mockFetchReport.mockResolvedValue(US_SECTOR_REPORT);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+// ── 1. Pure Report Tear-Sheet Markdown & Filename Helpers ─────────────────────
+
+describe("report tear-sheet helpers", () => {
+  it("generates filesystem-safe filenames for US and HKEX sector reports", () => {
+    expect(
+      reportTearSheetFilename({
+        sector_id: "ai_semiconductors",
+        sector_name: "AI & Semiconductors",
+        id: 1,
+      }),
+    ).toBe("ai-semiconductors-report-1.md");
+
+    expect(
+      reportTearSheetFilename({
+        sector_id: "hk_china_tech",
+        sector_name: "HK China Tech",
+        id: 3,
+      }),
+    ).toBe("hk-china-tech-report-3.md");
+
+    expect(
+      reportTearSheetFilename({
+        sector_id: "",
+        sector_name: "Optical & Photonics",
+        id: 7,
+      }),
+    ).toBe("optical-photonics-report-7.md");
+  });
+
+  it("builds a complete US sector synthesis Markdown tear sheet with $ prices, cleaned sections, and PageIndex citations", () => {
+    const richSources = buildReportRichSources(US_SECTOR_REPORT);
+    const md = buildReportTearSheetMarkdown(US_SECTOR_REPORT, richSources);
+
+    // Title & Metadata
+    expect(md).toContain("# AI & Semiconductors — Sector Synthesis Report");
+    expect(md).toContain(
+      "**Confidence:** 8.5/10 · **Validation:** Verified (PASSED) · **News Analyzed:** 14 · **Date:** 2026-06-12 10:00 UTC · **Report ID:** #1",
+    );
+
+    // Executive Thesis & Named Sections ([SOURCE: ...] stripped cleanly)
+    expect(md).toContain("## Executive Thesis");
+    expect(md).toContain(
+      "Blackwell rack deliveries accelerate datacenter capex across hyperscalers [1] while foundry utilization stays booked [2].",
+    );
+    expect(md).not.toContain("[SOURCE:");
+    expect(md).toContain("## KEY DEVELOPMENTS");
+    expect(md).toContain("- CoWoS advanced packaging remains fully booked through Q4 [2].");
+    expect(md).toContain("## RISK FACTORS");
+    expect(md).toContain("Export licensing updates could delay sovereign AI deliveries [1].");
+
+    // Directional Calls & Price Targets (USD $)
+    expect(md).toContain("## Directional Calls & Price Targets");
+    expect(md).toContain("| Ticker | Direction | Price | Expected Move | Rationale |");
+    expect(md).toContain(
+      "| NVDA | BULLISH | $196.40 → $208.20 | +5% to +8% | Hyperscaler capex revisions lift Blackwell orders. Risk: Export rule tightening. |",
+    );
+
+    // Grounded Citations & Provenance
+    expect(md).toContain("## Grounded Citations & Provenance");
+    expect(md).toContain(
+      '[1] NVIDIA Q1 FY2027 Form 10-Q — Part I > Item 2 — MD&A > Data Center Revenue (p. 14) — "Data Center revenue increased 42% year-over-year driven by Blackwell demand." — https://www.sec.gov/Archives/edgar/data/1045810/nvda-10q.htm',
+    );
+    expect(md).toContain(
+      '[2] TSMC expands CoWoS packaging capacity — "Foundry utilization for advanced packaging remains fully booked through Q4." — https://www.reuters.com/technology/tsmc-cowos-2026',
+    );
+    expect(md).toContain(
+      '[3] 10-Year Treasury Yield Macro Snapshot — "US 10-year Treasury constant maturity rate stabilized near 4.25%." — https://fred.stlouisfed.org/series/DGS10',
+    );
+
+    // Disclaimer footer
+    expect(md).toContain(
+      "> Not financial advice. Generated by MarketPulse for research & educational use.",
+    );
+  });
+
+  it("formats HKEX sector synthesis reports with HK$ currency for both predictions and extracted signals + prices_snapshot", () => {
+    const mdWithPredictions = buildReportTearSheetMarkdown(HK_SECTOR_REPORT);
+    expect(mdWithPredictions).toContain("# HK China Tech — Sector Synthesis Report");
+    expect(mdWithPredictions).toContain("**Confidence:** 9/10");
+    expect(mdWithPredictions).toContain("| 0700.HK | BULLISH | HK$520.00 → HK$548.50 | +4% to +7% |");
+    expect(mdWithPredictions).toContain(
+      '[1] Tencent 0700.HK Q1 2026 Interim Report — Management Discussion > AI Cloud (p. 8) — "Marketing services revenue expanded 20% YoY on AI-assisted targeting." — https://www1.hkexnews.hk/listedco/listconews/sehk/2026/0520/doc.pdf',
+    );
+
+    // Fallback path when predictions[] is empty -> uses extractSignals() enriched with prices_snapshot
+    const hkWithoutPreds: ReportDetail = { ...HK_SECTOR_REPORT, predictions: [] };
+    const mdExtracted = buildReportTearSheetMarkdown(hkWithoutPreds);
+    expect(mdExtracted).toContain("| 0700.HK | BULLISH | HK$520.00 | +4% to +7% |");
+    expect(mdExtracted).toContain("| 9988.HK | NEUTRAL | HK$118.40 | -1% to +2% |");
+  });
+});
+
+// ── 2. ReportDetailPage Export Cluster & Interactive Evidence Lens ────────────
+
+describe("ReportDetailPage (/reports/[id]) export cluster, Evidence Lens & HK$ formatting", () => {
+  it("renders Copy Report Brief (2s emerald 'Copied brief'), Download .md, Print / PDF, and print-hides non-printable chrome", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+    renderWithProviders(<ReportDetailPage />);
+
+    const exportGroup = await screen.findByRole("group", {
+      name: /export report tear sheet/i,
+    });
+    expect(exportGroup.className).toContain("al-print-hide");
+    expect(exportGroup.className).toContain("print:hidden");
+
+    // Non-printable navigation chrome carries al-print-hide + print:hidden
+    const backLink = screen.getByRole("link", { name: /back to reports/i });
+    expect(backLink.className).toContain("al-print-hide");
+    expect(backLink.className).toContain("print:hidden");
+
+    const lensBar = screen.getByRole("region", { name: /evidence provenance lens/i });
+    expect(lensBar.parentElement?.className).toContain("al-print-hide");
+    expect(lensBar.parentElement?.className).toContain("print:hidden");
+
+    const copyBtn = within(exportGroup).getByRole("button", {
+      name: /copy report brief/i,
+    });
+    const downloadBtn = within(exportGroup).getByRole("button", {
+      name: /download \.md/i,
+    });
+    const printBtn = within(exportGroup).getByRole("button", {
+      name: /print \/ pdf/i,
+    });
+    expect(downloadBtn).toHaveAttribute(
+      "title",
+      "Download ai-semiconductors-report-1.md",
+    );
+
+    vi.useFakeTimers();
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedMd = writeText.mock.calls[0][0] as string;
+    expect(copiedMd).toContain("# AI & Semiconductors — Sector Synthesis Report");
+    expect(copiedMd).toContain("## Executive Thesis");
+    expect(copiedMd).toContain("## Directional Calls & Price Targets");
+    expect(copiedMd).toContain("$196.40 → $208.20");
+    expect(copiedMd).toContain("## Grounded Citations & Provenance");
+    expect(copiedMd).toContain("(p. 14)");
+
+    // Emerald "Copied brief" state holds for 2s then reverts
+    const copiedButton = within(exportGroup).getByRole("button", {
+      name: /copied brief/i,
+    });
+    expect(copiedButton).toHaveTextContent("Copied brief");
+    expect(copiedButton.style.backgroundColor).toBe("var(--al-green-bg)");
+    expect(copiedButton.style.color).toBe("var(--al-green-fg)");
+
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(
+      within(exportGroup).getByRole("button", { name: /copied brief/i }),
+    ).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(
+      within(exportGroup).getByRole("button", { name: /copy report brief/i }),
+    ).toBeInTheDocument();
+
+    // Print / PDF invokes window.print()
+    fireEvent.click(printBtn);
+    expect(printSpy).toHaveBeenCalledTimes(1);
+
+    // Download .md creates Blob URL, clicks download anchor, and revokes URL
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-report-brief");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      fireEvent.click(downloadBtn);
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      act(() => {
+        vi.advanceTimersByTime(1100);
+      });
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-report-brief");
+    } finally {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      printSpy.mockRestore();
+    }
+  });
+
+  it("renders interactive Evidence Lens with non-zero buckets only, highlights/dims inline [N] pills across thesis & sections, and opens CitationDrawer on [1] click", async () => {
+    renderWithProviders(<ReportDetailPage />);
+
+    const lensBar = await screen.findByRole("region", {
+      name: /evidence provenance lens/i,
+    });
+
+    // Non-zero categories only: All (3), Filings (1), Market/Macro (1), Web (1); Memory (0) omitted
+    expect(within(lensBar).getByRole("button", { name: /all\s*\(3\)/i })).toBeInTheDocument();
+    expect(within(lensBar).getByRole("button", { name: /filings\s*\(1\)/i })).toBeInTheDocument();
+    expect(
+      within(lensBar).getByRole("button", { name: /market\/macro\s*\(1\)/i }),
+    ).toBeInTheDocument();
+    expect(within(lensBar).getByRole("button", { name: /web\s*\(1\)/i })).toBeInTheDocument();
+    expect(
+      within(lensBar).queryByRole("button", { name: /memory/i }),
+    ).not.toBeInTheDocument();
+
+    // Activate Filings lens
+    fireEvent.click(within(lensBar).getByRole("button", { name: /filings\s*\(1\)/i }));
+
+    // Matching filing pills ([1]) across Thesis & Report sections receive warm-gold ring
+    const cite1Pills = screen.getAllByRole("button", { name: /\[1\]/ });
+    expect(cite1Pills.length).toBeGreaterThanOrEqual(3); // Thesis + Key Developments + Risk Factors
+    for (const pill of cite1Pills) {
+      expect(pill).toHaveAttribute("data-lens-state", "match");
+      expect(pill.className).toContain("ring-2");
+    }
+
+    // Non-matching web ([2]) and macro ([3]) pills soften with opacity-40 + data-lens-state="dimmed"
+    const cite2Pills = screen.getAllByRole("button", { name: /\[2\]/ });
+    expect(cite2Pills.length).toBeGreaterThanOrEqual(2);
+    for (const pill of cite2Pills) {
+      expect(pill).toHaveAttribute("data-lens-state", "dimmed");
+      expect(pill.className).toContain("opacity-40");
+    }
+
+    const cite3Pills = screen.getAllByRole("button", { name: /\[3\]/ });
+    expect(cite3Pills.length).toBeGreaterThanOrEqual(1);
+    for (const pill of cite3Pills) {
+      expect(pill).toHaveAttribute("data-lens-state", "dimmed");
+      expect(pill.className).toContain("opacity-40");
+    }
+
+    // Source Pack filters cleanly to 1 filing
+    const sourcePack = document.getElementById("source-pack") as HTMLElement;
+    expect(sourcePack).toBeTruthy();
+    expect(within(sourcePack).getByText(/Showing 1 of 3 sources/i)).toBeInTheDocument();
+    expect(within(sourcePack).getByText("NVIDIA Q1 FY2027 Form 10-Q")).toBeInTheDocument();
+    expect(
+      within(sourcePack).queryByText("TSMC expands CoWoS packaging capacity"),
+    ).not.toBeInTheDocument();
+
+    // Clicking [1] opens CitationDrawer directly to NVIDIA Q1 FY2027 Form 10-Q
+    fireEvent.click(cite1Pills[0]);
+    const drawer = await screen.findByRole("dialog", {
+      name: /evidence & source provenance/i,
+    });
+    const inspected = within(drawer).getByRole("region", { name: /inspected source/i });
+    expect(within(inspected).getByText("NVIDIA Q1 FY2027 Form 10-Q")).toBeInTheDocument();
+    expect(within(inspected).getByText("1 / 3")).toBeInTheDocument();
+    expect(within(inspected).getByText("p. 14")).toBeInTheDocument();
+
+    // Close drawer and verify clicking a dimmed [2] pill also opens CitationDrawer to source #2
+    fireEvent.click(within(drawer).getByRole("button", { name: /close provenance drawer/i }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /evidence & source provenance/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(cite2Pills[0]);
+    const drawer2 = await screen.findByRole("dialog", {
+      name: /evidence & source provenance/i,
+    });
+    const inspected2 = within(drawer2).getByRole("region", { name: /inspected source/i });
+    expect(
+      within(inspected2).getByText("TSMC expands CoWoS packaging capacity"),
+    ).toBeInTheDocument();
+    expect(within(inspected2).getByText("2 / 3")).toBeInTheDocument();
+
+    fireEvent.click(within(drawer2).getByRole("button", { name: /close provenance drawer/i }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /evidence & source provenance/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Clear lens restores all sources and idle pill state
+    fireEvent.click(within(sourcePack).getByRole("button", { name: /clear lens/i }));
+    expect(
+      within(sourcePack).getByText("TSMC expands CoWoS packaging capacity"),
+    ).toBeInTheDocument();
+    for (const pill of screen.getAllByRole("button", { name: /\[2\]/ })) {
+      expect(pill).toHaveAttribute("data-lens-state", "idle");
+      expect(pill.className).not.toContain("opacity-40");
+    }
+  });
+
+  it("renders HK$ currency on HKEX sector reports (prediction cards & technical snapshot) instead of hardcoded $", async () => {
+    mockedParamsId = "3";
+    mockedPathname = "/reports/3";
+    mockFetchReport.mockResolvedValue(HK_SECTOR_REPORT);
+
+    renderWithProviders(<ReportDetailPage />);
+
+    await screen.findByRole("heading", { name: "HK China Tech" });
+
+    // Prediction card renders HK$520.00 at report → HK$548.50 (never $520.00)
+    expect(screen.getByText(/HK\$520\.00 at report → HK\$548\.50/)).toBeInTheDocument();
+    expect(screen.queryByText(/(?<!HK)\$520\.00/)).not.toBeInTheDocument();
+
+    // Technical snapshot renders HK$ on price & SMAs
+    expect(screen.getByText("HK$520.00")).toBeInTheDocument();
+    expect(screen.getByText("HK$508.50")).toBeInTheDocument();
+    expect(screen.getByText("HK$495.00")).toBeInTheDocument();
+
+    // Download .md tooltip reflects HKEX report filename
+    const downloadBtn = screen.getByRole("button", { name: /download \.md/i });
+    expect(downloadBtn).toHaveAttribute("title", "Download hk-china-tech-report-3.md");
+  });
+});
+
+// ── 3. Settings Selected Gold Preset Badge Contrast Polish ────────────────────
+
+describe("SettingsPage selected gold preset badge contrast", () => {
+  it("renders high-contrast dark-tinted chip classes on active Google Gemini preset over warm gold", () => {
+    mockedPathname = "/settings";
+    renderWithProviders(<SettingsPage />);
+
+    const presetGroup = screen.getByRole("group", { name: /provider quick presets/i });
+    const geminiBtn = within(presetGroup).getByRole("button", { name: /google gemini/i });
+
+    fireEvent.click(geminiBtn);
+    expect(geminiBtn).toHaveAttribute("data-active", "true");
+
+    const costBadge = within(geminiBtn).getByText("~$0.0065 / board");
+    expect(costBadge.className).toContain("bg-black/20");
+    expect(costBadge.className).toContain("text-[var(--al-gold-on)]");
+    expect(costBadge.className).toContain("border-black/15");
+    expect(costBadge.className).toContain("dark:bg-black/15");
+    expect(costBadge.style.background).toBe("");
+  });
+});

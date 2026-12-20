@@ -41,6 +41,7 @@ export interface HouseVerdictOutcomeContext {
 
 export interface HouseVerdictInspectDrawerProps {
   ticker: string | null;
+  verdictId?: number | null;
   onClose: () => void;
   outcomeContext?: HouseVerdictOutcomeContext | null;
 }
@@ -51,7 +52,7 @@ interface AnalystSnapshotItem {
   name?: string | null;
   signal?: string | null;
   stance?: string | null;
-  conviction?: number | null;
+  conviction?: number | string | null;
   one_line?: string | null;
 }
 
@@ -188,20 +189,32 @@ function defaultBenchmarkForTicker(ticker: string): string {
 
 export function HouseVerdictInspectDrawer({
   ticker,
+  verdictId = null,
   onClose,
   outcomeContext = null,
 }: HouseVerdictInspectDrawerProps) {
   const isClient = useIsClient();
   const normalizedTicker = ticker ? ticker.trim().toUpperCase() : "";
+  const resolvedVerdictId =
+    typeof verdictId === "number" && Number.isFinite(verdictId)
+      ? verdictId
+      : null;
   const open = normalizedTicker.length > 0;
 
   const query = useQuery({
-    queryKey: ["chief-verdict", normalizedTicker],
+    queryKey: [
+      "chief-verdict-stored",
+      normalizedTicker,
+      resolvedVerdictId ?? "latest",
+    ],
     queryFn: () => {
-      if (typeof api.fetchChiefVerdict !== "function") {
-        return Promise.reject(new Error("House verdict lookup is unavailable."));
+      if (typeof api.fetchStoredChiefVerdict === "function") {
+        return api.fetchStoredChiefVerdict(normalizedTicker, resolvedVerdictId);
       }
-      return api.fetchChiefVerdict(normalizedTicker);
+      if (typeof api.fetchChiefVerdict === "function") {
+        return api.fetchChiefVerdict(normalizedTicker);
+      }
+      return Promise.reject(new Error("House verdict lookup is unavailable."));
     },
     enabled: open,
     staleTime: 60_000,
@@ -242,10 +255,15 @@ export function HouseVerdictInspectDrawer({
     return list.map((item, idx) => {
       const name = asText(item.agent_name) || asText(item.name) || `Desk ${idx + 1}`;
       const stance = (asText(item.signal) || asText(item.stance) || "NEUTRAL").toUpperCase();
-      const conviction =
-        typeof item.conviction === "number" && Number.isFinite(item.conviction)
-          ? Math.max(0, Math.min(5, Math.round(item.conviction)))
-          : null;
+      const parsedConviction =
+        typeof item.conviction === "number"
+          ? item.conviction
+          : typeof item.conviction === "string" && item.conviction.trim() !== ""
+            ? Number(item.conviction)
+            : Number.NaN;
+      const conviction = Number.isFinite(parsedConviction)
+        ? Math.max(0, Math.min(5, Math.round(parsedConviction)))
+        : null;
       const oneLine = stripCitationTags(asText(item.one_line));
       return {
         key: `${item.agent_id ?? idx}-${name}`,

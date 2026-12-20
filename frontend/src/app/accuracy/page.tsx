@@ -552,7 +552,11 @@ function HouseCallRow({
   onInspect,
 }: {
   record: ChiefVerdictRecord;
-  onInspect: (ticker: string, outcomeContext: HouseVerdictOutcomeContext) => void;
+  onInspect: (
+    ticker: string,
+    verdictId: number,
+    outcomeContext: HouseVerdictOutcomeContext,
+  ) => void;
 }) {
   const result =
     record.verdict_correct == null
@@ -592,7 +596,11 @@ function HouseCallRow({
         <button
           type="button"
           onClick={() =>
-            onInspect(record.ticker, buildHouseRecordOutcomeContext(record))
+            onInspect(
+              record.ticker,
+              record.id,
+              buildHouseRecordOutcomeContext(record),
+            )
           }
           aria-label={`Inspect ${record.ticker} house verdict`}
           title={`Inspect ${record.ticker} Chief Strategist house verdict`}
@@ -619,7 +627,11 @@ function HouseCallRow({
 function HouseCallSection({
   onInspectHouse,
 }: {
-  onInspectHouse: (ticker: string, outcomeContext: HouseVerdictOutcomeContext) => void;
+  onInspectHouse: (
+    ticker: string,
+    verdictId: number,
+    outcomeContext: HouseVerdictOutcomeContext,
+  ) => void;
 }) {
   const { market } = useMarket();
   const { data, isLoading, isError } = useQuery({
@@ -709,6 +721,7 @@ export default function AccuracyPage() {
   } | null>(null);
   const [inspectedHouseVerdict, setInspectedHouseVerdict] = useState<{
     ticker: string;
+    verdictId: number | null;
     outcomeContext: HouseVerdictOutcomeContext;
   } | null>(null);
 
@@ -795,9 +808,9 @@ export default function AccuracyPage() {
       ) : null}
 
       <HouseCallSection
-        onInspectHouse={(ticker, outcomeContext) => {
+        onInspectHouse={(ticker, verdictId, outcomeContext) => {
           setInspectedSignal(null);
-          setInspectedHouseVerdict({ ticker, outcomeContext });
+          setInspectedHouseVerdict({ ticker, verdictId, outcomeContext });
         }}
       />
 
@@ -977,6 +990,7 @@ export default function AccuracyPage() {
 
       <HouseVerdictInspectDrawer
         ticker={inspectedHouseVerdict?.ticker ?? null}
+        verdictId={inspectedHouseVerdict?.verdictId ?? null}
         outcomeContext={inspectedHouseVerdict?.outcomeContext ?? null}
         onClose={() => setInspectedHouseVerdict(null)}
       />

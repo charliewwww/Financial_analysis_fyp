@@ -5,9 +5,12 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   BarChart3,
   BookOpen,
   Compass,
+  Eye,
   HelpCircle,
   Home,
   Keyboard,
@@ -88,6 +91,34 @@ const GO_TO_SHORTCUTS: GoToShortcut[] = [
     description: "Pipeline latency, RAG telemetry & spend",
     href: "/observability",
     icon: Activity,
+  },
+];
+
+interface SingleKeyShortcut {
+  key: string;
+  label: string;
+  description: string;
+  icon: LucideIcon;
+}
+
+const SIGNALS_TRIAGE_SHORTCUTS: SingleKeyShortcut[] = [
+  {
+    key: "J",
+    label: "Next signal card",
+    description: "Advance keyboard focus to the next visible signal",
+    icon: ArrowDown,
+  },
+  {
+    key: "K",
+    label: "Previous signal card",
+    description: "Move keyboard focus to the previous visible signal",
+    icon: ArrowUp,
+  },
+  {
+    key: "I",
+    label: "Quick inspect focused card",
+    description: "Open the Quick-Inspect drawer on the focused signal",
+    icon: Eye,
   },
 ];
 
@@ -411,6 +442,45 @@ export function KeyboardShortcuts() {
                           <KeyCap accent>?</KeyCap>
                         </div>
                       </div>
+                    </div>
+                  </section>
+
+                  {/* Signals Triage */}
+                  <section aria-label="Signals triage shortcuts" className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="al-eyebrow">Signals Triage</span>
+                      <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
+                        On /signals
+                      </span>
+                    </div>
+                    <div className="divide-y divide-[var(--al-outline)]/70 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/70">
+                      {SIGNALS_TRIAGE_SHORTCUTS.map((item) => {
+                        const Icon = item.icon;
+                        return (
+                          <div
+                            key={item.key}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <Icon
+                                className="size-3.5 shrink-0 text-[var(--al-gold)]"
+                                aria-hidden
+                              />
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold leading-tight text-[var(--al-on-surface)]">
+                                  {item.label}
+                                </div>
+                                <div className="text-[11px] text-[var(--al-on-surface-muted)]">
+                                  {item.description}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <KeyCap accent>{item.key}</KeyCap>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </section>
 

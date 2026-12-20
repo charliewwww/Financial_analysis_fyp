@@ -1,16 +1,18 @@
 /**
- * Unit tests for Cycle 12C:
- * - HouseVerdictInspectDrawer: fetches fetchChiefVerdict("NVDA"), displays BUY action,
- *   realized outcome HIT +4.30% (vs SPY +2.15%), conviction 4/5, agreement pill,
- *   Deciding Factor banner, Weighted Synthesis, 4-desk analyst_snapshot (and backend
- *   analysts[] compatibility), Dissent & Risk Assessment, 3-Horizon S/M/L house stances,
- *   HKEX bilingual subtitle support, graceful fallback preserving outcomeContext +
- *   Open Decision Desk link, Ask Chat event dispatch, and Escape close.
+ * Unit tests for Cycle 12C / Cycle 13A:
+ * - HouseVerdictInspectDrawer: fetches read-only fetchStoredChiefVerdict("NVDA", 42)
+ *   (NEVER mutating fetchChiefVerdict), displays historical BUY action, realized
+ *   outcome HIT +4.30% (vs SPY +2.15%), conviction 4/5, agreement pill, Deciding
+ *   Factor banner, Weighted Synthesis, 4-desk votes (both analysts[] hydrated from
+ *   analyst_snapshot and direct analyst_snapshot payloads), Dissent & Risk Assessment,
+ *   3-Horizon S/M/L house stances, HKEX bilingual subtitle support, graceful fallback
+ *   preserving outcomeContext + Open Decision Desk link, Ask Chat event dispatch, and
+ *   Escape close.
  * - PerformancePage: Calls table renders distinct Inspect button on source: "house" rows
  *   (aria-label="Inspect {ticker} house verdict") and opens HouseVerdictInspectDrawer
- *   inline without clearing active cross-filters.
+ *   bound to call.verdict_id inline without clearing active cross-filters.
  * - AccuracyPage: House Call track record rows render Inspect button opening
- *   HouseVerdictInspectDrawer inline with realized outcome context.
+ *   HouseVerdictInspectDrawer bound to record.id inline with realized outcome context.
  */
 
 import React from "react";
@@ -53,6 +55,7 @@ vi.mock("@/lib/api", () => ({
   fetchReports: vi.fn(),
   fetchSignalCard: vi.fn(),
   fetchSignals: vi.fn(),
+  fetchStoredChiefVerdict: vi.fn(),
   resolveOutcomes: vi.fn(),
 }));
 
@@ -96,14 +99,37 @@ function makeChiefVerdict(
       "Risk Analyst flags potential sovereign export licensing slippage in Q4.",
     risk_assessment:
       "Downside tail risk is capped by multi-quarter hyperscaler backlog visibility (~20% probability of a 5d drawdown >5%).",
-    analysts: [],
-    analyst_snapshot: [
-      { agent_name: "Supply Chain Analyst", signal: "BULLISH", conviction: 5 },
-      { agent_name: "Momentum Analyst", signal: "BULLISH", conviction: 4 },
-      { agent_name: "Value Analyst", signal: "NEUTRAL", conviction: 3 },
-      { agent_name: "Risk Analyst", signal: "BEARISH", conviction: 4 },
+    analysts: [
+      {
+        agent_id: 1,
+        agent_name: "Supply Chain Analyst",
+        signal: "BULLISH",
+        conviction: 5,
+        one_line: "CoWoS-L packaging ramp accelerates into Q4.",
+      },
+      {
+        agent_id: 2,
+        agent_name: "Momentum Analyst",
+        signal: "BULLISH",
+        conviction: 4,
+        one_line: "Relative strength leads semiconductors on strong volume.",
+      },
+      {
+        agent_id: 3,
+        agent_name: "Value Analyst",
+        signal: "NEUTRAL",
+        conviction: 3,
+        one_line: "Forward multiple reflects near-term beat-and-raise.",
+      },
+      {
+        agent_id: 4,
+        agent_name: "Risk Analyst",
+        signal: "BEARISH",
+        conviction: 2,
+        one_line: "Export licensing review remains an overhang.",
+      },
     ],
-    generated_at: "2026-12-12T10:30:00Z",
+    generated_at: "2026-12-11T10:30:00Z",
     horizons: {
       short: {
         stance: "BUY",
@@ -158,6 +184,7 @@ function makePerformanceReport(
       correct: true,
       created_at: "2026-12-12",
       signal_card_id: null,
+      verdict_id: 201,
       market: "us",
     },
     {
@@ -172,6 +199,7 @@ function makePerformanceReport(
       correct: null,
       created_at: "2026-12-14",
       signal_card_id: null,
+      verdict_id: 202,
       market: "us",
     },
   ];
@@ -253,13 +281,16 @@ afterEach(() => {
 // ── 1. HouseVerdictInspectDrawer ─────────────────────────────────────────────
 
 describe("HouseVerdictInspectDrawer", () => {
-  it("fetches fetchChiefVerdict('NVDA'), displays BUY action, HIT +4.30%, deciding reason, weighted synthesis, 4-desk analyst_snapshot, dissent/risk, 3-horizon stances, dispatches openEvidenceChat, and closes on Escape", async () => {
-    vi.mocked(api.fetchChiefVerdict).mockResolvedValue(makeChiefVerdict());
+  it("fetches read-only fetchStoredChiefVerdict('NVDA', 42) (NOT fetchChiefVerdict), displays historical BUY action, HIT +4.30%, deciding reason, weighted synthesis, 4-desk votes, dissent/risk, 3-horizon stances, dispatches openEvidenceChat, and closes on Escape", async () => {
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict(),
+    );
     const onClose = vi.fn();
 
     renderWithProviders(
       <HouseVerdictInspectDrawer
         ticker="NVDA"
+        verdictId={42}
         onClose={onClose}
         outcomeContext={{
           label: "HIT",
@@ -269,7 +300,7 @@ describe("HouseVerdictInspectDrawer", () => {
           returnPct: 4.3,
           benchmarkTicker: "SPY",
           excessPct: 2.15,
-          createdAt: "2026-12-12",
+          createdAt: "2026-12-11",
         }}
       />,
     );
@@ -281,8 +312,9 @@ describe("HouseVerdictInspectDrawer", () => {
     expect(document.body.style.overflow).toBe("hidden");
 
     await waitFor(() => {
-      expect(api.fetchChiefVerdict).toHaveBeenCalledWith("NVDA");
+      expect(api.fetchStoredChiefVerdict).toHaveBeenCalledWith("NVDA", 42);
     });
+    expect(api.fetchChiefVerdict).not.toHaveBeenCalled();
 
     // Header: HOUSE VERDICT eyebrow + NVDA NVIDIA subtitle
     expect(within(dialog).getByText("HOUSE VERDICT")).toBeInTheDocument();
@@ -326,12 +358,15 @@ describe("HouseVerdictInspectDrawer", () => {
     const snapshot = within(dialog).getByTestId(
       "house-verdict-analyst-snapshot",
     );
+    expect(within(snapshot).getByText("4 desks")).toBeInTheDocument();
     expect(within(snapshot).getByText("Supply Chain Analyst")).toBeInTheDocument();
     expect(within(snapshot).getByText("Momentum Analyst")).toBeInTheDocument();
     expect(within(snapshot).getByText("Value Analyst")).toBeInTheDocument();
     expect(within(snapshot).getByText("Risk Analyst")).toBeInTheDocument();
     expect(within(snapshot).getByText("5/5")).toBeInTheDocument();
+    expect(within(snapshot).getByText("4/5")).toBeInTheDocument();
     expect(within(snapshot).getByText("3/5")).toBeInTheDocument();
+    expect(within(snapshot).getByText("2/5")).toBeInTheDocument();
     expect(within(snapshot).getAllByText("BULLISH")).toHaveLength(2);
     expect(within(snapshot).getByText("NEUTRAL")).toBeInTheDocument();
     expect(within(snapshot).getByText("BEARISH")).toBeInTheDocument();
@@ -380,8 +415,8 @@ describe("HouseVerdictInspectDrawer", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("supports backend ChiefVerdict.analysts array and HKEX bilingual subtitle (0700.HK Tencent 騰訊)", async () => {
-    vi.mocked(api.fetchChiefVerdict).mockResolvedValue({
+  it("supports stored latest lookup without verdictId, backend analysts[] array, and HKEX bilingual subtitle (0700.HK Tencent 騰訊)", async () => {
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue({
       ticker: "0700.HK",
       action: "HOLD",
       conviction: 3,
@@ -424,6 +459,10 @@ describe("HouseVerdictInspectDrawer", () => {
     const dialog = await screen.findByRole("dialog", {
       name: /House verdict inspect/i,
     });
+    await waitFor(() => {
+      expect(api.fetchStoredChiefVerdict).toHaveBeenCalledWith("0700.HK", null);
+    });
+    expect(api.fetchChiefVerdict).not.toHaveBeenCalled();
     expect(within(dialog).getByText("0700.HK")).toBeInTheDocument();
     expect(within(dialog).getByText("Tencent 騰訊")).toBeInTheDocument();
 
@@ -443,14 +482,15 @@ describe("HouseVerdictInspectDrawer", () => {
     ).toHaveAttribute("href", "/tickers?ticker=0700.HK");
   });
 
-  it("renders a graceful fallback keeping outcomeContext and Open Decision Desk link when fetchChiefVerdict fails", async () => {
-    vi.mocked(api.fetchChiefVerdict).mockRejectedValue(
-      new Error("No analyst signal cards for 'MSFT' yet."),
+  it("renders a graceful fallback keeping outcomeContext and Open Decision Desk link when fetchStoredChiefVerdict fails", async () => {
+    vi.mocked(api.fetchStoredChiefVerdict).mockRejectedValue(
+      new Error("No stored house verdict found for 'MSFT'."),
     );
 
     renderWithProviders(
       <HouseVerdictInspectDrawer
         ticker="MSFT"
+        verdictId={77}
         onClose={vi.fn()}
         outcomeContext={{
           label: "MISS",
@@ -468,6 +508,10 @@ describe("HouseVerdictInspectDrawer", () => {
     const dialog = await screen.findByRole("dialog", {
       name: /House verdict inspect/i,
     });
+    await waitFor(() => {
+      expect(api.fetchStoredChiefVerdict).toHaveBeenCalledWith("MSFT", 77);
+    });
+    expect(api.fetchChiefVerdict).not.toHaveBeenCalled();
     const fallback = await within(dialog).findByTestId("house-verdict-fallback");
     expect(fallback).toHaveTextContent("No latest House Verdict available for MSFT");
     expect(
@@ -487,10 +531,12 @@ describe("HouseVerdictInspectDrawer", () => {
 // ── 2. PerformancePage House Call Inspect Integration ────────────────────────
 
 describe("PerformancePage House call Inspect button", () => {
-  it("renders Inspect button on source: 'house' rows (distinct from specialist rows) and opens HouseVerdictInspectDrawer inline without clearing active cross-filters", async () => {
+  it("renders Inspect button on source: 'house' rows (distinct from specialist rows) and opens HouseVerdictInspectDrawer bound to call.verdict_id without clearing active cross-filters", async () => {
     mockedPathname = "/performance";
     vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
-    vi.mocked(api.fetchChiefVerdict).mockResolvedValue(makeChiefVerdict());
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict(),
+    );
 
     renderWithProviders(<PerformancePage />);
 
@@ -519,13 +565,14 @@ describe("PerformancePage House call Inspect button", () => {
     // Click Inspect on the House call row
     fireEvent.click(houseBtn);
 
-    // HouseVerdictInspectDrawer opens inline with NVDA verdict & HIT +4.30% outcome
+    // HouseVerdictInspectDrawer opens inline bound to verdict_id 201 & HIT +4.30% outcome
     const dialog = await screen.findByRole("dialog", {
       name: /House verdict inspect/i,
     });
     await waitFor(() => {
-      expect(api.fetchChiefVerdict).toHaveBeenCalledWith("NVDA");
+      expect(api.fetchStoredChiefVerdict).toHaveBeenCalledWith("NVDA", 201);
     });
+    expect(api.fetchChiefVerdict).not.toHaveBeenCalled();
     expect(
       await within(dialog).findByTestId("house-verdict-action-pill"),
     ).toHaveTextContent("BUY");
@@ -555,7 +602,7 @@ describe("PerformancePage House call Inspect button", () => {
 // ── 3. AccuracyPage House Call Track Record Inspect Integration ──────────────
 
 describe("AccuracyPage House Call Inspect button", () => {
-  it("opens HouseVerdictInspectDrawer inline from a House Call track record row", async () => {
+  it("opens HouseVerdictInspectDrawer bound to record.id inline from a House Call track record row", async () => {
     mockedPathname = "/accuracy";
     const stats: AccuracyStats = {
       total: 0,
@@ -613,7 +660,9 @@ describe("AccuracyPage House Call Inspect button", () => {
       page_size: 50,
     });
     vi.mocked(api.fetchAblation).mockResolvedValue({});
-    vi.mocked(api.fetchChiefVerdict).mockResolvedValue(makeChiefVerdict());
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict(),
+    );
 
     renderWithProviders(<AccuracyPage />);
 
@@ -626,8 +675,9 @@ describe("AccuracyPage House Call Inspect button", () => {
       name: /House verdict inspect/i,
     });
     await waitFor(() => {
-      expect(api.fetchChiefVerdict).toHaveBeenCalledWith("NVDA");
+      expect(api.fetchStoredChiefVerdict).toHaveBeenCalledWith("NVDA", 901);
     });
+    expect(api.fetchChiefVerdict).not.toHaveBeenCalled();
     expect(
       await within(dialog).findByTestId("house-verdict-outcome-ribbon"),
     ).toHaveTextContent("HIT +4.30%");

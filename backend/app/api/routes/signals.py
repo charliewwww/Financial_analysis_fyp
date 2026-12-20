@@ -338,6 +338,53 @@ async def get_chief_verdict(ticker: str, db: DB, user: CurrentUser) -> ChiefVerd
 
 
 @router.get(
+    "/verdicts/stored/latest/{ticker}",
+    response_model=ChiefVerdictResponse,
+    summary="Read-only latest stored Chief Strategist house verdict for a ticker",
+    description=(
+        "Returns the newest persisted Chief Strategist house verdict for the given "
+        "ticker without invoking an LLM or writing to the database."
+    ),
+)
+async def get_latest_stored_chief_verdict(
+    ticker: str, db: DB, user: CurrentUser
+) -> ChiefVerdictResponse:
+    symbol = ticker.strip().upper()
+    verdict = await verdict_repo.latest_response_for_ticker(
+        db, symbol, user_email=user
+    )
+    if verdict is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No stored house verdict found for '{symbol}'.",
+        )
+    return verdict
+
+
+@router.get(
+    "/verdicts/stored/{verdict_id}",
+    response_model=ChiefVerdictResponse,
+    summary="Read-only stored Chief Strategist house verdict by ID",
+    description=(
+        "Returns a specific persisted Chief Strategist house verdict snapshot by ID "
+        "without invoking an LLM or writing to the database."
+    ),
+)
+async def get_stored_chief_verdict(
+    verdict_id: int, db: DB, user: CurrentUser
+) -> ChiefVerdictResponse:
+    verdict = await verdict_repo.get_response_by_id(
+        db, verdict_id, user_email=user
+    )
+    if verdict is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Stored house verdict {verdict_id} not found.",
+        )
+    return verdict
+
+
+@router.get(
     "/verdicts/accuracy",
     response_model=ChiefVerdictAccuracy,
     summary="Chief Strategist 'House Call' track record",

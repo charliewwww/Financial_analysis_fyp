@@ -159,13 +159,10 @@ function useIsClient(): boolean {
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
   const tag = target.tagName;
-  return (
-    tag === "INPUT" ||
-    tag === "TEXTAREA" ||
-    tag === "SELECT" ||
-    target.isContentEditable
-  );
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return Boolean(target.closest('[contenteditable="true"], [contenteditable=""]'));
 }
 
 async function fetchAgentsSafely(): Promise<AgentSummary[]> {
@@ -280,10 +277,14 @@ function SignalRow({
   card,
   deskSplit,
   onQuickInspect,
+  keyboardFocused = false,
+  rowRef,
 }: {
   card: SignalCard;
   deskSplit?: DeskSplit;
   onQuickInspect?: (card: SignalCard) => void;
+  keyboardFocused?: boolean;
+  rowRef?: (el: HTMLElement | null) => void;
 }) {
   const Icon = SIGNAL_ICON[card.signal] ?? Minus;
   const stripeColor = SIGNAL_STRIPE_COLOR[card.signal] ?? "var(--al-amber-bold)";
@@ -296,9 +297,19 @@ function SignalRow({
 
   return (
     <Link
+      ref={rowRef}
       href={`/signals/${card.id}`}
-      className="al-row-interactive group relative flex items-center gap-3 overflow-hidden rounded-xl border bg-[var(--al-surface-card)] px-3.5 py-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-      style={{ borderColor: "var(--al-outline)" }}
+      data-keyboard-focused={keyboardFocused ? "true" : undefined}
+      className={cn(
+        "al-row-interactive group relative flex items-center gap-3 overflow-hidden rounded-xl border bg-[var(--al-surface-card)] px-3.5 py-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        keyboardFocused &&
+          "ring-2 ring-[var(--al-gold)]/75 shadow-[var(--al-shadow-hover)]",
+      )}
+      style={{
+        borderColor: keyboardFocused
+          ? "color-mix(in srgb, var(--al-gold) 60%, var(--al-outline))"
+          : "var(--al-outline)",
+      }}
     >
       {/* Semantic directional hairline */}
       <span
@@ -865,6 +876,8 @@ export default function SignalsPage() {
   const [signal, setSignal] = useState<DirectionFilter>("");
   const [sortBy, setSortBy] = useState<SortMode>("newest");
   const [inspectedCardId, setInspectedCardId] = useState<number | null>(null);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const cardNodeRefs = useRef<Map<number, HTMLElement>>(new Map());
   const [pageState, setPageState] = useState<{ market: MarketId; page: number }>({
     market,
     page: 1,
@@ -1021,6 +1034,27 @@ export default function SignalsPage() {
 
   const inspectedCard = inspectedIndex >= 0 ? sortedItems[inspectedIndex] : null;
 
+  const clampedFocusedIndex =
+    focusedIndex == null || sortedItems.length === 0
+      ? null
+      : Math.min(Math.max(focusedIndex, 0), sortedItems.length - 1);
+
+  const setCardNodeRef = useCallback((cardId: number, el: HTMLElement | null) => {
+    if (el) {
+      cardNodeRefs.current.set(cardId, el);
+    } else {
+      cardNodeRefs.current.delete(cardId);
+    }
+  }, []);
+
+  const scrollCardIntoView = useCallback((cardId: number | undefined) => {
+    if (cardId == null) return;
+    const el = cardNodeRefs.current.get(cardId);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, []);
+
   const handleQuickInspect = useCallback((card: SignalCard) => {
     setInspectedCardId(card.id);
   }, []);
@@ -1036,10 +1070,68 @@ export default function SignalsPage() {
       const nextCard = sortedItems[nextIdx];
       if (nextCard) {
         setInspectedCardId(nextCard.id);
+        setFocusedIndex((prev) => (prev != null ? nextIdx : prev));
       }
     },
     [inspectedIndex, sortedItems],
   );
+
+  // Keyboard-first analyst triage (J / K to navigate cards, I to quick-inspect, Escape to clear).
+  useEffect(() => {
+    if (inspectedCard != null) return;
+
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) {
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (clampedFocusedIndex != null) {
+          e.preventDefault();
+          setFocusedIndex(null);
+        }
+        return;
+      }
+
+      if (sortedItems.length === 0) return;
+
+      const key = e.key.toLowerCase();
+      if (key === "j") {
+        e.preventDefault();
+        const nextIndex =
+          clampedFocusedIndex == null
+            ? 0
+            : Math.min(clampedFocusedIndex + 1, sortedItems.length - 1);
+        setFocusedIndex(nextIndex);
+        scrollCardIntoView(sortedItems[nextIndex]?.id);
+      } else if (key === "k") {
+        e.preventDefault();
+        const prevIndex =
+          clampedFocusedIndex == null
+            ? 0
+            : Math.max(clampedFocusedIndex - 1, 0);
+        setFocusedIndex(prevIndex);
+        scrollCardIntoView(sortedItems[prevIndex]?.id);
+      } else if (key === "i") {
+        e.preventDefault();
+        const targetIndex = clampedFocusedIndex ?? 0;
+        const targetCard = sortedItems[targetIndex];
+        if (targetCard) {
+          if (clampedFocusedIndex == null) {
+            setFocusedIndex(0);
+          }
+          setInspectedCardId(targetCard.id);
+        }
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [inspectedCard, clampedFocusedIndex, sortedItems, scrollCardIntoView]);
 
   return (
     <div className="space-y-5">
@@ -1394,6 +1486,17 @@ export default function SignalsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-[var(--al-on-surface-muted)]">
+            <span
+              data-testid="signals-keyboard-hint"
+              title="Keyboard triage: J/K to move between cards, I to quick inspect, Esc to clear"
+              className="hidden items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] lg:inline-flex"
+            >
+              <kbd className="font-mono text-[10px] font-bold text-[var(--al-gold)]">J/K</kbd>{" "}
+              <span>move</span>{" "}
+              <span aria-hidden="true">·</span>{" "}
+              <kbd className="font-mono text-[10px] font-bold text-[var(--al-gold)]">I</kbd>{" "}
+              <span>inspect</span>
+            </span>
             <span>
               {MARKET_LABELS[market].short} · {data?.total ?? "—"} cards · {activeFilter} · page{" "}
               {page}/{totalPages}
@@ -1434,12 +1537,14 @@ export default function SignalsPage() {
             ? Array.from({ length: 8 }).map((_, i) => (
                 <Skeleton key={i} className="h-12 w-full rounded-xl" />
               ))
-            : sortedItems.map((card) => (
+            : sortedItems.map((card, idx) => (
                 <SignalRow
                   key={card.id}
                   card={card}
                   deskSplit={deskSplitByTicker.get(card.ticker.trim().toUpperCase())}
                   onQuickInspect={handleQuickInspect}
+                  keyboardFocused={clampedFocusedIndex === idx}
+                  rowRef={(el) => setCardNodeRef(card.id, el)}
                 />
               ))}
         </div>
@@ -1447,14 +1552,27 @@ export default function SignalsPage() {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {isLoading
             ? Array.from({ length: 6 }).map((_, i) => <CardSkeleton key={i} />)
-            : sortedItems.map((card) => (
-                <SignalCardItem
-                  key={card.id}
-                  card={card}
-                  deskSplit={deskSplitByTicker.get(card.ticker.trim().toUpperCase())}
-                  onQuickInspect={handleQuickInspect}
-                />
-              ))}
+            : sortedItems.map((card, idx) => {
+                const isKeyboardFocused = clampedFocusedIndex === idx;
+                return (
+                  <div
+                    key={card.id}
+                    ref={(el) => setCardNodeRef(card.id, el)}
+                    data-keyboard-focused={isKeyboardFocused ? "true" : undefined}
+                    className={cn(
+                      "h-full rounded-xl transition-shadow duration-150 [&>a]:h-full",
+                      isKeyboardFocused &&
+                        "ring-2 ring-[var(--al-gold)]/75 shadow-[var(--al-shadow-hover)]",
+                    )}
+                  >
+                    <SignalCardItem
+                      card={card}
+                      deskSplit={deskSplitByTicker.get(card.ticker.trim().toUpperCase())}
+                      onQuickInspect={handleQuickInspect}
+                    />
+                  </div>
+                );
+              })}
         </div>
       )}
 

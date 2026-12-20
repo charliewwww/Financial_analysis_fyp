@@ -9,6 +9,8 @@ Operations:
     create(db, values)                       → int   (new verdict id)
     list_recent(db, user_email, limit)       → list[ChiefVerdictRecord]
     latest_for_ticker(db, ticker, email)     → ChiefVerdictRecord | None
+    get_response_by_id(db, id, email)        → ChiefVerdictResponse | None
+    latest_response_for_ticker(db, t, email) → ChiefVerdictResponse | None
     list_unchecked(db)                       → list[dict]  (weekly job)
     update_actual_price(db, id, price)       → None
     get_accuracy(db, user_email)             → ChiefVerdictAccuracy
@@ -16,14 +18,20 @@ Operations:
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.db.tables import chief_verdicts
-from app.schemas.analysis import ChiefVerdictAccuracy, ChiefVerdictRecord
+from app.schemas.analysis import (
+    ChiefVerdictAccuracy,
+    ChiefVerdictAnalystView,
+    ChiefVerdictRecord,
+    ChiefVerdictResponse,
+)
 from app.services.horizon import is_correct, neutral_band
 
 
@@ -53,6 +61,128 @@ def _iso(value: Any) -> str | None:
     if hasattr(value, "isoformat"):
         return value.isoformat()
     return str(value)
+
+
+def _loads_json(value: Any) -> Any:
+    if isinstance(value, (dict, list)):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        return None
+
+
+def _normalize_action(value: Any) -> Literal["BUY", "SELL", "HOLD", "NO_EDGE"]:
+    text = str(value or "HOLD").strip().upper()
+    if text in {"BUY", "SELL", "HOLD", "NO_EDGE"}:
+        return text  # type: ignore[return-value]
+    if text in {"LONG", "ADD", "BULLISH"}:
+        return "BUY"
+    if text in {"SHORT", "TRIM", "AVOID", "BEARISH"}:
+        return "SELL"
+    if text in {"PASS", "ABSTAIN", "INSUFFICIENT", "NO EDGE"}:
+        return "NO_EDGE"
+    return "HOLD"
+
+
+def _clamp_conviction(value: Any, *, default: int = 3) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        n = int(round(float(value)))
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(5, n))
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:
+        return None
+    return number
+
+
+def _row_to_verdict_response(r: Any) -> ChiefVerdictResponse:
+    """Hydrate a persisted chief_verdicts row into a read-only ChiefVerdictResponse."""
+    d = dict(r)
+    action = _normalize_action(d.get("action"))
+    default_conviction = 1 if action == "NO_EDGE" else 3
+    conviction = _clamp_conviction(d.get("conviction"), default=default_conviction)
+
+    raw_agreement = str(d.get("agreement") or "mixed").strip().lower()
+    agreement: Literal["aligned", "mixed", "split"] = (
+        raw_agreement  # type: ignore[assignment]
+        if raw_agreement in {"aligned", "mixed", "split"}
+        else "mixed"
+    )
+
+    raw_horizon_days = d.get("horizon_days")
+    try:
+        horizon_days = int(raw_horizon_days) if raw_horizon_days is not None else 5
+        if horizon_days <= 0:
+            horizon_days = 5
+    except (TypeError, ValueError):
+        horizon_days = 5
+
+    raw_snapshot = _loads_json(d.get("analyst_snapshot"))
+    analysts: list[ChiefVerdictAnalystView] = []
+    if isinstance(raw_snapshot, list):
+        for item in raw_snapshot:
+            if not isinstance(item, dict):
+                continue
+            raw_agent_id = item.get("agent_id")
+            agent_id: int | None = None
+            if raw_agent_id is not None and not isinstance(raw_agent_id, bool):
+                try:
+                    agent_id = int(raw_agent_id)
+                except (TypeError, ValueError):
+                    agent_id = None
+            agent_name = (
+                str(item.get("agent_name") or item.get("name") or "").strip()
+                or "Analyst"
+            )
+            signal = (
+                str(item.get("signal") or item.get("stance") or "").strip().upper()
+                or "NEUTRAL"
+            )
+            analysts.append(
+                ChiefVerdictAnalystView(
+                    agent_id=agent_id,
+                    agent_name=agent_name,
+                    signal=signal,
+                    conviction=_clamp_conviction(item.get("conviction"), default=3),
+                    one_line=str(item.get("one_line") or ""),
+                )
+            )
+
+    raw_horizons = _loads_json(d.get("horizons"))
+    horizons = raw_horizons if isinstance(raw_horizons, dict) else {}
+
+    return ChiefVerdictResponse(
+        ticker=str(d.get("ticker") or "").strip().upper(),
+        action=action,
+        probability_up=_optional_float(d.get("probability_up")),
+        expected_move_pct=_optional_float(d.get("expected_move_pct")),
+        horizon_days=horizon_days,
+        target_price=_optional_float(d.get("target_price")),
+        stop_price=_optional_float(d.get("stop_price")),
+        conviction=conviction,
+        deciding_reason=str(d.get("deciding_reason") or ""),
+        summary=str(d.get("summary") or ""),
+        agreement=agreement,
+        dissent=str(d.get("dissent") or ""),
+        risk_assessment=str(d.get("risk_assessment") or ""),
+        analysts=analysts,
+        generated_at=_iso(d.get("created_at")) or "",
+        horizons=horizons,
+    )
 
 
 def _row_to_record(r: Any) -> ChiefVerdictRecord:
@@ -222,6 +352,39 @@ async def latest_for_ticker(
         query = query.where(scope)
     row = (await db.execute(query)).mappings().first()
     return _row_to_record(row) if row else None
+
+
+async def get_response_by_id(
+    db: AsyncConnection,
+    verdict_id: int,
+    user_email: str | None = None,
+) -> ChiefVerdictResponse | None:
+    """Read-only lookup of a stored Chief Strategist verdict by ID (user-scoped)."""
+    query = select(chief_verdicts).where(chief_verdicts.c.id == verdict_id)
+    scope = _user_scope(user_email)
+    if scope is not None:
+        query = query.where(scope)
+    row = (await db.execute(query)).mappings().first()
+    return _row_to_verdict_response(row) if row else None
+
+
+async def latest_response_for_ticker(
+    db: AsyncConnection,
+    ticker: str,
+    user_email: str | None = None,
+) -> ChiefVerdictResponse | None:
+    """Read-only lookup of the newest stored Chief Strategist verdict for a ticker."""
+    query = (
+        select(chief_verdicts)
+        .where(chief_verdicts.c.ticker == ticker.strip().upper())
+        .order_by(chief_verdicts.c.created_at.desc(), chief_verdicts.c.id.desc())
+        .limit(1)
+    )
+    scope = _user_scope(user_email)
+    if scope is not None:
+        query = query.where(scope)
+    row = (await db.execute(query)).mappings().first()
+    return _row_to_verdict_response(row) if row else None
 
 
 async def list_unchecked(db: AsyncConnection) -> list[dict]:

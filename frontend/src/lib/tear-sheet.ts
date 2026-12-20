@@ -1,8 +1,20 @@
 import { stripCitationTags } from "@/lib/citations";
-import { extractThesis } from "@/lib/parse-analysis";
+import { confidenceToTen, formatScore } from "@/lib/format";
+import {
+  extractSignals,
+  extractThesis,
+  splitNamedSections,
+} from "@/lib/parse-analysis";
 import { extractPriceLevels, type ExtractedPriceLevels } from "@/lib/price-levels";
 import { friendlyValidationStatus } from "@/components/primitives";
-import type { ChiefVerdict, HorizonCall, HorizonMap, SignalCard } from "@/types/api";
+import type { RichSource } from "@/components/CitationDrawer";
+import type {
+  ChiefVerdict,
+  HorizonCall,
+  HorizonMap,
+  ReportDetail,
+  SignalCard,
+} from "@/types/api";
 
 export interface TearSheetOptions {
   agentName?: string | null;
@@ -49,6 +61,36 @@ const HORIZON_ROWS: Array<{
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function isHkSectorId(sectorId: string | null | undefined): boolean {
+  const norm = asText(sectorId).toLowerCase();
+  return norm.startsWith("hk_") || norm.startsWith("hk-");
+}
+
+function cleanMarkdownSectionCitations(text: string): string {
+  if (!text) return "";
+  return text
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/[ \t]*\[SOURCE:\s*[^\]]+\]/gi, "")
+        .replace(/[ \t]+([.,;:!?])/g, "$1")
+        .replace(/[ \t]{2,}/g, " ")
+        .trimEnd(),
+    )
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 function collapseWhitespace(text: string): string {
@@ -348,6 +390,125 @@ export function tearSheetFilename(card: Pick<SignalCard, "ticker" | "id">): stri
 export function deskTearSheetFilename(ticker: string): string {
   const slug = slugifyTicker(ticker, "DESK");
   return `${slug}-decision-desk-brief.md`;
+}
+
+function slugifySector(value: string | null | undefined): string {
+  return asText(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * Generate a safe, filesystem-friendly Markdown filename for a sector synthesis report.
+ * Examples:
+ * - { sector_id: "hk_china_tech", sector_name: "HK China Tech", id: 3 } -> "hk-china-tech-report-3.md"
+ * - { sector_id: "ai_semiconductors", sector_name: "AI & Semiconductors", id: 1 } -> "ai-semiconductors-report-1.md"
+ */
+export function reportTearSheetFilename(
+  report: Pick<ReportDetail, "sector_id" | "sector_name" | "id">,
+): string {
+  const slug =
+    slugifySector(report.sector_id) || slugifySector(report.sector_name) || "sector";
+  const safeId = Number.isFinite(report.id) ? Math.trunc(report.id) : 0;
+  return `${slug}-report-${safeId}.md`;
+}
+
+/**
+ * Merge a report's filings_snapshot and news_snapshot into ordered RichSource items
+ * matching inline [1]..[N] citations and the CitationDrawer provenance list.
+ */
+export function buildReportRichSources(report: ReportDetail): RichSource[] {
+  const out: RichSource[] = [];
+  const seen = new Set<string>();
+  const hkSector = isHkSectorId(report.sector_id);
+
+  for (const [idx, filing] of (report.filings_snapshot ?? []).entries()) {
+    const url = asText(filing.url) || asText(filing.link) || asText(filing.filing_url);
+    const ticker = asText(filing.ticker) || asText(filing.symbol);
+    const form = asText(filing.form_type) || asText(filing.form);
+    const fallbackTitle = [ticker, form].filter(Boolean).join(" ") || `Filing ${idx + 1}`;
+    const title = asText(filing.title) || fallbackTitle;
+    const key = `filing|${url}|${title}`.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const excerpt =
+      asText(filing.quote) ||
+      asText(filing.summary) ||
+      asText(filing.excerpt) ||
+      asText(filing.text);
+
+    const isHkFiling =
+      hkSector ||
+      ticker.toUpperCase().endsWith(".HK") ||
+      url.toLowerCase().includes("hkex");
+
+    out.push({
+      id: asText(filing.id) || `filing-${idx + 1}`,
+      url,
+      title,
+      domain:
+        asText(filing.domain) ||
+        asText(filing.source) ||
+        (isHkFiling ? "hkexnews.hk" : "sec.gov"),
+      summary: excerpt,
+      quote: excerpt || null,
+      source_type:
+        asText(filing.source_type) || (isHkFiling ? "hkex_filing" : "sec_filing"),
+      section_path: asText(filing.section_path) || asText(filing.section) || null,
+      page_number: asFiniteNumber(filing.page_number),
+      retrieval_method: asText(filing.retrieval_method) || "page_index",
+      published:
+        asText(filing.published) ||
+        asText(filing.filing_date) ||
+        asText(filing.date) ||
+        null,
+      verified: filing.verified !== false,
+    });
+  }
+
+  for (const [idx, article] of (report.news_snapshot ?? []).entries()) {
+    const url = asText(article.url) || asText(article.link);
+    const title =
+      asText(article.title) ||
+      asText(article.headline) ||
+      asText(article.source) ||
+      `Article ${idx + 1}`;
+    const key = `news|${url}|${title}`.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const excerpt =
+      asText(article.quote) ||
+      asText(article.condensed_summary) ||
+      asText(article.summary) ||
+      asText(article.raw_summary);
+
+    out.push({
+      id: asText(article.id) || `news-${idx + 1}`,
+      url,
+      title,
+      domain:
+        asText(article.domain) ||
+        asText(article.source) ||
+        asText(article.publisher),
+      summary: excerpt,
+      quote: excerpt || null,
+      source_type: asText(article.source_type) || "web_news",
+      section_path: asText(article.section_path) || null,
+      page_number: asFiniteNumber(article.page_number),
+      retrieval_method: asText(article.retrieval_method) || "hybrid_rrf",
+      published:
+        asText(article.published) ||
+        asText(article.published_at) ||
+        asText(article.date) ||
+        null,
+      verified: article.verified !== false,
+    });
+  }
+
+  return out;
 }
 
 /**
@@ -903,6 +1064,265 @@ export function buildDeskTearSheetMarkdown(input: DeskTearSheetInput): string {
   lines.push("");
 
   // 9. Footer disclaimer
+  lines.push(
+    "> Not financial advice. Generated by MarketPulse for research & educational use.",
+  );
+
+  return lines.join("\n");
+}
+
+interface ReportPriceEntry {
+  price: number | null;
+  targetPrice: number | null;
+  change1wPct: number | null;
+  currency: "USD" | "HKD";
+}
+
+function buildReportPriceMap(
+  report: ReportDetail,
+  hkSector: boolean,
+): Map<string, ReportPriceEntry> {
+  const map = new Map<string, ReportPriceEntry>();
+  for (const row of report.prices_snapshot ?? []) {
+    const ticker = (asText(row.ticker) || asText(row.symbol)).toUpperCase();
+    if (!ticker) continue;
+    const price =
+      asFiniteNumber(row.price) ??
+      asFiniteNumber(row.current_price) ??
+      asFiniteNumber(row.close) ??
+      asFiniteNumber(row.last);
+    const targetPrice =
+      asFiniteNumber(row.target_price) ?? asFiniteNumber(row.price_target);
+    const change1wPct =
+      asFiniteNumber(row.change_1w_pct) ?? asFiniteNumber(row.change_1w);
+    const rawCurrency = asText(row.currency).toUpperCase();
+    const currency: "USD" | "HKD" =
+      rawCurrency === "HKD" || ticker.endsWith(".HK") || hkSector ? "HKD" : "USD";
+    map.set(ticker, { price, targetPrice, change1wPct, currency });
+  }
+  return map;
+}
+
+/**
+ * Build an institutional Sector Synthesis Report brief in Markdown from a ReportDetail.
+ * Pure & deterministic: performs no network I/O and invents no figures.
+ */
+export function buildReportTearSheetMarkdown(
+  report: ReportDetail,
+  richSources?: RichSource[],
+): string {
+  const rawReportText =
+    asText(report.analysis) ||
+    asText((report as ReportDetail & { report_text?: unknown }).report_text);
+  const sectorName =
+    asText(report.sector_name) || asText(report.sector_id) || "Sector";
+  const hkSector = isHkSectorId(report.sector_id);
+
+  const lines: string[] = [];
+
+  // 1. Title
+  lines.push(`# ${sectorName} — Sector Synthesis Report`);
+  lines.push("");
+
+  // 2. Metadata line
+  const score = confidenceToTen(report.confidence_score);
+  const confidenceStr = score != null ? `${formatScore(score)}/10` : "—";
+  const newsCount =
+    typeof report.news_used === "number" &&
+    Number.isFinite(report.news_used) &&
+    report.news_used > 0
+      ? Math.round(report.news_used)
+      : (report.news_snapshot?.length ?? 0);
+
+  const metaParts: string[] = [
+    `**Confidence:** ${confidenceStr}`,
+    `**Validation:** ${formatValidationLabel(report.validation_status)}`,
+    `**News Analyzed:** ${newsCount}`,
+    `**Date:** ${formatUtcTimestamp(report.created_at)}`,
+    `**Report ID:** #${report.id}`,
+  ];
+  lines.push(metaParts.join(" · "));
+  lines.push("");
+
+  // 3. Executive Thesis
+  const thesis = stripCitationTags(extractThesis(rawReportText));
+  lines.push("## Executive Thesis");
+  lines.push("");
+  lines.push(thesis || "_No executive thesis stated._");
+  lines.push("");
+
+  // 4. Named Analytical Sections (with [SOURCE: ...] stripped cleanly)
+  const namedSections = splitNamedSections(rawReportText);
+  if (namedSections.length > 0) {
+    for (const section of namedSections) {
+      const cleanedContent = cleanMarkdownSectionCitations(section.content);
+      if (!cleanedContent) continue;
+      lines.push(`## ${collapseWhitespace(section.heading)}`);
+      lines.push("");
+      lines.push(cleanedContent);
+      lines.push("");
+    }
+  } else if (rawReportText && !thesis) {
+    const cleanedBody = cleanMarkdownSectionCitations(rawReportText);
+    if (cleanedBody) {
+      lines.push("## Analysis");
+      lines.push("");
+      lines.push(cleanedBody);
+      lines.push("");
+    }
+  }
+
+  // 5. Directional Calls & Price Targets
+  const priceMap = buildReportPriceMap(report, hkSector);
+  const extractedSignals = extractSignals(rawReportText);
+  const signalMap = new Map(
+    extractedSignals.map((sig) => [sig.ticker.toUpperCase(), sig]),
+  );
+
+  const directionalRows: Array<{
+    ticker: string;
+    direction: string;
+    price: string;
+    expectedMove: string;
+    rationale: string;
+  }> = [];
+
+  if ((report.predictions ?? []).length > 0) {
+    for (const pred of report.predictions) {
+      const ticker = asText(pred.ticker).toUpperCase() || "—";
+      const snap = priceMap.get(ticker);
+      const sig = signalMap.get(ticker);
+      const currency: "USD" | "HKD" =
+        snap?.currency === "HKD" || ticker.endsWith(".HK") || hkSector
+          ? "HKD"
+          : "USD";
+      const direction =
+        asText(pred.ai_direction).toUpperCase() || sig?.direction || "NEUTRAL";
+      const spot = pred.price_at_report ?? snap?.price ?? null;
+      let priceCell = "—";
+      if (spot != null && pred.price_1w_later != null) {
+        priceCell = `${formatCurrency(spot, currency)} → ${formatCurrency(pred.price_1w_later, currency)}`;
+      } else if (spot != null) {
+        priceCell = formatCurrency(spot, currency);
+      }
+
+      const moveRaw = stripCitationTags(pred.ai_predicted_change || sig?.move);
+      const expectedMove =
+        moveRaw ||
+        (pred.actual_change_1w != null
+          ? `${formatSignedPct(pred.actual_change_1w)} actual`
+          : "—");
+
+      const reasoning = stripCitationTags(pred.ai_reasoning || sig?.reasoning);
+      const risk = stripCitationTags(pred.ai_risk || sig?.risk);
+      const rationaleParts = [
+        reasoning,
+        risk ? `Risk: ${risk}` : "",
+      ].filter(Boolean);
+
+      directionalRows.push({
+        ticker,
+        direction,
+        price: priceCell,
+        expectedMove,
+        rationale: rationaleParts.join(" ") || "—",
+      });
+    }
+  } else if (extractedSignals.length > 0) {
+    for (const sig of extractedSignals) {
+      const ticker = sig.ticker.toUpperCase();
+      const snap = priceMap.get(ticker);
+      const currency: "USD" | "HKD" =
+        snap?.currency === "HKD" || ticker.endsWith(".HK") || hkSector
+          ? "HKD"
+          : "USD";
+      const priceCell =
+        snap?.price != null ? formatCurrency(snap.price, currency) : "—";
+      const expectedMove = stripCitationTags(sig.move) || "—";
+      const reasoning = stripCitationTags(sig.reasoning);
+      const risk = stripCitationTags(sig.risk);
+      const rationaleParts = [
+        reasoning,
+        risk ? `Risk: ${risk}` : "",
+      ].filter(Boolean);
+
+      directionalRows.push({
+        ticker,
+        direction: sig.direction,
+        price: priceCell,
+        expectedMove,
+        rationale: rationaleParts.join(" ") || "—",
+      });
+    }
+  } else if (priceMap.size > 0) {
+    for (const [ticker, snap] of priceMap.entries()) {
+      const priceCell =
+        snap.price != null ? formatCurrency(snap.price, snap.currency) : "—";
+      const expectedMove =
+        snap.targetPrice != null
+          ? `Target ${formatCurrency(snap.targetPrice, snap.currency)}`
+          : snap.change1wPct != null
+            ? `${formatSignedPct(snap.change1wPct)} (1w)`
+            : "—";
+
+      directionalRows.push({
+        ticker,
+        direction: "—",
+        price: priceCell,
+        expectedMove,
+        rationale: "Price snapshot",
+      });
+    }
+  }
+
+  lines.push("## Directional Calls & Price Targets");
+  lines.push("");
+  if (directionalRows.length > 0) {
+    lines.push("| Ticker | Direction | Price | Expected Move | Rationale |");
+    lines.push("| --- | --- | --- | --- | --- |");
+    for (const row of directionalRows) {
+      lines.push(
+        `| ${escapeTableCell(row.ticker)} | ${escapeTableCell(row.direction)} | ${escapeTableCell(row.price)} | ${escapeTableCell(row.expectedMove)} | ${escapeTableCell(row.rationale)} |`,
+      );
+    }
+  } else {
+    lines.push("_No directional calls or price targets recorded._");
+  }
+  lines.push("");
+
+  // 6. Grounded Citations & Provenance
+  const resolvedSources =
+    richSources && richSources.length > 0
+      ? richSources
+      : buildReportRichSources(report);
+  const citationItems: TearSheetSourceItem[] = resolvedSources.map((src, idx) => {
+    const title = asText(src.title) || asText(src.domain) || `Source ${idx + 1}`;
+    const quoteRaw = asText(src.quote) || asText(src.summary);
+    return {
+      title,
+      domain: asText(src.domain),
+      url: asText(src.url),
+      sectionPath: asText(src.section_path) || null,
+      pageNumber:
+        typeof src.page_number === "number" && Number.isFinite(src.page_number)
+          ? src.page_number
+          : null,
+      quote: quoteRaw ? collapseWhitespace(quoteRaw) : null,
+    };
+  });
+
+  lines.push("## Grounded Citations & Provenance");
+  lines.push("");
+  if (citationItems.length > 0) {
+    citationItems.forEach((src, idx) => {
+      lines.push(formatSourceLine(src, idx));
+    });
+  } else {
+    lines.push("_No grounded citations attached._");
+  }
+  lines.push("");
+
+  // 7. Disclaimer footer
   lines.push(
     "> Not financial advice. Generated by MarketPulse for research & educational use.",
   );

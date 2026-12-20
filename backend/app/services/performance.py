@@ -371,6 +371,9 @@ def _equity_curve(house_calls: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _public_call(call: dict[str, Any]) -> dict[str, Any]:
+    verdict_id = call.get("verdict_id")
+    if verdict_id is None and call.get("source") == "house":
+        verdict_id = call.get("id")
     return {
         "id": call.get("id"),
         "source": call.get("source"),
@@ -383,6 +386,7 @@ def _public_call(call: dict[str, Any]) -> dict[str, Any]:
         "correct": call.get("correct"),
         "created_at": call.get("created_at"),
         "signal_card_id": call.get("signal_card_id"),
+        "verdict_id": verdict_id,
         "market": call.get("market"),
     }
 
@@ -472,6 +476,7 @@ async def build_performance(
             "correct": _truthy(row["prediction_correct"]),
             "created_at": created,
             "signal_card_id": row["signal_card_id"],
+            "verdict_id": None,
             "signal_type": row["signal_type"],
             "validation_status": row["validation_score"],
             "confidence": row["confidence"],
@@ -499,6 +504,7 @@ async def build_performance(
                 scored = days == scored_days
                 calls.append({
                     "id": int(row["id"]),
+                    "verdict_id": int(row["id"]),
                     "source": "house",
                     "ticker": str(row["ticker"] or "").upper(),
                     "agent_id": None,
@@ -526,6 +532,7 @@ async def build_performance(
             continue
         calls.append({
             "id": int(row["id"]),
+            "verdict_id": int(row["id"]),
             "source": "house",
             "ticker": str(row["ticker"] or "").upper(),
             "agent_id": None,

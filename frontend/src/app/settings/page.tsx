@@ -622,16 +622,14 @@ export default function SettingsPage() {
                 : creds.baseUrl.trim() === preset.baseUrl &&
                   creds.model.trim() === preset.model;
               const presetCost = estimatePresetCost(preset);
+              const isActiveGoldBadge = isActive && presetCost.kind !== "local";
               const badgeStyle =
                 presetCost.kind === "local"
                   ? isActive
                     ? { background: "#064e3b", color: "#d1fae5" }
                     : { background: "var(--al-green-bg)", color: "var(--al-green-fg)" }
                   : isActive
-                    ? {
-                        background: "color-mix(in srgb, var(--al-gold-on) 18%, transparent)",
-                        color: "var(--al-gold-on)",
-                      }
+                    ? undefined
                     : presetCost.kind === "managed"
                       ? { background: "var(--al-gold-container)", color: "var(--al-gold)" }
                       : { background: "var(--al-gray-bg)", color: "var(--al-on-surface)" };
@@ -646,7 +644,11 @@ export default function SettingsPage() {
                 >
                   <span className="min-w-0 break-words font-semibold">{preset.label}</span>
                   <span
-                    className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums"
+                    className={
+                      isActiveGoldBadge
+                        ? "shrink-0 rounded-full border border-black/15 bg-black/20 px-2 py-0.5 text-[11px] font-bold text-[var(--al-gold-on)] tabular-nums dark:bg-black/15"
+                        : "shrink-0 rounded-full border border-transparent px-2 py-0.5 text-[11px] font-bold tabular-nums"
+                    }
                     style={badgeStyle}
                   >
                     {presetCost.badgeLabel}
