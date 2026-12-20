@@ -20,6 +20,7 @@ import {
   FileText,
   Gavel,
   Lock,
+  MessageSquareText,
   Minus,
   Moon,
   Newspaper,
@@ -59,6 +60,7 @@ import {
 import { BatchProgress, useActiveBatch } from "@/components/BatchProgress";
 import { useOvernight, OVERNIGHT_DEFAULT_CYCLE_DELAY_MS } from "@/components/overnight/OvernightContext";
 import { sortAgents } from "@/lib/agent-catalog";
+import { openEvidenceChat, type OpenEvidenceChatDetail } from "@/lib/chat-events";
 import { isAdminRole } from "@/lib/admin";
 import {
   normalizeSupplyChainRipple,
@@ -1981,6 +1983,35 @@ function sanitizeDeskTriggerText(raw: string | null | undefined): string | null 
   return cleaned;
 }
 
+function compactPromptClause(text: string, maxChars = 140): string {
+  const normalized = stripTrailingSentencePunctuation(text).replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function buildDeskCardChallengePrompt({
+  analystName,
+  signal,
+  ticker,
+  catalyst,
+  invalidation,
+}: {
+  analystName: string;
+  signal: Signal;
+  ticker: string;
+  catalyst: string | null;
+  invalidation: string | null;
+}): string {
+  const cleanAnalyst = analystName.trim() || "Specialist Analyst";
+  if (invalidation) {
+    return `Challenge the ${cleanAnalyst}'s ${signal} call on ${ticker} — what could break this setup (invalidation: ${compactPromptClause(invalidation)})?`;
+  }
+  if (catalyst) {
+    return `Challenge the ${cleanAnalyst}'s ${signal} call on ${ticker} — what could break the catalyst (${compactPromptClause(catalyst)})?`;
+  }
+  return `Challenge the ${cleanAnalyst}'s ${signal} call on ${ticker} — what evidence or risk could break this call?`;
+}
+
 function AgentLane({
   agent,
   card,
@@ -2069,6 +2100,23 @@ function AgentLane({
   const limiters = evidenceScoreLimiters(evaluation);
   const cleanCatalyst = sanitizeDeskTriggerText(card.key_catalyst);
   const cleanRisk = sanitizeDeskTriggerText(card.key_risk);
+  const targetTicker = card.ticker?.trim() || normalizeTicker(ticker);
+
+  const handleAskDesk = () => {
+    if (!targetTicker) return;
+    const detail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: targetTicker,
+      cardId: card.id,
+      prompt: buildDeskCardChallengePrompt({
+        analystName: agent.name,
+        signal: card.signal,
+        ticker: targetTicker,
+        catalyst: cleanCatalyst,
+        invalidation: cleanRisk,
+      }),
+    };
+    openEvidenceChat(detail);
+  };
 
   return (
     <article className={cn("al-glass flex min-h-[260px] min-w-0 flex-col p-5", !enabled && "opacity-55")}>
@@ -2190,23 +2238,42 @@ function AgentLane({
           />
         </div>
         <div
-          className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5"
+          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t pt-2.5"
           style={{ borderColor: "var(--al-outline)" }}
         >
           <span
-            className="font-mono text-[11px] tabular-nums"
+            className="shrink-0 font-mono text-[11px] tabular-nums"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             Card #{card.id}
           </span>
-          <Link
-            href={`/signals/${card.id}`}
-            data-testid={`desk-card-open-${card.id}`}
-            className="inline-flex items-center gap-1 rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-            style={{ color: "var(--al-gold)" }}
-          >
-            <span>Open Full Card →</span>
-          </Link>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2.5 gap-y-1.5">
+            <button
+              type="button"
+              data-testid={`desk-card-ask-${card.id}`}
+              onClick={handleAskDesk}
+              title={`Challenge ${agent.name} on ${targetTicker} in Evidence Chat`}
+              aria-label={`Ask Desk about ${agent.name} ${card.signal.toLowerCase()} card #${card.id} for ${targetTicker}`}
+              className={cn(
+                "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight print:hidden",
+                "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 text-[var(--al-on-surface-muted)]",
+                "transition-[border-color,color,background-color,transform] duration-150 active:scale-[0.98]",
+                "hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-gold-container)]/35 hover:text-[var(--al-gold)]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              )}
+            >
+              <MessageSquareText className="size-3 shrink-0" aria-hidden />
+              <span>Ask Desk</span>
+            </button>
+            <Link
+              href={`/signals/${card.id}`}
+              data-testid={`desk-card-open-${card.id}`}
+              className="inline-flex max-w-full shrink-0 items-center gap-1 rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={{ color: "var(--al-gold)" }}
+            >
+              <span>Open Full Card →</span>
+            </Link>
+          </div>
         </div>
       </div>
     </article>

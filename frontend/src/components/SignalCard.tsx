@@ -18,12 +18,14 @@ import {
   ArrowUpRight,
   BookOpen,
   Eye,
+  MessageSquareText,
   Minus,
   ShieldCheck,
   TrendingDown,
   TrendingUp,
   Zap,
 } from "lucide-react";
+import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
 import { formatDateTime } from "@/lib/format";
 
@@ -562,8 +564,8 @@ export function SignalCardItem({
         </CardContent>
 
         <CardFooter
-          className={`mt-auto flex flex-col items-stretch gap-2 pt-0 text-xs text-muted-foreground ${
-            onQuickBrief && !onQuickInspect ? "rounded-b-none" : ""
+          className={`mt-auto flex flex-col items-stretch gap-2 rounded-b-none pt-0 text-xs text-muted-foreground ${
+            onQuickInspect ? "pb-1.5" : "pb-3"
           }`}
         >
           {/* Sleek 3px Evidence Strength Micro-Bar */}
@@ -613,11 +615,7 @@ export function SignalCardItem({
           </div>
 
           {onQuickInspect ? (
-            <div
-              className={`flex items-center justify-between gap-2 border-t border-border/60 pt-2 ${
-                onQuickBrief ? "pr-[70px]" : ""
-              }`}
-            >
+            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
               <span className="font-mono text-[11px] text-muted-foreground">
                 #{card.id}
               </span>
@@ -640,28 +638,37 @@ export function SignalCardItem({
         </CardFooter>
       </Link>
 
-      {onQuickBrief ? (
-        onQuickInspect ? (
+      {/* Non-link sibling action bar: interactive controls NEVER nested inside <a> */}
+      <div
+        className={`flex min-w-0 flex-wrap items-center gap-1.5 rounded-b-xl bg-muted/50 px-4 text-xs text-muted-foreground ${
+          onQuickInspect
+            ? "justify-end pb-3.5 pt-0"
+            : "justify-between border-t border-border/60 py-2.5"
+        }`}
+      >
+        {!onQuickInspect ? (
+          <span className="font-mono text-[11px] text-muted-foreground">
+            #{card.id}
+          </span>
+        ) : null}
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
           <button
             type="button"
-            data-testid="signal-card-30s-btn"
-            onClick={() => onQuickBrief(card.ticker)}
-            aria-label={`Open 30-second instant brief for ${card.ticker}`}
-            title={`Open 30s Commuter Blitz brief for ${card.ticker}`}
-            className="absolute bottom-4 right-4 z-10 inline-flex h-[26px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2.5 font-mono text-[11px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            data-testid={`signal-card-ask-${card.id}`}
+            onClick={() =>
+              openEvidenceChat({ ticker: card.ticker, cardId: card.id })
+            }
+            aria-label={`Ask desk about ${card.ticker} signal #${card.id}`}
+            title={`Ask the Evidence Desk about ${card.ticker} (#${card.id})`}
+            className="group/ask inline-flex h-[26px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
           >
-            <Zap
-              className="size-3 shrink-0"
-              style={{ color: "var(--al-gold)" }}
+            <MessageSquareText
+              className="size-3 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover/ask:text-[var(--al-gold)]"
               aria-hidden="true"
             />
-            <span>30s</span>
+            <span>Ask Desk</span>
           </button>
-        ) : (
-          <div className="flex items-center justify-between gap-2 rounded-b-xl border-t border-border/60 bg-muted/50 px-4 py-2.5 text-xs text-muted-foreground">
-            <span className="font-mono text-[11px] text-muted-foreground">
-              #{card.id}
-            </span>
+          {onQuickBrief ? (
             <button
               type="button"
               data-testid="signal-card-30s-btn"
@@ -677,9 +684,9 @@ export function SignalCardItem({
               />
               <span>30s</span>
             </button>
-          </div>
-        )
-      ) : null}
+          ) : null}
+        </div>
+      </div>
     </Card>
   );
 }

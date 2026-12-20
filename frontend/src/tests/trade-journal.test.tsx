@@ -1534,6 +1534,308 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
     expect(shortBtn).toHaveTextContent("Arm Stop");
     expect(shortBtn).toHaveAttribute("data-armed", "false");
   });
+
+  it("scopes rows, KPI stats, live Open P&L summary, and CSV export by All / USD ($) / HKD (HK$) currency filter and offers 1-click Show All Currencies reset when empty", async () => {
+    addTradeJournalEntry({
+      id: "cur-nvda-open",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 140,
+      stopPrice: 130,
+      targetPrice: 160,
+      plannedRr: 2.0,
+      shares: 40,
+      lots: null,
+      lotSize: null,
+      notional: 5600,
+      riskAmount: 400,
+      riskPct: 1.0,
+      note: "USD open breakout",
+      status: "open",
+    });
+
+    addTradeJournalEntry({
+      id: "cur-aapl-win",
+      ticker: "AAPL",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 240,
+      plannedRr: 4.0,
+      shares: 20,
+      lots: null,
+      lotSize: null,
+      notional: 4000,
+      riskAmount: 200,
+      riskPct: 1.0,
+      note: "USD target hit",
+      status: "hit_target",
+    });
+
+    addTradeJournalEntry({
+      id: "cur-hk-open",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 500,
+      stopPrice: 495,
+      targetPrice: 525,
+      plannedRr: 5.0,
+      shares: 200,
+      lots: 2,
+      lotSize: 100,
+      notional: 100000,
+      riskAmount: 1000,
+      riskPct: 0.5,
+      note: "HKEX 2-lot open",
+      status: "open",
+    });
+
+    addTradeJournalEntry({
+      id: "cur-hk-stop",
+      ticker: "9988.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "NEUTRAL",
+      entryPrice: 100,
+      stopPrice: 95,
+      targetPrice: 110,
+      plannedRr: 2.0,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 10000,
+      riskAmount: 500,
+      riskPct: 0.5,
+      note: "HKEX stopped out",
+      status: "stopped",
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+      if (market === "hk") {
+        return {
+          market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+          scanned_at: 1766200000,
+          count: 1,
+          rows: [
+            {
+              ticker: "0700.HK",
+              sectors: ["hk_tech"],
+              price: 497, // (497 - 500) * 200 = -HK$600.00
+              change_1d_pct: -0.6,
+              change_1w_pct: -1.1,
+              volume: 12000000,
+              error: null,
+            },
+          ],
+        };
+      }
+      return {
+        market: { id: "us", name: "US Equities", currency: "USD" },
+        scanned_at: 1766200000,
+        count: 1,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["ai_semiconductors"],
+            price: 148, // (148 - 140) * 40 = +$320.00
+            change_1d_pct: 2.1,
+            change_1w_pct: 5.4,
+            volume: 45000000,
+            error: null,
+          },
+        ],
+      };
+    });
+
+    render(<TradeJournalPanel />);
+
+    // Wait for both US & HK live quotes to populate aggregated Open P&L summary
+    const summary = await screen.findByTestId("journal-open-pnl-summary");
+    expect(summary).toHaveTextContent("Open P&L: +$320.00 · -HK$600.00");
+    expect(summary).toHaveTextContent("2 open trades");
+
+    const currencyGroup = screen.getByTestId("journal-currency-filter");
+    const allBtn = within(currencyGroup).getByTestId("journal-currency-all");
+    const usdBtn = within(currencyGroup).getByTestId("journal-currency-usd");
+    const hkdBtn = within(currencyGroup).getByTestId("journal-currency-hkd");
+
+    expect(allBtn).toHaveAttribute("aria-pressed", "true");
+    expect(allBtn).toHaveTextContent("All 4");
+    expect(usdBtn).toHaveAttribute("aria-pressed", "false");
+    expect(usdBtn).toHaveTextContent("USD ($) 2");
+    expect(hkdBtn).toHaveAttribute("aria-pressed", "false");
+    expect(hkdBtn).toHaveTextContent("HKD (HK$) 2");
+
+    // Combined KPIs under All
+    expect(screen.getByTestId("journal-kpi-total")).toHaveTextContent("4");
+    expect(screen.getByTestId("journal-kpi-avg-rr")).toHaveTextContent("3.3:1");
+    expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent("50%");
+    expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent(
+      "1/2 hit target",
+    );
+
+    const capturedCsvTexts: string[] = [];
+    const capturedDownloads: string[] = [];
+    const OriginalBlob = globalThis.Blob;
+    const blobSpy = vi.spyOn(globalThis, "Blob").mockImplementation(
+      class MockBlob extends OriginalBlob {
+        constructor(parts?: BlobPart[], options?: BlobPropertyBag) {
+          super(parts, options);
+          if (Array.isArray(parts)) {
+            capturedCsvTexts.push(parts.map((part) => String(part)).join(""));
+          }
+        }
+      },
+    );
+
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-scoped-csv");
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        capturedDownloads.push(this.download);
+      });
+
+    try {
+      // 1. Switch to USD ($): filters rows, KPIs, Open P&L summary, and CSV export strictly to USD
+      fireEvent.click(usdBtn);
+      expect(usdBtn).toHaveAttribute("aria-pressed", "true");
+      expect(allBtn).toHaveAttribute("aria-pressed", "false");
+
+      expect(screen.getByTestId("journal-row-cur-nvda-open")).toBeInTheDocument();
+      expect(screen.getByTestId("journal-row-cur-aapl-win")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-cur-hk-open"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-cur-hk-stop"),
+      ).not.toBeInTheDocument();
+
+      expect(screen.getByTestId("journal-kpi-total")).toHaveTextContent("2");
+      expect(screen.getByTestId("journal-kpi-avg-rr")).toHaveTextContent("3.0:1");
+      expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent("100%");
+      expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent(
+        "1/1 hit target",
+      );
+      expect(screen.getByTestId("journal-open-pnl-usd")).toHaveTextContent(
+        "+$320.00",
+      );
+      expect(
+        screen.queryByTestId("journal-open-pnl-hkd"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("journal-open-pnl-summary")).toHaveTextContent(
+        "1 open trade",
+      );
+
+      fireEvent.click(screen.getByTestId("journal-export-csv-btn"));
+      expect(capturedCsvTexts).toHaveLength(1);
+      expect(capturedDownloads[0]).toMatch(
+        /^marketpulse-trade-journal-usd-\d{4}-\d{2}-\d{2}\.csv$/,
+      );
+      expect(capturedCsvTexts[0]).toContain("NVDA");
+      expect(capturedCsvTexts[0]).toContain("AAPL");
+      expect(capturedCsvTexts[0]).not.toContain("0700.HK");
+      expect(capturedCsvTexts[0]).not.toContain("9988.HK");
+
+      // 2. Switch to HKD (HK$): filters rows, KPIs, Open P&L summary, and CSV export strictly to HKD
+      fireEvent.click(hkdBtn);
+      expect(hkdBtn).toHaveAttribute("aria-pressed", "true");
+      expect(usdBtn).toHaveAttribute("aria-pressed", "false");
+
+      expect(screen.getByTestId("journal-row-cur-hk-open")).toBeInTheDocument();
+      expect(screen.getByTestId("journal-row-cur-hk-stop")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-cur-nvda-open"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-cur-aapl-win"),
+      ).not.toBeInTheDocument();
+
+      expect(screen.getByTestId("journal-kpi-total")).toHaveTextContent("2");
+      expect(screen.getByTestId("journal-kpi-avg-rr")).toHaveTextContent("3.5:1");
+      expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent("0%");
+      expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent(
+        "0/1 hit target",
+      );
+      expect(screen.getByTestId("journal-open-pnl-hkd")).toHaveTextContent(
+        "-HK$600.00",
+      );
+      expect(
+        screen.queryByTestId("journal-open-pnl-usd"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("journal-open-pnl-summary")).toHaveTextContent(
+        "1 open trade",
+      );
+
+      fireEvent.click(screen.getByTestId("journal-export-csv-btn"));
+      expect(capturedCsvTexts).toHaveLength(2);
+      expect(capturedDownloads[1]).toMatch(
+        /^marketpulse-trade-journal-hkd-\d{4}-\d{2}-\d{2}\.csv$/,
+      );
+      expect(capturedCsvTexts[1]).toContain("0700.HK");
+      expect(capturedCsvTexts[1]).toContain("9988.HK");
+      expect(capturedCsvTexts[1]).not.toContain("NVDA");
+      expect(capturedCsvTexts[1]).not.toContain("AAPL");
+
+      // 3. Switch back to All -> restores all 4 rows and combined Open P&L
+      fireEvent.click(allBtn);
+      expect(allBtn).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("journal-kpi-total")).toHaveTextContent("4");
+      expect(screen.getByTestId("journal-open-pnl-usd")).toHaveTextContent(
+        "+$320.00",
+      );
+      expect(screen.getByTestId("journal-open-pnl-hkd")).toHaveTextContent(
+        "-HK$600.00",
+      );
+
+      // 4. Remove both HKD entries -> HKD slice is empty while USD entries exist -> calm empty state + Show All Currencies reset
+      fireEvent.click(screen.getByTestId("journal-remove-btn-cur-hk-open"));
+      fireEvent.click(screen.getByTestId("journal-remove-btn-cur-hk-stop"));
+      fireEvent.click(hkdBtn);
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("journal-currency-empty"),
+        ).toHaveTextContent("No HKD (HK$) trade plans logged yet");
+      });
+      expect(screen.getByTestId("journal-kpi-total")).toHaveTextContent("0");
+      expect(
+        screen.queryByTestId("journal-open-pnl-summary"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("journal-export-csv-btn")).toBeDisabled();
+
+      const resetBtn = within(
+        screen.getByTestId("journal-currency-empty"),
+      ).getByRole("button", {
+        name: "Show All Currencies",
+      });
+      fireEvent.click(resetBtn);
+
+      expect(allBtn).toHaveAttribute("aria-pressed", "true");
+      expect(
+        screen.queryByTestId("journal-currency-empty"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("journal-kpi-total")).toHaveTextContent("2");
+      expect(screen.getByTestId("journal-row-cur-nvda-open")).toBeInTheDocument();
+      expect(screen.getByTestId("journal-open-pnl-usd")).toHaveTextContent(
+        "+$320.00",
+      );
+      expect(screen.getByTestId("journal-export-csv-btn")).not.toBeDisabled();
+    } finally {
+      blobSpy.mockRestore();
+      clickSpy.mockRestore();
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
 });
 
 // ── 4. /profile ProfilePage integration ──────────────────────────────────────

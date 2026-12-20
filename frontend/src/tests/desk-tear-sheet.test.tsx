@@ -30,6 +30,10 @@ import {
   deskTearSheetFilename,
 } from "@/lib/tear-sheet";
 import {
+  OPEN_EVIDENCE_CHAT_EVENT,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
+import {
   normalizeSupplyChainRipple,
   stripInlineMarkupAndSourceTags,
 } from "@/lib/citations";
@@ -1167,5 +1171,179 @@ describe("Supply-chain ripple normalization & legacy Card #32 sanitization", () 
       "href",
       "/signals/37",
     );
+  });
+});
+
+// ── 5. 1-Click Ask Desk Challenge Trigger on Specialist Cards (Cycle 44A) ────
+
+describe("TickerBoard specialist card Ask Desk challenge trigger", () => {
+  it("renders desk-card-ask-{id} beside Open Full Card and dispatches marketpulse-open-chat with ticker, cardId, and targeted challenge prompt without leaving /tickers", async () => {
+    const api = await import("@/lib/api");
+
+    const cardWithInvalidation: SignalCard = {
+      ...NVDA_SUPPLY_CHAIN_CARD,
+      id: 201,
+      agent_id: 1,
+      ticker: "NVDA",
+      signal: "BULLISH",
+      key_risk:
+        "Invalidated on a daily close below **$180.00** if export controls tighten [SOURCE: SEC 10-Q].",
+    };
+
+    const cardCatalystFallback: SignalCard = {
+      ...NVDA_MOMENTUM_CARD,
+      id: 202,
+      agent_id: 2,
+      ticker: "NVDA",
+      signal: "BULLISH",
+      key_catalyst:
+        "Hyperscaler capex revisions rose 18% YoY alongside booked CoWoS wafers [SOURCE: Reuters].",
+      key_risk: "none verified",
+    };
+
+    const cardGenericFallback: SignalCard = {
+      ...NVDA_VALUE_CARD,
+      id: 203,
+      agent_id: 3,
+      ticker: "NVDA",
+      signal: "NEUTRAL",
+      key_catalyst: "None verified [SOURCE: TIKR].",
+      key_risk: "N/A",
+    };
+
+    const cardBearishRisk: SignalCard = {
+      ...NVDA_RISK_CARD,
+      id: 204,
+      agent_id: 4,
+      ticker: "NVDA",
+      signal: "BEARISH",
+      key_risk: "Breakout above $220.00 invalidates near-term caution.",
+    };
+
+    const cards = [
+      cardWithInvalidation,
+      cardCatalystFallback,
+      cardGenericFallback,
+      cardBearishRisk,
+    ];
+
+    vi.mocked(api.fetchMe).mockResolvedValue({
+      id: 1,
+      email: "pm@fund.io",
+      username: "PM",
+      saved_sectors: [],
+      preferences: {},
+      role: "user",
+      status: "active",
+      picture: null,
+      last_login_at: null,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(CORE_AGENTS);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 50,
+    });
+    vi.mocked(api.fetchSignalCard).mockImplementation(async (id: number) => {
+      return cards.find((c) => c.id === id) ?? cardWithInvalidation;
+    });
+    vi.mocked(api.fetchRuns).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 8,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchMarkets).mockResolvedValue([]);
+    vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      sectors: [],
+    });
+    vi.mocked(api.fetchTickerDossier).mockResolvedValue(null);
+
+    const dispatched: Array<OpenEvidenceChatDetail & { prompt?: string }> = [];
+    const listener = (event: Event) => {
+      dispatched.push(
+        (event as CustomEvent<OpenEvidenceChatDetail & { prompt?: string }>)
+          .detail,
+      );
+    };
+    window.addEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+
+    try {
+      const { TickerBoard } = await import("@/components/TickerBoard");
+      renderWithProviders(<TickerBoard initialTicker="NVDA" />);
+
+      const ask201 = await screen.findByTestId("desk-card-ask-201");
+      const ask202 = screen.getByTestId("desk-card-ask-202");
+      const ask203 = screen.getByTestId("desk-card-ask-203");
+      const ask204 = screen.getByTestId("desk-card-ask-204");
+
+      for (const [btn, id] of [
+        [ask201, 201],
+        [ask202, 202],
+        [ask203, 203],
+        [ask204, 204],
+      ] as const) {
+        expect(btn).toHaveAttribute("type", "button");
+        expect(btn).toHaveTextContent("Ask Desk");
+        const actionsGroup = btn.parentElement as HTMLElement;
+        expect(actionsGroup.className).toContain("flex-wrap");
+        expect(actionsGroup.className).toContain("min-w-0");
+        expect(actionsGroup.className).toContain("max-w-full");
+        expect(
+          within(actionsGroup).getByTestId(`desk-card-open-${id}`),
+        ).toBeInTheDocument();
+      }
+
+      fireEvent.click(ask201);
+      fireEvent.click(ask202);
+      fireEvent.click(ask203);
+      fireEvent.click(ask204);
+
+      expect(dispatched).toHaveLength(4);
+
+      // Card #201: cites Supply Chain Analyst, BULLISH, NVDA, and sanitized invalidation
+      expect(dispatched[0]).toMatchObject({ ticker: "NVDA", cardId: 201 });
+      expect(dispatched[0].prompt).toContain("Supply Chain Analyst");
+      expect(dispatched[0].prompt).toContain("BULLISH");
+      expect(dispatched[0].prompt).toContain("NVDA");
+      expect(dispatched[0].prompt).toContain(
+        "Invalidated on a daily close below $180.00 if export controls tighten",
+      );
+      expect(dispatched[0].prompt).not.toContain("[SOURCE:");
+      expect(dispatched[0].prompt).not.toContain("**");
+
+      // Card #202: skips placeholder 'none verified' invalidation and falls back to catalyst
+      expect(dispatched[1]).toMatchObject({ ticker: "NVDA", cardId: 202 });
+      expect(dispatched[1].prompt).toContain("Momentum Analyst");
+      expect(dispatched[1].prompt).toContain("BULLISH");
+      expect(dispatched[1].prompt).toContain(
+        "Hyperscaler capex revisions rose 18% YoY alongside booked CoWoS wafers",
+      );
+      expect(dispatched[1].prompt).not.toMatch(/none verified/i);
+
+      // Card #203: both triggers placeholders -> clean generic challenge prompt
+      expect(dispatched[2]).toMatchObject({ ticker: "NVDA", cardId: 203 });
+      expect(dispatched[2].prompt).toContain("Value Analyst");
+      expect(dispatched[2].prompt).toContain("NEUTRAL");
+      expect(dispatched[2].prompt).not.toMatch(/none verified|n\/a/i);
+
+      // Card #204: cites Risk Analyst, BEARISH, NVDA, and upside invalidation
+      expect(dispatched[3]).toMatchObject({ ticker: "NVDA", cardId: 204 });
+      expect(dispatched[3].prompt).toContain("Risk Analyst");
+      expect(dispatched[3].prompt).toContain("BEARISH");
+      expect(dispatched[3].prompt).toContain(
+        "Breakout above $220.00 invalidates near-term caution",
+      );
+
+      // Must stay on /tickers without navigating away
+      expect(window.location.pathname).toBe("/tickers");
+    } finally {
+      window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+    }
   });
 });

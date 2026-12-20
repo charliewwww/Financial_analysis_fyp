@@ -54,7 +54,11 @@ import {
   type WatchlistRiskRow,
 } from "@/components/WatchlistRiskGuard";
 import { FloatingEvidenceChat } from "@/components/FloatingEvidenceChat";
-import { ListBoard } from "@/components/ListBoard";
+import {
+  ListBoard,
+  clearListCatalystCache,
+  formatListCatalystPill,
+} from "@/components/ListBoard";
 import {
   PortfolioRiskAllocator,
   buildPortfolioOrderTicketText,
@@ -119,6 +123,7 @@ beforeEach(() => {
   document.body.style.overflow = "";
   clearPortfolioAllocatorCache();
   clearGuardRegimeCache();
+  clearListCatalystCache();
 });
 
 afterEach(() => {
@@ -126,6 +131,7 @@ afterEach(() => {
   clearAllLevelAlerts();
   clearTradeJournal();
   clearGuardRegimeCache();
+  clearListCatalystCache();
   vi.useRealTimers();
   vi.clearAllMocks();
   document.body.style.overflow = "";
@@ -4837,5 +4843,594 @@ describe("Track 41C — Live Macro Regime Context & Per-Ticker Halve Earnings Ri
         configurable: true,
       });
     }
+  });
+});
+
+describe("Track 44B — Live Event-Risk Countdown Pills on /list & PortfolioRiskAllocator", () => {
+  const isoOffset = (days: number): string =>
+    new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+  const makeCatalyst = (
+    overrides: Partial<MarketCatalystItem> & { ticker: string },
+  ): MarketCatalystItem => ({
+    earnings_date: null,
+    days_to_earnings: null,
+    is_earnings_estimate: false,
+    eps_estimate_avg: null,
+    eps_estimate_low: null,
+    eps_estimate_high: null,
+    revenue_estimate_avg: null,
+    ex_dividend_date: null,
+    dividend_date: null,
+    days_to_dividend: null,
+    event_risk_level: "clear",
+    ...overrides,
+  });
+
+  it("formats /list catalyst countdown pills with strict Priority 1/2/3 precedence and zero clutter outside windows", () => {
+    const now = new Date("2026-12-20T12:00:00Z");
+
+    // Priority 1: Imminent earnings (0..14d) beats imminent dividend (<=7d)
+    expect(
+      formatListCatalystPill(
+        makeCatalyst({
+          ticker: "AMD",
+          earnings_date: "2026-12-24",
+          days_to_earnings: 4,
+          dividend_date: "2026-12-23",
+          days_to_dividend: 3,
+          event_risk_level: "imminent",
+        }),
+        now,
+      ),
+    ).toEqual({
+      label: "Earn 4d",
+      tone: "amber",
+      title: "Earnings on 2026-12-24 (4d)",
+    });
+
+    expect(
+      formatListCatalystPill(
+        makeCatalyst({
+          ticker: "TSLA",
+          earnings_date: "2026-12-20",
+          days_to_earnings: 0,
+          event_risk_level: "imminent",
+        }),
+        now,
+      ),
+    ).toEqual({
+      label: "Earn today",
+      tone: "amber",
+      title: "Earnings on 2026-12-20 (0d)",
+    });
+
+    // Priority 2: Imminent dividend (0..7d) when earnings > 14d or null, ignoring past ex_dividend_date
+    expect(
+      formatListCatalystPill(
+        makeCatalyst({
+          ticker: "NVDA",
+          earnings_date: "2027-01-27",
+          days_to_earnings: 38,
+          ex_dividend_date: "2026-06-11",
+          dividend_date: "2026-12-23",
+          days_to_dividend: 3,
+          event_risk_level: "dividend_soon",
+        }),
+        now,
+      ),
+    ).toEqual({
+      label: "Div 3d",
+      tone: "gold",
+      title: "Dividend on 2026-12-23 (3d)",
+    });
+
+    expect(
+      formatListCatalystPill(
+        makeCatalyst({
+          ticker: "0700.HK",
+          ex_dividend_date: "2026-12-20",
+          dividend_date: "2027-01-12",
+          days_to_dividend: 0,
+          event_risk_level: "dividend_soon",
+        }),
+        now,
+      ),
+    ).toEqual({
+      label: "Div today",
+      tone: "gold",
+      title: "Ex-Dividend on 2026-12-20 (0d)",
+    });
+
+    // Priority 3: Upcoming earnings (15..90d) -> muted pill
+    expect(
+      formatListCatalystPill(
+        makeCatalyst({
+          ticker: "MSFT",
+          earnings_date: "2027-01-27",
+          days_to_earnings: 38,
+          event_risk_level: "clear",
+        }),
+        now,
+      ),
+    ).toEqual({
+      label: "Earn 38d",
+      tone: "muted",
+      title: "Next Earnings on 2027-01-27 (38d)",
+    });
+
+    // Outside windows (>90d earnings, >7d dividend, negative, null) -> null
+    expect(
+      formatListCatalystPill(
+        makeCatalyst({
+          ticker: "AAPL",
+          earnings_date: "2027-04-20",
+          days_to_earnings: 121,
+          dividend_date: "2027-01-10",
+          days_to_dividend: 21,
+        }),
+        now,
+      ),
+    ).toBeNull();
+    expect(
+      formatListCatalystPill(
+        makeCatalyst({
+          ticker: "LLY",
+          days_to_earnings: -2,
+          days_to_dividend: -1,
+        }),
+        now,
+      ),
+    ).toBeNull();
+    expect(formatListCatalystPill(null, now)).toBeNull();
+  });
+
+  it("renders list-catalyst-pill-NVDA (Div 3d), list-catalyst-pill-MSFT (Earn 38d), and amber Earn 4d on /list, caches for 5m, and omits cleanly on empty or failed fetch", async () => {
+    const api = await import("@/lib/api");
+
+    const pastExDiv = isoOffset(-120);
+    const divDate3d = isoOffset(3);
+    const earnDate4d = isoOffset(4);
+    const earnDate38d = isoOffset(38);
+    const earnDate120d = isoOffset(120);
+
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 4,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 2.4,
+          change_1w_pct: 5.1,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 1.1,
+          change_1w_pct: 2.3,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "AMD",
+          sectors: ["AI & Semiconductors"],
+          price: 162.0,
+          change_1d_pct: 0.9,
+          change_1w_pct: 1.4,
+          volume: 28_000_000,
+          error: null,
+        },
+        {
+          ticker: "AAPL",
+          sectors: ["Consumer Tech"],
+          price: 225.5,
+          change_1d_pct: 0.2,
+          change_1w_pct: 0.8,
+          volume: 30_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    const makeCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 4401,
+      ticker: "NVDA",
+      run_id: "run-4401",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      one_line: "Demand check.",
+      key_catalyst: "Orders",
+      key_risk: "Supply",
+      confidence: 0.86,
+      signal_type: "supply_chain",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-12-20T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({ id: 4401, ticker: "NVDA", signal: "BULLISH" }),
+        makeCard({ id: 4402, ticker: "MSFT", signal: "BULLISH" }),
+        makeCard({ id: 4403, ticker: "AMD", signal: "BULLISH" }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [
+        makeCatalyst({
+          ticker: "NVDA",
+          earnings_date: earnDate38d,
+          days_to_earnings: 38,
+          ex_dividend_date: pastExDiv,
+          dividend_date: divDate3d,
+          days_to_dividend: 3,
+          event_risk_level: "dividend_soon",
+        }),
+        makeCatalyst({
+          ticker: "MSFT",
+          earnings_date: earnDate38d,
+          days_to_earnings: 38,
+          event_risk_level: "clear",
+        }),
+        makeCatalyst({
+          ticker: "AMD",
+          earnings_date: earnDate4d,
+          days_to_earnings: 4,
+          event_risk_level: "imminent",
+        }),
+        makeCatalyst({
+          ticker: "AAPL",
+          earnings_date: earnDate120d,
+          days_to_earnings: 120,
+          event_risk_level: "clear",
+        }),
+      ],
+    });
+
+    const renderList = () => {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      return render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>
+              <ListBoard />
+            </OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+    };
+
+    const view = renderList();
+
+    const nvdaPill = await screen.findByTestId("list-catalyst-pill-NVDA");
+    expect(nvdaPill).toHaveTextContent("Div 3d");
+    expect(nvdaPill).toHaveAttribute("data-tone", "gold");
+    expect(nvdaPill).toHaveAttribute("title", `Dividend on ${divDate3d} (3d)`);
+
+    const msftPill = screen.getByTestId("list-catalyst-pill-MSFT");
+    expect(msftPill).toHaveTextContent("Earn 38d");
+    expect(msftPill).toHaveAttribute("data-tone", "muted");
+    expect(msftPill).toHaveAttribute(
+      "title",
+      `Next Earnings on ${earnDate38d} (38d)`,
+    );
+
+    const amdPill = screen.getByTestId("list-catalyst-pill-AMD");
+    expect(amdPill).toHaveTextContent("Earn 4d");
+    expect(amdPill).toHaveAttribute("data-tone", "amber");
+    expect(amdPill).toHaveAttribute("title", `Earnings on ${earnDate4d} (4d)`);
+    expect(amdPill.style.backgroundColor).toBe("var(--al-amber-bg)");
+    expect(amdPill.style.color).toBe("var(--al-amber-fg)");
+
+    // Distant >90d earnings renders zero clutter
+    expect(
+      screen.queryByTestId("list-catalyst-pill-AAPL"),
+    ).not.toBeInTheDocument();
+
+    // Remount within 5-minute TTL reuses module cache without another API call
+    expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(1);
+    view.unmount();
+    const cachedView = renderList();
+    expect(await screen.findByTestId("list-catalyst-pill-NVDA")).toHaveTextContent(
+      "Div 3d",
+    );
+    expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(1);
+
+    // Empty catalyst payload omits all pills cleanly
+    cachedView.unmount();
+    clearListCatalystCache();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [],
+    });
+    const emptyView = renderList();
+    await screen.findAllByTestId("list-quote-row");
+    await waitFor(() => {
+      expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      screen.queryByTestId("list-catalyst-pill-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("list-catalyst-pill-MSFT"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("list-catalyst-pill-AMD"),
+    ).not.toBeInTheDocument();
+
+    // Failed catalyst endpoint degrades silently with zero pills or errors
+    emptyView.unmount();
+    clearListCatalystCache();
+    vi.mocked(api.fetchMarketCatalysts).mockRejectedValue(
+      new Error("Catalysts offline"),
+    );
+    renderList();
+    await screen.findAllByTestId("list-quote-row");
+    await waitFor(() => {
+      expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(3);
+    });
+    expect(
+      screen.queryByTestId("list-catalyst-pill-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("list-catalyst-pill-AMD"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders PortfolioRiskAllocator allocator-dividend-badge-NVDA (Div in 3d) on desktop & mobile without interfering with allocator-earnings-badge-* or Halve Earnings Risk", async () => {
+    const api = await import("@/lib/api");
+
+    const pastExDiv = isoOffset(-120);
+    const divDate3d = isoOffset(3);
+    const earnDate4d = isoOffset(4);
+    const earnDate38d = isoOffset(38);
+
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 50_000, accountHkd: 250_000, riskPct: 1 }),
+    );
+    window.localStorage.setItem("mp_watchlist_risk_per_trade_pct_v1", "1");
+
+    const makeCard = (
+      id: number,
+      ticker: string,
+      price: number,
+      support: number,
+    ): SignalCard => ({
+      id,
+      ticker,
+      run_id: `run-${id}`,
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      one_line: "Setup intact.",
+      key_catalyst: "Demand",
+      key_risk: `Support $${support}`,
+      confidence: 0.9,
+      signal_type: "momentum",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      price_snapshot: [{ ticker, price, currency: "USD" }],
+      technical_snapshot: [{ ticker, support_level: support }],
+      created_at: "2026-12-20T10:00:00Z",
+      status: "active",
+    });
+
+    const rows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "NVDA",
+        name: "NVIDIA",
+        signal: "BULLISH",
+        conviction: 5,
+        confidencePct: 90,
+        leadCardId: 4421,
+        cards: [makeCard(4421, "NVDA", 200, 190)],
+      },
+      {
+        ticker: "AMD",
+        name: "AMD",
+        signal: "BULLISH",
+        conviction: 4,
+        confidencePct: 84,
+        leadCardId: 4422,
+        cards: [makeCard(4422, "AMD", 160, 150)],
+      },
+      {
+        ticker: "MSFT",
+        name: "Microsoft",
+        signal: "BULLISH",
+        conviction: 4,
+        confidencePct: 86,
+        leadCardId: 4423,
+        cards: [makeCard(4423, "MSFT", 450, 425)],
+      },
+      {
+        ticker: "AAPL",
+        name: "Apple",
+        signal: "BULLISH",
+        conviction: 3,
+        confidencePct: 78,
+        leadCardId: null,
+        cards: [],
+        quotePrice: 225, // Unsized -> zero badge clutter
+      },
+    ];
+
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [
+        makeCatalyst({
+          ticker: "NVDA",
+          earnings_date: earnDate38d,
+          days_to_earnings: 38,
+          ex_dividend_date: pastExDiv,
+          dividend_date: divDate3d,
+          days_to_dividend: 3,
+          event_risk_level: "dividend_soon",
+        }),
+        makeCatalyst({
+          ticker: "AMD",
+          earnings_date: earnDate4d,
+          days_to_earnings: 4,
+          dividend_date: divDate3d,
+          days_to_dividend: 3,
+          event_risk_level: "imminent",
+        }),
+        makeCatalyst({
+          ticker: "MSFT",
+          earnings_date: earnDate38d,
+          days_to_earnings: 38,
+          dividend_date: isoOffset(14),
+          days_to_dividend: 14,
+          event_risk_level: "clear",
+        }),
+        makeCatalyst({
+          ticker: "AAPL",
+          dividend_date: divDate3d,
+          days_to_dividend: 3,
+          event_risk_level: "dividend_soon",
+        }),
+      ],
+    });
+
+    const view = render(<PortfolioRiskAllocator rows={rows} market="us" />);
+
+    // NVDA sized row with distant earnings (38d) + imminent dividend (3d) shows calm gold badge on desktop & mobile
+    const nvdaDivBadge = await screen.findByTestId(
+      "allocator-dividend-badge-NVDA",
+    );
+    expect(nvdaDivBadge).toHaveTextContent("Div in 3d");
+    expect(nvdaDivBadge).toHaveAttribute(
+      "title",
+      `Dividend on ${divDate3d} (3d)`,
+    );
+    expect(
+      screen.queryByTestId("allocator-earnings-badge-NVDA"),
+    ).not.toBeInTheDocument();
+
+    const mobileCards = screen.getByTestId("allocator-mobile-cards");
+    const nvdaMobileRow = within(mobileCards).getByTestId(
+      "allocator-mobile-row-NVDA",
+    );
+    const nvdaMobileDivBadge = within(nvdaMobileRow).getByTestId(
+      "allocator-mobile-dividend-badge-NVDA",
+    );
+    expect(nvdaMobileDivBadge).toHaveTextContent("Div in 3d");
+    expect(nvdaMobileDivBadge).toHaveAttribute(
+      "title",
+      `Dividend on ${divDate3d} (3d)`,
+    );
+    expect(nvdaMobileRow.querySelectorAll(".truncate")).toHaveLength(0);
+
+    // AMD imminent earnings (4d) wins over dividend -> shows earnings badge only
+    expect(
+      screen.getByTestId("allocator-earnings-badge-AMD"),
+    ).toHaveTextContent("Earnings in 4d");
+    expect(
+      screen.queryByTestId("allocator-dividend-badge-AMD"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(mobileCards).queryByTestId("allocator-mobile-dividend-badge-AMD"),
+    ).not.toBeInTheDocument();
+
+    // MSFT (>7d dividend) and unsized AAPL omit dividend badge cleanly
+    expect(
+      screen.queryByTestId("allocator-dividend-badge-MSFT"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("allocator-dividend-badge-AAPL"),
+    ).not.toBeInTheDocument();
+
+    // Earnings summary & Halve Earnings Risk count ONLY AMD (1), never NVDA dividend
+    expect(
+      screen.getByTestId("allocator-earnings-summary-badge"),
+    ).toHaveTextContent("1 setup reports within 14d");
+    const halveBtn = screen.getByTestId("allocator-halve-earnings-btn");
+    expect(halveBtn).toHaveTextContent("Halve Earnings Risk (1)");
+
+    const nvdaRow = screen.getByTestId("allocator-row-NVDA");
+    const amdRow = screen.getByTestId("allocator-row-AMD");
+    expect(nvdaRow).toHaveTextContent("50 sh");
+    expect(amdRow).toHaveTextContent("50 sh");
+
+    // Toggling Halve Earnings Risk halves AMD (25 sh) while keeping NVDA untouched (50 sh) & dividend badge intact
+    fireEvent.click(halveBtn);
+    expect(amdRow).toHaveTextContent("25 sh");
+    expect(nvdaRow).toHaveTextContent("50 sh");
+    expect(
+      within(nvdaRow).getByTestId("allocator-dividend-badge-NVDA"),
+    ).toHaveTextContent("Div in 3d");
+    expect(
+      within(nvdaRow).queryByTestId("allocator-earnings-haircut-badge-NVDA"),
+    ).not.toBeInTheDocument();
+
+    // Dividend-only portfolio renders allocator-dividend-badge-NVDA without triggering earnings summary or Halve Earnings Risk
+    view.unmount();
+    clearPortfolioAllocatorCache();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [
+        makeCatalyst({
+          ticker: "NVDA",
+          earnings_date: earnDate38d,
+          days_to_earnings: 38,
+          ex_dividend_date: pastExDiv,
+          dividend_date: divDate3d,
+          days_to_dividend: 3,
+          event_risk_level: "dividend_soon",
+        }),
+      ],
+    });
+    render(<PortfolioRiskAllocator rows={[rows[0]]} market="us" />);
+    expect(
+      await screen.findByTestId("allocator-dividend-badge-NVDA"),
+    ).toHaveTextContent("Div in 3d");
+    expect(
+      screen.getByTestId("allocator-mobile-dividend-badge-NVDA"),
+    ).toHaveTextContent("Div in 3d");
+    expect(
+      screen.queryByTestId("allocator-earnings-summary-badge"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("allocator-halve-earnings-btn"),
+    ).not.toBeInTheDocument();
   });
 });

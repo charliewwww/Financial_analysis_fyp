@@ -232,6 +232,7 @@ interface ParsedTradeSizerPrefs {
 const allocatorCardCache = new Map<string, SignalCard>();
 const allocatorCatalystCache = new Map<string, api.MarketCatalystItem>();
 const IMMINENT_EARNINGS_DAYS = 14;
+const IMMINENT_DIVIDEND_DAYS = 7;
 let memoryRiskPct: AllocatorRiskPct = DEFAULT_RISK_PCT;
 
 /** Clear the in-memory lead-card & catalyst hydration caches (primarily for isolated tests). */
@@ -244,6 +245,75 @@ interface ImminentEarningsInfo {
   days: number;
   label: string;
   title: string;
+}
+
+interface ImminentDividendInfo {
+  days: number;
+  label: string;
+  title: string;
+}
+
+type AllocatorCatalystWithUpcoming = api.MarketCatalystItem & {
+  upcoming_dividend_date?: string | null;
+};
+
+function extractAllocatorIsoDateKey(
+  isoDate: string | null | undefined,
+): string | null {
+  if (!isoDate || typeof isoDate !== "string") return null;
+  const match = isoDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+function resolveAllocatorUpcomingDividendDate(
+  item: AllocatorCatalystWithUpcoming,
+  now?: Date,
+): { label: "Ex-Dividend" | "Dividend"; date: string } | null {
+  const refDate = now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const todayIso = refDate.toISOString().slice(0, 10);
+
+  const explicitUpcoming = extractAllocatorIsoDateKey(
+    item.upcoming_dividend_date,
+  );
+  const exDivIso = extractAllocatorIsoDateKey(item.ex_dividend_date);
+  const divIso = extractAllocatorIsoDateKey(item.dividend_date);
+
+  if (explicitUpcoming) {
+    const label =
+      exDivIso != null && explicitUpcoming === exDivIso
+        ? "Ex-Dividend"
+        : "Dividend";
+    return { label, date: explicitUpcoming };
+  }
+
+  const exDivUpcoming = exDivIso != null && exDivIso >= todayIso;
+  const divUpcoming = divIso != null && divIso >= todayIso;
+
+  if (exDivUpcoming && divUpcoming) {
+    return exDivIso <= divIso
+      ? { label: "Ex-Dividend", date: exDivIso }
+      : { label: "Dividend", date: divIso };
+  }
+  if (divUpcoming) {
+    return { label: "Dividend", date: divIso };
+  }
+  if (exDivUpcoming) {
+    return { label: "Ex-Dividend", date: exDivIso };
+  }
+
+  if (
+    typeof item.days_to_dividend === "number" &&
+    Number.isFinite(item.days_to_dividend) &&
+    item.days_to_dividend >= 0
+  ) {
+    const rawDiv = item.dividend_date?.trim() || null;
+    if (rawDiv) return { label: "Dividend", date: rawDiv };
+    const rawExDiv = item.ex_dividend_date?.trim() || null;
+    if (rawExDiv) return { label: "Ex-Dividend", date: rawExDiv };
+  }
+
+  return null;
 }
 
 function getImminentEarningsInfo(
@@ -266,6 +336,34 @@ function getImminentEarningsInfo(
   const title = dateText
     ? `Earnings on ${dateText} — consider smaller size for overnight gap risk`
     : "Earnings within 14d — consider smaller size for overnight gap risk";
+  return { days, label, title };
+}
+
+function getImminentDividendInfo(
+  row: AllocatedPositionRow,
+  catalyst: api.MarketCatalystItem | undefined,
+): ImminentDividendInfo | null {
+  if (row.status !== "sized" || !catalyst) return null;
+  if (getImminentEarningsInfo(row, catalyst) != null) return null;
+  const rawDays = catalyst.days_to_dividend;
+  if (
+    typeof rawDays !== "number" ||
+    !Number.isFinite(rawDays) ||
+    rawDays < 0 ||
+    rawDays > IMMINENT_DIVIDEND_DAYS
+  ) {
+    return null;
+  }
+  const days = Math.round(rawDays);
+  const label = days === 0 ? "Div today" : `Div in ${days}d`;
+  const upcoming = resolveAllocatorUpcomingDividendDate(catalyst);
+  const eventLabel = upcoming?.label ?? "Dividend";
+  const dateText = upcoming?.date ?? catalyst.dividend_date?.trim() ?? null;
+  const title = dateText
+    ? `${eventLabel} on ${dateText} (${days}d)`
+    : days === 0
+      ? `${eventLabel} today`
+      : `${eventLabel} in ${days}d`;
   return { days, label, title };
 }
 
@@ -1864,7 +1962,12 @@ export function PortfolioRiskAllocator({
 
   useEffect(() => {
     if (!catalystTickerKey) return;
-    if (typeof api.fetchMarketCatalysts !== "function") return;
+    if (
+      !("fetchMarketCatalysts" in api) ||
+      typeof api.fetchMarketCatalysts !== "function"
+    ) {
+      return;
+    }
     const tickers = catalystTickerKey.split(",").filter(Boolean);
     const missing = tickers.filter(
       (ticker) => !allocatorCatalystCache.has(ticker),
@@ -1872,10 +1975,21 @@ export function PortfolioRiskAllocator({
     if (missing.length === 0) return;
 
     let cancelled = false;
-    const pending = api.fetchMarketCatalysts(missing);
-    if (!pending || typeof pending.then !== "function") return;
+    let pending: unknown;
+    try {
+      pending = api.fetchMarketCatalysts(missing);
+    } catch {
+      return;
+    }
+    if (
+      !pending ||
+      typeof (pending as PromiseLike<api.MarketCatalystsResponse>).then !==
+        "function"
+    ) {
+      return;
+    }
 
-    void pending
+    void Promise.resolve(pending as PromiseLike<api.MarketCatalystsResponse>)
       .then((res) => {
         if (cancelled || !res || !Array.isArray(res.items)) return;
         const updates: Record<string, api.MarketCatalystItem> = {};
@@ -1890,7 +2004,7 @@ export function PortfolioRiskAllocator({
         }
       })
       .catch(() => {
-        /* non-blocking enhancement: omit earnings badges if catalyst endpoint is unavailable */
+        /* non-blocking enhancement: omit catalyst badges if endpoint is unavailable */
       });
 
     return () => {
@@ -1984,6 +2098,20 @@ export function PortfolioRiskAllocator({
     () => computePortfolioStressMetrics(allocation, gapShockPct),
     [allocation, gapShockPct],
   );
+
+  const imminentDividendByTicker = useMemo(() => {
+    const map = new Map<string, ImminentDividendInfo>();
+    for (const row of allocation.rows) {
+      if (imminentEarningsByTicker.has(row.ticker)) continue;
+      const catalyst =
+        catalystsByTicker[row.ticker] ?? allocatorCatalystCache.get(row.ticker);
+      const info = getImminentDividendInfo(row, catalyst);
+      if (info) {
+        map.set(row.ticker, info);
+      }
+    }
+    return map;
+  }, [allocation.rows, catalystsByTicker, imminentEarningsByTicker]);
 
   const eligibleStopRows = useMemo(
     () =>
@@ -2721,6 +2849,9 @@ export function PortfolioRiskAllocator({
                   const imminentEarnings = imminentEarningsByTicker.get(
                     row.ticker,
                   );
+                  const imminentDividend = imminentDividendByTicker.get(
+                    row.ticker,
+                  );
                   return (
                   <tr
                     key={row.ticker}
@@ -2743,7 +2874,7 @@ export function PortfolioRiskAllocator({
                           {row.name}
                         </span>
                       </Link>
-                      {imminentEarnings || row.earningsHaircutApplied ? (
+                      {imminentEarnings || imminentDividend || row.earningsHaircutApplied ? (
                         <div className="mt-1 flex flex-wrap items-center gap-1">
                           {imminentEarnings ? (
                             <span
@@ -2762,6 +2893,20 @@ export function PortfolioRiskAllocator({
                                 aria-hidden="true"
                               />
                               <span>{imminentEarnings.label}</span>
+                            </span>
+                          ) : imminentDividend ? (
+                            <span
+                              data-testid={`allocator-dividend-badge-${row.ticker}`}
+                              title={imminentDividend.title}
+                              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                              style={goldBadgeStyle}
+                            >
+                              <Calendar
+                                className="size-2.5 shrink-0"
+                                style={{ color: "var(--al-gold)" }}
+                                aria-hidden="true"
+                              />
+                              <span>{imminentDividend.label}</span>
                             </span>
                           ) : null}
                           {row.earningsHaircutApplied ? (
@@ -2970,6 +3115,7 @@ export function PortfolioRiskAllocator({
             {allocation.rows.map((row) => {
               const rowStress = stress.byTicker[row.ticker];
               const imminentEarnings = imminentEarningsByTicker.get(row.ticker);
+              const imminentDividend = imminentDividendByTicker.get(row.ticker);
               const mobileLossDollars =
                 stress.isStressed && rowStress
                   ? rowStress.stressedLoss
@@ -3001,7 +3147,7 @@ export function PortfolioRiskAllocator({
                           {row.name}
                         </span>
                       </Link>
-                      {imminentEarnings || row.earningsHaircutApplied ? (
+                      {imminentEarnings || imminentDividend || row.earningsHaircutApplied ? (
                         <div className="mt-1 flex flex-wrap items-center gap-1">
                           {imminentEarnings ? (
                             <span
@@ -3020,6 +3166,20 @@ export function PortfolioRiskAllocator({
                                 aria-hidden="true"
                               />
                               <span>{imminentEarnings.label}</span>
+                            </span>
+                          ) : imminentDividend ? (
+                            <span
+                              data-testid={`allocator-mobile-dividend-badge-${row.ticker}`}
+                              title={imminentDividend.title}
+                              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums"
+                              style={goldBadgeStyle}
+                            >
+                              <Calendar
+                                className="size-2.5 shrink-0"
+                                style={{ color: "var(--al-gold)" }}
+                                aria-hidden="true"
+                              />
+                              <span>{imminentDividend.label}</span>
                             </span>
                           ) : null}
                           {row.earningsHaircutApplied ? (

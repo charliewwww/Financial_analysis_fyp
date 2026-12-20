@@ -41,6 +41,23 @@ import {
 import { cn } from "@/lib/utils";
 
 type JournalFilter = "all" | "active" | "closed" | "skipped";
+type JournalCurrencyFilter = "all" | "usd" | "hkd";
+
+function isHkdEntry(entry: TradeJournalEntry): boolean {
+  return (
+    entry.currencyPrefix === "HK$" ||
+    entry.ticker.trim().toUpperCase().endsWith(".HK")
+  );
+}
+
+function matchesCurrencyFilter(
+  entry: TradeJournalEntry,
+  currencyFilter: JournalCurrencyFilter,
+): boolean {
+  if (currencyFilter === "all") return true;
+  if (currencyFilter === "hkd") return isHkdEntry(entry);
+  return !isHkdEntry(entry);
+}
 
 const STATUS_OPTIONS: ReadonlyArray<{
   value: TradeJournalStatus;
@@ -540,6 +557,8 @@ export function TradeJournalPanel() {
   const entries = useTradeJournal();
   const levelAlerts = useLevelAlerts();
   const [filter, setFilter] = useState<JournalFilter>("all");
+  const [currencyFilter, setCurrencyFilter] =
+    useState<JournalCurrencyFilter>("all");
   const [livePricesByTicker, setLivePricesByTicker] = useState<
     ReadonlyMap<string, number>
   >(() => new Map());
@@ -549,7 +568,7 @@ export function TradeJournalPanel() {
     let hasHk = false;
     for (const entry of entries) {
       if (entry.status !== "open") continue;
-      if (entry.currencyPrefix === "HK$" || entry.ticker.endsWith(".HK")) {
+      if (isHkdEntry(entry)) {
         hasHk = true;
       } else {
         hasUs = true;
@@ -605,14 +624,33 @@ export function TradeJournalPanel() {
     };
   }, [openMarketsKey]);
 
+  const currencyCounts = useMemo(() => {
+    let usd = 0;
+    let hkd = 0;
+    for (const entry of entries) {
+      if (isHkdEntry(entry)) {
+        hkd += 1;
+      } else {
+        usd += 1;
+      }
+    }
+    return { all: entries.length, usd, hkd };
+  }, [entries]);
+
+  const currencyScopedEntries = useMemo(
+    () =>
+      entries.filter((entry) => matchesCurrencyFilter(entry, currencyFilter)),
+    [entries, currencyFilter],
+  );
+
   const stats = useMemo(
-    () => computeJournalDisciplineStats(entries),
-    [entries],
+    () => computeJournalDisciplineStats(currencyScopedEntries),
+    [currencyScopedEntries],
   );
 
   const aggregatedOpenPnl = useMemo(
-    () => computeAggregatedOpenPnl(entries, livePricesByTicker),
-    [entries, livePricesByTicker],
+    () => computeAggregatedOpenPnl(currencyScopedEntries, livePricesByTicker),
+    [currencyScopedEntries, livePricesByTicker],
   );
 
   const counts = useMemo(() => {
@@ -620,7 +658,7 @@ export function TradeJournalPanel() {
     let closed = 0;
     let skipped = 0;
     let hitTarget = 0;
-    for (const entry of entries) {
+    for (const entry of currencyScopedEntries) {
       if (entry.status === "planned" || entry.status === "open") {
         active += 1;
       } else if (entry.status === "hit_target") {
@@ -632,19 +670,29 @@ export function TradeJournalPanel() {
         skipped += 1;
       }
     }
-    return { all: entries.length, active, closed, skipped, hitTarget };
-  }, [entries]);
+    return {
+      all: currencyScopedEntries.length,
+      active,
+      closed,
+      skipped,
+      hitTarget,
+    };
+  }, [currencyScopedEntries]);
 
-  const filteredEntries = useMemo(
-    () => entries.filter((entry) => matchesFilter(entry, filter)),
-    [entries, filter],
+  const visibleEntries = useMemo(
+    () => currencyScopedEntries.filter((entry) => matchesFilter(entry, filter)),
+    [currencyScopedEntries, filter],
   );
 
   function handleExportCsv() {
-    if (entries.length === 0) return;
-    const csv = buildTradeJournalCsv(entries);
+    if (currencyScopedEntries.length === 0) return;
+    const csv = buildTradeJournalCsv(currencyScopedEntries);
     const stamp = new Date().toISOString().slice(0, 10);
-    triggerCsvDownload(csv, `marketpulse-trade-journal-${stamp}.csv`);
+    const scopeSuffix = currencyFilter === "all" ? "" : `-${currencyFilter}`;
+    triggerCsvDownload(
+      csv,
+      `marketpulse-trade-journal${scopeSuffix}-${stamp}.csv`,
+    );
   }
 
   function handleStatusChange(id: string, value: string) {
@@ -698,6 +746,16 @@ export function TradeJournalPanel() {
     { id: "skipped", label: "Skipped", count: counts.skipped },
   ];
 
+  const currencyOptions: ReadonlyArray<{
+    id: JournalCurrencyFilter;
+    label: string;
+    count: number;
+  }> = [
+    { id: "all", label: "All", count: currencyCounts.all },
+    { id: "usd", label: "USD ($)", count: currencyCounts.usd },
+    { id: "hkd", label: "HKD (HK$)", count: currencyCounts.hkd },
+  ];
+
   return (
     <section
       id="trade-journal"
@@ -732,10 +790,11 @@ export function TradeJournalPanel() {
             type="button"
             data-testid="journal-export-csv-btn"
             onClick={handleExportCsv}
-            disabled={entries.length === 0}
+            disabled={currencyScopedEntries.length === 0}
             className={cn(
               "al-chip-btn px-3 py-1.5 text-xs font-semibold",
-              entries.length === 0 && "cursor-not-allowed opacity-45",
+              currencyScopedEntries.length === 0 &&
+                "cursor-not-allowed opacity-45",
             )}
           >
             <Download className="size-3.5 shrink-0" aria-hidden="true" />
@@ -900,31 +959,81 @@ export function TradeJournalPanel() {
         ) : null}
       </div>
 
-      {/* Filter Pills */}
-      <div
-        role="group"
-        aria-label="Filter trade journal"
-        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-      >
-        {filterOptions.map((opt) => {
-          const active = filter === opt.id;
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              data-testid={`journal-filter-${opt.id}`}
-              aria-pressed={active}
-              data-active={active ? "true" : "false"}
-              onClick={() => setFilter(opt.id)}
-              className="al-chip-btn px-3 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-            >
-              <span>{opt.label}</span>
-              <span className="font-mono text-[11px] opacity-75">
-                {opt.count}
-              </span>
-            </button>
-          );
-        })}
+      {/* Filter Toolbar: Status Tabs + Currency Scope Segmented Toggle */}
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+        <div
+          role="group"
+          aria-label="Filter trade journal"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+        >
+          {filterOptions.map((opt) => {
+            const active = filter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`journal-filter-${opt.id}`}
+                aria-pressed={active}
+                data-active={active ? "true" : "false"}
+                onClick={() => setFilter(opt.id)}
+                className="al-chip-btn px-3 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                <span>{opt.label}</span>
+                <span className="font-mono text-[11px] opacity-75">
+                  {opt.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div
+          data-testid="journal-currency-filter"
+          role="group"
+          aria-label="Filter trade journal by currency"
+          className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-0.5 sm:rounded-full"
+        >
+          {currencyOptions.map((opt) => {
+            const active = currencyFilter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`journal-currency-${opt.id}`}
+                aria-pressed={active}
+                data-active={active ? "true" : "false"}
+                onClick={() => setCurrencyFilter(opt.id)}
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  active
+                    ? "font-bold"
+                    : "border-transparent font-semibold text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                )}
+                style={
+                  active
+                    ? {
+                        color: "var(--al-gold)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                        background:
+                          "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                      }
+                    : undefined
+                }
+              >
+                <span>{opt.label}</span>
+                {entries.length > 0 ? (
+                  <>
+                    {" "}
+                    <span className="font-mono text-[11px] opacity-75">
+                      {opt.count}
+                    </span>
+                  </>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Empty State vs Ledger */}
@@ -954,7 +1063,36 @@ export function TradeJournalPanel() {
             Open Trade Sizer →
           </Link>
         </div>
-      ) : filteredEntries.length === 0 ? (
+      ) : currencyScopedEntries.length === 0 ? (
+        <div
+          data-testid="journal-currency-empty"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 rounded-xl border border-dashed px-4 py-3.5 text-xs"
+          style={{
+            borderColor: "var(--al-outline)",
+            color: "var(--al-on-surface-muted)",
+          }}
+        >
+          <span className="min-w-0">
+            No {currencyFilter === "hkd" ? "HKD (HK$)" : "USD ($)"} trade plans
+            logged yet ({entries.length}{" "}
+            {entries.length === 1 ? "plan" : "plans"} in{" "}
+            {currencyFilter === "hkd" ? "USD ($)" : "HKD (HK$)"}).
+          </span>
+          <button
+            type="button"
+            data-testid="journal-reset-currency-btn"
+            onClick={() => setCurrencyFilter("all")}
+            className="al-chip-btn shrink-0 px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            style={{
+              borderColor:
+                "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+              color: "var(--al-gold)",
+            }}
+          >
+            Show All Currencies
+          </button>
+        </div>
+      ) : visibleEntries.length === 0 ? (
         <div
           data-testid="journal-filter-empty"
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed px-4 py-3 text-xs"
@@ -970,7 +1108,7 @@ export function TradeJournalPanel() {
             className="font-semibold hover:underline"
             style={{ color: "var(--al-gold)" }}
           >
-            Show all ({entries.length})
+            Show all ({currencyScopedEntries.length})
           </button>
         </div>
       ) : (
@@ -980,7 +1118,7 @@ export function TradeJournalPanel() {
             data-testid="journal-mobile-cards"
             className="space-y-2.5 md:hidden"
           >
-            {filteredEntries.map((entry) => {
+            {visibleEntries.map((entry) => {
               const livePrice = livePricesByTicker.get(entry.ticker);
               const livePnl = computeOpenUnrealizedPnl(entry, livePrice);
               const showArmStop = canArmJournalStop(entry);
@@ -1189,7 +1327,7 @@ export function TradeJournalPanel() {
                 className="divide-y"
                 style={{ borderColor: "var(--al-outline)" }}
               >
-                {filteredEntries.map((entry) => {
+                {visibleEntries.map((entry) => {
                   const livePrice = livePricesByTicker.get(entry.ticker);
                   const livePnl = computeOpenUnrealizedPnl(entry, livePrice);
                   const showArmStop = canArmJournalStop(entry);

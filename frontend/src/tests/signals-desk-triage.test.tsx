@@ -26,6 +26,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MarketProvider } from "@/lib/market-context";
+import {
+  OPEN_EVIDENCE_CHAT_EVENT,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
 import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
 import { SignalCardItem } from "@/components/SignalCard";
 import SignalsPage from "@/app/signals/page";
@@ -546,5 +550,49 @@ describe("SignalsPage specialist desk attribution & multi-market triage (Track 2
 
     fireEvent.click(dedupeBtn);
     expect(summary).toHaveTextContent("US · 4 cards");
+  });
+
+  it("renders sibling Ask Desk buttons (signal-card-ask-{id}, never nested inside <a>) and dispatches marketpulse-open-chat with { ticker, cardId }", async () => {
+    renderSignalsPage();
+
+    const askMsft = await screen.findByTestId("signal-card-ask-501");
+    const askMsftRisk = screen.getByTestId("signal-card-ask-502");
+    const askMsftValue = screen.getByTestId("signal-card-ask-503");
+    const askNvda = screen.getByTestId("signal-card-ask-504");
+
+    // Every Ask Desk button MUST be a valid sibling — NEVER nested inside an <a>
+    for (const btn of [askMsft, askMsftRisk, askMsftValue, askNvda]) {
+      expect(btn.closest("a")).toBeNull();
+      expect(btn).toHaveTextContent("Ask Desk");
+    }
+
+    const chatListener = vi.fn();
+    window.addEventListener(OPEN_EVIDENCE_CHAT_EVENT, chatListener);
+    try {
+      fireEvent.click(askMsft);
+      fireEvent.click(askNvda);
+
+      expect(chatListener).toHaveBeenCalledTimes(2);
+      const firstEvent = chatListener.mock
+        .calls[0][0] as CustomEvent<OpenEvidenceChatDetail>;
+      const secondEvent = chatListener.mock
+        .calls[1][0] as CustomEvent<OpenEvidenceChatDetail>;
+      expect(firstEvent.detail).toEqual({ ticker: "MSFT", cardId: 501 });
+      expect(secondEvent.detail).toEqual({ ticker: "NVDA", cardId: 504 });
+
+      // Standalone SignalCardItem (without onQuickInspect/onQuickBrief) also renders Ask Desk as a valid sibling
+      cleanup();
+      render(<SignalCardItem card={HK_TENCENT} />);
+      const askHk = screen.getByTestId("signal-card-ask-505");
+      expect(askHk.closest("a")).toBeNull();
+      fireEvent.click(askHk);
+
+      expect(chatListener).toHaveBeenCalledTimes(3);
+      const thirdEvent = chatListener.mock
+        .calls[2][0] as CustomEvent<OpenEvidenceChatDetail>;
+      expect(thirdEvent.detail).toEqual({ ticker: "0700.HK", cardId: 505 });
+    } finally {
+      window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, chatListener);
+    }
   });
 });

@@ -36,24 +36,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import {
-  addToWatchlist,
-  cancelBatch,
-  createBatch,
-  fetchAgents,
-  fetchMarketQuotes,
-  fetchPerformance,
-  fetchRun,
-  fetchSignals,
-  fetchWatchlist,
-  logoUrl,
-  previewBatch,
-  removeFromWatchlist,
-  retryBatch,
-  triggerBoardRun,
-  type OutcomeBadge,
-  type QuoteRow,
-} from "@/lib/api";
+import * as api from "@/lib/api";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { useMarket } from "@/lib/market-context";
 import { BatchProgress, batchStatusFor, useActiveBatch } from "@/components/BatchProgress";
@@ -75,6 +58,10 @@ import { formatCostUsd, summarizeSpend } from "@/lib/token-cost";
 import { useTradeJournal } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 import type { AgentSummary, HorizonMap, Signal, SignalCard } from "@/types/api";
+
+type MarketCatalystItem = api.MarketCatalystItem;
+type OutcomeBadge = api.OutcomeBadge;
+type QuoteRow = api.QuoteRow;
 
 type SortKey = "1d" | "1w" | "ticker";
 type InvestorLens = "all" | "commuter" | "swing" | "compounder";
@@ -304,6 +291,183 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 const DISABLED_AGENTS_KEY = "marketpulse-disabled-agents";
 const SCAN_POLL_MS = 4_000;
+const LIST_CATALYST_CACHE_TTL_MS = 5 * 60 * 1000;
+const LIST_CATALYST_MAX_TICKERS = 20;
+const LIST_IMMINENT_EARNINGS_DAYS = 14;
+const LIST_UPCOMING_EARNINGS_DAYS = 90;
+const LIST_IMMINENT_DIVIDEND_DAYS = 7;
+
+interface ListCatalystCacheEntry {
+  item: MarketCatalystItem | null;
+  fetchedAt: number;
+}
+
+const listCatalystCache = new Map<string, ListCatalystCacheEntry>();
+
+/** Clear the in-memory 5-minute watchlist catalyst cache (primarily for isolated tests). */
+export function clearListCatalystCache(): void {
+  listCatalystCache.clear();
+}
+
+function hasFreshListCatalystEntry(ticker: string, nowMs: number): boolean {
+  const entry = listCatalystCache.get(ticker);
+  if (!entry) return false;
+  if (nowMs - entry.fetchedAt > LIST_CATALYST_CACHE_TTL_MS) {
+    listCatalystCache.delete(ticker);
+    return false;
+  }
+  return true;
+}
+
+function readFreshListCatalystsSnapshot(
+  nowMs: number = Date.now(),
+): Record<string, MarketCatalystItem> {
+  const snapshot: Record<string, MarketCatalystItem> = {};
+  for (const [ticker, entry] of listCatalystCache.entries()) {
+    if (nowMs - entry.fetchedAt > LIST_CATALYST_CACHE_TTL_MS) {
+      listCatalystCache.delete(ticker);
+    } else if (entry.item) {
+      snapshot[ticker] = entry.item;
+    }
+  }
+  return snapshot;
+}
+
+export type ListCatalystPillTone = "amber" | "gold" | "muted";
+
+export interface ListCatalystPill {
+  label: string;
+  tone: ListCatalystPillTone;
+  title: string;
+}
+
+type MarketCatalystItemWithUpcoming = MarketCatalystItem & {
+  upcoming_dividend_date?: string | null;
+};
+
+function extractIsoDateKey(isoDate: string | null | undefined): string | null {
+  if (!isoDate || typeof isoDate !== "string") return null;
+  const match = isoDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+function resolveUpcomingDividendInfo(
+  item: MarketCatalystItemWithUpcoming,
+  now?: Date,
+): { label: "Ex-Dividend" | "Dividend"; date: string } | null {
+  const refDate = now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const todayIso = refDate.toISOString().slice(0, 10);
+
+  const explicitUpcoming = extractIsoDateKey(item.upcoming_dividend_date);
+  const exDivIso = extractIsoDateKey(item.ex_dividend_date);
+  const divIso = extractIsoDateKey(item.dividend_date);
+
+  if (explicitUpcoming) {
+    const label =
+      exDivIso != null && explicitUpcoming === exDivIso
+        ? "Ex-Dividend"
+        : "Dividend";
+    return { label, date: explicitUpcoming };
+  }
+
+  const exDivUpcoming = exDivIso != null && exDivIso >= todayIso;
+  const divUpcoming = divIso != null && divIso >= todayIso;
+
+  if (exDivUpcoming && divUpcoming) {
+    return exDivIso <= divIso
+      ? { label: "Ex-Dividend", date: exDivIso }
+      : { label: "Dividend", date: divIso };
+  }
+  if (divUpcoming) {
+    return { label: "Dividend", date: divIso };
+  }
+  if (exDivUpcoming) {
+    return { label: "Ex-Dividend", date: exDivIso };
+  }
+
+  if (
+    typeof item.days_to_dividend === "number" &&
+    Number.isFinite(item.days_to_dividend) &&
+    item.days_to_dividend >= 0
+  ) {
+    const rawDiv = item.dividend_date?.trim() || null;
+    if (rawDiv) return { label: "Dividend", date: rawDiv };
+    const rawExDiv = item.ex_dividend_date?.trim() || null;
+    if (rawExDiv) return { label: "Ex-Dividend", date: rawExDiv };
+  }
+
+  return null;
+}
+
+export function formatListCatalystPill(
+  item: MarketCatalystItem | null | undefined,
+  now?: Date,
+): ListCatalystPill | null {
+  if (!item) return null;
+
+  const earningsDays =
+    typeof item.days_to_earnings === "number" &&
+    Number.isFinite(item.days_to_earnings) &&
+    item.days_to_earnings >= 0
+      ? Math.round(item.days_to_earnings)
+      : null;
+
+  // Priority 1: Imminent Earnings (0 <= days_to_earnings <= 14)
+  if (earningsDays != null && earningsDays <= LIST_IMMINENT_EARNINGS_DAYS) {
+    const earningsDate = item.earnings_date?.trim() || null;
+    return {
+      label: earningsDays === 0 ? "Earn today" : `Earn ${earningsDays}d`,
+      tone: "amber",
+      title: earningsDate
+        ? `Earnings on ${earningsDate} (${earningsDays}d)`
+        : earningsDays === 0
+          ? "Earnings today"
+          : `Earnings in ${earningsDays}d`,
+    };
+  }
+
+  const dividendDays =
+    typeof item.days_to_dividend === "number" &&
+    Number.isFinite(item.days_to_dividend) &&
+    item.days_to_dividend >= 0
+      ? Math.round(item.days_to_dividend)
+      : null;
+
+  // Priority 2: Imminent Dividend (0 <= days_to_dividend <= 7)
+  if (dividendDays != null && dividendDays <= LIST_IMMINENT_DIVIDEND_DAYS) {
+    const upcoming = resolveUpcomingDividendInfo(item, now);
+    const eventLabel = upcoming?.label ?? "Dividend";
+    const dateText = upcoming?.date ?? item.dividend_date?.trim() ?? null;
+    return {
+      label: dividendDays === 0 ? "Div today" : `Div ${dividendDays}d`,
+      tone: "gold",
+      title: dateText
+        ? `${eventLabel} on ${dateText} (${dividendDays}d)`
+        : dividendDays === 0
+          ? `${eventLabel} today`
+          : `${eventLabel} in ${dividendDays}d`,
+    };
+  }
+
+  // Priority 3: Upcoming Earnings (15 <= days_to_earnings <= 90)
+  if (
+    earningsDays != null &&
+    earningsDays > LIST_IMMINENT_EARNINGS_DAYS &&
+    earningsDays <= LIST_UPCOMING_EARNINGS_DAYS
+  ) {
+    const earningsDate = item.earnings_date?.trim() || null;
+    return {
+      label: `Earn ${earningsDays}d`,
+      tone: "muted",
+      title: earningsDate
+        ? `Next Earnings on ${earningsDate} (${earningsDays}d)`
+        : `Next Earnings in ${earningsDays}d`,
+    };
+  }
+
+  return null;
+}
 
 const SPECIALIST_SORT_RANK: Record<string, number> = {
   "Supply Chain": 0,
@@ -334,7 +498,7 @@ async function fetchRecentSignals(): Promise<SignalCard[]> {
   let page = 1;
   let total = Number.POSITIVE_INFINITY;
   while (all.length < total && page <= 5) {
-    const response = await fetchSignals({ page, page_size: 100 });
+    const response = await api.fetchSignals({ page, page_size: 100 });
     total = response.total;
     all.push(...response.items);
     if (response.items.length === 0) break;
@@ -884,6 +1048,9 @@ export function ListBoard() {
   const [selectedCompareTickers, setSelectedCompareTickers] = useState<string[]>([]);
   const [allocatorOpen, setAllocatorOpen] = useState(false);
   const [exportedPacket, setExportedPacket] = useState(false);
+  const [catalystsByTicker, setCatalystsByTicker] = useState<
+    Record<string, MarketCatalystItem>
+  >(() => readFreshListCatalystsSnapshot());
   const exportTimerRef = useRef<number | null>(null);
   const rowNodeRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
@@ -928,7 +1095,7 @@ export function ListBoard() {
     queryFn: () => {
       const refresh = forceRefresh.current;
       forceRefresh.current = false;
-      return fetchMarketQuotes(market, { refresh });
+      return api.fetchMarketQuotes(market, { refresh });
     },
     staleTime: 60_000,
   });
@@ -941,7 +1108,7 @@ export function ListBoard() {
 
   const outcomes = useQuery({
     queryKey: ["performance-latest", market],
-    queryFn: () => fetchPerformance({ market }),
+    queryFn: () => api.fetchPerformance({ market }),
     staleTime: 60_000,
     retry: false,
   });
@@ -959,7 +1126,7 @@ export function ListBoard() {
 
   const agents = useQuery({
     queryKey: ["agents"],
-    queryFn: fetchAgents,
+    queryFn: api.fetchAgents,
     retry: false,
     staleTime: 60_000,
   });
@@ -987,7 +1154,7 @@ export function ListBoard() {
 
   const watchlist = useQuery({
     queryKey: ["watchlist"],
-    queryFn: fetchWatchlist,
+    queryFn: api.fetchWatchlist,
     retry: false,
     staleTime: 30_000,
   });
@@ -998,8 +1165,8 @@ export function ListBoard() {
 
   const toggleFavourite = useMutation({
     mutationFn: async (ticker: string) => {
-      if (favourites.has(ticker.trim().toUpperCase())) await removeFromWatchlist(ticker);
-      else await addToWatchlist({ ticker });
+      if (favourites.has(ticker.trim().toUpperCase())) await api.removeFromWatchlist(ticker);
+      else await api.addToWatchlist({ ticker });
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["watchlist"] }),
   });
@@ -1020,7 +1187,7 @@ export function ListBoard() {
       if (agents.data && count === 0) {
         throw new Error("Every analyst is switched off on the Stocks page.");
       }
-      const response = await triggerBoardRun({ ticker, agent_ids: agentIds });
+      const response = await api.triggerBoardRun({ ticker, agent_ids: agentIds });
       return { ticker, runIds: response.runs.map((run) => run.run_id) };
     },
     onMutate: () => setScanError(null),
@@ -1043,7 +1210,7 @@ export function ListBoard() {
       const finished: string[] = [];
       for (const [ticker, runIds] of Object.entries(scanning)) {
         const statuses = await Promise.all(
-          runIds.map((id) => fetchRun(id).then((run) => run.status).catch(() => "unknown")),
+          runIds.map((id) => api.fetchRun(id).then((run) => run.status).catch(() => "unknown")),
         );
         if (statuses.every((status) => status === "completed" || status === "failed")) {
           finished.push(ticker);
@@ -1177,6 +1344,110 @@ export function ListBoard() {
     }
     return out;
   }, [visible, cardsByTicker]);
+
+  // Lazily fetch upcoming earnings & dividend catalysts for up to 20 visible
+  // covered/watchlist tickers (5-minute cache, guarded for partial test mocks).
+  const catalystTickers = useMemo(() => {
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    for (const row of visible) {
+      const key = row.ticker.trim().toUpperCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(key);
+    }
+    if (deduped.length <= LIST_CATALYST_MAX_TICKERS) {
+      return deduped;
+    }
+    const prioritized: string[] = [];
+    const rest: string[] = [];
+    for (const key of deduped) {
+      if (deskByTicker.has(key) || favourites.has(key)) {
+        prioritized.push(key);
+      } else {
+        rest.push(key);
+      }
+    }
+    return [...prioritized, ...rest].slice(0, LIST_CATALYST_MAX_TICKERS);
+  }, [visible, deskByTicker, favourites]);
+
+  const catalystTickerKey = useMemo(
+    () => catalystTickers.join(","),
+    [catalystTickers],
+  );
+
+  useEffect(() => {
+    if (!catalystTickerKey) return;
+    if (
+      !("fetchMarketCatalysts" in api) ||
+      typeof api.fetchMarketCatalysts !== "function"
+    ) {
+      return;
+    }
+
+    const tickers = catalystTickerKey.split(",").filter(Boolean);
+    const nowMs = Date.now();
+    const missing = tickers.filter(
+      (ticker) => !hasFreshListCatalystEntry(ticker, nowMs),
+    );
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    let pending: unknown;
+    try {
+      pending = api.fetchMarketCatalysts(missing);
+    } catch {
+      return;
+    }
+    if (
+      !pending ||
+      typeof (pending as PromiseLike<api.MarketCatalystsResponse>).then !==
+        "function"
+    ) {
+      return;
+    }
+
+    void Promise.resolve(pending as PromiseLike<api.MarketCatalystsResponse>)
+      .then((res) => {
+        if (cancelled || !res || !Array.isArray(res.items)) return;
+        const fetchedAt = Date.now();
+        const returnedSet = new Set<string>();
+        const updates: Record<string, MarketCatalystItem> = {};
+        for (const item of res.items) {
+          const sym = item?.ticker?.trim().toUpperCase();
+          if (!sym) continue;
+          returnedSet.add(sym);
+          listCatalystCache.set(sym, { item, fetchedAt });
+          updates[sym] = item;
+        }
+        for (const sym of missing) {
+          if (!returnedSet.has(sym)) {
+            listCatalystCache.set(sym, { item: null, fetchedAt });
+          }
+        }
+        if (Object.keys(updates).length > 0) {
+          setCatalystsByTicker((prev) => ({ ...prev, ...updates }));
+        }
+      })
+      .catch(() => {
+        /* non-blocking enhancement: omit catalyst pills cleanly if unavailable */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [catalystTickerKey]);
+
+  const catalystPillByTicker = useMemo(() => {
+    const map = new Map<string, ListCatalystPill>();
+    for (const [tickerKey, item] of Object.entries(catalystsByTicker)) {
+      const pill = formatListCatalystPill(item);
+      if (pill) {
+        map.set(tickerKey, pill);
+      }
+    }
+    return map;
+  }, [catalystsByTicker]);
 
   const clampedFocusedIndex =
     focusedIndex == null || visible.length === 0
@@ -1352,7 +1623,7 @@ export function ListBoard() {
   const preview = useQuery({
     queryKey: ["batch-preview", visible.map((row) => row.ticker).join(","), analystCount, scanAllCost, skipRecent],
     queryFn: () =>
-      previewBatch({
+      api.previewBatch({
         tickers: visible.map((row) => row.ticker),
         agent_ids: analystSelection().agentIds,
         cost_per_run: costPerRun,
@@ -1365,7 +1636,7 @@ export function ListBoard() {
   function startScanAll() {
     const { agentIds } = analystSelection();
     setScanError(null);
-    void createBatch({
+    void api.createBatch({
       tickers: visible.map((row) => row.ticker),
       agent_ids: agentIds,
       skip_if_recent_hours: skipRecent ? 12 : 0,
@@ -1541,7 +1812,7 @@ export function ListBoard() {
               variant="destructive"
               size="lg"
               className="flex-1 rounded-full border border-destructive/35 px-4 font-semibold active:scale-[0.985] sm:flex-none"
-              onClick={() => batchId && void cancelBatch(batchId)}
+              onClick={() => batchId && void api.cancelBatch(batchId)}
             >
               <X data-icon="inline-start" className="size-4" aria-hidden />
               Cancel
@@ -1698,7 +1969,7 @@ export function ListBoard() {
       ) : null}
 
       {batch.data ? (
-        <BatchProgress batch={batch.data} onRetry={() => batchId && void retryBatch(batchId)} />
+        <BatchProgress batch={batch.data} onRetry={() => batchId && void api.retryBatch(batchId)} />
       ) : null}
 
       {scanError ? (
@@ -2380,6 +2651,7 @@ export function ListBoard() {
               const desk = deskByTicker.get(tickerKey);
               const setup = setupByTicker.get(tickerKey);
               const setupCue = setupCueByTicker.get(tickerKey) ?? null;
+              const catalystPill = catalystPillByTicker.get(tickerKey) ?? null;
               return (
                 <QuoteLine
                   key={row.ticker}
@@ -2389,6 +2661,7 @@ export function ListBoard() {
                   desk={desk}
                   setup={setup}
                   setupCue={setupCue}
+                  catalystPill={catalystPill}
                   outcome={outcomes.data?.latest?.[row.ticker] ?? outcomes.data?.latest?.[tickerKey]}
                   favourite={favourites.has(tickerKey)}
                   reviewed={reviewedTickers.has(tickerKey)}
@@ -2689,7 +2962,7 @@ function loadLogo(ticker: string): Promise<string | null> {
   if (logoMemory.has(ticker)) return Promise.resolve(logoMemory.get(ticker) ?? null);
   const pending = logoLoads.get(ticker);
   if (pending) return pending;
-  const next = fetch(logoUrl(ticker))
+  const next = fetch(api.logoUrl(ticker))
     .then((res) => (res.ok ? res.blob() : null))
     .then((blob) => {
       const url = blob && blob.size > 0 ? URL.createObjectURL(blob) : null;
@@ -3105,6 +3378,31 @@ function RowActions({
   );
 }
 
+function listCatalystPillStyle(tone: ListCatalystPillTone): CSSProperties {
+  if (tone === "amber") {
+    return {
+      borderColor:
+        "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
+      backgroundColor: "var(--al-amber-bg)",
+      color: "var(--al-amber-fg)",
+    };
+  }
+  if (tone === "gold") {
+    return {
+      borderColor:
+        "color-mix(in srgb, var(--al-gold) 52%, var(--al-outline))",
+      backgroundColor:
+        "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))",
+      color: "var(--al-on-surface)",
+    };
+  }
+  return {
+    borderColor: "var(--al-outline)",
+    backgroundColor: "var(--al-surface-elevated)",
+    color: "var(--al-on-surface-muted)",
+  };
+}
+
 function QuoteLine({
   row,
   maxAbs1d,
@@ -3112,6 +3410,7 @@ function QuoteLine({
   desk,
   setup,
   setupCue,
+  catalystPill = null,
   outcome,
   favourite,
   reviewed = false,
@@ -3130,6 +3429,7 @@ function QuoteLine({
   desk?: TickerDeskSummary;
   setup?: TacticalSetup;
   setupCue?: WeeklySetupCue | null;
+  catalystPill?: ListCatalystPill | null;
   outcome?: OutcomeBadge;
   favourite: boolean;
   reviewed?: boolean;
@@ -3142,6 +3442,7 @@ function QuoteLine({
   keyboardFocused?: boolean;
   rowRef?: (el: HTMLLIElement | null) => void;
 }) {
+  const tickerKey = row.ticker.trim().toUpperCase();
   const resolvedSetupCue =
     setupCue !== undefined ? setupCue : deriveWeeklySetupCue(row.change_1w_pct, desk);
 
@@ -3164,27 +3465,40 @@ function QuoteLine({
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 md:flex-nowrap md:gap-3">
           <span className="order-1 flex min-w-0 flex-1 items-center gap-1.5 md:order-1 md:w-28 md:flex-none md:shrink-0 md:gap-2 lg:w-36">
             <CompanyLogo ticker={row.ticker} />
-            <span className="truncate font-mono text-sm font-bold tracking-tight text-[var(--al-on-surface)] transition-colors duration-150 group-hover:text-[var(--al-gold)]">
-              {row.ticker}
+            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <span className="max-w-full truncate font-mono text-sm font-bold tracking-tight text-[var(--al-on-surface)] transition-colors duration-150 group-hover:text-[var(--al-gold)]">
+                {row.ticker}
+              </span>
+              {reviewed ? (
+                <span
+                  data-testid="list-reviewed-check"
+                  title="Reviewed today"
+                  aria-label={`${row.ticker} reviewed today`}
+                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                >
+                  ✓
+                </span>
+              ) : null}
+              {batchStatus === "running" || batchStatus === "queued" ? (
+                <span
+                  className="shrink-0 rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)]/60 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
+                  style={{ color: "var(--al-gold)" }}
+                >
+                  {batchStatus}
+                </span>
+              ) : null}
+              {catalystPill ? (
+                <span
+                  data-testid={`list-catalyst-pill-${tickerKey}`}
+                  data-tone={catalystPill.tone}
+                  title={catalystPill.title}
+                  className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold leading-none tabular-nums"
+                  style={listCatalystPillStyle(catalystPill.tone)}
+                >
+                  {catalystPill.label}
+                </span>
+              ) : null}
             </span>
-            {reviewed ? (
-              <span
-                data-testid="list-reviewed-check"
-                title="Reviewed today"
-                aria-label={`${row.ticker} reviewed today`}
-                className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
-              >
-                ✓
-              </span>
-            ) : null}
-            {batchStatus === "running" || batchStatus === "queued" ? (
-              <span
-                className="shrink-0 rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)]/60 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
-                style={{ color: "var(--al-gold)" }}
-              >
-                {batchStatus}
-              </span>
-            ) : null}
           </span>
           <span className="order-4 flex min-w-0 max-w-full basis-full flex-wrap items-center gap-x-2 gap-y-1 pl-8 md:order-2 md:basis-0 md:flex-1 md:pl-0">
             <span
