@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpRight,
@@ -9,6 +9,7 @@ import {
   Check,
   Clock,
   Compass,
+  Copy,
   Cpu,
   Globe,
   Moon,
@@ -39,7 +40,8 @@ import {
   readLlmCreds,
   type LlmCreds,
 } from "@/lib/llm-creds";
-import { marketForTicker, useMarket } from "@/lib/market-context";
+import { marketForTicker, useMarket, type MarketId } from "@/lib/market-context";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   applyTheme,
   getServerThemeSnapshot,
@@ -47,7 +49,7 @@ import {
   subscribeTheme,
 } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import type { Signal, UserUpdateRequest } from "@/types/api";
+import type { Signal, UserUpdateRequest, WatchlistItem } from "@/types/api";
 import { Pill } from "@/components/primitives";
 import { TradeJournalPanel } from "@/components/TradeJournalPanel";
 import { Button } from "@/components/ui/button";
@@ -156,6 +158,7 @@ let memoryRoutineJson: string = DEFAULT_COMMUTE_ROUTINE_JSON;
 
 interface CommuteRoutinePreset {
   key: keyof CommuteRoutineState;
+  shortTime: string;
   label: string;
   description: string;
 }
@@ -163,16 +166,19 @@ interface CommuteRoutinePreset {
 const COMMUTE_ROUTINE_PRESETS: readonly CommuteRoutinePreset[] = [
   {
     key: "post_us_close",
+    shortTime: "08:15 HKT",
     label: "08:15 HKT · Post-US Close Brief",
     description: "Catch overnight US moves on your morning commute.",
   },
   {
     key: "hkex_lunch",
+    shortTime: "12:15 HKT",
     label: "12:15 HKT · HKEX Lunch Check",
     description: "Review morning HKEX setups during midday break.",
   },
   {
     key: "pre_us_open",
+    shortTime: "21:00 HKT",
     label: "21:00 HKT · Pre-US Open Plan",
     description: "Set alerts or limit orders before US cash open.",
   },
@@ -452,6 +458,126 @@ function signalDotClass(signal: Signal | undefined): string {
   return "bg-slate-400/70 dark:bg-slate-500/70";
 }
 
+function escapeMarkdownTableCell(value: string): string {
+  return value.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+function copyWithFocusedTextareaFallback(text: string): boolean {
+  if (typeof document === "undefined" || !text) return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return typeof document.execCommand === "function"
+      ? document.execCommand("copy")
+      : false;
+  } catch {
+    return false;
+  } finally {
+    if (textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+}
+
+interface WorkspaceProfileMarkdownInput {
+  market: MarketId;
+  tradeSizer: TradeSizerPrefs;
+  byoActive: boolean;
+  savedCreds: LlmCreds;
+  commuteRoutine: CommuteRoutineState;
+  watchlist: readonly WatchlistItem[];
+  latestSignalByTicker: ReadonlyMap<
+    string,
+    { signal: Signal; conviction: number | null }
+  >;
+  now?: Date;
+}
+
+function buildWorkspaceProfileMarkdown({
+  market,
+  tradeSizer,
+  byoActive,
+  savedCreds,
+  commuteRoutine,
+  watchlist,
+  latestSignalByTicker,
+  now,
+}: WorkspaceProfileMarkdownInput): string {
+  const dateStamp = (now ?? new Date()).toISOString().slice(0, 10);
+  const defaultMarketLabel = market === "hk" ? "HK · HKEX" : "US · USD";
+  const accountBudgetLabel = `${fmtCash(tradeSizer.accountUsd, "$")} (US) · ${fmtCash(tradeSizer.accountHkd, "HK$")} (HKEX)`;
+
+  const riskOption = RISK_PCT_OPTIONS.find(
+    (opt) => opt.value === tradeSizer.riskPct,
+  );
+  const riskPctLabel = riskOption?.label ?? `${tradeSizer.riskPct.toFixed(1)}%`;
+  const usMaxRisk = tradeSizer.accountUsd * (tradeSizer.riskPct / 100);
+  const hkMaxRisk = tradeSizer.accountHkd * (tradeSizer.riskPct / 100);
+  const riskPerTradeLabel = `${riskPctLabel} (${riskOption ? `${riskOption.tag} · ` : ""}${fmtCash(usMaxRisk, "$")} US / ${fmtCash(hkMaxRisk, "HK$")} HKEX max)`;
+
+  let modelRoutingLabel = "Platform Default";
+  if (byoActive) {
+    const host = formatHost(savedCreds.baseUrl);
+    const model = savedCreds.model.trim();
+    modelRoutingLabel = model ? `BYO (${host} · ${model})` : `BYO (${host})`;
+  }
+
+  const activeRoutineWindows = COMMUTE_ROUTINE_PRESETS.filter(
+    (preset) => commuteRoutine[preset.key],
+  ).map((preset) => preset.shortTime);
+  const commuteRoutineLabel =
+    activeRoutineWindows.length > 0
+      ? activeRoutineWindows.join(" · ")
+      : "None enabled";
+
+  let watchlistLabel = "0 saved";
+  if (watchlist.length > 0) {
+    const formattedTickers = watchlist.map((item) => {
+      const symbol = item.ticker.trim().toUpperCase();
+      const latest = latestSignalByTicker.get(symbol);
+      if (!latest) return symbol;
+      return latest.conviction != null
+        ? `${symbol} (${latest.signal} ${Math.round(latest.conviction)}/5)`
+        : `${symbol} (${latest.signal})`;
+    });
+    watchlistLabel = `${watchlist.length} saved — ${formattedTickers.join(", ")}`;
+  }
+
+  const rows: ReadonlyArray<[string, string]> = [
+    ["Default Market", defaultMarketLabel],
+    ["Account Sizing Budget", accountBudgetLabel],
+    ["Risk Per Trade", riskPerTradeLabel],
+    ["Model Routing", modelRoutingLabel],
+    ["Active Commute Routine", commuteRoutineLabel],
+    ["Watchlist Tickers", watchlistLabel],
+  ];
+
+  const lines = [
+    `# MarketPulse Workspace Profile & Routine (${dateStamp})`,
+    "",
+    "| Setting | Value |",
+    "| --- | --- |",
+    ...rows.map(
+      ([setting, value]) =>
+        `| ${escapeMarkdownTableCell(setting)} | ${escapeMarkdownTableCell(value)} |`,
+    ),
+    "",
+    "> Generated by MarketPulse · Personal Workspace Configuration.",
+  ];
+
+  return lines.join("\n");
+}
+
 export default function ProfilePage() {
   const qc = useQueryClient();
   const { market, setMarket } = useMarket();
@@ -560,6 +686,20 @@ export default function ProfilePage() {
   const [username, setUsername] = useState<string>("");
   const [usernameEditing, setUsernameEditing] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [copiedProfile, setCopiedProfile] = useState(false);
+  const copyProfileTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyProfileTimerRef.current !== null) {
+        window.clearTimeout(copyProfileTimerRef.current);
+        copyProfileTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const mutation = useMutation({
     mutationFn: (body: UserUpdateRequest) => updateMe(body),
@@ -692,6 +832,42 @@ export default function ProfilePage() {
     mutation.mutate({ username: trimmed });
   }
 
+  async function handleCopyProfile() {
+    const markdown = buildWorkspaceProfileMarkdown({
+      market,
+      tradeSizer,
+      byoActive,
+      savedCreds,
+      commuteRoutine,
+      watchlist,
+      latestSignalByTicker,
+    });
+    if (!markdown) return;
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      copyWithFocusedTextareaFallback(markdown);
+    }
+
+    if (!mountedRef.current) return;
+    setCopiedProfile(true);
+    if (copyProfileTimerRef.current !== null) {
+      window.clearTimeout(copyProfileTimerRef.current);
+    }
+    copyProfileTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedProfile(false);
+      }
+      copyProfileTimerRef.current = null;
+    }, 2000);
+  }
+
   return (
     <div className="mx-auto w-full max-w-4xl min-w-0 space-y-6">
       <header className="space-y-1">
@@ -706,7 +882,7 @@ export default function ProfilePage() {
       {/* 1. Identity Hero Card */}
       <section
         aria-label="Researcher identity"
-        className="al-glass relative overflow-hidden p-5 sm:p-6"
+        className="al-glass relative min-w-0 max-w-full overflow-hidden p-5 sm:p-6"
       >
         <span
           aria-hidden
@@ -716,8 +892,8 @@ export default function ProfilePage() {
           }}
         />
 
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
-          <div className="flex min-w-0 items-start gap-4">
+        <div className="flex min-w-0 max-w-full flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex min-w-0 max-w-full flex-1 items-start gap-4">
             <div
               aria-hidden
               className="flex size-12 shrink-0 items-center justify-center rounded-2xl text-base font-extrabold tracking-tight shadow-[var(--al-shadow-gold)]"
@@ -863,6 +1039,35 @@ export default function ProfilePage() {
                 </span>
               </div>
             </div>
+          </div>
+
+          <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2 print:hidden">
+            <button
+              type="button"
+              data-testid="profile-copy-summary-btn"
+              onClick={() => void handleCopyProfile()}
+              title="Copy workspace profile, risk defaults, routine, and watchlist as Markdown"
+              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                copiedProfile
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {copiedProfile ? (
+                <span>✓ Copied profile</span>
+              ) : (
+                <>
+                  <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copy Profile</span>
+                </>
+              )}
+            </button>
           </div>
         </div>
       </section>
@@ -1279,15 +1484,18 @@ export default function ProfilePage() {
       </section>
 
       {/* 4. Saved Watchlist Quick-Jump Strip */}
-      <section aria-label="Saved watchlist quick jump" className="al-glass space-y-3.5 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <section
+        aria-label="Saved watchlist quick jump"
+        className="al-glass min-w-0 max-w-full space-y-3.5 overflow-hidden p-5"
+      >
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="al-eyebrow">Quick jump</div>
             <h2 className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]">
               Saved Watchlist Strip
             </h2>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <Pill variant="gold" className="normal-case tabular-nums">
               {watchlistQuery.isLoading ? "…" : `${watchlist.length} saved`}
             </Pill>
@@ -1302,7 +1510,7 @@ export default function ProfilePage() {
         </div>
 
         {watchlistQuery.isLoading ? (
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid min-w-0 max-w-full grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
             <Skeleton className="h-10 w-full rounded-xl" />
             <Skeleton className="h-10 w-full rounded-xl" />
             <Skeleton className="h-10 w-full rounded-xl" />
@@ -1310,7 +1518,7 @@ export default function ProfilePage() {
         ) : watchlist.length > 0 ? (
           <div
             data-testid="watchlist-strip-grid"
-            className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
+            className="grid min-w-0 max-w-full grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
           >
             {watchlist.map((item) => {
               const normalized = item.ticker.trim().toUpperCase();
@@ -1327,19 +1535,21 @@ export default function ProfilePage() {
                   onClick={() => setMarket(marketForTicker(normalized))}
                   title={signalTitle}
                   className={cn(
-                    "group flex min-w-0 items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium",
+                    "group flex min-w-0 max-w-full items-center justify-between gap-2 overflow-hidden rounded-xl border px-3.5 py-2 text-xs font-medium",
                     "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface)]",
                     "transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/30 active:scale-[0.98]",
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                   )}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
+                  <span className="flex min-w-0 max-w-full flex-1 items-center gap-2 overflow-hidden">
                     <span
                       data-signal={latest?.signal ?? "NONE"}
                       aria-label={latest ? `${latest.signal} signal` : "No signal"}
                       className={cn("size-2 shrink-0 rounded-full", signalDotClass(latest?.signal))}
                     />
-                    <span className="shrink-0 font-mono font-bold tracking-tight">{normalized}</span>
+                    <span className="max-w-full shrink-0 truncate font-mono font-bold tracking-tight">
+                      {normalized}
+                    </span>
                     {companyLabel ? (
                       <span
                         className="min-w-0 truncate text-[11px] font-normal"
@@ -1359,10 +1569,10 @@ export default function ProfilePage() {
           </div>
         ) : (
           <div
-            className="flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed p-4 sm:flex-row sm:items-center"
+            className="flex min-w-0 max-w-full flex-col items-start justify-between gap-3 rounded-xl border border-dashed p-4 sm:flex-row sm:items-center"
             style={{ borderColor: "var(--al-outline)" }}
           >
-            <div className="space-y-0.5">
+            <div className="min-w-0 space-y-0.5">
               <p className="text-sm font-semibold text-[var(--al-on-surface)]">
                 No tickers pinned yet
               </p>
@@ -1373,10 +1583,10 @@ export default function ProfilePage() {
             </div>
             <Link
               href="/tickers"
-              className="al-gold-gradient inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
+              className="al-gold-gradient inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
               style={{ color: "var(--al-gold-on)" }}
             >
-              <Compass className="size-3.5" aria-hidden />
+              <Compass className="size-3.5 shrink-0" aria-hidden />
               Explore Decision Desk →
             </Link>
           </div>
@@ -1387,7 +1597,10 @@ export default function ProfilePage() {
       <TradeJournalPanel />
 
       {/* 6. Workspace Preferences & Model Routing Card */}
-      <section aria-label="Workspace preferences and model routing" className="al-glass p-5 sm:p-6">
+      <section
+        aria-label="Workspace preferences and model routing"
+        className="al-glass min-w-0 max-w-full overflow-hidden p-5 sm:p-6"
+      >
         <div className="mb-4 flex items-center gap-2">
           <SlidersHorizontal
             className="size-4 shrink-0"
@@ -1529,7 +1742,7 @@ export default function ProfilePage() {
             <Link
               href="/settings"
               className={cn(
-                "al-chip-btn w-fit shrink-0 px-4 py-2 text-xs font-semibold",
+                "al-chip-btn w-fit max-w-full shrink-0 px-4 py-2 text-xs font-semibold",
                 "text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60",
               )}
             >

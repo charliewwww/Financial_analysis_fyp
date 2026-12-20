@@ -9,7 +9,7 @@
  */
 
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -519,6 +519,203 @@ describe("ProfilePage (Researcher Profile & Workspace Hub)", () => {
       "0 reviewed today",
     );
     expect(resetBtn).toBeDisabled();
+  });
+
+  it("exports ONLY default from profile/page.tsx, copies workspace profile Markdown with fallback & timer cleanup, and wraps watchlist chips with min-w-0 max-w-full", async () => {
+    const profilePageMod = await import("@/app/profile/page");
+    expect(Object.keys(profilePageMod)).toEqual(["default"]);
+    const ProfilePage = profilePageMod.default;
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMe).mockResolvedValue(makeProfile());
+    vi.mocked(api.fetchAuthConfig).mockResolvedValue({
+      google_configured: true,
+      dev_login_available: false,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([
+      { id: 1, ticker: "NVDA", notes: null, sector_id: "ai", added_at: "2026-06-01T00:00:00Z" },
+      { id: 2, ticker: "0700.HK", notes: null, sector_id: "hk_tech", added_at: "2026-06-02T00:00:00Z" },
+      { id: 3, ticker: "9988.HK", notes: null, sector_id: "hk_tech", added_at: "2026-06-03T00:00:00Z" },
+    ]);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst", is_builtin: true }),
+    ]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({ id: 1, ticker: "NVDA", signal: "BULLISH", conviction: 4 }),
+        makeCard({ id: 2, ticker: "0700.HK", signal: "BEARISH", conviction: 3 }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 40,
+    });
+
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    const originalExecCommand = Object.getOwnPropertyDescriptor(
+      document,
+      "execCommand",
+    );
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const execCommandMock = vi.fn().mockReturnValue(true);
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: execCommandMock,
+    });
+
+    try {
+      const { unmount } = renderWithProviders(<ProfilePage />);
+
+      const copyBtn = await screen.findByTestId("profile-copy-summary-btn");
+      const watchlistGrid = await screen.findByTestId("watchlist-strip-grid");
+      await waitFor(() => {
+        expect(
+          watchlistGrid.querySelector('[data-signal="BULLISH"]'),
+        ).toBeInTheDocument();
+      });
+
+      // Button styling, print suppression, and mobile-safe toolbar wrapper
+      expect(copyBtn).toHaveTextContent("Copy Profile");
+      expect(copyBtn.className).toContain("al-chip-btn");
+      expect(copyBtn.className).toContain("print:hidden");
+      expect(copyBtn.parentElement?.className).toContain("flex-wrap");
+      expect(copyBtn.parentElement?.className).toContain("min-w-0");
+      expect(copyBtn.parentElement?.className).toContain("max-w-full");
+
+      // Every saved watchlist chip link carries min-w-0 max-w-full for 0px mobile overflow
+      const watchlistLinks = within(watchlistGrid).getAllByRole("link");
+      expect(watchlistLinks).toHaveLength(3);
+      for (const link of watchlistLinks) {
+        expect(link.className).toContain("min-w-0");
+        expect(link.className).toContain("max-w-full");
+      }
+
+      vi.useFakeTimers();
+
+      // 1. Primary copy path: Platform Default + default budgets/routine + live watchlist stances
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const defaultMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(defaultMd).toMatch(
+        /^# MarketPulse Workspace Profile & Routine \(\d{4}-\d{2}-\d{2}\)/,
+      );
+      expect(defaultMd).toContain("| Setting | Value |");
+      expect(defaultMd).toContain("| Default Market | US · USD |");
+      expect(defaultMd).toContain(
+        "| Account Sizing Budget | $25,000 (US) · HK$250,000 (HKEX) |",
+      );
+      expect(defaultMd).toContain(
+        "| Risk Per Trade | 1.0% (Standard · $250 US / HK$2,500 HKEX max) |",
+      );
+      expect(defaultMd).toContain("| Model Routing | Platform Default |");
+      expect(defaultMd).toContain(
+        "| Active Commute Routine | 08:15 HKT · 12:15 HKT |",
+      );
+      expect(defaultMd).toContain(
+        "| Watchlist Tickers | 3 saved — NVDA (BULLISH 4/5), 0700.HK (BEARISH 3/5), 9988.HK |",
+      );
+      expect(defaultMd).toContain(
+        "> Generated by MarketPulse · Personal Workspace Configuration.",
+      );
+
+      expect(copyBtn).toHaveTextContent("✓ Copied profile");
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Confirmation resets cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Profile");
+
+      // 2. Updated preferences (HKEX, $100k/HK$1M, 2.0%, 21:00 HKT, BYO routing) + clipboard rejection fallback
+      fireEvent.click(screen.getByRole("button", { name: "HK · HKEX" }));
+      fireEvent.click(screen.getByTestId("profile-us-account-100000"));
+      fireEvent.click(screen.getByTestId("profile-hk-account-1000000"));
+      fireEvent.click(screen.getByTestId("profile-risk-pct-2"));
+      fireEvent.click(screen.getByTestId("profile-routine-pre_us_open"));
+      window.localStorage.setItem(
+        LLM_CREDS_STORAGE_KEY,
+        JSON.stringify({
+          apiKey: "sk-or-secret-never-export",
+          baseUrl: "https://openrouter.ai/api/v1",
+          model: "google/gemini-2.5-flash",
+        }),
+      );
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent("storage", { key: LLM_CREDS_STORAGE_KEY }),
+        );
+      });
+
+      writeTextMock.mockRejectedValueOnce(new Error("Clipboard blocked"));
+      execCommandMock.mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(writeTextMock).toHaveBeenCalledTimes(2);
+      const updatedMd = String(writeTextMock.mock.calls[1]?.[0] ?? "");
+      expect(updatedMd).toContain("| Default Market | HK · HKEX |");
+      expect(updatedMd).toContain(
+        "| Account Sizing Budget | $100,000 (US) · HK$1,000,000 (HKEX) |",
+      );
+      expect(updatedMd).toContain(
+        "| Risk Per Trade | 2.0% (Active · $2,000 US / HK$20,000 HKEX max) |",
+      );
+      expect(updatedMd).toContain(
+        "| Model Routing | BYO (openrouter.ai · google/gemini-2.5-flash) |",
+      );
+      expect(updatedMd).not.toContain("sk-or-secret-never-export");
+      expect(updatedMd).toContain(
+        "| Active Commute Routine | 08:15 HKT · 12:15 HKT · 21:00 HKT |",
+      );
+
+      expect(execCommandMock).toHaveBeenCalledTimes(2);
+      expect(execCommandMock).toHaveBeenCalledWith("copy");
+      expect(copyBtn).toHaveTextContent("✓ Copied profile");
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+      // 3. Unmount mid-timer cleans up timeout with zero React warnings
+      const clearsBeforeUnmount = clearTimeoutSpy.mock.calls.length;
+      unmount();
+      expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(
+        clearsBeforeUnmount,
+      );
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      clearTimeoutSpy.mockRestore();
+      errorSpy.mockRestore();
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+      if (originalExecCommand) {
+        Object.defineProperty(document, "execCommand", originalExecCommand);
+      } else {
+        Reflect.deleteProperty(document, "execCommand");
+      }
+    }
   });
 });
 

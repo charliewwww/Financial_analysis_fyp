@@ -28,6 +28,11 @@ import {
   tearSheetFilename,
 } from "@/lib/tear-sheet";
 import { OPEN_EVIDENCE_CHAT_EVENT, type OpenEvidenceChatDetail } from "@/lib/chat-events";
+import {
+  LEVEL_ALERTS_STORAGE_KEY,
+  clearAllLevelAlerts,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
 import {
   InstantThesisPulseModal,
@@ -257,6 +262,7 @@ function renderWithQuery(ui: React.ReactElement) {
 
 beforeEach(() => {
   window.localStorage.clear();
+  clearAllLevelAlerts();
   clearInstantPulseCatalystCache();
   mockedPathname = "/signals/121";
   mockFetchSignalCard.mockResolvedValue(NVDA_CARD);
@@ -276,6 +282,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
+  clearAllLevelAlerts();
   clearInstantPulseCatalystCache();
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -1077,5 +1085,146 @@ describe("InstantThesisPulseModal event-risk countdown & HKEX min-lot affordabil
       within(mixedDrawer).getByTestId("pulse-min-ticket-pill"),
     ).toHaveTextContent("Min 1 lot (100 sh): HK$34,100");
     mixedView.unmount();
+  });
+
+  it("toggles 1-click Arm Alerts in InstantThesisPulseModal for coherent 0700.HK levels (HK$341.00 / HK$334.40 / HK$359.20), respects 20d SMA entry when present, and hides cleanly when no levels exist", async () => {
+    const hk341CoherentCard: SignalCard = {
+      ...HK_CARD,
+      id: 5801,
+      ticker: "0700.HK",
+      price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          current_price: 341.0,
+          support_level: 334.4,
+          resistance_level: 359.2,
+        },
+      ],
+    };
+
+    const view = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[hk341CoherentCard]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    const armBtn = within(drawer).getByTestId("pulse-arm-alerts-btn");
+    expect(armBtn).toHaveAttribute("type", "button");
+    expect(armBtn).toHaveAttribute("aria-pressed", "false");
+    expect(armBtn).toHaveTextContent("Arm Alerts");
+    expect(armBtn.className).toContain("al-chip-btn");
+    expect(armBtn.parentElement?.className).toContain("flex-wrap");
+    expect(armBtn.parentElement?.className).toContain("min-w-0");
+    expect(armBtn.parentElement?.className).toContain("max-w-full");
+
+    // 1. Click to arm 0700.HK Entry (-1% pullback), Stop, and Target alerts with HK$ prefix
+    fireEvent.click(armBtn);
+
+    expect(armBtn).toHaveAttribute("aria-pressed", "true");
+    expect(armBtn).toHaveTextContent("✓ Alerts Armed (3)");
+    expect(armBtn.style.backgroundColor).toBe("var(--al-gold-container)");
+    expect(armBtn.style.color).toBe("var(--al-gold)");
+
+    const storedRaw = window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY);
+    expect(storedRaw).not.toBeNull();
+    const stored = JSON.parse(storedRaw ?? "[]") as LevelAlertRule[];
+    expect(stored).toHaveLength(3);
+    expect(stored.find((r) => r.kind === "entry")).toMatchObject({
+      id: "0700.HK:entry",
+      ticker: "0700.HK",
+      kind: "entry",
+      label: "Pullback -1%",
+      price: 337.59,
+      direction: "below",
+      currencyPrefix: "HK$",
+      armedSpot: 341,
+    });
+    expect(stored.find((r) => r.kind === "stop")).toMatchObject({
+      id: "0700.HK:stop",
+      ticker: "0700.HK",
+      kind: "stop",
+      price: 334.4,
+      direction: "below",
+      currencyPrefix: "HK$",
+      armedSpot: 341,
+    });
+    expect(stored.find((r) => r.kind === "target")).toMatchObject({
+      id: "0700.HK:target",
+      ticker: "0700.HK",
+      kind: "target",
+      price: 359.2,
+      direction: "above",
+      currencyPrefix: "HK$",
+      armedSpot: 341,
+    });
+
+    // 2. Click again to disarm cleanly back to Arm Alerts
+    fireEvent.click(armBtn);
+
+    expect(armBtn).toHaveAttribute("aria-pressed", "false");
+    expect(armBtn).toHaveTextContent("Arm Alerts");
+    expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
+    view.unmount();
+
+    // 3. When 20d SMA is strictly below spot (NVDA: 188.20 < 196.40), entry uses 20d SMA with $ prefix
+    const nvdaView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+    const nvdaDrawer = await screen.findByTestId("instant-brief-drawer");
+    const nvdaArmBtn = within(nvdaDrawer).getByTestId("pulse-arm-alerts-btn");
+    fireEvent.click(nvdaArmBtn);
+    expect(nvdaArmBtn).toHaveTextContent("✓ Alerts Armed (3)");
+
+    const nvdaStored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(nvdaStored.find((r) => r.kind === "entry")).toMatchObject({
+      id: "NVDA:entry",
+      ticker: "NVDA",
+      label: "20d SMA",
+      price: 188.2,
+      currencyPrefix: "$",
+      armedSpot: 196.4,
+    });
+    fireEvent.click(nvdaArmBtn);
+    expect(nvdaArmBtn).toHaveTextContent("Arm Alerts");
+    expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
+    nvdaView.unmount();
+
+    // 4. Hides cleanly when no coherent price levels exist
+    const noLevelsCard: SignalCard = {
+      ...HK_CARD,
+      id: 5802,
+      ticker: "0700.HK",
+      key_risk: "Regulatory uncertainty.",
+      numerical_claims: [],
+      price_snapshot: undefined,
+      technical_snapshot: undefined,
+    };
+    mockFetchSignalCard.mockResolvedValueOnce(null);
+
+    const noLevelsView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[noLevelsCard]}
+        onClose={vi.fn()}
+      />,
+    );
+    const noLevelsDrawer = await screen.findByTestId("instant-brief-drawer");
+    await waitFor(() => {
+      expect(mockFetchSignalCard).toHaveBeenCalledWith(5802);
+    });
+    expect(
+      within(noLevelsDrawer).queryByTestId("pulse-arm-alerts-btn"),
+    ).not.toBeInTheDocument();
+    noLevelsView.unmount();
   });
 });

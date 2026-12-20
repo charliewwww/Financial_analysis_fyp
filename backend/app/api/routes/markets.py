@@ -25,6 +25,7 @@ import logging
 import math
 import re
 import time
+import weakref
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
@@ -80,6 +81,10 @@ FLAGSHIP_WARMUP_TICKERS: tuple[str, ...] = (
 
 _CATALYST_TICKER_RE = re.compile(r"^[A-Z0-9.\-^]{1,16}$")
 _CATALYST_MAX_TICKERS = 20
+_CATALYST_MAX_CONCURRENCY = 6
+_CATALYST_SEMAPHORES: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = weakref.WeakKeyDictionary()
 _CALENDAR_KNOWN_KEYS = frozenset(
     {
         "Earnings Date",
@@ -123,6 +128,10 @@ def clear_quote_cache() -> None:
 def clear_catalyst_cache() -> None:
     """Clear the per-ticker catalyst cache (useful in tests)."""
     _catalyst_cache.clear()
+    for key in [k for k in _INFLIGHT_TASKS if k.startswith("catalyst:")]:
+        task = _INFLIGHT_TASKS.pop(key, None)
+        if task is not None:
+            _INFLIGHT_WAITERS.pop(task, None)
 
 
 def clear_regime_cache() -> None:
@@ -762,24 +771,26 @@ def _parse_catalyst_tickers(raw: str) -> list[str]:
     return cleaned
 
 
-def _fetch_catalysts_batch(
-    tickers: list[str],
-    today: date,
-) -> list[tuple[str, dict, bool]]:
-    """Fetch and normalize calendar payloads for uncached tickers concurrently."""
-    if not tickers:
-        return []
+def _get_catalyst_semaphore() -> asyncio.Semaphore:
+    """Return a per-event-loop semaphore capping concurrent catalyst fetches."""
+    loop = asyncio.get_running_loop()
+    sem = _CATALYST_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(_CATALYST_MAX_CONCURRENCY)
+        _CATALYST_SEMAPHORES[loop] = sem
+    return sem
 
-    def _fetch_one(sym: str) -> tuple[str, dict, bool]:
-        try:
-            cal = _load_yfinance_calendar(sym)
-            return sym, _normalize_calendar_payload(sym, cal, today=today), True
-        except Exception:
-            return sym, _normalize_calendar_payload(sym, None, today=today), False
 
-    workers = min(6, len(tickers))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(_fetch_one, tickers))
+def _empty_catalyst(ticker: str) -> dict:
+    """Return a clear/empty catalyst payload for a ticker on upstream failure."""
+    return _normalize_calendar_payload(ticker, None)
+
+
+def _fetch_ticker_catalyst(ticker: str) -> dict:
+    """Fetch and normalize calendar catalyst data for a single ticker."""
+    today = datetime.now(timezone.utc).date()
+    cal = _load_yfinance_calendar(ticker)
+    return _normalize_calendar_payload(ticker, cal, today=today)
 
 
 @router.get(
@@ -794,14 +805,16 @@ def _fetch_catalysts_batch(
 async def get_market_catalysts(
     tickers: str = Query("", description="Comma-separated ticker symbols (max 20)"),
 ) -> dict:
-    requested = _parse_catalyst_tickers(tickers)
+    raw_tickers = (
+        tickers if isinstance(tickers, str) else getattr(tickers, "default", "")
+    )
+    requested = _parse_catalyst_tickers(raw_tickers)
     now_dt = datetime.now(timezone.utc)
     as_of = now_dt.isoformat()
     if not requested:
         return {"as_of": as_of, "items": []}
 
     now_ts = time.time()
-    today = now_dt.date()
 
     resolved: dict[str, dict] = {}
     missing: list[str] = []
@@ -813,12 +826,33 @@ async def get_market_catalysts(
             missing.append(sym)
 
     if missing:
-        fetched = await asyncio.to_thread(_fetch_catalysts_batch, missing, today)
-        store_ts = time.time()
-        for sym, item, cacheable in fetched:
+        async def _resolve_missing(sym: str) -> tuple[str, dict]:
+            async def _fetch_one() -> dict:
+                async with _get_catalyst_semaphore():
+                    item = await asyncio.to_thread(_fetch_ticker_catalyst, sym)
+                if not isinstance(item, dict):
+                    raise ValueError(f"Invalid catalyst payload for {sym}")
+                _catalyst_cache[sym] = (time.time(), dict(item))
+                return item
+
+            try:
+                item = await _run_single_flight(f"catalyst:{sym}", _fetch_one)
+            except Exception:
+                return sym, _empty_catalyst(sym)
+            return sym, dict(item)
+
+        tasks = [asyncio.create_task(_resolve_missing(sym)) for sym in missing]
+        try:
+            fetched = await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+
+        for sym, item in fetched:
             resolved[sym] = item
-            if cacheable:
-                _catalyst_cache[sym] = (store_ts, dict(item))
 
     items = [resolved[sym] for sym in requested]
     return {"as_of": as_of, "items": items}
@@ -1096,6 +1130,10 @@ async def warm_market_caches_async(
     """
     started = time.perf_counter()
     tickers_csv = ",".join(tickers)
+    warmup_keys = (
+        *_WARMUP_SINGLE_FLIGHT_KEYS,
+        *(f"catalyst:{sym}" for sym in _parse_catalyst_tickers(tickers_csv)),
+    )
     try:
         (
             regime_res,
@@ -1115,14 +1153,14 @@ async def warm_market_caches_async(
             timeout=timeout_seconds,
         )
     except (asyncio.TimeoutError, TimeoutError):
-        _cancel_orphaned_inflight_tasks(_WARMUP_SINGLE_FLIGHT_KEYS)
+        _cancel_orphaned_inflight_tasks(warmup_keys)
         logger.warning(
             "Market cache warmup timed out after %.2fs; first requests will fetch lazily.",
             timeout_seconds,
         )
         return {"regime_indices": 0, "catalysts": 0}
     except asyncio.CancelledError:
-        _cancel_orphaned_inflight_tasks(_WARMUP_SINGLE_FLIGHT_KEYS)
+        _cancel_orphaned_inflight_tasks(warmup_keys)
         logger.debug("Market cache warmup cancelled.")
         raise
     except Exception as exc:

@@ -29,6 +29,7 @@ from app.api.routes.markets import (
     clear_quote_cache,
     clear_regime_cache,
     clear_sector_cache,
+    get_market_catalysts,
     get_market_fx,
     get_market_quotes,
     get_market_regime,
@@ -1738,7 +1739,7 @@ class TestWarmMarketCachesAsync:
 
 
 # ══════════════════════════════════════════════════════════════════
-# Single-flight request coalescing tests: regime, fx, quotes
+# Single-flight request coalescing tests: regime, fx, quotes, sectors, catalysts
 # ══════════════════════════════════════════════════════════════════
 
 
@@ -2550,3 +2551,280 @@ class TestSingleFlightCoalescing:
         assert r3.status_code == 200
         assert r3.json() == body1
         assert calls == 2
+
+    @staticmethod
+    def _sample_catalyst_item(
+        ticker: str,
+        *,
+        days_to_earnings: int = 14,
+        eps_avg: float = 2.85,
+        event_risk_level: str = "approaching",
+    ) -> dict:
+        earnings_date = (
+            datetime.now(timezone.utc).date() + timedelta(days=days_to_earnings)
+        ).isoformat()
+        return {
+            "ticker": ticker,
+            "earnings_date": earnings_date,
+            "days_to_earnings": days_to_earnings,
+            "is_earnings_estimate": True,
+            "eps_estimate_avg": eps_avg,
+            "eps_estimate_low": round(eps_avg - 0.25, 2),
+            "eps_estimate_high": round(eps_avg + 0.25, 2),
+            "revenue_estimate_avg": 50_000_000_000.0,
+            "ex_dividend_date": None,
+            "dividend_date": None,
+            "days_to_dividend": None,
+            "upcoming_dividend_date": None,
+            "upcoming_dividend_label": None,
+            "event_risk_level": event_risk_level,
+        }
+
+    async def test_catalysts_coalesces_concurrent_cold_calls_and_isolates_mutations(
+        self, monkeypatch
+    ):
+        loop = asyncio.get_running_loop()
+        lock = threading.Lock()
+        call_counts: dict[str, int] = {}
+        started = {"NVDA": asyncio.Event(), "0700.HK": asyncio.Event()}
+        release = threading.Event()
+        fixtures = {
+            "NVDA": self._sample_catalyst_item(
+                "NVDA", days_to_earnings=5, eps_avg=3.12, event_risk_level="imminent"
+            ),
+            "0700.HK": self._sample_catalyst_item(
+                "0700.HK", days_to_earnings=18, eps_avg=6.42, event_risk_level="approaching"
+            ),
+        }
+
+        def _fake_fetch_ticker_catalyst(ticker: str) -> dict:
+            with lock:
+                call_counts[ticker] = call_counts.get(ticker, 0) + 1
+            loop.call_soon_threadsafe(started[ticker].set)
+            release.wait(timeout=2.0)
+            return dict(fixtures[ticker])
+
+        monkeypatch.setattr(
+            markets_routes, "_fetch_ticker_catalyst", _fake_fetch_ticker_catalyst
+        )
+
+        tasks = [
+            asyncio.create_task(get_market_catalysts(tickers="NVDA,0700.HK"))
+            for _ in range(5)
+        ]
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(started["NVDA"].wait(), started["0700.HK"].wait()),
+                timeout=2.0,
+            )
+            await asyncio.sleep(0)
+            assert "catalyst:NVDA" in markets_routes._INFLIGHT_TASKS
+            assert "catalyst:0700.HK" in markets_routes._INFLIGHT_TASKS
+            assert call_counts == {"NVDA": 1, "0700.HK": 1}
+        finally:
+            release.set()
+
+        results = await asyncio.gather(*tasks)
+
+        assert call_counts == {"NVDA": 1, "0700.HK": 1}
+        assert "catalyst:NVDA" not in markets_routes._INFLIGHT_TASKS
+        assert "catalyst:0700.HK" not in markets_routes._INFLIGHT_TASKS
+        assert set(markets_routes._catalyst_cache.keys()) == {"NVDA", "0700.HK"}
+        assert len(results) == 5
+
+        for payload in results:
+            assert [row["ticker"] for row in payload["items"]] == ["NVDA", "0700.HK"]
+            for row in payload["items"]:
+                assert set(row.keys()) == EXPECTED_ITEM_KEYS
+            assert payload["items"] == results[0]["items"]
+
+        # Mutating one caller's response must never leak to siblings or cache.
+        results[0]["items"][0]["event_risk_level"] = "mutated"
+        results[0]["items"][0]["eps_estimate_avg"] = -999.0
+        results[0]["items"][1]["ticker"] = "FAKE"
+        results[0]["items"].clear()
+
+        assert [row["ticker"] for row in results[1]["items"]] == ["NVDA", "0700.HK"]
+        assert results[1]["items"][0]["event_risk_level"] == "imminent"
+        assert results[1]["items"][0]["eps_estimate_avg"] == 3.12
+        assert results[1]["items"][1]["eps_estimate_avg"] == 6.42
+
+        assert markets_routes._catalyst_cache["NVDA"][1]["event_risk_level"] == "imminent"
+        assert markets_routes._catalyst_cache["NVDA"][1]["eps_estimate_avg"] == 3.12
+        assert markets_routes._catalyst_cache["0700.HK"][1]["ticker"] == "0700.HK"
+
+        # Follow-up warm hits serve from cache with zero additional fetches and stay isolated.
+        warm = await get_market_catalysts(tickers="NVDA,0700.HK")
+        assert call_counts == {"NVDA": 1, "0700.HK": 1}
+        assert warm["items"] == results[1]["items"]
+        warm["items"][0]["event_risk_level"] = "warm-mutated"
+        assert markets_routes._catalyst_cache["NVDA"][1]["event_risk_level"] == "imminent"
+
+    async def test_catalysts_partial_overlap_coalesces_shared_and_fetches_unique_concurrently(
+        self, monkeypatch
+    ):
+        loop = asyncio.get_running_loop()
+        event_loop_thread = threading.current_thread()
+        lock = threading.Lock()
+        call_counts: dict[str, int] = {}
+        worker_threads: set[threading.Thread] = set()
+        started = {
+            "NVDA": asyncio.Event(),
+            "MSFT": asyncio.Event(),
+            "0700.HK": asyncio.Event(),
+        }
+        release = threading.Event()
+
+        def _fake_fetch_ticker_catalyst(ticker: str) -> dict:
+            with lock:
+                call_counts[ticker] = call_counts.get(ticker, 0) + 1
+                worker_threads.add(threading.current_thread())
+            loop.call_soon_threadsafe(started[ticker].set)
+            release.wait(timeout=2.0)
+            return self._sample_catalyst_item(ticker)
+
+        monkeypatch.setattr(
+            markets_routes, "_fetch_ticker_catalyst", _fake_fetch_ticker_catalyst
+        )
+
+        t1 = asyncio.create_task(get_market_catalysts(tickers="NVDA,MSFT"))
+        t2 = asyncio.create_task(get_market_catalysts(tickers="NVDA,0700.HK"))
+        try:
+            # Waiting for all 3 before release proves MSFT & 0700.HK execute concurrently
+            # while NVDA is coalesced across both requests.
+            await asyncio.wait_for(
+                asyncio.gather(
+                    started["NVDA"].wait(),
+                    started["MSFT"].wait(),
+                    started["0700.HK"].wait(),
+                ),
+                timeout=2.0,
+            )
+            await asyncio.sleep(0)
+            assert {
+                "catalyst:NVDA",
+                "catalyst:MSFT",
+                "catalyst:0700.HK",
+            }.issubset(markets_routes._INFLIGHT_TASKS.keys())
+            assert call_counts == {"NVDA": 1, "MSFT": 1, "0700.HK": 1}
+            assert (
+                markets_routes._INFLIGHT_WAITERS.get(
+                    markets_routes._INFLIGHT_TASKS["catalyst:NVDA"]
+                )
+                == 2
+            )
+            # Event loop remains responsive while worker threads block on I/O.
+            await asyncio.sleep(0.005)
+        finally:
+            release.set()
+
+        r1, r2 = await asyncio.gather(t1, t2)
+
+        assert event_loop_thread not in worker_threads
+        assert call_counts == {"NVDA": 1, "MSFT": 1, "0700.HK": 1}
+        assert [row["ticker"] for row in r1["items"]] == ["NVDA", "MSFT"]
+        assert [row["ticker"] for row in r2["items"]] == ["NVDA", "0700.HK"]
+        assert r1["items"][0] == r2["items"][0]
+        assert r1["items"][0] is not r2["items"][0]
+        assert not any(
+            k.startswith("catalyst:") for k in markets_routes._INFLIGHT_TASKS
+        )
+        assert set(markets_routes._catalyst_cache.keys()) == {"NVDA", "MSFT", "0700.HK"}
+
+        # Verify clear_catalyst_cache() clears _catalyst_cache and only catalyst:* inflight keys.
+        dummy_catalyst_task = asyncio.create_task(asyncio.sleep(10.0))
+        dummy_quote_task = asyncio.create_task(asyncio.sleep(10.0))
+        try:
+            markets_routes._INFLIGHT_TASKS["catalyst:NVDA"] = dummy_catalyst_task
+            markets_routes._INFLIGHT_WAITERS[dummy_catalyst_task] = 1
+            markets_routes._INFLIGHT_TASKS["quotes:us"] = dummy_quote_task
+            markets_routes._INFLIGHT_WAITERS[dummy_quote_task] = 1
+
+            clear_catalyst_cache()
+
+            assert markets_routes._catalyst_cache == {}
+            assert "catalyst:NVDA" not in markets_routes._INFLIGHT_TASKS
+            assert dummy_catalyst_task not in markets_routes._INFLIGHT_WAITERS
+            assert markets_routes._INFLIGHT_TASKS.get("quotes:us") is dummy_quote_task
+            assert markets_routes._INFLIGHT_WAITERS.get(dummy_quote_task) == 1
+        finally:
+            dummy_catalyst_task.cancel()
+            dummy_quote_task.cancel()
+            await asyncio.gather(
+                dummy_catalyst_task, dummy_quote_task, return_exceptions=True
+            )
+
+    async def test_catalysts_failure_cleans_up_inflight_key_for_subsequent_retry(
+        self, monkeypatch
+    ):
+        loop = asyncio.get_running_loop()
+        lock = threading.Lock()
+        state: dict[str, object] = {"counts": {}, "fail_boom": True}
+        boom_started = asyncio.Event()
+        release = threading.Event()
+
+        def _flaky_fetch_ticker_catalyst(ticker: str) -> dict:
+            with lock:
+                counts = state["counts"]
+                assert isinstance(counts, dict)
+                counts[ticker] = counts.get(ticker, 0) + 1
+            if ticker == "BOOM" and state["fail_boom"]:
+                loop.call_soon_threadsafe(boom_started.set)
+                release.wait(timeout=2.0)
+                raise RuntimeError("Yahoo catalyst 503")
+            return self._sample_catalyst_item(
+                ticker, days_to_earnings=12, eps_avg=3.25, event_risk_level="approaching"
+            )
+
+        monkeypatch.setattr(
+            markets_routes, "_fetch_ticker_catalyst", _flaky_fetch_ticker_catalyst
+        )
+
+        tasks = [
+            asyncio.create_task(get_market_catalysts(tickers="NVDA,BOOM"))
+            for _ in range(3)
+        ]
+        try:
+            await asyncio.wait_for(boom_started.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            assert "catalyst:BOOM" in markets_routes._INFLIGHT_TASKS
+            assert (
+                markets_routes._INFLIGHT_WAITERS.get(
+                    markets_routes._INFLIGHT_TASKS["catalyst:BOOM"]
+                )
+                == 3
+            )
+        finally:
+            release.set()
+
+        results = await asyncio.gather(*tasks)
+
+        assert state["counts"] == {"NVDA": 1, "BOOM": 1}
+        assert "catalyst:NVDA" not in markets_routes._INFLIGHT_TASKS
+        assert "catalyst:BOOM" not in markets_routes._INFLIGHT_TASKS
+        assert "NVDA" in markets_routes._catalyst_cache
+        assert "BOOM" not in markets_routes._catalyst_cache
+
+        expected_empty_boom = markets_routes._empty_catalyst("BOOM")
+        for payload in results:
+            assert [row["ticker"] for row in payload["items"]] == ["NVDA", "BOOM"]
+            nvda_row, boom_row = payload["items"]
+            assert nvda_row["event_risk_level"] == "approaching"
+            assert nvda_row["eps_estimate_avg"] == 3.25
+            assert boom_row == expected_empty_boom
+
+        # Subsequent retry must invoke BOOM again, succeed cleanly, and cache it
+        # while serving NVDA directly from warm cache.
+        state["fail_boom"] = False
+        recovered = await get_market_catalysts(tickers="NVDA,BOOM")
+        assert state["counts"] == {"NVDA": 1, "BOOM": 2}
+        assert [row["ticker"] for row in recovered["items"]] == ["NVDA", "BOOM"]
+        assert recovered["items"][1]["event_risk_level"] == "approaching"
+        assert recovered["items"][1]["eps_estimate_avg"] == 3.25
+        assert "BOOM" in markets_routes._catalyst_cache
+        assert "catalyst:BOOM" not in markets_routes._INFLIGHT_TASKS
+
+        # Follow-up warm read hits cache for both tickers with zero extra fetches.
+        warm = await get_market_catalysts(tickers="NVDA,BOOM")
+        assert state["counts"] == {"NVDA": 1, "BOOM": 2}
+        assert warm["items"] == recovered["items"]

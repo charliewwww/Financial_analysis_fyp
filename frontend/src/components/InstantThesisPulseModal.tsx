@@ -5,6 +5,8 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Bell,
+  BellRing,
   Calendar,
   Check,
   Copy,
@@ -23,6 +25,11 @@ import {
 } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
 import { formatDateTime } from "@/lib/format";
+import {
+  armTickerPlanAlerts,
+  removeLevelAlert,
+  useLevelAlerts,
+} from "@/lib/level-alerts-store";
 import { marketForTicker } from "@/lib/market-context";
 import {
   extractPriceLevels,
@@ -525,6 +532,7 @@ export interface BriefPriceLevelsView {
   currency: "USD" | "HKD";
   spot: number;
   spotLabel: string;
+  sma20?: number | null;
   stop: number | null;
   stopPriceLabel: string | null;
   stopDeltaLabel: string | null;
@@ -538,6 +546,11 @@ export interface BriefPriceLevelsView {
 
 function isPositiveFinite(value: number | null | undefined): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function round2(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
 function coerceSnapshotArray(value: unknown): SnapshotRow[] | undefined {
@@ -918,6 +931,7 @@ function buildBriefPriceLevels(
     currency: merged.currency,
     spot,
     spotLabel: formatBriefPrice(spot, merged.currency),
+    sma20: merged.sma20,
     stop,
     stopPriceLabel:
       stop != null ? formatBriefPrice(stop, merged.currency) : null,
@@ -1490,6 +1504,24 @@ export function InstantThesisPulseModal({
     return buildBriefPriceLevels(telemetryPool, normalizedTicker);
   }, [telemetryPool, normalizedTicker]);
 
+  const allLevelAlerts = useLevelAlerts();
+  const tickerAlerts = React.useMemo(
+    () =>
+      normalizedTicker
+        ? allLevelAlerts.filter(
+            (rule) => rule.ticker.trim().toUpperCase() === normalizedTicker,
+          )
+        : [],
+    [allLevelAlerts, normalizedTicker],
+  );
+  const isAlertsArmed = tickerAlerts.length > 0;
+  const hasAlertableLevels = Boolean(
+    priceLevels &&
+      isPositiveFinite(priceLevels.spot) &&
+      (isPositiveFinite(priceLevels.stop) ||
+        isPositiveFinite(priceLevels.resistance)),
+  );
+
   const spotForMinTicket = React.useMemo(() => {
     if (priceLevels != null && isPositiveFinite(priceLevels.spot)) {
       return priceLevels.spot;
@@ -1675,6 +1707,35 @@ export function InstantThesisPulseModal({
     };
     openEvidenceChat(detail);
     handleClose();
+  }
+
+  function handleTogglePulseAlerts() {
+    if (!normalizedTicker) return;
+    if (isAlertsArmed) {
+      for (const rule of tickerAlerts) {
+        removeLevelAlert(rule.id);
+      }
+      return;
+    }
+    if (!hasAlertableLevels || !priceLevels) return;
+    const spot = priceLevels.spot;
+    const sma20 = priceLevels.sma20;
+    const entryPrice =
+      isPositiveFinite(sma20) && sma20 < spot ? sma20 : round2(spot * 0.99);
+    const entryLabel =
+      isPositiveFinite(sma20) && sma20 < spot ? "20d SMA" : "Pullback -1%";
+    const currencyPrefix = priceLevels.currency === "HKD" ? "HK$" : "$";
+    armTickerPlanAlerts({
+      ticker: normalizedTicker,
+      currencyPrefix,
+      entryPrice,
+      entryLabel,
+      stopPrice: isPositiveFinite(priceLevels.stop) ? priceLevels.stop : 0,
+      targetPrice: isPositiveFinite(priceLevels.resistance)
+        ? priceLevels.resistance
+        : 0,
+      armedSpot: spot,
+    });
   }
 
   return createPortal(
@@ -2283,7 +2344,7 @@ export function InstantThesisPulseModal({
 
         {/* Solid Action Footer (execution, compare, dossier & desk paths) */}
         <div className="shrink-0 space-y-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] bg-white px-4 py-3 dark:bg-[#161e2e] sm:px-5">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={handleAskChat}
@@ -2296,6 +2357,47 @@ export function InstantThesisPulseModal({
               />
               <span>Ask Chat</span>
             </button>
+
+            {hasAlertableLevels || isAlertsArmed ? (
+              <button
+                type="button"
+                data-testid="pulse-arm-alerts-btn"
+                aria-pressed={isAlertsArmed}
+                data-armed={isAlertsArmed ? "true" : "false"}
+                onClick={handleTogglePulseAlerts}
+                title={
+                  isAlertsArmed
+                    ? `Disarm ${tickerAlerts.length} armed price ${tickerAlerts.length === 1 ? "alert" : "alerts"} for ${normalizedTicker}`
+                    : `Arm Entry, Stop & Target price alerts for ${normalizedTicker}`
+                }
+                className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                style={
+                  isAlertsArmed
+                    ? {
+                        borderColor: "var(--al-gold)",
+                        backgroundColor: "var(--al-gold-container)",
+                        color: "var(--al-gold)",
+                      }
+                    : undefined
+                }
+              >
+                {isAlertsArmed ? (
+                  <>
+                    <BellRing className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{`✓ Alerts Armed (${tickerAlerts.length})`}</span>
+                  </>
+                ) : (
+                  <>
+                    <Bell
+                      className="size-3.5 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">Arm Alerts</span>
+                  </>
+                )}
+              </button>
+            ) : null}
 
             <Link
               href={tradePlanHref}
