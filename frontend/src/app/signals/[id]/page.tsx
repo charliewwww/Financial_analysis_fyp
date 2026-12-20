@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useEffect, useId, useMemo, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "next/navigation";
 import ReactMarkdown from "react-markdown";
@@ -44,7 +44,6 @@ import {
 import type { HorizonMap, Prediction, Signal, SignalCard } from "@/types/api";
 import { HorizonBadges, HorizonCard, hasHorizonCall } from "@/components/HorizonCalls";
 import {
-  CatalystRiskBalance,
   ConvictionPips,
   SignalCompassGauge,
 } from "@/components/IntuitionSignals";
@@ -216,6 +215,17 @@ function buildRichSources(card: SignalCard): RichSource[] {
   return out;
 }
 
+function formatCitationsMarkdown(markdown: string): string {
+  const linked = linkifyCitations(markdown, buildInteractiveCitationHref, {
+    includeNumeric: true,
+  });
+  // Trim awkward whitespace between a citation pill link and trailing punctuation,
+  // and preserve a single space between directly adjacent pills.
+  return linked
+    .replace(/(\]\(#cite:[^)]+\))\s+([.,;:!?])/g, "$1$2")
+    .replace(/(\]\(#cite:[^)]+\))(\[↗)/g, "$1 $2");
+}
+
 function CitationPillWithPreview({
   citeLabel,
   richSources,
@@ -228,6 +238,8 @@ function CitationPillWithPreview({
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const [align, setAlign] = useState<"left" | "right">("left");
+  const triggerRef = useRef<HTMLSpanElement | null>(null);
   const tooltipId = useId();
   const matched = useMemo(
     () => findRichSourceForCitation(citeLabel, richSources),
@@ -237,12 +249,30 @@ function CitationPillWithPreview({
   const breadcrumbs = useMemo(() => parseBreadcrumbSegments(src?.section_path), [src?.section_path]);
   const excerpt = (src?.quote || src?.summary || "").trim();
 
+  function openPopover() {
+    const el = triggerRef.current;
+    if (el && typeof window !== "undefined") {
+      const rect = el.getBoundingClientRect();
+      const popoverWidth = Math.min(320, window.innerWidth - 40);
+      if (
+        rect.left + popoverWidth > window.innerWidth - 16 &&
+        rect.right - popoverWidth >= 16
+      ) {
+        setAlign("right");
+      } else {
+        setAlign("left");
+      }
+    }
+    setOpen(true);
+  }
+
   return (
     <span
+      ref={triggerRef}
       className="relative inline-block align-baseline"
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={openPopover}
       onMouseLeave={() => setOpen(false)}
-      onFocus={() => setOpen(true)}
+      onFocus={openPopover}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
           setOpen(false);
@@ -255,7 +285,7 @@ function CitationPillWithPreview({
         onKeyDown={(e) => {
           if (e.key === "Escape") setOpen(false);
         }}
-        className="al-cite-pill"
+        className="al-cite-pill mx-0 font-sans tracking-normal"
         aria-describedby={open ? tooltipId : undefined}
         title={src ? undefined : `Inspect verified source: ${citeLabel}`}
       >
@@ -266,7 +296,9 @@ function CitationPillWithPreview({
         <span
           id={tooltipId}
           role="tooltip"
-          className="not-prose pointer-events-none absolute bottom-full left-0 z-40 mb-2 block w-72 max-w-[calc(100vw-2rem)] rounded-xl border p-3 text-left backdrop-blur-md sm:left-1/2 sm:w-80 sm:-translate-x-1/2"
+          className={`al-glass not-prose pointer-events-none absolute bottom-full z-50 mb-2 block w-72 max-w-[min(20rem,calc(100vw-2.5rem))] rounded-xl border p-3 text-left font-sans font-normal tracking-normal backdrop-blur-md sm:w-80 ${
+            align === "right" ? "right-0" : "left-0"
+          }`}
           style={{
             borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
             background: "var(--al-surface-elevated)",
@@ -349,13 +381,20 @@ function MarkdownBlock({
   children,
   richSources,
   onCitationClick,
+  className,
 }: {
   children: string;
   richSources: RichSource[];
   onCitationClick: (citeLabel: string) => void;
+  className?: string;
 }) {
   return (
-    <div className="prose prose-sm max-w-none prose-headings:mt-0 prose-p:leading-7 prose-li:my-1 dark:prose-invert">
+    <div
+      className={
+        className ??
+        "prose prose-sm max-w-none prose-headings:mt-0 prose-p:leading-7 prose-li:my-1 dark:prose-invert"
+      }
+    >
       <ReactMarkdown
         components={{
           a: ({ href, children: linkChildren, ...rest }) => {
@@ -487,74 +526,74 @@ function EvidenceCallouts({
   return (
     <section id="catalyst-risk" className="grid scroll-mt-20 gap-4 lg:grid-cols-3">
       {hasCatalyst ? (
-        <article className="al-glass relative overflow-hidden">
-          <div
-            className="h-[2px] w-full"
-            style={{ backgroundColor: "var(--al-bullish)" }}
-            aria-hidden
-          />
-          <div
-            className="flex items-center gap-2 border-b px-5 py-3"
-            style={{
-              backgroundColor: "color-mix(in srgb, var(--al-green-bg) 52%, transparent)",
-              borderColor: "color-mix(in srgb, var(--al-bullish) 18%, var(--al-outline))",
-            }}
-          >
-            <span
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg"
+        <article className="al-glass relative">
+          <div className="overflow-hidden rounded-t-[calc(var(--al-radius-card)-1px)]">
+            <div
+              className="h-[2px] w-full"
+              style={{ backgroundColor: "var(--al-bullish)" }}
+              aria-hidden
+            />
+            <div
+              className="flex items-center gap-2 border-b px-5 py-3"
               style={{
-                backgroundColor: "var(--al-green-bg)",
-                color: "var(--al-green-fg)",
+                backgroundColor: "color-mix(in srgb, var(--al-green-bg) 52%, transparent)",
+                borderColor: "color-mix(in srgb, var(--al-bullish) 18%, var(--al-outline))",
               }}
             >
-              <TrendingUp className="size-3.5" aria-hidden />
-            </span>
-            <div className="al-eyebrow" style={{ color: "var(--al-green-fg)" }}>
-              Primary catalyst
+              <span
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg"
+                style={{
+                  backgroundColor: "var(--al-green-bg)",
+                  color: "var(--al-green-fg)",
+                }}
+              >
+                <TrendingUp className="size-3.5" aria-hidden />
+              </span>
+              <div className="al-eyebrow" style={{ color: "var(--al-green-fg)" }}>
+                Primary catalyst
+              </div>
             </div>
           </div>
           <div className="p-5 text-sm leading-7">
             <MarkdownBlock richSources={richSources} onCitationClick={onCitationClick}>
-              {linkifyCitations(card.key_catalyst ?? "", buildInteractiveCitationHref, {
-                includeNumeric: true,
-              })}
+              {formatCitationsMarkdown(card.key_catalyst ?? "")}
             </MarkdownBlock>
           </div>
         </article>
       ) : null}
 
       {hasRisk ? (
-        <article className="al-glass relative overflow-hidden">
-          <div
-            className="h-[2px] w-full"
-            style={{ backgroundColor: "var(--al-bearish)" }}
-            aria-hidden
-          />
-          <div
-            className="flex items-center gap-2 border-b px-5 py-3"
-            style={{
-              backgroundColor: "color-mix(in srgb, var(--al-red-bg) 52%, transparent)",
-              borderColor: "color-mix(in srgb, var(--al-bearish) 18%, var(--al-outline))",
-            }}
-          >
-            <span
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg"
+        <article className="al-glass relative">
+          <div className="overflow-hidden rounded-t-[calc(var(--al-radius-card)-1px)]">
+            <div
+              className="h-[2px] w-full"
+              style={{ backgroundColor: "var(--al-bearish)" }}
+              aria-hidden
+            />
+            <div
+              className="flex items-center gap-2 border-b px-5 py-3"
               style={{
-                backgroundColor: "var(--al-red-bg)",
-                color: "var(--al-red-fg)",
+                backgroundColor: "color-mix(in srgb, var(--al-red-bg) 52%, transparent)",
+                borderColor: "color-mix(in srgb, var(--al-bearish) 18%, var(--al-outline))",
               }}
             >
-              <ShieldAlert className="size-3.5" aria-hidden />
-            </span>
-            <div className="al-eyebrow" style={{ color: "var(--al-red-fg)" }}>
-              Invalidation risk
+              <span
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg"
+                style={{
+                  backgroundColor: "var(--al-red-bg)",
+                  color: "var(--al-red-fg)",
+                }}
+              >
+                <ShieldAlert className="size-3.5" aria-hidden />
+              </span>
+              <div className="al-eyebrow" style={{ color: "var(--al-red-fg)" }}>
+                Invalidation risk
+              </div>
             </div>
           </div>
           <div className="p-5 text-sm leading-7">
             <MarkdownBlock richSources={richSources} onCitationClick={onCitationClick}>
-              {linkifyCitations(card.key_risk ?? "", buildInteractiveCitationHref, {
-                includeNumeric: true,
-              })}
+              {formatCitationsMarkdown(card.key_risk ?? "")}
             </MarkdownBlock>
           </div>
         </article>
@@ -825,9 +864,7 @@ function SourcePackGrid({
 
       {card.news_summary ? (
         <MarkdownBlock richSources={richSources} onCitationClick={onCitationClick}>
-          {linkifyCitations(card.news_summary, buildInteractiveCitationHref, {
-            includeNumeric: true,
-          })}
+          {formatCitationsMarkdown(card.news_summary)}
         </MarkdownBlock>
       ) : null}
 
@@ -1038,7 +1075,6 @@ export default function SignalDetailPage() {
   const technicalRows = card.technical_snapshot ?? [];
   const priceRows = card.price_snapshot ?? [];
   const tokenUsage = computeTokenUsage(card);
-  const showHeroCatalystRisk = Boolean(asText(card.key_catalyst) || asText(card.key_risk));
   const showHorizons = hasHorizonCall(card.horizons);
 
   function handleCitationClick(citeLabel: string) {
@@ -1156,24 +1192,21 @@ export default function SignalDetailPage() {
               />
             </div>
           </div>
-
-          {/* Above-the-fold compact Catalyst vs Risk balance */}
-          {showHeroCatalystRisk ? (
-            <div className="border-t border-[var(--al-outline)]/75 pt-4">
-              <CatalystRiskBalance
-                catalyst={card.key_catalyst}
-                risk={card.key_risk}
-                compact
-              />
-            </div>
-          ) : null}
         </div>
       </header>
 
       {parsed.thesis ? (
         <section className="al-thesis-banner rounded-r-[var(--al-radius-card)]">
           <div className="al-thesis-banner-label">Thesis</div>
-          <div className="al-thesis-banner-text">{parsed.thesis}</div>
+          <div className="al-thesis-banner-text">
+            <MarkdownBlock
+              richSources={richSources}
+              onCitationClick={handleCitationClick}
+              className="[&_p]:m-0"
+            >
+              {formatCitationsMarkdown(parsed.thesis)}
+            </MarkdownBlock>
+          </div>
         </section>
       ) : null}
 
@@ -1319,9 +1352,7 @@ export default function SignalDetailPage() {
                   <h2 className="text-lg">{section.heading}</h2>
                 </div>
                 <MarkdownBlock richSources={richSources} onCitationClick={handleCitationClick}>
-                  {linkifyCitations(section.content, buildInteractiveCitationHref, {
-                    includeNumeric: true,
-                  })}
+                  {formatCitationsMarkdown(section.content)}
                 </MarkdownBlock>
               </article>
             );

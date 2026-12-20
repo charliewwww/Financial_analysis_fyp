@@ -74,27 +74,29 @@ def _coerce_mapping(value: Any) -> dict[str, Any]:
     return {}
 
 
-def _row_to_signal_card(r: Any) -> SignalCardSchema:
+def _row_to_signal_card(r: Any, *, include_rich_state: bool = True) -> SignalCardSchema:
     d = dict(r)
     d["created_at"] = _normalize_ts(d.get("created_at"))
     raw_state = _coerce_mapping(d.get("raw_pipeline_state"))
-    d["analysis_text"] = str(raw_state.get("analysis_text") or "")
-    d["news_summary"] = str(raw_state.get("news_summary") or "")
-    d["data_sufficiency"] = str(raw_state.get("data_sufficiency") or "")
-    d["sufficiency_reasoning"] = str(raw_state.get("sufficiency_reasoning") or "")
-    d["anomaly_alerts"] = raw_state.get("anomaly_alerts") or []
-    d["article_evidence"] = raw_state.get("articles") or []
-    d["price_snapshot"] = raw_state.get("prices") or []
-    d["technical_snapshot"] = raw_state.get("technicals") or []
-    d["reasoning_scores"] = raw_state.get("reasoning_scores") or {}
-    d["confidence_breakdown"] = raw_state.get("confidence_breakdown") or {}
-    d["rag_metadata"] = raw_state.get("rag_metadata") or {}
-    d["llm_prompt_tokens"] = int(raw_state.get("total_llm_prompt_tokens") or 0)
-    d["llm_completion_tokens"] = int(raw_state.get("total_llm_completion_tokens") or 0)
-    d["llm_model"] = str(raw_state.get("llm_model") or "")
+    if include_rich_state:
+        d["analysis_text"] = str(raw_state.get("analysis_text") or "")
+        d["news_summary"] = str(raw_state.get("news_summary") or "")
+        d["data_sufficiency"] = str(raw_state.get("data_sufficiency") or "")
+        d["sufficiency_reasoning"] = str(raw_state.get("sufficiency_reasoning") or "")
+        d["anomaly_alerts"] = raw_state.get("anomaly_alerts") or []
+        d["article_evidence"] = raw_state.get("articles") or []
+        d["price_snapshot"] = raw_state.get("prices") or []
+        d["technical_snapshot"] = raw_state.get("technicals") or []
+        d["reasoning_scores"] = raw_state.get("reasoning_scores") or {}
+        d["confidence_breakdown"] = raw_state.get("confidence_breakdown") or {}
+        d["rag_metadata"] = raw_state.get("rag_metadata") or {}
+        d["llm_prompt_tokens"] = int(raw_state.get("total_llm_prompt_tokens") or 0)
+        d["llm_completion_tokens"] = int(raw_state.get("total_llm_completion_tokens") or 0)
+        d["llm_model"] = str(raw_state.get("llm_model") or "")
     # Legacy rows lack this flag → default True (treat their conviction as stated).
     d["conviction_stated"] = bool(raw_state.get("conviction_stated", True))
-    d["horizons"] = raw_state.get("horizons") or {}
+    horizons = raw_state.get("horizons")
+    d["horizons"] = horizons if isinstance(horizons, dict) else {}
 
     # Deserialize JSONB → typed sub-schemas
     d["numerical_claims"] = [
@@ -499,7 +501,8 @@ async def list_signal_cards(
         agent_id    → "show me signals from the Supply Chain Analyst agent"
         market      → "show me only HK (or US) tickers" (hk = '*.HK' suffix)
     """
-    # Exclude large JSONB blobs from list responses
+    # Select raw_pipeline_state solely to extract lightweight horizons &
+    # conviction_stated metadata; heavy blobs remain omitted on list payloads.
     list_cols = [
         signal_cards.c.id,
         signal_cards.c.ticker,
@@ -516,6 +519,7 @@ async def list_signal_cards(
         signal_cards.c.numerical_claims,
         signal_cards.c.sources,
         signal_cards.c.supply_chain_impact,
+        signal_cards.c.raw_pipeline_state,
         signal_cards.c.created_at,
         signal_cards.c.status,
     ]
@@ -558,4 +562,4 @@ async def list_signal_cards(
         await db.execute(q.limit(page_size).offset((page - 1) * page_size))
     ).mappings().all()
 
-    return [_row_to_signal_card(r) for r in rows], total
+    return [_row_to_signal_card(r, include_rich_state=False) for r in rows], total

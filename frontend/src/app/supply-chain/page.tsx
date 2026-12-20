@@ -1,20 +1,34 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, ArrowRight, Factory, LinkIcon, Network, PackageOpen, Workflow } from "lucide-react";
+import {
+  Activity,
+  ArrowRight,
+  ArrowUpRight,
+  Factory,
+  Layers,
+  LinkIcon,
+  Network,
+  PackageOpen,
+  Star,
+  Workflow,
+} from "lucide-react";
 
 import {
+  fetchSignals,
   fetchSupplyChain,
   fetchSupplyChainSectors,
   type SupplyChainCompany,
   type SupplyChainData,
   type SupplyChainFlow,
 } from "@/lib/api";
+import type { Signal, SignalCard } from "@/types/api";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SupplyChainGraph } from "@/components/SupplyChainGraph";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
-import { MetricChip, Pill } from "@/components/primitives";
+import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { cn } from "@/lib/utils";
@@ -22,6 +36,139 @@ import { useMarket, MARKET_LABELS } from "@/lib/market-context";
 
 const NODE_COLORS = ["#5C9CE6", "#81C784", "#FFB74D", "#CE93D8", "#F06292", "#94a3b8"];
 const SEGMENT_COLORS = ["#5C9CE6", "#C8A951", "#81C784", "#F06292", "#CE93D8", "#FFB74D"];
+
+interface LiveSignalSummary {
+  signal: Signal;
+  desks: number;
+  bullish: number;
+  neutral: number;
+  bearish: number;
+}
+
+const SIGNAL_DOT_COLOR: Record<Signal, string> = {
+  BULLISH: "var(--al-bullish)",
+  BEARISH: "var(--al-bearish)",
+  NEUTRAL: "var(--al-amber-bold)",
+};
+
+const SIGNAL_PILL_VARIANT: Record<Signal, PillVariant> = {
+  BULLISH: "green",
+  BEARISH: "red",
+  NEUTRAL: "amber",
+};
+
+function normalizeSignal(raw: string | null | undefined): Signal {
+  const upper = (raw ?? "").trim().toUpperCase();
+  if (upper === "BULLISH" || upper === "BUY") return "BULLISH";
+  if (upper === "BEARISH" || upper === "SELL") return "BEARISH";
+  return "NEUTRAL";
+}
+
+function buildSignalConsensusMap(
+  items: SignalCard[] | undefined,
+): Map<string, LiveSignalSummary> {
+  const grouped = new Map<string, SignalCard[]>();
+  for (const card of items ?? []) {
+    const key = card.ticker.trim().toUpperCase();
+    if (!key) continue;
+    const bucket = grouped.get(key);
+    if (bucket) bucket.push(card);
+    else grouped.set(key, [card]);
+  }
+
+  const map = new Map<string, LiveSignalSummary>();
+  for (const [ticker, cards] of grouped.entries()) {
+    const sorted = [...cards].sort((a, b) => {
+      const tA = Date.parse(a.created_at);
+      const tB = Date.parse(b.created_at);
+      if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+        return tB - tA;
+      }
+      return b.id - a.id;
+    });
+
+    const seenAgents = new Set<number>();
+    const deskCards: SignalCard[] = [];
+    for (const card of sorted) {
+      if (card.agent_id != null) {
+        if (seenAgents.has(card.agent_id)) continue;
+        seenAgents.add(card.agent_id);
+      }
+      deskCards.push(card);
+    }
+
+    let bullish = 0;
+    let neutral = 0;
+    let bearish = 0;
+    for (const card of deskCards) {
+      const sig = normalizeSignal(card.signal);
+      if (sig === "BULLISH") bullish += 1;
+      else if (sig === "BEARISH") bearish += 1;
+      else neutral += 1;
+    }
+
+    const signal: Signal =
+      bullish > bearish && bullish >= neutral
+        ? "BULLISH"
+        : bearish > bullish && bearish >= neutral
+          ? "BEARISH"
+          : "NEUTRAL";
+
+    map.set(ticker, {
+      signal,
+      desks: deskCards.length,
+      bullish,
+      neutral,
+      bearish,
+    });
+  }
+
+  return map;
+}
+
+function getSignalForTicker(
+  signalMap: Map<string, LiveSignalSummary>,
+  ticker: string,
+): LiveSignalSummary | null {
+  const key = ticker.trim().toUpperCase();
+  return key ? (signalMap.get(key) ?? null) : null;
+}
+
+function formatSignalTooltip(ticker: string, summary: LiveSignalSummary): string {
+  const parts: string[] = [];
+  if (summary.bullish > 0) parts.push(`${summary.bullish} Bull`);
+  if (summary.neutral > 0) parts.push(`${summary.neutral} Neutral`);
+  if (summary.bearish > 0) parts.push(`${summary.bearish} Bear`);
+  return `${ticker} live consensus: ${summary.signal}${parts.length ? ` (${parts.join(" · ")})` : ""}`;
+}
+
+function LiveSignalDot({
+  ticker,
+  summary,
+  size = "sm",
+}: {
+  ticker: string;
+  summary: LiveSignalSummary;
+  size?: "xs" | "sm";
+}) {
+  const color = SIGNAL_DOT_COLOR[summary.signal];
+  const label = formatSignalTooltip(ticker, summary);
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className={cn(
+        "inline-block shrink-0 rounded-full",
+        size === "xs" ? "size-2" : "size-2.5",
+      )}
+      style={{
+        background: color,
+        boxShadow: `0 0 0 2.5px color-mix(in srgb, ${color} 22%, transparent)`,
+      }}
+    />
+  );
+}
 
 interface FlowMapNode {
   id: string;
@@ -130,7 +277,7 @@ function SegmentBars({
   const rows = Object.entries(data).sort((a, b) => b[1].pct - a[1].pct);
 
   return (
-    <section className="al-glass p-5 space-y-4">
+    <section className="al-glass min-w-0 p-4 sm:p-5 space-y-4">
       <div>
         <div className="al-eyebrow">{tone === "revenue" ? "Revenue breakdown" : "Cost structure"}</div>
         <h2 className="mt-1 text-lg">{title}</h2>
@@ -166,51 +313,332 @@ function SegmentBars({
   );
 }
 
-function CompanyAtGlance({ company, chain }: { company: SupplyChainCompany; chain: SupplyChainData }) {
+function ValueChainPositionRail({
+  layers,
+  activeLayer,
+  companyTicker,
+}: {
+  layers: SupplyChainData["chain_layers"];
+  activeLayer: string | null | undefined;
+  companyTicker: string;
+}) {
+  if (layers.length === 0) return null;
+
+  const normalizedActive = (activeLayer ?? "").trim().toLowerCase();
+  const activeIndex = normalizedActive
+    ? layers.findIndex((layer) => layer.name.trim().toLowerCase() === normalizedActive)
+    : -1;
+
   return (
-    <section className="al-glass p-5 space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="al-eyebrow">Company at a glance</div>
-          <h2 className="mt-1 text-xl">{company.ticker} - {company.name}</h2>
-          {company.layer ? <p className="mt-1 text-sm" style={{ color: "var(--al-on-surface-muted)" }}>{company.layer}</p> : null}
+    <div
+      aria-label="Value-chain position rail"
+      className="rounded-xl border p-3.5 sm:p-4 space-y-2.5"
+      style={{
+        borderColor: "var(--al-outline)",
+        background: "color-mix(in srgb, var(--al-surface) 72%, transparent)",
+      }}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="al-eyebrow inline-flex items-center gap-1.5">
+            <Layers className="size-3.5" aria-hidden style={{ color: "var(--al-gold)" }} />
+            Value-chain position
+          </span>
+          {activeIndex >= 0 ? (
+            <span
+              className="rounded-full px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums"
+              style={{
+                color: "var(--al-gold)",
+                background: "color-mix(in srgb, var(--al-gold) 12%, transparent)",
+                border: "1px solid color-mix(in srgb, var(--al-gold) 30%, transparent)",
+              }}
+            >
+              Stage {activeIndex + 1} of {layers.length}
+            </span>
+          ) : null}
         </div>
-        <div className="flex flex-wrap gap-2">
-          <MetricChip label="Upstream" value={company.receives_from.length} />
-          <MetricChip label="Downstream" value={company.supplies_to.length} />
-          <MetricChip label="Products" value={company.products.length} />
+        <span className="text-[11px] font-medium" style={{ color: "var(--al-on-surface-muted)" }}>
+          Upstream → Downstream
+        </span>
+      </div>
+
+      <ol className="flex flex-wrap items-center gap-x-1.5 gap-y-2">
+        {layers.map((layer, index) => {
+          const isActive = index === activeIndex;
+          const isUpstream = activeIndex >= 0 && index < activeIndex;
+          const isDownstream = activeIndex >= 0 && index > activeIndex;
+          const isGoldConnector = index === activeIndex - 1 || index === activeIndex;
+          const stageColor = layer.color ?? NODE_COLORS[index % NODE_COLORS.length];
+
+          return (
+            <li key={layer.name} className="inline-flex max-w-full items-center gap-1.5">
+              <div
+                aria-current={isActive ? "step" : undefined}
+                title={
+                  isActive
+                    ? `${companyTicker} operates in ${layer.name}`
+                    : isUpstream
+                      ? `Upstream layer: ${layer.name}`
+                      : isDownstream
+                        ? `Downstream layer: ${layer.name}`
+                        : layer.name
+                }
+                className={cn(
+                  "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-all",
+                  isActive ? "font-bold" : "font-medium",
+                )}
+                style={
+                  isActive
+                    ? {
+                        borderColor: "var(--al-gold)",
+                        color: "var(--al-on-surface)",
+                        background:
+                          "linear-gradient(135deg, color-mix(in srgb, var(--al-gold) 18%, var(--al-surface-elevated)) 0%, color-mix(in srgb, var(--al-gold-light) 10%, var(--al-surface-elevated)) 100%)",
+                        boxShadow:
+                          "0 0 0 2px color-mix(in srgb, var(--al-gold) 16%, transparent), var(--al-shadow-gold)",
+                      }
+                    : {
+                        borderColor: "var(--al-outline)",
+                        color: "var(--al-on-surface-muted)",
+                        background: "var(--al-surface-card)",
+                      }
+                }
+              >
+                {isActive ? (
+                  <Star
+                    className="size-3 shrink-0 fill-current"
+                    aria-hidden
+                    style={{ color: "var(--al-gold)" }}
+                  />
+                ) : (
+                  <span
+                    aria-hidden
+                    className="inline-block size-2 shrink-0 rounded-full"
+                    style={{ background: stageColor, opacity: 0.8 }}
+                  />
+                )}
+                <span className="truncate">{layer.name}</span>
+                {isActive ? (
+                  <span
+                    className="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none"
+                    style={{ background: "var(--al-gold)", color: "var(--al-gold-on)" }}
+                  >
+                    {companyTicker}
+                  </span>
+                ) : null}
+              </div>
+
+              {index < layers.length - 1 ? (
+                <ArrowRight
+                  className="size-3.5 shrink-0"
+                  aria-hidden
+                  style={{
+                    color: isGoldConnector ? "var(--al-gold)" : "var(--al-on-surface-muted)",
+                    opacity: isGoldConnector ? 1 : 0.45,
+                  }}
+                />
+              ) : null}
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+function CompanyAtGlance({
+  company,
+  chain,
+  signalMap,
+  onSelectCompany,
+}: {
+  company: SupplyChainCompany;
+  chain: SupplyChainData;
+  signalMap: Map<string, LiveSignalSummary>;
+  onSelectCompany: (ticker: string) => void;
+}) {
+  const companyLookup = useMemo(
+    () =>
+      new Map(
+        chain.companies.map((c) => [c.ticker.trim().toUpperCase(), c.ticker] as const),
+      ),
+    [chain.companies],
+  );
+
+  const companySignal = getSignalForTicker(signalMap, company.ticker);
+
+  return (
+    <section className="al-glass relative min-w-0 overflow-hidden p-4 sm:p-5 space-y-5">
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+        style={{
+          background: companySignal
+            ? SIGNAL_DOT_COLOR[companySignal.signal]
+            : "var(--al-gold)",
+        }}
+      />
+
+      <div className="flex flex-col gap-3.5 lg:flex-row lg:items-start lg:justify-between">
+        <div className="min-w-0">
+          <div className="al-eyebrow">Company at a glance</div>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <h2 className="text-xl">
+              <span className="font-mono">{company.ticker}</span> — {company.name}
+            </h2>
+            {companySignal ? (
+              <Pill
+                variant={SIGNAL_PILL_VARIANT[companySignal.signal]}
+                className="inline-flex items-center gap-1.5 uppercase tracking-wider"
+              >
+                <LiveSignalDot ticker={company.ticker} summary={companySignal} size="xs" />
+                {companySignal.signal}
+              </Pill>
+            ) : null}
+          </div>
+          {company.layer ? (
+            <p className="mt-1 text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
+              {company.layer}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center lg:justify-end">
+          <Link
+            href={`/tickers?ticker=${encodeURIComponent(company.ticker)}`}
+            className="al-gold-gradient inline-flex w-fit items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+          >
+            Open Decision Desk →
+          </Link>
+          <div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap">
+            <MetricChip label="Upstream" value={company.receives_from.length} className="min-w-0 sm:min-w-[92px]" />
+            <MetricChip label="Downstream" value={company.supplies_to.length} className="min-w-0 sm:min-w-[92px]" />
+            <MetricChip label="Products" value={company.products.length} className="min-w-0 sm:min-w-[92px]" />
+          </div>
         </div>
       </div>
 
+      <ValueChainPositionRail
+        layers={chain.chain_layers}
+        activeLayer={company.layer}
+        companyTicker={company.ticker}
+      />
+
       <div className="grid gap-4 md:grid-cols-3">
-        <div>
+        <div className="min-w-0">
           <div className="mb-2 flex items-center gap-2 text-sm font-semibold">
-            <PackageOpen className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} /> Products
+            <PackageOpen className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} /> Products
           </div>
           <div className="flex flex-wrap gap-2">
-            {company.products.length ? company.products.map((product) => <Pill key={product} variant="gray">{product}</Pill>) : <span className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>No product data.</span>}
+            {company.products.length ? (
+              company.products.map((product) => (
+                <Pill key={product} variant="gray" className="normal-case">
+                  {product}
+                </Pill>
+              ))
+            ) : (
+              <span className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
+                No product data.
+              </span>
+            )}
           </div>
         </div>
-        <div>
+
+        <div className="min-w-0">
           <div className="mb-2 flex items-center gap-2 text-sm font-semibold">
-            <Factory className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} /> Receives from
+            <Factory className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} /> Receives from
           </div>
           <div className="flex flex-wrap gap-2">
-            {company.receives_from.length ? company.receives_from.map((ticker) => <Pill key={ticker} variant="gold">{ticker}</Pill>) : <span className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>No upstream links.</span>}
+            {company.receives_from.length ? (
+              company.receives_from.map((peer) => {
+                const matchedTicker = companyLookup.get(peer.trim().toUpperCase()) ?? null;
+                const peerSignal = getSignalForTicker(signalMap, peer);
+
+                if (matchedTicker) {
+                  return (
+                    <button
+                      key={peer}
+                      type="button"
+                      onClick={() => onSelectCompany(matchedTicker)}
+                      title={`Inspect ${matchedTicker} in Supply Chain${peerSignal ? ` · ${formatSignalTooltip(matchedTicker, peerSignal)}` : ""}`}
+                      data-variant="gold"
+                      className="al-pill normal-case cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                    >
+                      {peerSignal ? (
+                        <LiveSignalDot ticker={matchedTicker} summary={peerSignal} size="xs" />
+                      ) : null}
+                      <span className="font-mono font-bold">{peer}</span>
+                      <ArrowUpRight className="size-3 opacity-75" aria-hidden />
+                    </button>
+                  );
+                }
+
+                return (
+                  <Pill key={peer} variant="gold" className="normal-case opacity-85">
+                    {peerSignal ? (
+                      <LiveSignalDot ticker={peer} summary={peerSignal} size="xs" />
+                    ) : null}
+                    <span>{peer}</span>
+                  </Pill>
+                );
+              })
+            ) : (
+              <span className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
+                No upstream links.
+              </span>
+            )}
           </div>
         </div>
-        <div>
+
+        <div className="min-w-0">
           <div className="mb-2 flex items-center gap-2 text-sm font-semibold">
-            <LinkIcon className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} /> Supplies to
+            <LinkIcon className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} /> Supplies to
           </div>
           <div className="flex flex-wrap gap-2">
-            {company.supplies_to.length ? company.supplies_to.map((ticker) => <Pill key={ticker} variant="green">{ticker}</Pill>) : <span className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>No downstream links.</span>}
+            {company.supplies_to.length ? (
+              company.supplies_to.map((peer) => {
+                const matchedTicker = companyLookup.get(peer.trim().toUpperCase()) ?? null;
+                const peerSignal = getSignalForTicker(signalMap, peer);
+
+                if (matchedTicker) {
+                  return (
+                    <button
+                      key={peer}
+                      type="button"
+                      onClick={() => onSelectCompany(matchedTicker)}
+                      title={`Inspect ${matchedTicker} in Supply Chain${peerSignal ? ` · ${formatSignalTooltip(matchedTicker, peerSignal)}` : ""}`}
+                      data-variant="green"
+                      className="al-pill normal-case cursor-pointer border border-transparent transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-bullish)]/45 hover:shadow-[0_4px_12px_rgba(22,163,74,0.18)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                    >
+                      {peerSignal ? (
+                        <LiveSignalDot ticker={matchedTicker} summary={peerSignal} size="xs" />
+                      ) : null}
+                      <span className="font-mono font-bold">{peer}</span>
+                      <ArrowUpRight className="size-3 opacity-75" aria-hidden />
+                    </button>
+                  );
+                }
+
+                return (
+                  <Pill key={peer} variant="green" className="normal-case opacity-85">
+                    {peerSignal ? (
+                      <LiveSignalDot ticker={peer} summary={peerSignal} size="xs" />
+                    ) : null}
+                    <span>{peer}</span>
+                  </Pill>
+                );
+              })
+            ) : (
+              <span className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
+                No downstream links.
+              </span>
+            )}
           </div>
         </div>
       </div>
 
       <div className="rounded-xl border p-4 text-sm leading-6" style={{ borderColor: "var(--al-outline)", color: "var(--al-on-surface-muted)" }}>
-        {company.ticker} sits inside {chain.name}. Use this view to understand whether a catalyst is upstream input pressure, downstream demand, or company-specific execution.
+        <strong className="font-mono text-[var(--al-on-surface)]">{company.ticker}</strong> sits inside {chain.name}. Click any linked peer badge with an arrow to jump across the chain and trace whether a catalyst is upstream input pressure, downstream demand, or company-specific execution.
       </div>
     </section>
   );
@@ -223,7 +651,7 @@ function SectorComparison({ chain }: { chain: SupplyChainData }) {
   });
 
   return (
-    <section className="al-glass p-5 space-y-4">
+    <section className="al-glass min-w-0 p-4 sm:p-5 space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
           <div className="al-eyebrow">Sector revenue comparison</div>
@@ -235,7 +663,7 @@ function SectorComparison({ chain }: { chain: SupplyChainData }) {
         {rows.map(({ company, topLabel, pct }) => (
           <div key={company.ticker} className="grid gap-2 sm:grid-cols-[90px_1fr_56px] sm:items-center">
             <div className="font-mono text-sm font-bold">{company.ticker}</div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center justify-between gap-3 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
                 <span className="truncate">{topLabel}</span>
               </div>
@@ -253,7 +681,7 @@ function SectorComparison({ chain }: { chain: SupplyChainData }) {
 
 function NewsPulsePlaceholder({ chain }: { chain: SupplyChainData }) {
   return (
-    <section className="al-glass p-5 space-y-4">
+    <section className="al-glass min-w-0 p-4 sm:p-5 space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
           <div className="al-eyebrow">Research overlay</div>
@@ -296,14 +724,14 @@ function SupplyChainMap({
   const flowMap = useMemo(() => buildFlowMap(chain), [chain]);
 
   return (
-    <section className="al-glass p-5 space-y-5">
+    <section className="al-glass min-w-0 p-4 sm:p-5 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <div className="al-eyebrow">Supply chain flow</div>
           <h2 className="mt-1 text-xl">{chain.name}</h2>
           <p className="mt-1 max-w-3xl text-sm" style={{ color: "var(--al-on-surface-muted)" }}>{chain.description}</p>
         </div>
-        <Workflow className="size-6" aria-hidden style={{ color: "var(--al-gold)" }} />
+        <Workflow className="size-6 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
       </div>
 
       <SupplyChainGraph
@@ -326,7 +754,7 @@ function SupplyChainMap({
           <div key={`${flow.from}-${flow.to}-${flow.label}`} className="rounded-xl border p-3" style={{ borderColor: "var(--al-outline)" }}>
             <div className="flex items-center gap-2 text-xs font-semibold">
               <span className="font-mono">{flow.from}</span>
-              <ArrowRight className="size-3" aria-hidden style={{ color: "var(--al-gold)" }} />
+              <ArrowRight className="size-3 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
               <span className="font-mono">{flow.to}</span>
             </div>
             <div className="mt-2 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -347,6 +775,18 @@ export default function SupplyChainPage() {
     staleTime: 5 * 60 * 1000,
   });
 
+  const { data: liveSignals } = useQuery({
+    queryKey: ["supply-chain", "live-signals", market],
+    queryFn: () => fetchSignals({ market, page: 1, page_size: 40 }),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const signalMap = useMemo(
+    () => buildSignalConsensusMap(liveSignals?.items),
+    [liveSignals?.items],
+  );
+
   const [selected, setSelected] = useState<string | null>(null);
   // Only honour the manual selection when it still belongs to the active market.
   const selectedInMarket = selected && (sectors ?? []).some((s) => s.id === selected);
@@ -363,12 +803,16 @@ export default function SupplyChainPage() {
   const activeCompany = chain?.companies.find((company) => company.ticker === activeTicker) ?? chain?.companies[0] ?? null;
 
   const hasSectors = (sectors?.length ?? 0) > 0;
+  const coveredInChain = useMemo(() => {
+    if (!chain || signalMap.size === 0) return 0;
+    return chain.companies.filter((c) => getSignalForTicker(signalMap, c.ticker) != null).length;
+  }, [chain, signalMap]);
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-        <div>
+        <div className="min-w-0">
           <div className="al-eyebrow">Supply Chain Intelligence</div>
           <h1 className="mt-1 text-2xl sm:text-3xl md:text-4xl">Market structure, not just tickers</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -421,35 +865,92 @@ export default function SupplyChainPage() {
 
           <NewsPulsePlaceholder chain={chain} />
 
-          <section className="al-glass p-5 space-y-4">
+          <section className="al-glass min-w-0 p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <div className="al-eyebrow">Company deep dive</div>
                 <h2 className="mt-1 text-lg">Revenue, costs, and relationships</h2>
               </div>
-              <Network className="size-5" aria-hidden style={{ color: "var(--al-gold)" }} />
+              <div className="flex flex-wrap items-center gap-3">
+                {signalMap.size > 0 ? (
+                  <div
+                    className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px]"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    <span className="font-semibold uppercase tracking-wider text-[10px]">
+                      Live signals{coveredInChain > 0 ? ` (${coveredInChain})` : ""}:
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="inline-block size-2 rounded-full"
+                        style={{ background: "var(--al-bullish)" }}
+                        aria-hidden
+                      />
+                      Bullish
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="inline-block size-2 rounded-full"
+                        style={{ background: "var(--al-amber-bold)" }}
+                        aria-hidden
+                      />
+                      Neutral
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="inline-block size-2 rounded-full"
+                        style={{ background: "var(--al-bearish)" }}
+                        aria-hidden
+                      />
+                      Bearish
+                    </span>
+                  </div>
+                ) : null}
+                <Network className="size-5 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
+              </div>
             </div>
             <div className="flex gap-2 overflow-x-auto pb-1">
-              {chain.companies.map((company) => (
-                <button
-                  key={company.ticker}
-                  type="button"
-                  onClick={() => setSelectedCompany(company.ticker)}
-                  className={cn("al-card-interactive min-w-[160px] rounded-xl border px-3 py-2 text-left", activeCompany?.ticker === company.ticker && "shadow-sm")}
-                  style={{
-                    borderColor: activeCompany?.ticker === company.ticker ? "var(--al-gold)" : "var(--al-outline)",
-                    background: activeCompany?.ticker === company.ticker ? "rgba(200,169,81,0.10)" : "transparent",
-                  }}
-                >
-                  <div className="font-mono text-sm font-bold">{company.ticker}</div>
-                  <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>{company.name}</div>
-                </button>
-              ))}
+              {chain.companies.map((company) => {
+                const companySignal = getSignalForTicker(signalMap, company.ticker);
+                const isSelected = activeCompany?.ticker === company.ticker;
+                return (
+                  <button
+                    key={company.ticker}
+                    type="button"
+                    onClick={() => setSelectedCompany(company.ticker)}
+                    aria-pressed={isSelected}
+                    className={cn(
+                      "al-card-interactive min-w-[160px] shrink-0 rounded-xl border px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      isSelected && "shadow-sm",
+                    )}
+                    style={{
+                      borderColor: isSelected ? "var(--al-gold)" : "var(--al-outline)",
+                      background: isSelected ? "rgba(200,169,81,0.10)" : "transparent",
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-sm font-bold">{company.ticker}</span>
+                      {companySignal ? (
+                        <LiveSignalDot ticker={company.ticker} summary={companySignal} size="xs" />
+                      ) : null}
+                    </div>
+                    <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                      {company.name}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </section>
 
           {activeCompany ? (
             <>
+              <CompanyAtGlance
+                company={activeCompany}
+                chain={chain}
+                signalMap={signalMap}
+                onSelectCompany={setSelectedCompany}
+              />
               <section className="grid gap-5 lg:grid-cols-2">
                 <SegmentBars
                   title={`${activeCompany.ticker} revenue`}
@@ -464,15 +965,14 @@ export default function SupplyChainPage() {
                   tone="cost"
                 />
               </section>
-              <CompanyAtGlance company={activeCompany} chain={chain} />
             </>
           ) : null}
 
           <SectorComparison chain={chain} />
 
-          <section className="al-glass p-5">
+          <section className="al-glass min-w-0 p-4 sm:p-5">
             <div className="flex items-center gap-2">
-              <Activity className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
+              <Activity className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
               <h2 className="text-lg">Research use</h2>
             </div>
             <p className="mt-3 text-sm leading-7" style={{ color: "var(--al-on-surface-muted)" }}>

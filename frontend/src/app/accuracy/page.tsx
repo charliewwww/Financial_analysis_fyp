@@ -3,15 +3,18 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BarChart3, CheckCircle2, Clock, Gavel, ShieldCheck, Target, XCircle } from "lucide-react";
+import { ArrowRight, BarChart3, CheckCircle2, Clock, Gavel, ShieldCheck, Target, XCircle } from "lucide-react";
 
 import { fetchAblation, fetchAccuracyStats, fetchChiefVerdictAccuracy, fetchReport, fetchReports, fetchSignals } from "@/lib/api";
 import type { ChiefVerdictRecord, Prediction, ReportDetail, Signal, SignalTypeBreakdown } from "@/types/api";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/StateMessage";
 import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
+import { ConvictionPips } from "@/components/IntuitionSignals";
+import { HorizonBadges } from "@/components/HorizonCalls";
 import { HubSubNav } from "@/components/HubSubNav";
 import { PERFORMANCE_SUB_NAV } from "@/lib/hub-nav";
+import { stripCitationTags } from "@/lib/citations";
 import { useMarket, marketForTicker, MARKET_LABELS } from "@/lib/market-context";
 
 const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
@@ -44,12 +47,52 @@ function fmtPct(value: number | null | undefined, digits = 1): string {
 
 function fmtDate(iso: string | null | undefined): string {
   if (!iso) return "-";
-  return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "-";
+  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
 function fmtMoney(value: number | null | undefined): string {
   if (value == null || Number.isNaN(value)) return "-";
   return `$${value.toFixed(2)}`;
+}
+
+function hitRateVisual(pct: number | null | undefined): {
+  barColor: string;
+  fgColor: string;
+  variant: PillVariant;
+  tierLabel: string;
+} {
+  if (pct == null || !Number.isFinite(pct)) {
+    return {
+      barColor: "var(--al-on-surface-muted)",
+      fgColor: "var(--al-on-surface-muted)",
+      variant: "gray",
+      tierLabel: "Pending",
+    };
+  }
+  if (pct >= 60) {
+    return {
+      barColor: "var(--al-bullish)",
+      fgColor: "var(--al-green-fg)",
+      variant: "green",
+      tierLabel: "Strong",
+    };
+  }
+  if (pct >= 45) {
+    return {
+      barColor: "var(--al-amber-bold)",
+      fgColor: "var(--al-amber-fg)",
+      variant: "amber",
+      tierLabel: "Mid",
+    };
+  }
+  return {
+    barColor: "var(--al-bearish)",
+    fgColor: "var(--al-red-fg)",
+    variant: "red",
+    tierLabel: "Weak",
+  };
 }
 
 function reportAccuracy(report: ReportDetail) {
@@ -74,11 +117,13 @@ function PredictionCard({ prediction }: { prediction: Prediction }) {
         : { label: "missed", variant: "red" as PillVariant, Icon: XCircle };
   const ResultIcon = result.Icon;
   const actualChange = prediction.actual_change_1w;
+  const cleanReasoning = stripCitationTags(prediction.ai_reasoning);
+  const cleanRisk = stripCitationTags(prediction.ai_risk);
 
   return (
-    <article className="rounded-xl border p-4" style={{ borderColor: "var(--al-outline)" }}>
+    <article className="min-w-0 rounded-xl border p-4" style={{ borderColor: "var(--al-outline)" }}>
       <div className="flex items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <div className="font-mono text-lg font-bold">{prediction.ticker}</div>
           <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
             {fmtMoney(prediction.price_at_report)} at report
@@ -106,19 +151,22 @@ function PredictionCard({ prediction }: { prediction: Prediction }) {
               style={{ width: `${Math.min(100, Math.max(8, Math.abs(actualChange) * 8))}%` }}
             />
           </div>
-          <span className="tabular-nums" style={{ color: actualChange >= 0 ? "#16a34a" : "#dc2626" }}>
+          <span
+            className="tabular-nums font-semibold"
+            style={{ color: actualChange >= 0 ? "var(--al-bullish)" : "var(--al-bearish)" }}
+          >
             {actualChange >= 0 ? "+" : ""}{actualChange.toFixed(1)}%
           </span>
         </div>
       ) : null}
 
-      {prediction.ai_reasoning ? (
+      {cleanReasoning ? (
         <p className="mt-3 line-clamp-3 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-          {prediction.ai_reasoning}
+          {cleanReasoning}
         </p>
       ) : null}
-      {prediction.ai_risk ? (
-        <p className="mt-2 line-clamp-2 text-xs text-amber-600 dark:text-amber-400">Risk: {prediction.ai_risk}</p>
+      {cleanRisk ? (
+        <p className="mt-2 line-clamp-2 text-xs text-amber-600 dark:text-amber-400">Risk: {cleanRisk}</p>
       ) : null}
     </article>
   );
@@ -128,33 +176,47 @@ function AccuracyTimeline({ reports }: { reports: ReportDetail[] }) {
   const rows = reports.map((report) => ({ report, ...reportAccuracy(report) })).filter((row) => row.report.predictions.length > 0);
 
   return (
-    <section className="al-glass p-5 space-y-4">
+    <section className="al-glass min-w-0 space-y-4 p-5">
       <div className="flex items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <div className="al-eyebrow">Accuracy over time</div>
           <h2 className="mt-1 text-lg">Per-report prediction score</h2>
         </div>
-        <BarChart3 className="size-5" aria-hidden style={{ color: "var(--al-gold)" }} />
+        <BarChart3 className="size-5 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
       </div>
 
       {rows.some((row) => row.accuracy != null) ? (
         <div className="space-y-3">
-          {rows.slice(0, 12).map((row) => (
-            <div key={row.report.id} className="grid gap-2 sm:grid-cols-[170px_1fr_110px] sm:items-center">
-              <div>
-                <Link href={`/reports/${row.report.id}`} className="text-sm font-semibold hover:underline">
-                  {row.report.sector_name}
-                </Link>
-                <div className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>{fmtDate(row.report.created_at)}</div>
+          {rows.slice(0, 12).map((row) => {
+            const visual = hitRateVisual(row.accuracy);
+            const pctValue = row.accuracy == null ? 0 : Math.max(0, Math.min(100, row.accuracy));
+            return (
+              <div key={row.report.id} className="grid min-w-0 gap-2 sm:grid-cols-[170px_1fr_110px] sm:items-center">
+                <div className="min-w-0">
+                  <Link href={`/reports/${row.report.id}`} className="block truncate text-sm font-semibold hover:underline">
+                    {row.report.sector_name}
+                  </Link>
+                  <div className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>{fmtDate(row.report.created_at)}</div>
+                </div>
+                <div
+                  className="bar-track h-2.5"
+                  role="progressbar"
+                  aria-label={`${row.report.sector_name} report accuracy`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(pctValue)}
+                >
+                  <div
+                    className="bar-fill al-bar-fill-smooth"
+                    style={{ width: `${pctValue.toFixed(1)}%`, backgroundColor: visual.barColor }}
+                  />
+                </div>
+                <div className="text-right text-sm font-semibold tabular-nums" style={{ color: visual.fgColor }}>
+                  {row.accuracy == null ? "pending" : `${row.accuracy.toFixed(1)}%`}
+                </div>
               </div>
-              <div className="bar-track h-3">
-                <div className="bar-fill" style={{ width: `${row.accuracy ?? 0}%` }} />
-              </div>
-              <div className="text-right text-sm tabular-nums">
-                {row.accuracy == null ? "pending" : `${row.accuracy.toFixed(1)}%`}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <div className="rounded-xl border p-5 text-sm leading-6" style={{ borderColor: "var(--al-outline)", color: "var(--al-on-surface-muted)" }}>
@@ -177,21 +239,22 @@ function ReportSelector({
   if (!reports.length) return null;
 
   return (
-    <section className="al-glass p-5 space-y-4">
+    <section className="al-glass min-w-0 max-w-full space-y-4 p-5">
       <div>
         <div className="al-eyebrow">Report ledger</div>
         <h2 className="mt-1 text-lg">Predictions by report</h2>
       </div>
-      <div className="flex gap-2 overflow-x-auto pb-1">
+      <div className="flex max-w-full gap-2 overflow-x-auto pb-1">
         {reports.map((report) => {
           const stats = reportAccuracy(report);
           const active = selectedId === report.id;
+          const visual = hitRateVisual(stats.accuracy);
           return (
             <button
               key={report.id}
               type="button"
               onClick={() => setSelectedId(report.id)}
-              className="min-w-[230px] rounded-xl border px-3 py-3 text-left transition"
+              className="min-w-[230px] shrink-0 rounded-xl border px-3 py-3 text-left transition"
               style={{
                 borderColor: active ? "var(--al-gold)" : "var(--al-outline)",
                 background: active ? "rgba(200,169,81,0.10)" : "transparent",
@@ -200,7 +263,7 @@ function ReportSelector({
               <div className="text-sm font-semibold">{report.sector_name}</div>
               <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>{fmtDate(report.created_at)}</div>
               <div className="mt-3 flex gap-1.5">
-                <Pill variant={stats.accuracy == null ? "gray" : stats.accuracy >= 60 ? "green" : "amber"}>
+                <Pill variant={visual.variant}>
                   {stats.accuracy == null ? "pending" : `${stats.accuracy.toFixed(1)}%`}
                 </Pill>
                 <Pill variant="gray">{report.predictions.length} calls</Pill>
@@ -234,16 +297,16 @@ function AblationStudy() {
   const result = data as AblationResultPayload;
 
   return (
-    <section className="al-glass p-5 space-y-4">
+    <section className="al-glass min-w-0 space-y-4 p-5">
       <div className="flex items-center justify-between gap-3">
         <div>
           <div className="al-eyebrow">Validation impact</div>
           <h2 className="mt-1 text-lg">Numerical claim checking</h2>
         </div>
-        <ShieldCheck className="size-5" aria-hidden style={{ color: "var(--al-gold)" }} />
+        <ShieldCheck className="size-5 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
       </div>
-      <div className="grid gap-3 md:grid-cols-4">
-        <MetricChip label="Reports" value={result.total_reports_analyzed ?? 0} />
+      <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+        <MetricChip label="Reports" value={(result.total_reports_analyzed ?? 0).toLocaleString("en-US")} />
         <MetricChip label="Retry rate" value={fmtPct(result.retry_rate_pct)} />
         <MetricChip label="Discrepancy cut" value={fmtPct(result.discrepancy_reduction_pct)} />
         <MetricChip label="Citation rate" value={fmtPct(result.avg_citation_rate_pct)} />
@@ -264,33 +327,95 @@ function AblationStudy() {
 function SignalTypeBreakdownSection({ byType }: { byType: Record<string, SignalTypeBreakdown> }) {
   const rows = Object.entries(byType)
     .filter(([, value]) => value.total > 0)
-    .sort((a, b) => b[1].total - a[1].total);
+    .sort((a, b) => {
+      const accA = a[1].accuracy_pct ?? -1;
+      const accB = b[1].accuracy_pct ?? -1;
+      if (accB !== accA) return accB - accA;
+      return b[1].total - a[1].total;
+    });
   if (!rows.length) return null;
 
   return (
-    <section className="al-glass p-5 space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <div>
+    <section className="al-glass min-w-0 space-y-4 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
           <div className="al-eyebrow">Where the edge lives</div>
           <h2 className="mt-1 text-lg">Hit rate by signal type</h2>
         </div>
-        <Target className="size-5" aria-hidden style={{ color: "var(--al-gold)" }} />
+
+        <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-2 rounded-full" style={{ backgroundColor: "var(--al-bullish)" }} aria-hidden />
+            ≥60% Strong
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-2 rounded-full" style={{ backgroundColor: "var(--al-amber-bold)" }} aria-hidden />
+            45–59% Mid
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-2 rounded-full" style={{ backgroundColor: "var(--al-bearish)" }} aria-hidden />
+            &lt;45% Weak
+          </span>
+          <Target className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
+        </div>
       </div>
-      <div className="space-y-3">
-        {rows.map(([type, value]) => (
-          <div key={type} className="grid gap-2 sm:grid-cols-[200px_1fr_120px] sm:items-center">
-            <div className="text-sm font-semibold">{type.replace(/_/g, " ").toLowerCase()}</div>
-            <div className="bar-track h-3">
-              <div className="bar-fill" style={{ width: `${value.accuracy_pct ?? 0}%` }} />
+
+      <div className="space-y-2.5">
+        {rows.map(([type, value]) => {
+          const pct = value.accuracy_pct;
+          const clampedPct = pct == null || !Number.isFinite(pct) ? 0 : Math.max(0, Math.min(100, pct));
+          const visual = hitRateVisual(pct);
+          const cleanLabel = type.replace(/_/g, " ").toLowerCase();
+
+          return (
+            <div
+              key={type}
+              className="min-w-0 space-y-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="truncate text-sm font-semibold capitalize text-[var(--al-on-surface)]">
+                    {cleanLabel}
+                  </span>
+                  <Pill variant={visual.variant} className="normal-case">
+                    {visual.tierLabel}
+                  </Pill>
+                </div>
+
+                <div className="shrink-0 text-right text-sm tabular-nums">
+                  <span className="font-bold" style={{ color: visual.fgColor }}>
+                    {pct == null ? "pending" : `${pct.toFixed(1)}%`}
+                  </span>
+                  <span className="ml-1.5 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                    ({value.correct.toLocaleString("en-US")}/{value.total.toLocaleString("en-US")})
+                  </span>
+                </div>
+              </div>
+
+              <div
+                className="relative h-2.5 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+                role="progressbar"
+                aria-label={`${cleanLabel} hit rate`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(clampedPct)}
+              >
+                <div
+                  className="al-bar-fill-smooth h-full rounded-full"
+                  style={{
+                    width: `${clampedPct.toFixed(1)}%`,
+                    backgroundColor: visual.barColor,
+                  }}
+                />
+                <span
+                  aria-hidden="true"
+                  title="50% coin-flip reference"
+                  className="pointer-events-none absolute inset-y-0 left-1/2 w-[1px] bg-slate-400/50 dark:bg-slate-500/60"
+                />
+              </div>
             </div>
-            <div className="text-right text-sm tabular-nums">
-              {value.accuracy_pct == null ? "pending" : `${value.accuracy_pct.toFixed(1)}%`}
-              <span className="ml-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                ({value.correct}/{value.total})
-              </span>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </section>
   );
@@ -334,24 +459,26 @@ function HouseCallRow({ record }: { record: ChiefVerdictRecord }) {
         : { label: "missed", variant: "red" as PillVariant, Icon: XCircle };
   const ResultIcon = result.Icon;
   const change = record.actual_change_1w;
+  const cleanSummary = stripCitationTags(record.deciding_reason || record.summary) || "—";
 
   return (
-    <div className="grid gap-2 rounded-xl border p-3 sm:grid-cols-[120px_1fr_auto] sm:items-center" style={{ borderColor: "var(--al-outline)" }}>
+    <div className="grid min-w-0 gap-2.5 rounded-xl border p-3 sm:grid-cols-[120px_1fr_auto] sm:items-center" style={{ borderColor: "var(--al-outline)" }}>
       <div className="flex items-center gap-2">
         <span className="font-mono text-sm font-bold">{record.ticker}</span>
         <Pill variant={VERDICT_ACTION_VARIANT[(record.action || "").toUpperCase()] ?? "gray"}>{record.action}</Pill>
       </div>
-      <div className="min-w-0">
+      <div className="min-w-0 space-y-1">
         <p className="line-clamp-2 text-sm leading-6" style={{ color: "var(--al-on-surface)" }}>
-          {record.deciding_reason || record.summary || "—"}
+          {cleanSummary}
         </p>
-        <div className="mt-0.5 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-          {fmtDate(record.created_at)} · conviction {record.conviction ?? "-"}/5
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+          <span>{fmtDate(record.created_at)}</span>
+          <ConvictionPips conviction={record.conviction} signal={record.action} size="sm" />
         </div>
       </div>
       <div className="flex items-center justify-end gap-2">
         {change != null ? (
-          <span className="text-sm tabular-nums" style={{ color: change >= 0 ? "var(--al-positive, #16a34a)" : "var(--al-negative, #dc2626)" }}>
+          <span className="text-sm font-semibold tabular-nums" style={{ color: change >= 0 ? "var(--al-bullish)" : "var(--al-bearish)" }}>
             {change >= 0 ? "+" : ""}{change.toFixed(1)}%
           </span>
         ) : null}
@@ -375,27 +502,55 @@ function HouseCallSection() {
   if (isLoading) return <Skeleton className="h-44 w-full rounded-2xl" />;
   if (isError || !data) return null;
 
-  const hitRate = data.hit_rate != null ? `${(data.hit_rate * 100).toFixed(0)}%` : "-";
+  const hitRatePct = data.hit_rate != null ? data.hit_rate * 100 : null;
+  const hitRate = hitRatePct != null ? `${hitRatePct.toFixed(0)}%` : "-";
+  const visual = hitRateVisual(hitRatePct);
 
   return (
-    <section className="al-glass p-5 space-y-4" style={{ borderColor: "var(--al-gold)" }}>
+    <section className="al-glass min-w-0 space-y-4 p-5" style={{ borderColor: "var(--al-gold)" }}>
       <div className="flex items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <div className="al-eyebrow">Chief Strategist</div>
           <h2 className="mt-1 text-lg">House Call track record</h2>
           <p className="mt-1 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
             The desk&apos;s own auto-generated BUY / SELL / HOLD verdicts, scored against the actual one-week move.
           </p>
         </div>
-        <Gavel className="size-5" aria-hidden style={{ color: "var(--al-gold)" }} />
+        <Gavel className="size-5 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
       </div>
 
-      <div className="grid gap-3 md:grid-cols-4">
-        <MetricChip label="House calls" value={data.total} sub={`${data.buy_calls} buy · ${data.sell_calls} sell · ${data.hold_calls} hold`} />
+      <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+        <MetricChip label="House calls" value={data.total.toLocaleString("en-US")} sub={`${data.buy_calls} buy · ${data.sell_calls} sell · ${data.hold_calls} hold`} />
         <MetricChip label="Matured" value={`${data.checked}/${data.total}`} sub={`${data.total - data.checked} pending`} />
         <MetricChip label="Verdict hit rate" value={hitRate} sub={`${data.correct} correct`} />
-        <MetricChip label="Pending checks" value={data.total - data.checked} sub="awaiting the 5-day close" />
+        <MetricChip label="Pending checks" value={(data.total - data.checked).toLocaleString("en-US")} sub="awaiting the 5-day close" />
       </div>
+
+      {hitRatePct != null ? (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-medium" style={{ color: "var(--al-on-surface-muted)" }}>
+              House call directional hit rate
+            </span>
+            <span className="font-semibold tabular-nums" style={{ color: visual.fgColor }}>
+              {hitRatePct.toFixed(1)}% ({data.correct}/{data.checked})
+            </span>
+          </div>
+          <div
+            className="h-2 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+            role="progressbar"
+            aria-label="House call hit rate"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(hitRatePct)}
+          >
+            <div
+              className="al-bar-fill-smooth h-full rounded-full"
+              style={{ width: `${Math.min(100, Math.max(0, hitRatePct)).toFixed(1)}%`, backgroundColor: visual.barColor }}
+            />
+          </div>
+        </div>
+      ) : null}
 
       {data.recent.length ? (
         <div className="space-y-2">
@@ -442,10 +597,10 @@ export default function AccuracyPage() {
   const loading = stats.isLoading || reportList.isLoading || reportDetails.isLoading;
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 max-w-full space-y-6">
       <HubSubNav items={PERFORMANCE_SUB_NAV} ariaLabel="Performance navigation" />
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-        <div>
+        <div className="min-w-0">
           <div className="al-eyebrow">Prediction Tracker</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Trust Ledger</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -456,7 +611,7 @@ export default function AccuracyPage() {
             for hit rate against baselines, calibration, and a paper portfolio.
           </p>
         </div>
-        <Pill variant="gold">outcome ledger</Pill>
+        <Pill variant="gold" className="self-start md:self-auto">outcome ledger</Pill>
       </header>
 
       {stats.isError ? (
@@ -473,8 +628,8 @@ export default function AccuracyPage() {
         </section>
       ) : null}
 
-      <section className="grid gap-3 md:grid-cols-4">
-        <MetricChip label="Total predictions" value={stats.data?.total ?? 0} sub="all tracked rows" />
+      <section className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+        <MetricChip label="Total predictions" value={(stats.data?.total ?? 0).toLocaleString("en-US")} sub="all tracked rows" />
         <MetricChip label="Matured checks" value={stats.data ? `${stats.data.checked}/${stats.data.total}` : "-"} sub={`${stats.data?.unchecked ?? 0} pending`} />
         <MetricChip label="Verified direction accuracy" value={fmtPct(stats.data?.direction_accuracy_pct)} sub={`${stats.data?.direction_correct ?? 0} correct calls`} />
         <MetricChip label="Avg abs error" value={fmtPct(stats.data?.avg_absolute_error_pct, 2)} sub="actual weekly move" />
@@ -509,9 +664,9 @@ export default function AccuracyPage() {
           <ReportSelector reports={reportsWithPredictions} selectedId={selectedReport?.id ?? null} setSelectedId={setSelectedReportId} />
 
           {selectedReport ? (
-            <section className="al-glass p-5 space-y-4">
+            <section className="al-glass min-w-0 space-y-4 p-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
+                <div className="min-w-0">
                   <div className="al-eyebrow">Selected report</div>
                   <h2 className="mt-1 text-xl">{selectedReport.sector_name}</h2>
                   <p className="mt-1 text-sm" style={{ color: "var(--al-on-surface-muted)" }}>{fmtDate(selectedReport.created_at)}</p>
@@ -534,30 +689,90 @@ export default function AccuracyPage() {
         </>
       )}
 
-      <section className="al-glass p-5 space-y-4">
+      <section className="al-glass min-w-0 space-y-4 p-5">
         <div className="flex items-center justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <div className="al-eyebrow">Active signal cards</div>
             <h2 className="mt-1 text-lg">Awaiting verification · {MARKET_LABELS[market].short}</h2>
           </div>
-          <Target className="size-5" aria-hidden style={{ color: "var(--al-gold)" }} />
+          <Target className="size-5 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
         </div>
         {activeSignals.length ? (
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {activeSignals.slice(0, 9).map((signal) => (
-              <Link key={signal.id} href={`/signals/${signal.id}`} className="rounded-xl border p-4 transition hover:-translate-y-0.5" style={{ borderColor: "var(--al-outline)" }}>
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="font-mono text-sm font-bold">{signal.ticker}</div>
-                    <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                      {new Date(signal.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+            {activeSignals.slice(0, 9).map((signal) => {
+              const cleanOneLine = stripCitationTags(signal.one_line);
+              return (
+                <Link
+                  key={signal.id}
+                  href={`/signals/${signal.id}`}
+                  className="al-card-interactive group flex min-w-0 flex-col gap-3 rounded-xl border bg-[var(--al-surface-elevated)]/70 p-4"
+                  style={{ borderColor: "var(--al-outline)" }}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-base font-bold tracking-tight text-[var(--al-on-surface)]">
+                          {signal.ticker}
+                        </span>
+                        {signal.signal_type ? (
+                          <span
+                            className="truncate rounded-md border px-1.5 py-0.5 text-[10px] font-semibold capitalize"
+                            style={{
+                              borderColor: "var(--al-outline)",
+                              color: "var(--al-on-surface-muted)",
+                              backgroundColor: "var(--al-surface-card)",
+                            }}
+                          >
+                            {signal.signal_type.replace(/_/g, " ").toLowerCase()}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                        {fmtDate(signal.created_at)}
+                      </div>
                     </div>
+                    <Pill variant={SIGNAL_VARIANT[signal.signal]} className="shrink-0">
+                      {signal.signal.toLowerCase()}
+                    </Pill>
                   </div>
-                  <Pill variant={SIGNAL_VARIANT[signal.signal]}>{signal.signal.toLowerCase()}</Pill>
-                </div>
-                {signal.one_line ? <p className="mt-3 line-clamp-3 text-sm leading-6">{signal.one_line}</p> : null}
-              </Link>
-            ))}
+
+                  {/* Intuition Signal Strip: ConvictionPips + HorizonBadges */}
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 border-y py-2"
+                    style={{ borderColor: "var(--al-outline)" }}
+                  >
+                    <ConvictionPips
+                      conviction={signal.conviction}
+                      stated={signal.conviction_stated}
+                      signal={signal.signal}
+                      size="sm"
+                    />
+                    <HorizonBadges horizons={signal.horizons} />
+                  </div>
+
+                  {cleanOneLine ? (
+                    <p className="line-clamp-3 text-sm leading-6 text-[var(--al-on-surface)]">
+                      {cleanOneLine}
+                    </p>
+                  ) : (
+                    <p className="text-xs italic" style={{ color: "var(--al-on-surface-muted)" }}>
+                      Open signal card to inspect full thesis and evidence.
+                    </p>
+                  )}
+
+                  <div
+                    className="mt-auto flex items-center justify-between pt-1 text-xs"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    <span>Awaiting verification</span>
+                    <span className="inline-flex items-center gap-1 font-semibold transition-colors group-hover:text-[var(--al-gold)]">
+                      Inspect
+                      <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" aria-hidden />
+                    </span>
+                  </div>
+                </Link>
+              );
+            })}
           </div>
         ) : (
           <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>No active signal cards yet.</p>

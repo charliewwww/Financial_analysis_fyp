@@ -253,6 +253,29 @@ DEMO_TICKERS: list[dict[str, Any]] = [
 ]
 
 
+def _make_demo_numerical_claims(ticker: str, item: dict[str, Any]) -> list[dict[str, Any]]:
+    prefix = "HK$" if ticker.endswith(".HK") else "$"
+    price_fmt = f"{prefix}{item['price_entry']:,.2f}"
+    sma_fmt = f"{prefix}{item['sma_50']:,.2f}"
+    return [
+        {
+            "claim": f"{ticker} spot price {price_fmt} vs 50-day SMA {sma_fmt}",
+            "verified": True,
+            "source": "Yahoo Finance OHLCV",
+        },
+        {
+            "claim": f"RSI(14) reading at {item['rsi']:.1f}",
+            "verified": True,
+            "source": "Technical Snapshot",
+        },
+        {
+            "claim": f"Trailing P/E multiple {item['pe_ratio']:.1f}x",
+            "verified": True,
+            "source": "Market Fundamentals",
+        },
+    ]
+
+
 def _make_demo_sources(ticker: str, item: dict[str, Any], catalyst: str, agent_name: str) -> list[dict[str, Any]]:
     is_hk = ticker.endswith(".HK")
     filing_title = f"{ticker} Interim Results Filing (HKEX)" if is_hk else f"{ticker} Form 10-Q (SEC EDGAR)"
@@ -782,6 +805,7 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                     exp_move = 2.6 if signal == "BULLISH" else (-2.4 if signal == "BEARISH" else 0.3)
 
                     demo_sources = _make_demo_sources(ticker, item, catalyst, agent_name)
+                    demo_claims = _make_demo_numerical_claims(ticker, item)
                     raw_state = {
                         "analysis_text": (
                             f"## SIGNAL CARD\nSignal: {signal}\nConviction: {conviction}/5\n"
@@ -852,7 +876,7 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                             validation_score="PASSED",
                             supply_chain_impact=[],
                             sources=demo_sources,
-                            numerical_claims=[],
+                            numerical_claims=demo_claims,
                             sector_context={"sector_id": item["sector_id"]},
                             raw_pipeline_state=raw_state,
                             created_at=created_at,

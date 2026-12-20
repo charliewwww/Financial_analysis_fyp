@@ -650,16 +650,25 @@ export default function SignalsPage() {
           </div>
 
           {/* Card / Compact view switcher */}
-          <div className="ml-auto flex items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/75 p-1">
+          <div
+            role="group"
+            aria-label="Signal view mode"
+            className="ml-auto inline-flex items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-1"
+          >
             <button
               type="button"
               onClick={() => writeViewPreference("cards")}
               aria-pressed={view === "cards"}
               data-active={view === "cards"}
               title="Card view"
-              className="al-chip-btn"
+              className={cn(
+                "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                view === "cards"
+                  ? "al-gold-gradient text-[var(--al-gold-on)]"
+                  : "bg-transparent text-[var(--al-on-surface-muted)] hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
+              )}
             >
-              <LayoutGrid className="size-3.5" aria-hidden="true" /> Cards
+              <LayoutGrid className="size-3.5 shrink-0" aria-hidden="true" /> Cards
             </button>
             <button
               type="button"
@@ -667,9 +676,14 @@ export default function SignalsPage() {
               aria-pressed={view === "compact"}
               data-active={view === "compact"}
               title="Compact list"
-              className="al-chip-btn"
+              className={cn(
+                "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                view === "compact"
+                  ? "al-gold-gradient text-[var(--al-gold-on)]"
+                  : "bg-transparent text-[var(--al-on-surface-muted)] hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
+              )}
             >
-              <List className="size-3.5" aria-hidden="true" /> Compact
+              <List className="size-3.5 shrink-0" aria-hidden="true" /> Compact
             </button>
           </div>
         </div>

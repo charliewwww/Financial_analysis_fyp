@@ -1,15 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   ArrowUpDown,
   Heart,
   LoaderCircle,
   RefreshCw,
+  Scale,
   ScanSearch,
   Search,
+  Sparkles,
   TrendingUp,
   X,
 } from "lucide-react";
@@ -34,7 +37,7 @@ import {
 } from "@/lib/api";
 import { useMarket } from "@/lib/market-context";
 import { BatchProgress, batchStatusFor, useActiveBatch } from "@/components/BatchProgress";
-import { HorizonBadges } from "@/components/HorizonCalls";
+import { hasHorizonCall, HorizonBadges } from "@/components/HorizonCalls";
 import { KpiCard, Pill, type PillVariant } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -43,13 +46,55 @@ import {
 } from "@/components/overnight/OvernightContext";
 import { formatCostUsd, summarizeSpend } from "@/lib/token-cost";
 import { cn } from "@/lib/utils";
-import type { Signal, SignalCard } from "@/types/api";
+import type { AgentSummary, HorizonMap, Signal, SignalCard } from "@/types/api";
 
 type SortKey = "1d" | "1w" | "ticker";
+type QuickFilter = "all" | "covered" | "bullish" | "bearish" | "favourites" | "setups";
+type DeskConsensus = Signal | "MIXED";
+type TacticalSetupKind = "pullback" | "breakout" | "bounce" | "split";
 
-const FAVOURITES = "__favourites__";
+interface SpecialistVote {
+  key: string;
+  agentId: number | null;
+  label: string;
+  signal: Signal;
+  conviction: number | null;
+}
+
+interface TickerDeskSummary {
+  ticker: string;
+  votes: SpecialistVote[];
+  bullish: number;
+  bearish: number;
+  neutral: number;
+  consensus: DeskConsensus;
+  latestCard: SignalCard;
+  horizons?: HorizonMap;
+  tooltip: string;
+}
+
+interface TacticalSetup {
+  kind: TacticalSetupKind;
+  label: string;
+  tooltip: string;
+}
+
 const DISABLED_AGENTS_KEY = "marketpulse-disabled-agents";
 const SCAN_POLL_MS = 4_000;
+
+const SPECIALIST_SORT_RANK: Record<string, number> = {
+  "Supply Chain": 0,
+  Momentum: 1,
+  Value: 2,
+  Risk: 3,
+};
+
+const CONSENSUS_VARIANT: Record<DeskConsensus, PillVariant> = {
+  BULLISH: "green",
+  BEARISH: "red",
+  NEUTRAL: "gray",
+  MIXED: "amber",
+};
 
 function readDisabledAgentIds(): Set<number> {
   try {
@@ -60,12 +105,6 @@ function readDisabledAgentIds(): Set<number> {
     return new Set();
   }
 }
-
-const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
-  BULLISH: "green",
-  BEARISH: "red",
-  NEUTRAL: "gray",
-};
 
 async function fetchRecentSignals(): Promise<SignalCard[]> {
   const all: SignalCard[] = [];
@@ -81,14 +120,173 @@ async function fetchRecentSignals(): Promise<SignalCard[]> {
   return all;
 }
 
-function latestByTicker(cards: SignalCard[]): Map<string, SignalCard> {
-  const latest = new Map<string, SignalCard>();
-  for (const card of cards) {
-    const key = card.ticker.trim().toUpperCase();
-    const prev = latest.get(key);
-    if (!prev || card.created_at > prev.created_at) latest.set(key, card);
+function shortSpecialistName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "Analyst";
+  const lower = trimmed.toLowerCase();
+  if (lower.includes("supply")) return "Supply Chain";
+  if (lower.includes("momentum")) return "Momentum";
+  if (lower.includes("value")) return "Value";
+  if (lower.includes("risk")) return "Risk";
+  return trimmed.replace(/\s+analyst$/i, "");
+}
+
+function deriveConsensus(bullish: number, bearish: number, neutral: number): DeskConsensus {
+  if (bullish > bearish && bullish >= neutral) return "BULLISH";
+  if (bearish > bullish && bearish >= neutral) return "BEARISH";
+  if (bullish > 0 && bearish > 0 && bullish === bearish && bullish >= neutral) return "MIXED";
+  return "NEUTRAL";
+}
+
+function isNewerCard(candidate: SignalCard, current: SignalCard): boolean {
+  if (candidate.created_at !== current.created_at) {
+    return candidate.created_at > current.created_at;
   }
-  return latest;
+  return candidate.id > current.id;
+}
+
+function buildDeskByTicker(
+  cards: SignalCard[],
+  agentList: AgentSummary[],
+): Map<string, TickerDeskSummary> {
+  const agentNameById = new Map<number, string>();
+  for (const agent of agentList) {
+    agentNameById.set(agent.id, shortSpecialistName(agent.name));
+  }
+
+  const grouped = new Map<string, { perAgent: Map<string, SignalCard>; latestCard: SignalCard }>();
+
+  for (const card of cards) {
+    const tickerKey = card.ticker.trim().toUpperCase();
+    if (!tickerKey) continue;
+    const slotKey = card.agent_id != null ? `agent:${card.agent_id}` : "default";
+    let entry = grouped.get(tickerKey);
+    if (!entry) {
+      entry = { perAgent: new Map([[slotKey, card]]), latestCard: card };
+      grouped.set(tickerKey, entry);
+      continue;
+    }
+    const prev = entry.perAgent.get(slotKey);
+    if (!prev || isNewerCard(card, prev)) {
+      entry.perAgent.set(slotKey, card);
+    }
+    if (isNewerCard(card, entry.latestCard)) {
+      entry.latestCard = card;
+    }
+  }
+
+  const result = new Map<string, TickerDeskSummary>();
+  for (const [tickerKey, entry] of grouped.entries()) {
+    const dedupedCards = Array.from(entry.perAgent.values());
+    const votes: SpecialistVote[] = dedupedCards.map((card) => {
+      const label =
+        card.agent_id != null
+          ? agentNameById.get(card.agent_id) ?? `Analyst #${card.agent_id}`
+          : "Analyst";
+      return {
+        key: card.agent_id != null ? `agent:${card.agent_id}` : `card:${card.id}`,
+        agentId: card.agent_id,
+        label,
+        signal: card.signal,
+        conviction: card.conviction,
+      };
+    });
+
+    votes.sort((a, b) => {
+      const ra = SPECIALIST_SORT_RANK[a.label] ?? 99;
+      const rb = SPECIALIST_SORT_RANK[b.label] ?? 99;
+      if (ra !== rb) return ra - rb;
+      const nameCmp = a.label.localeCompare(b.label);
+      if (nameCmp !== 0) return nameCmp;
+      return (a.agentId ?? 0) - (b.agentId ?? 0);
+    });
+
+    let bullish = 0;
+    let bearish = 0;
+    let neutral = 0;
+    for (const vote of votes) {
+      if (vote.signal === "BULLISH") bullish += 1;
+      else if (vote.signal === "BEARISH") bearish += 1;
+      else neutral += 1;
+    }
+
+    let horizons: HorizonMap | undefined = hasHorizonCall(entry.latestCard.horizons)
+      ? entry.latestCard.horizons
+      : undefined;
+    if (!horizons) {
+      const withHorizons = dedupedCards
+        .filter((card) => hasHorizonCall(card.horizons))
+        .sort((a, b) => (isNewerCard(a, b) ? -1 : 1));
+      horizons = withHorizons[0]?.horizons;
+    }
+
+    const tooltip = votes
+      .map((vote) => {
+        const conv =
+          typeof vote.conviction === "number" && Number.isFinite(vote.conviction)
+            ? ` (${Math.round(vote.conviction)}/5)`
+            : "";
+        return `${vote.label}: ${vote.signal}${conv}`;
+      })
+      .join(" · ");
+
+    result.set(tickerKey, {
+      ticker: tickerKey,
+      votes,
+      bullish,
+      bearish,
+      neutral,
+      consensus: deriveConsensus(bullish, bearish, neutral),
+      latestCard: entry.latestCard,
+      horizons,
+      tooltip,
+    });
+  }
+
+  return result;
+}
+
+function deriveTacticalSetup(
+  change1d: number | null,
+  desk?: TickerDeskSummary,
+): TacticalSetup | null {
+  if (!desk) return null;
+  const total = desk.votes.length;
+  const moveLabel = change1d == null ? null : pctText(change1d);
+  const dissentNote =
+    desk.bullish > 0 && desk.bearish > 0
+      ? ` Desk also shows dissent (${desk.bullish} bullish vs ${desk.bearish} bearish).`
+      : "";
+
+  if (change1d != null && change1d <= -0.5 && desk.consensus === "BULLISH") {
+    return {
+      kind: "pullback",
+      label: "Pullback · Bullish Desk",
+      tooltip: `Buy-the-dip cue: price is ${moveLabel} today while the specialist desk leans bullish (${desk.bullish}/${total}).${dissentNote}`,
+    };
+  }
+  if (change1d != null && change1d >= 1.0 && desk.consensus === "BULLISH") {
+    return {
+      kind: "breakout",
+      label: "Breakout · Aligned",
+      tooltip: `Momentum confirmation: price is ${moveLabel} today in sync with a bullish specialist desk (${desk.bullish}/${total}).${dissentNote}`,
+    };
+  }
+  if (change1d != null && change1d >= 0.5 && desk.consensus === "BEARISH") {
+    return {
+      kind: "bounce",
+      label: "Bounce · Bearish Desk",
+      tooltip: `Fade / caution cue: price is bouncing ${moveLabel} today against a bearish specialist desk (${desk.bearish}/${total}).${dissentNote}`,
+    };
+  }
+  if (desk.bullish > 0 && desk.bearish > 0) {
+    return {
+      kind: "split",
+      label: "Split Debate",
+      tooltip: `Contested desk: specialists hold opposing directional views (${desk.bullish} bullish vs ${desk.bearish} bearish).`,
+    };
+  }
+  return null;
 }
 
 function priceText(price: number | null): string {
@@ -131,6 +329,7 @@ export function ListBoard() {
   const overnight = useOvernight();
   const forceRefresh = useRef(false);
   const [query, setQuery] = useState("");
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
   const [sector, setSector] = useState("all");
   const [sort, setSort] = useState<SortKey>("1d");
   const [confirmScanAll, setConfirmScanAll] = useState(false);
@@ -173,9 +372,16 @@ export function ListBoard() {
     return names;
   }, [rows]);
 
-  const latest = useMemo(
-    () => latestByTicker(signals.data ?? []),
-    [signals.data],
+  const agents = useQuery({
+    queryKey: ["agents"],
+    queryFn: fetchAgents,
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const deskByTicker = useMemo(
+    () => buildDeskByTicker(signals.data ?? [], agents.data ?? []),
+    [signals.data, agents.data],
   );
 
   const watchlist = useQuery({
@@ -185,23 +391,16 @@ export function ListBoard() {
     staleTime: 30_000,
   });
   const favourites = useMemo(
-    () => new Set((watchlist.data ?? []).map((item) => item.ticker.toUpperCase())),
+    () => new Set((watchlist.data ?? []).map((item) => item.ticker.trim().toUpperCase())),
     [watchlist.data],
   );
 
   const toggleFavourite = useMutation({
     mutationFn: async (ticker: string) => {
-      if (favourites.has(ticker)) await removeFromWatchlist(ticker);
+      if (favourites.has(ticker.trim().toUpperCase())) await removeFromWatchlist(ticker);
       else await addToWatchlist({ ticker });
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["watchlist"] }),
-  });
-
-  const agents = useQuery({
-    queryKey: ["agents"],
-    queryFn: fetchAgents,
-    retry: false,
-    staleTime: 60_000,
   });
 
   function analystSelection(): { agentIds: number[] | undefined; count: number } {
@@ -273,21 +472,83 @@ export function ListBoard() {
     }
   }, [overnight.status.completedRuns, queryClient]);
 
-  const visible = useMemo(() => {
+  const effectiveSector = sector === "all" || sectors.includes(sector) ? sector : "all";
+
+  const setupByTicker = useMemo(() => {
+    const map = new Map<string, TacticalSetup>();
+    for (const row of rows) {
+      const key = row.ticker.trim().toUpperCase();
+      const setup = deriveTacticalSetup(row.change_1d_pct, deskByTicker.get(key));
+      if (setup) map.set(key, setup);
+    }
+    return map;
+  }, [rows, deskByTicker]);
+
+  const baseFiltered = useMemo(() => {
     const needle = query.trim().toUpperCase();
-    const filtered = rows.filter((row) => {
-      if (sector === FAVOURITES) {
-        if (!favourites.has(row.ticker)) return false;
-      } else if (sector !== "all" && !row.sectors.includes(sector)) {
+    return rows.filter((row) => {
+      if (effectiveSector !== "all" && !row.sectors.includes(effectiveSector)) {
         return false;
       }
-      if (needle && !row.ticker.includes(needle)) return false;
+      if (needle && !row.ticker.toUpperCase().includes(needle)) return false;
+      return true;
+    });
+  }, [rows, query, effectiveSector]);
+
+  const quickCounts = useMemo(() => {
+    let covered = 0;
+    let bullish = 0;
+    let bearish = 0;
+    let favCount = 0;
+    let setups = 0;
+
+    for (const row of baseFiltered) {
+      const key = row.ticker.trim().toUpperCase();
+      const desk = deskByTicker.get(key);
+      if (desk) {
+        covered += 1;
+        if (desk.consensus === "BULLISH") bullish += 1;
+        else if (desk.consensus === "BEARISH") bearish += 1;
+      }
+      if (favourites.has(key)) favCount += 1;
+      if (setupByTicker.has(key)) setups += 1;
+    }
+
+    return {
+      all: baseFiltered.length,
+      covered,
+      bullish,
+      bearish,
+      favourites: favCount,
+      setups,
+    };
+  }, [baseFiltered, deskByTicker, favourites, setupByTicker]);
+
+  const visible = useMemo(() => {
+    const filtered = baseFiltered.filter((row) => {
+      const key = row.ticker.trim().toUpperCase();
+      if (quickFilter === "covered") return deskByTicker.has(key);
+      if (quickFilter === "bullish") return deskByTicker.get(key)?.consensus === "BULLISH";
+      if (quickFilter === "bearish") return deskByTicker.get(key)?.consensus === "BEARISH";
+      if (quickFilter === "favourites") return favourites.has(key);
+      if (quickFilter === "setups") return setupByTicker.has(key);
       return true;
     });
     const copy = [...filtered];
     copy.sort((a, b) => compareRows(a, b, sort));
     return copy;
-  }, [rows, query, sector, sort, favourites]);
+  }, [baseFiltered, quickFilter, deskByTicker, favourites, setupByTicker, sort]);
+
+  const maxAbs1d = useMemo(() => {
+    let peak = 2;
+    for (const row of visible) {
+      if (row.change_1d_pct != null && Number.isFinite(row.change_1d_pct)) {
+        const abs = Math.abs(row.change_1d_pct);
+        if (abs > peak) peak = abs;
+      }
+    }
+    return peak;
+  }, [visible]);
 
   const metrics = useMemo(() => {
     let advancers = 0;
@@ -296,19 +557,22 @@ export function ListBoard() {
     let covered = 0;
     let bullishSignals = 0;
     let bearishSignals = 0;
+    let setups = 0;
 
     for (const row of rows) {
+      const key = row.ticker.trim().toUpperCase();
       if (row.change_1d_pct != null) {
         if (row.change_1d_pct > 0) advancers += 1;
         else if (row.change_1d_pct < 0) decliners += 1;
       }
-      if (favourites.has(row.ticker)) favouriteInMarket += 1;
-      const sig = latest.get(row.ticker);
-      if (sig) {
+      if (favourites.has(key)) favouriteInMarket += 1;
+      const desk = deskByTicker.get(key);
+      if (desk) {
         covered += 1;
-        if (sig.signal === "BULLISH") bullishSignals += 1;
-        else if (sig.signal === "BEARISH") bearishSignals += 1;
+        if (desk.consensus === "BULLISH") bullishSignals += 1;
+        else if (desk.consensus === "BEARISH") bearishSignals += 1;
       }
+      if (setupByTicker.has(key)) setups += 1;
     }
     const breadthTotal = advancers + decliners;
     const advPct = breadthTotal > 0 ? Math.round((advancers / breadthTotal) * 100) : 0;
@@ -320,8 +584,9 @@ export function ListBoard() {
       covered,
       bullishSignals,
       bearishSignals,
+      setups,
     };
-  }, [rows, favourites, latest]);
+  }, [rows, favourites, deskByTicker, setupByTicker]);
 
   const costPerRun = useMemo(() => {
     const recorded = summarizeSpend(signals.data ?? []).lines.filter(
@@ -367,7 +632,8 @@ export function ListBoard() {
 
   const currency = quotes.data?.market.currency ?? (market === "hk" ? "HKD" : "USD");
   const when = scannedLabel(quotes.data?.scanned_at);
-  const hasActiveFilters = Boolean(query.trim()) || sector !== "all";
+  const hasActiveFilters = Boolean(query.trim()) || effectiveSector !== "all" || quickFilter !== "all";
+  const showCounts = !quotes.isLoading || rows.length > 0;
 
   return (
     <div className="space-y-5">
@@ -476,6 +742,7 @@ export function ListBoard() {
           sub={
             <span className="tabular-nums">
               {metrics.bullishSignals} bullish · {metrics.bearishSignals} bearish
+              {metrics.setups > 0 ? ` · ${metrics.setups} setups` : ""}
             </span>
           }
           adornment={<Pill variant="gray" className="normal-case">{analystCount} analysts</Pill>}
@@ -622,27 +889,90 @@ export function ListBoard() {
           </div>
         </div>
 
-        <div className="flex gap-2 overflow-x-auto pb-0.5" role="group" aria-label="Filter by sector">
-          <FilterChip active={sector === "all"} onClick={() => setSector("all")}>
+        {/* Quick Intuition Filter Chips */}
+        <div
+          className="flex flex-wrap items-center gap-1.5 sm:gap-2"
+          role="group"
+          aria-label="Quick desk intuition filters"
+        >
+          <FilterChip active={quickFilter === "all"} onClick={() => setQuickFilter("all")}>
             All
+            {showCounts ? <span className="tabular-nums opacity-80">({quickCounts.all})</span> : null}
           </FilterChip>
-          <FilterChip active={sector === FAVOURITES} onClick={() => setSector(FAVOURITES)}>
+          <FilterChip active={quickFilter === "covered"} onClick={() => setQuickFilter("covered")}>
+            <span
+              aria-hidden
+              className="size-1.5 rounded-full"
+              style={{
+                backgroundColor:
+                  quickFilter === "covered" ? "currentColor" : "var(--al-gold)",
+              }}
+            />
+            Covered
+            {showCounts ? <span className="tabular-nums opacity-80">({quickCounts.covered})</span> : null}
+          </FilterChip>
+          <FilterChip active={quickFilter === "bullish"} onClick={() => setQuickFilter("bullish")}>
+            <span
+              aria-hidden
+              className="size-1.5 rounded-full"
+              style={{
+                backgroundColor:
+                  quickFilter === "bullish" ? "currentColor" : "var(--al-bullish)",
+              }}
+            />
+            Bullish
+            {showCounts ? <span className="tabular-nums opacity-80">({quickCounts.bullish})</span> : null}
+          </FilterChip>
+          <FilterChip active={quickFilter === "bearish"} onClick={() => setQuickFilter("bearish")}>
+            <span
+              aria-hidden
+              className="size-1.5 rounded-full"
+              style={{
+                backgroundColor:
+                  quickFilter === "bearish" ? "currentColor" : "var(--al-bearish)",
+              }}
+            />
+            Bearish
+            {showCounts ? <span className="tabular-nums opacity-80">({quickCounts.bearish})</span> : null}
+          </FilterChip>
+          <FilterChip active={quickFilter === "favourites"} onClick={() => setQuickFilter("favourites")}>
             <Heart
               className="size-3"
-              fill={sector === FAVOURITES ? "currentColor" : "none"}
+              fill={quickFilter === "favourites" ? "currentColor" : "none"}
               aria-hidden
             />
             Favourites
-            {metrics.favouriteInMarket > 0 ? (
-              <span className="tabular-nums opacity-85">({metrics.favouriteInMarket})</span>
-            ) : null}
+            {showCounts ? <span className="tabular-nums opacity-80">({quickCounts.favourites})</span> : null}
           </FilterChip>
-          {sectors.map((name) => (
-            <FilterChip key={name} active={sector === name} onClick={() => setSector(name)}>
-              {name}
-            </FilterChip>
-          ))}
+          <FilterChip active={quickFilter === "setups"} onClick={() => setQuickFilter("setups")}>
+            <Sparkles
+              className="size-3"
+              style={{
+                color: quickFilter === "setups" ? "currentColor" : "var(--al-gold)",
+              }}
+              aria-hidden
+            />
+            Setups
+            {showCounts ? <span className="tabular-nums opacity-80">({quickCounts.setups})</span> : null}
+          </FilterChip>
         </div>
+
+        {sectors.length > 0 ? (
+          <div
+            className="flex items-center gap-1.5 overflow-x-auto border-t border-[var(--al-outline)]/70 pt-2.5 pb-0.5"
+            role="group"
+            aria-label="Filter by sector"
+          >
+            <FilterChip active={effectiveSector === "all"} onClick={() => setSector("all")}>
+              All sectors
+            </FilterChip>
+            {sectors.map((name) => (
+              <FilterChip key={name} active={effectiveSector === name} onClick={() => setSector(name)}>
+                {name}
+              </FilterChip>
+            ))}
+          </div>
+        ) : null}
       </section>
 
       {quotes.isError ? (
@@ -666,16 +996,16 @@ export function ListBoard() {
 
       <div className="al-glass overflow-hidden">
         <div
-          className="hidden items-center gap-3 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 py-2.5 pl-3.5 pr-2.5 text-[11px] font-bold uppercase tracking-wider sm:flex"
+          className="hidden items-center gap-3 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 py-2.5 pl-3.5 pr-2.5 text-[11px] font-bold uppercase tracking-wider md:flex"
           style={{ color: "var(--al-on-surface-muted)" }}
         >
-          <span className="w-36">Ticker</span>
-          <span className="min-w-0 flex-1">Sectors</span>
+          <span className="w-32 lg:w-36">Ticker</span>
+          <span className="min-w-0 flex-1">Sectors · Setup</span>
           <span className="w-20 text-right">Price</span>
           <span className="w-16 text-right">1D</span>
-          <span className="w-16 text-right">1W</span>
-          <span className="hidden w-14 text-right md:block">Vol</span>
-          <span className="w-[9rem] text-right">Signal</span>
+          <span className="hidden w-16 text-right lg:block">1W</span>
+          <span className="hidden w-14 text-right xl:block">Vol</span>
+          <span className="w-[11rem] text-right lg:w-[13.5rem]">Desk Signal</span>
           <span className="w-[4.75rem] text-right">Actions</span>
         </div>
         {quotes.isLoading ? (
@@ -687,10 +1017,10 @@ export function ListBoard() {
               <div key={index} className="flex items-center gap-3 py-2.5">
                 <Skeleton className="size-6 rounded-md" />
                 <Skeleton className="h-4 w-20" />
-                <Skeleton className="hidden h-3.5 flex-1 sm:block" />
-                <Skeleton className="ml-auto h-4 w-16 sm:ml-0" />
+                <Skeleton className="hidden h-3.5 flex-1 md:block" />
+                <Skeleton className="ml-auto h-4 w-16 md:ml-0" />
                 <Skeleton className="h-4 w-12" />
-                <Skeleton className="hidden h-5 w-16 rounded-full sm:block" />
+                <Skeleton className="hidden h-5 w-16 rounded-full md:block" />
               </div>
             ))}
           </div>
@@ -700,20 +1030,28 @@ export function ListBoard() {
               className="flex size-10 items-center justify-center rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]"
               style={{ color: "var(--al-gold)" }}
             >
-              {sector === FAVOURITES ? (
+              {quickFilter === "favourites" ? (
                 <Heart className="size-5" aria-hidden />
+              ) : quickFilter === "setups" ? (
+                <Sparkles className="size-5" aria-hidden />
               ) : (
                 <Search className="size-5" aria-hidden />
               )}
             </span>
             <div>
               <p className="text-sm font-semibold">
-                {sector === FAVOURITES ? "No favourites in this market yet" : "No tickers match this filter"}
+                {quickFilter === "favourites"
+                  ? "No favourites in this market yet"
+                  : quickFilter === "setups"
+                    ? "No tactical setups active right now"
+                    : "No tickers match this filter"}
               </p>
               <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-                {sector === FAVOURITES
+                {quickFilter === "favourites"
                   ? "Tap a heart on any row to pin a stock to your watchlist."
-                  : "Try clearing the ticker search or switching back to all sectors."}
+                  : quickFilter === "setups"
+                    ? "Setups appear when a covered stock's 1D move diverges from or confirms the analyst desk, or when specialists split."
+                    : "Try clearing the ticker search or switching back to all stocks."}
               </p>
             </div>
             {hasActiveFilters ? (
@@ -723,6 +1061,7 @@ export function ListBoard() {
                 onClick={() => {
                   setQuery("");
                   setSector("all");
+                  setQuickFilter("all");
                 }}
               >
                 Reset filters
@@ -731,24 +1070,31 @@ export function ListBoard() {
           </div>
         ) : (
           <ul>
-            {visible.map((row) => (
-              <QuoteLine
-                key={row.ticker}
-                row={row}
-                batchStatus={batchStatusFor(batch.data, row.ticker)}
-                signal={latest.get(row.ticker)}
-                outcome={outcomes.data?.latest?.[row.ticker]}
-                favourite={favourites.has(row.ticker)}
-                onToggleFavourite={() => toggleFavourite.mutate(row.ticker)}
-                scanning={
-                  batchStatusFor(batch.data, row.ticker) === "running" ||
-                  Boolean(scanning[row.ticker]) ||
-                  queueTicker === row.ticker ||
-                  (scanOne.isPending && scanOne.variables === row.ticker)
-                }
-                onScan={() => scanOne.mutate(row.ticker)}
-              />
-            ))}
+            {visible.map((row) => {
+              const tickerKey = row.ticker.trim().toUpperCase();
+              const desk = deskByTicker.get(tickerKey);
+              const setup = setupByTicker.get(tickerKey);
+              return (
+                <QuoteLine
+                  key={row.ticker}
+                  row={row}
+                  maxAbs1d={maxAbs1d}
+                  batchStatus={batchStatusFor(batch.data, row.ticker)}
+                  desk={desk}
+                  setup={setup}
+                  outcome={outcomes.data?.latest?.[row.ticker] ?? outcomes.data?.latest?.[tickerKey]}
+                  favourite={favourites.has(tickerKey)}
+                  onToggleFavourite={() => toggleFavourite.mutate(row.ticker)}
+                  scanning={
+                    batchStatusFor(batch.data, row.ticker) === "running" ||
+                    Boolean(scanning[row.ticker]) ||
+                    queueTicker === row.ticker ||
+                    (scanOne.isPending && scanOne.variables === row.ticker)
+                  }
+                  onScan={() => scanOne.mutate(row.ticker)}
+                />
+              );
+            })}
           </ul>
         )}
       </div>
@@ -876,11 +1222,144 @@ function OutcomeMark({ outcome }: { outcome?: OutcomeBadge }) {
   return <Pill variant={variant}>{outcome.status === "pending" ? "pending" : move}</Pill>;
 }
 
-function SignalMark({ signal }: { signal?: SignalCard }) {
-  if (!signal) {
+function voteDotStyle(signal: Signal): CSSProperties {
+  if (signal === "BULLISH") {
+    return {
+      backgroundColor: "var(--al-bullish)",
+      boxShadow: "0 0 6px color-mix(in srgb, var(--al-bullish) 65%, transparent)",
+    };
+  }
+  if (signal === "BEARISH") {
+    return {
+      backgroundColor: "var(--al-bearish)",
+      boxShadow: "0 0 6px color-mix(in srgb, var(--al-bearish) 65%, transparent)",
+    };
+  }
+  return {
+    backgroundColor: "var(--al-amber-bold)",
+    boxShadow: "0 0 6px color-mix(in srgb, var(--al-amber-bold) 55%, transparent)",
+  };
+}
+
+function SpecialistVoteDots({ desk }: { desk?: TickerDeskSummary }) {
+  if (!desk || desk.votes.length === 0) return null;
+  return (
+    <span
+      title={desk.tooltip}
+      aria-label={`Specialist votes: ${desk.tooltip}`}
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-outline)]/85 bg-[var(--al-surface-elevated)]/85 px-1.5 py-1"
+    >
+      {desk.votes.map((vote) => (
+        <span
+          key={vote.key}
+          aria-hidden
+          className="block size-2 rounded-full"
+          style={voteDotStyle(vote.signal)}
+        />
+      ))}
+    </span>
+  );
+}
+
+function ConsensusMark({ desk }: { desk?: TickerDeskSummary }) {
+  if (!desk) {
     return <span className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>—</span>;
   }
-  return <Pill variant={SIGNAL_VARIANT[signal.signal]}>{signal.signal}</Pill>;
+  return <Pill variant={CONSENSUS_VARIANT[desk.consensus]}>{desk.consensus}</Pill>;
+}
+
+function TacticalSetupBadge({ setup }: { setup?: TacticalSetup }) {
+  if (!setup) return null;
+
+  const badgeStyle: CSSProperties =
+    setup.kind === "pullback"
+      ? {
+          background:
+            "linear-gradient(135deg, color-mix(in srgb, var(--al-gold) 18%, transparent) 0%, color-mix(in srgb, var(--al-bullish) 15%, transparent) 100%)",
+          borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-bullish))",
+          color: "var(--al-green-fg)",
+        }
+      : setup.kind === "breakout"
+        ? {
+            backgroundColor: "var(--al-green-bg)",
+            borderColor: "color-mix(in srgb, var(--al-bullish) 36%, transparent)",
+            color: "var(--al-green-fg)",
+          }
+        : setup.kind === "bounce"
+          ? {
+              background:
+                "linear-gradient(135deg, color-mix(in srgb, var(--al-bearish) 16%, transparent) 0%, color-mix(in srgb, var(--al-amber-bold) 16%, transparent) 100%)",
+              borderColor: "color-mix(in srgb, var(--al-bearish) 42%, var(--al-amber-bold))",
+              color: "var(--al-red-fg)",
+            }
+          : {
+              backgroundColor: "var(--al-amber-bg)",
+              borderColor: "color-mix(in srgb, var(--al-amber-bold) 38%, transparent)",
+              color: "var(--al-amber-fg)",
+            };
+
+  return (
+    <span
+      title={setup.tooltip}
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight whitespace-nowrap"
+      style={badgeStyle}
+    >
+      {setup.kind === "pullback" ? (
+        <Sparkles className="size-2.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
+      ) : setup.kind === "breakout" ? (
+        <TrendingUp className="size-2.5 shrink-0" aria-hidden />
+      ) : setup.kind === "bounce" ? (
+        <AlertTriangle className="size-2.5 shrink-0" aria-hidden />
+      ) : (
+        <Scale className="size-2.5 shrink-0" aria-hidden />
+      )}
+      {setup.label}
+    </span>
+  );
+}
+
+function RelativeStrengthBar({
+  value,
+  maxAbs,
+}: {
+  value: number | null;
+  maxAbs: number;
+}) {
+  const valid = value != null && Number.isFinite(value);
+  const nonZero = valid && value !== 0;
+  const halfPct = nonZero ? Math.min(50, Math.max(4, (Math.abs(value) / maxAbs) * 50)) : 0;
+  const isPositive = valid && value > 0;
+
+  return (
+    <span
+      aria-hidden
+      title={
+        valid
+          ? `1D relative move: ${pctText(value)} (scaled to ${maxAbs.toFixed(1)}% max visible move)`
+          : "No 1D change recorded"
+      }
+      className={cn(
+        "relative mt-1 block h-1.5 w-14 overflow-hidden rounded-full bg-[var(--al-bar-track)]",
+        !valid && "opacity-45",
+      )}
+    >
+      <span
+        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[var(--al-on-surface-muted)]/35"
+      />
+      {nonZero ? (
+        <span
+          className={cn(
+            "al-bar-fill-smooth absolute inset-y-0",
+            isPositive ? "left-1/2 rounded-r-full" : "right-1/2 rounded-l-full",
+          )}
+          style={{
+            width: `${halfPct.toFixed(1)}%`,
+            backgroundColor: isPositive ? "var(--al-bullish)" : "var(--al-bearish)",
+          }}
+        />
+      ) : null}
+    </span>
+  );
 }
 
 function RowActions({
@@ -897,7 +1376,7 @@ function RowActions({
   onScan: () => void;
 }) {
   return (
-    <span className="flex w-[4.75rem] shrink-0 items-center justify-end gap-1">
+    <span className="flex w-[4.5rem] shrink-0 items-center justify-end gap-1 sm:w-[4.75rem]">
       <button
         type="button"
         onClick={onToggleFavourite}
@@ -944,8 +1423,10 @@ function RowActions({
 
 function QuoteLine({
   row,
+  maxAbs1d,
   batchStatus,
-  signal,
+  desk,
+  setup,
   outcome,
   favourite,
   onToggleFavourite,
@@ -953,8 +1434,10 @@ function QuoteLine({
   onScan,
 }: {
   row: QuoteRow;
+  maxAbs1d: number;
   batchStatus: string | null;
-  signal?: SignalCard;
+  desk?: TickerDeskSummary;
+  setup?: TacticalSetup;
   outcome?: OutcomeBadge;
   favourite: boolean;
   onToggleFavourite: () => void;
@@ -962,13 +1445,13 @@ function QuoteLine({
   onScan: () => void;
 }) {
   return (
-    <li className="al-row-interactive flex items-center border-b border-[var(--al-outline)] pr-2.5 last:border-b-0">
+    <li className="al-row-interactive flex min-w-0 items-center border-b border-[var(--al-outline)] pr-2 last:border-b-0 sm:pr-2.5">
       <Link
         href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
-        className="group block min-w-0 flex-1 py-2.5 pl-3.5 pr-1 sm:pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50"
+        className="group block min-w-0 flex-1 py-2.5 pl-3 pr-1 sm:pl-3.5 md:pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50"
       >
-        <div className="flex items-center gap-2 sm:gap-3">
-          <span className="flex min-w-0 items-center gap-2.5 sm:w-36 sm:shrink-0">
+        <div className="flex items-center gap-2 md:gap-3">
+          <span className="flex min-w-0 flex-1 items-center gap-2 md:w-32 md:flex-none md:shrink-0 md:gap-2.5 lg:w-36">
             <CompanyLogo ticker={row.ticker} />
             <span className="truncate font-mono text-sm font-bold tracking-tight text-[var(--al-on-surface)] transition-colors duration-150 group-hover:text-[var(--al-gold)]">
               {row.ticker}
@@ -982,47 +1465,62 @@ function QuoteLine({
               </span>
             ) : null}
           </span>
-          <span
-            className="hidden min-w-0 flex-1 truncate text-xs sm:block"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
-            {row.sectors.join(" · ") || "—"}
+          <span className="hidden min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 md:flex">
+            <span
+              className="min-w-0 truncate text-xs"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {row.sectors.join(" · ") || "—"}
+            </span>
+            <TacticalSetupBadge setup={setup} />
           </span>
-          <span className="ml-auto w-20 shrink-0 text-right font-mono text-sm font-semibold tabular-nums text-[var(--al-on-surface)] sm:ml-0">
+          <span className="w-[4.5rem] shrink-0 text-right font-mono text-sm font-semibold tabular-nums text-[var(--al-on-surface)] md:w-20">
             {priceText(row.price)}
           </span>
-          <span
-            className="w-14 shrink-0 text-right font-mono text-sm font-semibold tabular-nums sm:w-16"
-            style={{ color: pctColor(row.change_1d_pct) }}
-          >
-            {pctText(row.change_1d_pct)}
+          <span className="flex w-14 shrink-0 flex-col items-end md:w-16">
+            <span
+              className="font-mono text-sm font-semibold leading-tight tabular-nums"
+              style={{ color: pctColor(row.change_1d_pct) }}
+            >
+              {pctText(row.change_1d_pct)}
+            </span>
+            <RelativeStrengthBar value={row.change_1d_pct} maxAbs={maxAbs1d} />
           </span>
           <span
-            className="hidden w-16 shrink-0 text-right font-mono text-sm font-medium tabular-nums sm:block"
+            className="hidden w-16 shrink-0 text-right font-mono text-sm font-medium tabular-nums lg:block"
             style={{ color: pctColor(row.change_1w_pct) }}
           >
             {pctText(row.change_1w_pct)}
           </span>
           <span
-            className="hidden w-14 shrink-0 text-right font-mono text-xs tabular-nums md:block"
+            className="hidden w-14 shrink-0 text-right font-mono text-xs tabular-nums xl:block"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             {volumeText(row.volume)}
           </span>
-          <span className="hidden w-[9rem] shrink-0 items-center justify-end gap-1 sm:flex">
+          <span className="hidden w-[11rem] shrink-0 flex-wrap items-center justify-end gap-1.5 md:flex lg:w-[13.5rem]">
             <OutcomeMark outcome={outcome} />
-            <HorizonBadges horizons={signal?.horizons} />
-            <SignalMark signal={signal} />
+            <HorizonBadges horizons={desk?.horizons} />
+            <span className="inline-flex shrink-0 items-center gap-1.5">
+              <SpecialistVoteDots desk={desk} />
+              <ConsensusMark desk={desk} />
+            </span>
           </span>
         </div>
-        <div className="mt-1 flex items-center justify-between gap-2 pl-8 sm:hidden">
-          <span className="min-w-0 truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-            {row.sectors.join(" · ") || "—"}
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 pl-8 md:hidden">
+          <span className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+            <span className="min-w-0 truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+              {row.sectors.join(" · ") || "—"}
+            </span>
+            <TacticalSetupBadge setup={setup} />
           </span>
-          <span className="flex shrink-0 items-center gap-1">
+          <span className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
             <OutcomeMark outcome={outcome} />
-            <HorizonBadges horizons={signal?.horizons} />
-            <SignalMark signal={signal} />
+            <HorizonBadges horizons={desk?.horizons} />
+            <span className="inline-flex shrink-0 items-center gap-1.5">
+              <SpecialistVoteDots desk={desk} />
+              <ConsensusMark desk={desk} />
+            </span>
           </span>
         </div>
       </Link>

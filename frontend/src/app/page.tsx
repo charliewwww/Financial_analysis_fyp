@@ -1018,11 +1018,11 @@ export default function HomePage() {
                   onChange={(e) => setSymbolInput(e.target.value)}
                   placeholder={
                     market === "hk"
-                      ? "Symbol (e.g. 0700.HK)"
-                      : "Symbol (e.g. NVDA, MSFT)"
+                      ? "0700.HK, 9988.HK…"
+                      : "NVDA, MSFT, LLY…"
                   }
                   aria-label="Jump to ticker symbol"
-                  className="w-full rounded-xl border border-border bg-background py-2 pl-9 pr-3 font-mono text-sm focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+                  className="w-full rounded-xl border border-border bg-background py-2 pl-9 pr-3 font-mono text-sm placeholder:text-xs sm:placeholder:text-sm focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
                 />
               </div>
               <Button type="submit" className="al-gold-gradient shrink-0 rounded-xl px-4">

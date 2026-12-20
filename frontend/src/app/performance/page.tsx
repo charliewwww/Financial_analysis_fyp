@@ -184,59 +184,95 @@ export default function PerformancePage() {
         </p>
       ) : null}
 
-      <div className="flex flex-wrap gap-2">
-        {([
-          ["all", "All horizons"],
-          ["5", "Short · 5d"],
-          ["63", "Medium · 3m"],
-          ["252", "Long · 1y"],
-        ] as const).map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            onClick={() => setHorizon(value)}
-            data-active={horizon === value}
-            className="al-chip-btn"
+      <section
+        aria-label="Performance filters"
+        className="al-glass flex flex-col gap-3 p-3.5"
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-2.5">
+          {/* Horizon filter group */}
+          <div
+            role="group"
+            aria-label="Filter by horizon"
+            className="flex flex-wrap items-center gap-1.5"
           >
-            {label}
-          </button>
-        ))}
-        {(["all", "analyst", "house"] as const).map((item) => (
-          <button
-            key={item}
-            type="button"
-            onClick={() => setSource(item)}
-            data-active={source === item}
-            className="al-chip-btn capitalize"
+            <span className="al-eyebrow mr-1 shrink-0">Horizon</span>
+            {([
+              ["all", "All horizons"],
+              ["5", "Short · 5d"],
+              ["63", "Medium · 3m"],
+              ["252", "Long · 1y"],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setHorizon(value)}
+                aria-pressed={horizon === value}
+                data-active={horizon === value}
+                className="al-chip-btn"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <span
+            aria-hidden="true"
+            className="hidden h-5 w-px shrink-0 bg-[var(--al-outline)] sm:inline-block"
+          />
+
+          {/* Desk / Source filter group */}
+          <div
+            role="group"
+            aria-label="Filter by desk source"
+            className="flex flex-wrap items-center gap-1.5"
           >
-            {item}
-          </button>
-        ))}
-        <input
-          value={agent}
-          onChange={(event) => setAgent(event.target.value)}
-          placeholder="Analyst name"
-          aria-label="Filter by analyst name"
-          className="min-w-0 max-w-full rounded-full border bg-transparent px-3 py-1 text-xs"
-          style={{ borderColor: "var(--al-outline)" }}
-        />
-        <input
-          type="date"
-          value={dateFrom}
-          onChange={(event) => setDateFrom(event.target.value)}
-          aria-label="Start date"
-          className="min-w-0 max-w-full rounded-full border bg-transparent px-3 py-1 text-xs"
-          style={{ borderColor: "var(--al-outline)" }}
-        />
-        <input
-          type="date"
-          value={dateTo}
-          onChange={(event) => setDateTo(event.target.value)}
-          aria-label="End date"
-          className="min-w-0 max-w-full rounded-full border bg-transparent px-3 py-1 text-xs"
-          style={{ borderColor: "var(--al-outline)" }}
-        />
-      </div>
+            <span className="al-eyebrow mr-1 shrink-0">Desk</span>
+            {([
+              ["all", "All"],
+              ["analyst", "Analyst"],
+              ["house", "House"],
+            ] as const).map(([item, label]) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setSource(item)}
+                aria-pressed={source === item}
+                data-active={source === item}
+                className="al-chip-btn"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
+          <input
+            value={agent}
+            onChange={(event) => setAgent(event.target.value)}
+            placeholder="Analyst name"
+            aria-label="Filter by analyst name"
+            className="min-w-0 max-w-full rounded-full border bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)]/55 focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+            style={{ borderColor: "var(--al-outline)" }}
+          />
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(event) => setDateFrom(event.target.value)}
+            aria-label="Start date"
+            className="min-w-0 max-w-full rounded-full border bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs text-[var(--al-on-surface)] focus:border-[var(--al-gold)]/55 focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+            style={{ borderColor: "var(--al-outline)" }}
+          />
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(event) => setDateTo(event.target.value)}
+            aria-label="End date"
+            className="min-w-0 max-w-full rounded-full border bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs text-[var(--al-on-surface)] focus:border-[var(--al-gold)]/55 focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+            style={{ borderColor: "var(--al-outline)" }}
+          />
+        </div>
+      </section>
 
       {!data.meaningful ? (
         <p className="rounded-xl border px-4 py-3 text-sm" style={{ borderColor: "var(--al-outline)" }}>
