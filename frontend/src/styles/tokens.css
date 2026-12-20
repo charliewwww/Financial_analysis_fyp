@@ -17,15 +17,15 @@
   --al-outline: #e2e8f0;
   --al-hover: rgba(0, 0, 0, 0.03);
 
-  --al-green-bg: #dcfce7;
-  --al-green-fg: #166534;
-  --al-green-bold: #16a34a;
-  --al-amber-bg: #fef3c7;
-  --al-amber-fg: #78350f;
-  --al-amber-bold: #d97706;
-  --al-red-bg: #fee2e2;
-  --al-red-fg: #991b1b;
-  --al-red-bold: #dc2626;
+  --al-green-bg: #eef7f1;
+  --al-green-fg: #1f5c3a;
+  --al-green-bold: #1e874b;
+  --al-amber-bg: #fbf5e6;
+  --al-amber-fg: #7c5210;
+  --al-amber-bold: #b87a14;
+  --al-red-bg: #fdf0f0;
+  --al-red-fg: #8c2727;
+  --al-red-bold: #c53636;
   --al-gray-bg: #f1f5f9;
   --al-gray-fg: #64748b;
 
@@ -33,8 +33,8 @@
   --al-sector-space: #9575cd;
   --al-sector-optical: #b8860b;
 
-  --al-bullish: #16a34a;
-  --al-bearish: #dc2626;
+  --al-bullish: #1e874b;
+  --al-bearish: #c53636;
   --al-neutral: #64748b;
 
   --al-shadow-premium: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 28px -8px rgba(15, 23, 42, 0.07);
@@ -64,20 +64,20 @@
   --al-outline: #334155;
   --al-hover: rgba(255, 255, 255, 0.05);
 
-  --al-green-bg: rgba(34, 197, 94, 0.15);
-  --al-green-fg: #86efac;
-  --al-green-bold: #22c55e;
-  --al-amber-bg: rgba(217, 119, 6, 0.18);
-  --al-amber-fg: #fcd34d;
-  --al-amber-bold: #f59e0b;
-  --al-red-bg: rgba(239, 68, 68, 0.15);
-  --al-red-fg: #fca5a5;
-  --al-red-bold: #ef4444;
+  --al-green-bg: rgba(34, 197, 94, 0.11);
+  --al-green-fg: #86d8a6;
+  --al-green-bold: #2ea862;
+  --al-amber-bg: rgba(217, 119, 6, 0.12);
+  --al-amber-fg: #e8c26b;
+  --al-amber-bold: #d49428;
+  --al-red-bg: rgba(239, 68, 68, 0.11);
+  --al-red-fg: #eba0a0;
+  --al-red-bold: #d94c4c;
   --al-gray-bg: rgba(148, 163, 184, 0.12);
   --al-gray-fg: #94a3b8;
 
-  --al-bullish: #22c55e;
-  --al-bearish: #ef4444;
+  --al-bullish: #2ea862;
+  --al-bearish: #d94c4c;
   --al-neutral: #94a3b8;
 
   --al-shadow-premium: 0 1px 2px rgba(0, 0, 0, 0.25), 0 12px 32px -10px rgba(0, 0, 0, 0.42);
@@ -226,10 +226,26 @@
     white-space: nowrap;
   }
 
-  .al-pill[data-variant="green"] { background: var(--al-green-bg); color: var(--al-green-fg); }
-  .al-pill[data-variant="amber"] { background: var(--al-amber-bg); color: var(--al-amber-fg); }
-  .al-pill[data-variant="red"] { background: var(--al-red-bg); color: var(--al-red-fg); }
-  .al-pill[data-variant="gray"] { background: var(--al-gray-bg); color: var(--al-gray-fg); }
+  .al-pill[data-variant="green"] {
+    background: var(--al-green-bg);
+    color: var(--al-green-fg);
+    border: 1px solid color-mix(in srgb, var(--al-bullish) 22%, transparent);
+  }
+  .al-pill[data-variant="amber"] {
+    background: var(--al-amber-bg);
+    color: var(--al-amber-fg);
+    border: 1px solid color-mix(in srgb, var(--al-amber-bold) 24%, transparent);
+  }
+  .al-pill[data-variant="red"] {
+    background: var(--al-red-bg);
+    color: var(--al-red-fg);
+    border: 1px solid color-mix(in srgb, var(--al-bearish) 22%, transparent);
+  }
+  .al-pill[data-variant="gray"] {
+    background: var(--al-gray-bg);
+    color: var(--al-gray-fg);
+    border: 1px solid color-mix(in srgb, var(--al-outline) 85%, transparent);
+  }
   .al-pill[data-variant="gold"] {
     background: var(--al-gold-container);
     color: var(--al-gold);
@@ -398,7 +414,7 @@
   .al-signal-glow-bull {
     background-image: radial-gradient(
       circle at 50% 0%,
-      color-mix(in srgb, var(--al-bullish) 14%, transparent) 0%,
+      color-mix(in srgb, var(--al-bullish) 9%, transparent) 0%,
       transparent 72%
     );
   }
@@ -406,7 +422,7 @@
   .al-signal-glow-bear {
     background-image: radial-gradient(
       circle at 50% 0%,
-      color-mix(in srgb, var(--al-bearish) 14%, transparent) 0%,
+      color-mix(in srgb, var(--al-bearish) 9%, transparent) 0%,
       transparent 72%
     );
   }
@@ -414,7 +430,7 @@
   .al-signal-glow-gold {
     background-image: radial-gradient(
       circle at 50% 0%,
-      color-mix(in srgb, var(--al-gold) 15%, transparent) 0%,
+      color-mix(in srgb, var(--al-gold) 10%, transparent) 0%,
       transparent 72%
     );
   }
@@ -436,6 +452,15 @@
       -webkit-mask-image: linear-gradient(to right, #000 0%, #000 88%, transparent 100%);
     }
   }
+}
+
+/* Editorial signal restraint: keep routine moving-average reference pills calm
+   neutral slate in browsers so emerald/crimson stay reserved for Resistance,
+   Invalidation stop risk, and R:R asymmetry. */
+.al-ruler-neutral-pill {
+  background-color: var(--al-surface-elevated) !important;
+  color: var(--al-on-surface-muted) !important;
+  border-color: var(--al-outline) !important;
 }
 
 /* Synchronous zero-flash theme snap: suppress all CSS transitions during the
@@ -499,12 +524,12 @@ html.al-theme-switching *::after {
     --al-gold: #8a6400 !important;
     --al-gold-light: #a67c00 !important;
     --al-gold-container: #fef3c7 !important;
-    --al-green-bg: #dcfce7 !important;
-    --al-green-fg: #166534 !important;
-    --al-amber-bg: #fef3c7 !important;
-    --al-amber-fg: #78350f !important;
-    --al-red-bg: #fee2e2 !important;
-    --al-red-fg: #991b1b !important;
+    --al-green-bg: #eef7f1 !important;
+    --al-green-fg: #1f5c3a !important;
+    --al-amber-bg: #fbf5e6 !important;
+    --al-amber-fg: #7c5210 !important;
+    --al-red-bg: #fdf0f0 !important;
+    --al-red-fg: #8c2727 !important;
     --al-gray-bg: #f1f5f9 !important;
     --al-gray-fg: #475569 !important;
   }

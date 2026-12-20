@@ -1,6 +1,6 @@
 /**
  * Unit tests for v2 UI/UX upgrades:
- * - 5-hub AppNav & HubSubNav longest-prefix active routing
+ * - 4-step primary AppNav + compact Tools dropdown & HubSubNav routing
  * - CommandPalette (open/filter/custom ticker/actions)
  * - CitationDrawer & ProvenanceSummaryBar (PageIndex breadcrumb + page badge + filters)
  * - AnalystDebateStrip (4-desk debate matrix + vote split + dissent callout)
@@ -8,11 +8,12 @@
  */
 
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MarketProvider } from "@/lib/market-context";
 import { AppNav } from "@/components/AppNav";
+import { MobileNav } from "@/components/MobileNav";
 import { HubSubNav } from "@/components/HubSubNav";
 import { CommandPalette } from "@/components/CommandPalette";
 import {
@@ -28,7 +29,12 @@ import {
   resolveCitationEntry,
   stripCitationTags,
 } from "@/lib/citations";
-import { DESK_SUB_NAV, PERFORMANCE_SUB_NAV } from "@/lib/hub-nav";
+import {
+  DESK_SUB_NAV,
+  PERFORMANCE_SUB_NAV,
+  RESEARCH_SUB_NAV,
+  SYSTEM_SUB_NAV,
+} from "@/lib/hub-nav";
 
 let mockedPathname = "/tickers";
 
@@ -42,55 +48,175 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-// ── 5-Hub Navigation ──────────────────────────────────────────────────────────
+// ── 4-Step Primary Navigation + Tools Dropdown ───────────────────────────────
 
-describe("AppNav (5-hub consolidation)", () => {
-  it("renders exactly 5 focused top-level hubs", () => {
+describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
+  it("renders exactly 4 primary destinations plus the compact Tools dropdown button", () => {
     render(<AppNav />);
     const links = screen.getAllByRole("link");
     expect(links.map((el) => el.textContent?.trim())).toEqual([
-      "Desk",
-      "Research",
-      "Performance",
-      "Analysts",
-      "System",
+      "Insight",
+      "Analyze",
+      "Library",
+      "Track Record",
     ]);
+    expect(links.map((el) => el.getAttribute("href"))).toEqual([
+      "/",
+      "/tickers",
+      "/signals",
+      "/performance",
+    ]);
+
+    const toolsBtn = screen.getByRole("button", { name: /tools/i });
+    expect(toolsBtn).toHaveAttribute("aria-haspopup", "menu");
+    expect(toolsBtn).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("highlights Desk when visiting legacy /list or /sectors routes", () => {
+  it("highlights Insight exclusively on /", () => {
+    mockedPathname = "/";
+    render(<AppNav />);
+    expect(screen.getByRole("link", { name: "Insight" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Analyze" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("button", { name: /tools/i })).toHaveAttribute("data-active", "false");
+  });
+
+  it("highlights Analyze when visiting /list or /sectors routes", () => {
     mockedPathname = "/sectors";
     render(<AppNav />);
-    expect(screen.getByRole("link", { name: "Desk" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("link", { name: "Research" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: "Analyze" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Library" })).not.toHaveAttribute("aria-current");
   });
 
-  it("highlights Performance when visiting legacy /accuracy route", () => {
+  it("highlights Library when visiting /reports and Track Record when visiting /accuracy", () => {
+    mockedPathname = "/reports";
+    const { rerender } = render(<AppNav />);
+    expect(screen.getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
+
     mockedPathname = "/accuracy";
-    render(<AppNav />);
-    expect(screen.getByRole("link", { name: "Performance" })).toHaveAttribute("aria-current", "page");
+    rerender(<AppNav />);
+    expect(screen.getByRole("link", { name: "Track Record" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Library" })).not.toHaveAttribute("aria-current");
   });
 
-  it("highlights System when visiting /spend or /settings", () => {
+  it("opens Tools dropdown with all 5 workspace/system tools, highlights active tool route, and closes on Escape or outside click", () => {
     mockedPathname = "/spend";
     render(<AppNav />);
-    expect(screen.getByRole("link", { name: "System" })).toHaveAttribute("aria-current", "page");
+
+    const toolsBtn = screen.getByRole("button", { name: /tools/i });
+    expect(toolsBtn).toHaveAttribute("data-active", "true");
+
+    // Open Tools dropdown
+    fireEvent.click(toolsBtn);
+    expect(toolsBtn).toHaveAttribute("aria-expanded", "true");
+
+    const menu = screen.getByRole("menu", { name: /workspace tools/i });
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items.map((el) => el.getAttribute("href"))).toEqual([
+      "/agents",
+      "/supply-chain",
+      "/observability",
+      "/spend",
+      "/settings",
+    ]);
+    expect(within(menu).getByRole("menuitem", { name: /Specialist Analysts/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Supply Chain Map/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Telemetry & RAG/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Token Spend/i })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(within(menu).getByRole("menuitem", { name: /Model Settings/i })).toBeInTheDocument();
+
+    // Closes on Escape
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: /workspace tools/i })).not.toBeInTheDocument();
+    expect(toolsBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Re-open and close on outside click
+    fireEvent.click(toolsBtn);
+    expect(screen.getByRole("menu", { name: /workspace tools/i })).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("menu", { name: /workspace tools/i })).not.toBeInTheDocument();
+  });
+
+  it("closes Tools dropdown automatically on route change", () => {
+    mockedPathname = "/";
+    const { rerender } = render(<AppNav />);
+    const toolsBtn = screen.getByRole("button", { name: /tools/i });
+    fireEvent.click(toolsBtn);
+    expect(screen.getByRole("menu", { name: /workspace tools/i })).toBeInTheDocument();
+
+    mockedPathname = "/agents";
+    rerender(<AppNav />);
+    expect(screen.queryByRole("menu", { name: /workspace tools/i })).not.toBeInTheDocument();
+    expect(toolsBtn).toHaveAttribute("data-active", "true");
+  });
+
+  it("MobileNav mirrors the 4 primary destinations and separated Workspace Tools section", () => {
+    mockedPathname = "/supply-chain";
+    render(<MobileNav />);
+    fireEvent.click(screen.getByRole("button", { name: /open navigation menu/i }));
+
+    const dialog = screen.getByRole("dialog", { name: /navigation/i });
+    expect(within(dialog).getByText("Workspace Tools")).toBeInTheDocument();
+    const links = within(dialog).getAllByRole("link");
+    expect(links.map((el) => el.getAttribute("href"))).toEqual([
+      "/",
+      "/tickers",
+      "/signals",
+      "/performance",
+      "/agents",
+      "/supply-chain",
+      "/observability",
+      "/spend",
+      "/settings",
+    ]);
+    expect(within(dialog).getByRole("link", { name: /Supply Chain Map/i })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
+  it("highlights Tools button when visiting /agents, /supply-chain, /observability, or /settings", () => {
+    for (const route of ["/agents", "/supply-chain", "/observability", "/settings"]) {
+      mockedPathname = route;
+      const { unmount } = render(<AppNav />);
+      expect(screen.getByRole("button", { name: /tools/i })).toHaveAttribute("data-active", "true");
+      expect(screen.getByRole("link", { name: "Insight" })).not.toHaveAttribute("aria-current");
+      expect(screen.getByRole("link", { name: "Analyze" })).not.toHaveAttribute("aria-current");
+      expect(screen.getByRole("link", { name: "Library" })).not.toHaveAttribute("aria-current");
+      expect(screen.getByRole("link", { name: "Track Record" })).not.toHaveAttribute("aria-current");
+      unmount();
+    }
   });
 });
 
 describe("HubSubNav", () => {
-  it("marks active sub-route tab with aria-current='page'", () => {
+  it("marks active Track Record sub-route tab with aria-current='page'", () => {
     mockedPathname = "/accuracy";
     render(<HubSubNav items={PERFORMANCE_SUB_NAV} ariaLabel="Performance navigation" />);
-    expect(screen.getByRole("link", { name: "Track Record" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("link", { name: "Performance" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: "Audit Ledger" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Overview" })).not.toHaveAttribute("aria-current");
   });
 
-  it("renders all Desk sub-tabs", () => {
+  it("renders updated Analyze, Library, and System sub-tabs", () => {
     mockedPathname = "/tickers";
-    render(<HubSubNav items={DESK_SUB_NAV} />);
-    expect(screen.getByRole("link", { name: "Decision Desk" })).toHaveAttribute("aria-current", "page");
+    const { rerender } = render(<HubSubNav items={DESK_SUB_NAV} />);
+    expect(screen.getByRole("link", { name: "Single Stock" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Watchlist" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Sectors" })).toBeInTheDocument();
+
+    mockedPathname = "/signals";
+    rerender(<HubSubNav items={RESEARCH_SUB_NAV} />);
+    expect(screen.getByRole("link", { name: "Signal History" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Sector Reports" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Supply Chain/i })).not.toBeInTheDocument();
+
+    mockedPathname = "/settings";
+    rerender(<HubSubNav items={SYSTEM_SUB_NAV} />);
+    expect(screen.getByRole("link", { name: "Telemetry" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Token Spend" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Model Settings" })).toHaveAttribute("aria-current", "page");
   });
 });
 

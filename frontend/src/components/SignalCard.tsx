@@ -3,6 +3,7 @@
 import type { CSSProperties } from "react";
 import type { SignalCard } from "@/types/api";
 import { Badge } from "@/components/ui/badge";
+import { Pill } from "@/components/primitives";
 import {
   Card,
   CardContent,
@@ -27,16 +28,17 @@ import { formatDateTime } from "@/lib/format";
 
 const SIGNAL_COLORS: Record<string, string> = {
   BULLISH:
-    "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 group-hover:bg-emerald-500/15",
-  BEARISH: "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30 group-hover:bg-red-500/15",
+    "bg-[var(--al-green-bg)] text-[var(--al-green-fg)] border-[color-mix(in_srgb,var(--al-bullish)_26%,transparent)]",
+  BEARISH:
+    "bg-[var(--al-red-bg)] text-[var(--al-red-fg)] border-[color-mix(in_srgb,var(--al-bearish)_26%,transparent)]",
   NEUTRAL:
-    "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30 group-hover:bg-amber-500/15",
+    "bg-[var(--al-gray-bg)] text-[var(--al-gray-fg)] border-[var(--al-outline)] group-hover:border-amber-500/20",
 };
 
 const SIGNAL_ACCENT: Record<string, string> = {
-  BULLISH: "bg-emerald-500/75",
-  BEARISH: "bg-red-500/75",
-  NEUTRAL: "bg-amber-500/60",
+  BULLISH: "bg-[var(--al-bullish)]/70",
+  BEARISH: "bg-[var(--al-bearish)]/70",
+  NEUTRAL: "bg-[var(--al-outline)]",
 };
 
 const SIGNAL_ICON: Record<string, typeof TrendingUp> = {
@@ -53,18 +55,18 @@ const SIGNAL_TYPE_LABELS: Record<string, string> = {
 
 function supplyChainBadgeClass(direction: string): string {
   if (direction === "▲") {
-    return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
+    return "border-[color-mix(in_srgb,var(--al-bullish)_22%,var(--al-outline))] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]";
   }
   if (direction === "▼") {
-    return "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300";
+    return "border-[color-mix(in_srgb,var(--al-bearish)_22%,var(--al-outline))] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]";
   }
-  return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
+  return "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]";
 }
 
 function evidenceBarColor(pct: number): string {
-  if (pct >= 75) return "var(--al-bullish)";
-  if (pct >= 50) return "var(--al-gold)";
-  return "var(--al-amber-bold)";
+  if (pct >= 75) return "var(--al-gold)";
+  if (pct >= 50) return "var(--al-on-surface-muted)";
+  return "color-mix(in srgb, var(--al-on-surface-muted) 65%, var(--al-outline))";
 }
 
 export interface DeskSplit {
@@ -168,53 +170,43 @@ function consensusDotStyle(kind: ConsensusDotKind): CSSProperties {
   if (kind === "bullish") {
     return {
       backgroundColor: "var(--al-bullish)",
-      boxShadow: "0 0 5px color-mix(in srgb, var(--al-bullish) 60%, transparent)",
     };
   }
   if (kind === "bearish") {
     return {
       backgroundColor: "var(--al-bearish)",
-      boxShadow: "0 0 5px color-mix(in srgb, var(--al-bearish) 60%, transparent)",
     };
   }
   return {
-    backgroundColor: "var(--al-amber-bold)",
-    boxShadow: "0 0 5px color-mix(in srgb, var(--al-amber-bold) 50%, transparent)",
+    backgroundColor: "var(--al-neutral)",
   };
 }
 
 function consensusPillStyle(tone: ConsensusTone): CSSProperties {
   if (tone === "split") {
     return {
-      borderColor: "color-mix(in srgb, var(--al-amber-bold) 36%, var(--al-outline))",
-      backgroundColor: "color-mix(in srgb, var(--al-amber-bg) 55%, var(--al-surface-elevated))",
-      color: "var(--al-amber-fg)",
+      borderColor: "color-mix(in srgb, var(--al-amber-bold) 26%, var(--al-outline))",
+      backgroundColor: "var(--al-surface-elevated)",
+      color: "var(--al-on-surface-muted)",
     };
   }
   if (tone === "bullish") {
     return {
-      borderColor: "color-mix(in srgb, var(--al-bullish) 32%, var(--al-outline))",
-      backgroundColor: "color-mix(in srgb, var(--al-green-bg) 50%, var(--al-surface-elevated))",
-      color: "var(--al-green-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bullish) 22%, var(--al-outline))",
+      backgroundColor: "var(--al-surface-elevated)",
+      color: "var(--al-on-surface-muted)",
     };
   }
   if (tone === "bearish") {
     return {
-      borderColor: "color-mix(in srgb, var(--al-bearish) 32%, var(--al-outline))",
-      backgroundColor: "color-mix(in srgb, var(--al-red-bg) 50%, var(--al-surface-elevated))",
-      color: "var(--al-red-fg)",
-    };
-  }
-  if (tone === "neutral") {
-    return {
-      borderColor: "color-mix(in srgb, var(--al-amber-bold) 30%, var(--al-outline))",
-      backgroundColor: "color-mix(in srgb, var(--al-amber-bg) 45%, var(--al-surface-elevated))",
-      color: "var(--al-amber-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bearish) 22%, var(--al-outline))",
+      backgroundColor: "var(--al-surface-elevated)",
+      color: "var(--al-on-surface-muted)",
     };
   }
   return {
     borderColor: "var(--al-outline)",
-    backgroundColor: "color-mix(in srgb, var(--al-surface-elevated) 85%, transparent)",
+    backgroundColor: "var(--al-surface-elevated)",
     color: "var(--al-on-surface-muted)",
   };
 }
@@ -310,7 +302,7 @@ export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardPr
   return (
     <Link href={`/signals/${card.id}`} className="block group focus-visible:outline-none">
       <Card className="al-card-interactive relative flex h-full flex-col overflow-hidden border border-border/80 bg-card/90 pt-0 group-focus-visible:ring-2 group-focus-visible:ring-[var(--al-gold)]/50">
-        <div className={`h-1 w-full ${accentClass} transition-opacity group-hover:opacity-100`} aria-hidden />
+        <div className={`h-[2px] w-full ${accentClass} transition-opacity group-hover:opacity-100`} aria-hidden />
         <CardHeader className="pb-2 pt-3">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-1.5">
@@ -404,18 +396,19 @@ export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardPr
               {showProvenance ? (
                 <div className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
                   {verifiedSourceCount > 0 ? (
-                    <span
-                      className="inline-flex items-center gap-1 font-medium"
+                    <Pill
+                      variant="gray"
+                      className="px-2 py-0.5 text-[10px] font-medium normal-case"
                       title={`${verifiedSourceCount} verified ${verifiedSourceCount === 1 ? "source" : "sources"}`}
                     >
                       <ShieldCheck
                         className="size-3 shrink-0"
-                        style={{ color: "var(--al-bullish)" }}
+                        style={{ color: "var(--al-on-surface-muted)" }}
                         aria-hidden
                       />
                       <span className="tabular-nums">{verifiedSourceCount}</span>
                       <span>verified</span>
-                    </span>
+                    </Pill>
                   ) : null}
                   {pageIndexSource != null ? (
                     <span

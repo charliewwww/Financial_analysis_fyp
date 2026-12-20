@@ -28,7 +28,7 @@ import type {
   WatchlistItem,
 } from "@/types/api";
 
-import { withLlmCreds } from "@/lib/llm-creds";
+import { readLlmCreds, withLlmCreds } from "@/lib/llm-creds";
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const V1 = `${BASE}/api/v1`;
@@ -168,6 +168,124 @@ export function fetchStoredChiefVerdict(
 export function fetchChiefVerdictAccuracy(market?: string): Promise<ChiefVerdictAccuracy> {
   const qs = market ? `?market=${encodeURIComponent(market)}` : "";
   return apiFetch(`/signals/verdicts/accuracy${qs}`);
+}
+
+// ── Stage-2 Full Research Dossier & Audit Proof ──────────────────────────────
+
+export interface DossierSection {
+  id: string;
+  title: string;
+  summary: string;
+  markdown: string;
+  word_count: number;
+}
+
+export interface DossierScenario {
+  case: "Bull" | "Base" | "Bear";
+  probability_pct: number;
+  target_price: number | null;
+  expected_return_pct: number | null;
+  trigger: string;
+  invalidation: string;
+}
+
+export interface DossierAuditClaim {
+  claim: string;
+  claimed_value: string;
+  observed_value: string;
+  delta: string;
+  tolerance_rule: string;
+  source: string;
+  status: "VERIFIED" | "WARNING" | "UNVERIFIED";
+}
+
+export interface DossierEvidenceMathDimension {
+  key: string;
+  label: string;
+  earned: number;
+  max: number;
+  note: string;
+}
+
+export interface DossierOutcomeReceipt {
+  published_at: string;
+  entry_price: number | null;
+  exit_price: number | null;
+  actual_change_pct: number | null;
+  benchmark_ticker: string;
+  benchmark_change_pct: number | null;
+  excess_return_pct: number | null;
+  correct: boolean | null;
+  horizon_days: number;
+  zero_lookahead_cutoff: string;
+}
+
+export interface DossierRawDataLocker {
+  prices?: Array<Record<string, unknown>>;
+  technicals?: Array<Record<string, unknown>>;
+  filings?: Array<Record<string, unknown>>;
+  news_macro?: Array<Record<string, unknown>>;
+  specialist_cards?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+export interface TickerDossier {
+  id: number;
+  ticker: string;
+  consensus_signal: string;
+  conviction: number;
+  evidence_score_pct: number;
+  executive_summary: string;
+  full_markdown: string;
+  sections: DossierSection[];
+  scenarios: DossierScenario[];
+  audit_claims: DossierAuditClaim[];
+  evidence_math: DossierEvidenceMathDimension[];
+  raw_data_locker: DossierRawDataLocker;
+  outcome_receipt: DossierOutcomeReceipt | null;
+  sources: SignalCard["sources"] extends infer S ? NonNullable<S> : never;
+  source_card_ids: number[];
+  model_used: string;
+  generated_at: string;
+}
+
+export interface TickerDossierLookupResponse {
+  exists: boolean;
+  dossier: TickerDossier | null;
+}
+
+/** Build optional BYO LLM headers from browser-only localStorage credentials. */
+export function buildLlmHeaders(): Record<string, string> {
+  const creds = readLlmCreds();
+  const headers: Record<string, string> = {};
+  if (creds.apiKey) headers["X-LLM-API-Key"] = creds.apiKey;
+  if (creds.baseUrl) headers["X-LLM-Base-URL"] = creds.baseUrl;
+  if (creds.model) headers["X-LLM-Model"] = creds.model;
+  return headers;
+}
+
+/**
+ * Read-only lookup of the latest persisted Stage-2 dossier for a ticker.
+ * The backend always returns HTTP 200 `{ exists, dossier }` so browsing tickers
+ * prior to Stage-2 generation produces zero 404 console noise.
+ */
+export async function fetchTickerDossier(ticker: string): Promise<TickerDossier | null> {
+  const symbol = ticker.trim().toUpperCase();
+  if (!symbol) return null;
+  const res = await apiFetch<TickerDossierLookupResponse>(
+    `/signals/dossier/${encodeURIComponent(symbol)}`
+  );
+  return res?.exists && res.dossier ? res.dossier : null;
+}
+
+/** Trigger Stage-2 synthesis & persistence of a full institutional dossier + audit ledger. */
+export function generateTickerDossier(ticker: string): Promise<TickerDossier> {
+  const symbol = ticker.trim().toUpperCase();
+  return apiFetch<TickerDossier>(`/signals/dossier/${encodeURIComponent(symbol)}`, {
+    method: "POST",
+    headers: buildLlmHeaders(),
+    timeoutMs: 120_000,
+  });
 }
 
 // ── Watchlist ("My Favourites") ───────────────────────────────────────────────

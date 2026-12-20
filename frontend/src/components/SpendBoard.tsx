@@ -94,13 +94,13 @@ function formatWhen(iso: string): string {
 
 const MODEL_SHARE_COLORS = [
   "#b8860b", // Signature warm gold
-  "#3b82f6", // Cobalt
-  "#10b981", // Emerald
-  "#8b5cf6", // Violet
-  "#0ea5e9", // Sky
-  "#f59e0b", // Amber
-  "#64748b", // Slate
-  "#ec4899", // Rose
+  "#5a7ea6", // Muted slate-blue
+  "#5c8a72", // Soft sage
+  "#7d72a1", // Muted lavender-slate
+  "#64748b", // Institutional slate
+  "#a67c52", // Warm bronze
+  "#4f8394", // Muted teal-slate
+  "#9c6b78", // Dusty rose-slate
 ] as const;
 
 function formatEfficiencyCost(cost: number): string {
@@ -248,7 +248,7 @@ function buildModelBreakdown(
     ...item,
     color:
       sorted.length === 1 && item.isZeroCost
-        ? "#10b981"
+        ? "#5c8a72"
         : MODEL_SHARE_COLORS[idx % MODEL_SHARE_COLORS.length],
   }));
 }
@@ -274,7 +274,7 @@ function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) 
               </span>
             ) : null}
             {isZeroCost ? (
-              <Pill variant="green" className="normal-case">Zero-cost</Pill>
+              <Pill variant="gray" className="normal-case">Zero-cost</Pill>
             ) : null}
             {isByoModel ? (
               <Pill variant="gold" className="normal-case">
@@ -307,11 +307,9 @@ function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) 
             <div
               className="font-mono text-sm font-bold tabular-nums"
               style={{
-                color: isZeroCost
-                  ? "var(--al-bullish)"
-                  : line.recorded
-                    ? "var(--al-on-surface)"
-                    : "var(--al-on-surface-muted)",
+                color: line.recorded
+                  ? "var(--al-on-surface)"
+                  : "var(--al-on-surface-muted)",
               }}
             >
               {line.recorded ? formatCostUsd(line.estimatedCostUsd) : "—"}
@@ -436,8 +434,8 @@ export function SpendBoard() {
                 </Pill>
               )}
               {allZeroCost ? (
-                <Pill variant="green" className="normal-case">
-                  <Sparkles className="size-3" aria-hidden />
+                <Pill variant="gray" className="normal-case">
+                  <Sparkles className="size-3" style={{ color: "var(--al-gold)" }} aria-hidden />
                   Zero-cost local runs
                 </Pill>
               ) : null}
@@ -504,7 +502,7 @@ export function SpendBoard() {
               }
               adornment={
                 allZeroCost ? (
-                  <Pill variant="green" className="normal-case">Zero-cost</Pill>
+                  <Pill variant="gray" className="normal-case">Zero-cost</Pill>
                 ) : (
                   <Wallet className="size-4" style={{ color: "var(--al-gold)" }} aria-hidden />
                 )
@@ -521,7 +519,7 @@ export function SpendBoard() {
               }
               adornment={
                 todayCost === 0 && todayLines.length > 0 ? (
-                  <Pill variant="green" className="normal-case">Zero-cost</Pill>
+                  <Pill variant="gray" className="normal-case">Zero-cost</Pill>
                 ) : null
               }
             />
@@ -565,8 +563,8 @@ export function SpendBoard() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {allZeroCost ? (
-                    <Pill variant="green" className="normal-case">
-                      <Sparkles className="size-3 shrink-0" aria-hidden />
+                    <Pill variant="gray" className="normal-case">
+                      <Sparkles className="size-3 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
                       Zero-cost local / sandbox
                     </Pill>
                   ) : avgCostPerRun != null && pricedCloudRunCount > 0 ? (
@@ -577,11 +575,11 @@ export function SpendBoard() {
                   ) : null}
                   {hasMixedLocalAndCloud ? (
                     <Pill
-                      variant="green"
+                      variant="gray"
                       className="normal-case tabular-nums"
                       title={`${zeroCostRunCount.toLocaleString("en-US")} of ${recordedLines.length.toLocaleString("en-US")} recorded runs executed on zero-cost local models`}
                     >
-                      <Sparkles className="size-3 shrink-0" aria-hidden />
+                      <Sparkles className="size-3 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
                       {localZeroCostPct}% zero-cost local
                     </Pill>
                   ) : null}
@@ -727,15 +725,14 @@ export function SpendBoard() {
                   aria-label="Cost-vs-quality frontier callout"
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
                   style={{
-                    borderColor: "color-mix(in srgb, var(--al-bullish) 38%, var(--al-outline))",
-                    backgroundColor:
-                      "color-mix(in srgb, var(--al-green-bg) 55%, var(--al-surface-elevated))",
+                    borderColor: "color-mix(in srgb, var(--al-gold) 32%, var(--al-outline))",
+                    backgroundColor: "var(--al-surface-elevated)",
                   }}
                 >
                   <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-5">
                     <Sparkles
                       className="size-3.5 shrink-0"
-                      style={{ color: "var(--al-green-fg)" }}
+                      style={{ color: "var(--al-gold)" }}
                       aria-hidden
                     />
                     <span className="font-semibold text-[var(--al-on-surface)]">
@@ -750,7 +747,7 @@ export function SpendBoard() {
                       </span>
                     ) : null}
                   </div>
-                  <Pill variant="green" className="shrink-0 normal-case tabular-nums">
+                  <Pill variant="gray" className="shrink-0 normal-case tabular-nums">
                     {costQualityCallout.localAvgPct}% avg evidence
                   </Pill>
                 </div>
@@ -785,7 +782,7 @@ export function SpendBoard() {
                             {item.runs.toLocaleString("en-US")} run{item.runs === 1 ? "" : "s"}
                           </span>
                           {item.isZeroCost ? (
-                            <Pill variant="green" className="normal-case">Zero-cost</Pill>
+                            <Pill variant="gray" className="normal-case">Zero-cost</Pill>
                           ) : null}
                           {item.hasUnpriced ? (
                             <Pill variant="amber" className="normal-case">Unpriced</Pill>
@@ -800,7 +797,7 @@ export function SpendBoard() {
                           </span>
                           <span
                             className="min-w-[4.5rem] text-right font-bold"
-                            style={{ color: item.isZeroCost ? "var(--al-bullish)" : "var(--al-on-surface)" }}
+                            style={{ color: "var(--al-on-surface)" }}
                           >
                             {item.estimatedCostUsd == null ? "n/a" : formatCostUsd(item.estimatedCostUsd)}
                           </span>
@@ -820,8 +817,8 @@ export function SpendBoard() {
                               style={{
                                 color:
                                   item.avgEvidencePct != null && item.avgEvidencePct >= 80
-                                    ? "var(--al-bullish)"
-                                    : "var(--al-gold)",
+                                    ? "var(--al-gold)"
+                                    : "var(--al-on-surface-muted)",
                               }}
                               aria-hidden
                             />

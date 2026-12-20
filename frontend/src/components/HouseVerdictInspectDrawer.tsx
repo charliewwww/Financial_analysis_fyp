@@ -135,11 +135,7 @@ function actionVariant(action: string | null | undefined): PillVariant {
   return "gray";
 }
 
-function agreementVariant(agreement: string | null | undefined): PillVariant {
-  const lower = (agreement ?? "").trim().toLowerCase();
-  if (lower === "aligned" || lower === "strong" || lower === "unanimous") return "green";
-  if (lower === "mixed") return "amber";
-  if (lower === "split" || lower === "divergent") return "red";
+function agreementVariant(): PillVariant {
   return "gray";
 }
 
@@ -147,15 +143,19 @@ function deskStanceVariant(stance: string | null | undefined): PillVariant {
   const upper = (stance ?? "").trim().toUpperCase();
   if (upper === "BULLISH" || upper === "BUY") return "green";
   if (upper === "BEARISH" || upper === "SELL" || upper === "AVOID") return "red";
-  if (upper === "HOLD") return "amber";
   return "gray";
 }
 
 function horizonStanceVariant(stance: string | undefined): PillVariant {
   if (stance === "BUY") return "green";
   if (stance === "AVOID" || stance === "SELL") return "red";
-  if (stance === "HOLD") return "amber";
   return "gray";
+}
+
+function resolveOutcomeVariant(ctx: HouseVerdictOutcomeContext): PillVariant {
+  const normalized = ctx.label.trim().toUpperCase();
+  if (normalized === "PENDING") return "gray";
+  return ctx.variant;
 }
 
 function formatSignedPct(value: number, digits = 2): string {
@@ -329,8 +329,8 @@ export function HouseVerdictInspectDrawer({
         aria-label="House verdict inspect"
         data-testid="house-verdict-inspect-drawer"
         className={cn(
-          "al-glass relative flex h-full w-full max-w-full flex-col overflow-x-hidden rounded-none border-y-0 border-r-0 border-l",
-          "bg-[var(--al-surface-elevated)]/95 text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)]",
+          "relative flex h-full w-full max-w-full flex-col overflow-x-hidden rounded-none border-l border-[var(--al-outline)]",
+          "bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)]",
           "sm:max-w-lg sm:rounded-l-2xl",
         )}
       >
@@ -439,7 +439,7 @@ export function HouseVerdictInspectDrawer({
                         className="flex flex-wrap items-center gap-1.5"
                       >
                         <Pill
-                          variant={outcomeContext.variant}
+                          variant={resolveOutcomeVariant(outcomeContext)}
                           className="normal-case font-mono tracking-wide"
                         >
                           {outcomeBadgeText}
@@ -533,7 +533,7 @@ export function HouseVerdictInspectDrawer({
                     </Pill>
                     {verdict.agreement ? (
                       <Pill
-                        variant={agreementVariant(verdict.agreement)}
+                        variant={agreementVariant()}
                         data-testid="house-verdict-agreement-pill"
                         className="normal-case"
                       >
@@ -548,7 +548,7 @@ export function HouseVerdictInspectDrawer({
                       className="flex flex-wrap items-center gap-1.5"
                     >
                       <Pill
-                        variant={outcomeContext.variant}
+                        variant={resolveOutcomeVariant(outcomeContext)}
                         className="normal-case font-mono tracking-wide"
                       >
                         {outcomeBadgeText}
@@ -700,9 +700,8 @@ export function HouseVerdictInspectDrawer({
                       className="min-w-0 space-y-1 rounded-lg border px-3 py-2.5"
                       style={{
                         borderColor:
-                          "color-mix(in srgb, var(--al-amber-bold) 30%, var(--al-outline))",
-                        backgroundColor:
-                          "color-mix(in srgb, var(--al-amber-bg) 42%, var(--al-surface-elevated))",
+                          "color-mix(in srgb, var(--al-amber-bold) 24%, var(--al-outline))",
+                        backgroundColor: "var(--al-surface-elevated)",
                       }}
                     >
                       <div
@@ -723,9 +722,8 @@ export function HouseVerdictInspectDrawer({
                       className="min-w-0 space-y-1 rounded-lg border px-3 py-2.5"
                       style={{
                         borderColor:
-                          "color-mix(in srgb, var(--al-bearish) 28%, var(--al-outline))",
-                        backgroundColor:
-                          "color-mix(in srgb, var(--al-red-bg) 38%, var(--al-surface-elevated))",
+                          "color-mix(in srgb, var(--al-bearish) 22%, var(--al-outline))",
+                        backgroundColor: "var(--al-surface-elevated)",
                       }}
                     >
                       <div
@@ -805,7 +803,7 @@ export function HouseVerdictInspectDrawer({
         </div>
 
         {/* Sticky Action Footer */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/95 px-4 py-3 sm:px-5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5">
           <button
             type="button"
             onClick={handleAskChat}

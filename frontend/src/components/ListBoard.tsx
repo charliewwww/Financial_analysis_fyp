@@ -103,7 +103,7 @@ const CONSENSUS_VARIANT: Record<DeskConsensus, PillVariant> = {
   BULLISH: "green",
   BEARISH: "red",
   NEUTRAL: "gray",
-  MIXED: "amber",
+  MIXED: "gray",
 };
 
 function readDisabledAgentIds(): Set<number> {
@@ -753,9 +753,9 @@ export function ListBoard() {
           filter: "mixed" as const,
           label: "Mixed",
           count: metrics.mixedSignals,
-          barColor: "var(--al-amber-bold)",
-          activeBg: "var(--al-amber-bg)",
-          activeFg: "var(--al-amber-fg)",
+          barColor: "color-mix(in srgb, var(--al-gold) 68%, var(--al-neutral))",
+          activeBg: "var(--al-gray-bg)",
+          activeFg: "var(--al-on-surface)",
         },
         {
           filter: "neutral" as const,
@@ -1504,18 +1504,15 @@ function voteDotStyle(signal: Signal): CSSProperties {
   if (signal === "BULLISH") {
     return {
       backgroundColor: "var(--al-bullish)",
-      boxShadow: "0 0 6px color-mix(in srgb, var(--al-bullish) 65%, transparent)",
     };
   }
   if (signal === "BEARISH") {
     return {
       backgroundColor: "var(--al-bearish)",
-      boxShadow: "0 0 6px color-mix(in srgb, var(--al-bearish) 65%, transparent)",
     };
   }
   return {
-    backgroundColor: "var(--al-amber-bold)",
-    boxShadow: "0 0 6px color-mix(in srgb, var(--al-amber-bold) 55%, transparent)",
+    backgroundColor: "var(--al-neutral)",
   };
 }
 
@@ -1563,47 +1560,19 @@ function ConsensusMark({ desk }: { desk?: TickerDeskSummary }) {
 function TacticalSetupBadge({ setup }: { setup?: TacticalSetup }) {
   if (!setup) return null;
 
-  const badgeStyle: CSSProperties =
-    setup.kind === "pullback"
-      ? {
-          background:
-            "linear-gradient(135deg, color-mix(in srgb, var(--al-gold) 18%, transparent) 0%, color-mix(in srgb, var(--al-bullish) 15%, transparent) 100%)",
-          borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-bullish))",
-          color: "var(--al-green-fg)",
-        }
-      : setup.kind === "breakout"
-        ? {
-            backgroundColor: "var(--al-green-bg)",
-            borderColor: "color-mix(in srgb, var(--al-bullish) 36%, transparent)",
-            color: "var(--al-green-fg)",
-          }
-        : setup.kind === "bounce"
-          ? {
-              background:
-                "linear-gradient(135deg, color-mix(in srgb, var(--al-bearish) 16%, transparent) 0%, color-mix(in srgb, var(--al-amber-bold) 16%, transparent) 100%)",
-              borderColor: "color-mix(in srgb, var(--al-bearish) 42%, var(--al-amber-bold))",
-              color: "var(--al-red-fg)",
-            }
-          : {
-              backgroundColor: "var(--al-amber-bg)",
-              borderColor: "color-mix(in srgb, var(--al-amber-bold) 38%, transparent)",
-              color: "var(--al-amber-fg)",
-            };
-
   return (
     <span
       title={setup.tooltip}
-      className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight whitespace-nowrap"
-      style={badgeStyle}
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[10px] font-semibold leading-tight whitespace-nowrap text-[var(--al-on-surface-muted)]"
     >
       {setup.kind === "pullback" ? (
         <Sparkles className="size-2.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
       ) : setup.kind === "breakout" ? (
-        <TrendingUp className="size-2.5 shrink-0" aria-hidden />
+        <TrendingUp className="size-2.5 shrink-0" style={{ color: "var(--al-on-surface-muted)" }} aria-hidden />
       ) : setup.kind === "bounce" ? (
-        <AlertTriangle className="size-2.5 shrink-0" aria-hidden />
+        <AlertTriangle className="size-2.5 shrink-0" style={{ color: "var(--al-amber-bold)" }} aria-hidden />
       ) : (
-        <Scale className="size-2.5 shrink-0" aria-hidden />
+        <Scale className="size-2.5 shrink-0" style={{ color: "var(--al-on-surface-muted)" }} aria-hidden />
       )}
       {setup.label}
     </span>

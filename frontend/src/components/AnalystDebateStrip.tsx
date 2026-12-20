@@ -131,12 +131,12 @@ function ClashCaseSide({
     ? {
         borderLeftColor: "var(--al-bullish)",
         background:
-          "linear-gradient(90deg, color-mix(in srgb, var(--al-green-bg) 48%, transparent) 0%, transparent 72%)",
+          "linear-gradient(90deg, color-mix(in srgb, var(--al-green-bg) 32%, transparent) 0%, transparent 72%)",
       }
     : {
         borderRightColor: "var(--al-bearish)",
         background:
-          "linear-gradient(270deg, color-mix(in srgb, var(--al-red-bg) 48%, transparent) 0%, transparent 72%)",
+          "linear-gradient(270deg, color-mix(in srgb, var(--al-red-bg) 32%, transparent) 0%, transparent 72%)",
       };
 
   const inner = (
@@ -259,7 +259,7 @@ function convictionLeanMeta(
   }
   return {
     label: "Evenly Contested",
-    variant: "amber",
+    variant: "gray",
     icon: Scale,
     tooltip,
   };
@@ -272,16 +272,16 @@ function analystRoleMeta(name: string): {
 } {
   const lower = name.toLowerCase();
   if (lower.includes("supply")) {
-    return { shortRole: "Supply Chain", icon: Workflow, accent: "var(--al-sector-optical)" };
+    return { shortRole: "Supply Chain", icon: Workflow, accent: "var(--al-gold)" };
   }
   if (lower.includes("value")) {
-    return { shortRole: "Value", icon: Scale, accent: "var(--al-sector-ai)" };
+    return { shortRole: "Value", icon: Scale, accent: "var(--al-on-surface-muted)" };
   }
   if (lower.includes("momentum")) {
-    return { shortRole: "Momentum", icon: Activity, accent: "var(--al-green-bold)" };
+    return { shortRole: "Momentum", icon: Activity, accent: "var(--al-on-surface-muted)" };
   }
   if (lower.includes("risk")) {
-    return { shortRole: "Risk", icon: ShieldAlert, accent: "var(--al-amber-bold)" };
+    return { shortRole: "Risk", icon: ShieldAlert, accent: "var(--al-on-surface-muted)" };
   }
   return { shortRole: "Specialist", icon: Sparkles, accent: "var(--al-gold)" };
 }
@@ -314,9 +314,9 @@ function signalMeta(signal: NormalizedSignal): {
     default:
       return {
         label: "NEUTRAL",
-        pillVariant: "amber",
-        barColor: "var(--al-amber-bold)",
-        topAccent: "var(--al-neutral)",
+        pillVariant: "gray",
+        barColor: "var(--al-neutral)",
+        topAccent: "var(--al-outline)",
         icon: Minus,
       };
   }
@@ -331,27 +331,27 @@ function agreementBadge(
   const trimmed = (agreement ?? "").trim();
   const normalized = trimmed.toLowerCase();
   if (normalized === "aligned" || normalized === "unanimous" || normalized === "consensus") {
-    return { label: "Aligned", variant: "green" };
+    return { label: "Aligned", variant: "gray" };
   }
   if (normalized === "split" || normalized === "divergent" || normalized === "contested") {
-    return { label: "Split Debate", variant: "red" };
+    return { label: "Split Debate", variant: "amber" };
   }
   if (normalized === "mixed") {
-    return { label: "Mixed Views", variant: "amber" };
+    return { label: "Mixed Views", variant: "gray" };
   }
   if (trimmed) {
-    return { label: trimmed, variant: "gold" };
+    return { label: trimmed, variant: "gray" };
   }
 
   const total = bullish + bearish + neutral;
   if (total === 0) return { label: "Pending", variant: "gray" };
   if (bullish === total || bearish === total || neutral === total) {
-    return { label: "Aligned", variant: "green" };
+    return { label: "Aligned", variant: "gray" };
   }
   if (bullish > 0 && bearish > 0) {
-    return { label: "Split Debate", variant: "red" };
+    return { label: "Split Debate", variant: "amber" };
   }
-  return { label: "Mixed Views", variant: "amber" };
+  return { label: "Mixed Views", variant: "gray" };
 }
 
 function ConvictionMeter({
@@ -505,7 +505,7 @@ export function AnalystDebateStrip({
   const filterChips = [
     { key: "ALL" as const, label: `All (${tally.total})`, count: tally.total, dot: null },
     { key: "BULLISH" as const, label: `Bullish (${tally.bullish})`, count: tally.bullish, dot: "var(--al-bullish)" },
-    { key: "NEUTRAL" as const, label: `Neutral (${tally.neutral})`, count: tally.neutral, dot: "var(--al-amber-bold)" },
+    { key: "NEUTRAL" as const, label: `Neutral (${tally.neutral})`, count: tally.neutral, dot: "var(--al-neutral)" },
     { key: "BEARISH" as const, label: `Bearish (${tally.bearish})`, count: tally.bearish, dot: "var(--al-bearish)" },
   ].filter((chip) => chip.key === "ALL" || chip.count > 0);
 
@@ -628,8 +628,8 @@ export function AnalystDebateStrip({
                   title={`Interrogate ${ticker.trim()} bull vs bear clash in Evidence Chat`}
                   className={cn(
                     "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight transition-all duration-150 active:scale-[0.97]",
-                    "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/75 text-[var(--al-amber-fg)]",
-                    "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]",
+                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
+                    "hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)]",
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                   )}
                 >
@@ -711,12 +711,16 @@ export function AnalystDebateStrip({
                       title={`Opposes the majority ${majorityPosture?.toLowerCase()} posture`}
                       className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
                       style={{
-                        borderColor: "color-mix(in srgb, var(--al-amber-bold) 45%, transparent)",
-                        background: "color-mix(in srgb, var(--al-amber-bg) 75%, transparent)",
-                        color: "var(--al-amber-fg)",
+                        borderColor: "var(--al-outline)",
+                        background: "var(--al-surface-card)",
+                        color: "var(--al-on-surface-muted)",
                       }}
                     >
-                      <AlertTriangle className="size-2.5" aria-hidden />
+                      <AlertTriangle
+                        className="size-2.5"
+                        style={{ color: "var(--al-amber-bold)" }}
+                        aria-hidden
+                      />
                       Dissent
                     </span>
                   )}
@@ -757,7 +761,7 @@ export function AnalystDebateStrip({
           const baseCardClass = cn(
             "group relative flex h-full flex-col overflow-hidden rounded-xl border p-3.5",
             isDissent
-              ? "border-[var(--al-amber-bold)]/45 bg-[var(--al-surface-elevated)] ring-1 ring-[var(--al-amber-bold)]/15"
+              ? "border-[color-mix(in_srgb,var(--al-amber-bold)_28%,var(--al-outline))] bg-[var(--al-surface-elevated)]"
               : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
             "transition-all duration-150",
           );
@@ -838,7 +842,7 @@ export function AnalystDebateStrip({
             <span className="inline-flex items-center gap-1.5 text-[var(--al-on-surface)]">
               <span
                 className="inline-block size-2 rounded-full"
-                style={{ background: "var(--al-amber-bold)" }}
+                style={{ background: "var(--al-neutral)" }}
                 aria-hidden
               />
               <span className="tabular-nums font-bold">{tally.neutral}</span>
@@ -872,7 +876,7 @@ export function AnalystDebateStrip({
           {neutralPct > 0 && (
             <div
               className="h-full transition-all duration-300 first:rounded-l-full last:rounded-r-full"
-              style={{ width: `${neutralPct}%`, background: "var(--al-amber-bold)" }}
+              style={{ width: `${neutralPct}%`, background: "var(--al-neutral)" }}
             />
           )}
           {bearPct > 0 && (
@@ -886,10 +890,10 @@ export function AnalystDebateStrip({
         {/* Dissent / Tension callout */}
         {trimmedDissent && (
           <div
-            className="flex items-start gap-2.5 rounded-r-xl border-l-[3px] px-3 py-2 text-xs leading-relaxed"
+            className="flex items-start gap-2.5 rounded-r-xl border border-l-[2.5px] border-[var(--al-outline)] px-3 py-2 text-xs leading-relaxed"
             style={{
-              borderLeftColor: "var(--al-amber-bold)",
-              background: "color-mix(in srgb, var(--al-amber-bg) 55%, transparent)",
+              borderLeftColor: "color-mix(in srgb, var(--al-amber-bold) 65%, transparent)",
+              background: "var(--al-surface-card)",
             }}
           >
             <AlertTriangle

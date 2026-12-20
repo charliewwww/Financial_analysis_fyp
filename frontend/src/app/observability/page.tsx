@@ -24,13 +24,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 const STAGE_TOKEN_COLORS = [
   "#b8860b", // Signature warm gold
-  "#3b82f6", // Cobalt
-  "#0ea5e9", // Sky
-  "#8b5cf6", // Violet
-  "#10b981", // Emerald
-  "#f59e0b", // Amber
-  "#64748b", // Slate
-  "#ec4899", // Rose
+  "#5a7ea6", // Muted slate-blue
+  "#5c8a72", // Soft sage
+  "#7d72a1", // Muted lavender-slate
+  "#64748b", // Institutional slate
+  "#a67c52", // Warm bronze
+  "#4f8394", // Muted teal-slate
+  "#9c6b78", // Dusty rose-slate
 ] as const;
 
 const CANONICAL_HORIZONS = [
@@ -123,7 +123,7 @@ function HealthGaugeCard({
     <div className="al-glass relative flex min-w-0 flex-col justify-between gap-3 overflow-hidden p-4">
       <span
         aria-hidden="true"
-        className="absolute inset-x-0 top-0 h-[2px]"
+        className="absolute inset-x-0 top-0 h-[1.5px]"
         style={{ backgroundColor: barColor }}
       />
       <div className="flex min-w-0 items-center justify-between gap-1.5">
@@ -177,9 +177,9 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
         ? `${data.refetch_count.toLocaleString("en-US")} refetch${data.refetch_count === 1 ? "" : "es"} recorded`
         : "Tracked pipeline executions",
     progressPct: Math.min(100, (runs / 20) * 100),
-    barColor: runs >= 10 ? "var(--al-bullish)" : runs > 0 ? "var(--al-gold)" : "var(--al-on-surface-muted)",
+    barColor: runs >= 10 ? "var(--al-gold)" : runs > 0 ? "var(--al-on-surface-muted)" : "var(--al-outline)",
     pillLabel: runs >= 10 ? "Active sample" : runs > 0 ? "Warming up" : "No runs",
-    pillVariant: runs >= 10 ? "green" : runs > 0 ? "gold" : "gray",
+    pillVariant: "gray",
     ariaLabel: `Runs with stats: ${runs}`,
   };
 
@@ -194,9 +194,9 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
     progressPct: refetchRate == null ? 0 : Math.min(100, Math.max(refetchPct > 0 ? 4 : 0, refetchPct)),
     barColor:
       refetchRate == null
-        ? "var(--al-on-surface-muted)"
+        ? "var(--al-outline)"
         : refetchHealthy
-          ? "var(--al-bullish)"
+          ? "var(--al-on-surface-muted)"
           : refetchModerate
             ? "var(--al-amber-bold)"
             : "var(--al-bearish)",
@@ -212,7 +212,7 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
       refetchRate == null
         ? "gray"
         : refetchHealthy
-          ? "green"
+          ? "gray"
           : refetchModerate
             ? "amber"
             : "red",
@@ -232,9 +232,9 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
     progressPct: articles == null ? 0 : Math.min(100, (articles / 10) * 100),
     barColor:
       articles == null
-        ? "var(--al-on-surface-muted)"
+        ? "var(--al-outline)"
         : articlesRich
-          ? "var(--al-bullish)"
+          ? "var(--al-gold)"
           : articlesMod
             ? "var(--al-amber-bold)"
             : "var(--al-bearish)",
@@ -247,7 +247,7 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
             ? "Moderate"
             : "Thin feed",
     pillVariant:
-      articles == null ? "gray" : articlesRich ? "green" : articlesMod ? "amber" : "red",
+      articles == null ? "gray" : articlesRich ? "gray" : articlesMod ? "amber" : "red",
     ariaLabel: `Articles per card: ${num(articles)}`,
   };
 
@@ -262,9 +262,9 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
     progressPct: precision == null ? 0 : precisionPct,
     barColor:
       precision == null
-        ? "var(--al-on-surface-muted)"
+        ? "var(--al-outline)"
         : precisionHigh
-          ? "var(--al-bullish)"
+          ? "var(--al-gold)"
           : precisionMid
             ? "var(--al-amber-bold)"
             : "var(--al-bearish)",
@@ -277,7 +277,7 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
             ? "Mixed focus"
             : "Noisy feed",
     pillVariant:
-      precision == null ? "gray" : precisionHigh ? "green" : precisionMid ? "amber" : "red",
+      precision == null ? "gray" : precisionHigh ? "gray" : precisionMid ? "amber" : "red",
     ariaLabel: `Same-ticker precision: ${precision == null ? "unavailable" : `${precisionPct.toFixed(0)}%`}`,
   };
 
@@ -637,7 +637,7 @@ export default function ObservabilityPage() {
               </span>
               <div className="mt-1.5 flex items-center">
                 {totalFailures === 0 ? (
-                  <Pill variant="green" className="normal-case">
+                  <Pill variant="gray" className="normal-case">
                     <CheckCircle2 className="size-3 shrink-0" aria-hidden />
                     0 errors
                   </Pill>
@@ -764,7 +764,7 @@ export default function ObservabilityPage() {
                           {stage.avg_seconds == null ? "—" : `${num(stage.avg_seconds)}s`}
                         </span>
                         {failures === 0 ? (
-                          <Pill variant="green" className="normal-case">
+                          <Pill variant="gray" className="normal-case">
                             <CheckCircle2 className="size-3 shrink-0" aria-hidden />
                             0 errors
                           </Pill>

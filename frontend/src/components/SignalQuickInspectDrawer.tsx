@@ -126,9 +126,14 @@ function formatSignalDate(iso: string | null | undefined): string {
 
 function horizonStanceVariant(stance: string | undefined): PillVariant {
   if (stance === "BUY") return "green";
-  if (stance === "AVOID") return "red";
-  if (stance === "HOLD") return "amber";
+  if (stance === "AVOID" || stance === "SELL") return "red";
   return "gray";
+}
+
+function resolveOutcomeVariant(ctx: SignalQuickInspectOutcomeContext): PillVariant {
+  const normalized = ctx.label.trim().toUpperCase();
+  if (normalized === "PENDING") return "gray";
+  return ctx.variant;
 }
 
 function extractTopCitations(card: SignalCard, limit = 3): QuickInspectCitation[] {
@@ -310,8 +315,8 @@ export function SignalQuickInspectDrawer({
         aria-label="Signal quick inspect"
         data-testid="signal-quick-inspect-drawer"
         className={cn(
-          "al-glass relative flex h-full w-full max-w-full flex-col overflow-x-hidden rounded-none border-y-0 border-r-0 border-l",
-          "bg-[var(--al-surface-elevated)]/95 text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)]",
+          "relative flex h-full w-full max-w-full flex-col overflow-x-hidden rounded-none border-l border-[var(--al-outline)]",
+          "bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)]",
           "sm:max-w-lg sm:rounded-l-2xl",
         )}
       >
@@ -436,7 +441,7 @@ export function SignalQuickInspectDrawer({
                       className="flex flex-wrap items-center gap-1.5"
                     >
                       <Pill
-                        variant={outcomeContext.variant}
+                        variant={resolveOutcomeVariant(outcomeContext)}
                         className="normal-case font-mono tracking-wide"
                       >
                         {outcomeBadgeText}
@@ -473,14 +478,7 @@ export function SignalQuickInspectDrawer({
                     {evidencePct != null ? (
                       <span
                         data-testid="quick-inspect-evidence-score"
-                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums"
-                        style={{
-                          borderColor:
-                            "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
-                          backgroundColor:
-                            "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))",
-                          color: "var(--al-on-surface)",
-                        }}
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)]"
                       >
                         Evidence {evidencePct}%
                       </span>
@@ -700,7 +698,7 @@ export function SignalQuickInspectDrawer({
         </div>
 
         {/* Sticky Action Footer */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/95 px-4 py-3 sm:px-5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"

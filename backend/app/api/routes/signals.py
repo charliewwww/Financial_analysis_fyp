@@ -28,13 +28,14 @@ from datetime import datetime, timezone
 from typing import Annotated
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from agents.llm_client import call_llm_fast
 from app.core.auth import CurrentUser
 from app.db.engine import get_db
 from app.db.repositories import chief_verdicts as verdict_repo
+from app.db.repositories import dossiers as dossier_repo
 from app.db.repositories import predictions as pred_repo
 from app.db.repositories import signals as signal_repo
 from app.schemas.analysis import (
@@ -44,10 +45,13 @@ from app.schemas.analysis import (
     SignalChatCitation,
     SignalChatRequest,
     SignalChatResponse,
+    TickerDossierLookupResponse,
+    TickerDossierResponse,
 )
 from app.schemas.common import PaginatedResponse
 from app.schemas.reports import AccuracyStats, PredictionSchema
 from app.services import chief_strategist as chief_strategist_service
+from app.services import dossier_service
 
 router = APIRouter(prefix="/signals", tags=["signals"])
 logger = logging.getLogger(__name__)
@@ -309,6 +313,72 @@ async def get_latest_signal(
             detail=f"No signal found for ticker '{ticker.upper()}'.",
         )
     return card
+
+
+# ── Stage-2 Full Research Dossier  (declared before /{card_id}) ─────
+
+
+@router.get(
+    "/dossier/{ticker}",
+    response_model=TickerDossierLookupResponse,
+    summary="Read-only lookup of the latest Stage-2 research dossier for a ticker",
+    description=(
+        "Returns `{exists: true, dossier: ...}` when a Stage-2 research dossier "
+        "has been generated and persisted for the ticker, or `{exists: false, dossier: null}` "
+        "with HTTP 200 OK otherwise (zero DB mutation, zero 404 console noise)."
+    ),
+)
+async def get_ticker_dossier(
+    ticker: str,
+    db: DB,
+    user: CurrentUser,
+) -> TickerDossierLookupResponse:
+    symbol = ticker.strip().upper()
+    dossier = await dossier_repo.get_latest_dossier(db, symbol, user_email=user)
+    if dossier is None:
+        return TickerDossierLookupResponse(exists=False, dossier=None)
+    return TickerDossierLookupResponse(exists=True, dossier=dossier)
+
+
+@router.post(
+    "/dossier/{ticker}",
+    response_model=TickerDossierResponse,
+    summary="Generate and persist a Stage-2 full research dossier + audit proof ledger",
+    description=(
+        "Synthesizes all latest Stage-1 specialist signal cards for the ticker into "
+        "a deep 6-section institutional equity research report with Bull/Base/Bear "
+        "scenarios, deterministic claim verification math, 7-dimension evidence math, "
+        "raw data locker, and 5-day outcome receipt. Returns 404 if Stage 1 has not "
+        "produced any cards for the ticker yet."
+    ),
+)
+async def create_ticker_dossier(
+    ticker: str,
+    db: DB,
+    user: CurrentUser,
+    x_llm_api_key: str | None = Header(default=None, alias="X-LLM-API-Key"),
+    x_llm_base_url: str | None = Header(default=None, alias="X-LLM-Base-URL"),
+    x_llm_model: str | None = Header(default=None, alias="X-LLM-Model"),
+) -> TickerDossierResponse:
+    symbol = ticker.strip().upper()
+    llm_creds = (
+        {
+            "api_key": x_llm_api_key,
+            "base_url": x_llm_base_url,
+            "model": x_llm_model,
+        }
+        if (x_llm_api_key or x_llm_base_url or x_llm_model)
+        else None
+    )
+    dossier = await dossier_service.generate_ticker_dossier(
+        db, symbol, user, llm_creds=llm_creds
+    )
+    if dossier is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No analyst signal cards for '{symbol}' yet. Run the board first.",
+        )
+    return dossier
 
 
 # ── Chief Strategist verdict for a ticker  (declared before /{card_id}) ──

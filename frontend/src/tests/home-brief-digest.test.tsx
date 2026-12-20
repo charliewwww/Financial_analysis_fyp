@@ -1,10 +1,12 @@
 /**
- * Unit tests for Cycle 9B:
- * - Cross-Market Morning Brief Executive Digest on `/` (`src/app/page.tsx`):
- *   1. Strongest Consensus Call (cross-market deterministic selection + market switch on click)
- *   2. Highest Debate Tension (Bull vs Bear split bar + ratio + desk link)
- *   3. Cross-Market Breadth Pulse (live US vs HKEX counts + instant 1-click market switch)
- * - Home Live Market Pulse tiles: Open Desk + One-Click Compare (`?ticker=...&compare=...`)
+ * Unit tests for streamlined One-Click Market Insight Home (`src/app/page.tsx`):
+ * 1. Focused Hero: "One click to market insight.", search launch ("Get Insight →"),
+ *    1-click starter stock chips (US & HKEX), and quiet 2-step workflow indicator.
+ * 2. Ready-to-Read Market Insights: 3-card Pulse grid, integrated US / HKEX toggle
+ *    ("US · 3 covered" | "HKEX · 3 covered"), 1-click Open Insight & Compare links,
+ *    and compact single-card preview toggle when a user clicks a Pulse card.
+ * 3. Quiet 3-Tile Guide Strip ("How MarketPulse is Organized"): Analyze, Library,
+ *    and Track Record with inline live 5d hit rate stat.
  */
 
 import React from "react";
@@ -52,7 +54,6 @@ vi.mock("next/link", () => ({
 
 vi.mock("@/lib/api", () => ({
   fetchSignals: vi.fn(),
-  fetchLatestSignal: vi.fn(),
   fetchPerformance: vi.fn(),
 }));
 
@@ -152,25 +153,25 @@ function makePerformance(
 
 function buildCrossMarketCards(): SignalCard[] {
   return [
-    // NVDA (US): 2 Bull, 1 Neutral, 1 Bear -> BULLISH (minor tension: min=1)
+    // NVDA (US): 2 Bull, 1 Neutral, 1 Bear -> BULLISH
     makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
     makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
     makeCard("NVDA", 3, "NEUTRAL", 3, { confidence: 0.82 }),
     makeCard("NVDA", 4, "BEARISH", 3, { confidence: 0.8 }),
 
-    // MSFT (US): 3 Bull, 1 Neutral, 0 Bear -> BULLISH (avg conv 3.3)
+    // MSFT (US): 3 Bull, 1 Neutral, 0 Bear -> BULLISH
     makeCard("MSFT", 1, "BULLISH", 4, { confidence: 0.84 }),
     makeCard("MSFT", 2, "BULLISH", 3, { confidence: 0.82 }),
     makeCard("MSFT", 3, "BULLISH", 3, { confidence: 0.82 }),
     makeCard("MSFT", 4, "NEUTRAL", 3, { confidence: 0.8 }),
 
-    // LLY (US): 2 Bull, 0 Neutral, 2 Bear -> NEUTRAL (sharpest clash: 2 Bull vs 2 Bear)
+    // LLY (US): 2 Bull, 0 Neutral, 2 Bear -> NEUTRAL
     makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.86 }),
     makeCard("LLY", 2, "BULLISH", 3, { confidence: 0.84 }),
     makeCard("LLY", 3, "BEARISH", 4, { confidence: 0.84 }),
     makeCard("LLY", 4, "BEARISH", 3, { confidence: 0.82 }),
 
-    // 0700.HK (HKEX): 3 Bull, 1 Neutral, 0 Bear -> BULLISH (avg conv 3.8 -> strongest consensus)
+    // 0700.HK (HKEX): 3 Bull, 1 Neutral, 0 Bear -> BULLISH
     makeCard("0700.HK", 1, "BULLISH", 4, { confidence: 0.9 }),
     makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
     makeCard("0700.HK", 3, "BULLISH", 4, { confidence: 0.88 }),
@@ -202,8 +203,8 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("HomePage Cross-Market Morning Brief Executive Digest", () => {
-  it("renders Strongest Consensus, Highest Debate Tension, Cross-Market Breadth, and switches markets cleanly", async () => {
+describe("HomePage streamlined One-Click Market Insight experience", () => {
+  it("renders focused Hero with search launch, 1-click starter chips, US/HKEX market switch, Pulse cards + Compare links, and 3-tile guide strip", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -217,13 +218,12 @@ describe("HomePage Cross-Market Morning Brief Executive Digest", () => {
         page: 1,
         page_size: 80,
       });
-      vi.mocked(api.fetchLatestSignal).mockResolvedValue(allCards[0]);
       vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
 
       const { default: HomePage } = await import("@/app/page");
       renderHomePage(<HomePage />);
 
-      // Verify cross-market signal query fetches without market filter so US + HKEX breadth are instant
+      // Cross-market signal query loads US + HKEX counts in one fetch
       await waitFor(() => {
         expect(api.fetchSignals).toHaveBeenCalledWith({
           page: 1,
@@ -231,89 +231,101 @@ describe("HomePage Cross-Market Morning Brief Executive Digest", () => {
         });
       });
 
-      const digest = await screen.findByRole("region", {
-        name: /cross-market executive digest/i,
+      // Section 1 — Focused Hero
+      const hero = screen.getByRole("region", {
+        name: /one click to market insight/i,
       });
-      expect(digest).toBeInTheDocument();
-
-      // 3-card responsive grid
-      const digestGrid = digest.querySelector(".md\\:grid-cols-3");
-      expect(digestGrid).not.toBeNull();
-      expect(digestGrid?.className).toContain("grid-cols-1");
-
-      // Card 1: Strongest Consensus Call (0700.HK Tencent 騰訊 · 3/4 Bullish · 3.8/5 conv)
-      const consensusLink = within(digest).getByRole("link", {
-        name: /strongest consensus call: 0700\.HK 3\/4 Bullish/i,
-      });
-      expect(consensusLink).toHaveAttribute("href", "/tickers?ticker=0700.HK");
-      expect(consensusLink).toHaveTextContent("0700.HK");
-      expect(consensusLink).toHaveTextContent("Tencent 騰訊");
-      expect(consensusLink).toHaveTextContent("BULLISH");
-      expect(consensusLink).toHaveTextContent("3/4 Bullish");
-      expect(consensusLink).toHaveTextContent("3.8/5 conv");
-
-      // Card 2: Highest Debate Tension (LLY Eli Lilly · 2 Bull vs 2 Bear · Split Debate)
-      const tensionLink = within(digest).getByRole("link", {
-        name: /highest debate tension: LLY 2 Bull vs 2 Bear/i,
-      });
-      expect(tensionLink).toHaveAttribute("href", "/tickers?ticker=LLY");
-      expect(tensionLink).toHaveTextContent("LLY");
-      expect(tensionLink).toHaveTextContent("Eli Lilly");
-      expect(tensionLink).toHaveTextContent("Split Debate");
-      expect(tensionLink).toHaveTextContent("2 Bull vs 2 Bear");
+      expect(within(hero).getByText("US & HKEX Equity Research")).toBeInTheDocument();
       expect(
-        within(tensionLink).getByRole("img", {
-          name: /bull versus bear debate bar: 2 bullish versus 2 bearish/i,
-        }),
+        within(hero).getByRole("heading", { name: "One click to market insight." }),
       ).toBeInTheDocument();
+      expect(within(hero).getByText("1. Instant 4-Desk Signal")).toBeInTheDocument();
+      expect(within(hero).getByText("2. Optional Full Dossier & Proof")).toBeInTheDocument();
 
-      // Card 3: Cross-Market Breadth Pulse showing BOTH US and HKEX counts
-      expect(within(digest).getByText("US · 2/3 Bullish")).toBeInTheDocument();
-      expect(
-        within(digest).getByText("HKEX · 2/3 Bullish"),
-      ).toBeInTheDocument();
+      // 1-click US starter chips
+      expect(within(hero).getByRole("link", { name: /NVDA/i })).toHaveAttribute(
+        "href",
+        "/tickers?ticker=NVDA",
+      );
+      expect(within(hero).getByRole("link", { name: /MSFT/i })).toHaveAttribute(
+        "href",
+        "/tickers?ticker=MSFT",
+      );
+      expect(within(hero).getByRole("link", { name: /LLY/i })).toHaveAttribute(
+        "href",
+        "/tickers?ticker=LLY",
+      );
 
-      // US Pulse Strip active initially with Compare links (?ticker=...&compare=...)
-      const usPulseSection = screen.getByRole("region", {
-        name: /live market pulse for us/i,
+      // Search form submits directly to /tickers?ticker=...
+      const searchInput = within(hero).getByLabelText(
+        /enter ticker symbol for instant market insight/i,
+      );
+      fireEvent.change(searchInput, { target: { value: "0700.hk" } });
+      fireEvent.click(within(hero).getByRole("button", { name: /get insight/i }));
+      expect(mockPush).toHaveBeenCalledWith("/tickers?ticker=0700.HK");
+      // Submitting an HK ticker syncs market to HKEX; switch back to US to inspect US Pulse grid first
+      const toggleGroupAfterSubmit = await screen.findByRole("group", {
+        name: /market coverage switch/i,
+      });
+      fireEvent.click(
+        within(toggleGroupAfterSubmit).getByRole("button", { name: /US · 3 covered/i }),
+      );
+
+      // Section 2 — Ready-to-Read Market Insights (US)
+      const usPulseSection = await screen.findByRole("region", {
+        name: /ready-to-read market insights for us/i,
       });
       expect(
-        within(usPulseSection).getByRole("link", {
-          name: "Compare NVDA with MSFT",
-        }),
+        within(usPulseSection).getByRole("button", { name: "US · 3 covered" }),
+      ).toHaveAttribute("aria-pressed", "true");
+      expect(
+        within(usPulseSection).getByRole("button", { name: "HKEX · 3 covered" }),
+      ).toHaveAttribute("aria-pressed", "false");
+
+      // Open Insight & Compare links for US 3-card grid
+      expect(
+        within(usPulseSection).getByRole("link", { name: "Open insight for NVDA" }),
+      ).toHaveAttribute("href", "/tickers?ticker=NVDA");
+      expect(
+        within(usPulseSection).getByRole("link", { name: "Compare NVDA with MSFT" }),
       ).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=MSFT");
       expect(
-        within(usPulseSection).getByRole("link", {
-          name: "Compare MSFT with LLY",
-        }),
+        within(usPulseSection).getByRole("link", { name: "Compare MSFT with LLY" }),
       ).toHaveAttribute("href", "/tickers?ticker=MSFT&compare=LLY");
       expect(
-        within(usPulseSection).getByRole("link", {
-          name: "Compare LLY with NVDA",
-        }),
+        within(usPulseSection).getByRole("link", { name: "Compare LLY with NVDA" }),
       ).toHaveAttribute("href", "/tickers?ticker=LLY&compare=NVDA");
+
+      // No expanded preview card shown by default until a user clicks a card
+      expect(screen.queryByTestId("home-ticker-preview")).not.toBeInTheDocument();
+
+      // Click NVDA card to preview compact summary, then close it
+      fireEvent.click(
+        within(usPulseSection).getByRole("button", { name: "Preview NVDA insight" }),
+      );
+      const preview = screen.getByTestId("home-ticker-preview");
+      expect(preview).toHaveTextContent("NVDA");
+      expect(preview).toHaveTextContent("NVDA near-term demand catalyst.");
       expect(
-        within(usPulseSection).getByRole("link", {
-          name: "Open Desk for NVDA",
-        }),
+        within(preview).getByRole("link", { name: /Open Full Dossier/i }),
       ).toHaveAttribute("href", "/tickers?ticker=NVDA");
+      expect(
+        within(preview).getByRole("link", { name: /Read Signal Card/i }),
+      ).toHaveAttribute("href", "/signals/1");
 
-      // Click "Switch to HK →" inside Cross-Market Breadth card
-      const switchToHkBtn = within(digest).getByRole("button", {
-        name: "Switch to HK →",
-      });
-      fireEvent.click(switchToHkBtn);
+      fireEvent.click(within(preview).getByRole("button", { name: "Close preview" }));
+      expect(screen.queryByTestId("home-ticker-preview")).not.toBeInTheDocument();
 
-      // Market switches cleanly to HKEX without losing digest breadth
+      // Switch to HKEX via section header toggle
+      fireEvent.click(
+        within(usPulseSection).getByRole("button", { name: "HKEX · 3 covered" }),
+      );
       await waitFor(() => {
-        expect(
-          within(digest).getByRole("button", { name: "Switch to US →" }),
-        ).toBeInTheDocument();
+        expect(window.localStorage.getItem("marketpulse-market")).toBe("hk");
       });
-      expect(window.localStorage.getItem("marketpulse-market")).toBe("hk");
 
       const hkPulseSection = screen.getByRole("region", {
-        name: /live market pulse for hkex/i,
+        name: /ready-to-read market insights for hkex/i,
       });
       expect(
         within(hkPulseSection).getByRole("link", {
@@ -331,15 +343,38 @@ describe("HomePage Cross-Market Morning Brief Executive Digest", () => {
         }),
       ).toHaveAttribute("href", "/tickers?ticker=1299.HK&compare=0700.HK");
 
-      // Switch back to US cleanly
-      fireEvent.click(
-        within(digest).getByRole("button", { name: "Switch to US →" }),
+      // Hero starter chips switch to HKEX flagships
+      expect(within(hero).getByRole("link", { name: /0700\.HK/i })).toHaveAttribute(
+        "href",
+        "/tickers?ticker=0700.HK",
       );
-      await waitFor(() => {
-        expect(
-          within(digest).getByRole("button", { name: "Switch to HK →" }),
-        ).toBeInTheDocument();
+      expect(within(hero).getByRole("link", { name: /9988\.HK/i })).toHaveAttribute(
+        "href",
+        "/tickers?ticker=9988.HK",
+      );
+      expect(within(hero).getByRole("link", { name: /1299\.HK/i })).toHaveAttribute(
+        "href",
+        "/tickers?ticker=1299.HK",
+      );
+
+      // Section 3 — Quiet 3-Tile Guide Strip ("How MarketPulse is Organized")
+      const guideSection = screen.getByRole("region", {
+        name: /how marketpulse is organized/i,
       });
+      expect(
+        within(guideSection).getByRole("heading", {
+          name: "How MarketPulse is Organized",
+        }),
+      ).toBeInTheDocument();
+      const guideLinks = within(guideSection).getAllByRole("link");
+      expect(guideLinks.map((a) => a.getAttribute("href"))).toEqual([
+        "/tickers",
+        "/signals",
+        "/performance",
+      ]);
+      expect(
+        await within(guideSection).findByTestId("home-track-record-stat"),
+      ).toHaveTextContent("Live 5d: 75.0% (6/8 active)");
 
       expect(errorSpy).not.toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();
@@ -349,19 +384,14 @@ describe("HomePage Cross-Market Morning Brief Executive Digest", () => {
     }
   });
 
-  it("selects MSFT (3/4 Bullish), falls back to cross-market Compare peer when 1 ticker is covered, and handles zero-split state", async () => {
+  it("falls back to cross-market Compare peer when only 1 ticker is covered in the active market", async () => {
     const api = await import("@/lib/api");
     const cards: SignalCard[] = [
-      // Only 1 US ticker (MSFT): 3 Bull, 1 Neutral, 0 Bear -> 3/4 Bullish, 3.3/5 conv
       makeCard("MSFT", 1, "BULLISH", 4, { confidence: 0.86 }),
       makeCard("MSFT", 2, "BULLISH", 3, { confidence: 0.84 }),
       makeCard("MSFT", 3, "BULLISH", 3, { confidence: 0.82 }),
       makeCard("MSFT", 4, "NEUTRAL", 3, { confidence: 0.8 }),
-      // HKEX ticker with weaker 2/4 Bullish consensus and no bearish desk
       makeCard("0700.HK", 1, "BULLISH", 3, { confidence: 0.8 }),
-      makeCard("0700.HK", 2, "BULLISH", 3, { confidence: 0.8 }),
-      makeCard("0700.HK", 3, "NEUTRAL", 2, { confidence: 0.78 }),
-      makeCard("0700.HK", 4, "NEUTRAL", 2, { confidence: 0.76 }),
     ];
 
     vi.mocked(api.fetchSignals).mockResolvedValue({
@@ -370,78 +400,25 @@ describe("HomePage Cross-Market Morning Brief Executive Digest", () => {
       page: 1,
       page_size: 80,
     });
-    vi.mocked(api.fetchLatestSignal).mockResolvedValue(cards[0]);
     vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
 
     const { default: HomePage } = await import("@/app/page");
     renderHomePage(<HomePage />);
 
-    const digest = await screen.findByRole("region", {
-      name: /cross-market executive digest/i,
+    const usPulseSection = await screen.findByRole("region", {
+      name: /ready-to-read market insights for us/i,
     });
+    expect(
+      await within(usPulseSection).findByRole("button", { name: "US · 1 covered" }),
+    ).toBeInTheDocument();
+    expect(
+      within(usPulseSection).getByRole("button", { name: "HKEX · 1 covered" }),
+    ).toBeInTheDocument();
 
-    // MSFT wins Strongest Consensus Call (3/4 Bullish · 3.3/5 conv)
-    const consensusLink = within(digest).getByRole("link", {
-      name: /strongest consensus call: MSFT 3\/4 Bullish/i,
-    });
-    expect(consensusLink).toHaveAttribute("href", "/tickers?ticker=MSFT");
-    expect(consensusLink).toHaveTextContent("Microsoft");
-    expect(consensusLink).toHaveTextContent("3/4 Bullish");
-    expect(consensusLink).toHaveTextContent("3.3/5 conv");
-
-    // No ticker has simultaneous Bull & Bear desks -> calm aligned fallback
-    expect(within(digest).getByText("No Bull vs Bear split")).toBeInTheDocument();
-
-    // Both markets show 1/1 Bullish
-    expect(within(digest).getByText("US · 1/1 Bullish")).toBeInTheDocument();
-    expect(within(digest).getByText("HKEX · 1/1 Bullish")).toBeInTheDocument();
-
-    // Single US Pulse Tile Compare link falls back to cross-market flagship 0700.HK
-    const usPulseSection = screen.getByRole("region", {
-      name: /live market pulse for us/i,
-    });
     expect(
       within(usPulseSection).getByRole("link", {
         name: "Compare MSFT with 0700.HK",
       }),
     ).toHaveAttribute("href", "/tickers?ticker=MSFT&compare=0700.HK");
-  });
-
-  it("switches market context when clicking a cross-market Executive Digest ticker link", async () => {
-    const api = await import("@/lib/api");
-    const allCards = buildCrossMarketCards();
-
-    vi.mocked(api.fetchSignals).mockResolvedValue({
-      items: allCards,
-      total: allCards.length,
-      page: 1,
-      page_size: 80,
-    });
-    vi.mocked(api.fetchLatestSignal).mockResolvedValue(allCards[0]);
-    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
-
-    const { default: HomePage } = await import("@/app/page");
-    renderHomePage(<HomePage />);
-
-    const digest = await screen.findByRole("region", {
-      name: /cross-market executive digest/i,
-    });
-
-    // Initially on US market; Strongest Consensus is HKEX ticker 0700.HK
-    expect(
-      within(digest).getByRole("button", { name: "Switch to HK →" }),
-    ).toBeInTheDocument();
-
-    const consensusLink = within(digest).getByRole("link", {
-      name: /strongest consensus call: 0700\.HK 3\/4 Bullish/i,
-    });
-    fireEvent.click(consensusLink);
-
-    await waitFor(() => {
-      expect(window.localStorage.getItem("marketpulse-market")).toBe("hk");
-      expect(
-        within(digest).getByRole("button", { name: "Switch to US →" }),
-      ).toBeInTheDocument();
-    });
   });
 });

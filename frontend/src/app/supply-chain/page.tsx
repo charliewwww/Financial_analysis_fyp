@@ -36,8 +36,8 @@ import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { cn } from "@/lib/utils";
 import { useMarket, MARKET_LABELS } from "@/lib/market-context";
 
-const NODE_COLORS = ["#5C9CE6", "#81C784", "#FFB74D", "#CE93D8", "#F06292", "#94a3b8"];
-const SEGMENT_COLORS = ["#5C9CE6", "#C8A951", "#81C784", "#F06292", "#CE93D8", "#FFB74D"];
+const NODE_COLORS = ["#64748b", "#5a7ea6", "#b8860b", "#7d72a1", "#5c8a72", "#94a3b8"];
+const SEGMENT_COLORS = ["#b8860b", "#64748b", "#475569", "#94a3b8", "#7c6f5b", "#526378"];
 
 interface LiveSignalSummary {
   signal: Signal;
@@ -50,13 +50,13 @@ interface LiveSignalSummary {
 const SIGNAL_DOT_COLOR: Record<Signal, string> = {
   BULLISH: "var(--al-bullish)",
   BEARISH: "var(--al-bearish)",
-  NEUTRAL: "var(--al-amber-bold)",
+  NEUTRAL: "var(--al-neutral)",
 };
 
 const SIGNAL_PILL_VARIANT: Record<Signal, PillVariant> = {
   BULLISH: "green",
   BEARISH: "red",
-  NEUTRAL: "amber",
+  NEUTRAL: "gray",
 };
 
 function normalizeSignal(raw: string | null | undefined): Signal {
@@ -166,7 +166,7 @@ function LiveSignalDot({
       )}
       style={{
         background: color,
-        boxShadow: `0 0 0 2.5px color-mix(in srgb, ${color} 22%, transparent)`,
+        boxShadow: `0 0 0 2px color-mix(in srgb, ${color} 16%, transparent)`,
       }}
     />
   );
@@ -304,47 +304,42 @@ interface RippleStyleSpec {
 
 const RIPPLE_STYLES: Record<RippleTone, RippleStyleSpec> = {
   pricing_power: {
-    badgeBg:
-      "linear-gradient(135deg, var(--al-green-bg) 0%, color-mix(in srgb, var(--al-gold-container) 55%, var(--al-green-bg)) 100%)",
+    badgeBg: "var(--al-green-bg)",
     badgeFg: "var(--al-green-fg)",
-    badgeBorder: "color-mix(in srgb, var(--al-bullish) 45%, var(--al-gold))",
-    accentBorder: "color-mix(in srgb, var(--al-bullish) 58%, var(--al-gold))",
+    badgeBorder: "color-mix(in srgb, var(--al-bullish) 28%, var(--al-outline))",
+    accentBorder: "color-mix(in srgb, var(--al-bullish) 36%, var(--al-outline))",
     surfaceTint:
-      "color-mix(in srgb, var(--al-bullish) 7%, var(--al-surface-card))",
+      "color-mix(in srgb, var(--al-green-bg) 32%, var(--al-surface-card))",
   },
   high_beta_tailwind: {
     badgeBg: "var(--al-green-bg)",
     badgeFg: "var(--al-green-fg)",
-    badgeBorder: "color-mix(in srgb, var(--al-bullish) 48%, transparent)",
-    accentBorder: "var(--al-bullish)",
+    badgeBorder: "color-mix(in srgb, var(--al-bullish) 34%, transparent)",
+    accentBorder: "color-mix(in srgb, var(--al-bullish) 44%, var(--al-outline))",
     surfaceTint:
-      "color-mix(in srgb, var(--al-bullish) 8%, var(--al-surface-card))",
+      "color-mix(in srgb, var(--al-green-bg) 42%, var(--al-surface-card))",
   },
   volume_tailwind: {
-    badgeBg:
-      "color-mix(in srgb, var(--al-bullish) 10%, var(--al-gray-bg))",
-    badgeFg: "var(--al-green-fg)",
-    badgeBorder: "color-mix(in srgb, var(--al-bullish) 32%, var(--al-outline))",
-    accentBorder:
-      "color-mix(in srgb, var(--al-bullish) 45%, var(--al-neutral))",
-    surfaceTint:
-      "color-mix(in srgb, var(--al-bullish) 4%, var(--al-surface-card))",
+    badgeBg: "var(--al-surface-elevated)",
+    badgeFg: "var(--al-on-surface-muted)",
+    badgeBorder: "var(--al-outline)",
+    accentBorder: "var(--al-outline)",
+    surfaceTint: "var(--al-surface-card)",
   },
   amber_warning: {
-    badgeBg: "var(--al-amber-bg)",
+    badgeBg: "var(--al-surface-elevated)",
     badgeFg: "var(--al-amber-fg)",
-    badgeBorder: "color-mix(in srgb, var(--al-amber-bold) 48%, transparent)",
-    accentBorder: "var(--al-amber-bold)",
-    surfaceTint:
-      "color-mix(in srgb, var(--al-amber-bold) 7%, var(--al-surface-card))",
+    badgeBorder: "color-mix(in srgb, var(--al-amber-bold) 32%, var(--al-outline))",
+    accentBorder: "color-mix(in srgb, var(--al-amber-bold) 30%, var(--al-outline))",
+    surfaceTint: "var(--al-surface-card)",
   },
   crimson_risk: {
     badgeBg: "var(--al-red-bg)",
     badgeFg: "var(--al-red-fg)",
-    badgeBorder: "color-mix(in srgb, var(--al-bearish) 48%, transparent)",
-    accentBorder: "var(--al-bearish)",
+    badgeBorder: "color-mix(in srgb, var(--al-bearish) 34%, transparent)",
+    accentBorder: "color-mix(in srgb, var(--al-bearish) 46%, var(--al-outline))",
     surfaceTint:
-      "color-mix(in srgb, var(--al-bearish) 7%, var(--al-surface-card))",
+      "color-mix(in srgb, var(--al-red-bg) 42%, var(--al-surface-card))",
   },
 };
 
@@ -912,8 +907,8 @@ function RippleImpactSimulator({
           data-testid="ripple-readout-banner"
           className="flex flex-col gap-3 rounded-xl border px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
           style={{
-            borderColor: `color-mix(in srgb, ${activeMeta.accentColor} 45%, var(--al-outline))`,
-            background: `color-mix(in srgb, ${activeMeta.accentColor} 9%, var(--al-surface-elevated))`,
+            borderColor: `color-mix(in srgb, ${activeMeta.accentColor} 30%, var(--al-outline))`,
+            background: `color-mix(in srgb, ${activeMeta.accentColor} 5%, var(--al-surface-elevated))`,
           }}
         >
           <p className="min-w-0 text-xs font-medium leading-5 text-[var(--al-on-surface)] sm:text-[13px]">
@@ -964,10 +959,14 @@ function SegmentBars({
             </div>
             <div className="bar-track h-2.5">
               <div
-                className={cn("bar-fill", tone === "cost" && "bar-bearish")}
+                className="bar-fill"
                 style={{
                   width: `${Math.min(100, Math.max(4, item.pct))}%`,
-                  background: tone === "revenue" ? SEGMENT_COLORS[index % SEGMENT_COLORS.length] : undefined,
+                  background:
+                    tone === "revenue"
+                      ? SEGMENT_COLORS[index % SEGMENT_COLORS.length]
+                      : "var(--al-on-surface-muted)",
+                  opacity: tone === "cost" ? 0.72 : 1,
                 }}
               />
             </div>
@@ -1128,7 +1127,7 @@ function ValueChainPositionRail({
                     <span
                       aria-hidden
                       className="inline-block size-2 shrink-0 rounded-full"
-                      style={{ background: layer.color, opacity: 0.85 }}
+                      style={{ background: "var(--al-on-surface-muted)", opacity: 0.55 }}
                     />
                   )}
                   <span
@@ -1263,9 +1262,7 @@ function CompanyAtGlance({
         style={{
           background: companyImpactStyle
             ? companyImpactStyle.accentBorder
-            : companySignal
-              ? SIGNAL_DOT_COLOR[companySignal.signal]
-              : "var(--al-gold)",
+            : "var(--al-gold)",
         }}
       />
 
@@ -1362,20 +1359,20 @@ function CompanyAtGlance({
                       type="button"
                       onClick={() => onSelectCompany(matchedTicker)}
                       title={`Inspect ${matchedTicker} in Supply Chain${peerSignal ? ` · ${formatSignalTooltip(matchedTicker, peerSignal)}` : ""}`}
-                      data-variant="gold"
-                      className="al-pill normal-case cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                      data-variant="gray"
+                      className="al-pill normal-case cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
                     >
                       {peerSignal ? (
                         <LiveSignalDot ticker={matchedTicker} summary={peerSignal} size="xs" />
                       ) : null}
-                      <span className="font-mono font-bold">{peer}</span>
+                      <span className="font-mono font-bold text-[var(--al-on-surface)]">{peer}</span>
                       <ArrowUpRight className="size-3 opacity-75" aria-hidden />
                     </button>
                   );
                 }
 
                 return (
-                  <Pill key={peer} variant="gold" className="normal-case opacity-85">
+                  <Pill key={peer} variant="gray" className="normal-case opacity-90">
                     {peerSignal ? (
                       <LiveSignalDot ticker={peer} summary={peerSignal} size="xs" />
                     ) : null}
@@ -1408,20 +1405,20 @@ function CompanyAtGlance({
                       type="button"
                       onClick={() => onSelectCompany(matchedTicker)}
                       title={`Inspect ${matchedTicker} in Supply Chain${peerSignal ? ` · ${formatSignalTooltip(matchedTicker, peerSignal)}` : ""}`}
-                      data-variant="green"
-                      className="al-pill normal-case cursor-pointer border border-transparent transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-bullish)]/45 hover:shadow-[0_4px_12px_rgba(22,163,74,0.18)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                      data-variant="gray"
+                      className="al-pill normal-case cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
                     >
                       {peerSignal ? (
                         <LiveSignalDot ticker={matchedTicker} summary={peerSignal} size="xs" />
                       ) : null}
-                      <span className="font-mono font-bold">{peer}</span>
+                      <span className="font-mono font-bold text-[var(--al-on-surface)]">{peer}</span>
                       <ArrowUpRight className="size-3 opacity-75" aria-hidden />
                     </button>
                   );
                 }
 
                 return (
-                  <Pill key={peer} variant="green" className="normal-case opacity-85">
+                  <Pill key={peer} variant="gray" className="normal-case opacity-90">
                     {peerSignal ? (
                       <LiveSignalDot ticker={peer} summary={peerSignal} size="xs" />
                     ) : null}
@@ -1491,14 +1488,14 @@ function NewsPulsePlaceholder({ chain }: { chain: SupplyChainData }) {
         <Pill variant="gray">static map</Pill>
       </div>
       <div className="flex flex-wrap items-center justify-center gap-3 py-4">
-        {chain.companies.slice(0, 12).map((company, index) => {
+        {chain.companies.slice(0, 12).map((company) => {
           return (
             <div
               key={company.ticker}
-              className="flex size-16 items-center justify-center rounded-full border text-center font-mono text-sm font-bold"
+              className="flex size-16 items-center justify-center rounded-full border text-center font-mono text-sm font-bold text-[var(--al-on-surface)]"
               style={{
                 borderColor: "var(--al-outline)",
-                background: index % 2 ? "rgba(92,156,230,0.10)" : "rgba(200,169,81,0.10)",
+                background: "var(--al-surface-elevated)",
               }}
             >
               {company.ticker}
@@ -1705,7 +1702,7 @@ export default function SupplyChainPage() {
                     <span className="inline-flex items-center gap-1">
                       <span
                         className="inline-block size-2 rounded-full"
-                        style={{ background: "var(--al-amber-bold)" }}
+                        style={{ background: "var(--al-neutral)" }}
                         aria-hidden
                       />
                       Neutral

@@ -1,0 +1,1443 @@
+"use client";
+
+import * as React from "react";
+import { memo, useCallback, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import ReactMarkdown from "react-markdown";
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  Copy,
+  Database,
+  Download,
+  ExternalLink,
+  FileText,
+  Loader2,
+  MessageSquare,
+  Printer,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+} from "lucide-react";
+
+import * as api from "@/lib/api";
+import type {
+  DossierAuditClaim,
+  DossierEvidenceMathDimension,
+  DossierOutcomeReceipt,
+  DossierRawDataLocker,
+  DossierScenario,
+  TickerDossier,
+} from "@/lib/api";
+import {
+  CitationDrawer,
+  type RichSource,
+} from "@/components/CitationDrawer";
+import { Pill, type PillVariant } from "@/components/primitives";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { openEvidenceChat } from "@/lib/chat-events";
+import {
+  buildInteractiveCitationHref,
+  linkifyCitations,
+  parseInteractiveCitationHref,
+  resolveCitationEntry,
+} from "@/lib/citations";
+import {
+  copyTextToClipboard,
+  downloadMarkdownFile,
+} from "@/lib/tear-sheet";
+import { cn } from "@/lib/utils";
+
+export interface FullResearchDossierPanelProps {
+  ticker: string;
+  hasStage1Cards: boolean;
+}
+
+type DossierTab = "report" | "audit";
+type LockerTab = "prices" | "technicals" | "filings" | "news_macro";
+
+const LOCKER_TABS: Array<{ id: LockerTab; label: string }> = [
+  { id: "prices", label: "Prices & Fundamentals" },
+  { id: "technicals", label: "Technicals" },
+  { id: "filings", label: "Filing MD&A Quotes" },
+  { id: "news_macro", label: "News & Macro" },
+];
+
+const SHORT_DIMENSION_LABELS: Record<string, string> = {
+  news_coverage: "News",
+  price_data: "Price",
+  technicals: "Technicals",
+  filings: "Filings",
+  macro_data: "Macro",
+  source_diversity: "Diversity",
+  validation: "Validation",
+};
+
+function normalizeTicker(value: string): string {
+  return value.trim().toUpperCase().replace(/\s+/g, "");
+}
+
+function currencyPrefix(ticker: string, locker?: DossierRawDataLocker | null): string {
+  const firstPrice = locker?.prices?.[0];
+  const rawCurr =
+    firstPrice && typeof firstPrice.currency === "string"
+      ? firstPrice.currency.trim().toUpperCase()
+      : "";
+  if (rawCurr === "HKD" || ticker.toUpperCase().endsWith(".HK")) {
+    return "HK$";
+  }
+  return "$";
+}
+
+function fmtPrice(value: number | null | undefined, prefix: string): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtSignedPct(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  return `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
+}
+
+function fmtTimestamp(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatDateShort(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toISOString().slice(0, 10);
+}
+
+function stanceVariant(signal: string): PillVariant {
+  const up = signal.toUpperCase();
+  if (up === "BULLISH" || up === "BUY") return "green";
+  if (up === "BEARISH" || up === "SELL") return "red";
+  return "gray";
+}
+
+function deltaToneStyle(value: number | null | undefined): React.CSSProperties {
+  if (value == null || !Number.isFinite(value) || value === 0) {
+    return { color: "var(--al-on-surface-muted)" };
+  }
+  return { color: value > 0 ? "var(--al-bullish)" : "var(--al-bearish)" };
+}
+
+function formatLockerValue(key: string, value: unknown, prefix: string): string {
+  if (value == null || value === "") return "—";
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const lower = key.toLowerCase();
+    if (lower.includes("market_cap")) {
+      if (value >= 1e12) return `${prefix}${(value / 1e12).toFixed(2)}T`;
+      if (value >= 1e9) return `${prefix}${(value / 1e9).toFixed(1)}B`;
+      return `${prefix}${value.toLocaleString("en-US")}`;
+    }
+    if (lower.includes("pct") || lower.includes("change")) {
+      return `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
+    }
+    if (lower.includes("pe_ratio")) {
+      return `${value.toFixed(1)}x`;
+    }
+    if (lower.includes("rsi")) {
+      return value.toFixed(1);
+    }
+    if (
+      lower.includes("price") ||
+      lower.includes("sma") ||
+      lower.includes("support") ||
+      lower.includes("resistance")
+    ) {
+      return fmtPrice(value, prefix);
+    }
+    return value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  }
+  return String(value);
+}
+
+function humanizeFieldKey(key: string): string {
+  return key
+    .replace(/_/g, " ")
+    .replace(/\bsma\b/gi, "SMA")
+    .replace(/\brsi\b/gi, "RSI")
+    .replace(/\bpe\b/gi, "P/E")
+    .replace(/\bpct\b/gi, "%")
+    .replace(/\b1w\b/gi, "1W")
+    .replace(/\b1d\b/gi, "1D")
+    .replace(/\b\w/g, (m) => m.toUpperCase());
+}
+
+function dossierFilename(ticker: string): string {
+  const slug = ticker
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `${slug || "TICKER"}-research-dossier.md`;
+}
+
+function formatCitationsMarkdown(markdown: string): string {
+  const linked = linkifyCitations(markdown, buildInteractiveCitationHref, {
+    includeNumeric: true,
+  });
+  return linked
+    .replace(/(\]\(#cite:[^)]+\))\s+([.,;:!?])/g, "$1$2")
+    .replace(/(\]\(#cite:[^)]+\))(\[↗)/g, "$1 $2");
+}
+
+function buildDossierRichSources(dossier: TickerDossier): RichSource[] {
+  return (dossier.sources ?? []).map((src, idx) => ({
+    id: src.id || `src-${idx + 1}`,
+    url: src.url || "",
+    title: src.title || src.domain || `Source ${idx + 1}`,
+    domain: src.domain || "",
+    summary: src.summary || "",
+    source_type: src.source_type ?? null,
+    section_path: src.section_path ?? null,
+    page_number: src.page_number ?? null,
+    quote: src.quote ?? src.summary ?? null,
+    retrieval_method: src.retrieval_method ?? null,
+    published: src.published ?? null,
+    verified: src.verified ?? true,
+  }));
+}
+
+function shortJumpLabel(title: string, idx: number): string {
+  const lower = title.toLowerCase();
+  if (lower.includes("executive")) return `${idx + 1}. Thesis`;
+  if (lower.includes("supply")) return `${idx + 1}. Supply Chain`;
+  if (lower.includes("valuation") || lower.includes("financial")) return `${idx + 1}. Valuation`;
+  if (lower.includes("scenario")) return `${idx + 1}. Scenarios`;
+  if (lower.includes("technical")) return `${idx + 1}. Technicals`;
+  if (lower.includes("pre-mortem") || lower.includes("risk")) return `${idx + 1}. Pre-Mortem`;
+  return `${idx + 1}. ${title.split(" ").slice(0, 2).join(" ")}`;
+}
+
+const DossierMarkdown = memo(function DossierMarkdown({
+  markdown,
+  richSources,
+  onCitationClick,
+}: {
+  markdown: string;
+  richSources: RichSource[];
+  onCitationClick: (label: string) => void;
+}) {
+  const formatted = useMemo(() => formatCitationsMarkdown(markdown), [markdown]);
+
+  return (
+    <div className="prose prose-sm min-w-0 max-w-none break-words [overflow-wrap:anywhere] prose-headings:font-heading prose-headings:tracking-tight prose-h3:mt-5 prose-h3:mb-2 prose-h3:text-sm prose-h3:font-bold prose-p:leading-7 prose-p:text-[var(--al-on-surface)] prose-li:my-1 prose-li:leading-7 prose-strong:text-[var(--al-on-surface)] dark:prose-invert">
+      <ReactMarkdown
+        components={{
+          a: ({ href, children: linkChildren, ...rest }) => {
+            const url = typeof href === "string" ? href : "";
+            const citeLabel = parseInteractiveCitationHref(url);
+            if (citeLabel !== null) {
+              const matched = resolveCitationEntry(citeLabel, richSources);
+              return (
+                <button
+                  type="button"
+                  onClick={() => onCitationClick(citeLabel)}
+                  className="al-cite-pill mx-0.5 font-sans tracking-normal"
+                  title={`Inspect verified source ${matched.label || citeLabel}`}
+                >
+                  {linkChildren}
+                </button>
+              );
+            }
+            const external = /^https?:\/\//i.test(url);
+            return (
+              <a
+                href={url || "#"}
+                {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                className="font-medium no-underline hover:underline"
+                style={{ color: "var(--al-gold)" }}
+                {...rest}
+              >
+                {linkChildren}
+              </a>
+            );
+          },
+        }}
+      >
+        {formatted}
+      </ReactMarkdown>
+    </div>
+  );
+});
+
+function ScenarioMatrixTable({
+  scenarios,
+  prefix,
+  spotPrice,
+}: {
+  scenarios: DossierScenario[];
+  prefix: string;
+  spotPrice: number | null;
+}) {
+  if (!scenarios.length) return null;
+
+  const hasTargets = scenarios.every((s) => s.target_price != null);
+  const weightedTarget = hasTargets
+    ? scenarios.reduce(
+        (acc, sc) => acc + (sc.target_price ?? 0) * (sc.probability_pct / 100),
+        0,
+      )
+    : null;
+  const weightedReturnPct =
+    weightedTarget != null && spotPrice != null && spotPrice > 0
+      ? ((weightedTarget - spotPrice) / spotPrice) * 100
+      : null;
+
+  return (
+    <div
+      className="overflow-hidden rounded-2xl border"
+      style={{
+        borderColor: "var(--al-outline)",
+        background: "var(--al-surface-elevated)",
+      }}
+    >
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3"
+        style={{ borderColor: "var(--al-outline)" }}
+      >
+        <div>
+          <div className="al-eyebrow">Valuation &amp; Outcome Distribution</div>
+          <h3 className="mt-0.5 text-sm font-bold">Bull / Base / Bear Scenario Matrix</h3>
+        </div>
+        {weightedTarget != null ? (
+          <div className="flex items-center gap-2 text-xs tabular-nums">
+            <span style={{ color: "var(--al-on-surface-muted)" }}>
+              Probability-weighted EV:
+            </span>
+            <span className="font-mono font-bold text-foreground">
+              {fmtPrice(weightedTarget, prefix)}
+            </span>
+            {weightedReturnPct != null ? (
+              <span className="font-mono font-semibold" style={deltaToneStyle(weightedReturnPct)}>
+                ({fmtSignedPct(weightedReturnPct)})
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+          <thead>
+            <tr
+              className="border-b text-[11px] uppercase tracking-wider"
+              style={{
+                borderColor: "var(--al-outline)",
+                color: "var(--al-on-surface-muted)",
+              }}
+            >
+              <th className="px-4 py-2.5 font-semibold">Case</th>
+              <th className="px-3 py-2.5 font-semibold">Prob.</th>
+              <th className="px-3 py-2.5 font-semibold">Target</th>
+              <th className="px-3 py-2.5 font-semibold">Expected Return</th>
+              <th className="px-3 py-2.5 font-semibold">Trigger</th>
+              <th className="px-4 py-2.5 font-semibold">Invalidation</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+            {scenarios.map((sc) => {
+              const caseVariant: PillVariant =
+                sc.case === "Bull" ? "green" : sc.case === "Bear" ? "red" : "gray";
+              return (
+                <tr key={sc.case} className="align-top">
+                  <td className="px-4 py-3">
+                    <Pill variant={caseVariant}>{sc.case}</Pill>
+                  </td>
+                  <td className="px-3 py-3 font-mono font-semibold tabular-nums">
+                    {sc.probability_pct}%
+                  </td>
+                  <td className="px-3 py-3 font-mono font-semibold tabular-nums">
+                    {fmtPrice(sc.target_price, prefix)}
+                  </td>
+                  <td
+                    className="px-3 py-3 font-mono font-semibold tabular-nums"
+                    style={deltaToneStyle(sc.expected_return_pct)}
+                  >
+                    {fmtSignedPct(sc.expected_return_pct)}
+                  </td>
+                  <td className="max-w-[260px] px-3 py-3 leading-5 text-foreground">
+                    {sc.trigger}
+                  </td>
+                  <td
+                    className="max-w-[240px] px-4 py-3 leading-5"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {sc.invalidation}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function EvidenceMathBlock({
+  dimensions,
+  scorePct,
+}: {
+  dimensions: DossierEvidenceMathDimension[];
+  scorePct: number;
+}) {
+  const totalEarned = dimensions.reduce((sum, d) => sum + d.earned, 0);
+  const totalMax = dimensions.reduce((sum, d) => sum + d.max, 0) || 10;
+
+  const formulaTerms = dimensions.map((d) => {
+    const shortName = SHORT_DIMENSION_LABELS[d.key] ?? d.label;
+    return `${shortName} ${d.earned.toFixed(2)}/${d.max.toFixed(1)}`;
+  });
+
+  return (
+    <div
+      className="space-y-4 rounded-2xl border p-4 md:p-5"
+      style={{
+        borderColor: "var(--al-outline)",
+        background: "var(--al-surface-elevated)",
+      }}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="al-eyebrow">Deterministic Formula · 7 Dimensions</div>
+          <h3 className="mt-0.5 text-base font-bold">Evidence Score Math</h3>
+        </div>
+        <div
+          className="rounded-xl border px-3 py-1.5 font-mono text-xs font-bold tabular-nums"
+          style={{
+            borderColor: "var(--al-outline)",
+            background: "var(--al-surface-card)",
+          }}
+        >
+          {totalEarned.toFixed(2)} / {totalMax.toFixed(1)} → {scorePct}%
+        </div>
+      </div>
+
+      <div
+        className="rounded-xl border px-3.5 py-2.5 font-mono text-[11px] leading-5 tabular-nums"
+        style={{
+          borderColor: "var(--al-outline)",
+          background: "var(--al-gray-bg)",
+          color: "var(--al-on-surface-muted)",
+        }}
+        data-testid="evidence-math-formula"
+      >
+        {formulaTerms.join(" + ")} ={" "}
+        <span className="font-bold text-foreground">
+          {totalEarned.toFixed(2)}/{totalMax.toFixed(1)} → {scorePct}%
+        </span>
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-2">
+        {dimensions.map((dim) => {
+          const pct = dim.max > 0 ? Math.min(100, Math.round((dim.earned / dim.max) * 100)) : 0;
+          return (
+            <div
+              key={dim.key}
+              className="rounded-xl border p-3"
+              style={{ borderColor: "var(--al-outline)" }}
+            >
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-foreground">{dim.label}</span>
+                <span className="font-mono font-semibold tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
+                  {dim.earned.toFixed(2)} / {dim.max.toFixed(1)}
+                </span>
+              </div>
+              <div
+                className="mt-2 h-1.5 w-full overflow-hidden rounded-full"
+                style={{ background: "var(--al-bar-track)" }}
+              >
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${pct}%`,
+                    background:
+                      pct >= 80
+                        ? "var(--al-gold)"
+                        : "var(--al-on-surface-muted)",
+                  }}
+                />
+              </div>
+              {dim.note ? (
+                <p
+                  className="mt-1.5 text-[11px] leading-4"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {dim.note}
+                </p>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ClaimVerificationTable({
+  ticker,
+  claims,
+}: {
+  ticker: string;
+  claims: DossierAuditClaim[];
+}) {
+  return (
+    <div
+      className="overflow-hidden rounded-2xl border"
+      style={{
+        borderColor: "var(--al-outline)",
+        background: "var(--al-surface-elevated)",
+      }}
+    >
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3"
+        style={{ borderColor: "var(--al-outline)" }}
+      >
+        <div>
+          <div className="al-eyebrow">Show the Receipts · Cross-Checked Telemetry</div>
+          <h3 className="mt-0.5 text-base font-bold">Claim-by-Claim Verification Table</h3>
+        </div>
+        <span
+          className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold"
+          style={{
+            borderColor: "var(--al-outline)",
+            background: "var(--al-gray-bg)",
+            color: "var(--al-on-surface-muted)",
+          }}
+        >
+          <CheckCircle2 className="size-3.5" aria-hidden />
+          {claims.filter((c) => c.status === "VERIFIED").length}/{claims.length} verified
+        </span>
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+          <thead>
+            <tr
+              className="border-b text-[11px] uppercase tracking-wider"
+              style={{
+                borderColor: "var(--al-outline)",
+                color: "var(--al-on-surface-muted)",
+              }}
+            >
+              <th className="px-4 py-2.5 font-semibold">Claim</th>
+              <th className="px-3 py-2.5 font-semibold">Claimed</th>
+              <th className="px-3 py-2.5 font-semibold">Observed Source</th>
+              <th className="px-3 py-2.5 font-semibold">Delta</th>
+              <th className="px-3 py-2.5 font-semibold">Rule</th>
+              <th className="px-3 py-2.5 font-semibold">Status</th>
+              <th className="px-4 py-2.5 text-right font-semibold">Verify</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+            {claims.map((row, idx) => (
+              <tr key={`${row.claim}-${idx}`} className="align-middle">
+                <td className="px-4 py-2.5 font-medium text-foreground">
+                  <div>{row.claim}</div>
+                  <div
+                    className="mt-0.5 text-[11px]"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {row.source}
+                  </div>
+                </td>
+                <td className="px-3 py-2.5 font-mono tabular-nums">{row.claimed_value}</td>
+                <td className="px-3 py-2.5 font-mono tabular-nums">{row.observed_value}</td>
+                <td
+                  className="px-3 py-2.5 font-mono tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {row.delta}
+                </td>
+                <td
+                  className="px-3 py-2.5 text-[11px]"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {row.tolerance_rule}
+                </td>
+                <td className="px-3 py-2.5">
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+                    style={
+                      row.status === "WARNING"
+                        ? {
+                            borderColor: "var(--al-amber-bold)",
+                            background: "var(--al-amber-bg)",
+                            color: "var(--al-amber-fg)",
+                          }
+                        : {
+                            borderColor: "var(--al-outline)",
+                            background: "var(--al-gray-bg)",
+                            color: "var(--al-on-surface-muted)",
+                          }
+                    }
+                  >
+                    <CheckCircle2 className="size-3" aria-hidden />
+                    {row.status}
+                  </span>
+                </td>
+                <td className="px-4 py-2.5 text-right">
+                  <button
+                    type="button"
+                    onClick={() => openEvidenceChat({ ticker })}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground"
+                    style={{
+                      borderColor: "var(--al-outline)",
+                      color: "var(--al-on-surface-muted)",
+                    }}
+                    title={`Challenge "${row.claim}" in Evidence Chat`}
+                  >
+                    <MessageSquare className="size-3" aria-hidden />
+                    Challenge
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function OutcomeReceiptCard({
+  ticker,
+  receipt,
+  prefix,
+}: {
+  ticker: string;
+  receipt: DossierOutcomeReceipt | null;
+  prefix: string;
+}) {
+  if (!receipt) {
+    return (
+      <div
+        className="rounded-2xl border p-4 text-xs leading-5"
+        style={{
+          borderColor: "var(--al-outline)",
+          background: "var(--al-surface-elevated)",
+          color: "var(--al-on-surface-muted)",
+        }}
+      >
+        <div className="al-eyebrow">5-Day Outcome Proof Receipt</div>
+        <p className="mt-1">
+          No 5-trading-day prediction outcome has matured for <strong className="text-foreground">{ticker}</strong> yet.
+          MarketPulse records verified T+5d close receipts only after the real trading window elapses.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="space-y-3 rounded-2xl border p-4 md:p-5"
+      style={{
+        borderColor: "var(--al-outline)",
+        background: "var(--al-surface-elevated)",
+      }}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="al-eyebrow">Accountability Ledger · {receipt.horizon_days}-Day Outcome Proof Receipt</div>
+          <h3 className="mt-0.5 text-base font-bold">Realized Out-of-Sample Receipt</h3>
+        </div>
+        <span
+          className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold"
+          style={{
+            borderColor: "var(--al-outline)",
+            background: "var(--al-gray-bg)",
+            color: "var(--al-on-surface-muted)",
+          }}
+        >
+          <ShieldCheck className="size-3.5" aria-hidden />
+          Zero-Lookahead Verified · Cutoff {formatDateShort(receipt.zero_lookahead_cutoff || receipt.published_at)}
+        </span>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="rounded-xl border p-3" style={{ borderColor: "var(--al-outline)" }}>
+          <div className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+            Published T0
+          </div>
+          <div className="mt-1 font-mono text-xs font-semibold tabular-nums">
+            {formatDateShort(receipt.published_at)}
+          </div>
+        </div>
+        <div className="rounded-xl border p-3" style={{ borderColor: "var(--al-outline)" }}>
+          <div className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+            Entry → T+{receipt.horizon_days}d Close
+          </div>
+          <div className="mt-1 font-mono text-xs font-semibold tabular-nums">
+            {fmtPrice(receipt.entry_price, prefix)} → {fmtPrice(receipt.exit_price, prefix)}
+          </div>
+        </div>
+        <div className="rounded-xl border p-3" style={{ borderColor: "var(--al-outline)" }}>
+          <div className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+            Raw Move
+          </div>
+          <div
+            className="mt-1 font-mono text-sm font-bold tabular-nums"
+            style={deltaToneStyle(receipt.actual_change_pct)}
+          >
+            {fmtSignedPct(receipt.actual_change_pct)}
+          </div>
+        </div>
+        <div className="rounded-xl border p-3" style={{ borderColor: "var(--al-outline)" }}>
+          <div className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+            Benchmark ({receipt.benchmark_ticker})
+          </div>
+          <div className="mt-1 font-mono text-sm font-semibold tabular-nums">
+            {fmtSignedPct(receipt.benchmark_change_pct)}
+          </div>
+        </div>
+        <div className="rounded-xl border p-3" style={{ borderColor: "var(--al-outline)" }}>
+          <div className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+            Excess Alpha
+          </div>
+          <div className="mt-1 flex items-center gap-2">
+            <span
+              className="font-mono text-sm font-bold tabular-nums"
+              style={deltaToneStyle(receipt.excess_return_pct)}
+            >
+              {fmtSignedPct(receipt.excess_return_pct)}
+            </span>
+            {receipt.correct != null ? (
+              <span
+                className="rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  background: "var(--al-gray-bg)",
+                  color: "var(--al-on-surface-muted)",
+                }}
+              >
+                {receipt.correct ? "Hit" : "Miss"}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RawDataLockerView({
+  locker,
+  prefix,
+}: {
+  locker: DossierRawDataLocker;
+  prefix: string;
+}) {
+  const [activeLockerTab, setActiveLockerTab] = useState<LockerTab>("prices");
+
+  const prices = Array.isArray(locker.prices) ? locker.prices : [];
+  const technicals = Array.isArray(locker.technicals) ? locker.technicals : [];
+  const filings = Array.isArray(locker.filings) ? locker.filings : [];
+  const newsMacro = Array.isArray(locker.news_macro) ? locker.news_macro : [];
+
+  return (
+    <div
+      className="space-y-4 rounded-2xl border p-4 md:p-5"
+      style={{
+        borderColor: "var(--al-outline)",
+        background: "var(--al-surface-elevated)",
+      }}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="al-eyebrow flex items-center gap-1.5">
+            <Database className="size-3.5" aria-hidden /> Raw Data Locker
+          </div>
+          <h3 className="mt-0.5 text-base font-bold">Exact Stage-1 Telemetry &amp; Source Snapshots</h3>
+        </div>
+        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Raw Data Locker categories">
+          {LOCKER_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeLockerTab === tab.id}
+              data-active={activeLockerTab === tab.id}
+              onClick={() => setActiveLockerTab(tab.id)}
+              className="al-chip-btn"
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {activeLockerTab === "prices" ? (
+        prices.length > 0 ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {prices.map((row, idx) => (
+              <div
+                key={idx}
+                className="rounded-xl border p-3.5 text-xs"
+                style={{ borderColor: "var(--al-outline)" }}
+              >
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                  {Object.entries(row).map(([k, v]) => (
+                    <div key={k}>
+                      <div className="text-[10px] uppercase" style={{ color: "var(--al-on-surface-muted)" }}>
+                        {humanizeFieldKey(k)}
+                      </div>
+                      <div className="mt-0.5 font-mono font-semibold tabular-nums">
+                        {formatLockerValue(k, v, prefix)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+            No raw price snapshot rows were stored on Stage-1 cards.
+          </p>
+        )
+      ) : null}
+
+      {activeLockerTab === "technicals" ? (
+        technicals.length > 0 ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {technicals.map((row, idx) => (
+              <div
+                key={idx}
+                className="rounded-xl border p-3.5 text-xs"
+                style={{ borderColor: "var(--al-outline)" }}
+              >
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                  {Object.entries(row).map(([k, v]) => (
+                    <div key={k}>
+                      <div className="text-[10px] uppercase" style={{ color: "var(--al-on-surface-muted)" }}>
+                        {humanizeFieldKey(k)}
+                      </div>
+                      <div className="mt-0.5 font-mono font-semibold tabular-nums">
+                        {formatLockerValue(k, v, prefix)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+            No technical indicator snapshots were stored on Stage-1 cards.
+          </p>
+        )
+      ) : null}
+
+      {activeLockerTab === "filings" ? (
+        filings.length > 0 ? (
+          <div className="space-y-2.5">
+            {filings.map((item, idx) => {
+              const title = String(item.title || `Filing ${idx + 1}`);
+              const sectionPath = item.section_path ? String(item.section_path) : null;
+              const pageNum = typeof item.page_number === "number" ? item.page_number : null;
+              const quote = String(item.quote || item.summary || "");
+              const url = typeof item.url === "string" ? item.url : "";
+              return (
+                <div
+                  key={`${title}-${idx}`}
+                  className="rounded-xl border p-3.5 text-xs"
+                  style={{ borderColor: "var(--al-outline)" }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-foreground">{title}</div>
+                    {url && /^https?:\/\//i.test(url) ? (
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-medium hover:underline"
+                        style={{ color: "var(--al-gold)" }}
+                      >
+                        Open filing <ExternalLink className="size-3" aria-hidden />
+                      </a>
+                    ) : null}
+                  </div>
+                  {sectionPath || pageNum != null ? (
+                    <div
+                      className="mt-1 font-mono text-[11px]"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {[sectionPath, pageNum != null ? `Page ${pageNum}` : null]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </div>
+                  ) : null}
+                  {quote ? (
+                    <blockquote
+                      className="mt-2 border-l-2 pl-3 italic leading-5"
+                      style={{
+                        borderColor: "var(--al-gold)",
+                        color: "var(--al-on-surface)",
+                      }}
+                    >
+                      &ldquo;{quote}&rdquo;
+                    </blockquote>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+            No regulatory filing MD&amp;A quotes were indexed for this ticker yet.
+          </p>
+        )
+      ) : null}
+
+      {activeLockerTab === "news_macro" ? (
+        newsMacro.length > 0 ? (
+          <ul className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+            {newsMacro.map((item, idx) => {
+              const title = String(item.title || item.domain || `Source ${idx + 1}`);
+              const domain = String(item.domain || "");
+              const quote = String(item.quote || item.summary || "");
+              const url = typeof item.url === "string" ? item.url : "";
+              return (
+                <li key={`${title}-${idx}`} className="py-2.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="font-semibold text-foreground">{title}</div>
+                    {url && /^https?:\/\//i.test(url) ? (
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex shrink-0 items-center gap-1 hover:underline"
+                        style={{ color: "var(--al-gold)" }}
+                      >
+                        Source <ExternalLink className="size-3" aria-hidden />
+                      </a>
+                    ) : null}
+                  </div>
+                  {domain ? (
+                    <div className="mt-0.5 text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+                      {domain}
+                    </div>
+                  ) : null}
+                  {quote ? (
+                    <p className="mt-1 leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+                      {quote}
+                    </p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+            No news or macro snapshots recorded in Stage-1 evidence.
+          </p>
+        )
+      ) : null}
+    </div>
+  );
+}
+
+export function FullResearchDossierPanel({
+  ticker,
+  hasStage1Cards,
+}: FullResearchDossierPanelProps) {
+  const symbol = normalizeTicker(ticker);
+  const queryClient = useQueryClient();
+
+  const [activeTab, setActiveTab] = useState<DossierTab>("report");
+  const [activeSectionId, setActiveSectionId] = useState<string>("executive-summary");
+  const [copied, setCopied] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
+  const [activeCiteLabel, setActiveCiteLabel] = useState<string | null>(null);
+
+  const dossierQuery = useQuery<TickerDossier | null>({
+    queryKey: ["ticker-dossier", symbol],
+    queryFn: async () => {
+      if (typeof api.fetchTickerDossier !== "function") return null;
+      return api.fetchTickerDossier(symbol);
+    },
+    enabled: Boolean(symbol) && hasStage1Cards,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const generateMutation = useMutation<TickerDossier, Error, void>({
+    mutationFn: async () => api.generateTickerDossier(symbol),
+    onSuccess: (created) => {
+      queryClient.setQueryData(["ticker-dossier", symbol], created);
+      setActiveTab("report");
+      if (created.sections[0]?.id) {
+        setActiveSectionId(created.sections[0].id);
+      }
+    },
+  });
+
+  const dossier = dossierQuery.data ?? null;
+  const richSources = useMemo(
+    () => (dossier ? buildDossierRichSources(dossier) : []),
+    [dossier],
+  );
+  const prefix = useMemo(
+    () => currencyPrefix(symbol, dossier?.raw_data_locker),
+    [symbol, dossier?.raw_data_locker],
+  );
+  const spotPrice = useMemo(() => {
+    const px = dossier?.raw_data_locker?.prices?.[0]?.price;
+    return typeof px === "number" && Number.isFinite(px) ? px : null;
+  }, [dossier?.raw_data_locker]);
+
+  const totalWords = useMemo(
+    () => (dossier ? dossier.sections.reduce((acc, s) => acc + (s.word_count || 0), 0) : 0),
+    [dossier],
+  );
+
+  const handleCitationClick = useCallback(
+    (citeLabel: string) => {
+      const matched = resolveCitationEntry(citeLabel, richSources);
+      setActiveSourceId(matched.sourceId);
+      setActiveCiteLabel(citeLabel);
+      setDrawerOpen(true);
+    },
+    [richSources],
+  );
+
+  const handleJumpSection = useCallback((sectionId: string) => {
+    setActiveSectionId(sectionId);
+    if (typeof document === "undefined") return;
+    const el = document.getElementById(`dossier-section-${sectionId}`);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, []);
+
+  const handleCopyMarkdown = useCallback(async () => {
+    if (!dossier?.full_markdown) return;
+    const ok = await copyTextToClipboard(dossier.full_markdown);
+    if (ok) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    }
+  }, [dossier]);
+
+  const handleDownloadMarkdown = useCallback(() => {
+    if (!dossier?.full_markdown) return;
+    downloadMarkdownFile(dossier.full_markdown, dossierFilename(dossier.ticker));
+  }, [dossier]);
+
+  const handlePrint = useCallback(() => {
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  }, []);
+
+  if (!symbol) return null;
+
+  // Locked preview when Step 1 has not yet produced cards for this ticker
+  if (!hasStage1Cards) {
+    return (
+      <section
+        className="al-glass flex flex-col gap-3 p-5 opacity-60 sm:flex-row sm:items-center sm:justify-between"
+        aria-label="Stage 2 Full Research Dossier"
+      >
+        <div className="space-y-1">
+          <div className="al-eyebrow">Step 2 · In-Depth Research Dossier &amp; Audit Proof</div>
+          <h2 className="text-lg font-bold">Full Research Dossier for {symbol}</h2>
+          <p className="max-w-2xl text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+            Run Step 1 (<strong className="text-foreground">Run board on {symbol}</strong>) first to gather all 4 specialist desks, then synthesize a full 6-section institutional report with verifiable audit receipts.
+          </p>
+        </div>
+        <Button type="button" variant="outline" disabled className="shrink-0 rounded-full px-4">
+          <FileText data-icon="inline-start" className="size-4" aria-hidden />
+          Awaiting Step 1 Cards
+        </Button>
+      </section>
+    );
+  }
+
+  // Initial read-only fetch skeleton
+  if (dossierQuery.isLoading) {
+    return (
+      <section className="al-glass space-y-3 p-5" aria-label="Loading research dossier">
+        <Skeleton className="h-4 w-56" />
+        <Skeleton className="h-7 w-80" />
+        <Skeleton className="h-16 w-full" />
+      </section>
+    );
+  }
+
+  // Pre-generation State: Stage 1 cards exist, Stage 2 not yet generated
+  if (!dossier) {
+    return (
+      <section
+        className="al-glass p-5 md:p-6"
+        aria-label="Step 2 Full Research Dossier generator"
+      >
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="space-y-2">
+            <div className="al-eyebrow flex items-center gap-1.5">
+              <Sparkles className="size-3.5" style={{ color: "var(--al-gold)" }} aria-hidden />
+              Step 2 · In-Depth Research Dossier &amp; Audit Proof
+            </div>
+            <h2 className="text-xl font-extrabold tracking-tight">
+              Synthesize Full Institutional Dossier for {symbol}
+            </h2>
+            <p
+              className="max-w-2xl text-sm leading-6"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Synthesize all 4 specialist desks into a full 6-section equity research report with Bull/Base/Bear targets, claim-by-claim verification math, and raw filing receipts.
+            </p>
+            <div className="flex flex-wrap gap-2 pt-1">
+              {[
+                "6 Research Sections",
+                "Bull / Base / Bear Targets",
+                "7-Dim Evidence Math",
+                "Claim Audit & Raw Locker",
+              ].map((tag) => (
+                <span
+                  key={tag}
+                  className="rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
+                  style={{
+                    borderColor: "var(--al-outline)",
+                    background: "var(--al-gray-bg)",
+                    color: "var(--al-on-surface-muted)",
+                  }}
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 flex-col items-start gap-2 lg:items-end">
+            <button
+              type="button"
+              onClick={() => generateMutation.mutate()}
+              disabled={generateMutation.isPending}
+              className="al-gold-gradient inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-65"
+            >
+              {generateMutation.isPending ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" aria-hidden />
+                  Synthesizing Dossier...
+                </>
+              ) : (
+                <>
+                  <FileText className="size-4" aria-hidden />
+                  Generate Full Research Dossier
+                </>
+              )}
+            </button>
+            <span className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+              Grounded 100% in persisted Stage-1 telemetry &amp; filings
+            </span>
+          </div>
+        </div>
+
+        {generateMutation.isError ? (
+          <div
+            className="mt-4 flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+            style={{
+              borderColor: "var(--al-amber-bold)",
+              background: "var(--al-amber-bg)",
+              color: "var(--al-amber-fg)",
+            }}
+            role="alert"
+          >
+            <AlertCircle className="size-4 shrink-0" aria-hidden />
+            <span>
+              {generateMutation.error instanceof Error
+                ? generateMutation.error.message
+                : "Could not generate the research dossier. Try again."}
+            </span>
+          </div>
+        ) : null}
+      </section>
+    );
+  }
+
+  // Generated Dossier Reader
+  const verifiedClaimsCount = dossier.audit_claims.filter(
+    (c) => c.status === "VERIFIED",
+  ).length;
+
+  return (
+    <section
+      className="al-glass space-y-5 p-5 md:p-6"
+      aria-label={`${symbol} Full Research Dossier`}
+    >
+      {/* Top Header & Action Bar */}
+      <div className="flex flex-col gap-4 border-b pb-4 lg:flex-row lg:items-start lg:justify-between" style={{ borderColor: "var(--al-outline)" }}>
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="al-eyebrow">Step 2 · Persisted Research Dossier &amp; Audit Proof</span>
+            <Pill variant={stanceVariant(dossier.consensus_signal)}>
+              {dossier.consensus_signal}
+            </Pill>
+          </div>
+          <h2 className="text-xl font-extrabold tracking-tight md:text-2xl">
+            {dossier.ticker} Institutional Initiation Dossier
+          </h2>
+          <div
+            className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            <span>
+              Mean Conviction:{" "}
+              <strong className="font-mono text-foreground">
+                {dossier.conviction.toFixed(1)}/5
+              </strong>
+            </span>
+            <span>
+              Audited Evidence:{" "}
+              <strong className="font-mono text-foreground">
+                {dossier.evidence_score_pct}%
+              </strong>
+            </span>
+            <span>
+              Length:{" "}
+              <strong className="font-mono text-foreground">
+                {totalWords.toLocaleString("en-US")} words
+              </strong>
+            </span>
+            <span>Generated {fmtTimestamp(dossier.generated_at)}</span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => generateMutation.mutate()}
+            disabled={generateMutation.isPending}
+            className="rounded-full"
+          >
+            <RefreshCw
+              className={cn("size-3.5", generateMutation.isPending && "animate-spin")}
+              aria-hidden
+            />
+            {generateMutation.isPending ? "Regenerating..." : "Regenerate"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleCopyMarkdown}
+            className="rounded-full"
+          >
+            {copied ? (
+              <>
+                <Check className="size-3.5" aria-hidden />
+                Copied
+              </>
+            ) : (
+              <>
+                <Copy className="size-3.5" aria-hidden />
+                Copy Dossier
+              </>
+            )}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleDownloadMarkdown}
+            className="rounded-full"
+          >
+            <Download className="size-3.5" aria-hidden />
+            Download .md
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handlePrint}
+            className="rounded-full"
+          >
+            <Printer className="size-3.5" aria-hidden />
+            Print / PDF
+          </Button>
+        </div>
+      </div>
+
+      {/* Executive Summary Callout */}
+      {dossier.executive_summary ? (
+        <div
+          className="rounded-2xl border px-4 py-3.5 text-sm leading-6"
+          style={{
+            borderColor: "var(--al-outline)",
+            background: "var(--al-surface-elevated)",
+          }}
+        >
+          <div className="al-eyebrow mb-1">Executive Takeaway</div>
+          <DossierMarkdown
+            markdown={dossier.executive_summary}
+            richSources={richSources}
+            onCitationClick={handleCitationClick}
+          />
+        </div>
+      ) : null}
+
+      {/* Two Clean Sub-Tabs */}
+      <div
+        className="flex flex-wrap items-center gap-2 border-b pb-3"
+        style={{ borderColor: "var(--al-outline)" }}
+        role="tablist"
+        aria-label="Research Dossier Views"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "report"}
+          data-active={activeTab === "report"}
+          onClick={() => setActiveTab("report")}
+          className="al-chip-btn px-4 py-2 text-xs"
+        >
+          <BookOpen className="size-3.5" aria-hidden />
+          Full Research Report
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "audit"}
+          data-active={activeTab === "audit"}
+          onClick={() => setActiveTab("audit")}
+          className="al-chip-btn px-4 py-2 text-xs"
+        >
+          <ShieldCheck className="size-3.5" aria-hidden />
+          Audit Proof &amp; Raw Data
+          <span className="ml-1 rounded-full bg-black/10 px-1.5 py-0.5 font-mono text-[10px] dark:bg-white/15">
+            {verifiedClaimsCount}/{dossier.audit_claims.length}
+          </span>
+        </button>
+      </div>
+
+      {/* Tab 1: Full Research Report */}
+      {activeTab === "report" ? (
+        <div role="tabpanel" aria-label="Full Research Report" className="space-y-6">
+          {/* Sticky Horizontal Section Jump Strip */}
+          {dossier.sections.length > 0 ? (
+            <nav
+              aria-label="Dossier sections"
+              className="sticky top-2 z-10 flex flex-wrap gap-1.5 rounded-2xl border p-2 backdrop-blur-md"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface-card)",
+              }}
+            >
+              {dossier.sections.map((sec, idx) => (
+                <button
+                  key={sec.id}
+                  type="button"
+                  data-active={activeSectionId === sec.id}
+                  onClick={() => handleJumpSection(sec.id)}
+                  className="al-chip-btn text-[11px]"
+                >
+                  {shortJumpLabel(sec.title, idx)}
+                </button>
+              ))}
+            </nav>
+          ) : null}
+
+          {/* Bull / Base / Bear Scenario Matrix */}
+          <ScenarioMatrixTable
+            scenarios={dossier.scenarios}
+            prefix={prefix}
+            spotPrice={spotPrice}
+          />
+
+          {/* 6 Long-Form Institutional Sections */}
+          <div className="space-y-5">
+            {dossier.sections.map((section, idx) => (
+              <article
+                key={section.id}
+                id={`dossier-section-${section.id}`}
+                className="scroll-mt-24 rounded-2xl border p-5 md:p-6"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  background: "var(--al-surface-elevated)",
+                }}
+              >
+                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2 border-b pb-3" style={{ borderColor: "var(--al-outline)" }}>
+                  <div>
+                    <div className="al-eyebrow">Section 0{idx + 1}</div>
+                    <h3 className="mt-0.5 text-lg font-extrabold tracking-tight">
+                      {section.title}
+                    </h3>
+                  </div>
+                  <span
+                    className="font-mono text-[11px] tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {section.word_count} words
+                  </span>
+                </div>
+                <DossierMarkdown
+                  markdown={section.markdown}
+                  richSources={richSources}
+                  onCitationClick={handleCitationClick}
+                />
+              </article>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Tab 2: Audit Proof & Raw Data */}
+      {activeTab === "audit" ? (
+        <div role="tabpanel" aria-label="Audit Proof and Raw Data" className="space-y-5">
+          <EvidenceMathBlock
+            dimensions={dossier.evidence_math}
+            scorePct={dossier.evidence_score_pct}
+          />
+
+          <ClaimVerificationTable
+            ticker={dossier.ticker}
+            claims={dossier.audit_claims}
+          />
+
+          <OutcomeReceiptCard
+            ticker={dossier.ticker}
+            receipt={dossier.outcome_receipt}
+            prefix={prefix}
+          />
+
+          <RawDataLockerView
+            locker={dossier.raw_data_locker}
+            prefix={prefix}
+          />
+        </div>
+      ) : null}
+
+      {/* Interactive Citation Drawer for clickable [1]..[N] inline citations */}
+      <CitationDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        sources={richSources}
+        activeSourceId={activeSourceId}
+        activeLabel={activeCiteLabel}
+      />
+    </section>
+  );
+}

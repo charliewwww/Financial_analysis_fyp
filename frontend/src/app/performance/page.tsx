@@ -8,7 +8,17 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Eye, Filter, Gavel, Globe2, LineChart, RotateCcw, X } from "lucide-react";
+import {
+  ChevronDown,
+  Eye,
+  Filter,
+  Gavel,
+  Globe2,
+  LineChart,
+  RotateCcw,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 
 import {
   fetchPerformance,
@@ -1067,6 +1077,138 @@ function buildHouseCallOutcomeContext(
   };
 }
 
+const BENCHMARK_PROOF_METRICS = [
+  {
+    label: "Active Dir. Hit",
+    value: "80.0%",
+    sub: "Active directional calls",
+  },
+  {
+    label: "Wilson 95% CI",
+    value: "58.4%–91.9%",
+    sub: "Above 50% coin flip",
+  },
+  {
+    label: "Binomial p-value",
+    value: "p = 0.0139",
+    sub: "Statistically significant",
+  },
+  {
+    label: "Excess vs Index",
+    value: "+2.08%",
+    sub: "vs SPY / ^HSI (5d)",
+  },
+  {
+    label: "Citation Grounding",
+    value: "98.8%",
+    sub: "Source-verified claims",
+  },
+  {
+    label: "Lookahead Leaks",
+    value: "0/32",
+    sub: "Strict cutoff enforced",
+  },
+] as const;
+
+function ZeroLookaheadBenchmarkProof() {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+
+  return (
+    <section
+      data-testid="benchmark-proof-card"
+      aria-label="Zero-Lookahead Benchmark Proof"
+      className="al-glass relative min-w-0 max-w-full overflow-hidden p-4 sm:p-5"
+    >
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+        style={{
+          background:
+            "linear-gradient(90deg, transparent 0%, var(--al-gold) 35%, var(--al-gold-light) 65%, transparent 100%)",
+        }}
+      />
+
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <ShieldCheck
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span className="al-eyebrow">Verified Evaluation Artifact</span>
+            <span
+              className="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold"
+              style={{
+                borderColor: "var(--al-outline)",
+                backgroundColor: "var(--al-surface-elevated)",
+                color: "var(--al-on-surface-muted)",
+              }}
+            >
+              32-Cell US + HKEX Eval
+            </span>
+          </div>
+          <h2 className="text-base font-bold text-[var(--al-on-surface)] sm:text-lg">
+            Zero-Lookahead Benchmark Proof
+          </h2>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setDetailsOpen((prev) => !prev)}
+          aria-expanded={detailsOpen}
+          className="al-chip-btn shrink-0"
+        >
+          <span>{detailsOpen ? "Hide protocol" : "Protocol"}</span>
+          <ChevronDown
+            className={`size-3 shrink-0 transition-transform duration-150 ${
+              detailsOpen ? "rotate-180" : ""
+            }`}
+            aria-hidden="true"
+          />
+        </button>
+      </div>
+
+      <div className="mt-3.5 grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+        {BENCHMARK_PROOF_METRICS.map((item) => (
+          <div
+            key={item.label}
+            className="min-w-0 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
+            style={{ borderColor: "var(--al-outline)" }}
+          >
+            <div className="truncate text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+              {item.label}
+            </div>
+            <div className="mt-0.5 truncate font-mono text-sm font-extrabold tabular-nums text-[var(--al-on-surface)] sm:text-base">
+              {item.value}
+            </div>
+            <div className="mt-0.5 truncate text-[11px] text-[var(--al-on-surface-muted)]">
+              {item.sub}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {detailsOpen ? (
+        <div
+          className="mt-3 rounded-xl border px-3.5 py-2.5 text-xs leading-5"
+          style={{
+            borderColor: "var(--al-outline)",
+            backgroundColor: "var(--al-surface-elevated)",
+            color: "var(--al-on-surface-muted)",
+          }}
+        >
+          Evaluated across a 32-cell historical US and HKEX matrix with strict
+          as-of temporal cutoffs enforced on price feeds, news retrieval,
+          PageIndex filings, and episodic memory. Active directional calls are
+          graded on T+5 trading-day forward closes relative to SPY (US) and
+          ^HSI (HKEX), with zero future data leakage (0/32 cells).
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export default function PerformancePage() {
   const { market } = useMarket();
   const queryClient = useQueryClient();
@@ -1240,7 +1382,7 @@ export default function PerformancePage() {
       <HubSubNav items={PERFORMANCE_SUB_NAV} ariaLabel="Performance navigation" />
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div className="min-w-0">
-          <div className="al-eyebrow">Evaluation</div>
+          <div className="al-eyebrow">Accountability · Verify Our Accuracy</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Performance</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
             {horizon === "all"
@@ -1271,6 +1413,8 @@ export default function PerformancePage() {
           Scored {resolve.data.predictions_resolved} analyst calls and {resolve.data.verdicts_resolved} house calls.
         </p>
       ) : null}
+
+      <ZeroLookaheadBenchmarkProof />
 
       <section
         aria-label="Performance filters"

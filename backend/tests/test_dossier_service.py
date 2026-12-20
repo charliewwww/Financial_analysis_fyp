@@ -1,0 +1,515 @@
+"""
+Tests for Stage-2 Full Research Dossier & Audit Proof Ledger:
+  - Read-only GET /api/v1/signals/dossier/{ticker} returns 200 {exists: false, dossier: null} before Stage 2
+  - POST /api/v1/signals/dossier/{ticker} returns 404 when no Stage-1 cards exist
+  - POST /api/v1/signals/dossier/{ticker} synthesizes & persists 6-section institutional report
+    (>= 800 words, 3 Bull/Base/Bear scenarios, verified audit_claims, 7-dimension evidence_math,
+     raw_data_locker, and resolved 5d outcome_receipt)
+  - Subsequent GET /api/v1/signals/dossier/{ticker} returns persisted dossier read-only (zero DB mutation)
+  - HKEX (.HK) currency/benchmark handling, user-scope isolation, and DeepSeek block guardrail
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import httpx
+import pytest
+import pytest_asyncio
+from sqlalchemy import func, insert, select, text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.core.auth import get_current_user
+from app.db.engine import get_db
+from app.db.repositories import agents as agent_repo
+from app.db.repositories import chief_verdicts as verdict_repo
+from app.db.repositories import signals as signal_repo
+from app.db.tables import predictions, ticker_dossiers
+
+TEST_USER = "alice@example.com"
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _ensure_ticker_dossiers_table(db: AsyncConnection) -> None:
+    """Create ticker_dossiers in the in-memory test DB without modifying conftest.py."""
+    await db.execute(
+        text(
+            """
+            CREATE TABLE IF NOT EXISTS ticker_dossiers (
+                id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                ticker             TEXT NOT NULL,
+                user_email         TEXT,
+                consensus_signal   TEXT NOT NULL,
+                conviction         REAL NOT NULL,
+                evidence_score_pct INTEGER NOT NULL,
+                executive_summary  TEXT NOT NULL,
+                full_markdown      TEXT NOT NULL,
+                sections           TEXT NOT NULL,
+                scenarios          TEXT NOT NULL,
+                audit_claims       TEXT NOT NULL,
+                evidence_math      TEXT NOT NULL,
+                raw_data_locker    TEXT NOT NULL,
+                outcome_receipt    TEXT,
+                sources            TEXT NOT NULL,
+                source_card_ids    TEXT NOT NULL,
+                model_used         TEXT NOT NULL,
+                generated_at       TEXT NOT NULL
+            )
+            """
+        )
+    )
+
+
+def _make_app_client(
+    db: AsyncConnection,
+    *,
+    user_email: str = TEST_USER,
+) -> httpx.AsyncClient:
+    from app.main import app
+
+    async def _override_db():
+        yield db
+
+    async def _override_user():
+        return user_email
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_current_user] = _override_user
+    transport = httpx.ASGITransport(app=app)
+    return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+
+async def _dossier_row_count(db: AsyncConnection) -> int:
+    result = await db.execute(select(func.count()).select_from(ticker_dossiers))
+    return int(result.scalar_one())
+
+
+async def _seed_nvda_stage1_board(
+    db: AsyncConnection,
+    *,
+    user_email: str = TEST_USER,
+) -> list[int]:
+    """Seed all 4 built-in specialist desks, House Verdict, and resolved 5d prediction for NVDA."""
+    await agent_repo.ensure_builtin_agents(db)
+    agents = await agent_repo.list_agents(db)
+    by_name = {a.name: a.id for a in agents}
+
+    price_snapshot = [
+        {
+            "ticker": "NVDA",
+            "price": 196.40,
+            "pe_ratio": 31.4,
+            "market_cap": 4.82e12,
+            "change_1w_pct": -2.4,
+            "currency": "USD",
+        }
+    ]
+    tech_snapshot = [
+        {
+            "ticker": "NVDA",
+            "current_price": 196.40,
+            "sma_20": 194.83,
+            "sma_50": 192.10,
+            "support_level": 186.34,
+            "resistance_level": 207.20,
+            "rsi_14": 54.2,
+            "macd_signal": "bullish_turn",
+            "trend": "uptrend",
+        }
+    ]
+    sources = [
+        {
+            "id": "src-nvda-filing",
+            "url": "https://www.sec.gov/edgar/browse/?ticker=NVDA",
+            "title": "NVDA Form 10-Q (SEC EDGAR)",
+            "domain": "sec.gov",
+            "source_type": "sec_filing",
+            "section_path": "Part I > Item 2 — MD&A > Data Center Segment",
+            "page_number": 14,
+            "quote": "Data Center revenue expanded on Blackwell rack ramp while consolidated gross margins held above 70%.",
+            "summary": "Primary SEC filing disclosure confirming gross margin resilience.",
+            "retrieval_method": "page_index",
+            "published": "2026-06-05",
+            "verified": True,
+        },
+        {
+            "id": "src-nvda-market",
+            "url": "https://finance.yahoo.com/quote/NVDA",
+            "title": "NVDA Market & Institutional Flow Update",
+            "domain": "finance.yahoo.com",
+            "source_type": "web_news",
+            "quote": "NVDA trading at $196.40 vs 50-day SMA $192.10 with RSI(14) at 54.2.",
+            "summary": "Live market and technical telemetry snapshot.",
+            "retrieval_method": "hybrid_rrf",
+            "published": "2026-06-11",
+            "verified": True,
+        },
+        {
+            "id": "src-nvda-macro",
+            "url": "https://fred.stlouisfed.org/series/DGS10",
+            "title": "FRED 10-Year Treasury Yield (DGS10) & SPY Benchmark",
+            "domain": "fred.stlouisfed.org",
+            "source_type": "fred_macro",
+            "quote": "Benchmark SPY 5d move +1.15%; elevated 10Y yields keep growth multiples disciplined.",
+            "summary": "Macro discount-rate anchor.",
+            "retrieval_method": "live_snapshot",
+            "published": "2026-06-11",
+            "verified": True,
+        },
+        {
+            "id": "src-nvda-memory",
+            "url": "",
+            "title": "Prior Supply Chain Analyst Episode — NVDA",
+            "domain": "agent_memory",
+            "source_type": "episodic_memory",
+            "quote": "Zero-lookahead recall requires explicit stop discipline below 50-day SMA ($192.10).",
+            "summary": "Point-in-time episodic memory recalled strictly prior to cutoff.",
+            "retrieval_method": "episodic_memory",
+            "published": "2026-05-28",
+            "verified": True,
+        },
+    ]
+    numerical_claims = [
+        {"claim": "NVDA spot price $196.40 vs 50-day SMA $192.10", "verified": True, "source": "Yahoo Finance OHLCV"},
+        {"claim": "RSI(14) reading at 54.2", "verified": True, "source": "Technical Snapshot"},
+        {"claim": "Trailing P/E multiple 31.4x", "verified": True, "source": "SEC 10-Q / Market Fundamentals"},
+        {"claim": "Data-center gross margins above 70%", "verified": True, "source": "SEC NVDA 10-Q"},
+    ]
+
+    specs = [
+        (
+            "Supply Chain Analyst",
+            "BULLISH",
+            5,
+            "TSMC CoWoS-L wafer allocation checks confirm sustained hyperscaler GPU demand.",
+            "Hyperscaler capex revisions up 14% YoY [SOURCE: Yahoo Finance].",
+            "Break below 50-day SMA ($192.10) on expanding volume.",
+            0.93,
+            {"news_coverage": 2.4, "price_data": 2.0, "technicals": 1.0, "filings": 0.5, "macro_data": 0.9, "source_diversity": 0.9, "validation": 1.6},
+            [{"ticker": "TSM", "direction": "▲", "reason": "CoWoS-L advanced packaging expansion drives wafer utilization."}],
+        ),
+        (
+            "Momentum Analyst",
+            "BULLISH",
+            4,
+            "Reclaimed 20-day moving average with constructive MACD turn and neutral RSI (54.2).",
+            "Institutional accumulation following post-pullback base.",
+            "Close below $190.00 invalidates short-term breakout.",
+            0.91,
+            {"news_coverage": 2.2, "price_data": 2.0, "technicals": 1.0, "filings": 0.5, "macro_data": 0.8, "source_diversity": 0.9, "validation": 1.7},
+            [],
+        ),
+        (
+            "Value Analyst",
+            "NEUTRAL",
+            3,
+            "31.4x trailing P/E prices in robust growth; margin of safety is modest near-term.",
+            "Gross margins remain resilient above 70%.",
+            "Data-center gross margin compression below 68%.",
+            0.92,
+            {"news_coverage": 2.3, "price_data": 2.0, "technicals": 1.0, "filings": 0.5, "macro_data": 0.9, "source_diversity": 0.9, "validation": 1.6},
+            [],
+        ),
+        (
+            "Risk Analyst",
+            "BEARISH",
+            3,
+            "Export-control headlines and top-4 cloud customer concentration cap upside asymmetry.",
+            "Elevated 10Y Treasury yields tighten growth multiples.",
+            "Clarity on next-gen export licensing rules.",
+            0.90,
+            {"news_coverage": 2.3, "price_data": 2.0, "technicals": 1.0, "filings": 0.5, "macro_data": 0.9, "source_diversity": 0.8, "validation": 1.5},
+            [],
+        ),
+    ]
+
+    card_ids: list[int] = []
+    for idx, (name, sig, conv, one_line, cat, risk, conf, breakdown, ripple) in enumerate(specs):
+        card_id = await signal_repo.create_signal_card(
+            db,
+            ticker="NVDA",
+            run_id=f"run-dossier-nvda-{idx}",
+            agent_id=by_name[name],
+            signal=sig,  # type: ignore[arg-type]
+            conviction=conv,
+            one_line=one_line,
+            key_catalyst=cat,
+            key_risk=risk,
+            confidence=conf,
+            signal_type="FUNDAMENTAL_SHIFT",
+            validation_score="PASSED",
+            numerical_claims=numerical_claims,
+            sources=sources,
+            supply_chain_impact=ripple,
+            raw_pipeline_state={
+                "analysis_text": f"## THESIS\n{one_line} [1]\n\n## KEY CATALYST\n{cat} [2]\n\n## RISKS\n{risk} [3]",
+                "prices": price_snapshot,
+                "technicals": tech_snapshot,
+                "confidence_breakdown": breakdown,
+                "horizons": {
+                    "short": {"stance": "BUY" if sig == "BULLISH" else ("AVOID" if sig == "BEARISH" else "HOLD"), "conviction": conv, "why": one_line, "invalidated_if": risk},
+                    "medium": {"stance": "BUY" if sig != "BEARISH" else "HOLD", "conviction": conv, "why": f"1-3m execution follows {cat}", "invalidated_if": risk},
+                    "long": {"stance": "BUY" if sig != "BEARISH" else "HOLD", "conviction": conv, "why": "6-12m CUDA lock-in and sovereign AI expansion compound FCF.", "invalidated_if": risk},
+                },
+                "conviction_stated": True,
+            },
+            user_email=user_email,
+        )
+        card_ids.append(card_id)
+
+    await verdict_repo.create(
+        db,
+        {
+            "ticker": "NVDA",
+            "user_email": user_email,
+            "action": "BUY",
+            "conviction": 4,
+            "deciding_reason": "Hyperscaler CoWoS allocation and 70%+ margins outweigh bounded export noise.",
+            "summary": "Constructive 4-desk house stance leaning BUY across short and medium horizons.",
+            "agreement": "mixed",
+            "dissent": "Risk Analyst highlights export licensing and customer concentration.",
+            "risk_assessment": "Invalidated on weekly close below $190.00.",
+            "analyst_count": 4,
+            "analyst_snapshot": [
+                {"agent_name": s[0], "signal": s[1], "conviction": s[2]} for s in specs
+            ],
+            "price_at_verdict": 196.40,
+            "horizon_days": 5,
+            "horizons": {
+                "short": {"stance": "BUY", "conviction": 4, "why": "Near-term CoWoS demand momentum.", "invalidated_if": "Break below $190.00"},
+                "medium": {"stance": "BUY", "conviction": 4, "why": "Blackwell shipments scale gross profit dollars.", "invalidated_if": "Gross margins slip under 68%"},
+                "long": {"stance": "BUY", "conviction": 4, "why": "Full-stack ecosystem compounds FCF.", "invalidated_if": "Hyperscaler capex digestion"},
+            },
+        },
+    )
+
+    checked_at = datetime.now(timezone.utc) - timedelta(days=1)
+    await db.execute(
+        insert(predictions).values(
+            signal_card_id=card_ids[0],
+            ticker="NVDA",
+            price_at_report=196.40,
+            price_1w_later=204.85,
+            actual_change_1w=4.30,
+            checked_at=checked_at,
+            prediction_correct=True,
+            ai_direction="BULLISH",
+            horizon_days=5,
+            benchmark_ticker="SPY",
+            benchmark_return_5d=1.15,
+            excess_return_5d=3.15,
+            resolution_status="resolved",
+            user_email=user_email,
+        )
+    )
+    return card_ids
+
+
+@pytest.mark.asyncio
+async def test_dossier_two_stage_lifecycle_and_readonly_get(db: AsyncConnection) -> None:
+    """
+    Verify complete Stage-2 lifecycle:
+      1. GET /signals/dossier/NVDA before Stage 2 returns 200 {exists: false, dossier: null} (0 DB rows).
+      2. POST /signals/dossier/UNKNOWN returns 404 when Stage 1 has not run.
+      3. POST /signals/dossier/NVDA builds & persists full 6-section report + Audit Proof Ledger.
+      4. Subsequent GET /signals/dossier/NVDA returns persisted dossier read-only without mutating DB.
+    """
+    from app.main import app
+
+    card_ids = await _seed_nvda_stage1_board(db)
+    assert await _dossier_row_count(db) == 0
+
+    try:
+        async with _make_app_client(db) as client:
+            # 1. Pre-generation GET returns 200 OK with exists=False (zero 404 console noise!)
+            pre_resp = await client.get("/api/v1/signals/dossier/NVDA")
+            assert pre_resp.status_code == 200
+            assert pre_resp.json() == {"exists": False, "dossier": None}
+            assert await _dossier_row_count(db) == 0
+
+            # 2. POST without Stage-1 cards returns 404
+            missing_resp = await client.post("/api/v1/signals/dossier/UNKNOWN")
+            assert missing_resp.status_code == 404
+
+            # 3. POST triggers Stage-2 deterministic synthesis (must NEVER call DeepSeek/LLM by default)
+            with patch("agents.llm_client.call_llm_fast") as llm_mock:
+                post_resp = await client.post("/api/v1/signals/dossier/nvda")
+                llm_mock.assert_not_called()
+
+            assert post_resp.status_code == 200
+            dossier = post_resp.json()
+            assert await _dossier_row_count(db) == 1
+
+            # Verify core metadata
+            assert dossier["ticker"] == "NVDA"
+            assert dossier["consensus_signal"] == "BULLISH"
+            assert dossier["conviction"] == pytest.approx(3.75)
+            assert dossier["model_used"] == "deterministic-stage2-synthesis"
+            assert set(dossier["source_card_ids"]) == set(card_ids)
+            assert dossier["generated_at"].endswith("Z")
+
+            # Verify 6 deep sections & total prose word count >= 800
+            sections = dossier["sections"]
+            assert len(sections) == 6
+            expected_titles = [
+                "Executive Summary & Investment Thesis",
+                "Business Model & Supply-Chain Deep Dive",
+                "Financial Quality & Valuation Bridge",
+                "Bull / Base / Bear Scenario Framework",
+                "Technical Regime, Positioning & Entry Geometry",
+                "Pre-Mortem, Adversarial Risks & Catalyst Watchlist",
+            ]
+            assert [s["title"] for s in sections] == expected_titles
+            total_words = sum(s["word_count"] for s in sections)
+            assert total_words >= 800, f"Expected >= 800 words, got {total_words}"
+            # Verify inline clickable citations map to real sources
+            assert "[1]" in dossier["full_markdown"]
+            assert len(dossier["sources"]) == 4
+
+            # Verify 3 Bull/Base/Bear scenarios anchored to real levels
+            scenarios = dossier["scenarios"]
+            assert [sc["case"] for sc in scenarios] == ["Bull", "Base", "Bear"]
+            assert sum(sc["probability_pct"] for sc in scenarios) == 100
+            bull, base, bear = scenarios
+            assert bull["target_price"] > base["target_price"] > bear["target_price"]
+            assert bull["expected_return_pct"] > 0
+            assert bear["expected_return_pct"] < 0
+            assert bull["trigger"] and bull["invalidation"]
+
+            # Verify deterministic Audit Claims table
+            audit_claims = dossier["audit_claims"]
+            assert len(audit_claims) >= 7
+            claim_labels = [c["claim"] for c in audit_claims]
+            assert "NVDA Spot Price" in claim_labels
+            assert "NVDA 50-day SMA" in claim_labels
+            assert "NVDA RSI(14)" in claim_labels
+            assert "NVDA Trailing P/E" in claim_labels
+            assert all(c["status"] == "VERIFIED" for c in audit_claims)
+
+            # Verify exact 7-dimension Evidence Math matching workflows/nodes.py
+            math_dims = dossier["evidence_math"]
+            assert len(math_dims) == 7
+            expected_max = {
+                "news_coverage": 2.5,
+                "price_data": 2.0,
+                "technicals": 1.0,
+                "filings": 0.5,
+                "macro_data": 1.0,
+                "source_diversity": 1.0,
+                "validation": 2.0,
+            }
+            assert {d["key"]: d["max"] for d in math_dims} == expected_max
+            sum_earned = sum(d["earned"] for d in math_dims)
+            assert dossier["evidence_score_pct"] == int(round((sum_earned / 10.0) * 100))
+
+            # Verify Raw Data Locker
+            locker = dossier["raw_data_locker"]
+            assert len(locker["prices"]) == 1
+            assert locker["prices"][0]["price"] == pytest.approx(196.40)
+            assert len(locker["technicals"]) == 1
+            assert locker["technicals"][0]["sma_50"] == pytest.approx(192.10)
+            assert len(locker["filings"]) == 1
+            assert len(locker["news_macro"]) == 3
+            assert len(locker["specialist_cards"]) == 4
+
+            # Verify honest 5-day Outcome Receipt
+            receipt = dossier["outcome_receipt"]
+            assert receipt is not None
+            assert receipt["entry_price"] == pytest.approx(196.40)
+            assert receipt["exit_price"] == pytest.approx(204.85)
+            assert receipt["actual_change_pct"] == pytest.approx(4.30)
+            assert receipt["benchmark_ticker"] == "SPY"
+            assert receipt["benchmark_change_pct"] == pytest.approx(1.15)
+            assert receipt["excess_return_pct"] == pytest.approx(3.15)
+            assert receipt["correct"] is True
+            assert receipt["horizon_days"] == 5
+            assert receipt["zero_lookahead_cutoff"]
+
+            # 4. Subsequent GET returns persisted dossier read-only (ZERO DB mutation)
+            post_get = await client.get("/api/v1/signals/dossier/NVDA")
+            assert post_get.status_code == 200
+            envelope = post_get.json()
+            assert envelope["exists"] is True
+            assert envelope["dossier"]["id"] == dossier["id"]
+            assert envelope["dossier"]["full_markdown"] == dossier["full_markdown"]
+            assert await _dossier_row_count(db) == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_dossier_hkex_currency_user_isolation_and_deepseek_block(
+    db: AsyncConnection,
+) -> None:
+    """HK tickers format in HK$, user scope isolates dossiers, and DeepSeek headers are blocked."""
+    from app.main import app
+
+    await agent_repo.ensure_builtin_agents(db)
+    agents = await agent_repo.list_agents(db)
+    agent_id = agents[0].id
+
+    await signal_repo.create_signal_card(
+        db,
+        ticker="0700.HK",
+        agent_id=agent_id,
+        signal="BULLISH",
+        conviction=4,
+        one_line="Tencent gaming and WeChat Video Account ads drive high-margin mix.",
+        key_catalyst="Ongoing HK$100B+ buyback program shrinks share count.",
+        key_risk="Close below HK$372.00 breaks intermediate support.",
+        confidence=0.88,
+        validation_score="PASSED",
+        numerical_claims=[
+            {"claim": "0700.HK spot price HK$388.40 vs 50-day SMA HK$374.20", "verified": True, "source": "Yahoo Finance OHLCV"},
+        ],
+        sources=[
+            {
+                "id": "src-0700-hkex",
+                "url": "https://www1.hkexnews.hk/search/titlesearch.xhtml?stock=0700",
+                "title": "0700.HK Interim Results Filing (HKEX)",
+                "domain": "hkexnews.hk",
+                "source_type": "sec_filing",
+                "section_path": "Management Discussion & Analysis > Core Segment Revenue",
+                "page_number": 8,
+                "quote": "Domestic and international gaming billings re-accelerated alongside HK$100B+ share buybacks.",
+                "retrieval_method": "page_index",
+                "verified": True,
+            }
+        ],
+        raw_pipeline_state={
+            "prices": [{"ticker": "0700.HK", "price": 388.40, "pe_ratio": 17.6, "market_cap": 3.61e12, "currency": "HKD"}],
+            "technicals": [{"ticker": "0700.HK", "current_price": 388.40, "sma_20": 385.29, "sma_50": 374.20, "support_level": 362.97, "resistance_level": 409.76, "rsi_14": 56.8}],
+        },
+        user_email=TEST_USER,
+    )
+
+    try:
+        async with _make_app_client(db, user_email=TEST_USER) as alice_client:
+            # Passing a DeepSeek model header must NEVER invoke LLM
+            with patch("agents.llm_client.call_llm_fast") as llm_mock:
+                resp = await alice_client.post(
+                    "/api/v1/signals/dossier/0700.HK",
+                    headers={
+                        "X-LLM-API-Key": "sk-fake",
+                        "X-LLM-Model": "deepseek-reasoner",
+                    },
+                )
+                llm_mock.assert_not_called()
+
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["ticker"] == "0700.HK"
+            assert data["model_used"] == "deterministic-stage2-synthesis"
+            assert "HK$388.40" in data["full_markdown"]
+            assert data["outcome_receipt"] is None  # Honest: no resolved prediction seeded
+            assert len(re.findall(r"\b\w+\b", data["full_markdown"])) >= 800
+
+        # Bob must not see Alice's user-scoped dossier
+        async with _make_app_client(db, user_email="bob@example.com") as bob_client:
+            bob_resp = await bob_client.get("/api/v1/signals/dossier/0700.HK")
+            assert bob_resp.status_code == 200
+            assert bob_resp.json() == {"exists": False, "dossier": None}
+    finally:
+        app.dependency_overrides.clear()

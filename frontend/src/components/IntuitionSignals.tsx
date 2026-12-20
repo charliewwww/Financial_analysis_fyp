@@ -160,8 +160,8 @@ function signalPalette(signal: IntuitionSignal): {
     };
   }
   return {
-    accent: "var(--al-amber-bold)",
-    fg: "var(--al-amber-fg)",
+    accent: "var(--al-neutral)",
+    fg: "var(--al-on-surface-muted)",
     glowClass: "al-signal-glow-gold",
   };
 }
@@ -247,15 +247,15 @@ export function SignalCompassGauge({
           d={describeArc(-86, -31)}
           fill="none"
           stroke="var(--al-bearish)"
-          strokeOpacity={0.26}
+          strokeOpacity={0.18}
           strokeWidth={10}
           strokeLinecap="round"
         />
         <path
           d={describeArc(-25, 25)}
           fill="none"
-          stroke="var(--al-amber-bold)"
-          strokeOpacity={0.26}
+          stroke="var(--al-neutral)"
+          strokeOpacity={0.22}
           strokeWidth={10}
           strokeLinecap="round"
         />
@@ -263,7 +263,7 @@ export function SignalCompassGauge({
           d={describeArc(31, 86)}
           fill="none"
           stroke="var(--al-bullish)"
-          strokeOpacity={0.26}
+          strokeOpacity={0.18}
           strokeWidth={10}
           strokeLinecap="round"
         />
@@ -468,7 +468,7 @@ export function ReadinessGateStrip({ items, className }: ReadinessGateStripProps
   const allPassed = passedCount === total;
 
   const progressColor = allPassed
-    ? "var(--al-bullish)"
+    ? "var(--al-gold)"
     : passedCount > 0
       ? "var(--al-amber-bold)"
       : "var(--al-bearish)";
@@ -490,7 +490,7 @@ export function ReadinessGateStrip({ items, className }: ReadinessGateStripProps
           </span>
           <span
             className="tabular-nums font-mono text-[11px] font-bold"
-            style={{ color: progressColor }}
+            style={{ color: allPassed ? "var(--al-on-surface-muted)" : progressColor }}
           >
             {pct}%
           </span>
@@ -510,7 +510,7 @@ export function ReadinessGateStrip({ items, className }: ReadinessGateStripProps
         </div>
       </div>
 
-      {/* Deterministic trust gate chips */}
+      {/* Deterministic trust gate chips — calm neutral slate for passed, soft warm-amber for unmet/blocking */}
       <div className="flex flex-wrap gap-1.5">
         {items.map((item) => (
           <span
@@ -519,26 +519,25 @@ export function ReadinessGateStrip({ items, className }: ReadinessGateStripProps
             data-gate-passed={item.passed ? "true" : "false"}
             className={cn(
               "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors",
+              item.passed
+                ? "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]"
+                : undefined,
               item.detail ? "cursor-help" : undefined,
             )}
             style={
               item.passed
-                ? {
-                    backgroundColor: "var(--al-green-bg)",
-                    color: "var(--al-green-fg)",
-                    borderColor: "color-mix(in srgb, var(--al-bullish) 28%, transparent)",
-                  }
+                ? undefined
                 : {
                     backgroundColor: "var(--al-amber-bg)",
                     color: "var(--al-amber-fg)",
-                    borderColor: "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
+                    borderColor: "color-mix(in srgb, var(--al-amber-bold) 28%, transparent)",
                   }
             }
           >
             {item.passed ? (
               <CheckCircle2
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-bullish)" }}
+                className="size-3.5 shrink-0 opacity-75"
+                style={{ color: "var(--al-on-surface-muted)" }}
                 aria-hidden="true"
               />
             ) : (
@@ -586,14 +585,17 @@ export function CatalystRiskBalance({
       >
         <span
           aria-hidden="true"
-          className="absolute inset-x-0 top-0 h-[2px]"
-          style={{ backgroundColor: "var(--al-bullish)" }}
+          className="absolute inset-x-0 top-0 h-[1.5px]"
+          style={{
+            backgroundColor: "color-mix(in srgb, var(--al-bullish) 52%, transparent)",
+          }}
         />
         <div className="flex items-center gap-1.5">
           <span
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-md"
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border"
             style={{
-              backgroundColor: "var(--al-green-bg)",
+              backgroundColor: "var(--al-surface-card)",
+              borderColor: "color-mix(in srgb, var(--al-bullish) 22%, var(--al-outline))",
               color: "var(--al-green-fg)",
             }}
           >
@@ -628,14 +630,17 @@ export function CatalystRiskBalance({
       >
         <span
           aria-hidden="true"
-          className="absolute inset-x-0 top-0 h-[2px]"
-          style={{ backgroundColor: "var(--al-bearish)" }}
+          className="absolute inset-x-0 top-0 h-[1.5px]"
+          style={{
+            backgroundColor: "color-mix(in srgb, var(--al-bearish) 52%, transparent)",
+          }}
         />
         <div className="flex items-center gap-1.5">
           <span
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-md"
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border"
             style={{
-              backgroundColor: "var(--al-red-bg)",
+              backgroundColor: "var(--al-surface-card)",
+              borderColor: "color-mix(in srgb, var(--al-bearish) 22%, var(--al-outline))",
               color: "var(--al-red-fg)",
             }}
           >
@@ -856,7 +861,7 @@ export function PriceLevelRuler({
       id: "support",
       label: "Support",
       value: supportPrice,
-      color: "color-mix(in srgb, var(--al-bullish) 62%, var(--al-neutral))",
+      color: "var(--al-neutral)",
     });
   }
   if (isPositiveFinite(sma20)) {
@@ -864,7 +869,7 @@ export function PriceLevelRuler({
       id: "sma20",
       label: "20d SMA",
       value: sma20,
-      color: "color-mix(in srgb, #0891b2 76%, var(--al-neutral))",
+      color: "var(--al-on-surface-muted)",
     });
   }
   if (isPositiveFinite(sma50)) {
@@ -872,7 +877,7 @@ export function PriceLevelRuler({
       id: "sma50",
       label: "50d SMA",
       value: sma50,
-      color: "var(--al-sector-ai)",
+      color: "var(--al-neutral)",
     });
   }
   rawLevels.push({
@@ -1076,7 +1081,6 @@ export function PriceLevelRuler({
   const vsSma20Pct = sma20Entry
     ? ((spotPrice - sma20Entry.value) / sma20Entry.value) * 100
     : null;
-  const aboveSma20 = vsSma20Pct != null ? vsSma20Pct >= 0 : true;
 
   const toInvalidationPct = invalidationEntry
     ? ((invalidationEntry.value - spotPrice) / spotPrice) * 100
@@ -1098,15 +1102,12 @@ export function PriceLevelRuler({
       : "var(--al-gold)";
 
   const trendAnchor = sma50Entry ?? sma20Entry;
-  const aboveTrendAnchor = sma50Entry ? aboveSma50 : aboveSma20;
   const trendZone =
     trendAnchor != null
       ? {
           left: Math.min(trendAnchor.pct, spotEntry.pct),
           width: Math.abs(spotEntry.pct - trendAnchor.pct),
-          color: aboveTrendAnchor
-            ? "color-mix(in srgb, var(--al-bullish) 22%, transparent)"
-            : "color-mix(in srgb, var(--al-bearish) 18%, transparent)",
+          color: "color-mix(in srgb, var(--al-neutral) 18%, transparent)",
         }
       : null;
 
@@ -1176,7 +1177,7 @@ export function PriceLevelRuler({
           {vsSma50Pct != null ? (
             <span
               data-testid="price-ruler-sma50-pill"
-              className="inline-flex max-w-full items-center rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold"
+              className="al-ruler-neutral-pill inline-flex max-w-full items-center rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold"
               style={
                 aboveSma50
                   ? {
@@ -1198,22 +1199,7 @@ export function PriceLevelRuler({
           ) : vsSma20Pct != null ? (
             <span
               data-testid="price-ruler-sma20-pill"
-              className="inline-flex max-w-full items-center rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold"
-              style={
-                aboveSma20
-                  ? {
-                      backgroundColor: "var(--al-green-bg)",
-                      color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 28%, transparent)",
-                    }
-                  : {
-                      backgroundColor: "var(--al-red-bg)",
-                      color: "var(--al-red-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bearish) 28%, transparent)",
-                    }
-              }
+              className="al-ruler-neutral-pill inline-flex max-w-full items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold text-[var(--al-on-surface-muted)]"
             >
               {`${formatSignedPct(vsSma20Pct)} vs SMA20`}
             </span>
@@ -1262,12 +1248,7 @@ export function PriceLevelRuler({
           {toSupportPct != null ? (
             <span
               data-testid="price-ruler-support-pill"
-              className="inline-flex max-w-full items-center rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold"
-              style={{
-                backgroundColor: "var(--al-gray-bg)",
-                color: "var(--al-on-surface-muted)",
-                borderColor: "var(--al-outline)",
-              }}
+              className="inline-flex max-w-full items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold text-[var(--al-on-surface-muted)]"
             >
               {`Support ${formatSignedPct(toSupportPct)}`}
             </span>
@@ -1484,9 +1465,9 @@ export function PriceLevelRuler({
                       style={{
                         color: isSpot
                           ? "var(--al-gold)"
-                          : item.pctVsSpot > 0
+                          : item.id === "resistance" && item.pctVsSpot > 0
                             ? "var(--al-green-fg)"
-                            : item.pctVsSpot < 0
+                            : item.id === "invalidation" && item.pctVsSpot < 0
                               ? "var(--al-red-fg)"
                               : "var(--al-on-surface-muted)",
                       }}

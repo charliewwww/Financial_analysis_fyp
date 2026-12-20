@@ -71,6 +71,7 @@ import {
 import { useMarket, marketForTicker } from "@/lib/market-context";
 import { hasHorizonCall, HorizonBadges, HorizonCard } from "@/components/HorizonCalls";
 import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
+import { FullResearchDossierPanel } from "@/components/FullResearchDossierPanel";
 import { TickerComparePanel } from "@/components/TickerComparePanel";
 import {
   CatalystRiskBalance,
@@ -3087,6 +3088,14 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                 ticker={visibleTicker}
                 signal={trust.posture}
                 {...priceLevels}
+              />
+            ) : null}
+
+            {/* Stage 2 — On-demand Full Research Dossier & Audit Proof Ledger */}
+            {!boardLoading ? (
+              <FullResearchDossierPanel
+                ticker={visibleTicker}
+                hasStage1Cards={liveCards.length > 0}
               />
             ) : null}
 
