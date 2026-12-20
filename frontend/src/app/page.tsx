@@ -50,6 +50,44 @@ const STARTER_TICKERS: Record<MarketId, readonly string[]> = {
   hk: ["0700.HK", "9988.HK", "1299.HK", "0005.HK", "3690.HK"],
 };
 
+const TICKER_DISPLAY_NAMES: Record<string, string> = {
+  // US flagships
+  NVDA: "NVIDIA",
+  MSFT: "Microsoft",
+  LLY: "Eli Lilly",
+  TSLA: "Tesla",
+  TSM: "TSMC",
+  AMD: "AMD",
+  AAPL: "Apple",
+  AMZN: "Amazon",
+  GOOGL: "Alphabet",
+  GOOG: "Alphabet",
+  META: "Meta",
+  AVGO: "Broadcom",
+  NFLX: "Netflix",
+  JPM: "JPMorgan Chase",
+  // HKEX flagships (bilingual English + Traditional Chinese)
+  "0700.HK": "Tencent 騰訊",
+  "9988.HK": "Alibaba 阿里巴巴",
+  "1299.HK": "AIA 友邦",
+  "0005.HK": "HSBC 滙豐",
+  "3690.HK": "Meituan 美團",
+  "9618.HK": "JD.com 京東",
+  "1810.HK": "Xiaomi 小米",
+  "1398.HK": "ICBC 工商銀行",
+  "0388.HK": "HKEX 香港交易所",
+  "0941.HK": "China Mobile 中國移動",
+  "9999.HK": "NetEase 網易",
+  "2318.HK": "Ping An 中國平安",
+  "1211.HK": "BYD 比亞迪",
+  "0981.HK": "SMIC 中芯國際",
+  "9888.HK": "Baidu 百度",
+};
+
+function displayNameForTicker(ticker: string): string | null {
+  return TICKER_DISPLAY_NAMES[ticker.trim().toUpperCase()] ?? null;
+}
+
 const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
   BULLISH: "green",
   BEARISH: "red",
@@ -530,6 +568,8 @@ function PulseTile({
     summary.neutral,
     summary.bearish,
   );
+  const displayName = displayNameForTicker(summary.ticker);
+  const showHorizons = hasHorizonData(summary.horizons);
 
   return (
     <button
@@ -543,19 +583,29 @@ function PulseTile({
           : "border-[var(--al-outline)] bg-[var(--al-surface-card)] hover:-translate-y-0.5 hover:border-[var(--al-gold)]/50 hover:shadow-[var(--al-shadow-glass)]",
       )}
     >
-      <div>
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            {selected ? (
-              <span
-                className="inline-block size-2 shrink-0 rounded-full"
-                style={{ background: "var(--al-gold)" }}
-                aria-hidden
-              />
+      <div className="w-full min-w-0">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {selected ? (
+                <span
+                  className="inline-block size-2 shrink-0 rounded-full"
+                  style={{ background: "var(--al-gold)" }}
+                  aria-hidden
+                />
+              ) : null}
+              <span className="truncate font-mono text-base font-extrabold leading-tight tracking-tight text-[var(--al-on-surface)]">
+                {summary.ticker}
+              </span>
+            </div>
+            {displayName ? (
+              <div
+                title={displayName}
+                className="mt-0.5 truncate text-[11px] font-medium leading-4 text-[var(--al-on-surface-muted)]"
+              >
+                {displayName}
+              </div>
             ) : null}
-            <span className="truncate font-mono text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
-              {summary.ticker}
-            </span>
           </div>
           <Pill
             variant={SIGNAL_VARIANT[summary.consensusSignal]}
@@ -586,16 +636,24 @@ function PulseTile({
         </p>
       </div>
 
-      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-        <ConvictionPips
-          conviction={summary.avgConviction}
-          stated={summary.avgConviction != null}
-          signal={summary.consensusSignal}
-          size="sm"
-          showLabel={false}
-        />
+      <div className="mt-2.5 flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-border/60 pt-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <ConvictionPips
+            conviction={summary.avgConviction}
+            stated={summary.avgConviction != null}
+            signal={summary.consensusSignal}
+            size="sm"
+            showLabel={false}
+          />
+          {showHorizons ? (
+            <>
+              <span className="h-3 w-px shrink-0 bg-border/80" aria-hidden />
+              <HorizonBadges horizons={summary.horizons} />
+            </>
+          ) : null}
+        </div>
         <span
-          className="text-[10px] font-semibold uppercase tracking-wider transition-colors"
+          className="shrink-0 whitespace-nowrap text-[10px] font-semibold uppercase tracking-wider transition-colors"
           style={{
             color: selected ? "var(--al-gold)" : "var(--al-on-surface-muted)",
           }}
@@ -687,6 +745,7 @@ function LiveSignalPreview({
   const cleanCatalyst = stripCitationTags(rawCatalyst) || null;
   const cleanRisk = stripCitationTags(rawRisk) || null;
   const cleanThesis = stripCitationTags(card.one_line);
+  const featuredDisplayName = displayNameForTicker(card.ticker);
 
   return (
     <article
@@ -719,6 +778,11 @@ function LiveSignalPreview({
               <h2 className="font-mono text-2xl font-extrabold tracking-tight text-[var(--al-on-surface)]">
                 {card.ticker}
               </h2>
+              {featuredDisplayName ? (
+                <span className="truncate text-sm font-medium text-[var(--al-on-surface-muted)]">
+                  · {featuredDisplayName}
+                </span>
+              ) : null}
               <Pill
                 variant={SIGNAL_VARIANT[consensusSignal]}
                 className="uppercase tracking-wider"
@@ -1036,6 +1100,7 @@ export default function HomePage() {
                 <Link
                   key={sym}
                   href={`/tickers?ticker=${encodeURIComponent(sym)}`}
+                  title={displayNameForTicker(sym) ?? undefined}
                   className="al-chip-btn font-mono"
                 >
                   {sym}

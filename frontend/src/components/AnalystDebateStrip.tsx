@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 
 import { Pill, type PillVariant } from "@/components/primitives";
+import { stripCitationTags } from "@/lib/citations";
 import { cn } from "@/lib/utils";
 
 export interface AnalystDebateItem {
@@ -51,6 +52,146 @@ function normalizeSignal(raw: string | null | undefined): NormalizedSignal {
 function numericConviction(conviction: number | null | undefined): number {
   if (typeof conviction !== "number" || !Number.isFinite(conviction)) return 0;
   return Math.max(0, Math.min(5, Math.round(conviction)));
+}
+
+function pickStrongestBySignal(
+  analysts: AnalystDebateItem[],
+  target: "BULLISH" | "BEARISH",
+): AnalystDebateItem | null {
+  let best: AnalystDebateItem | null = null;
+  let bestConv = -1;
+  let bestHasThesis = false;
+  for (const analyst of analysts) {
+    if (normalizeSignal(analyst.signal) !== target) continue;
+    const hasConv =
+      typeof analyst.conviction === "number" && Number.isFinite(analyst.conviction);
+    const conv = hasConv ? numericConviction(analyst.conviction) : -1;
+    const hasThesis = Boolean(stripCitationTags(analyst.one_line));
+    if (
+      best === null ||
+      conv > bestConv ||
+      (conv === bestConv && hasThesis && !bestHasThesis)
+    ) {
+      best = analyst;
+      bestConv = conv;
+      bestHasThesis = hasThesis;
+    }
+  }
+  return best;
+}
+
+function formatClashHeader(
+  side: "bull" | "bear",
+  analyst: AnalystDebateItem,
+): string {
+  const role = analystRoleMeta(analyst.agent_name);
+  const deskLabel =
+    role.shortRole === "Specialist" && analyst.agent_name.trim()
+      ? analyst.agent_name.trim()
+      : role.shortRole;
+  const hasConv =
+    typeof analyst.conviction === "number" && Number.isFinite(analyst.conviction);
+  const prefix = side === "bull" ? "Strongest Bull Case" : "Strongest Bear Case";
+  return hasConv
+    ? `${prefix} · ${deskLabel} · ${numericConviction(analyst.conviction)}/5`
+    : `${prefix} · ${deskLabel}`;
+}
+
+function formatClashQuote(raw: string | null | undefined): string | null {
+  const cleaned = stripCitationTags(raw)
+    .replace(/^["“”']+/, "")
+    .replace(/["“”']+$/, "")
+    .trim();
+  return cleaned ? `“${cleaned}”` : null;
+}
+
+function ClashCaseSide({
+  side,
+  analyst,
+}: {
+  side: "bull" | "bear";
+  analyst: AnalystDebateItem;
+}) {
+  const isBull = side === "bull";
+  const Icon = isBull ? TrendingUp : TrendingDown;
+  const header = formatClashHeader(side, analyst);
+  const quote = formatClashQuote(analyst.one_line);
+  const hasLink = analyst.card_id != null;
+
+  const sideClass = cn(
+    "group relative flex min-w-0 flex-col justify-between gap-1.5 px-3.5 py-2.5 transition-colors duration-150",
+    isBull ? "border-l-[3px]" : "border-r-[3px]",
+    hasLink &&
+      "cursor-pointer hover:bg-[var(--al-surface-card)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50",
+  );
+
+  const sideStyle: React.CSSProperties = isBull
+    ? {
+        borderLeftColor: "var(--al-bullish)",
+        background:
+          "linear-gradient(90deg, color-mix(in srgb, var(--al-green-bg) 48%, transparent) 0%, transparent 72%)",
+      }
+    : {
+        borderRightColor: "var(--al-bearish)",
+        background:
+          "linear-gradient(270deg, color-mix(in srgb, var(--al-red-bg) 48%, transparent) 0%, transparent 72%)",
+      };
+
+  const inner = (
+    <>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <span
+          className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-bold leading-snug tracking-tight"
+          style={{ color: isBull ? "var(--al-green-fg)" : "var(--al-red-fg)" }}
+        >
+          <Icon
+            className="size-3.5 shrink-0"
+            style={{ color: isBull ? "var(--al-bullish)" : "var(--al-bearish)" }}
+            aria-hidden
+          />
+          <span className="min-w-0 break-words">{header}</span>
+        </span>
+        {hasLink ? (
+          <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-semibold text-[var(--al-gold)] opacity-80 transition-opacity group-hover:opacity-100">
+            Memo
+            <ArrowUpRight
+              className="size-3 transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
+              aria-hidden
+            />
+          </span>
+        ) : null}
+      </div>
+      <p
+        className={cn(
+          "line-clamp-2 break-words text-xs leading-relaxed",
+          quote
+            ? "text-[var(--al-on-surface)]"
+            : "italic text-[var(--al-on-surface-muted)]",
+        )}
+      >
+        {quote ?? "No concise thesis headline provided."}
+      </p>
+    </>
+  );
+
+  if (hasLink) {
+    return (
+      <Link
+        href={`/signals/${analyst.card_id}`}
+        data-clash-side={side}
+        className={sideClass}
+        style={sideStyle}
+      >
+        {inner}
+      </Link>
+    );
+  }
+
+  return (
+    <div data-clash-side={side} className={sideClass} style={sideStyle}>
+      {inner}
+    </div>
+  );
 }
 
 function resolveMajorityPosture(
@@ -328,6 +469,14 @@ export function AnalystDebateStrip({
     .trim()
     .replace(/([.!?])\s+([—–])/g, " $2");
 
+  const clashPair = React.useMemo(() => {
+    if (tally.bullish === 0 || tally.bearish === 0) return null;
+    const topBull = pickStrongestBySignal(analysts, "BULLISH");
+    const topBear = pickStrongestBySignal(analysts, "BEARISH");
+    if (!topBull || !topBear) return null;
+    return { topBull, topBear };
+  }, [analysts, tally.bullish, tally.bearish]);
+
   if (analysts.length === 0) {
     return (
       <section
@@ -439,6 +588,41 @@ export function AnalystDebateStrip({
               </button>
             );
           })}
+        </div>
+      )}
+
+      {/* Bull vs Bear Clash comparison bar (when both Bullish & Bearish views exist) */}
+      {clashPair && (
+        <div
+          data-testid="bull-bear-clash"
+          aria-label="Bull vs Bear Clash"
+          className="mb-3.5 min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-card)]/70 px-3.5 py-1.5">
+            <span className="al-eyebrow inline-flex items-center gap-1.5">
+              <Scale className="size-3 text-[var(--al-gold)]" aria-hidden />
+              Bull vs Bear Clash
+            </span>
+            <span className="tabular-nums font-mono text-[10px] font-semibold text-[var(--al-on-surface-muted)]">
+              <span style={{ color: "var(--al-green-fg)" }}>
+                {typeof clashPair.topBull.conviction === "number" &&
+                Number.isFinite(clashPair.topBull.conviction)
+                  ? `${numericConviction(clashPair.topBull.conviction)}/5`
+                  : "Bull"}
+              </span>
+              <span className="mx-1.5 opacity-60">vs</span>
+              <span style={{ color: "var(--al-red-fg)" }}>
+                {typeof clashPair.topBear.conviction === "number" &&
+                Number.isFinite(clashPair.topBear.conviction)
+                  ? `${numericConviction(clashPair.topBear.conviction)}/5`
+                  : "Bear"}
+              </span>
+            </span>
+          </div>
+          <div className="grid grid-cols-1 divide-y divide-[var(--al-outline)]/70 md:grid-cols-2 md:divide-x md:divide-y-0">
+            <ClashCaseSide side="bull" analyst={clashPair.topBull} />
+            <ClashCaseSide side="bear" analyst={clashPair.topBear} />
+          </div>
         </div>
       )}
 

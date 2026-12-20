@@ -77,7 +77,7 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
       </main>
       <footer className="border-t border-border">
         <div
-          className="mx-auto flex w-full max-w-7xl flex-col gap-3 px-4 py-5 text-xs leading-5 sm:flex-row sm:items-start sm:justify-between sm:gap-6"
+          className="mx-auto flex w-full max-w-7xl flex-col gap-3 px-4 py-5 text-xs leading-5 sm:flex-row sm:items-start sm:justify-between sm:gap-6 sm:pr-28"
           style={{ color: "var(--al-on-surface-muted)" }}
         >
           <p className="min-w-0 flex-1">

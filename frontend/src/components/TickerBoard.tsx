@@ -37,6 +37,7 @@ import {
   fetchModelCatalog,
   fetchRun,
   fetchRuns,
+  fetchSignalCard,
   fetchSignals,
   fetchChiefVerdict,
   fetchVectorDbStats,
@@ -53,12 +54,14 @@ import { useOvernight, OVERNIGHT_DEFAULT_CYCLE_DELAY_MS } from "@/components/ove
 import { sortAgents } from "@/lib/agent-catalog";
 import { isAdminRole } from "@/lib/admin";
 import { stripCitationTags } from "@/lib/citations";
+import { extractPriceLevels, hasRenderablePriceLevels } from "@/lib/price-levels";
 import { useMarket, marketForTicker } from "@/lib/market-context";
 import { hasHorizonCall, HorizonBadges, HorizonCard } from "@/components/HorizonCalls";
 import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
 import {
   CatalystRiskBalance,
   ConvictionPips,
+  PriceLevelRuler,
   ReadinessGateStrip,
   SignalCompassGauge,
 } from "@/components/IntuitionSignals";
@@ -1703,6 +1706,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     let flashTimer: ReturnType<typeof setTimeout> | undefined;
     if (prevActiveRunsRef.current > 0 && activeNow === 0 && runProgress.total > 0) {
       queryClient.invalidateQueries({ queryKey: ["signals"] });
+      queryClient.invalidateQueries({ queryKey: ["signal-detail-levels"] });
       queryClient.invalidateQueries({ queryKey: ["runs"] });
       flashTimer = setTimeout(() => setJustCompleted(true), 0);
     }
@@ -1794,6 +1798,26 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     () => prioritizeConsensusCards(liveCards, trust.posture),
     [liveCards, trust.posture]
   );
+  const leadCardId = scope === "ticker" ? (prioritizedCards[0]?.id ?? null) : null;
+  const leadDetail = useQuery({
+    queryKey: ["signal-detail-levels", leadCardId],
+    queryFn: async () => (await fetchSignalCard(leadCardId!)) ?? null,
+    enabled: leadCardId != null,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const priceLevels = useMemo(
+    () => extractPriceLevels(leadDetail.data ?? prioritizedCards[0] ?? null),
+    [leadDetail.data, prioritizedCards]
+  );
+  const hasPriceLevels = hasRenderablePriceLevels(priceLevels);
+  const enrichedCards = useMemo(() => {
+    if (!leadDetail.data) return prioritizedCards;
+    if (!prioritizedCards.length) return [leadDetail.data];
+    return prioritizedCards.map((card, index) =>
+      index === 0 && card.id === leadDetail.data?.id ? leadDetail.data : card
+    );
+  }, [leadDetail.data, prioritizedCards]);
   const chiefVerdict = useMutation<ChiefVerdict, Error, string>({
     mutationFn: (targetTicker) => fetchChiefVerdict(targetTicker),
   });
@@ -2264,6 +2288,31 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
 
         {scope === "ticker" ? (
           <>
+            {/* Decision read — Compass Gauge + Readiness Gate + Catalyst/Risk */}
+            {boardLoading ? (
+              <DecisionDeskLoading />
+            ) : (
+              <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
+                <DecisionHero
+                  ticker={visibleTicker}
+                  mode={decisionMode}
+                  setMode={setDecisionMode}
+                  trust={trust}
+                  liveCards={prioritizedCards}
+                  totalAgents={agentItems.length}
+                />
+              </div>
+            )}
+
+            {/* Spatial Price-Level Geometry directly beneath DecisionHero */}
+            {!boardLoading && hasPriceLevels ? (
+              <PriceLevelRuler
+                ticker={visibleTicker}
+                signal={trust.posture}
+                {...priceLevels}
+              />
+            ) : null}
+
             {liveCards.length > 0 ? (
               <AnalystDebateStrip
                 ticker={visibleTicker}
@@ -2343,49 +2392,40 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
         </section>
       ) : null}
 
-      {/* 3–6 — per-ticker decision panels: ticker mode only */}
-      {scope === "ticker" ? (
-        boardLoading ? (
-          <DecisionDeskLoading />
-        ) : (
-          <>
-            {/* 3 — Decision read */}
-            <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
-              <DecisionHero ticker={visibleTicker} mode={decisionMode} setMode={setDecisionMode} trust={trust} liveCards={prioritizedCards} totalAgents={agentItems.length} />
-            </div>
+      {/* 4–6 — per-ticker decision panels: ticker mode only */}
+      {scope === "ticker" && !boardLoading ? (
+        <>
+          {/* 4 — Trust checklist (full width) */}
+          <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
+            <TrustChecklist checks={trust.checks} />
+          </div>
 
-            {/* 4 — Trust checklist (full width) */}
-            <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
-              <TrustChecklist checks={trust.checks} />
-            </div>
+          {/* 5 — Decision brief (full width) */}
+          <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
+            <DecisionBrief cards={prioritizedCards} mode={decisionMode} trust={trust} />
+          </div>
 
-            {/* 5 — Decision brief (full width) */}
-            <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
-              <DecisionBrief cards={prioritizedCards} mode={decisionMode} trust={trust} />
-            </div>
+          <MarketNewsPanel ticker={visibleTicker} cards={enrichedCards} />
 
-            <MarketNewsPanel ticker={visibleTicker} cards={prioritizedCards} />
-
-            {/* 6 — Chief Strategist (last) */}
-            <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
-              <ChiefVerdictPanel
-                ticker={visibleTicker}
-                totalAgents={agentItems.length}
-                data={activeVerdict}
-                isPending={chiefVerdict.isPending}
-                error={
-                  chiefVerdict.isError &&
-                  chiefVerdict.variables != null &&
-                  normalizeTicker(chiefVerdict.variables) === normalizeTicker(visibleTicker)
-                    ? chiefVerdict.error
-                    : null
-                }
-                onGenerate={() => chiefVerdict.mutate(visibleTicker)}
-                showHorizons={!hasDeskHorizons}
-              />
-            </div>
-          </>
-        )
+          {/* 6 — Chief Strategist (last) */}
+          <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
+            <ChiefVerdictPanel
+              ticker={visibleTicker}
+              totalAgents={agentItems.length}
+              data={activeVerdict}
+              isPending={chiefVerdict.isPending}
+              error={
+                chiefVerdict.isError &&
+                chiefVerdict.variables != null &&
+                normalizeTicker(chiefVerdict.variables) === normalizeTicker(visibleTicker)
+                  ? chiefVerdict.error
+                  : null
+              }
+              onGenerate={() => chiefVerdict.mutate(visibleTicker)}
+              showHorizons={!hasDeskHorizons}
+            />
+          </div>
+        </>
       ) : null}
     </div>
   );

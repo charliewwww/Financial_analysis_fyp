@@ -1625,7 +1625,7 @@ export default function SignalDetailPage() {
       {quickJumpItems.length > 1 ? (
         <nav
           aria-label="Signal detail sections"
-          className="al-no-scrollbar sticky top-3 z-20 flex max-w-full items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/92 px-3 py-2 shadow-sm backdrop-blur-md"
+          className="al-no-scrollbar al-scroll-fade-x sticky top-3 z-20 flex max-w-full items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/92 px-3 pr-8 py-2 shadow-sm backdrop-blur-md sm:pr-3"
         >
           <span className="al-eyebrow hidden shrink-0 pr-1 sm:inline">Jump to</span>
           {quickJumpItems.map((item) => {

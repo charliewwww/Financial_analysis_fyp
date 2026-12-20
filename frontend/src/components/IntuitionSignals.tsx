@@ -995,12 +995,11 @@ export function PriceLevelRuler({
               className="inline-flex max-w-full items-center rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-bold"
               style={{
                 backgroundColor: "var(--al-gray-bg)",
-                color: "var(--al-on-surface)",
-                borderColor:
-                  "color-mix(in srgb, var(--al-bullish) 26%, var(--al-outline))",
+                color: "var(--al-on-surface-muted)",
+                borderColor: "var(--al-outline)",
               }}
             >
-              {`${formatSignedPct(toSupportPct)} to Support`}
+              {`Support ${formatSignedPct(toSupportPct)}`}
             </span>
           ) : null}
         </div>
@@ -1042,10 +1041,10 @@ export function PriceLevelRuler({
                 ) : null}
               </div>
 
-              {/* Positioned level ticks */}
+              {/* Positioned level ticks (split vertically if two levels coincide within 2% of track) */}
               {levels
                 .filter((item) => item.id !== "spot")
-                .map((item) => {
+                .map((item, _idx, nonSpot) => {
                   const clampedPct = clampMarkerPct(item.pct);
                   const stopAlignClass =
                     clampedPct <= 12
@@ -1053,13 +1052,32 @@ export function PriceLevelRuler({
                       : clampedPct >= 88
                         ? "right-0"
                         : "left-1/2 -translate-x-1/2";
+                  const overlapsInvalidation =
+                    item.id !== "invalidation" &&
+                    nonSpot.some(
+                      (other) =>
+                        other.id === "invalidation" &&
+                        Math.abs(clampMarkerPct(other.pct) - clampedPct) < 2.2,
+                    );
+                  const invalidationOverlapsOther =
+                    item.id === "invalidation" &&
+                    nonSpot.some(
+                      (other) =>
+                        other.id !== "invalidation" &&
+                        Math.abs(clampMarkerPct(other.pct) - clampedPct) < 2.2,
+                    );
                   return (
                     <div
                       key={item.id}
                       data-level-marker={item.id}
                       title={`${item.label}: ${formatCurrencyPrice(item.value, currencyPrefix)} (${formatSignedPct(item.pctVsSpot)} vs spot)`}
                       className={cn(
-                        "absolute top-1/2 -translate-x-1/2 -translate-y-1/2",
+                        "absolute -translate-x-1/2",
+                        invalidationOverlapsOther
+                          ? "bottom-1/2 z-[6]"
+                          : overlapsInvalidation
+                            ? "top-1/2 z-[5]"
+                            : "top-1/2 -translate-y-1/2",
                         item.id === "invalidation" ? "z-[6]" : "z-[4]",
                       )}
                       style={{ left: `${clampedPct.toFixed(2)}%` }}
@@ -1068,18 +1086,21 @@ export function PriceLevelRuler({
                         aria-hidden="true"
                         className={cn(
                           "block rounded-full",
-                          item.id === "invalidation"
-                            ? "h-5 w-[3px]"
-                            : item.id === "sma20"
-                              ? "h-3.5 w-[2px]"
-                              : "h-4 w-[2.5px]",
+                          invalidationOverlapsOther || overlapsInvalidation
+                            ? "h-3 w-[3px]"
+                            : item.id === "invalidation"
+                              ? "h-5 w-[3px]"
+                              : item.id === "sma20"
+                                ? "h-3.5 w-[2px]"
+                                : "h-4 w-[2.5px]",
                         )}
                         style={{ backgroundColor: item.color }}
                       />
                       {item.id === "invalidation" ? (
                         <span
                           className={cn(
-                            "pointer-events-none absolute top-full mt-1 whitespace-nowrap text-[9px] font-extrabold uppercase tracking-wider",
+                            "pointer-events-none absolute whitespace-nowrap text-[9px] font-extrabold uppercase tracking-wider",
+                            invalidationOverlapsOther ? "bottom-full mb-0.5" : "top-full mt-1",
                             stopAlignClass,
                           )}
                           style={{ color: "var(--al-bearish)" }}

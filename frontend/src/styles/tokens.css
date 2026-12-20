@@ -424,6 +424,14 @@
   .al-no-scrollbar::-webkit-scrollbar {
     display: none;
   }
+
+  /* Subtle right-edge fade hint for horizontally scrollable chip bars on narrow screens */
+  @media (max-width: 639px) {
+    .al-scroll-fade-x {
+      mask-image: linear-gradient(to right, #000 0%, #000 88%, transparent 100%);
+      -webkit-mask-image: linear-gradient(to right, #000 0%, #000 88%, transparent 100%);
+    }
+  }
 }
 
 /* Synchronous zero-flash theme snap: suppress all CSS transitions during the

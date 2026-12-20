@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowUpRight,
+  Coins,
   Cpu,
   KeyRound,
   Layers,
@@ -90,6 +91,26 @@ function formatWhen(iso: string): string {
   });
 }
 
+const MODEL_SHARE_COLORS = [
+  "#b8860b", // Signature warm gold
+  "#3b82f6", // Cobalt
+  "#10b981", // Emerald
+  "#8b5cf6", // Violet
+  "#0ea5e9", // Sky
+  "#f59e0b", // Amber
+  "#64748b", // Slate
+  "#ec4899", // Rose
+] as const;
+
+function formatEfficiencyCost(cost: number): string {
+  if (!Number.isFinite(cost) || cost <= 0) return "$0.0000";
+  if (cost < 1) return `$${cost.toFixed(4)}`;
+  return `$${cost.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
 interface ModelBreakdownItem {
   model: string;
   runs: number;
@@ -100,6 +121,8 @@ interface ModelBreakdownItem {
   isZeroCost: boolean;
   hasUnpriced: boolean;
   sharePct: number;
+  exactSharePct: number;
+  color: string;
 }
 
 function buildModelBreakdown(lines: SpendLine[], totalTokens: number): ModelBreakdownItem[] {
@@ -144,19 +167,32 @@ function buildModelBreakdown(lines: SpendLine[], totalTokens: number): ModelBrea
     buckets.set(key, bucket);
   }
 
-  return Array.from(buckets.entries())
-    .map(([model, bucket]) => ({
-      model,
-      runs: bucket.runs,
-      promptTokens: bucket.promptTokens,
-      completionTokens: bucket.completionTokens,
-      totalTokens: bucket.totalTokens,
-      estimatedCostUsd: bucket.pricedRuns > 0 ? bucket.costSum : null,
-      isZeroCost: bucket.pricedRuns > 0 && bucket.zeroCostRuns === bucket.runs && bucket.costSum === 0,
-      hasUnpriced: bucket.unpricedRuns > 0,
-      sharePct: totalTokens > 0 ? Math.round((bucket.totalTokens / totalTokens) * 100) : 0,
-    }))
+  const sorted = Array.from(buckets.entries())
+    .map(([model, bucket]) => {
+      const exactSharePct = totalTokens > 0 ? (bucket.totalTokens / totalTokens) * 100 : 0;
+      return {
+        model,
+        runs: bucket.runs,
+        promptTokens: bucket.promptTokens,
+        completionTokens: bucket.completionTokens,
+        totalTokens: bucket.totalTokens,
+        estimatedCostUsd: bucket.pricedRuns > 0 ? bucket.costSum : null,
+        isZeroCost:
+          bucket.pricedRuns > 0 && bucket.zeroCostRuns === bucket.runs && bucket.costSum === 0,
+        hasUnpriced: bucket.unpricedRuns > 0,
+        sharePct: Math.round(exactSharePct),
+        exactSharePct,
+      };
+    })
     .sort((a, b) => b.totalTokens - a.totalTokens || b.runs - a.runs);
+
+  return sorted.map((item, idx) => ({
+    ...item,
+    color:
+      sorted.length === 1 && item.isZeroCost
+        ? "#10b981"
+        : MODEL_SHARE_COLORS[idx % MODEL_SHARE_COLORS.length],
+  }));
 }
 
 function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) {
@@ -175,7 +211,7 @@ function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) 
               {line.ticker}
             </span>
             {line.model ? (
-              <span className="rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+              <span className="max-w-full truncate rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--al-on-surface-muted)]">
                 {line.model}
               </span>
             ) : null}
@@ -239,6 +275,8 @@ function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) 
 }
 
 export function SpendBoard() {
+  const [hoveredModel, setHoveredModel] = useState<string | null>(null);
+
   const creds = useSyncExternalStore(
     subscribeStorage,
     getClientCredsSnapshot,
@@ -273,18 +311,19 @@ export function SpendBoard() {
       ? Math.round((summary.promptTokens / summary.totalTokens) * 100)
       : 0;
   const maxModelTokens = breakdown.reduce((max, item) => Math.max(max, item.totalTokens), 0);
+  const inspectedModel = breakdown.find((item) => item.model === hoveredModel) ?? null;
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 max-w-full space-y-6">
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-        <div className="flex items-start gap-3">
+        <div className="flex min-w-0 items-start gap-3">
           <span
             className="mt-1 flex size-10 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/70"
             style={{ color: "var(--al-gold)" }}
           >
             <Receipt className="size-5" aria-hidden />
           </span>
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="al-eyebrow">Usage &amp; accounting</span>
               {hasByoKey ? (
@@ -359,7 +398,8 @@ export function SpendBoard() {
               value={formatCostUsd(summary.estimatedCostUsd)}
               sub={
                 <span className="tabular-nums">
-                  {summary.recordedRuns} run{summary.recordedRuns === 1 ? "" : "s"} ·{" "}
+                  {summary.recordedRuns.toLocaleString("en-US")} run
+                  {summary.recordedRuns === 1 ? "" : "s"} ·{" "}
                   {formatTokens(summary.totalTokens)} tokens
                 </span>
               }
@@ -376,7 +416,8 @@ export function SpendBoard() {
               value={formatCostUsd(todayCost)}
               sub={
                 <span className="tabular-nums">
-                  {todayLines.length} run{todayLines.length === 1 ? "" : "s"} finished today
+                  {todayLines.length.toLocaleString("en-US")} run
+                  {todayLines.length === 1 ? "" : "s"} finished today
                 </span>
               }
               adornment={
@@ -405,7 +446,8 @@ export function SpendBoard() {
               value={avgCostPerRun == null ? "—" : formatCostUsd(avgCostPerRun)}
               sub={
                 <span className="tabular-nums">
-                  {breakdown.length} model{breakdown.length === 1 ? "" : "s"} tracked
+                  {breakdown.length.toLocaleString("en-US")} model
+                  {breakdown.length === 1 ? "" : "s"} tracked
                 </span>
               }
               adornment={<Cpu className="size-4" style={{ color: "var(--al-gold)" }} aria-hidden />}
@@ -413,15 +455,155 @@ export function SpendBoard() {
           </div>
 
           {breakdown.length > 0 ? (
-            <section className="al-glass p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+            <section
+              className="al-glass min-w-0 space-y-4 p-4 sm:p-5"
+              onMouseLeave={() => setHoveredModel(null)}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
                   <div className="al-eyebrow">Model breakdown</div>
                   <h2 className="mt-0.5 text-lg">Token &amp; cost distribution</h2>
                 </div>
-                <Pill variant="gold" className="normal-case tabular-nums">
-                  {breakdown.length} model{breakdown.length === 1 ? "" : "s"}
-                </Pill>
+                <div className="flex flex-wrap items-center gap-2">
+                  {summary.estimatedCostUsd === 0 ? (
+                    <Pill variant="green" className="normal-case">
+                      <Sparkles className="size-3 shrink-0" aria-hidden />
+                      Zero-cost local / sandbox
+                    </Pill>
+                  ) : avgCostPerRun != null ? (
+                    <Pill variant="gold" className="normal-case tabular-nums">
+                      <Coins className="size-3 shrink-0" aria-hidden />
+                      Avg {formatEfficiencyCost(avgCostPerRun)} / run
+                    </Pill>
+                  ) : null}
+                  <Pill variant="gray" className="normal-case tabular-nums">
+                    {breakdown.length.toLocaleString("en-US")} model
+                    {breakdown.length === 1 ? "" : "s"}
+                  </Pill>
+                </div>
+              </div>
+
+              {/* Stacked Model Share Bar (aligned with /observability token-bar language) */}
+              <div className="space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/60 p-3.5 sm:p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Layers
+                      className="size-4 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden
+                    />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--al-on-surface)]">
+                      Token Share by Model
+                    </h3>
+                  </div>
+                  <div
+                    className="min-w-0 max-w-full text-xs tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {inspectedModel ? (
+                      <span className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <strong className="max-w-full truncate font-mono text-[var(--al-on-surface)]">
+                          {inspectedModel.model}
+                        </strong>
+                        <span>
+                          · {formatTokens(inspectedModel.totalTokens)} tok (
+                          {inspectedModel.exactSharePct.toFixed(1)}%)
+                        </span>
+                        <span>
+                          ·{" "}
+                          {inspectedModel.estimatedCostUsd == null
+                            ? "n/a"
+                            : formatCostUsd(inspectedModel.estimatedCostUsd)}
+                        </span>
+                      </span>
+                    ) : (
+                      <span>
+                        Total{" "}
+                        <strong className="text-[var(--al-on-surface)]">
+                          {summary.totalTokens.toLocaleString("en-US")}
+                        </strong>{" "}
+                        tokens · {promptPct}% in / {Math.max(0, 100 - promptPct)}% out
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div
+                  className="flex h-3.5 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+                  role="img"
+                  aria-label="Token share stacked bar across tracked models"
+                >
+                  {breakdown.map((item) => {
+                    const dimmed = hoveredModel != null && hoveredModel !== item.model;
+                    const costLabel =
+                      item.estimatedCostUsd == null
+                        ? "unpriced"
+                        : formatCostUsd(item.estimatedCostUsd);
+                    return (
+                      <button
+                        key={item.model}
+                        type="button"
+                        onMouseEnter={() => setHoveredModel(item.model)}
+                        onFocus={() => setHoveredModel(item.model)}
+                        onBlur={() => setHoveredModel(null)}
+                        title={`${item.model}: ${item.totalTokens.toLocaleString("en-US")} tokens (${item.exactSharePct.toFixed(1)}%) — ${item.promptTokens.toLocaleString("en-US")} in / ${item.completionTokens.toLocaleString("en-US")} out · ${costLabel}`}
+                        aria-label={`${item.model}: ${item.exactSharePct.toFixed(1)}% token share`}
+                        className="h-full cursor-pointer border-r border-white/25 transition-opacity duration-150 last:border-r-0 focus:outline-none dark:border-slate-900/40"
+                        style={{
+                          width: `${item.exactSharePct.toFixed(2)}%`,
+                          minWidth: item.totalTokens > 0 ? "4px" : undefined,
+                          backgroundColor: item.color,
+                          opacity: dimmed ? 0.35 : 1,
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {breakdown.map((item) => {
+                    const active = hoveredModel === item.model;
+                    const costLabel =
+                      item.estimatedCostUsd == null
+                        ? "unpriced"
+                        : formatCostUsd(item.estimatedCostUsd);
+                    return (
+                      <button
+                        key={item.model}
+                        type="button"
+                        onMouseEnter={() => setHoveredModel(item.model)}
+                        onFocus={() => setHoveredModel(item.model)}
+                        onBlur={() => setHoveredModel(null)}
+                        title={`Prompt: ${item.promptTokens.toLocaleString("en-US")} · Completion: ${item.completionTokens.toLocaleString("en-US")} · Cost: ${costLabel}`}
+                        className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors"
+                        style={{
+                          borderColor: active ? item.color : "var(--al-outline)",
+                          backgroundColor: active
+                            ? "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-elevated))"
+                            : "var(--al-surface-card)",
+                        }}
+                      >
+                        <span
+                          className="size-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: item.color }}
+                          aria-hidden
+                        />
+                        <span className="truncate font-mono font-medium text-[var(--al-on-surface)]">
+                          {item.model}
+                        </span>
+                        <span className="shrink-0 font-mono font-bold tabular-nums text-[var(--al-on-surface)]">
+                          {item.exactSharePct.toFixed(1)}%
+                        </span>
+                        <span
+                          className="hidden shrink-0 font-mono tabular-nums sm:inline"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          ({formatTokens(item.totalTokens)})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="space-y-3.5">
@@ -430,15 +612,26 @@ export function SpendBoard() {
                     maxModelTokens > 0
                       ? Math.max(4, Math.round((item.totalTokens / maxModelTokens) * 100))
                       : 0;
+                  const dimmed = hoveredModel != null && hoveredModel !== item.model;
                   return (
-                    <div key={item.model} className="space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div
+                      key={item.model}
+                      onMouseEnter={() => setHoveredModel(item.model)}
+                      className="min-w-0 space-y-1.5 transition-opacity duration-150"
+                      style={{ opacity: dimmed ? 0.55 : 1 }}
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs">
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          <span className="truncate font-mono font-semibold text-[var(--al-on-surface)]">
+                          <span
+                            className="size-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: item.color }}
+                            aria-hidden
+                          />
+                          <span className="min-w-0 truncate font-mono font-semibold text-[var(--al-on-surface)]">
                             {item.model}
                           </span>
                           <span className="tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
-                            {item.runs} run{item.runs === 1 ? "" : "s"}
+                            {item.runs.toLocaleString("en-US")} run{item.runs === 1 ? "" : "s"}
                           </span>
                           {item.isZeroCost ? (
                             <Pill variant="green" className="normal-case">Zero-cost</Pill>
@@ -452,7 +645,7 @@ export function SpendBoard() {
                         </div>
                         <div className="flex shrink-0 items-center gap-3 font-mono tabular-nums">
                           <span style={{ color: "var(--al-on-surface-muted)" }}>
-                            {formatTokens(item.totalTokens)} ({item.sharePct}%)
+                            {formatTokens(item.totalTokens)} ({item.exactSharePct.toFixed(1)}%)
                           </span>
                           <span
                             className="min-w-[4.5rem] text-right font-bold"
@@ -464,8 +657,8 @@ export function SpendBoard() {
                       </div>
                       <div className="bar-track">
                         <div
-                          className={item.isZeroCost ? "bar-fill bar-bullish" : "bar-fill"}
-                          style={{ width: `${widthPct}%` }}
+                          className="al-bar-fill-smooth h-full rounded-full"
+                          style={{ width: `${widthPct}%`, backgroundColor: item.color }}
                         />
                       </div>
                     </div>
@@ -479,8 +672,9 @@ export function SpendBoard() {
             <div className="flex flex-wrap gap-2 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
               {summary.unrecordedRuns > 0 ? (
                 <p className="rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2">
-                  {summary.unrecordedRuns} earlier run{summary.unrecordedRuns === 1 ? "" : "s"} finished before
-                  token totals were saved and are excluded from totals.
+                  {summary.unrecordedRuns.toLocaleString("en-US")} earlier run
+                  {summary.unrecordedRuns === 1 ? "" : "s"} finished before token totals were saved
+                  and are excluded from totals.
                 </p>
               ) : null}
               {summary.hasUnknownPrice ? (
@@ -507,11 +701,11 @@ export function SpendBoard() {
               </Link>
             </section>
           ) : (
-            <section className="al-glass overflow-hidden">
+            <section className="al-glass min-w-0 overflow-hidden">
               <div className="flex items-center justify-between gap-2 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 px-4 py-3">
                 <span className="al-eyebrow">Recent runs</span>
                 <span className="font-mono text-xs tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
-                  {summary.lines.length} total
+                  {summary.lines.length.toLocaleString("en-US")} total
                 </span>
               </div>
               <ul>
