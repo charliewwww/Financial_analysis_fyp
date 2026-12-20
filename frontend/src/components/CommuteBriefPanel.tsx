@@ -913,7 +913,10 @@ export function buildCommuteMove1dView(
   change1dPct: number | null | undefined,
 ): CommuteMove1dView | null {
   if (!isFiniteNumber(change1dPct)) return null;
-  const rounded1 = Number(change1dPct.toFixed(1));
+  const rounded1 =
+    (Math.sign(change1dPct) *
+      Math.round((Math.abs(change1dPct) + Number.EPSILON) * 10)) /
+    10;
   if (rounded1 === 0) {
     return {
       label: "0.0%",
@@ -923,7 +926,7 @@ export function buildCommuteMove1dView(
       title: COMMUTE_MOVE_TOOLTIP,
     };
   }
-  const isGap = Math.abs(change1dPct) >= COMMUTE_GAP_THRESHOLD_PCT;
+  const isGap = Math.abs(rounded1) >= COMMUTE_GAP_THRESHOLD_PCT;
   const sign = rounded1 > 0 ? "+" : "";
   const formattedPct = `${sign}${rounded1.toFixed(1)}%`;
   const tone: CommuteMove1dTone = rounded1 > 0 ? "green" : "red";

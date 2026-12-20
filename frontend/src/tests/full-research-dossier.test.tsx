@@ -13,6 +13,7 @@
 
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -25,11 +26,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildDossierExecMemo,
+  buildDossierSectionMarkdown,
   cleanDossierProse,
   FullResearchDossierPanel,
 } from "@/components/FullResearchDossierPanel";
 import * as api from "@/lib/api";
-import type { TickerDossier } from "@/lib/api";
+import type { DossierSection, TickerDossier } from "@/lib/api";
 import {
   OPEN_EVIDENCE_CHAT_EVENT,
   type OpenEvidenceChatDetail,
@@ -957,6 +959,248 @@ describe("FullResearchDossierPanel", () => {
       });
     } finally {
       document.body.removeChild(tradePlanAnchor);
+    }
+  });
+
+  it("buildDossierSectionMarkdown formats KPIs, bullets, columns, escaped pipe tables, and legacy fallback with zero [SOURCE: ...] leaks", () => {
+    const noisySection: DossierSection = {
+      id: "valuation-scenarios",
+      title: "**Valuation & Scenarios** [SOURCE: SEC 10-Q]",
+      summary: "Summary fallback should not leak into structured output.",
+      markdown: "Raw markdown fallback should not leak when structured fields exist.",
+      word_count: 250,
+      key_takeaway:
+        "NVDA carries **asymmetric** upside [SOURCE: Yahoo Finance] beyond the current range....",
+      metrics: [
+        {
+          label: "Prob-Weighted EV [SOURCE: Model]",
+          value: "$206.94",
+          sub: "+5.37% vs spot [SOURCE: Yahoo]",
+          tone: "bull",
+        },
+        {
+          label: "Trailing P/E",
+          value: "31.4x",
+          tone: "neutral",
+        },
+      ],
+      tables: [
+        {
+          title: "Valuation & Multiple | Peer Anchor [SOURCE: Bloomberg]",
+          columns: ["Metric | Basis", "Current", "Context [SOURCE: SEC]"],
+          rows: [
+            [
+              "**P/E | EV/EBITDA**",
+              "31.4x | 24.1x [SOURCE: SEC 10-Q]",
+              "Bull 35.6x | Bear 28.6x [SOURCE: Desk]",
+            ],
+            [
+              "SK",
+              "Hynix HBM3E lead-time tight [SOURCE: TrendForce]",
+              "CoWoS-L **supply** constrained",
+            ],
+          ],
+        },
+      ],
+      columns: [
+        {
+          title: "Bull Case Drivers [SOURCE: Desk]",
+          tone: "bull",
+          items: [
+            "**Hyperscaler** capex revisions up 14% YoY [SOURCE: Earnings Call]",
+            "Gross margins remain resilient above 70% [1]",
+          ],
+        },
+        {
+          title: "Key Bear Risks",
+          tone: "bear",
+          items: ["Export-control headlines cap upside [SOURCE: Reuters]"],
+        },
+      ],
+      bullets: [
+        {
+          lead: "Discipline Trigger:",
+          detail: "Defend **hard stop** at $190.00 [SOURCE: Technicals]....",
+          citation_ids: [2],
+          tone: "bear",
+        },
+      ],
+    };
+
+    const md = buildDossierSectionMarkdown("nvda", noisySection, 2);
+
+    expect(md).toContain("## NVDA — Section 03: Valuation & Scenarios");
+    expect(md).toContain(
+      "**Bottom Line:** NVDA carries asymmetric upside beyond the current range…",
+    );
+    expect(md).toContain("- **Prob-Weighted EV:** $206.94 (+5.37% vs spot)");
+    expect(md).toContain("- **Trailing P/E:** 31.4x");
+    expect(md).toContain("### Valuation & Multiple | Peer Anchor");
+    expect(md).toContain("| Metric \\| Basis | Current | Context |");
+    expect(md).toContain("| --- | --- | --- |");
+    expect(md).toContain(
+      "| P/E \\| EV/EBITDA | 31.4x \\| 24.1x | Bull 35.6x \\| Bear 28.6x |",
+    );
+    expect(md).toContain("| SK Hynix | HBM3E lead-time tight | CoWoS-L supply constrained |");
+    expect(md).toContain("### Bull Case Drivers");
+    expect(md).toContain("- Hyperscaler capex revisions up 14% YoY");
+    expect(md).toContain("- Gross margins remain resilient above 70% [1]");
+    expect(md).toContain("### Key Bear Risks");
+    expect(md).toContain("- Export-control headlines cap upside");
+    expect(md).toContain("- **Discipline Trigger:** Defend hard stop at $190.00…");
+    expect(md).toContain(
+      "> Excerpt from MarketPulse Stage-2 Institutional Initiation Dossier · Not financial advice.",
+    );
+    expect(md).not.toMatch(/\[SOURCE:/i);
+    expect(md).not.toContain("....");
+    expect(md).not.toContain("Raw markdown fallback");
+
+    // Legacy section without structured fields falls back cleanly to body lines
+    const legacySection: DossierSection & { body?: string } = {
+      id: "legacy-thesis",
+      title: "Legacy Thesis",
+      summary: "Legacy summary",
+      markdown: "",
+      body: "First **paragraph** with citation [SOURCE: SEC 10-Q].\n\n* Bullet one [SOURCE: Reuters]\n- Bullet two....",
+      word_count: 14,
+    };
+    const legacyMd = buildDossierSectionMarkdown("0700.hk", legacySection, 0);
+    expect(legacyMd).toContain("## 0700.HK — Section 01: Legacy Thesis");
+    expect(legacyMd).toContain("First paragraph with citation.");
+    expect(legacyMd).toContain("- Bullet one");
+    expect(legacyMd).toContain("- Bullet two…");
+    expect(legacyMd).toContain(
+      "> Excerpt from MarketPulse Stage-2 Institutional Initiation Dossier · Not financial advice.",
+    );
+    expect(legacyMd).not.toMatch(/\[SOURCE:/i);
+  });
+
+  it("renders per-section print:hidden Copy Section buttons, flips ONLY the clicked section to emerald ✓ Copied for 2s, and handles clipboard rejection fallback cleanly", async () => {
+    const sample = makeSampleDossier();
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(sample);
+
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    const originalExecCommand = Object.getOwnPropertyDescriptor(
+      document,
+      "execCommand",
+    );
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const execCommandMock = vi.fn().mockReturnValue(true);
+
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+    Object.defineProperty(document, "execCommand", {
+      value: execCommandMock,
+      configurable: true,
+    });
+
+    try {
+      const { unmount } = renderPanel(
+        <FullResearchDossierPanel ticker="NVDA" hasStage1Cards />,
+      );
+
+      expect(
+        await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      // Every structured section renders its own print:hidden Copy Section chip button
+      for (const sec of sample.sections) {
+        const copyBtn = screen.getByTestId(`dossier-copy-section-${sec.id}`);
+        expect(copyBtn).toHaveTextContent("Copy Section");
+        expect(copyBtn.className).toContain("al-chip-btn");
+        expect(copyBtn.className).toContain("print:hidden");
+      }
+
+      const sec1Btn = screen.getByTestId("dossier-copy-section-executive-summary");
+      const sec2Btn = screen.getByTestId("dossier-copy-section-business-supply-chain");
+      const sec3Btn = screen.getByTestId("dossier-copy-section-financial-valuation");
+
+      // Section header row wraps cleanly for mobile 390px zero horizontal overflow
+      const sec1Article = document.getElementById("dossier-section-executive-summary");
+      const sec1Header = sec1Article?.firstElementChild as HTMLElement | null;
+      expect(sec1Header?.className).toContain("flex-wrap");
+      expect(sec1Header?.className).toContain("min-w-0");
+      expect(sec1Header?.className).toContain("max-w-full");
+
+      // Clicking Section 01 copies Section 01 Markdown and flips ONLY Section 01 to emerald ✓ Copied
+      fireEvent.click(sec1Btn);
+
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledTimes(1);
+        expect(sec1Btn).toHaveTextContent("✓ Copied");
+      });
+
+      expect(sec1Btn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(sec1Btn.style.color).toBe("var(--al-green-fg)");
+      expect(sec2Btn).toHaveTextContent("Copy Section");
+      expect(sec2Btn.style.backgroundColor).not.toBe("var(--al-green-bg)");
+
+      const expectedSec1Md = buildDossierSectionMarkdown("NVDA", sample.sections[0], 0);
+      expect(writeTextMock).toHaveBeenCalledWith(expectedSec1Md);
+
+      // Clipboard rejection triggers focused-textarea execCommand fallback cleanly on Section 02
+      writeTextMock.mockRejectedValueOnce(new Error("NotAllowedError"));
+      fireEvent.click(sec2Btn);
+
+      await waitFor(() => {
+        expect(sec2Btn).toHaveTextContent("✓ Copied");
+      });
+
+      expect(execCommandMock).toHaveBeenCalledWith("copy");
+      expect(sec2Btn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(sec2Btn.style.color).toBe("var(--al-green-fg)");
+      expect(sec1Btn).toHaveTextContent("Copy Section");
+
+      // Even when both navigator.clipboard and document.execCommand fail (headless Chromium),
+      // the focused-textarea fallback completes without throwing and confirms emerald ✓ Copied
+      writeTextMock.mockRejectedValueOnce(new Error("NotAllowedError"));
+      execCommandMock.mockReturnValue(false);
+
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(sec3Btn);
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(sec3Btn).toHaveTextContent("✓ Copied");
+        expect(sec3Btn.style.backgroundColor).toBe("var(--al-green-bg)");
+        expect(sec3Btn.style.color).toBe("var(--al-green-fg)");
+        expect(sec2Btn).toHaveTextContent("Copy Section");
+
+        // Automatically reverts after 2000ms
+        act(() => {
+          vi.advanceTimersByTime(2000);
+        });
+        expect(sec3Btn).toHaveTextContent("Copy Section");
+        expect(sec3Btn.style.backgroundColor).not.toBe("var(--al-green-bg)");
+      } finally {
+        vi.useRealTimers();
+      }
+
+      // Trigger another copy and unmount while timer is pending to verify clean timeout cleanup
+      fireEvent.click(sec1Btn);
+      await waitFor(() => {
+        expect(sec1Btn).toHaveTextContent("✓ Copied");
+      });
+      unmount();
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+      if (originalExecCommand) {
+        Object.defineProperty(document, "execCommand", originalExecCommand);
+      } else {
+        delete (document as { execCommand?: unknown }).execCommand;
+      }
     }
   });
 });

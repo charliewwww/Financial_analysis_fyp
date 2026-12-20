@@ -605,6 +605,198 @@ export function buildDossierExecMemo(
   return lines.join("\n");
 }
 
+function cleanSectionInlineText(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return cleanDossierProse(
+    stripInlineMarkupAndSourceTags(stripCitationTags(raw)),
+  );
+}
+
+function escapeSectionTableCell(raw: string | null | undefined): string {
+  const cleaned = cleanSectionInlineText(raw)
+    .replace(/\r?\n+/g, " ")
+    .replaceAll("|", "\\|")
+    .trim();
+  return cleaned || "—";
+}
+
+function copyWithFocusedTextareaFallback(text: string): boolean {
+  if (typeof document === "undefined" || !text) return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return typeof document.execCommand === "function"
+      ? document.execCommand("copy")
+      : false;
+  } catch {
+    return false;
+  } finally {
+    if (textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+}
+
+/**
+ * Format a single Stage-2 Institutional Initiation Dossier section into clean,
+ * shareable Markdown (WhatsApp, Slack, Notion) with all inline `[SOURCE: ...]`
+ * tags and stray emphasis stripped.
+ */
+export function buildDossierSectionMarkdown(
+  ticker: string,
+  section: DossierSection,
+  index: number,
+): string {
+  const symbol = normalizeTicker(ticker) || "TICKER";
+  const sectionNum = String(Math.max(0, index) + 1).padStart(2, "0");
+  const title = cleanSectionInlineText(section.title) || "Untitled Section";
+
+  const lines: string[] = [`## ${symbol} — Section ${sectionNum}: ${title}`, ""];
+
+  const keyTakeaway = cleanSectionInlineText(section.key_takeaway);
+  if (keyTakeaway) {
+    lines.push(`**Bottom Line:** ${keyTakeaway}`, "");
+  }
+
+  const metricLines: string[] = [];
+  for (const metric of section.metrics ?? []) {
+    const label = cleanSectionInlineText(metric.label).replace(/:+\s*$/, "");
+    const value = cleanSectionInlineText(metric.value);
+    const detail = cleanSectionInlineText(metric.sub);
+    if (!label && !value) continue;
+    const detailSuffix = detail ? ` (${detail})` : "";
+    if (label && value) {
+      metricLines.push(`- **${label}:** ${value}${detailSuffix}`);
+    } else if (label) {
+      metricLines.push(`- **${label}**${detailSuffix}`);
+    } else {
+      metricLines.push(`- ${value}${detailSuffix}`);
+    }
+  }
+  if (metricLines.length > 0) {
+    lines.push(...metricLines, "");
+  }
+
+  let renderedTables = 0;
+  for (const table of section.tables ?? []) {
+    if (!table.columns?.length || !table.rows?.length) continue;
+    const tableTitle = cleanSectionInlineText(table.title);
+    if (tableTitle) {
+      lines.push(`### ${tableTitle}`);
+    }
+    const headerCells = table.columns.map((col) => escapeSectionTableCell(col));
+    lines.push(`| ${headerCells.join(" | ")} |`);
+    lines.push(`| ${table.columns.map(() => "---").join(" | ")} |`);
+    for (const row of table.rows) {
+      const normalizedRow = normalizeDossierTableRow(row);
+      const rowCells = table.columns.map((_col, colIdx) =>
+        escapeSectionTableCell(normalizedRow[colIdx]),
+      );
+      lines.push(`| ${rowCells.join(" | ")} |`);
+    }
+    lines.push("");
+    renderedTables += 1;
+  }
+
+  let renderedColumns = 0;
+  for (const col of section.columns ?? []) {
+    const colTitle = cleanSectionInlineText(col.title);
+    const items = (col.items ?? [])
+      .map((item) => cleanSectionInlineText(item))
+      .filter(Boolean);
+    if (!colTitle && items.length === 0) continue;
+    if (colTitle) {
+      lines.push(`### ${colTitle}`);
+    }
+    for (const item of items) {
+      lines.push(`- ${item}`);
+    }
+    lines.push("");
+    renderedColumns += 1;
+  }
+
+  const bulletLines: string[] = [];
+  for (const bullet of section.bullets ?? []) {
+    const lead = cleanSectionInlineText(bullet.lead).replace(/:+\s*$/, "");
+    const detail = cleanSectionInlineText(bullet.detail);
+    if (!lead && !detail) continue;
+    if (lead && detail) {
+      bulletLines.push(`- **${lead}:** ${detail}`);
+    } else if (lead) {
+      bulletLines.push(`- **${lead}**`);
+    } else {
+      bulletLines.push(`- ${detail}`);
+    }
+  }
+  if (bulletLines.length > 0) {
+    if (renderedColumns > 0) {
+      lines.push("### Key Checkpoints");
+    }
+    lines.push(...bulletLines, "");
+  }
+
+  const hasStructured =
+    Boolean(keyTakeaway) ||
+    metricLines.length > 0 ||
+    renderedTables > 0 ||
+    renderedColumns > 0 ||
+    bulletLines.length > 0;
+
+  if (!hasStructured) {
+    const legacyBodyField = (section as DossierSection & { body?: unknown }).body;
+    const rawBody =
+      (typeof section.markdown === "string" && section.markdown.trim()
+        ? section.markdown
+        : typeof legacyBodyField === "string" && legacyBodyField.trim()
+          ? legacyBodyField
+          : section.summary) ?? "";
+
+    const bodyLines = rawBody.split(/\r?\n/).map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return "";
+      const listMatch = trimmed.match(/^[-*•]\s+(.*)$/);
+      if (listMatch) {
+        const cleanedItem = cleanSectionInlineText(listMatch[1]);
+        return cleanedItem ? `- ${cleanedItem}` : "";
+      }
+      return cleanSectionInlineText(trimmed);
+    });
+
+    const compactBody: string[] = [];
+    for (const line of bodyLines) {
+      if (!line) {
+        if (compactBody.length > 0 && compactBody[compactBody.length - 1] !== "") {
+          compactBody.push("");
+        }
+      } else {
+        compactBody.push(line);
+      }
+    }
+    while (compactBody.length > 0 && compactBody[compactBody.length - 1] === "") {
+      compactBody.pop();
+    }
+    if (compactBody.length > 0) {
+      lines.push(...compactBody, "");
+    }
+  }
+
+  lines.push(
+    "> Excerpt from MarketPulse Stage-2 Institutional Initiation Dossier · Not financial advice.",
+  );
+
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 function metricToneStyle(tone?: DossierMetricItem["tone"]): React.CSSProperties {
   if (tone === "bull") return { color: "var(--al-bullish)" };
   if (tone === "bear") return { color: "var(--al-bearish)" };
@@ -1924,15 +2116,20 @@ export function FullResearchDossierPanel({
   const [activeSectionId, setActiveSectionId] = useState<string>("executive-summary");
   const [copied, setCopied] = useState(false);
   const [execMemoCopied, setExecMemoCopied] = useState(false);
+  const [copiedSectionKey, setCopiedSectionKey] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const [activeCiteLabel, setActiveCiteLabel] = useState<string | null>(null);
 
   const copiedTimerRef = useRef<number | null>(null);
   const execMemoTimerRef = useRef<number | null>(null);
+  const sectionCopyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copiedTimerRef.current != null) {
         window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = null;
@@ -1940,6 +2137,10 @@ export function FullResearchDossierPanel({
       if (execMemoTimerRef.current != null) {
         window.clearTimeout(execMemoTimerRef.current);
         execMemoTimerRef.current = null;
+      }
+      if (sectionCopyTimerRef.current != null) {
+        window.clearTimeout(sectionCopyTimerRef.current);
+        sectionCopyTimerRef.current = null;
       }
     };
   }, []);
@@ -2054,6 +2255,42 @@ export function FullResearchDossierPanel({
       }, 2000);
     }
   }, [dossier, prefix, spotPrice]);
+
+  const handleCopySection = useCallback(
+    async (section: DossierSection, index: number) => {
+      if (!dossier) return;
+      const sectionKey = section.id || String(index);
+      const scopedKey = `${dossier.ticker}:${sectionKey}`;
+      const markdown = buildDossierSectionMarkdown(dossier.ticker, section, index);
+      if (!markdown) return;
+
+      let copiedOk = false;
+      try {
+        copiedOk = await copyTextToClipboard(markdown);
+      } catch {
+        copiedOk = false;
+      }
+
+      if (!copiedOk) {
+        copyWithFocusedTextareaFallback(markdown);
+      }
+
+      if (!mountedRef.current) return;
+      setCopiedSectionKey(scopedKey);
+      if (sectionCopyTimerRef.current != null) {
+        window.clearTimeout(sectionCopyTimerRef.current);
+      }
+      sectionCopyTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setCopiedSectionKey((current) =>
+            current === scopedKey ? null : current,
+          );
+        }
+        sectionCopyTimerRef.current = null;
+      }, 2000);
+    },
+    [dossier],
+  );
 
   const handleDownloadMarkdown = useCallback(() => {
     if (!dossier?.full_markdown) return;
@@ -2526,9 +2763,13 @@ export function FullResearchDossierPanel({
                 section.id === "technical-geometry" ||
                 section.id.toLowerCase().includes("technical") ||
                 section.title.toLowerCase().includes("technical");
+              const sectionKey = section.id || String(idx);
+              const scopedSectionKey = `${dossier.ticker}:${sectionKey}`;
+              const isSectionCopied = copiedSectionKey === scopedSectionKey;
+              const sectionNumber = String(idx + 1).padStart(2, "0");
               return (
                 <article
-                  key={section.id}
+                  key={sectionKey}
                   id={`dossier-section-${section.id}`}
                   className="al-print-block scroll-mt-24 rounded-2xl border p-5 md:p-6"
                   style={{
@@ -2537,16 +2778,16 @@ export function FullResearchDossierPanel({
                   }}
                 >
                   <div
-                    className="mb-3 flex flex-wrap items-baseline justify-between gap-2 border-b pb-3"
+                    className="mb-3 flex min-w-0 max-w-full flex-wrap items-baseline justify-between gap-2 border-b pb-3"
                     style={{ borderColor: "var(--al-outline)" }}
                   >
-                    <div>
-                      <div className="al-eyebrow">Section 0{idx + 1}</div>
-                      <h3 className="mt-0.5 text-lg font-extrabold tracking-tight">
+                    <div className="min-w-0 max-w-full">
+                      <div className="al-eyebrow">Section {sectionNumber}</div>
+                      <h3 className="mt-0.5 break-words text-lg font-extrabold tracking-tight">
                         {section.title}
                       </h3>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                       {isTechnicalSection ? (
                         <button
                           type="button"
@@ -2561,6 +2802,35 @@ export function FullResearchDossierPanel({
                           Jump to Trade Plan ↑
                         </button>
                       ) : null}
+                      <button
+                        type="button"
+                        data-testid={`dossier-copy-section-${sectionKey}`}
+                        onClick={() => void handleCopySection(section, idx)}
+                        className="al-chip-btn al-print-hide shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] print:hidden"
+                        style={
+                          isSectionCopied
+                            ? {
+                                backgroundColor: "var(--al-green-bg)",
+                                color: "var(--al-green-fg)",
+                                borderColor:
+                                  "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                              }
+                            : {
+                                borderColor: "var(--al-outline)",
+                                color: "var(--al-on-surface-muted)",
+                              }
+                        }
+                        title={`Copy Section ${sectionNumber}: ${section.title} as Markdown`}
+                      >
+                        {isSectionCopied ? (
+                          <span>✓ Copied</span>
+                        ) : (
+                          <>
+                            <Copy className="size-3 shrink-0" aria-hidden />
+                            <span>Copy Section</span>
+                          </>
+                        )}
+                      </button>
                       <span
                         className="font-mono text-[11px] tabular-nums"
                         style={{ color: "var(--al-on-surface-muted)" }}

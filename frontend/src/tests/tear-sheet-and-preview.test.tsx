@@ -927,4 +927,155 @@ describe("InstantThesisPulseModal event-risk countdown & HKEX min-lot affordabil
       consoleErrorSpy.mockRestore();
     }
   });
+
+  it("enforces newest-card snapshot precedence for 0700.HK across hydration and embedded snapshots so Spot/Stop/Target and Min 1 lot match HK$341.00 (never stale HK$388.40)", async () => {
+    const olderSeededCard: SignalCard = {
+      ...HK_CARD,
+      id: 13,
+      agent_id: 2,
+      ticker: "0700.HK",
+      signal: "BULLISH",
+      conviction: 5,
+      confidence: 0.91,
+      created_at: "2026-06-10T10:00:00Z",
+      numerical_claims: [
+        {
+          claim: "0700.HK spot price HK$388.40 sits above 50-day SMA HK$374.20.",
+          verified: true,
+          source: "Seeded Snapshot",
+        },
+      ],
+      price_snapshot: undefined,
+      technical_snapshot: undefined,
+    };
+
+    const newerLiveCard: SignalCard = {
+      ...HK_CARD,
+      id: 34,
+      agent_id: 1,
+      ticker: "0700.HK",
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.88,
+      created_at: "2026-06-15T10:00:00Z",
+      numerical_claims: [],
+      price_snapshot: undefined,
+      technical_snapshot: undefined,
+    };
+
+    const hydratedOlder388: SignalCard = {
+      ...olderSeededCard,
+      price_snapshot: [{ ticker: "0700.HK", price: 388.4, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          current_price: 388.4,
+          support_level: 368.0,
+          resistance_level: 439.4,
+        },
+      ],
+    };
+
+    const hydratedNewer341: SignalCard = {
+      ...newerLiveCard,
+      price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          current_price: 341.0,
+          support_level: 334.4,
+          resistance_level: 359.2,
+        },
+      ],
+    };
+
+    mockFetchSignalCard.mockImplementation(async (id: number) => {
+      if (id === 34) return hydratedNewer341;
+      if (id === 13) return hydratedOlder388;
+      return null;
+    });
+
+    // 1. Lightweight list cards (null snapshots): hydrates newest card #34 (NOT older conv-5 #13)
+    const hydratedView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[olderSeededCard, newerLiveCard]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    await waitFor(() => {
+      expect(mockFetchSignalCard).toHaveBeenCalledWith(34);
+    });
+    expect(mockFetchSignalCard).not.toHaveBeenCalledWith(13);
+
+    const levelsStrip = await within(drawer).findByTestId(
+      "instant-brief-price-levels",
+    );
+    expect(levelsStrip).toHaveTextContent("HK$341.00");
+    expect(levelsStrip).toHaveTextContent("HK$334.40");
+    expect(levelsStrip).toHaveTextContent("HK$359.20");
+    expect(levelsStrip).toHaveTextContent("2.8:1");
+    expect(levelsStrip).not.toHaveTextContent("388.40");
+
+    const minTicketPill = within(drawer).getByTestId("pulse-min-ticket-pill");
+    expect(minTicketPill).toHaveTextContent("Min 1 lot (100 sh): HK$34,100");
+    expect(minTicketPill).not.toHaveTextContent("38,840");
+    hydratedView.unmount();
+
+    // 2. Both cards have embedded snapshots: newest card #34 wins over older conv-5 #13 with 0 extra fetches
+    mockFetchSignalCard.mockClear();
+    const embeddedView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[hydratedOlder388, hydratedNewer341]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const embeddedDrawer = await screen.findByTestId("instant-brief-drawer");
+    const embeddedLevels = within(embeddedDrawer).getByTestId(
+      "instant-brief-price-levels",
+    );
+    expect(embeddedLevels).toHaveTextContent("HK$341.00");
+    expect(embeddedLevels).toHaveTextContent("HK$334.40");
+    expect(embeddedLevels).toHaveTextContent("HK$359.20");
+    expect(embeddedLevels).toHaveTextContent("2.8:1");
+    expect(embeddedLevels).not.toHaveTextContent("388.40");
+
+    const embeddedMinTicket = within(embeddedDrawer).getByTestId(
+      "pulse-min-ticket-pill",
+    );
+    expect(embeddedMinTicket).toHaveTextContent("Min 1 lot (100 sh): HK$34,100");
+    expect(embeddedMinTicket).not.toHaveTextContent("38,840");
+    expect(mockFetchSignalCard).not.toHaveBeenCalled();
+    embeddedView.unmount();
+
+    // 3. Older card has embedded stale HK$388.40 while newer card #34 has null snapshots: hydrates #34 cleanly
+    mockFetchSignalCard.mockClear();
+    const mixedView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[hydratedOlder388, newerLiveCard]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockFetchSignalCard).toHaveBeenCalledWith(34);
+    });
+    const mixedDrawer = screen.getByTestId("instant-brief-drawer");
+    const mixedLevels = await within(mixedDrawer).findByTestId(
+      "instant-brief-price-levels",
+    );
+    expect(mixedLevels).toHaveTextContent("HK$341.00");
+    expect(mixedLevels).toHaveTextContent("HK$334.40");
+    expect(mixedLevels).toHaveTextContent("HK$359.20");
+    expect(mixedLevels).not.toHaveTextContent("388.40");
+    expect(
+      within(mixedDrawer).getByTestId("pulse-min-ticket-pill"),
+    ).toHaveTextContent("Min 1 lot (100 sh): HK$34,100");
+    mixedView.unmount();
+  });
 });

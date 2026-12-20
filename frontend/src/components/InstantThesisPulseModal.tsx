@@ -606,8 +606,12 @@ function normalizeCardTelemetry(card: SignalCard): SignalCard {
   };
 }
 
-function cardHasSnapshotTelemetry(card: SignalCard | null | undefined): boolean {
-  if (!card) return false;
+const NEWER_RUN_THRESHOLD_MS = 10 * 60 * 1000;
+const SESSION_COMPAT_WINDOW_MS = 6 * 60 * 60 * 1000;
+const SNAPSHOT_COMPAT_SPOT_DRIFT = 0.03;
+
+function telemetryRichnessScore(card: SignalCard | null | undefined): number {
+  if (!card) return 0;
   const normalized = normalizeCardTelemetry(card) as SignalCardWithRawState;
   const hasPrices =
     (Array.isArray(normalized.price_snapshot) &&
@@ -619,7 +623,142 @@ function cardHasSnapshotTelemetry(card: SignalCard | null | undefined): boolean 
       normalized.technical_snapshot.length > 0) ||
     (Array.isArray(normalized.technicals_snapshot) &&
       normalized.technicals_snapshot.length > 0);
-  return hasPrices || hasTech;
+  return (hasPrices ? 2 : 0) + (hasTech ? 2 : 0);
+}
+
+function cardHasSnapshotTelemetry(card: SignalCard | null | undefined): boolean {
+  return telemetryRichnessScore(card) > 0;
+}
+
+function isCompatibleCardTime(anchorMs: number, candidateMs: number): boolean {
+  if (!Number.isFinite(anchorMs) || !Number.isFinite(candidateMs)) return true;
+  return Math.abs(anchorMs - candidateMs) <= SESSION_COMPAT_WINDOW_MS;
+}
+
+function isCompatibleSpot(anchorSpot: number, candidateSpot: number): boolean {
+  return (
+    Math.abs(candidateSpot - anchorSpot) / anchorSpot <=
+    SNAPSHOT_COMPAT_SPOT_DRIFT
+  );
+}
+
+function selectBriefHydrationCard(
+  cards: readonly SignalCard[],
+  leadCard: SignalCard | null,
+): SignalCard | null {
+  if (!leadCard) return cards[0] ?? null;
+  let newestCard = leadCard;
+  let newestMs = Date.parse(leadCard.created_at);
+
+  for (const candidate of cards) {
+    const candidateMs = Date.parse(candidate.created_at);
+    const isNewer =
+      Number.isFinite(candidateMs) && Number.isFinite(newestMs)
+        ? candidateMs > newestMs ||
+          (candidateMs === newestMs && candidate.id > newestCard.id)
+        : candidate.id > newestCard.id;
+    if (isNewer) {
+      newestCard = candidate;
+      newestMs = candidateMs;
+    }
+  }
+
+  const leadMs = Date.parse(leadCard.created_at);
+  if (
+    newestCard.id !== leadCard.id &&
+    Number.isFinite(newestMs) &&
+    Number.isFinite(leadMs) &&
+    newestMs - leadMs > NEWER_RUN_THRESHOLD_MS
+  ) {
+    return newestCard;
+  }
+
+  return leadCard;
+}
+
+interface SnapshotTelemetryEntry {
+  card: SignalCard;
+  score: number;
+  createdAtMs: number;
+  index: number;
+  levels: ExtractedPriceLevels;
+}
+
+function orderSnapshotTelemetryEntries(
+  cards: readonly SignalCard[],
+): SnapshotTelemetryEntry[] {
+  const snapshotEntries: SnapshotTelemetryEntry[] = [];
+  const otherEntries: SnapshotTelemetryEntry[] = [];
+
+  for (let index = 0; index < cards.length; index += 1) {
+    const card = normalizeCardTelemetry(cards[index]);
+    const score = telemetryRichnessScore(card);
+    const createdAtMs = Date.parse(card.created_at);
+    const levels = extractPriceLevels(card);
+    const entry: SnapshotTelemetryEntry = {
+      card,
+      score,
+      createdAtMs,
+      index,
+      levels,
+    };
+    if (score > 0) snapshotEntries.push(entry);
+    else otherEntries.push(entry);
+  }
+
+  if (snapshotEntries.length > 1) {
+    // Identify the newest snapshot timestamp so cross-run cards (>10m older)
+    // never overwrite a fresh live price/technical snapshot regardless of conviction.
+    const spotSnapshots = snapshotEntries.filter((entry) =>
+      isPositiveFinite(entry.levels.spotPrice),
+    );
+    const anchorPool =
+      spotSnapshots.length > 0 ? spotSnapshots : snapshotEntries;
+    let freshestMs = Number.NEGATIVE_INFINITY;
+    for (const entry of anchorPool) {
+      if (Number.isFinite(entry.createdAtMs) && entry.createdAtMs > freshestMs) {
+        freshestMs = entry.createdAtMs;
+      }
+    }
+
+    const hasFiniteFreshest = Number.isFinite(freshestMs);
+    const isInFreshestRun = (entry: SnapshotTelemetryEntry): boolean => {
+      if (!hasFiniteFreshest || !Number.isFinite(entry.createdAtMs)) return true;
+      return Math.abs(freshestMs - entry.createdAtMs) <= NEWER_RUN_THRESHOLD_MS;
+    };
+
+    snapshotEntries.sort((a, b) => {
+      const aFresh = isInFreshestRun(a);
+      const bFresh = isInFreshestRun(b);
+      if (aFresh !== bFresh) return aFresh ? -1 : 1;
+
+      if (aFresh && bFresh) {
+        if (b.score !== a.score) return b.score - a.score;
+        if (
+          Number.isFinite(a.createdAtMs) &&
+          Number.isFinite(b.createdAtMs) &&
+          b.createdAtMs !== a.createdAtMs
+        ) {
+          return b.createdAtMs - a.createdAtMs;
+        }
+        if (b.card.id !== a.card.id) return b.card.id - a.card.id;
+        return a.index - b.index;
+      }
+
+      if (
+        Number.isFinite(a.createdAtMs) &&
+        Number.isFinite(b.createdAtMs) &&
+        b.createdAtMs !== a.createdAtMs
+      ) {
+        return b.createdAtMs - a.createdAtMs;
+      }
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.card.id !== a.card.id) return b.card.id - a.card.id;
+      return a.index - b.index;
+    });
+  }
+
+  return [...snapshotEntries, ...otherEntries];
 }
 
 function formatBriefPrice(value: number, currency: "USD" | "HKD"): string {
@@ -641,15 +780,20 @@ function buildBriefPriceLevels(
   cards: SignalCard[],
   ticker: string,
 ): BriefPriceLevelsView | null {
-  const normalizedCards = cards.map(normalizeCardTelemetry);
-  const hasSnapshot = normalizedCards.some((card) =>
-    cardHasSnapshotTelemetry(card),
-  );
-  if (!hasSnapshot) return null;
+  const entries = orderSnapshotTelemetryEntries(cards);
+  const snapshotAnchor =
+    entries.find(
+      (entry) => entry.score > 0 && isPositiveFinite(entry.levels.spotPrice),
+    ) ?? null;
+  if (!snapshotAnchor) return null;
+
+  const anchorSpot = snapshotAnchor.levels.spotPrice;
+  if (!isPositiveFinite(anchorSpot)) return null;
+  const anchorMs = snapshotAnchor.createdAtMs;
 
   const merged: ExtractedPriceLevels = {
     currency: ticker.toUpperCase().endsWith(".HK") ? "HKD" : "USD",
-    spotPrice: null,
+    spotPrice: anchorSpot,
     sma20: null,
     sma50: null,
     supportPrice: null,
@@ -659,19 +803,47 @@ function buildBriefPriceLevels(
     week52High: null,
   };
 
-  for (const card of normalizedCards) {
-    const levels = extractPriceLevels(card);
-    if (levels.currency === "HKD") merged.currency = "HKD";
-    if (merged.spotPrice == null && isPositiveFinite(levels.spotPrice)) {
-      merged.spotPrice = levels.spotPrice;
+  if (snapshotAnchor.levels.currency === "HKD") merged.currency = "HKD";
+  if (isPositiveFinite(snapshotAnchor.levels.sma20)) {
+    merged.sma20 = snapshotAnchor.levels.sma20;
+  }
+  if (isPositiveFinite(snapshotAnchor.levels.sma50)) {
+    merged.sma50 = snapshotAnchor.levels.sma50;
+  }
+  if (isPositiveFinite(snapshotAnchor.levels.supportPrice)) {
+    merged.supportPrice = snapshotAnchor.levels.supportPrice;
+  }
+  if (isPositiveFinite(snapshotAnchor.levels.invalidationPrice)) {
+    merged.invalidationPrice = snapshotAnchor.levels.invalidationPrice;
+  }
+  if (isPositiveFinite(snapshotAnchor.levels.resistancePrice)) {
+    merged.resistancePrice = snapshotAnchor.levels.resistancePrice;
+  }
+
+  for (const entry of entries) {
+    if (entry === snapshotAnchor) continue;
+    const { levels } = entry;
+    if (
+      isPositiveFinite(levels.spotPrice) &&
+      !isCompatibleSpot(anchorSpot, levels.spotPrice)
+    ) {
+      continue;
     }
+    if (!isCompatibleCardTime(anchorMs, entry.createdAtMs)) {
+      continue;
+    }
+    if (levels.currency === "HKD") merged.currency = "HKD";
     if (merged.sma20 == null && isPositiveFinite(levels.sma20)) {
       merged.sma20 = levels.sma20;
     }
     if (merged.sma50 == null && isPositiveFinite(levels.sma50)) {
       merged.sma50 = levels.sma50;
     }
-    if (merged.supportPrice == null && isPositiveFinite(levels.supportPrice)) {
+    if (
+      merged.supportPrice == null &&
+      isPositiveFinite(levels.supportPrice) &&
+      levels.supportPrice < anchorSpot
+    ) {
       merged.supportPrice = levels.supportPrice;
     }
     if (
@@ -682,7 +854,8 @@ function buildBriefPriceLevels(
     }
     if (
       merged.resistancePrice == null &&
-      isPositiveFinite(levels.resistancePrice)
+      isPositiveFinite(levels.resistancePrice) &&
+      levels.resistancePrice > anchorSpot
     ) {
       merged.resistancePrice = levels.resistancePrice;
     }
@@ -1208,64 +1381,109 @@ export function InstantThesisPulseModal({
       invalidationRisk:
         stripCitationTags(rawRisk) ||
         "No explicit invalidation trigger recorded for this pass.",
-      latestTimestamp: leadCard?.created_at
-        ? formatDateTime(leadCard.created_at)
+      latestTimestamp: (deskCards[0] ?? leadCard)?.created_at
+        ? formatDateTime((deskCards[0] ?? leadCard)!.created_at)
         : null,
       deskRows,
       alignmentLabel,
     };
   }, [normalizedTicker, cards, agentNames]);
 
-  const leadCardId = brief?.leadCard?.id ?? null;
-  const hasEmbeddedTelemetry = React.useMemo(
+  const hydrationCard = React.useMemo(
     () =>
-      Boolean(brief?.deskCards.some((card) => cardHasSnapshotTelemetry(card))),
+      brief ? selectBriefHydrationCard(brief.deskCards, brief.leadCard) : null,
     [brief],
   );
+  const hydrationCardId = hydrationCard?.id ?? null;
 
-  // Hydrate full price/technical snapshots from the lead card only when summary
-  // list cards stripped raw_pipeline_state; drawer body itself renders at 0ms.
+  const hasFreshEmbeddedTelemetry = React.useMemo(() => {
+    if (!brief || !hydrationCard) return false;
+    if (cardHasSnapshotTelemetry(hydrationCard)) return true;
+    const hydrationMs = Date.parse(hydrationCard.created_at);
+    return brief.deskCards.some((card) => {
+      if (!cardHasSnapshotTelemetry(card)) return false;
+      const cardMs = Date.parse(card.created_at);
+      if (Number.isFinite(hydrationMs) && Number.isFinite(cardMs)) {
+        return hydrationMs - cardMs <= NEWER_RUN_THRESHOLD_MS;
+      }
+      return true;
+    });
+  }, [brief, hydrationCard]);
+
+  const needsHydration =
+    open &&
+    hydrationCardId != null &&
+    !hasFreshEmbeddedTelemetry &&
+    typeof api.fetchSignalCard === "function";
+
+  // Hydrate full price/technical snapshots from the newest run's card (or lead
+  // card within the same run) when list cards omitted raw_pipeline_state; shares
+  // queryKey with CommuteBriefPanel & TickerBoard for instant 0ms cache hits.
   const leadDetailQuery = useQuery({
-    queryKey: ["signal-card-brief", leadCardId],
+    queryKey: ["signal-detail-levels", hydrationCardId],
     queryFn: async () => {
-      if (typeof api.fetchSignalCard !== "function" || leadCardId == null) {
+      if (typeof api.fetchSignalCard !== "function" || hydrationCardId == null) {
         return null;
       }
-      return (await api.fetchSignalCard(leadCardId)) ?? null;
+      try {
+        return (await api.fetchSignalCard(hydrationCardId)) ?? null;
+      } catch {
+        return null;
+      }
     },
-    enabled:
-      open &&
-      leadCardId != null &&
-      !hasEmbeddedTelemetry &&
-      typeof api.fetchSignalCard === "function",
+    enabled: needsHydration,
     retry: false,
     staleTime: 60_000,
   });
 
+  const awaitingNewerSnapshot = needsHydration && leadDetailQuery.isLoading;
+
   const telemetryPool = React.useMemo(() => {
-    if (!brief || !normalizedTicker) return [] as SignalCard[];
+    if (!brief || !normalizedTicker || awaitingNewerSnapshot) {
+      return [] as SignalCard[];
+    }
     const hydrated =
       leadDetailQuery.data &&
-      (leadDetailQuery.data.id === leadCardId ||
+      (leadDetailQuery.data.id === hydrationCardId ||
         leadDetailQuery.data.ticker?.trim().toUpperCase() === normalizedTicker)
-        ? leadDetailQuery.data
+        ? normalizeCardTelemetry(leadDetailQuery.data)
         : null;
-    return hydrated
-      ? [
-          hydrated,
-          ...brief.rankedPool.filter((c) => c.id !== hydrated.id),
-          ...brief.deskCards.filter(
-            (c) =>
-              c.id !== hydrated.id && !brief.rankedPool.some((r) => r.id === c.id),
-          ),
-        ]
-      : [
-          ...brief.rankedPool,
-          ...brief.deskCards.filter(
-            (c) => !brief.rankedPool.some((r) => r.id === c.id),
-          ),
-        ];
-  }, [brief, leadDetailQuery.data, leadCardId, normalizedTicker]);
+
+    const baseCards: SignalCard[] = [
+      ...brief.rankedPool,
+      ...brief.deskCards.filter(
+        (c) => !brief.rankedPool.some((r) => r.id === c.id),
+      ),
+    ];
+
+    if (!hydrated) return baseCards;
+
+    let replaced = false;
+    const merged = baseCards.map((card) => {
+      if (card.id === hydrated.id) {
+        replaced = true;
+        return {
+          ...card,
+          price_snapshot: card.price_snapshot?.length
+            ? card.price_snapshot
+            : hydrated.price_snapshot,
+          technical_snapshot: card.technical_snapshot?.length
+            ? card.technical_snapshot
+            : hydrated.technical_snapshot,
+          key_risk: card.key_risk || hydrated.key_risk,
+          horizons: card.horizons ?? hydrated.horizons,
+        };
+      }
+      return card;
+    });
+    return replaced ? merged : [hydrated, ...merged];
+  }, [
+    brief,
+    leadDetailQuery.data,
+    hydrationCardId,
+    normalizedTicker,
+    awaitingNewerSnapshot,
+  ]);
 
   const priceLevels = React.useMemo(() => {
     if (!normalizedTicker || telemetryPool.length === 0) return null;
@@ -1277,15 +1495,11 @@ export function InstantThesisPulseModal({
       return priceLevels.spot;
     }
     if (!normalizedTicker || telemetryPool.length === 0) return null;
-    for (const card of telemetryPool) {
-      const normalized = normalizeCardTelemetry(card);
-      if (!cardHasSnapshotTelemetry(normalized)) continue;
-      const extracted = extractPriceLevels(normalized);
-      if (isPositiveFinite(extracted.spotPrice)) {
-        return extracted.spotPrice;
-      }
-    }
-    return null;
+    const ordered = orderSnapshotTelemetryEntries(telemetryPool);
+    const snapshotEntry = ordered.find(
+      (entry) => entry.score > 0 && isPositiveFinite(entry.levels.spotPrice),
+    );
+    return snapshotEntry?.levels.spotPrice ?? null;
   }, [priceLevels, telemetryPool, normalizedTicker]);
 
   const minTicketPill = React.useMemo(() => {

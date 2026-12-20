@@ -25,8 +25,12 @@ from app.api.routes.markets import (
     _normalize_calendar_payload,
     clear_catalyst_cache,
     clear_fx_cache,
+    clear_inflight_tasks,
     clear_quote_cache,
     clear_regime_cache,
+    get_market_fx,
+    get_market_quotes,
+    get_market_regime,
     warm_market_caches_async,
 )
 
@@ -119,6 +123,13 @@ def _reset_quote_cache():
     clear_quote_cache()
     yield
     clear_quote_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_inflight_tasks():
+    clear_inflight_tasks()
+    yield
+    clear_inflight_tasks()
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -1715,3 +1726,507 @@ class TestWarmMarketCachesAsync:
                 await asyncio.wait_for(started.wait(), timeout=1.0)
                 assert cancelled is False
         assert cancelled is True
+
+
+# ══════════════════════════════════════════════════════════════════
+# Single-flight request coalescing tests: regime, fx, quotes
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestSingleFlightCoalescing:
+    @staticmethod
+    def _sample_regime_indices() -> list[dict]:
+        return [
+            {
+                "symbol": "^GSPC",
+                "label": "S&P 500",
+                "market": "us",
+                "last": 7301.33,
+                "change_1d_pct": 1.46,
+                "change_5d_pct": 3.33,
+            },
+            {
+                "symbol": "^NDX",
+                "label": "Nasdaq 100",
+                "market": "us",
+                "last": 27826.76,
+                "change_1d_pct": 1.53,
+                "change_5d_pct": 5.75,
+            },
+            {
+                "symbol": "^HSI",
+                "label": "Hang Seng",
+                "market": "hk",
+                "last": 22006.64,
+                "change_1d_pct": 0.61,
+                "change_5d_pct": -0.99,
+            },
+            {
+                "symbol": "^VIX",
+                "label": "VIX",
+                "market": "vol",
+                "last": 17.39,
+                "change_1d_pct": -14.67,
+                "change_5d_pct": -25.2,
+            },
+        ]
+
+    async def test_regime_coalesces_concurrent_cold_calls_and_clones_responses(
+        self, monkeypatch
+    ):
+        loop = asyncio.get_running_loop()
+        call_count = 0
+        started = asyncio.Event()
+        release = threading.Event()
+
+        def _fake_fetch_regime_indices() -> list[dict]:
+            nonlocal call_count
+            call_count += 1
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=2.0)
+            return self._sample_regime_indices()
+
+        monkeypatch.setattr(
+            markets_routes, "_fetch_regime_indices", _fake_fetch_regime_indices
+        )
+
+        tasks = [asyncio.create_task(get_market_regime()) for _ in range(5)]
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            assert "regime" in markets_routes._INFLIGHT_TASKS
+            assert call_count == 1
+        finally:
+            release.set()
+
+        results = await asyncio.gather(*tasks)
+
+        assert call_count == 1
+        assert "regime" not in markets_routes._INFLIGHT_TASKS
+        assert len(results) == 5
+        for payload in results:
+            assert set(payload.keys()) == EXPECTED_REGIME_KEYS
+            assert payload["regime"] == "risk_on"
+            assert payload == results[0]
+
+        # Mutating one caller's response must not leak to sibling callers or cache
+        results[0]["regime"] = "mutated"
+        results[0]["indices"][0]["last"] = -999.0
+        results[0]["indices"].append({"symbol": "EXTRA"})
+
+        assert results[1]["regime"] == "risk_on"
+        assert results[1]["indices"][0]["last"] == 7301.33
+        assert len(results[1]["indices"]) == 4
+        assert markets_routes._regime_cache is not None
+        assert markets_routes._regime_cache[1]["regime"] == "risk_on"
+        assert markets_routes._regime_cache[1]["indices"][0]["last"] == 7301.33
+        assert len(markets_routes._regime_cache[1]["indices"]) == 4
+
+    async def test_fx_coalesces_concurrent_cold_calls_and_preserves_cache_flags(
+        self, monkeypatch
+    ):
+        loop = asyncio.get_running_loop()
+        call_count = 0
+        started = asyncio.Event()
+        release = threading.Event()
+
+        def _fake_fetch_usdhkd_rate() -> float | None:
+            nonlocal call_count
+            call_count += 1
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=2.0)
+            return 7.8042
+
+        monkeypatch.setattr(
+            markets_routes, "_fetch_usdhkd_rate", _fake_fetch_usdhkd_rate
+        )
+
+        tasks = [asyncio.create_task(get_market_fx()) for _ in range(5)]
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            assert "fx" in markets_routes._INFLIGHT_TASKS
+            assert call_count == 1
+        finally:
+            release.set()
+
+        results = await asyncio.gather(*tasks)
+
+        assert call_count == 1
+        assert "fx" not in markets_routes._INFLIGHT_TASKS
+        assert len(results) == 5
+        for payload in results:
+            assert set(payload.keys()) == EXPECTED_FX_KEYS
+            assert payload["pair"] == "USDHKD"
+            assert payload["rate"] == 7.8042
+            assert payload["source"] == "yfinance"
+            assert payload["cached"] is False
+            assert payload == results[0]
+
+        # Shallow-copy isolation across coalesced callers and cache
+        results[0]["rate"] = -1.0
+        assert results[1]["rate"] == 7.8042
+        assert markets_routes._fx_cache is not None
+        assert markets_routes._fx_cache[1]["rate"] == 7.8042
+
+        # Subsequent TTL cache hit sets cached=True with zero additional fetches
+        follow_up = await get_market_fx()
+        assert call_count == 1
+        assert follow_up["cached"] is True
+        assert follow_up["rate"] == 7.8042
+
+    async def test_quotes_coalesces_concurrent_cold_calls_and_refresh_bypasses(
+        self, monkeypatch
+    ):
+        loop = asyncio.get_running_loop()
+        call_count = 0
+        price_value = 150.0
+        started = asyncio.Event()
+        release = threading.Event()
+        block_next_call = True
+
+        def _fake_quote_board(tickers: list[str]) -> list[dict]:
+            nonlocal call_count, block_next_call
+            call_count += 1
+            should_block = block_next_call
+            if should_block:
+                block_next_call = False
+                loop.call_soon_threadsafe(started.set)
+                release.wait(timeout=2.0)
+            return [
+                {
+                    "ticker": sym,
+                    "price": price_value,
+                    "change_1d_pct": 1.25,
+                    "change_1w_pct": 3.5,
+                    "volume": 1_000_000,
+                    "error": None,
+                }
+                for sym in tickers
+            ]
+
+        monkeypatch.setattr(markets_routes, "get_quote_board", _fake_quote_board)
+
+        tasks = [
+            asyncio.create_task(get_market_quotes(market="us", refresh=False))
+            for _ in range(5)
+        ]
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            assert "quotes:us" in markets_routes._INFLIGHT_TASKS
+            assert call_count == 1
+        finally:
+            release.set()
+
+        results = await asyncio.gather(*tasks)
+
+        assert call_count == 1
+        assert "quotes:us" not in markets_routes._INFLIGHT_TASKS
+        assert len(results) == 5
+        for payload in results:
+            assert payload["market"]["id"] == "us"
+            assert payload["count"] > 0
+            assert payload == results[0]
+
+        # Mutating one caller's response (including nested sectors list) must not leak
+        results[0]["rows"][0]["price"] = -1.0
+        results[0]["rows"][0]["sectors"].append("MUTATED")
+        results[0]["rows"].clear()
+
+        assert len(results[1]["rows"]) == results[1]["count"]
+        assert results[1]["rows"][0]["price"] == 150.0
+        assert "MUTATED" not in results[1]["rows"][0]["sectors"]
+
+        # refresh=True bypasses the warm cache and forces a fresh fetch
+        price_value = 212.5
+        refreshed = await get_market_quotes(market="us", refresh=True)
+        assert call_count == 2
+        assert refreshed["rows"][0]["price"] == 212.5
+
+        # refresh=True also bypasses an active in-flight refresh=False task
+        clear_quote_cache()
+        started.clear()
+        release.clear()
+        block_next_call = True
+        price_value = 300.0
+
+        inflight_call = asyncio.create_task(
+            get_market_quotes(market="us", refresh=False)
+        )
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            assert "quotes:us" in markets_routes._INFLIGHT_TASKS
+            assert call_count == 3
+
+            price_value = 333.0
+            forced = await get_market_quotes(market="us", refresh=True)
+            assert call_count == 4
+            assert forced["rows"][0]["price"] == 333.0
+        finally:
+            release.set()
+
+        coalesced_res = await inflight_call
+        assert coalesced_res["count"] > 0
+        assert "quotes:us" not in markets_routes._INFLIGHT_TASKS
+
+    async def test_exception_cleans_up_inflight_key_for_subsequent_retry(
+        self, monkeypatch
+    ):
+        loop = asyncio.get_running_loop()
+
+        # 1. Regime: shared fetch raises -> all callers fail, key cleaned up, retry succeeds
+        regime_state = {"calls": 0, "fail": True}
+        regime_started = asyncio.Event()
+        regime_release = threading.Event()
+
+        def _flaky_regime_indices() -> list[dict]:
+            regime_state["calls"] += 1
+            if regime_state["fail"]:
+                loop.call_soon_threadsafe(regime_started.set)
+                regime_release.wait(timeout=2.0)
+                raise RuntimeError("Yahoo regime 503")
+            return self._sample_regime_indices()
+
+        monkeypatch.setattr(
+            markets_routes, "_fetch_regime_indices", _flaky_regime_indices
+        )
+
+        regime_tasks = [asyncio.create_task(get_market_regime()) for _ in range(3)]
+        try:
+            await asyncio.wait_for(regime_started.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            assert "regime" in markets_routes._INFLIGHT_TASKS
+        finally:
+            regime_release.set()
+
+        regime_outcomes = await asyncio.gather(*regime_tasks, return_exceptions=True)
+        assert regime_state["calls"] == 1
+        assert all(isinstance(out, RuntimeError) for out in regime_outcomes)
+        assert "regime" not in markets_routes._INFLIGHT_TASKS
+        assert markets_routes._regime_cache is None
+
+        regime_state["fail"] = False
+        recovered_regime = await get_market_regime()
+        assert regime_state["calls"] == 2
+        assert recovered_regime["regime"] == "risk_on"
+        assert markets_routes._regime_cache is not None
+
+        # 2. Quotes: shared fetch raises -> all callers fail, key cleaned up, retry succeeds
+        quote_state = {"calls": 0, "fail": True}
+        quote_started = asyncio.Event()
+        quote_release = threading.Event()
+
+        def _flaky_quote_board(tickers: list[str]) -> list[dict]:
+            quote_state["calls"] += 1
+            if quote_state["fail"]:
+                loop.call_soon_threadsafe(quote_started.set)
+                quote_release.wait(timeout=2.0)
+                raise RuntimeError("Yahoo quote board 503")
+            return [
+                {
+                    "ticker": sym,
+                    "price": 188.0,
+                    "change_1d_pct": 0.9,
+                    "change_1w_pct": 2.1,
+                    "volume": 900_000,
+                    "error": None,
+                }
+                for sym in tickers
+            ]
+
+        monkeypatch.setattr(markets_routes, "get_quote_board", _flaky_quote_board)
+
+        quote_tasks = [
+            asyncio.create_task(get_market_quotes(market="us", refresh=False))
+            for _ in range(3)
+        ]
+        try:
+            await asyncio.wait_for(quote_started.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            assert "quotes:us" in markets_routes._INFLIGHT_TASKS
+        finally:
+            quote_release.set()
+
+        quote_outcomes = await asyncio.gather(*quote_tasks, return_exceptions=True)
+        assert quote_state["calls"] == 1
+        assert all(isinstance(out, RuntimeError) for out in quote_outcomes)
+        assert "quotes:us" not in markets_routes._INFLIGHT_TASKS
+        assert "us" not in markets_routes._QUOTE_CACHE
+
+        quote_state["fail"] = False
+        recovered_quotes = await get_market_quotes(market="us", refresh=False)
+        assert quote_state["calls"] == 2
+        assert recovered_quotes["count"] > 0
+        assert recovered_quotes["rows"][0]["price"] == 188.0
+        assert "us" in markets_routes._QUOTE_CACHE
+
+        # 3. FX: coalesced upstream error returns fallback, cleans key, retry recovers
+        fx_state = {"calls": 0, "fail": True}
+        fx_started = asyncio.Event()
+        fx_release = threading.Event()
+
+        def _flaky_fx() -> float | None:
+            fx_state["calls"] += 1
+            if fx_state["fail"]:
+                loop.call_soon_threadsafe(fx_started.set)
+                fx_release.wait(timeout=2.0)
+                raise RuntimeError("Yahoo FX 503")
+            return 7.7985
+
+        monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", _flaky_fx)
+
+        fx_tasks = [asyncio.create_task(get_market_fx()) for _ in range(3)]
+        try:
+            await asyncio.wait_for(fx_started.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            assert "fx" in markets_routes._INFLIGHT_TASKS
+        finally:
+            fx_release.set()
+
+        fx_fallback = await asyncio.gather(*fx_tasks)
+        assert fx_state["calls"] == 1
+        assert all(row["source"] == "fallback" for row in fx_fallback)
+        assert "fx" not in markets_routes._INFLIGHT_TASKS
+        assert markets_routes._fx_cache is None
+
+        fx_state["fail"] = False
+        recovered_fx = await get_market_fx()
+        assert fx_state["calls"] == 2
+        assert recovered_fx["source"] == "yfinance"
+        assert recovered_fx["rate"] == 7.7985
+
+    async def test_cancelling_one_caller_does_not_cancel_shared_task_for_siblings(
+        self, monkeypatch
+    ):
+        loop = asyncio.get_running_loop()
+        call_count = 0
+        started = asyncio.Event()
+        release = threading.Event()
+
+        def _slow_regime() -> list[dict]:
+            nonlocal call_count
+            call_count += 1
+            loop.call_soon_threadsafe(started.set)
+            release.wait(timeout=2.0)
+            return self._sample_regime_indices()
+
+        monkeypatch.setattr(markets_routes, "_fetch_regime_indices", _slow_regime)
+
+        t1 = asyncio.create_task(get_market_regime())
+        t2 = asyncio.create_task(get_market_regime())
+        t3 = asyncio.create_task(get_market_regime())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            shared_task = markets_routes._INFLIGHT_TASKS["regime"]
+
+            t1.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t1
+
+            assert not shared_task.cancelled()
+            assert not shared_task.done()
+        finally:
+            release.set()
+
+        r2, r3 = await asyncio.gather(t2, t3)
+        assert call_count == 1
+        assert r2 == r3
+        assert r2["regime"] == "risk_on"
+        assert "regime" not in markets_routes._INFLIGHT_TASKS
+
+    def test_stale_cross_loop_task_is_ignored_safely(self, monkeypatch):
+        other_loop = asyncio.new_event_loop()
+        stale_task: asyncio.Task[object] | None = None
+        try:
+            async def _make_stale_task() -> asyncio.Task[object]:
+                return asyncio.create_task(asyncio.sleep(10.0))
+
+            stale_task = other_loop.run_until_complete(_make_stale_task())
+            markets_routes._INFLIGHT_TASKS["regime"] = stale_task
+
+            calls = 0
+
+            def _fresh_regime() -> list[dict]:
+                nonlocal calls
+                calls += 1
+                return self._sample_regime_indices()
+
+            monkeypatch.setattr(markets_routes, "_fetch_regime_indices", _fresh_regime)
+
+            payload = asyncio.run(get_market_regime())
+            assert calls == 1
+            assert payload["regime"] == "risk_on"
+            assert "regime" not in markets_routes._INFLIGHT_TASKS
+        finally:
+            if stale_task is not None and not stale_task.done():
+                stale_task.cancel()
+                other_loop.run_until_complete(
+                    asyncio.gather(stale_task, return_exceptions=True)
+                )
+            other_loop.close()
+
+    async def test_warmup_shutdown_cancellation_cleans_up_orphaned_inflight_tasks(
+        self, monkeypatch
+    ):
+        loop = asyncio.get_running_loop()
+        release = threading.Event()
+        regime_hit = asyncio.Event()
+        fx_hit = asyncio.Event()
+        us_hit = asyncio.Event()
+        hk_hit = asyncio.Event()
+
+        def _slow_regime() -> list[dict]:
+            loop.call_soon_threadsafe(regime_hit.set)
+            release.wait(timeout=2.0)
+            return self._sample_regime_indices()
+
+        def _slow_fx() -> float | None:
+            loop.call_soon_threadsafe(fx_hit.set)
+            release.wait(timeout=2.0)
+            return 7.79
+
+        def _slow_quotes(tickers: list[str]) -> list[dict]:
+            if any(sym.endswith(".HK") for sym in tickers):
+                loop.call_soon_threadsafe(hk_hit.set)
+            else:
+                loop.call_soon_threadsafe(us_hit.set)
+            release.wait(timeout=2.0)
+            return []
+
+        def _slow_cal(_sym: str):
+            release.wait(timeout=2.0)
+            return None
+
+        monkeypatch.setattr(markets_routes, "_fetch_regime_indices", _slow_regime)
+        monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", _slow_fx)
+        monkeypatch.setattr(markets_routes, "get_quote_board", _slow_quotes)
+        monkeypatch.setattr(markets_routes, "_load_yfinance_calendar", _slow_cal)
+
+        warmup = asyncio.create_task(
+            warm_market_caches_async(tickers=("NVDA",), timeout_seconds=10.0)
+        )
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(
+                    regime_hit.wait(),
+                    fx_hit.wait(),
+                    us_hit.wait(),
+                    hk_hit.wait(),
+                ),
+                timeout=2.0,
+            )
+            await asyncio.sleep(0)
+            assert {"regime", "fx", "quotes:us", "quotes:hk"}.issubset(
+                markets_routes._INFLIGHT_TASKS.keys()
+            )
+
+            warmup.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await warmup
+
+            assert markets_routes._INFLIGHT_TASKS == {}
+        finally:
+            release.set()

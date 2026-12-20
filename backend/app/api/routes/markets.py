@@ -25,9 +25,10 @@ import logging
 import math
 import re
 import time
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Any, TypeVar
 
 from fastapi import APIRouter, Query
 
@@ -54,6 +55,10 @@ _REGIME_TTL_SECONDS = 300  # 5 minutes
 _regime_cache: tuple[float, dict] | None = None
 _FX_TTL_SECONDS = 3600  # 1 hour
 _fx_cache: tuple[float, dict] | None = None
+_T = TypeVar("_T")
+_INFLIGHT_TASKS: dict[str, asyncio.Task[Any]] = {}
+_INFLIGHT_WAITERS: dict[asyncio.Task[Any], int] = {}
+_WARMUP_SINGLE_FLIGHT_KEYS: tuple[str, ...] = ("regime", "fx", "quotes:us", "quotes:hk")
 _FX_USDHKD_SYMBOL = "HKD=X"
 _FX_USDHKD_FALLBACK_RATE = 7.78
 _FX_USDHKD_MIN_RATE = 7.50
@@ -91,9 +96,19 @@ _CALENDAR_KNOWN_KEYS = frozenset(
 )
 
 
+def clear_inflight_tasks() -> None:
+    """Clear the single-flight in-flight task registry (useful in tests)."""
+    _INFLIGHT_TASKS.clear()
+    _INFLIGHT_WAITERS.clear()
+
+
 def clear_quote_cache() -> None:
     """Clear the cached market quote boards (useful in tests)."""
     _QUOTE_CACHE.clear()
+    for key in [k for k in _INFLIGHT_TASKS if k.startswith("quotes:")]:
+        task = _INFLIGHT_TASKS.pop(key, None)
+        if task is not None:
+            _INFLIGHT_WAITERS.pop(task, None)
 
 
 def clear_catalyst_cache() -> None:
@@ -105,12 +120,82 @@ def clear_regime_cache() -> None:
     """Clear the cached market regime snapshot (useful in tests)."""
     global _regime_cache
     _regime_cache = None
+    task = _INFLIGHT_TASKS.pop("regime", None)
+    if task is not None:
+        _INFLIGHT_WAITERS.pop(task, None)
 
 
 def clear_fx_cache() -> None:
     """Clear the cached USD/HKD FX rate (useful in tests)."""
     global _fx_cache
     _fx_cache = None
+    task = _INFLIGHT_TASKS.pop("fx", None)
+    if task is not None:
+        _INFLIGHT_WAITERS.pop(task, None)
+
+
+async def _run_single_flight(
+    key: str,
+    coro_factory: Callable[[], Awaitable[_T]],
+) -> _T:
+    """Coalesce concurrent cold-cache fetches under ``key`` onto one shared Task.
+
+    Guards against cross-event-loop reuse across separate pytest loops by
+    verifying ``task.get_loop() is asyncio.get_running_loop()`` and
+    ``not task.done()``. Callers await ``asyncio.shield(task)`` so cancelling
+    one caller does not cancel the shared fetch for other waiting callers.
+    """
+    loop = asyncio.get_running_loop()
+    task = _INFLIGHT_TASKS.get(key)
+    if task is None or task.done() or task.get_loop() is not loop:
+        async def _runner() -> _T:
+            current = asyncio.current_task()
+            try:
+                return await coro_factory()
+            finally:
+                if _INFLIGHT_TASKS.get(key) is current:
+                    _INFLIGHT_TASKS.pop(key, None)
+
+        task = loop.create_task(_runner())
+        if not task.done():
+            _INFLIGHT_TASKS[key] = task
+
+        def _finalize(done_task: asyncio.Task[Any]) -> None:
+            if _INFLIGHT_TASKS.get(key) is done_task:
+                _INFLIGHT_TASKS.pop(key, None)
+            _INFLIGHT_WAITERS.pop(done_task, None)
+            if not done_task.cancelled():
+                done_task.exception()
+
+        task.add_done_callback(_finalize)
+
+    _INFLIGHT_WAITERS[task] = _INFLIGHT_WAITERS.get(task, 0) + 1
+    try:
+        return await asyncio.shield(task)
+    finally:
+        remaining = _INFLIGHT_WAITERS.get(task, 0) - 1
+        if remaining > 0:
+            _INFLIGHT_WAITERS[task] = remaining
+        else:
+            _INFLIGHT_WAITERS.pop(task, None)
+
+
+def _cancel_orphaned_inflight_tasks(keys: tuple[str, ...]) -> None:
+    """Cancel in-flight warmup tasks on the current loop with no remaining waiters."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    for key in keys:
+        task = _INFLIGHT_TASKS.get(key)
+        if (
+            task is not None
+            and not task.done()
+            and task.get_loop() is loop
+            and _INFLIGHT_WAITERS.get(task, 0) == 0
+        ):
+            _INFLIGHT_TASKS.pop(key, None)
+            task.cancel()
 
 
 def _market_universe(market_cfg: dict) -> list[dict]:
@@ -272,6 +357,53 @@ async def get_market_sectors(
     }
 
 
+def _clone_quote_rows(rows: list[dict]) -> list[dict]:
+    """Return shallow-safe copies of quote board rows (including sector lists)."""
+    return [
+        {
+            **row,
+            "sectors": (
+                list(row["sectors"])
+                if isinstance(row.get("sectors"), list)
+                else row.get("sectors")
+            ),
+        }
+        for row in rows
+    ]
+
+
+async def _fetch_and_cache_quotes(
+    market_id: str,
+    universe: list[dict],
+) -> tuple[float, list[dict]]:
+    """Fetch, sort, and cache a market's quote board rows."""
+    quotes = await asyncio.to_thread(
+        get_quote_board, [row["ticker"] for row in universe]
+    )
+    by_ticker = {quote["ticker"]: quote for quote in quotes}
+    rows = []
+    for row in universe:
+        quote = by_ticker.get(row["ticker"], {})
+        rows.append({
+            "ticker": row["ticker"],
+            "sectors": list(row["sectors"]),
+            "price": quote.get("price"),
+            "change_1d_pct": quote.get("change_1d_pct"),
+            "change_1w_pct": quote.get("change_1w_pct"),
+            "volume": quote.get("volume"),
+            "error": quote.get("error"),
+        })
+    rows.sort(
+        key=lambda row: (
+            row["change_1d_pct"] is None,
+            -(row["change_1d_pct"] or 0),
+        )
+    )
+    scanned_at = time.time()
+    _QUOTE_CACHE[market_id] = (scanned_at, _clone_quote_rows(rows))
+    return scanned_at, rows
+
+
 @router.get(
     "/markets/quotes",
     summary="Compact quote list for every tracked ticker",
@@ -285,43 +417,32 @@ async def get_market_quotes(
     market: str = Query("us", description="Market id: 'us' or 'hk'"),
     refresh: bool = Query(False, description="Bypass the 2-minute cache"),
 ) -> dict:
-    market_id = (market or "us").strip().lower()
+    raw_market = market if isinstance(market, str) else getattr(market, "default", "us")
+    force_refresh = (
+        refresh
+        if isinstance(refresh, bool)
+        else bool(getattr(refresh, "default", False))
+    )
+
+    market_id = (raw_market or "us").strip().lower()
     market_cfg = get_market(market_id)
     if market_cfg is None:
         market_id = "us"
         market_cfg = MARKETS["us"]
 
     universe = _market_universe(market_cfg)
-    cached = None if refresh else _QUOTE_CACHE.get(market_id)
-    now = time.time()
-    if cached and (now - cached[0]) < _QUOTE_TTL_SECONDS:
-        rows = cached[1]
-        scanned_at = cached[0]
+    if force_refresh:
+        scanned_at, rows = await _fetch_and_cache_quotes(market_id, universe)
     else:
-        quotes = await asyncio.to_thread(
-            get_quote_board, [row["ticker"] for row in universe]
-        )
-        by_ticker = {quote["ticker"]: quote for quote in quotes}
-        rows = []
-        for row in universe:
-            quote = by_ticker.get(row["ticker"], {})
-            rows.append({
-                "ticker": row["ticker"],
-                "sectors": row["sectors"],
-                "price": quote.get("price"),
-                "change_1d_pct": quote.get("change_1d_pct"),
-                "change_1w_pct": quote.get("change_1w_pct"),
-                "volume": quote.get("volume"),
-                "error": quote.get("error"),
-            })
-        rows.sort(
-            key=lambda row: (
-                row["change_1d_pct"] is None,
-                -(row["change_1d_pct"] or 0),
+        cached = _QUOTE_CACHE.get(market_id)
+        now = time.time()
+        if cached and (now - cached[0]) < _QUOTE_TTL_SECONDS:
+            scanned_at, rows = cached
+        else:
+            scanned_at, rows = await _run_single_flight(
+                f"quotes:{market_id}",
+                lambda: _fetch_and_cache_quotes(market_id, universe),
             )
-        )
-        scanned_at = now
-        _QUOTE_CACHE[market_id] = (now, rows)
 
     return {
         "market": {
@@ -331,7 +452,7 @@ async def get_market_quotes(
         },
         "scanned_at": scanned_at,
         "count": len(rows),
-        "rows": rows,
+        "rows": _clone_quote_rows(rows),
     }
 
 
@@ -789,22 +910,9 @@ def _fetch_regime_indices() -> list[dict]:
         return list(pool.map(_fetch_one, _REGIME_SYMBOLS))
 
 
-@router.get(
-    "/markets/regime",
-    summary="Cross-market overnight macro regime tape",
-    description=(
-        "Returns a live US & HKEX overnight macro pulse for S&P 500 (^GSPC), "
-        "Nasdaq 100 (^NDX), Hang Seng (^HSI), and VIX (^VIX) along with a "
-        "deterministic regime classification. Cached in-process for 5 minutes."
-    ),
-)
-async def get_market_regime() -> dict:
+async def _fetch_and_cache_regime() -> dict:
+    """Fetch regime indices, classify macro pulse, and update TTL cache if valid."""
     global _regime_cache
-
-    now_ts = time.time()
-    cached = _regime_cache
-    if cached is not None and (now_ts - cached[0]) < _REGIME_TTL_SECONDS:
-        return _clone_regime_payload(cached[1])
 
     indices = await asyncio.to_thread(_fetch_regime_indices)
     regime, regime_label, regime_note, vix_level = _classify_market_regime(indices)
@@ -823,6 +931,25 @@ async def get_market_regime() -> dict:
         _regime_cache = (time.time(), _clone_regime_payload(payload))
 
     return payload
+
+
+@router.get(
+    "/markets/regime",
+    summary="Cross-market overnight macro regime tape",
+    description=(
+        "Returns a live US & HKEX overnight macro pulse for S&P 500 (^GSPC), "
+        "Nasdaq 100 (^NDX), Hang Seng (^HSI), and VIX (^VIX) along with a "
+        "deterministic regime classification. Cached in-process for 5 minutes."
+    ),
+)
+async def get_market_regime() -> dict:
+    now_ts = time.time()
+    cached = _regime_cache
+    if cached is not None and (now_ts - cached[0]) < _REGIME_TTL_SECONDS:
+        return _clone_regime_payload(cached[1])
+
+    payload = await _run_single_flight("regime", _fetch_and_cache_regime)
+    return _clone_regime_payload(payload)
 
 
 def _is_valid_usdhkd_rate(value: Any) -> float | None:
@@ -860,22 +987,9 @@ def _fetch_usdhkd_rate() -> float | None:
         return None
 
 
-@router.get(
-    "/markets/fx",
-    summary="Live USD/HKD FX rate",
-    description=(
-        "Returns the live USD/HKD FX rate from Yahoo Finance (HKD=X) along "
-        "with its inverse rate. Valid live rates are cached in-process for "
-        "1 hour; upstream failures return a 7.78 fallback without polluting the cache."
-    ),
-)
-async def get_market_fx() -> dict:
+async def _fetch_and_cache_fx() -> dict:
+    """Fetch live USD/HKD rate, update TTL cache on valid read, or return fallback."""
     global _fx_cache
-
-    now_ts = time.time()
-    cached = _fx_cache
-    if cached is not None and (now_ts - cached[0]) < _FX_TTL_SECONDS:
-        return {**cached[1], "cached": True}
 
     try:
         raw_rate = await asyncio.to_thread(_fetch_usdhkd_rate)
@@ -906,6 +1020,25 @@ async def get_market_fx() -> dict:
     }
     _fx_cache = (time.time(), dict(payload))
     return payload
+
+
+@router.get(
+    "/markets/fx",
+    summary="Live USD/HKD FX rate",
+    description=(
+        "Returns the live USD/HKD FX rate from Yahoo Finance (HKD=X) along "
+        "with its inverse rate. Valid live rates are cached in-process for "
+        "1 hour; upstream failures return a 7.78 fallback without polluting the cache."
+    ),
+)
+async def get_market_fx() -> dict:
+    now_ts = time.time()
+    cached = _fx_cache
+    if cached is not None and (now_ts - cached[0]) < _FX_TTL_SECONDS:
+        return {**cached[1], "cached": True}
+
+    payload = await _run_single_flight("fx", _fetch_and_cache_fx)
+    return dict(payload)
 
 
 async def warm_market_caches_async(
@@ -939,12 +1072,14 @@ async def warm_market_caches_async(
             timeout=timeout_seconds,
         )
     except (asyncio.TimeoutError, TimeoutError):
+        _cancel_orphaned_inflight_tasks(_WARMUP_SINGLE_FLIGHT_KEYS)
         logger.warning(
             "Market cache warmup timed out after %.2fs; first requests will fetch lazily.",
             timeout_seconds,
         )
         return {"regime_indices": 0, "catalysts": 0}
     except asyncio.CancelledError:
+        _cancel_orphaned_inflight_tasks(_WARMUP_SINGLE_FLIGHT_KEYS)
         logger.debug("Market cache warmup cancelled.")
         raise
     except Exception as exc:

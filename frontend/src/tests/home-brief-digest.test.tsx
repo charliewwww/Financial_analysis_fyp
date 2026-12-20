@@ -3971,4 +3971,122 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       warnSpy.mockRestore();
     }
   });
+
+  it("applies the ±3.0% Gap threshold on the 1-decimal rounded display value so +2.96% / -2.96% render as Gap +3.0% / Gap -3.0% while +2.94% stays regular +2.9%", async () => {
+    const api = await import("@/lib/api");
+    const { CommuteBriefPanel, buildCommuteMove1dView } = await import(
+      "@/components/CommuteBriefPanel"
+    );
+
+    // 1. Pure helper checks around the ±3.0% rounding boundary
+    expect(buildCommuteMove1dView(2.96)).toMatchObject({
+      label: "Gap +3.0%",
+      exportText: "1D: +3.0% (Gap)",
+      tone: "green",
+      isGap: true,
+    });
+    expect(buildCommuteMove1dView(-2.96)).toMatchObject({
+      label: "Gap -3.0%",
+      exportText: "1D: -3.0% (Gap)",
+      tone: "red",
+      isGap: true,
+    });
+    expect(buildCommuteMove1dView(2.95)).toMatchObject({
+      label: "Gap +3.0%",
+      exportText: "1D: +3.0% (Gap)",
+      tone: "green",
+      isGap: true,
+    });
+    expect(buildCommuteMove1dView(-2.95)).toMatchObject({
+      label: "Gap -3.0%",
+      exportText: "1D: -3.0% (Gap)",
+      tone: "red",
+      isGap: true,
+    });
+    expect(buildCommuteMove1dView(2.94)).toMatchObject({
+      label: "+2.9%",
+      exportText: "1D: +2.9%",
+      tone: "green",
+      isGap: false,
+    });
+    expect(buildCommuteMove1dView(-2.94)).toMatchObject({
+      label: "-2.9%",
+      exportText: "1D: -2.9%",
+      tone: "red",
+      isGap: false,
+    });
+
+    // 2. Live rendered CommuteBriefPanel pills for MSFT (+2.96%), NVDA (+2.94%), and 0700.HK (-2.96%)
+    const cards: SignalCard[] = [
+      makeCard("MSFT", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("MSFT", 2, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("0700.HK", 1, "BULLISH", 4, { confidence: 0.9 }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+    ];
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) =>
+      market === "hk"
+        ? {
+            market: { id: "hk", name: "Hong Kong (HKEX)", currency: "HKD" },
+            scanned_at: 1766270000,
+            count: 1,
+            rows: [
+              {
+                ticker: "0700.HK",
+                sectors: ["internet"],
+                price: 341.0,
+                change_1d_pct: -2.96,
+                change_1w_pct: -1.5,
+                volume: 20_000_000,
+                error: null,
+              },
+            ],
+          }
+        : {
+            market: { id: "us", name: "US Equities", currency: "USD" },
+            scanned_at: 1766270000,
+            count: 2,
+            rows: [
+              {
+                ticker: "MSFT",
+                sectors: ["ai"],
+                price: 428.1,
+                change_1d_pct: 2.96,
+                change_1w_pct: 3.1,
+                volume: 19_000_000,
+                error: null,
+              },
+              {
+                ticker: "NVDA",
+                sectors: ["ai"],
+                price: 196.4,
+                change_1d_pct: 2.94,
+                change_1w_pct: 4.2,
+                volume: 42_000_000,
+                error: null,
+              },
+            ],
+          },
+    );
+
+    render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+
+    const msftPill = await screen.findByTestId("commute-move-1d-MSFT");
+    expect(msftPill).toHaveTextContent("Gap +3.0%");
+    expect(msftPill).toHaveAttribute("data-move-gap", "true");
+    expect(msftPill).toHaveAttribute("data-move-tone", "green");
+
+    const hkPill = await screen.findByTestId("commute-move-1d-0700.HK");
+    expect(hkPill).toHaveTextContent("Gap -3.0%");
+    expect(hkPill).toHaveAttribute("data-move-gap", "true");
+    expect(hkPill).toHaveAttribute("data-move-tone", "red");
+
+    const nvdaPill = await screen.findByTestId("commute-move-1d-NVDA");
+    expect(nvdaPill).toHaveTextContent("+2.9%");
+    expect(nvdaPill).not.toHaveTextContent("Gap");
+    expect(nvdaPill).toHaveAttribute("data-move-gap", "false");
+    expect(nvdaPill).toHaveAttribute("data-move-tone", "green");
+  });
 });
