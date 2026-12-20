@@ -11,6 +11,8 @@
  *   1-line active lens caption & Reset button.
  * - Track 19C: Pullback & Momentum Micro-Cues (`list-setup-cue`), 1W Momentum Micro-Bar
  *   (`list-1w-momentum-bar`), and `/performance` Zero-Lookahead Proof -> `/plans` cross-link.
+ * - Track 20C: Broadened deterministic Setup Cues (`High-evid trend`, `High-conv split`)
+ *   and 1-click `Setups` quick-filter toggle (`list-setups-only-toggle`).
  */
 
 import React from "react";
@@ -820,7 +822,7 @@ describe("ListBoard Pullback & Momentum Micro-Cues and 1W Momentum Micro-Bar (Tr
         makeCard({ id: 2, ticker: "AMD", signal: "BULLISH", confidence: 0.84 }),
         makeCard({ id: 3, ticker: "TSLA", signal: "BEARISH", confidence: 0.81 }),
         makeCard({ id: 4, ticker: "LLY", signal: "BEARISH", confidence: 0.86 }),
-        makeCard({ id: 5, ticker: "MSFT", signal: "BULLISH", confidence: 0.88 }),
+        makeCard({ id: 5, ticker: "MSFT", signal: "BULLISH", confidence: 0.72 }),
         // SMCI intentionally uncovered to confirm uncovered rows emit no setup cue
       ],
       total: 5,
@@ -889,7 +891,7 @@ describe("ListBoard Pullback & Momentum Micro-Cues and 1W Momentum Micro-Bar (Tr
     const llyCue = within(rowByTicker("LLY")).getByTestId("list-setup-cue");
     expect(llyCue).toHaveTextContent("Downtrend intact");
 
-    // 5. Mild BULLISH +1.5% 1W (MSFT) and uncovered row (SMCI) -> no setup cue; SMCI +14% bar clamps at 50%
+    // 5. Mild BULLISH +1.5% 1W below 80% evidence (MSFT) and uncovered row (SMCI) -> no setup cue; SMCI +14% bar clamps at 50%
     expect(within(rowByTicker("MSFT")).queryByTestId("list-setup-cue")).not.toBeInTheDocument();
     const smciRow = rowByTicker("SMCI");
     expect(within(smciRow).queryByTestId("list-setup-cue")).not.toBeInTheDocument();
@@ -897,6 +899,305 @@ describe("ListBoard Pullback & Momentum Micro-Cues and 1W Momentum Micro-Bar (Tr
       .getByTestId("list-1w-momentum-bar")
       .querySelector('[data-direction="positive"]') as HTMLElement | null;
     expect(parseFloat(smciFill?.style.width ?? "")).toBeCloseTo(50, 1);
+  });
+});
+
+describe("ListBoard Broadened Setup Cues & Setups Quick-Filter Toggle (Track 20C)", () => {
+  it("renders High-evid trend and High-conv split cues and filters rows cleanly with list-setups-only-toggle", async () => {
+    const api = await import("@/lib/api");
+
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 7,
+      rows: [
+        // 1. BULLISH + >=80% evidence + mild +1.2% 1W -> High-evid trend
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 452.0,
+          change_1d_pct: 0.6,
+          change_1w_pct: 1.2,
+          volume: 21_000_000,
+          error: null,
+        },
+        // 2. BULLISH + >=80% evidence + null 1W -> High-evid trend
+        {
+          ticker: "AVGO",
+          sectors: ["AI & Semiconductors"],
+          price: 181.5,
+          change_1d_pct: 0.4,
+          change_1w_pct: null,
+          volume: 17_000_000,
+          error: null,
+        },
+        // 3. NEUTRAL consensus with 2B / 2S / 3N desks -> High-conv split
+        {
+          ticker: "AAPL",
+          sectors: ["Consumer Tech"],
+          price: 216.0,
+          change_1d_pct: 0.2,
+          change_1w_pct: 0.5,
+          volume: 38_000_000,
+          error: null,
+        },
+        // 4. MIXED consensus with 2B / 2S desks -> High-conv split
+        {
+          ticker: "META",
+          sectors: ["Cloud & Software"],
+          price: 590.0,
+          change_1d_pct: -0.3,
+          change_1w_pct: 0.9,
+          volume: 14_000_000,
+          error: null,
+        },
+        // 5. BULLISH + -2.2% 1W dip -> Pullback entry (existing cue takes priority over High-evid trend)
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 190.2,
+          change_1d_pct: -0.8,
+          change_1w_pct: -2.2,
+          volume: 45_000_000,
+          error: null,
+        },
+        // 6. Mild BULLISH +1.1% 1W with <80% evidence (74%) & +1.6% 1D -> NO setup cue (excluded by Setups toggle)
+        {
+          ticker: "AMD",
+          sectors: ["AI & Semiconductors"],
+          price: 165.0,
+          change_1d_pct: 1.6,
+          change_1w_pct: 1.1,
+          volume: 31_000_000,
+          error: null,
+        },
+        // 7. Uncovered row -> NO setup cue (excluded by Setups toggle)
+        {
+          ticker: "PLTR",
+          sectors: ["Cloud & Software"],
+          price: 94.0,
+          change_1d_pct: 3.2,
+          change_1w_pct: 4.5,
+          volume: 52_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    const makeCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 1,
+      ticker: "MSFT",
+      run_id: "run-1",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      one_line: "Thesis summary.",
+      key_catalyst: "Catalyst",
+      key_risk: "Risk",
+      confidence: 0.85,
+      signal_type: "supply_chain",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-06-10T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+      {
+        id: 2,
+        name: "Momentum Analyst",
+        description: "Momentum lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+      {
+        id: 3,
+        name: "Value Analyst",
+        description: "Value lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+      {
+        id: 4,
+        name: "Risk Analyst",
+        description: "Risk lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+      {
+        id: 5,
+        name: "Macro Analyst",
+        description: "Macro lens",
+        is_builtin: false,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+      {
+        id: 6,
+        name: "Credit Analyst",
+        description: "Credit lens",
+        is_builtin: false,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+      {
+        id: 7,
+        name: "Quant Analyst",
+        description: "Quant lens",
+        is_builtin: false,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        // MSFT: BULLISH + 86% evidence + +1.2% 1W -> High-evid trend
+        makeCard({ id: 1, ticker: "MSFT", agent_id: 1, signal: "BULLISH", confidence: 0.86 }),
+        // AVGO: BULLISH + 80% evidence + null 1W -> High-evid trend
+        makeCard({ id: 2, ticker: "AVGO", agent_id: 1, signal: "BULLISH", confidence: 0.8 }),
+        // AAPL: 2 BULLISH / 2 BEARISH / 3 NEUTRAL -> NEUTRAL consensus + 2B/2S -> High-conv split
+        makeCard({ id: 3, ticker: "AAPL", agent_id: 1, signal: "BULLISH", confidence: 0.82 }),
+        makeCard({ id: 4, ticker: "AAPL", agent_id: 2, signal: "BULLISH", confidence: 0.8 }),
+        makeCard({ id: 5, ticker: "AAPL", agent_id: 3, signal: "BEARISH", confidence: 0.78 }),
+        makeCard({ id: 6, ticker: "AAPL", agent_id: 4, signal: "BEARISH", confidence: 0.76 }),
+        makeCard({ id: 7, ticker: "AAPL", agent_id: 5, signal: "NEUTRAL", confidence: 0.74 }),
+        makeCard({ id: 8, ticker: "AAPL", agent_id: 6, signal: "NEUTRAL", confidence: 0.74 }),
+        makeCard({ id: 9, ticker: "AAPL", agent_id: 7, signal: "NEUTRAL", confidence: 0.74 }),
+        // META: 2 BULLISH / 2 BEARISH -> MIXED consensus + 2B/2S -> High-conv split
+        makeCard({ id: 10, ticker: "META", agent_id: 1, signal: "BULLISH", confidence: 0.84 }),
+        makeCard({ id: 11, ticker: "META", agent_id: 2, signal: "BULLISH", confidence: 0.82 }),
+        makeCard({ id: 12, ticker: "META", agent_id: 3, signal: "BEARISH", confidence: 0.8 }),
+        makeCard({ id: 13, ticker: "META", agent_id: 4, signal: "BEARISH", confidence: 0.78 }),
+        // NVDA: BULLISH + 92% evidence + -2.2% 1W -> Pullback entry
+        makeCard({ id: 14, ticker: "NVDA", agent_id: 1, signal: "BULLISH", confidence: 0.92 }),
+        // AMD: BULLISH + 74% evidence + +1.1% 1W -> no setup cue
+        makeCard({ id: 15, ticker: "AMD", agent_id: 1, signal: "BULLISH", confidence: 0.74 }),
+      ],
+      total: 15,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const getVisibleTickers = () =>
+      screen
+        .getAllByTestId("list-quote-row")
+        .map((row) => row.getAttribute("data-ticker"));
+
+    const rowByTicker = (ticker: string) => {
+      const match = screen
+        .getAllByTestId("list-quote-row")
+        .find((el) => el.getAttribute("data-ticker") === ticker);
+      if (!match) throw new Error(`Row for ${ticker} not found`);
+      return match;
+    };
+
+    // Wait for signals query to hydrate cues and default All list to render all 7 rows
+    await waitFor(() => {
+      expect(within(rowByTicker("MSFT")).getByTestId("list-setup-cue")).toBeInTheDocument();
+    });
+    expect(getVisibleTickers()).toHaveLength(7);
+
+    // 1. BULLISH + >=80% evidence + mild +1.2% 1W -> High-evid trend
+    const msftCue = within(rowByTicker("MSFT")).getByTestId("list-setup-cue");
+    expect(msftCue).toHaveTextContent("High-evid trend");
+    expect(msftCue).toHaveAttribute("data-cue-kind", "high-evid-trend");
+    expect(msftCue).toHaveAttribute(
+      "title",
+      "Bullish consensus backed by ≥80% audited evidence",
+    );
+
+    // 2. BULLISH + >=80% evidence + null 1W -> High-evid trend
+    const avgoCue = within(rowByTicker("AVGO")).getByTestId("list-setup-cue");
+    expect(avgoCue).toHaveTextContent("High-evid trend");
+    expect(avgoCue).toHaveAttribute("data-cue-kind", "high-evid-trend");
+
+    // 3. NEUTRAL + 2B/2S desks -> High-conv split
+    const aaplCue = within(rowByTicker("AAPL")).getByTestId("list-setup-cue");
+    expect(aaplCue).toHaveTextContent("High-conv split");
+    expect(aaplCue).toHaveAttribute("data-cue-kind", "high-conv-split");
+    expect(aaplCue).toHaveAttribute(
+      "title",
+      "Active bull vs bear specialist clash (2B/2S) — inspect debate before sizing",
+    );
+
+    // 4. MIXED + 2B/2S desks -> High-conv split
+    const metaCue = within(rowByTicker("META")).getByTestId("list-setup-cue");
+    expect(metaCue).toHaveTextContent("High-conv split");
+    expect(metaCue).toHaveAttribute("data-cue-kind", "high-conv-split");
+
+    // 5. BULLISH + -2.2% dip + 92% evidence preserves Pullback entry priority
+    const nvdaCue = within(rowByTicker("NVDA")).getByTestId("list-setup-cue");
+    expect(nvdaCue).toHaveTextContent("Pullback entry");
+
+    // 6. Non-qualifying rows (AMD <80% evidence mild move, PLTR uncovered) emit no setup cue
+    expect(within(rowByTicker("AMD")).queryByTestId("list-setup-cue")).not.toBeInTheDocument();
+    expect(within(rowByTicker("PLTR")).queryByTestId("list-setup-cue")).not.toBeInTheDocument();
+
+    // 7. Setups quick-filter toggle shows exact live count (5) and defaults to inactive
+    const quickBar = screen.getByRole("group", { name: /quick desk intuition filters/i });
+    const setupsToggle = within(quickBar).getByTestId("list-setups-only-toggle");
+    const allChip = within(quickBar).getByRole("button", { name: /^All\s*\(7\)$/i });
+    expect(setupsToggle).toHaveTextContent(/Setups\s*\(5\)/);
+    expect(setupsToggle).toHaveAttribute("aria-pressed", "false");
+    expect(allChip).toHaveAttribute("aria-pressed", "true");
+
+    // 8. Clicking Setups filters strictly to the 5 stocks with active setup cues (excluding AMD & PLTR)
+    fireEvent.click(setupsToggle);
+    expect(setupsToggle).toHaveAttribute("aria-pressed", "true");
+    expect(setupsToggle).toHaveAttribute("data-active", "true");
+    expect(getVisibleTickers()).toEqual(["MSFT", "AVGO", "AAPL", "META", "NVDA"]);
+    expect(screen.getAllByTestId("list-setup-cue")).toHaveLength(5);
+
+    // 9. Works cleanly alongside Investor Lens (Commuter sorts high-evidence directional setups first)
+    const lensStrip = screen.getByTestId("investor-lens-strip");
+    fireEvent.click(within(lensStrip).getByRole("button", { name: "Commuter" }));
+    expect(getVisibleTickers()).toEqual(["NVDA", "MSFT", "AVGO", "META", "AAPL"]);
+
+    // 10. Works cleanly alongside ticker search and updates Setups count live
+    const searchInput = screen.getByLabelText("Filter by ticker");
+    fireEvent.change(searchInput, { target: { value: "AA" } });
+    expect(getVisibleTickers()).toEqual(["AAPL"]);
+    expect(setupsToggle).toHaveTextContent(/Setups\s*\(1\)/);
+    fireEvent.change(searchInput, { target: { value: "" } });
+    expect(setupsToggle).toHaveTextContent(/Setups\s*\(5\)/);
+
+    // 11. Clicking All restores the full 7-stock list
+    fireEvent.click(allChip);
+    expect(allChip).toHaveAttribute("aria-pressed", "true");
+    expect(setupsToggle).toHaveAttribute("aria-pressed", "false");
+    expect(getVisibleTickers()).toHaveLength(7);
   });
 });
 

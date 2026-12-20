@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import {
+  Children,
   Fragment,
+  isValidElement,
   memo,
   useCallback,
   useEffect,
@@ -221,13 +223,26 @@ function buildSafeCitationHref(cite: string): string {
 function formatCitationsMarkdown(markdown: string): string {
   if (!markdown) return "";
   const preNormalized = markdown
-    .replace(/(\[(?:SOURCE:\s*[^\]]+|\d{1,2})\])[ \t\r\n\u00a0]+([.,;:!?)\]])/gi, "$1$2")
-    .replace(/(\[(?:SOURCE:\s*[^\]]+|\d{1,2})\])(?=\[(?:SOURCE:|\d{1,2}\]))/gi, "$1 ");
+    .replace(
+      /(\[(?:SOURCE:\s*[^\]]+|S?\d{1,2})\](?:[*_~`]+)?)[ \t\r\n\u00a0\u2000-\u200b\u202f]+([.,;:!?)\]])/gi,
+      "$1$2",
+    )
+    .replace(
+      /(\[(?:SOURCE:\s*[^\]]+|S?\d{1,2})\])(?=\[(?:SOURCE:|S?\d{1,2}\]))/gi,
+      "$1 ",
+    );
   const linked = linkifyCitations(preNormalized, buildSafeCitationHref, {
     includeNumeric: true,
   });
   return linked
-    .replace(/(\]\(#cite:[^)]+\)(?:[*_~`]+)?)[ \t\r\n\u00a0]+([.,;:!?)\]])/g, "$1$2")
+    .replace(
+      /(\]\(#cite:[^)]+\)(?:[*_~`]+)?)[ \t\r\n\u00a0\u2000-\u200b\u202f]+([.,;:!?)\]])/g,
+      "$1$2",
+    )
+    .replace(
+      /(\]\(#cite:[^)]+\)(?:[*_~`]+)?[)\]])[ \t\r\n\u00a0\u2000-\u200b\u202f]+([.,;:!?)\]])/g,
+      "$1$2",
+    )
     .replace(/(\]\(#cite:[^)]+\))(\[↗)/g, "$1 $2");
 }
 
@@ -436,7 +451,10 @@ function splitLeadLabel(raw: string): StructuredBullet {
 function splitParagraphIntoSentences(paragraph: string): string[] {
   const normalized = paragraph
     .replace(/\s+/g, " ")
-    .replace(/(\[(?:SOURCE:\s*[^\]]+|\d{1,2})\])\s+([.,;:!?)\]])/gi, "$1$2")
+    .replace(
+      /(\[(?:SOURCE:\s*[^\]]+|S?\d{1,2})\](?:[*_~`]+)?)[ \t\r\n\u00a0\u2000-\u200b\u202f]+([.,;:!?)\]])/gi,
+      "$1$2",
+    )
     .trim();
   if (!normalized) return [];
 
@@ -635,7 +653,7 @@ function CitationPillWithPreview({
   return (
     <span
       ref={triggerRef}
-      className="relative inline-block align-baseline"
+      className="relative inline-flex max-w-full align-baseline"
       onMouseEnter={openPopover}
       onMouseLeave={() => setOpen(false)}
       onFocus={openPopover}
@@ -653,6 +671,7 @@ function CitationPillWithPreview({
         }}
         data-lens-state={matchesLens ? "match" : dimmedByLens ? "dimmed" : "idle"}
         data-source-category={sourceCategory ?? "unknown"}
+        style={{ margin: 0 }}
         className={cn(
           "al-cite-pill mx-0 max-w-full font-sans tracking-normal transition-all duration-150",
           matchesLens
@@ -668,7 +687,7 @@ function CitationPillWithPreview({
             : `Inspect verified source: ${citeLabel}`
         }
       >
-        {children}
+        {typeof children === "string" ? children.trim() : children}
       </button>
 
       {open ? (
@@ -763,6 +782,49 @@ function CitationPillWithPreview({
   );
 }
 
+function isInteractiveCitationNode(node: React.ReactNode): boolean {
+  if (!isValidElement(node)) return false;
+  const props = node.props as { href?: unknown; children?: React.ReactNode } | null;
+  if (typeof props?.href === "string" && parseInteractiveCitationHref(props.href) !== null) {
+    return true;
+  }
+  if (props?.children != null) {
+    const kids = Children.toArray(props.children).filter(
+      (child) => !(typeof child === "string" && child.length === 0),
+    );
+    if (kids.length > 0) {
+      return isInteractiveCitationNode(kids[kids.length - 1]);
+    }
+  }
+  return false;
+}
+
+function trimPostCitationPunctuationSpace(children: React.ReactNode): React.ReactNode {
+  const nodes = Children.toArray(children);
+  if (nodes.length < 2) return children;
+  let prevWasCite = false;
+  let changed = false;
+  const normalized = nodes.map((node) => {
+    if (typeof node === "string") {
+      if (prevWasCite) {
+        prevWasCite = false;
+        const cleaned = node.replace(
+          /^[ \t\r\n\u00a0\u2000-\u200b\u202f]+(?=[.,;:!?)\]])/,
+          "",
+        );
+        if (cleaned !== node) {
+          changed = true;
+          return cleaned;
+        }
+      }
+      return node;
+    }
+    prevWasCite = isInteractiveCitationNode(node);
+    return node;
+  });
+  return changed ? normalized : children;
+}
+
 const MarkdownBlock = memo(function MarkdownBlock({
   children,
   richSources,
@@ -786,6 +848,21 @@ const MarkdownBlock = memo(function MarkdownBlock({
     >
       <ReactMarkdown
         components={{
+          p: ({ children: pChildren, ...rest }) => (
+            <p {...rest}>{trimPostCitationPunctuationSpace(pChildren)}</p>
+          ),
+          li: ({ children: liChildren, ...rest }) => (
+            <li {...rest}>{trimPostCitationPunctuationSpace(liChildren)}</li>
+          ),
+          strong: ({ children: strongChildren, ...rest }) => (
+            <strong {...rest}>{trimPostCitationPunctuationSpace(strongChildren)}</strong>
+          ),
+          em: ({ children: emChildren, ...rest }) => (
+            <em {...rest}>{trimPostCitationPunctuationSpace(emChildren)}</em>
+          ),
+          blockquote: ({ children: bqChildren, ...rest }) => (
+            <blockquote {...rest}>{trimPostCitationPunctuationSpace(bqChildren)}</blockquote>
+          ),
           a: ({ href, children: linkChildren, ...rest }) => {
             const url = typeof href === "string" ? href : "";
             const citeLabel = parseInteractiveCitationHref(url);
@@ -1101,24 +1178,57 @@ function DirectionalCallsTable({
                       ? { label: "correct", variant: "green" as PillVariant }
                       : { label: "missed", variant: "red" as PillVariant };
                 const actualChange = prediction.actual_change_1w;
-                const targetHref =
+                const encodedTicker = encodeURIComponent(prediction.ticker);
+                const deskHref = `/tickers?ticker=${encodedTicker}`;
+                const cardHref =
                   prediction.signal_card_id != null
                     ? `/signals/${prediction.signal_card_id}`
-                    : `/tickers?ticker=${encodeURIComponent(prediction.ticker)}`;
+                    : `/signals?ticker=${encodedTicker}`;
+                const targetHref =
+                  prediction.signal_card_id != null ? cardHref : deskHref;
 
                 return (
-                  <tr key={prediction.id} className="align-top transition-colors hover:bg-[var(--al-hover)]">
+                  <tr
+                    key={prediction.id}
+                    data-testid={`directional-call-row-${prediction.ticker}`}
+                    className="align-top transition-colors hover:bg-[var(--al-hover)]"
+                  >
                     <td className="whitespace-nowrap px-4 py-3">
-                      <Link
-                        href={targetHref}
-                        className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                      >
-                        <span>{prediction.ticker}</span>
-                        <ArrowUpRight
-                          className="al-print-hide size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)] print:hidden"
-                          aria-hidden
-                        />
-                      </Link>
+                      <div className="flex flex-col items-start gap-1.5">
+                        <Link
+                          href={targetHref}
+                          className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        >
+                          <span>{prediction.ticker}</span>
+                          <ArrowUpRight
+                            className="al-print-hide size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)] print:hidden"
+                            aria-hidden
+                          />
+                        </Link>
+                        <div
+                          data-testid={`directional-call-actions-${prediction.ticker}`}
+                          className="al-print-hide flex flex-wrap items-center gap-1 print:hidden"
+                        >
+                          <Link
+                            href={deskHref}
+                            title={`Open ${prediction.ticker} on Decision Desk`}
+                            className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                          >
+                            Desk →
+                          </Link>
+                          <Link
+                            href={cardHref}
+                            title={
+                              prediction.signal_card_id != null
+                                ? `Open ${prediction.ticker} Signal Card #${prediction.signal_card_id}`
+                                : `Browse ${prediction.ticker} Signal Cards`
+                            }
+                            className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                          >
+                            Card ↗
+                          </Link>
+                        </div>
+                      </div>
                     </td>
                     <td className="whitespace-nowrap px-3 py-3">
                       <Pill variant={variant}>{direction.toLowerCase()}</Pill>
@@ -1220,22 +1330,47 @@ function DirectionalCallsTable({
               {parsedSignals.map((signal) => {
                 const isHkd = isHkReport || signal.ticker.toUpperCase().endsWith(".HK");
                 const spot = pricesByTicker.get(signal.ticker.toUpperCase()) ?? null;
+                const encodedTicker = encodeURIComponent(signal.ticker);
+                const deskHref = `/tickers?ticker=${encodedTicker}`;
+                const cardHref = `/signals?ticker=${encodedTicker}`;
                 return (
                   <tr
                     key={signal.ticker}
+                    data-testid={`directional-call-row-${signal.ticker}`}
                     className="align-top transition-colors hover:bg-[var(--al-hover)]"
                   >
                     <td className="whitespace-nowrap px-4 py-3">
-                      <Link
-                        href={`/tickers?ticker=${encodeURIComponent(signal.ticker)}`}
-                        className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)]"
-                      >
-                        <span>{signal.ticker}</span>
-                        <ArrowUpRight
-                          className="al-print-hide size-3.5 shrink-0 text-[var(--al-on-surface-muted)] group-hover:text-[var(--al-gold)] print:hidden"
-                          aria-hidden
-                        />
-                      </Link>
+                      <div className="flex flex-col items-start gap-1.5">
+                        <Link
+                          href={deskHref}
+                          className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        >
+                          <span>{signal.ticker}</span>
+                          <ArrowUpRight
+                            className="al-print-hide size-3.5 shrink-0 text-[var(--al-on-surface-muted)] group-hover:text-[var(--al-gold)] print:hidden"
+                            aria-hidden
+                          />
+                        </Link>
+                        <div
+                          data-testid={`directional-call-actions-${signal.ticker}`}
+                          className="al-print-hide flex flex-wrap items-center gap-1 print:hidden"
+                        >
+                          <Link
+                            href={deskHref}
+                            title={`Open ${signal.ticker} on Decision Desk`}
+                            className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                          >
+                            Desk →
+                          </Link>
+                          <Link
+                            href={cardHref}
+                            title={`Browse ${signal.ticker} Signal Cards`}
+                            className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                          >
+                            Card ↗
+                          </Link>
+                        </div>
+                      </div>
                     </td>
                     <td className="whitespace-nowrap px-3 py-3">
                       <Pill variant={SIGNAL_VARIANT[signal.direction]}>
@@ -2107,7 +2242,10 @@ export default function ReportDetailPage() {
 
           {/* Executive Thesis Banner */}
           {parsed.thesis ? (
-            <div className="al-thesis-banner al-print-block min-w-0 max-w-full overflow-x-clip rounded-r-[var(--al-radius-card)]">
+            <div
+              data-testid="report-executive-thesis"
+              className="al-thesis-banner al-print-block min-w-0 max-w-full overflow-x-clip rounded-r-[var(--al-radius-card)]"
+            >
               <div className="al-thesis-banner-label">Executive Thesis</div>
               <div className="al-thesis-banner-text min-w-0 break-words">
                 <MarkdownBlock

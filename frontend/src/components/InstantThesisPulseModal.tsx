@@ -30,6 +30,8 @@ export interface InstantThesisPulseModalProps {
   cards: SignalCard[];
   agentNames?: Map<number, string>;
   tickerQueue?: string[];
+  reviewedTickers?: ReadonlySet<string>;
+  onToggleReviewed?: (ticker: string) => void;
   onNavigateTicker?: (nextTicker: string) => void;
   onClose: () => void;
 }
@@ -508,6 +510,8 @@ export function InstantThesisPulseModal({
   cards,
   agentNames,
   tickerQueue,
+  reviewedTickers,
+  onToggleReviewed,
   onNavigateTicker,
   onClose,
 }: InstantThesisPulseModalProps) {
@@ -530,6 +534,16 @@ export function InstantThesisPulseModal({
     return out;
   }, [tickerQueue]);
 
+  const normalizedReviewed = React.useMemo(() => {
+    const out = new Set<string>();
+    if (!reviewedTickers) return out;
+    for (const sym of reviewedTickers) {
+      const cleaned = sym.trim().toUpperCase();
+      if (cleaned) out.add(cleaned);
+    }
+    return out;
+  }, [reviewedTickers]);
+
   const currentIndex = normalizedTicker
     ? normalizedQueue.indexOf(normalizedTicker)
     : -1;
@@ -537,6 +551,19 @@ export function InstantThesisPulseModal({
     Boolean(onNavigateTicker) &&
     normalizedQueue.length > 1 &&
     currentIndex >= 0;
+
+  const isReviewed = Boolean(
+    normalizedTicker && normalizedReviewed.has(normalizedTicker),
+  );
+
+  const reviewedInQueue = React.useMemo(() => {
+    if (normalizedReviewed.size === 0 || normalizedQueue.length === 0) return 0;
+    let count = 0;
+    for (const sym of normalizedQueue) {
+      if (normalizedReviewed.has(sym)) count += 1;
+    }
+    return count;
+  }, [normalizedQueue, normalizedReviewed]);
 
   const prevTicker = canStep
     ? normalizedQueue[
@@ -564,16 +591,11 @@ export function InstantThesisPulseModal({
     onClose();
   }, [onClose]);
 
-  const handleStep = React.useCallback(
-    (delta: -1 | 1) => {
-      if (!onNavigateTicker || normalizedQueue.length <= 1 || currentIndex < 0) {
+  const handleJumpToTicker = React.useCallback(
+    (targetTicker: string) => {
+      if (!onNavigateTicker || !targetTicker || targetTicker === normalizedTicker) {
         return;
       }
-      const nextIndex =
-        (currentIndex + delta + normalizedQueue.length) %
-        normalizedQueue.length;
-      const targetTicker = normalizedQueue[nextIndex];
-      if (!targetTicker) return;
       if (copyTimerRef.current != null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -584,10 +606,54 @@ export function InstantThesisPulseModal({
       }
       onNavigateTicker(targetTicker);
     },
-    [onNavigateTicker, normalizedQueue, currentIndex],
+    [onNavigateTicker, normalizedTicker],
   );
 
-  // Lock body scroll and wire Escape + ArrowLeft/ArrowRight shortcuts while open.
+  const handleStep = React.useCallback(
+    (delta: -1 | 1) => {
+      if (!onNavigateTicker || normalizedQueue.length <= 1 || currentIndex < 0) {
+        return;
+      }
+      const nextIndex =
+        (currentIndex + delta + normalizedQueue.length) %
+        normalizedQueue.length;
+      const targetTicker = normalizedQueue[nextIndex];
+      if (!targetTicker) return;
+      handleJumpToTicker(targetTicker);
+    },
+    [onNavigateTicker, normalizedQueue, currentIndex, handleJumpToTicker],
+  );
+
+  const handleReviewShortcut = React.useCallback(() => {
+    if (!onToggleReviewed || !normalizedTicker) return;
+    const markingReviewed = !normalizedReviewed.has(normalizedTicker);
+    onToggleReviewed(normalizedTicker);
+    if (!markingReviewed || !canStep) return;
+
+    // Advance cyclically to the next unreviewed stock in the queue.
+    const queueLen = normalizedQueue.length;
+    for (let offset = 1; offset < queueLen; offset += 1) {
+      const candidate = normalizedQueue[(currentIndex + offset) % queueLen];
+      if (
+        candidate &&
+        candidate !== normalizedTicker &&
+        !normalizedReviewed.has(candidate)
+      ) {
+        handleJumpToTicker(candidate);
+        return;
+      }
+    }
+  }, [
+    onToggleReviewed,
+    normalizedTicker,
+    normalizedReviewed,
+    canStep,
+    normalizedQueue,
+    currentIndex,
+    handleJumpToTicker,
+  ]);
+
+  // Lock body scroll and wire Escape + ArrowLeft/ArrowRight + R shortcuts while open.
   React.useEffect(() => {
     if (!open) return;
     const prevOverflow = document.body.style.overflow;
@@ -600,7 +666,7 @@ export function InstantThesisPulseModal({
         return;
       }
 
-      if (!canStep || event.metaKey || event.ctrlKey || event.altKey) {
+      if (event.metaKey || event.ctrlKey || event.altKey) {
         return;
       }
 
@@ -612,6 +678,16 @@ export function InstantThesisPulseModal({
         tag === "SELECT" ||
         target?.isContentEditable
       ) {
+        return;
+      }
+
+      if ((event.key === "r" || event.key === "R") && onToggleReviewed) {
+        event.preventDefault();
+        handleReviewShortcut();
+        return;
+      }
+
+      if (!canStep) {
         return;
       }
 
@@ -629,7 +705,14 @@ export function InstantThesisPulseModal({
       document.removeEventListener("keydown", onKeyDown);
       document.body.style.overflow = prevOverflow;
     };
-  }, [open, handleClose, canStep, handleStep]);
+  }, [
+    open,
+    handleClose,
+    canStep,
+    handleStep,
+    onToggleReviewed,
+    handleReviewShortcut,
+  ]);
 
   const brief = React.useMemo(() => {
     if (!normalizedTicker) return null;
@@ -991,53 +1074,154 @@ export function InstantThesisPulseModal({
               data-testid="instant-brief-stepper"
               role="group"
               aria-label="Commute brief stock navigation"
-              className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2 py-1.5"
+              className="mt-3 space-y-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-2"
             >
-              <div className="flex w-full items-center justify-between gap-1.5 sm:w-auto sm:justify-start">
-                <button
-                  type="button"
-                  onClick={() => handleStep(-1)}
-                  aria-label="Previous stock in brief"
-                  title={prevTicker ? `Previous stock (${prevTicker})` : "Previous stock"}
-                  className={cn(
-                    "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold",
-                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
-                    "transition-all duration-150 hover:border-[var(--al-gold)]/55 active:scale-[0.985]",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                  )}
-                >
-                  <span aria-hidden="true">←</span>
-                  <span>Prev</span>
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleStep(-1)}
+                    aria-label="Previous stock in brief"
+                    title={
+                      prevTicker
+                        ? `Previous stock (${prevTicker})`
+                        : "Previous stock"
+                    }
+                    className={cn(
+                      "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold",
+                      "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
+                      "transition-all duration-150 hover:border-[var(--al-gold)]/55 active:scale-[0.985]",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    )}
+                  >
+                    <span aria-hidden="true">←</span>
+                    <span>Prev</span>
+                  </button>
 
-                <span
-                  data-testid="instant-brief-stepper-position"
-                  aria-live="polite"
-                  className="min-w-[3.5rem] px-1 text-center font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]"
-                >
-                  {currentIndex + 1} / {normalizedQueue.length}
-                </span>
+                  <span
+                    data-testid="instant-brief-stepper-position"
+                    aria-live="polite"
+                    className="min-w-[3.25rem] px-1 text-center font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]"
+                  >
+                    {currentIndex + 1} / {normalizedQueue.length}
+                  </span>
 
-                <button
-                  type="button"
-                  onClick={() => handleStep(1)}
-                  aria-label="Next stock in brief"
-                  title={nextTicker ? `Next stock (${nextTicker})` : "Next stock"}
-                  className={cn(
-                    "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold",
-                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
-                    "transition-all duration-150 hover:border-[var(--al-gold)]/55 active:scale-[0.985]",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                  )}
-                >
-                  <span>Next</span>
-                  <span aria-hidden="true">→</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStep(1)}
+                    aria-label="Next stock in brief"
+                    title={
+                      nextTicker ? `Next stock (${nextTicker})` : "Next stock"
+                    }
+                    className={cn(
+                      "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold",
+                      "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
+                      "transition-all duration-150 hover:border-[var(--al-gold)]/55 active:scale-[0.985]",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                    )}
+                  >
+                    <span>Next</span>
+                    <span aria-hidden="true">→</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {reviewedInQueue > 0 ? (
+                    <span
+                      data-testid="instant-brief-reviewed-count"
+                      className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]"
+                    >
+                      Reviewed {reviewedInQueue}/{normalizedQueue.length}
+                    </span>
+                  ) : null}
+
+                  {onToggleReviewed ? (
+                    <button
+                      type="button"
+                      data-testid="instant-brief-mark-reviewed"
+                      aria-pressed={isReviewed}
+                      onClick={() => onToggleReviewed(normalizedTicker)}
+                      title={
+                        isReviewed
+                          ? `${normalizedTicker} reviewed today — click or press R to unmark`
+                          : `Mark ${normalizedTicker} reviewed (R)`
+                      }
+                      className={cn(
+                        "inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition-all duration-150 active:scale-[0.985]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        isReviewed
+                          ? "border-[var(--al-on-surface-muted)]/35 bg-[var(--al-gray-bg)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                      )}
+                    >
+                      {isReviewed ? (
+                        <span>
+                          <span
+                            aria-hidden="true"
+                            className="text-[var(--al-on-surface-muted)]"
+                          >
+                            ✓
+                          </span>{" "}
+                          Reviewed
+                        </span>
+                      ) : (
+                        <span>Mark Reviewed</span>
+                      )}
+                    </button>
+                  ) : null}
+                </div>
               </div>
 
-              <span className="hidden shrink-0 font-mono text-[11px] text-[var(--al-on-surface-muted)] sm:inline">
-                ←/→ step · Esc close
-              </span>
+              <div className="flex items-center justify-between gap-2 border-t border-[var(--al-outline)]/65 pt-1.5">
+                <div
+                  data-testid="instant-brief-dots"
+                  role="group"
+                  aria-label="Brief triage progress"
+                  className="flex min-w-0 flex-wrap items-center gap-0.5"
+                >
+                  {normalizedQueue.map((sym, idx) => {
+                    const dotActive = idx === currentIndex;
+                    const dotReviewed = normalizedReviewed.has(sym);
+                    return (
+                      <button
+                        key={sym}
+                        type="button"
+                        onClick={() => handleJumpToTicker(sym)}
+                        aria-label={`Jump to ${sym}${dotReviewed ? " (reviewed)" : ""}${dotActive ? " (current)" : ""}`}
+                        aria-current={dotActive ? "step" : undefined}
+                        data-ticker={sym}
+                        data-active={dotActive ? "true" : "false"}
+                        data-reviewed={dotReviewed ? "true" : "false"}
+                        title={`${sym}${dotReviewed ? " · Reviewed" : ""}`}
+                        className="group inline-flex h-5 cursor-pointer items-center justify-center rounded-full px-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "block rounded-full transition-all duration-150",
+                            dotActive
+                              ? "h-2 w-5"
+                              : dotReviewed
+                                ? "size-2 bg-[var(--al-on-surface-muted)] group-hover:bg-[var(--al-on-surface)]"
+                                : "size-2 border border-[var(--al-on-surface-muted)]/55 bg-transparent group-hover:border-[var(--al-on-surface)]/80",
+                          )}
+                          style={
+                            dotActive
+                              ? { background: "var(--al-gold)" }
+                              : undefined
+                          }
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <span className="hidden shrink-0 font-mono text-[11px] text-[var(--al-on-surface-muted)] sm:inline">
+                  {onToggleReviewed
+                    ? "←/→ step · R review · Esc close"
+                    : "←/→ step · Esc close"}
+                </span>
+              </div>
             </div>
           ) : null}
         </div>

@@ -1,7 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -37,6 +43,84 @@ const STARTER_TICKERS: Record<MarketId, readonly string[]> = {
   us: ["NVDA", "MSFT", "LLY"],
   hk: ["0700.HK", "9988.HK", "1299.HK"],
 };
+
+const COMMUTE_REVIEWED_STORAGE_PREFIX = "marketpulse-commute-reviewed:";
+const COMMUTE_REVIEWED_EVENT = "marketpulse-commute-reviewed-change";
+const EMPTY_REVIEWED_JSON = "[]";
+
+function getHktCalendarDate(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Hong_Kong",
+  }).format(date);
+}
+
+function getCommuteReviewedStorageKey(date: Date = new Date()): string {
+  return `${COMMUTE_REVIEWED_STORAGE_PREFIX}${getHktCalendarDate(date)}`;
+}
+
+function subscribeReviewedTickers(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (!event.key || event.key.startsWith(COMMUTE_REVIEWED_STORAGE_PREFIX)) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(COMMUTE_REVIEWED_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(COMMUTE_REVIEWED_EVENT, handleCustom);
+  };
+}
+
+function getReviewedTickersSnapshot(): string {
+  if (typeof window === "undefined") return EMPTY_REVIEWED_JSON;
+  try {
+    return (
+      window.localStorage.getItem(getCommuteReviewedStorageKey()) ??
+      EMPTY_REVIEWED_JSON
+    );
+  } catch {
+    return EMPTY_REVIEWED_JSON;
+  }
+}
+
+function getServerReviewedTickersSnapshot(): string {
+  return EMPTY_REVIEWED_JSON;
+}
+
+function parseReviewedTickers(raw: string): Set<string> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    const out = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item === "string") {
+        const cleaned = item.trim().toUpperCase();
+        if (cleaned) out.add(cleaned);
+      }
+    }
+    return out;
+  } catch {
+    return new Set();
+  }
+}
+
+function writeReviewedTickers(next: ReadonlySet<string>): void {
+  if (typeof window === "undefined") return;
+  const key = getCommuteReviewedStorageKey();
+  try {
+    if (next.size === 0) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, JSON.stringify([...next]));
+    }
+    window.dispatchEvent(new Event(COMMUTE_REVIEWED_EVENT));
+  } catch {
+    /* ignore storage quota / private mode failures */
+  }
+}
 
 const TICKER_DISPLAY_NAMES: Record<string, string> = {
   NVDA: "NVIDIA",
@@ -584,6 +668,32 @@ export default function HomePage() {
     ticker: string;
   } | null>(null);
 
+  const reviewedRaw = useSyncExternalStore(
+    subscribeReviewedTickers,
+    getReviewedTickersSnapshot,
+    getServerReviewedTickersSnapshot,
+  );
+  const reviewedTickers = useMemo(
+    () => parseReviewedTickers(reviewedRaw),
+    [reviewedRaw],
+  );
+
+  const onToggleReviewed = useCallback((ticker: string) => {
+    const sym = ticker.trim().toUpperCase();
+    if (!sym) return;
+    const next = parseReviewedTickers(getReviewedTickersSnapshot());
+    if (next.has(sym)) {
+      next.delete(sym);
+    } else {
+      next.add(sym);
+    }
+    writeReviewedTickers(next);
+  }, []);
+
+  const onClearReviewed = useCallback(() => {
+    writeReviewedTickers(new Set());
+  }, []);
+
   const starterSymbols = STARTER_TICKERS[market];
   const fallbackTicker = market === "hk" ? "0700.HK" : "NVDA";
   const marketBadgeLabel = market === "hk" ? "HKEX" : "US";
@@ -971,6 +1081,8 @@ export default function HomePage() {
         activeMarket={market}
         watchlistTickers={watchlistTickers}
         isLoading={signalsQuery.isLoading}
+        reviewedTickers={reviewedTickers}
+        onClearReviewed={onClearReviewed}
         onQuickBrief={handleOpenQuickBrief}
         onBatchQueued={() => {
           void queryClient.invalidateQueries({ queryKey: ["runs"] });
@@ -1147,6 +1259,8 @@ export default function HomePage() {
         cards={quickBriefSummary?.deskCards ?? []}
         agentNames={agentNames.size > 0 ? agentNames : undefined}
         tickerQueue={quickBriefQueue}
+        reviewedTickers={reviewedTickers}
+        onToggleReviewed={onToggleReviewed}
         onNavigateTicker={(nextSym) =>
           setQuickBriefTicker(nextSym.trim().toUpperCase())
         }

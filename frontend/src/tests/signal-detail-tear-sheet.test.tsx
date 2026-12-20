@@ -554,10 +554,29 @@ describe("SignalDetailPage Institutional Tear-Sheet", () => {
     const stepper = await screen.findByTestId("sibling-desk-stepper");
     expect(stepper.className).toContain("al-print-hide");
     expect(stepper.className).toContain("print:hidden");
+    expect(stepper.className).not.toContain("overflow-x-auto");
+    expect(stepper.className).not.toContain("al-scroll-fade-x");
     expect(within(stepper).getByText(/Switch Desk:/i)).toBeInTheDocument();
 
-    const links = within(stepper).getAllByRole("link");
+    // Responsive 2x2 mobile grid layout prevents mid-word clipping on 390x844
+    const pillList = within(stepper).getByTestId("sibling-desk-pill-list");
+    expect(pillList.className).toContain("grid");
+    expect(pillList.className).toContain("grid-cols-2");
+    expect(pillList.className).toContain("gap-1.5");
+    expect(pillList.className).toContain("sm:flex");
+    expect(pillList.className).toContain("sm:flex-wrap");
+    expect(pillList.className).toContain("sm:items-center");
+    expect(pillList.className).toContain("sm:gap-2");
+
+    const links = within(pillList).getAllByRole("link");
     expect(links).toHaveLength(4);
+    for (const link of links) {
+      expect(link.className).toContain("px-2.5");
+      expect(link.className).toContain("py-1.5");
+      expect(link.className).toContain("text-xs");
+      expect(link.className).toContain("min-w-0");
+      expect(link.querySelector(".truncate")).toBeTruthy();
+    }
 
     // Canonical desk order: Supply Chain, Momentum, Value, Risk (deduped to latest per agent; unrelated 0700.HK excluded)
     expect(links[0]).toHaveAttribute("href", "/signals/77");

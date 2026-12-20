@@ -79,7 +79,9 @@ type WeeklySetupCueKind =
   | "pullback-entry"
   | "extended-1w"
   | "bounce-into-risk"
-  | "downtrend-intact";
+  | "downtrend-intact"
+  | "high-evid-trend"
+  | "high-conv-split";
 
 interface InvestorLensOption {
   id: InvestorLens;
@@ -520,36 +522,64 @@ function deriveWeeklySetupCue(
   change1w: number | null | undefined,
   desk?: TickerDeskSummary,
 ): WeeklySetupCue | null {
-  if (!desk || change1w == null || !Number.isFinite(change1w)) return null;
+  if (!desk) return null;
+  const has1w = change1w != null && Number.isFinite(change1w);
 
-  if (desk.consensus === "BULLISH" && change1w <= -1.5) {
+  if (has1w) {
+    if (desk.consensus === "BULLISH" && change1w <= -1.5) {
+      return {
+        kind: "pullback-entry",
+        label: "Pullback entry",
+        title: "Bullish consensus on a 1-week dip — check 20d/50d SMA entry",
+      };
+    }
+    if (desk.consensus === "BULLISH" && change1w >= 6.0) {
+      return {
+        kind: "extended-1w",
+        label: "Extended +1w",
+        title: "Strong 1-week rally — watch for pullback before chasing",
+      };
+    }
+    if (desk.consensus === "BEARISH" && change1w >= 2.0) {
+      return {
+        kind: "bounce-into-risk",
+        label: "Bounce into risk",
+        title: "Rallying against bearish 4-desk consensus",
+      };
+    }
+    if (desk.consensus === "BEARISH" && change1w <= -3.0) {
+      return {
+        kind: "downtrend-intact",
+        label: "Downtrend intact",
+        title: "Bearish consensus confirmed by a 1-week slide",
+      };
+    }
+  }
+
+  if (
+    desk.consensus === "BULLISH" &&
+    desk.avgEvidencePct != null &&
+    desk.avgEvidencePct >= 80
+  ) {
     return {
-      kind: "pullback-entry",
-      label: "Pullback entry",
-      title: "Bullish consensus on a 1-week dip — check 20d/50d SMA entry",
+      kind: "high-evid-trend",
+      label: "High-evid trend",
+      title: "Bullish consensus backed by ≥80% audited evidence",
     };
   }
-  if (desk.consensus === "BULLISH" && change1w >= 6.0) {
+
+  if (
+    (desk.consensus === "NEUTRAL" || desk.consensus === "MIXED") &&
+    desk.bullish >= 2 &&
+    desk.bearish >= 2
+  ) {
     return {
-      kind: "extended-1w",
-      label: "Extended +1w",
-      title: "Strong 1-week rally — watch for pullback before chasing",
+      kind: "high-conv-split",
+      label: "High-conv split",
+      title: "Active bull vs bear specialist clash (2B/2S) — inspect debate before sizing",
     };
   }
-  if (desk.consensus === "BEARISH" && change1w >= 2.0) {
-    return {
-      kind: "bounce-into-risk",
-      label: "Bounce into risk",
-      title: "Rallying against bearish 4-desk consensus",
-    };
-  }
-  if (desk.consensus === "BEARISH" && change1w <= -3.0) {
-    return {
-      kind: "downtrend-intact",
-      label: "Downtrend intact",
-      title: "Bearish consensus confirmed by a 1-week slide",
-    };
-  }
+
   return null;
 }
 
@@ -761,6 +791,16 @@ export function ListBoard() {
     return map;
   }, [rows, deskByTicker]);
 
+  const setupCueByTicker = useMemo(() => {
+    const map = new Map<string, WeeklySetupCue>();
+    for (const row of rows) {
+      const key = row.ticker.trim().toUpperCase();
+      const cue = deriveWeeklySetupCue(row.change_1w_pct, deskByTicker.get(key));
+      if (cue) map.set(key, cue);
+    }
+    return map;
+  }, [rows, deskByTicker]);
+
   const baseFiltered = useMemo(() => {
     const needle = query.trim().toUpperCase();
     return rows.filter((row) => {
@@ -788,7 +828,7 @@ export function ListBoard() {
         else if (desk.consensus === "BEARISH") bearish += 1;
       }
       if (favourites.has(key)) favCount += 1;
-      if (setupByTicker.has(key)) setups += 1;
+      if (setupCueByTicker.has(key)) setups += 1;
     }
 
     return {
@@ -799,7 +839,7 @@ export function ListBoard() {
       favourites: favCount,
       setups,
     };
-  }, [baseFiltered, deskByTicker, favourites, setupByTicker]);
+  }, [baseFiltered, deskByTicker, favourites, setupCueByTicker]);
 
   const visible = useMemo(() => {
     const filtered = baseFiltered.filter((row) => {
@@ -810,7 +850,7 @@ export function ListBoard() {
       if (quickFilter === "neutral") return deskByTicker.get(key)?.consensus === "NEUTRAL";
       if (quickFilter === "bearish") return deskByTicker.get(key)?.consensus === "BEARISH";
       if (quickFilter === "favourites") return favourites.has(key);
-      if (quickFilter === "setups") return setupByTicker.has(key);
+      if (quickFilter === "setups") return setupCueByTicker.has(key);
       return true;
     });
     const copy = [...filtered];
@@ -822,7 +862,16 @@ export function ListBoard() {
       );
     }
     return copy;
-  }, [baseFiltered, quickFilter, deskByTicker, favourites, setupByTicker, sort, investorLens]);
+  }, [
+    baseFiltered,
+    quickFilter,
+    deskByTicker,
+    favourites,
+    setupCueByTicker,
+    setupByTicker,
+    sort,
+    investorLens,
+  ]);
 
   const maxAbs1d = useMemo(() => {
     let peak = 2;
@@ -861,7 +910,7 @@ export function ListBoard() {
         else if (desk.consensus === "NEUTRAL") neutralSignals += 1;
         else if (desk.consensus === "BEARISH") bearishSignals += 1;
       }
-      if (setupByTicker.has(key)) setups += 1;
+      if (setupCueByTicker.has(key)) setups += 1;
     }
     const breadthTotal = advancers + decliners;
     const advPct = breadthTotal > 0 ? Math.round((advancers / breadthTotal) * 100) : 0;
@@ -877,7 +926,7 @@ export function ListBoard() {
       bearishSignals,
       setups,
     };
-  }, [rows, favourites, deskByTicker, setupByTicker]);
+  }, [rows, favourites, deskByTicker, setupCueByTicker]);
 
   const costPerRun = useMemo(() => {
     const recorded = summarizeSpend(signals.data ?? []).lines.filter(
@@ -1544,7 +1593,12 @@ export function ListBoard() {
             Favourites
             {showCounts ? <span className="tabular-nums opacity-80">({quickCounts.favourites})</span> : null}
           </FilterChip>
-          <FilterChip active={quickFilter === "setups"} onClick={() => setQuickFilter("setups")}>
+          <FilterChip
+            active={quickFilter === "setups"}
+            onClick={() => setQuickFilter((prev) => (prev === "setups" ? "all" : "setups"))}
+            testId="list-setups-only-toggle"
+            title="Show only stocks with an active setup cue"
+          >
             <Sparkles
               className="size-3"
               style={{
@@ -1643,14 +1697,14 @@ export function ListBoard() {
                 {quickFilter === "favourites"
                   ? "No favourites in this market yet"
                   : quickFilter === "setups"
-                    ? "No tactical setups active right now"
+                    ? "No active setup cues right now"
                     : "No tickers match this filter"}
               </p>
               <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
                 {quickFilter === "favourites"
                   ? "Tap a heart on any row to pin a stock to your watchlist."
                   : quickFilter === "setups"
-                    ? "Setups appear when a covered stock's 1D move diverges from or confirms the analyst desk, or when specialists split."
+                    ? "Setup cues appear on bullish pullbacks or ≥80% evidence trends, bearish bounces or slides, and 2-vs-2 specialist splits."
                     : "Try clearing the ticker search or switching back to all stocks."}
               </p>
             </div>
@@ -1675,6 +1729,7 @@ export function ListBoard() {
               const tickerKey = row.ticker.trim().toUpperCase();
               const desk = deskByTicker.get(tickerKey);
               const setup = setupByTicker.get(tickerKey);
+              const setupCue = setupCueByTicker.get(tickerKey) ?? null;
               return (
                 <QuoteLine
                   key={row.ticker}
@@ -1683,6 +1738,7 @@ export function ListBoard() {
                   batchStatus={batchStatusFor(batch.data, row.ticker)}
                   desk={desk}
                   setup={setup}
+                  setupCue={setupCue}
                   outcome={outcomes.data?.latest?.[row.ticker] ?? outcomes.data?.latest?.[tickerKey]}
                   favourite={favourites.has(tickerKey)}
                   onToggleFavourite={() => toggleFavourite.mutate(row.ticker)}
@@ -1846,18 +1902,24 @@ function compareRowsByLens(
 function FilterChip({
   active,
   onClick,
+  testId,
+  title,
   children,
 }: {
   active: boolean;
   onClick: () => void;
+  testId?: string;
+  title?: string;
   children: ReactNode;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      data-testid={testId}
       data-active={active ? "true" : "false"}
       aria-pressed={active}
+      title={title}
       className="al-chip-btn shrink-0 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
     >
       {children}
@@ -2019,23 +2081,30 @@ function SetupMicroCue({ cue }: { cue: WeeklySetupCue | null }) {
           borderColor: "color-mix(in srgb, var(--al-bullish) 26%, var(--al-outline))",
           color: "var(--al-green-fg)",
         }
-      : cue.kind === "extended-1w"
+      : cue.kind === "high-evid-trend"
         ? {
-            backgroundColor: "var(--al-amber-bg)",
-            borderColor: "color-mix(in srgb, var(--al-amber-bold) 28%, var(--al-outline))",
-            color: "var(--al-amber-fg)",
+            backgroundColor:
+              "color-mix(in srgb, var(--al-green-bg) 55%, var(--al-surface-elevated))",
+            borderColor: "color-mix(in srgb, var(--al-bullish) 20%, var(--al-outline))",
+            color: "var(--al-green-fg)",
           }
-        : cue.kind === "bounce-into-risk"
+        : cue.kind === "extended-1w"
           ? {
-              backgroundColor: "var(--al-red-bg)",
-              borderColor: "color-mix(in srgb, var(--al-bearish) 24%, var(--al-outline))",
-              color: "var(--al-red-fg)",
+              backgroundColor: "var(--al-amber-bg)",
+              borderColor: "color-mix(in srgb, var(--al-amber-bold) 28%, var(--al-outline))",
+              color: "var(--al-amber-fg)",
             }
-          : {
-              backgroundColor: "var(--al-surface-elevated)",
-              borderColor: "var(--al-outline)",
-              color: "var(--al-on-surface-muted)",
-            };
+          : cue.kind === "bounce-into-risk"
+            ? {
+                backgroundColor: "var(--al-red-bg)",
+                borderColor: "color-mix(in srgb, var(--al-bearish) 24%, var(--al-outline))",
+                color: "var(--al-red-fg)",
+              }
+            : {
+                backgroundColor: "var(--al-surface-elevated)",
+                borderColor: "var(--al-outline)",
+                color: "var(--al-on-surface-muted)",
+              };
 
   return (
     <span
@@ -2247,6 +2316,7 @@ function QuoteLine({
   batchStatus,
   desk,
   setup,
+  setupCue,
   outcome,
   favourite,
   onToggleFavourite,
@@ -2258,13 +2328,15 @@ function QuoteLine({
   batchStatus: string | null;
   desk?: TickerDeskSummary;
   setup?: TacticalSetup;
+  setupCue?: WeeklySetupCue | null;
   outcome?: OutcomeBadge;
   favourite: boolean;
   onToggleFavourite: () => void;
   scanning: boolean;
   onScan: () => void;
 }) {
-  const setupCue = deriveWeeklySetupCue(row.change_1w_pct, desk);
+  const resolvedSetupCue =
+    setupCue !== undefined ? setupCue : deriveWeeklySetupCue(row.change_1w_pct, desk);
 
   return (
     <li
@@ -2298,8 +2370,8 @@ function QuoteLine({
             >
               {row.sectors.join(" · ") || "—"}
             </span>
-            {setupCue ? (
-              <SetupMicroCue cue={setupCue} />
+            {resolvedSetupCue ? (
+              <SetupMicroCue cue={resolvedSetupCue} />
             ) : (
               <TacticalSetupBadge setup={setup} />
             )}

@@ -2700,10 +2700,13 @@ export default function SignalDetailPage() {
         <nav
           data-testid="sibling-desk-stepper"
           aria-label={`Switch analyst desk for ${card.ticker}`}
-          className="al-no-scrollbar al-scroll-fade-x al-print-hide flex max-w-full items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2 pr-8 backdrop-blur-md sm:pr-3.5 print:hidden"
+          className="al-print-hide flex min-w-0 max-w-full flex-col gap-2 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-2.5 backdrop-blur-md sm:flex-row sm:flex-wrap sm:items-center sm:px-3.5 sm:py-2 print:hidden"
         >
           <span className="al-eyebrow shrink-0 whitespace-nowrap pr-0.5">Switch Desk:</span>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div
+            data-testid="sibling-desk-pill-list"
+            className="grid w-full min-w-0 grid-cols-2 gap-1.5 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2"
+          >
             {siblingDeskCards.map(({ card: sibling, deskLabel, fullAgentName }) => {
               const isCurrent = sibling.id === card.id;
               return (
@@ -2720,16 +2723,16 @@ export default function SignalDetailPage() {
                   }
                   className={
                     isCurrent
-                      ? "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                      : "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] px-3 py-1 text-xs font-medium text-[var(--al-on-surface)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      ? "inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-2.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3 sm:py-1"
+                      : "inline-flex min-w-0 items-center justify-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--al-on-surface)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:shrink-0 sm:justify-start sm:gap-1.5 sm:px-3 sm:py-1"
                   }
                 >
-                  <span>{deskLabel}</span>
-                  <span aria-hidden className="text-[var(--al-on-surface-muted)]">
+                  <span className="truncate">{deskLabel}</span>
+                  <span aria-hidden className="shrink-0 text-[var(--al-on-surface-muted)]">
                     ·
                   </span>
                   <span
-                    className="font-mono text-[11px] font-bold tracking-tight"
+                    className="shrink-0 font-mono text-[10px] font-bold tracking-tight sm:text-[11px]"
                     style={signalDirectionStyle(sibling.signal)}
                   >
                     {sibling.signal}

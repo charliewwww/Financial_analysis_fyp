@@ -707,6 +707,131 @@ describe("ReportDetailPage (/reports/[id]) export cluster, Evidence Lens & HK$ f
     fireEvent.click(compactBtn);
     expect(within(keyDevCard).getByTestId("report-compact-view")).toBeInTheDocument();
   });
+
+  it("renders zero stray space before punctuation after inline citations in Executive Thesis, Section Checkpoints, and Verified Source Pack", async () => {
+    const CITATION_SPACING_REPORT: ReportDetail = {
+      ...US_SECTOR_REPORT,
+      analysis: [
+        "## THESIS",
+        "TSMC CoWoS-L packaging expansions confirm durable hyperscaler GPU rack orders for NVDA [1] .",
+        "",
+        "## KEY DEVELOPMENTS",
+        "- Hyperscaler cloud capex revisions rose 14% YoY, keeping rack lead times extended [2] .",
+        "- NVIDIA Form 10-Q confirms gross margins held above 70% [SOURCE: SEC NVDA 10-Q] , while networking attach rates rose [1] .",
+        "",
+        "## RISK ASSESSMENT",
+        "Higher 10-year Treasury yields could compress multiples [3] .",
+      ].join("\n"),
+      news_summary:
+        "Fourteen sector articles synthesized across capex disclosures and packaging checks [1][2] . Consensus points to manageable rate sensitivity [3] .",
+    };
+    mockFetchReport.mockResolvedValue(CITATION_SPACING_REPORT);
+
+    renderWithProviders(<ReportDetailPage />);
+
+    // Executive Thesis: zero stray space before '.' and zero horizontal pill margin
+    const thesisBanner = await screen.findByTestId("report-executive-thesis");
+    expect(thesisBanner.textContent).toContain("orders for NVDA ↗ [1].");
+    expect(thesisBanner.textContent).not.toContain("↗ [1] .");
+    expect(thesisBanner.textContent).not.toContain("[1] .");
+
+    const thesisCite1 = within(thesisBanner).getByRole("button", { name: /\[1\]/ });
+    expect(thesisCite1.className).toContain("mx-0");
+    expect(thesisCite1.style.margin).toBe("0px");
+    expect(thesisCite1.parentElement?.nextSibling?.textContent?.startsWith(".")).toBe(true);
+
+    // Structured Section Checkpoints bullets: zero stray space before '.' or ','
+    const keyDevCard = screen.getByTestId("report-section-key-developments");
+    const bullets = within(keyDevCard).getAllByRole("listitem");
+    expect(bullets).toHaveLength(2);
+    expect(bullets[0].textContent).toContain("lead times extended ↗ [2].");
+    expect(bullets[0].textContent).not.toContain("↗ [2] .");
+    expect(bullets[1].textContent).toContain("↗ SEC NVDA 10-Q,");
+    expect(bullets[1].textContent).not.toContain("↗ SEC NVDA 10-Q ,");
+    expect(bullets[1].textContent).toContain("↗ [1].");
+    expect(bullets[1].textContent).not.toContain("↗ [1] .");
+
+    const riskCard = screen.getByTestId("report-section-risk-assessment");
+    expect(riskCard.textContent).toContain("compress multiples ↗ [3].");
+    expect(riskCard.textContent).not.toContain("↗ [3] .");
+
+    // Verified Source Pack summary: adjacent [1][2]. and trailing [3]. render cleanly without " ."
+    const sourcePack = document.getElementById("source-pack") as HTMLElement;
+    expect(sourcePack).toBeTruthy();
+    expect(sourcePack.textContent).toContain("↗ [1] ↗ [2].");
+    expect(sourcePack.textContent).not.toContain("↗ [2] .");
+    expect(sourcePack.textContent).toContain("rate sensitivity ↗ [3].");
+    expect(sourcePack.textContent).not.toContain("↗ [3] .");
+  });
+
+  it("renders bidirectional Desk → and Card ↗ action links in One-Week Directional Calls for persisted predictions and parsed-signal fallback", async () => {
+    const MULTI_CALL_REPORT: ReportDetail = {
+      ...US_SECTOR_REPORT,
+      predictions: [
+        ...US_SECTOR_REPORT.predictions,
+        {
+          id: 902,
+          signal_card_id: null,
+          report_id: 1,
+          ticker: "TSM",
+          price_at_report: 172.5,
+          change_1w_at_report: 1.4,
+          price_1w_later: null,
+          actual_change_1w: null,
+          checked_at: null,
+          prediction_correct: null,
+          ai_direction: "BULLISH",
+          ai_predicted_change: "+3% to +5%",
+          ai_reasoning: "CoWoS utilization stays fully booked [2].",
+          ai_risk: "FX headwinds.",
+        },
+      ],
+    };
+    mockFetchReport.mockResolvedValue(MULTI_CALL_REPORT);
+
+    renderWithProviders(<ReportDetailPage />);
+
+    const callsSection = await screen.findByTestId("report-directional-calls");
+
+    // Row 1 (NVDA, signal_card_id = 121): Desk → /tickers?ticker=NVDA, Card ↗ /signals/121
+    const nvdaRow = within(callsSection).getByTestId("directional-call-row-NVDA");
+    const nvdaActions = within(nvdaRow).getByTestId("directional-call-actions-NVDA");
+    expect(nvdaActions.className).toContain("print:hidden");
+    expect(nvdaActions.className).toContain("al-print-hide");
+
+    const nvdaDesk = within(nvdaActions).getByRole("link", { name: "Desk →" });
+    const nvdaCard = within(nvdaActions).getByRole("link", { name: "Card ↗" });
+    expect(nvdaDesk).toHaveAttribute("href", "/tickers?ticker=NVDA");
+    expect(nvdaCard).toHaveAttribute("href", "/signals/121");
+
+    // Row 2 (TSM, signal_card_id = null): Desk → /tickers?ticker=TSM, Card ↗ /signals?ticker=TSM
+    const tsmRow = within(callsSection).getByTestId("directional-call-row-TSM");
+    const tsmActions = within(tsmRow).getByTestId("directional-call-actions-TSM");
+    const tsmDesk = within(tsmActions).getByRole("link", { name: "Desk →" });
+    const tsmCard = within(tsmActions).getByRole("link", { name: "Card ↗" });
+    expect(tsmDesk).toHaveAttribute("href", "/tickers?ticker=TSM");
+    expect(tsmCard).toHaveAttribute("href", "/signals?ticker=TSM");
+
+    // Fallback path when report.predictions is empty (parsed signals from markdown)
+    cleanup();
+    mockedParamsId = "3";
+    mockedPathname = "/reports/3";
+    mockFetchReport.mockResolvedValue({ ...HK_SECTOR_REPORT, predictions: [] });
+
+    renderWithProviders(<ReportDetailPage />);
+
+    const hkCalls = await screen.findByTestId("report-directional-calls");
+    const tencentActions = within(hkCalls).getByTestId("directional-call-actions-0700.HK");
+    expect(tencentActions.className).toContain("print:hidden");
+    expect(within(tencentActions).getByRole("link", { name: "Desk →" })).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0700.HK",
+    );
+    expect(within(tencentActions).getByRole("link", { name: "Card ↗" })).toHaveAttribute(
+      "href",
+      "/signals?ticker=0700.HK",
+    );
+  });
 });
 
 // ── 3. Settings Selected Gold Preset Badge Contrast Polish ────────────────────

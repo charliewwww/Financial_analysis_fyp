@@ -1183,7 +1183,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
 
     const stepper = within(drawer).getByTestId("instant-brief-stepper");
     expect(stepper).toHaveTextContent("1 / 6");
-    expect(stepper).toHaveTextContent("←/→ step · Esc close");
+    expect(stepper).toHaveTextContent("←/→ step · R review · Esc close");
     expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
     expect(within(drawer).getByTestId("instant-brief-desk-split")).toHaveTextContent(
       "2B · 1H · 1S",
@@ -1312,5 +1312,181 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     ).toBeInTheDocument();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+  });
+
+  it("supports Superhuman-Speed Commute Triage Progress (Mark Reviewed, HKT localStorage persistence, clickable dot progress strip, R shortcut auto-advance, and CommuteBriefPanel badges + Reset)", async () => {
+    const api = await import("@/lib/api");
+    const allCards = buildCrossMarketCards();
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: allCards,
+      total: allCards.length,
+      page: 1,
+      page_size: 80,
+    });
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(undefined as never);
+
+    const hktDateKey = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Hong_Kong",
+    }).format(new Date());
+    const expectedStorageKey = `marketpulse-commute-reviewed:${hktDateKey}`;
+
+    const { default: HomePage } = await import("@/app/page");
+    const view = renderHomePage(<HomePage />);
+
+    const briefSection = await screen.findByRole("region", {
+      name: /60-second commute brief/i,
+    });
+    const nvdaRow = await within(briefSection).findByTestId("commute-row-NVDA");
+
+    // Clean initial state: no reviewed badges or summary pill
+    expect(
+      within(briefSection).queryAllByTestId("commute-reviewed-check"),
+    ).toHaveLength(0);
+    expect(
+      within(briefSection).queryByTestId("commute-reviewed-summary"),
+    ).not.toBeInTheDocument();
+
+    // Open 30s Read on NVDA (1 / 6 in Commute Brief queue: NVDA, MSFT, 0700.HK, 9988.HK, 1299.HK, LLY)
+    fireEvent.click(
+      within(nvdaRow).getByRole("button", {
+        name: "30s Read for NVDA from commute brief",
+      }),
+    );
+
+    const drawer = screen.getByTestId("instant-brief-drawer");
+    expect(drawer.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(drawer.className).not.toContain("al-glass");
+    expect(drawer.className).not.toContain("backdrop-blur");
+
+    const stepper = within(drawer).getByTestId("instant-brief-stepper");
+    const dotsStrip = within(stepper).getByTestId("instant-brief-dots");
+    const dotButtons = within(dotsStrip).getAllByRole("button");
+    expect(dotButtons).toHaveLength(6);
+    expect(dotButtons[0]).toHaveAttribute("data-ticker", "NVDA");
+    expect(dotButtons[0]).toHaveAttribute("data-active", "true");
+    expect(dotButtons[0]).toHaveAttribute("aria-current", "step");
+
+    const markBtn = within(stepper).getByTestId("instant-brief-mark-reviewed");
+    expect(markBtn).toHaveAttribute("aria-pressed", "false");
+    expect(markBtn).toHaveTextContent("Mark Reviewed");
+    expect(
+      within(stepper).queryByTestId("instant-brief-reviewed-count"),
+    ).not.toBeInTheDocument();
+
+    // 1. Click Mark Reviewed -> updates Reviewed 1/6, persists to HKT localStorage, renders badge in CommuteBriefPanel
+    fireEvent.click(markBtn);
+
+    expect(markBtn).toHaveAttribute("aria-pressed", "true");
+    expect(markBtn).toHaveTextContent("✓ Reviewed");
+    expect(stepper).toHaveTextContent("Reviewed 1/6");
+    expect(dotButtons[0]).toHaveAttribute("data-reviewed", "true");
+    expect(
+      JSON.parse(window.localStorage.getItem(expectedStorageKey) ?? "[]"),
+    ).toEqual(["NVDA"]);
+
+    const nvdaCheck = within(nvdaRow).getByTestId("commute-reviewed-check");
+    expect(nvdaCheck).toHaveAttribute("title", "Reviewed today");
+    expect(nvdaCheck).toHaveTextContent("✓");
+    expect(
+      within(briefSection).getByTestId("commute-reviewed-summary"),
+    ).toHaveTextContent("1/6 reviewed");
+
+    // 2. Click a dot in [data-testid="instant-brief-dots"] -> jumps directly to 0700.HK (3 / 6)
+    const hkDot = within(dotsStrip).getByRole("button", {
+      name: /Jump to 0700\.HK/i,
+    });
+    fireEvent.click(hkDot);
+
+    expect(stepper).toHaveTextContent("3 / 6");
+    expect(
+      within(drawer).getByRole("heading", { name: "0700.HK" }),
+    ).toBeInTheDocument();
+    expect(hkDot).toHaveAttribute("data-active", "true");
+    expect(markBtn).toHaveAttribute("aria-pressed", "false");
+    expect(markBtn).toHaveTextContent("Mark Reviewed");
+
+    // 3. Pressing R while typing in an INPUT or with Ctrl modifier is ignored
+    const heroSearchInput = screen.getByLabelText(
+      /enter ticker symbol for instant market insight/i,
+    );
+    fireEvent.keyDown(heroSearchInput, { key: "r" });
+    fireEvent.keyDown(document, { key: "r", ctrlKey: true });
+    expect(stepper).toHaveTextContent("3 / 6");
+    expect(stepper).toHaveTextContent("Reviewed 1/6");
+
+    // 4. Press R -> marks 0700.HK reviewed AND automatically advances to next unreviewed stock (9988.HK -> 4 / 6)
+    fireEvent.keyDown(document, { key: "r" });
+    expect(stepper).toHaveTextContent("Reviewed 2/6");
+    expect(stepper).toHaveTextContent("4 / 6");
+    expect(
+      within(drawer).getByRole("heading", { name: "9988.HK" }),
+    ).toBeInTheDocument();
+    expect(
+      within(
+        within(briefSection).getByTestId("commute-row-0700.HK"),
+      ).getByTestId("commute-reviewed-check"),
+    ).toBeInTheDocument();
+    expect(
+      JSON.parse(window.localStorage.getItem(expectedStorageKey) ?? "[]"),
+    ).toEqual(["NVDA", "0700.HK"]);
+
+    // 5. Blitz through 9988.HK -> 1299.HK -> LLY -> wraps around skipping already-reviewed NVDA to MSFT (2 / 6)
+    fireEvent.keyDown(document, { key: "R" });
+    expect(within(drawer).getByRole("heading", { name: "1299.HK" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "r" });
+    expect(within(drawer).getByRole("heading", { name: "LLY" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "r" });
+    expect(stepper).toHaveTextContent("Reviewed 5/6");
+    expect(stepper).toHaveTextContent("2 / 6");
+    expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+
+    // Marking the last remaining unreviewed stock (MSFT) keeps focus on MSFT at Reviewed 6/6
+    fireEvent.keyDown(document, { key: "r" });
+    expect(stepper).toHaveTextContent("Reviewed 6/6");
+    expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+    expect(markBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Pressing R on an already-reviewed stock toggles it off without jumping away
+    fireEvent.keyDown(document, { key: "r" });
+    expect(stepper).toHaveTextContent("Reviewed 5/6");
+    expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+    expect(markBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Close drawer and verify CommuteBriefPanel reflects 5/6 reviewed
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+    expect(
+      within(briefSection).getAllByTestId("commute-reviewed-check"),
+    ).toHaveLength(5);
+    expect(
+      within(briefSection).getByTestId("commute-reviewed-summary"),
+    ).toHaveTextContent("5/6 reviewed");
+
+    // Remount to verify HKT-scoped localStorage persistence survives reload
+    view.unmount();
+    renderHomePage(<HomePage />);
+    const remountedBrief = await screen.findByRole("region", {
+      name: /60-second commute brief/i,
+    });
+    expect(
+      await within(remountedBrief).findAllByTestId("commute-reviewed-check"),
+    ).toHaveLength(5);
+    expect(
+      within(remountedBrief).getByTestId("commute-reviewed-summary"),
+    ).toHaveTextContent("5/6 reviewed");
+
+    // 6. Click Reset in CommuteBriefPanel -> clears reviewed badges and localStorage key
+    fireEvent.click(
+      within(remountedBrief).getByRole("button", { name: "Reset" }),
+    );
+    expect(
+      within(remountedBrief).queryAllByTestId("commute-reviewed-check"),
+    ).toHaveLength(0);
+    expect(
+      within(remountedBrief).queryByTestId("commute-reviewed-summary"),
+    ).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(expectedStorageKey)).toBeNull();
   });
 });

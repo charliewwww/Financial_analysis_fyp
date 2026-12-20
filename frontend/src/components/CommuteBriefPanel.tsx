@@ -104,6 +104,10 @@ export interface CommuteBriefPanelProps {
   watchlistTickers?: string[];
   /** Optional loading state while Stage-1 signals are fetching. */
   isLoading?: boolean;
+  /** Optional set of tickers already triaged today (HKT). */
+  reviewedTickers?: ReadonlySet<string>;
+  /** Optional callback to clear today's reviewed progress. */
+  onClearReviewed?: () => void;
   /** Optional callback fired after a watchlist refresh batch is queued. */
   onBatchQueued?: () => void;
   /** Optional callback to open the 30-second instant brief drawer for a ticker. */
@@ -649,6 +653,8 @@ export function CommuteBriefPanel({
   activeMarket,
   watchlistTickers,
   isLoading = false,
+  reviewedTickers,
+  onClearReviewed,
   onBatchQueued,
   onQuickBrief,
   now,
@@ -727,6 +733,25 @@ export function CommuteBriefPanel({
     () => visibleRows.map((row) => row.ticker),
     [visibleRows],
   );
+
+  const normalizedReviewed = useMemo(() => {
+    const out = new Set<string>();
+    if (!reviewedTickers) return out;
+    for (const sym of reviewedTickers) {
+      const cleaned = sym.trim().toUpperCase();
+      if (cleaned) out.add(cleaned);
+    }
+    return out;
+  }, [reviewedTickers]);
+
+  const reviewedCount = useMemo(() => {
+    if (normalizedReviewed.size === 0 || rows.length === 0) return 0;
+    let count = 0;
+    for (const row of rows) {
+      if (normalizedReviewed.has(row.ticker)) count += 1;
+    }
+    return count;
+  }, [rows, normalizedReviewed]);
 
   const refreshTargets = useMemo(() => {
     const out: string[] = [];
@@ -942,11 +967,32 @@ export function CommuteBriefPanel({
           })}
         </div>
 
-        <p className="text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
-          {activeFilter === "all"
-            ? `${counts.action} to review · ${counts.watch} watch · ${counts.ignore} safe to ignore`
-            : TRIAGE_META[activeFilter].hint}
-        </p>
+        <div className="flex flex-wrap items-center gap-2 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+          <p>
+            {activeFilter === "all"
+              ? `${counts.action} to review · ${counts.watch} watch · ${counts.ignore} safe to ignore`
+              : TRIAGE_META[activeFilter].hint}
+          </p>
+          {reviewedCount > 0 ? (
+            <span
+              data-testid="commute-reviewed-summary"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] px-2 py-0.5 font-mono text-[10px] font-medium tabular-nums text-[var(--al-on-surface-muted)]"
+            >
+              <span>
+                {reviewedCount}/{rows.length} reviewed
+              </span>
+              {onClearReviewed ? (
+                <button
+                  type="button"
+                  onClick={onClearReviewed}
+                  className="cursor-pointer font-sans text-[10px] font-semibold text-[var(--al-on-surface-muted)] underline decoration-[var(--al-outline)] underline-offset-2 transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                >
+                  Reset
+                </button>
+              ) : null}
+            </span>
+          ) : null}
+        </div>
       </div>
 
       {/* Scannable Commute Table (Single-DOM Responsive Tear-Sheet) */}
@@ -965,7 +1011,7 @@ export function CommuteBriefPanel({
             {/* Desktop institutional tear-sheet column header */}
             <div
               aria-hidden="true"
-              className="hidden border-b border-[var(--al-outline)]/80 pb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--al-on-surface-muted)] md:grid md:grid-cols-[minmax(118px,1.1fr)_92px_90px_62px_minmax(0,1.9fr)_224px] md:items-center md:gap-3"
+              className="hidden border-b border-[var(--al-outline)]/80 pb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--al-on-surface-muted)] md:grid md:grid-cols-[minmax(126px,1.15fr)_92px_90px_62px_minmax(0,1.9fr)_224px] md:items-center md:gap-3"
             >
               <span>Stock</span>
               <span>Signal</span>
@@ -982,11 +1028,12 @@ export function CommuteBriefPanel({
             >
               {visibleRows.map((row) => {
                 const splitText = `${row.bullish}B · ${row.neutral}H · ${row.bearish}S`;
+                const isReviewed = normalizedReviewed.has(row.ticker);
                 return (
                   <li
                     key={row.ticker}
                     data-testid={`commute-row-${row.ticker}`}
-                    className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3 transition-colors md:grid-cols-[minmax(118px,1.1fr)_92px_90px_62px_minmax(0,1.9fr)_224px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)]"
+                    className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3 transition-colors md:grid-cols-[minmax(126px,1.15fr)_92px_90px_62px_minmax(0,1.9fr)_224px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)]"
                   >
                     {/* Stock */}
                     <div className="min-w-0">
@@ -1002,6 +1049,16 @@ export function CommuteBriefPanel({
                             className="size-3 shrink-0 fill-current text-[var(--al-gold)]"
                             aria-label="In watchlist"
                           />
+                        ) : null}
+                        {isReviewed ? (
+                          <span
+                            data-testid="commute-reviewed-check"
+                            title="Reviewed today"
+                            aria-label={`${row.ticker} reviewed today`}
+                            className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                          >
+                            ✓
+                          </span>
                         ) : null}
                       </div>
                       {row.displayName ? (
