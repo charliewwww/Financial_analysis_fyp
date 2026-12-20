@@ -29,6 +29,10 @@ import {
 } from "@/lib/tear-sheet";
 import { OPEN_EVIDENCE_CHAT_EVENT, type OpenEvidenceChatDetail } from "@/lib/chat-events";
 import { MarketProvider } from "@/lib/market-context";
+import {
+  InstantThesisPulseModal,
+  clearInstantPulseCatalystCache,
+} from "@/components/InstantThesisPulseModal";
 import { SignalCardItem } from "@/components/SignalCard";
 import SignalDetailPage from "@/app/signals/[id]/page";
 import SignalsPage from "@/app/signals/page";
@@ -38,6 +42,7 @@ const mockFetchSignalCard = vi.fn();
 const mockFetchSignalPredictions = vi.fn();
 const mockFetchSignals = vi.fn();
 const mockFetchAgents = vi.fn();
+const mockFetchMarketCatalysts = vi.fn();
 
 let mockedPathname = "/signals/121";
 
@@ -51,6 +56,7 @@ vi.mock("@/lib/api", () => ({
   fetchSignalPredictions: (...args: unknown[]) => mockFetchSignalPredictions(...args),
   fetchSignals: (...args: unknown[]) => mockFetchSignals(...args),
   fetchAgents: (...args: unknown[]) => mockFetchAgents(...args),
+  fetchMarketCatalysts: (...args: unknown[]) => mockFetchMarketCatalysts(...args),
 }));
 
 const MOCK_AGENTS: AgentSummary[] = [
@@ -251,10 +257,15 @@ function renderWithQuery(ui: React.ReactElement) {
 
 beforeEach(() => {
   window.localStorage.clear();
+  clearInstantPulseCatalystCache();
   mockedPathname = "/signals/121";
   mockFetchSignalCard.mockResolvedValue(NVDA_CARD);
   mockFetchSignalPredictions.mockResolvedValue([]);
   mockFetchAgents.mockResolvedValue(MOCK_AGENTS);
+  mockFetchMarketCatalysts.mockResolvedValue({
+    as_of: "2026-12-20T12:00:00Z",
+    items: [],
+  });
   mockFetchSignals.mockResolvedValue({
     items: [NVDA_CARD, NVDA_RISK_CARD, HK_CARD],
     total: 3,
@@ -265,6 +276,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearInstantPulseCatalystCache();
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -646,5 +658,273 @@ describe("Card #32 legacy defensive sanitization (Supply-Chain Ripple & Verified
     expect(sourcePackSection.textContent ?? "").not.toContain("[SOURCE:");
     expect(sourcePackSection.textContent ?? "").not.toContain("**");
     expect(sourcePackSection.textContent ?? "").not.toContain("__");
+  });
+});
+
+// ── 5. InstantThesisPulseModal Pre-Trade Event-Risk & HKEX Min-Lot Pills (Cycle 51C) ──
+
+describe("InstantThesisPulseModal event-risk countdown & HKEX min-lot affordability pills", () => {
+  const HK_341_CARD: SignalCard = {
+    ...HK_CARD,
+    id: 5101,
+    ticker: "0700.HK",
+    price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+    technical_snapshot: [
+      {
+        ticker: "0700.HK",
+        current_price: 341.0,
+        sma_20: 334.0,
+        sma_50: 325.0,
+        support_level: 325.0,
+        resistance_level: 380.0,
+      },
+    ],
+  };
+
+  it("renders solid opaque dark-mode drawer surface, imminent amber earnings pill (with 10-min cache + Earnings Today), and US 1-share ticket pill", async () => {
+    mockFetchMarketCatalysts.mockResolvedValueOnce({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2026-12-24",
+          days_to_earnings: 4,
+          is_earnings_estimate: false,
+          eps_estimate_avg: 0.89,
+          eps_estimate_low: 0.84,
+          eps_estimate_high: 0.94,
+          revenue_estimate_avg: null,
+          ex_dividend_date: "2026-12-04",
+          dividend_date: "2026-12-23",
+          days_to_dividend: 3,
+          event_risk_level: "imminent",
+        },
+      ],
+    });
+
+    const view = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD, NVDA_RISK_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(drawer).toHaveAttribute("role", "dialog");
+    expect(drawer.className).toContain("bg-white");
+    expect(drawer.className).toContain("dark:bg-[#161e2e]");
+    expect(drawer.className).toContain("opacity-100");
+    expect(drawer.className).not.toContain("al-glass");
+    expect(drawer.className).not.toContain("backdrop-blur");
+    expect(drawer.style.isolation).toBe("isolate");
+
+    const pretradeStrip = within(drawer).getByTestId("instant-brief-pretrade-pills");
+    expect(pretradeStrip.className).toContain("flex");
+    expect(pretradeStrip.className).toContain("min-w-0");
+    expect(pretradeStrip.className).toContain("max-w-full");
+    expect(pretradeStrip.className).toContain("flex-wrap");
+
+    const catalystPill = await within(drawer).findByTestId("pulse-catalyst-pill");
+    expect(catalystPill).toHaveAttribute("data-catalyst-kind", "earnings");
+    expect(catalystPill).toHaveAttribute("data-catalyst-tone", "imminent");
+    expect(catalystPill).toHaveTextContent("Earnings in 4d · Dec 24");
+    expect(catalystPill.className).toContain("bg-amber-500/12");
+    expect(catalystPill.className).toContain("text-amber-700");
+    expect(catalystPill.className).toContain("border-amber-500/35");
+
+    const minTicketPill = within(drawer).getByTestId("pulse-min-ticket-pill");
+    expect(minTicketPill).toHaveTextContent("1 share: $196.40");
+
+    // Remounting NVDA hits the 10-minute module cache with zero extra API calls
+    const callsBeforeRemount = mockFetchMarketCatalysts.mock.calls.length;
+    view.unmount();
+    const cachedView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD, NVDA_RISK_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+    const cachedPill = await screen.findByTestId("pulse-catalyst-pill");
+    expect(cachedPill).toHaveTextContent("Earnings in 4d · Dec 24");
+    expect(mockFetchMarketCatalysts.mock.calls.length).toBe(callsBeforeRemount);
+
+    // Clearing cache and returning days_to_earnings: 0 renders "Earnings Today"
+    cachedView.unmount();
+    clearInstantPulseCatalystCache();
+    mockFetchMarketCatalysts.mockResolvedValueOnce({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2026-12-20",
+          days_to_earnings: 0,
+          is_earnings_estimate: false,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+      ],
+    });
+
+    renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+    const todayPill = await screen.findByTestId("pulse-catalyst-pill");
+    expect(todayPill).toHaveTextContent("Earnings Today");
+    expect(todayPill).toHaveAttribute("data-catalyst-tone", "imminent");
+  });
+
+  it("renders HKEX Min 1 lot (100 sh): HK$34,100 for 0700.HK and upcoming Div Dec 23 · 3d (strictly ignoring past ex_dividend_date) plus Ex-Div support", async () => {
+    mockFetchMarketCatalysts.mockResolvedValueOnce({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "0700.HK",
+          earnings_date: "2027-01-27",
+          days_to_earnings: 38,
+          is_earnings_estimate: true,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: "2026-12-04", // strictly past — must be ignored
+          dividend_date: "2026-12-23",
+          days_to_dividend: 3,
+          event_risk_level: "dividend_soon",
+        },
+      ],
+    });
+
+    const view = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[HK_341_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    const minTicketPill = within(drawer).getByTestId("pulse-min-ticket-pill");
+    expect(minTicketPill).toHaveTextContent("Min 1 lot (100 sh): HK$34,100");
+
+    const divPill = await within(drawer).findByTestId("pulse-catalyst-pill");
+    expect(divPill).toHaveAttribute("data-catalyst-kind", "dividend");
+    expect(divPill).toHaveAttribute("data-catalyst-tone", "dividend");
+    expect(divPill).toHaveTextContent("Div Dec 23 · 3d");
+    expect(divPill).not.toHaveTextContent("Dec 4");
+
+    // Verify Ex-Div label when Ex-Dividend date is upcoming
+    view.unmount();
+    clearInstantPulseCatalystCache();
+    mockFetchMarketCatalysts.mockResolvedValueOnce({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "0700.HK",
+          earnings_date: "2027-01-27",
+          days_to_earnings: 38,
+          is_earnings_estimate: true,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: "2026-12-23",
+          dividend_date: "2027-01-05",
+          days_to_dividend: 3,
+          event_risk_level: "dividend_soon",
+        },
+      ],
+    });
+
+    renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[HK_341_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const exDivPill = await screen.findByTestId("pulse-catalyst-pill");
+    expect(exDivPill).toHaveAttribute("data-catalyst-tone", "dividend");
+    expect(exDivPill).toHaveTextContent("Ex-Div Dec 23 · 3d");
+  });
+
+  it("renders muted upcoming earnings (15..90d) and omits pulse-catalyst-pill silently on API rejection without console errors", async () => {
+    mockFetchMarketCatalysts.mockResolvedValueOnce({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2027-01-27",
+          days_to_earnings: 38,
+          is_earnings_estimate: true,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: "2026-12-04",
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "clear",
+        },
+      ],
+    });
+
+    const view = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const upcomingPill = await screen.findByTestId("pulse-catalyst-pill");
+    expect(upcomingPill).toHaveAttribute("data-catalyst-kind", "earnings");
+    expect(upcomingPill).toHaveAttribute("data-catalyst-tone", "upcoming");
+    expect(upcomingPill).toHaveTextContent("Earnings Jan 27 · 38d");
+
+    // Rejection omits pulse-catalyst-pill silently while keeping pulse-min-ticket-pill intact
+    view.unmount();
+    clearInstantPulseCatalystCache();
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      mockFetchMarketCatalysts.mockRejectedValueOnce(
+        new Error("Catalyst endpoint offline"),
+      );
+
+      renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD]}
+          onClose={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(mockFetchMarketCatalysts).toHaveBeenCalledWith(["NVDA"]);
+      });
+
+      const drawer = screen.getByTestId("instant-brief-drawer");
+      expect(within(drawer).getByTestId("pulse-min-ticket-pill")).toHaveTextContent(
+        "1 share: $196.40",
+      );
+      expect(
+        within(drawer).queryByTestId("pulse-catalyst-pill"),
+      ).not.toBeInTheDocument();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

@@ -38,11 +38,13 @@ import {
 } from "@/lib/trade-journal-store";
 import type {
   MarketCatalystItem,
+  MarketQuotesResponse,
   MarketRegimeResponse,
   PerformanceReport,
 } from "@/lib/api";
 import {
   clearCommuteCatalystCache,
+  clearCommuteQuotesCache,
   clearCommuteRegimeCache,
   resolveUpcomingDividendDate,
 } from "@/components/CommuteBriefPanel";
@@ -81,6 +83,7 @@ vi.mock("@/lib/api", () => ({
   fetchPerformance: vi.fn(),
   fetchWatchlist: vi.fn(),
   fetchMarketCatalysts: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
   fetchMarketRegime: vi.fn(),
   createBatch: vi.fn(),
 }));
@@ -224,6 +227,7 @@ beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   clearCommuteCatalystCache();
+  clearCommuteQuotesCache();
   clearCommuteRegimeCache();
   clearTradeJournal();
   mockPush.mockReset();
@@ -231,6 +235,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearCommuteQuotesCache();
   clearCommuteRegimeCache();
   clearTradeJournal();
   vi.clearAllMocks();
@@ -3565,6 +3570,405 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       expect(hkMasthead).toHaveTextContent("1 Action · 0 Watch · 0 Ignore");
     } finally {
       printSpy.mockRestore();
+    }
+  });
+
+  it("renders live overnight 1D % move pills and ±3% Gap alerts across US + HKEX combined scope with strict emerald/crimson polarity and 2-minute per-market cache reuse", async () => {
+    const api = await import("@/lib/api");
+    const { CommuteBriefPanel } = await import(
+      "@/components/CommuteBriefPanel"
+    );
+
+    const cards: SignalCard[] = [
+      // NVDA (US, Action): +4.2% -> emerald Gap +4.2%
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      // MSFT (US, Action): +1.8% -> calm emerald +1.8%
+      makeCard("MSFT", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("MSFT", 2, "BULLISH", 4, { confidence: 0.82 }),
+      // LLY (US, Watch): -1.4% -> calm crimson -1.4%
+      makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("LLY", 2, "BEARISH", 4, { confidence: 0.84 }),
+      // AAPL (US, Ignore): -0.02% -> neutral muted 0.0%
+      makeCard("AAPL", 1, "NEUTRAL", 2, { confidence: 0.8 }),
+      makeCard("AAPL", 2, "NEUTRAL", 2, { confidence: 0.8 }),
+      // 0700.HK (HKEX, Action): -3.6% -> crimson Gap -3.6%
+      makeCard("0700.HK", 1, "BULLISH", 4, { confidence: 0.9 }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+      // 9988.HK (HKEX, Watch): +1.2% -> calm emerald +1.2%
+      makeCard("9988.HK", 1, "BULLISH", 3, { confidence: 0.8 }),
+      makeCard("9988.HK", 2, "BEARISH", 3, { confidence: 0.8 }),
+    ];
+
+    const usQuotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US Equities", currency: "USD" },
+      scanned_at: 1766270000,
+      count: 4,
+      rows: [
+        {
+          ticker: "nvda",
+          sectors: ["ai"],
+          price: 196.4,
+          change_1d_pct: 4.2,
+          change_1w_pct: 6.1,
+          volume: 48_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["ai"],
+          price: 428.1,
+          change_1d_pct: 1.8,
+          change_1w_pct: 2.5,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "LLY",
+          sectors: ["pharma"],
+          price: 812.5,
+          change_1d_pct: -1.4,
+          change_1w_pct: -0.8,
+          volume: 3_100_000,
+          error: null,
+        },
+        {
+          ticker: "AAPL",
+          sectors: ["tech"],
+          price: 224.0,
+          change_1d_pct: -0.02,
+          change_1w_pct: 0.2,
+          volume: 35_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    const hkQuotes: MarketQuotesResponse = {
+      market: { id: "hk", name: "Hong Kong (HKEX)", currency: "HKD" },
+      scanned_at: 1766270000,
+      count: 2,
+      rows: [
+        {
+          ticker: "0700.hk",
+          sectors: ["internet"],
+          price: 388.4,
+          change_1d_pct: -3.6,
+          change_1w_pct: -2.1,
+          volume: 22_000_000,
+          error: null,
+        },
+        {
+          ticker: "9988.HK",
+          sectors: ["internet"],
+          price: 92.5,
+          change_1d_pct: 1.2,
+          change_1w_pct: 3.4,
+          volume: 41_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) =>
+      market === "hk" ? hkQuotes : usQuotes,
+    );
+
+    let nowMs = 1_766_270_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+
+    try {
+      const view = render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+
+      // Combined US + HKEX mode hydrates both markets
+      await waitFor(() => {
+        expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+        expect(api.fetchMarketQuotes).toHaveBeenCalledWith("hk");
+      });
+      expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(2);
+
+      // Large positive overnight gap (+4.2% -> Gap +4.2%, emerald bg/fg, font-semibold)
+      const nvdaPill = await screen.findByTestId("commute-move-1d-NVDA");
+      expect(nvdaPill).toHaveTextContent("Gap +4.2%");
+      expect(nvdaPill).toHaveAttribute("data-move-tone", "green");
+      expect(nvdaPill).toHaveAttribute("data-move-gap", "true");
+      expect(nvdaPill).toHaveClass("font-semibold", "tabular-nums");
+      expect(nvdaPill.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(nvdaPill.style.color).toBe("var(--al-green-fg)");
+      expect(nvdaPill).toHaveAttribute(
+        "title",
+        "Large ≥3% single-session move — verify entry & stop levels before market open",
+      );
+
+      // Large negative overnight gap on HKEX (-3.6% -> Gap -3.6%, crimson bg/fg, font-semibold)
+      const hkPill = await screen.findByTestId("commute-move-1d-0700.HK");
+      expect(hkPill).toHaveTextContent("Gap -3.6%");
+      expect(hkPill).toHaveAttribute("data-move-tone", "red");
+      expect(hkPill).toHaveAttribute("data-move-gap", "true");
+      expect(hkPill).toHaveClass("font-semibold", "tabular-nums");
+      expect(hkPill.style.backgroundColor).toBe("var(--al-red-bg)");
+      expect(hkPill.style.color).toBe("var(--al-red-fg)");
+      expect(hkPill).toHaveAttribute(
+        "title",
+        "Large ≥3% single-session move — verify entry & stop levels before market open",
+      );
+
+      // Regular positive move (+1.8%, calm emerald)
+      const msftPill = screen.getByTestId("commute-move-1d-MSFT");
+      expect(msftPill).toHaveTextContent("+1.8%");
+      expect(msftPill).toHaveAttribute("data-move-tone", "green");
+      expect(msftPill).toHaveAttribute("data-move-gap", "false");
+      expect(msftPill.style.color).toBe("var(--al-green-fg)");
+      expect(msftPill).toHaveAttribute("title", "1-day price move");
+
+      // Regular negative move (-1.4%, calm crimson)
+      const llyPill = screen.getByTestId("commute-move-1d-LLY");
+      expect(llyPill).toHaveTextContent("-1.4%");
+      expect(llyPill).toHaveAttribute("data-move-tone", "red");
+      expect(llyPill).toHaveAttribute("data-move-gap", "false");
+      expect(llyPill.style.color).toBe("var(--al-red-fg)");
+      expect(llyPill).toHaveAttribute("title", "1-day price move");
+
+      // Near-zero move (-0.02% -> neutral muted 0.0%)
+      const aaplPill = screen.getByTestId("commute-move-1d-AAPL");
+      expect(aaplPill).toHaveTextContent("0.0%");
+      expect(aaplPill).toHaveAttribute("data-move-tone", "muted");
+      expect(aaplPill).toHaveAttribute("data-move-gap", "false");
+      expect(aaplPill.style.color).toBe("");
+
+      // Secondary HKEX ticker also hydrates from hk market response
+      expect(screen.getByTestId("commute-move-1d-9988.HK")).toHaveTextContent(
+        "+1.2%",
+      );
+
+      // Switching scope & remounting within 2-minute TTL reuses cache with 0 extra fetches
+      fireEvent.click(screen.getByTestId("commute-scope-active"));
+      expect(screen.getByTestId("commute-move-1d-NVDA")).toHaveTextContent(
+        "Gap +4.2%",
+      );
+      expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(2);
+
+      nowMs += 60_000; // +1 minute (still within 2-minute TTL)
+      view.unmount();
+      const cachedView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" />,
+      );
+      expect(screen.getByTestId("commute-move-1d-NVDA")).toHaveTextContent(
+        "Gap +4.2%",
+      );
+      expect(screen.getByTestId("commute-move-1d-0700.HK")).toHaveTextContent(
+        "Gap -3.6%",
+      );
+      expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(2);
+      cachedView.unmount();
+
+      // Advancing beyond 2-minute TTL expires per-market cache and refetches cleanly
+      nowMs += 61_000; // total +121s (> 120s TTL)
+      const refreshedView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" />,
+      );
+      await waitFor(() => {
+        expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(4);
+      });
+      refreshedView.unmount();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("enriches Morning Packet (.md) and Copy 60s Brief with live 1D moves when hydrated and omits cleanly with zero console errors when fetchMarketQuotes fails or is unavailable", async () => {
+    const api = await import("@/lib/api");
+    const {
+      CommuteBriefPanel,
+      buildCommuteBriefRows,
+      buildMorningPacketMarkdown,
+      computeMarketSessions,
+      formatCommuteDigestText,
+    } = await import("@/components/CommuteBriefPanel");
+
+    async function readBlobText(blob: Blob): Promise<string> {
+      if (typeof blob.text === "function") {
+        return blob.text();
+      }
+      return new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () =>
+          reject(reader.error ?? new Error("FileReader failed"));
+        reader.readAsText(blob);
+      });
+    }
+
+    const cards: SignalCard[] = [
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("0700.HK", 1, "BULLISH", 4, { confidence: 0.9 }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("LLY", 2, "BEARISH", 4, { confidence: 0.84 }),
+    ];
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) =>
+      market === "hk"
+        ? {
+            market: { id: "hk", name: "Hong Kong (HKEX)", currency: "HKD" },
+            scanned_at: 1766270000,
+            count: 1,
+            rows: [
+              {
+                ticker: "0700.HK",
+                sectors: ["internet"],
+                price: 388.4,
+                change_1d_pct: -3.6,
+                change_1w_pct: -1.2,
+                volume: 20_000_000,
+                error: null,
+              },
+            ],
+          }
+        : {
+            market: { id: "us", name: "US Equities", currency: "USD" },
+            scanned_at: 1766270000,
+            count: 2,
+            rows: [
+              {
+                ticker: "NVDA",
+                sectors: ["ai"],
+                price: 196.4,
+                change_1d_pct: 4.2,
+                change_1w_pct: 5.5,
+                volume: 44_000_000,
+                error: null,
+              },
+              {
+                ticker: "LLY",
+                sectors: ["pharma"],
+                price: 812.5,
+                change_1d_pct: -1.4,
+                change_1w_pct: -0.9,
+                volume: 3_000_000,
+                error: null,
+              },
+            ],
+          },
+    );
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    let capturedBlob: Blob | null = null;
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        capturedBlob = obj as Blob;
+        return "blob:mock-quotes-packet";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const hydratedView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" />,
+      );
+
+      await screen.findByTestId("commute-move-1d-NVDA");
+      await screen.findByTestId("commute-move-1d-0700.HK");
+
+      // 1. Morning Packet (.md) includes live 1D moves when hydrated
+      fireEvent.click(screen.getByTestId("commute-download-packet-btn"));
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      const downloadedMd = await readBlobText(capturedBlob!);
+      expect(downloadedMd).toContain("NVDA (NVIDIA) · 1D: +4.2% (Gap)");
+      expect(downloadedMd).toContain("0700.HK (Tencent 騰訊) · 1D: -3.6% (Gap)");
+      expect(downloadedMd).toContain("LLY (Eli Lilly) · 1D: -1.4%");
+
+      // 2. Copy 60s Brief includes live 1D moves when hydrated
+      fireEvent.click(screen.getByRole("button", { name: /Copy 60s Brief/i }));
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledTimes(1);
+      });
+      const copiedBrief = writeTextMock.mock.calls[0]?.[0] as string;
+      expect(copiedBrief).toContain("NVDA (NVIDIA) [US] · 1D: +4.2% (Gap)");
+      expect(copiedBrief).toContain(
+        "0700.HK (Tencent 騰訊) [HK] · 1D: -3.6% (Gap)",
+      );
+      expect(copiedBrief).toContain("LLY (Eli Lilly) [US] · 1D: -1.4%");
+
+      // Pure helpers remain strictly backwards-compatible when quotes are omitted
+      const fixedDate = new Date("2026-12-21T02:15:00Z");
+      const briefRows = buildCommuteBriefRows(cards, "us");
+      const mdWithoutQuotes = buildMorningPacketMarkdown(
+        briefRows,
+        computeMarketSessions(fixedDate),
+        "combined",
+        fixedDate,
+        "us",
+      );
+      expect(mdWithoutQuotes).not.toContain("1D:");
+      const digestWithoutQuotes = formatCommuteDigestText(briefRows, {
+        activeFilter: "all",
+        sessions: computeMarketSessions(fixedDate),
+        scope: "combined",
+        activeMarket: "us",
+      });
+      expect(digestWithoutQuotes).not.toContain("1D:");
+
+      hydratedView.unmount();
+
+      // 3. Rejected fetchMarketQuotes omits 1D pills cleanly with zero console errors
+      clearCommuteQuotesCache();
+      vi.mocked(api.fetchMarketQuotes).mockRejectedValue(
+        new Error("Quotes service offline"),
+      );
+      const callsBeforeReject = vi.mocked(api.fetchMarketQuotes).mock.calls
+        .length;
+      const rejectedView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" />,
+      );
+      await waitFor(() => {
+        expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(
+          callsBeforeReject + 2,
+        );
+      });
+      expect(
+        screen.queryByTestId("commute-move-1d-NVDA"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("commute-move-1d-0700.HK"),
+      ).not.toBeInTheDocument();
+      rejectedView.unmount();
+
+      // 4. Synchronous throw / missing return value from partial mock omits cleanly with zero errors
+      clearCommuteQuotesCache();
+      vi.mocked(api.fetchMarketQuotes).mockImplementation(() => {
+        throw new Error("fetchMarketQuotes not mocked");
+      });
+      const thrownView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" />,
+      );
+      expect(screen.getByTestId("commute-row-NVDA")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("commute-move-1d-NVDA"),
+      ).not.toBeInTheDocument();
+      thrownView.unmount();
+
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      errorSpy.mockRestore();
+      warnSpy.mockRestore();
     }
   });
 });

@@ -978,6 +978,10 @@ describe("MobileNav commuter Level Alerts access", () => {
       await waitFor(() => {
         expect(writeText).toHaveBeenCalledTimes(1);
         expect(copyBtn).toHaveTextContent("✓ Copied");
+        expect(copyBtn).toHaveAttribute(
+          "aria-label",
+          "Copied armed price level alerts",
+        );
       });
 
       expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
@@ -1019,10 +1023,18 @@ describe("MobileNav commuter Level Alerts access", () => {
 
       const fallbackBtn = screen.getByTestId("mobile-nav-alerts-copy-btn");
       expect(fallbackBtn).toHaveTextContent("Copy");
+      expect(fallbackBtn).toHaveAttribute(
+        "aria-label",
+        "Copy armed price level alerts",
+      );
       fireEvent.click(fallbackBtn);
 
       await waitFor(() => {
         expect(fallbackBtn).toHaveTextContent("✓ Copied");
+        expect(fallbackBtn).toHaveAttribute(
+          "aria-label",
+          "Copied armed price level alerts",
+        );
       });
     } finally {
       if (originalClipboard) {

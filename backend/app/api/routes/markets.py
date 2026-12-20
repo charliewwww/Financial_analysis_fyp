@@ -91,6 +91,11 @@ _CALENDAR_KNOWN_KEYS = frozenset(
 )
 
 
+def clear_quote_cache() -> None:
+    """Clear the cached market quote boards (useful in tests)."""
+    _QUOTE_CACHE.clear()
+
+
 def clear_catalyst_cache() -> None:
     """Clear the per-ticker catalyst cache (useful in tests)."""
     _catalyst_cache.clear()
@@ -907,20 +912,28 @@ async def warm_market_caches_async(
     tickers: tuple[str, ...] = FLAGSHIP_WARMUP_TICKERS,
     timeout_seconds: float = 20.0,
 ) -> dict[str, int]:
-    """Pre-warm regime, flagship catalyst, and FX caches concurrently without raising.
+    """Pre-warm regime, flagship catalyst, FX, and quote board caches concurrently without raising.
 
     Scheduled as a non-blocking background task on FastAPI startup so the first
-    visit to `/` serves macro regime, flagship catalysts, and live USD/HKD FX
-    from warm cache.
+    visit to `/`, `/list`, and `/profile` serves macro regime, flagship
+    catalysts, live USD/HKD FX, and US/HKEX quote boards from warm cache.
     """
     started = time.perf_counter()
     tickers_csv = ",".join(tickers)
     try:
-        regime_res, catalysts_res, fx_res = await asyncio.wait_for(
+        (
+            regime_res,
+            catalysts_res,
+            fx_res,
+            quotes_us_res,
+            quotes_hk_res,
+        ) = await asyncio.wait_for(
             asyncio.gather(
                 get_market_regime(),
                 get_market_catalysts(tickers=tickers_csv),
                 get_market_fx(),
+                get_market_quotes(market="us", refresh=False),
+                get_market_quotes(market="hk", refresh=False),
                 return_exceptions=True,
             ),
             timeout=timeout_seconds,
@@ -963,13 +976,32 @@ async def warm_market_caches_async(
     elif isinstance(fx_res, dict) and fx_res.get("source") == "yfinance":
         fx_warmed = 1
 
+    quotes_us_count = 0
+    if isinstance(quotes_us_res, BaseException):
+        logger.warning("Market US quotes warmup failed: %s", quotes_us_res)
+    elif isinstance(quotes_us_res, dict):
+        raw_us_rows = quotes_us_res.get("rows")
+        if isinstance(raw_us_rows, list):
+            quotes_us_count = len(raw_us_rows)
+
+    quotes_hk_count = 0
+    if isinstance(quotes_hk_res, BaseException):
+        logger.warning("Market HK quotes warmup failed: %s", quotes_hk_res)
+    elif isinstance(quotes_hk_res, dict):
+        raw_hk_rows = quotes_hk_res.get("rows")
+        if isinstance(raw_hk_rows, list):
+            quotes_hk_count = len(raw_hk_rows)
+
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     logger.debug(
-        "Market cache warmup complete in %.0fms (regime_indices=%d, catalysts=%d, fx_warmed=%d).",
+        "Market cache warmup complete in %.0fms "
+        "(regime_indices=%d, catalysts=%d, fx_warmed=%d, quotes_us=%d, quotes_hk=%d).",
         elapsed_ms,
         valid_index_count,
         len(catalyst_items),
         fx_warmed,
+        quotes_us_count,
+        quotes_hk_count,
     )
     return {
         "regime_indices": valid_index_count,

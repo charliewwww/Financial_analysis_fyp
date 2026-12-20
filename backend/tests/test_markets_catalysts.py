@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 import threading
 import time
@@ -24,6 +25,7 @@ from app.api.routes.markets import (
     _normalize_calendar_payload,
     clear_catalyst_cache,
     clear_fx_cache,
+    clear_quote_cache,
     clear_regime_cache,
     warm_market_caches_async,
 )
@@ -110,6 +112,13 @@ def _reset_fx_cache():
     clear_fx_cache()
     yield
     clear_fx_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_quote_cache():
+    clear_quote_cache()
+    yield
+    clear_quote_cache()
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -1178,6 +1187,7 @@ class TestWarmMarketCachesAsync:
         regime_calls: list[str] = []
         catalyst_calls: list[str] = []
         fx_calls: list[str] = []
+        quote_calls: list[list[str]] = []
         regime_started = threading.Event()
         catalyst_started = threading.Event()
         saw_concurrent_catalyst = False
@@ -1203,6 +1213,20 @@ class TestWarmMarketCachesAsync:
             fx_calls.append("HKD=X")
             return 7.8056
 
+        def _fake_quote_board(tickers: list[str]) -> list[dict]:
+            quote_calls.append(list(tickers))
+            return [
+                {
+                    "ticker": sym,
+                    "price": 123.45,
+                    "change_1d_pct": 1.25,
+                    "change_1w_pct": 3.5,
+                    "volume": 1_000_000,
+                    "error": None,
+                }
+                for sym in tickers
+            ]
+
         monkeypatch.setattr(
             markets_routes, "_load_yfinance_index_history", _fake_index_loader
         )
@@ -1211,6 +1235,9 @@ class TestWarmMarketCachesAsync:
         )
         monkeypatch.setattr(
             markets_routes, "_fetch_usdhkd_rate", _fake_fx_loader
+        )
+        monkeypatch.setattr(
+            markets_routes, "get_quote_board", _fake_quote_board
         )
 
         summary = asyncio.run(warm_market_caches_async())
@@ -1226,9 +1253,11 @@ class TestWarmMarketCachesAsync:
             FLAGSHIP_WARMUP_TICKERS
         )
         assert markets_routes._fx_cache is not None
+        assert set(markets_routes._QUOTE_CACHE.keys()) == {"us", "hk"}
         assert len(regime_calls) == 4
         assert len(catalyst_calls) == len(FLAGSHIP_WARMUP_TICKERS)
         assert len(fx_calls) == 1
+        assert len(quote_calls) == 2
 
         # Subsequent HTTP requests must hit the warm caches with 0 extra upstream calls
         r_regime = client.get("/api/v1/markets/regime")
@@ -1253,6 +1282,14 @@ class TestWarmMarketCachesAsync:
         assert fx_body["cached"] is True
         assert len(fx_calls) == 1
 
+        r_quotes_us = client.get("/api/v1/markets/quotes?market=us")
+        assert r_quotes_us.status_code == 200
+        assert r_quotes_us.json()["count"] > 0
+        r_quotes_hk = client.get("/api/v1/markets/quotes?market=hk")
+        assert r_quotes_hk.status_code == 200
+        assert r_quotes_hk.json()["count"] > 0
+        assert len(quote_calls) == 2
+
     def test_degrades_gracefully_when_loaders_or_handlers_raise(self, monkeypatch):
         def _broken_index(_sym: str) -> list[float]:
             raise RuntimeError("Yahoo index unavailable")
@@ -1263,6 +1300,9 @@ class TestWarmMarketCachesAsync:
         def _broken_fx() -> float | None:
             raise RuntimeError("Yahoo FX unavailable")
 
+        def _broken_quotes(_tickers: list[str]) -> list[dict]:
+            raise RuntimeError("Yahoo quote board unavailable")
+
         monkeypatch.setattr(
             markets_routes, "_load_yfinance_index_history", _broken_index
         )
@@ -1272,6 +1312,9 @@ class TestWarmMarketCachesAsync:
         monkeypatch.setattr(
             markets_routes, "_fetch_usdhkd_rate", _broken_fx
         )
+        monkeypatch.setattr(
+            markets_routes, "get_quote_board", _broken_quotes
+        )
 
         summary = asyncio.run(warm_market_caches_async())
         assert summary["regime_indices"] == 0
@@ -1279,6 +1322,7 @@ class TestWarmMarketCachesAsync:
         assert markets_routes._regime_cache is None
         assert markets_routes._catalyst_cache == {}
         assert markets_routes._fx_cache is None
+        assert markets_routes._QUOTE_CACHE == {}
 
         # Also verify direct coroutine exceptions are swallowed via gather(return_exceptions=True)
         async def _boom_regime():
@@ -1290,13 +1334,18 @@ class TestWarmMarketCachesAsync:
         async def _boom_fx():
             raise RuntimeError("fx handler boom")
 
+        async def _boom_quotes(market: str = "us", refresh: bool = False):
+            raise RuntimeError(f"quotes handler boom ({market})")
+
         monkeypatch.setattr(markets_routes, "get_market_regime", _boom_regime)
         monkeypatch.setattr(markets_routes, "get_market_catalysts", _boom_catalysts)
         monkeypatch.setattr(markets_routes, "get_market_fx", _boom_fx)
+        monkeypatch.setattr(markets_routes, "get_market_quotes", _boom_quotes)
 
         summary2 = asyncio.run(warm_market_caches_async())
         assert summary2 == {"regime_indices": 0, "catalysts": 0}
         assert markets_routes._fx_cache is None
+        assert markets_routes._QUOTE_CACHE == {}
 
     def test_degrades_gracefully_on_partial_handler_failure(self, monkeypatch):
         today = datetime.now(timezone.utc).date()
@@ -1311,6 +1360,21 @@ class TestWarmMarketCachesAsync:
             lambda _sym: {"Earnings Date": [today + timedelta(days=12)]},
         )
         monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", lambda: 7.7921)
+        monkeypatch.setattr(
+            markets_routes,
+            "get_quote_board",
+            lambda tickers: [
+                {
+                    "ticker": sym,
+                    "price": 100.0,
+                    "change_1d_pct": 0.5,
+                    "change_1w_pct": 1.0,
+                    "volume": 500_000,
+                    "error": None,
+                }
+                for sym in tickers
+            ],
+        )
 
         summary = asyncio.run(
             warm_market_caches_async(tickers=("NVDA", "0700.HK"))
@@ -1320,6 +1384,7 @@ class TestWarmMarketCachesAsync:
         assert set(markets_routes._catalyst_cache.keys()) == {"NVDA", "0700.HK"}
         assert markets_routes._fx_cache is not None
         assert markets_routes._fx_cache[1]["rate"] == 7.7921
+        assert set(markets_routes._QUOTE_CACHE.keys()) == {"us", "hk"}
 
     def test_warms_fx_concurrently_and_survives_fx_failure(self, client, monkeypatch):
         today = datetime.now(timezone.utc).date()
@@ -1354,6 +1419,21 @@ class TestWarmMarketCachesAsync:
             lambda _sym: {"Earnings Date": [today + timedelta(days=10)]},
         )
         monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", _failing_fx_loader)
+        monkeypatch.setattr(
+            markets_routes,
+            "get_quote_board",
+            lambda tickers: [
+                {
+                    "ticker": sym,
+                    "price": 100.0,
+                    "change_1d_pct": 0.5,
+                    "change_1w_pct": 1.0,
+                    "volume": 500_000,
+                    "error": None,
+                }
+                for sym in tickers
+            ],
+        )
 
         summary = asyncio.run(warm_market_caches_async(tickers=("NVDA", "0700.HK")))
         assert summary == {"regime_indices": 4, "catalysts": 2}
@@ -1366,6 +1446,7 @@ class TestWarmMarketCachesAsync:
         # Also verify direct exception from get_market_fx never blocks/breaks warmup
         clear_regime_cache()
         clear_catalyst_cache()
+        clear_quote_cache()
 
         async def _boom_fx():
             raise RuntimeError("unexpected fx coroutine error")
@@ -1384,6 +1465,150 @@ class TestWarmMarketCachesAsync:
         assert set(markets_routes._catalyst_cache.keys()) == {"NVDA", "0700.HK"}
         assert markets_routes._fx_cache is None
 
+    def test_warms_us_and_hk_quotes_concurrently_and_survives_quote_failure(
+        self, client, monkeypatch, caplog
+    ):
+        today = datetime.now(timezone.utc).date()
+        index_fixtures = {
+            "^GSPC": [7000.0, 7070.0],
+            "^NDX": [25000.0, 25250.0],
+            "^HSI": [21000.0, 21105.0],
+            "^VIX": [16.5, 16.0],
+        }
+        quote_calls: list[tuple[str, list[str]]] = []
+        us_quotes_started = threading.Event()
+        hk_quotes_started = threading.Event()
+        saw_hk_concurrent_with_us = False
+        saw_us_concurrent_with_hk = False
+
+        def _fake_quote_board(tickers: list[str]) -> list[dict]:
+            nonlocal saw_hk_concurrent_with_us, saw_us_concurrent_with_hk
+            is_hk = any(sym.endswith(".HK") for sym in tickers)
+            market_key = "hk" if is_hk else "us"
+            quote_calls.append((market_key, list(tickers)))
+            if is_hk:
+                hk_quotes_started.set()
+                if us_quotes_started.wait(timeout=1.0):
+                    saw_us_concurrent_with_hk = True
+            else:
+                us_quotes_started.set()
+                if hk_quotes_started.wait(timeout=1.0):
+                    saw_hk_concurrent_with_us = True
+            return [
+                {
+                    "ticker": sym,
+                    "price": 388.5 if sym.endswith(".HK") else 150.25,
+                    "change_1d_pct": -0.6 if sym.endswith(".HK") else 1.8,
+                    "change_1w_pct": 4.2,
+                    "volume": 2_500_000,
+                    "error": None,
+                }
+                for sym in tickers
+            ]
+
+        monkeypatch.setattr(
+            markets_routes,
+            "_load_yfinance_index_history",
+            lambda sym: index_fixtures[sym],
+        )
+        monkeypatch.setattr(
+            markets_routes,
+            "_load_yfinance_calendar",
+            lambda _sym: {"Earnings Date": [today + timedelta(days=10)]},
+        )
+        monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", lambda: 7.8012)
+        monkeypatch.setattr(markets_routes, "get_quote_board", _fake_quote_board)
+
+        with caplog.at_level(logging.DEBUG, logger="app.api.routes.markets"):
+            summary = asyncio.run(warm_market_caches_async(tickers=("NVDA", "0700.HK")))
+
+        assert summary == {"regime_indices": 4, "catalysts": 2}
+        assert saw_hk_concurrent_with_us is True
+        assert saw_us_concurrent_with_hk is True
+        assert set(markets_routes._QUOTE_CACHE.keys()) == {"us", "hk"}
+        assert sorted(market_key for market_key, _ in quote_calls) == ["hk", "us"]
+        assert any(
+            "quotes_us=" in rec.message and "quotes_hk=" in rec.message
+            for rec in caplog.records
+        )
+
+        # Subsequent HTTP GETs must serve immediately from warm cache without refetching
+        r_us = client.get("/api/v1/markets/quotes?market=us")
+        assert r_us.status_code == 200
+        us_body = r_us.json()
+        assert us_body["market"]["id"] == "us"
+        assert us_body["count"] == len(us_body["rows"]) > 0
+        assert any(
+            row["ticker"] == "NVDA" and row["price"] == 150.25
+            for row in us_body["rows"]
+        )
+
+        r_hk = client.get("/api/v1/markets/quotes?market=hk")
+        assert r_hk.status_code == 200
+        hk_body = r_hk.json()
+        assert hk_body["market"]["id"] == "hk"
+        assert hk_body["count"] == len(hk_body["rows"]) > 0
+        assert any(
+            row["ticker"] == "0700.HK" and row["price"] == 388.5
+            for row in hk_body["rows"]
+        )
+        assert len(quote_calls) == 2
+
+        # If get_quote_board raises, warmup still succeeds cleanly for regime, catalysts & FX
+        clear_regime_cache()
+        clear_catalyst_cache()
+        clear_fx_cache()
+        clear_quote_cache()
+
+        def _failing_quote_board(_tickers: list[str]) -> list[dict]:
+            raise RuntimeError("Yahoo Finance quote board 503")
+
+        monkeypatch.setattr(markets_routes, "get_quote_board", _failing_quote_board)
+
+        summary_after_fail = asyncio.run(
+            warm_market_caches_async(tickers=("NVDA", "0700.HK"))
+        )
+        assert summary_after_fail == {"regime_indices": 4, "catalysts": 2}
+        assert markets_routes._regime_cache is not None
+        assert set(markets_routes._catalyst_cache.keys()) == {"NVDA", "0700.HK"}
+        assert markets_routes._fx_cache is not None
+        assert markets_routes._fx_cache[1]["rate"] == 7.8012
+        assert markets_routes._QUOTE_CACHE == {}
+
+        # Partial failure (US fails, HK succeeds) still warms HK without poisoning US
+        clear_regime_cache()
+        clear_catalyst_cache()
+        clear_fx_cache()
+        clear_quote_cache()
+
+        def _us_only_failing_quote_board(tickers: list[str]) -> list[dict]:
+            if not any(sym.endswith(".HK") for sym in tickers):
+                raise RuntimeError("US quote board timeout")
+            return [
+                {
+                    "ticker": sym,
+                    "price": 388.5,
+                    "change_1d_pct": 0.4,
+                    "change_1w_pct": 1.2,
+                    "volume": 1_000_000,
+                    "error": None,
+                }
+                for sym in tickers
+            ]
+
+        monkeypatch.setattr(
+            markets_routes, "get_quote_board", _us_only_failing_quote_board
+        )
+
+        summary_partial = asyncio.run(
+            warm_market_caches_async(tickers=("NVDA", "0700.HK"))
+        )
+        assert summary_partial == {"regime_indices": 4, "catalysts": 2}
+        assert set(markets_routes._QUOTE_CACHE.keys()) == {"hk"}
+        assert markets_routes._regime_cache is not None
+        assert set(markets_routes._catalyst_cache.keys()) == {"NVDA", "0700.HK"}
+        assert markets_routes._fx_cache is not None
+
     async def test_degrades_gracefully_on_timeout(self, monkeypatch):
         release = threading.Event()
 
@@ -1399,6 +1624,10 @@ class TestWarmMarketCachesAsync:
             release.wait(timeout=2.0)
             return 7.79
 
+        def _slow_quotes(_tickers: list[str]) -> list[dict]:
+            release.wait(timeout=2.0)
+            return []
+
         monkeypatch.setattr(
             markets_routes, "_load_yfinance_index_history", _slow_index
         )
@@ -1406,6 +1635,7 @@ class TestWarmMarketCachesAsync:
             markets_routes, "_load_yfinance_calendar", _slow_calendar
         )
         monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", _slow_fx)
+        monkeypatch.setattr(markets_routes, "get_quote_board", _slow_quotes)
 
         started = time.perf_counter()
         try:
@@ -1419,6 +1649,7 @@ class TestWarmMarketCachesAsync:
         assert markets_routes._regime_cache is None
         assert markets_routes._catalyst_cache == {}
         assert markets_routes._fx_cache is None
+        assert markets_routes._QUOTE_CACHE == {}
 
     async def test_lifespan_gating_and_shutdown_cancellation(self, monkeypatch):
         from contextlib import ExitStack

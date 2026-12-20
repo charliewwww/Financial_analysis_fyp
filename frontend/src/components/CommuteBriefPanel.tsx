@@ -659,8 +659,10 @@ export function formatCommuteDigestText(
     sessions?: MarketSessionSnapshot | null;
     scope?: CommuteMarketScope;
     activeMarket?: MarketId;
+    quotes?: CommuteQuotesLookupInput;
   },
 ): string {
+  const quoteLookup = toLiveQuotesMap(options.quotes);
   const scopeLabel =
     options.scope === "active"
       ? options.activeMarket === "hk"
@@ -692,10 +694,14 @@ export function formatCommuteDigestText(
                 : row.market === "hk"
                   ? " [HK]"
                   : " [US]";
+            const moveView = buildCommuteMove1dView(
+              quoteLookup.get(row.ticker)?.change1dPct,
+            );
+            const movePart = moveView ? ` · ${moveView.exportText}` : "";
             const split = `${row.bullish}B/${row.neutral}H/${row.bearish}S`;
             const evid =
               row.avgEvidencePct != null ? `${row.avgEvidencePct}% evid.` : "—";
-            return `- ${row.ticker}${namePart}${marketTag} · ${row.consensusSignal} · ${split} · ${evid} — ${row.bottomLine}`;
+            return `- ${row.ticker}${namePart}${marketTag}${movePart} · ${row.consensusSignal} · ${split} · ${evid} — ${row.bottomLine}`;
           })
         : ["- None"];
     return [`${label} (${bucketRows.length})`, ...body].join("\n");
@@ -838,6 +844,142 @@ function getFreshCommuteRegimeCache(): api.MarketRegimeResponse | null {
     return null;
   }
   return commuteRegimeCache.data;
+}
+
+export interface CommuteLiveQuote {
+  change1dPct: number | null;
+  price: number | null;
+}
+
+type CommuteQuotesLookupInput =
+  | ReadonlyMap<string, CommuteLiveQuote>
+  | Readonly<Record<string, CommuteLiveQuote>>
+  | readonly api.QuoteRow[]
+  | null
+  | undefined;
+
+const COMMUTE_QUOTES_CACHE_TTL_MS = 2 * 60 * 1000;
+const COMMUTE_GAP_THRESHOLD_PCT = 3.0;
+const COMMUTE_GAP_TOOLTIP =
+  "Large ≥3% single-session move — verify entry & stop levels before market open";
+const COMMUTE_MOVE_TOOLTIP = "1-day price move";
+
+interface CommuteQuotesCacheEntry {
+  quotes: Record<string, CommuteLiveQuote>;
+  fetchedAtMs: number;
+}
+
+const commuteQuotesCache = new Map<MarketId, CommuteQuotesCacheEntry>();
+
+/** Clear the in-memory per-market live quotes cache (primarily for isolated tests). */
+export function clearCommuteQuotesCache(): void {
+  commuteQuotesCache.clear();
+}
+
+function getFreshCommuteQuotesCache(
+  market: MarketId,
+): Record<string, CommuteLiveQuote> | null {
+  const entry = commuteQuotesCache.get(market);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAtMs >= COMMUTE_QUOTES_CACHE_TTL_MS) {
+    commuteQuotesCache.delete(market);
+    return null;
+  }
+  return entry.quotes;
+}
+
+function readAllFreshCommuteQuotes(): Record<string, CommuteLiveQuote> {
+  const merged: Record<string, CommuteLiveQuote> = {};
+  for (const market of ["us", "hk"] as const) {
+    const cached = getFreshCommuteQuotesCache(market);
+    if (cached) {
+      Object.assign(merged, cached);
+    }
+  }
+  return merged;
+}
+
+export type CommuteMove1dTone = "green" | "red" | "muted";
+
+export interface CommuteMove1dView {
+  label: string;
+  exportText: string;
+  tone: CommuteMove1dTone;
+  isGap: boolean;
+  title: string;
+}
+
+export function buildCommuteMove1dView(
+  change1dPct: number | null | undefined,
+): CommuteMove1dView | null {
+  if (!isFiniteNumber(change1dPct)) return null;
+  const rounded1 = Number(change1dPct.toFixed(1));
+  if (rounded1 === 0) {
+    return {
+      label: "0.0%",
+      exportText: "1D: 0.0%",
+      tone: "muted",
+      isGap: false,
+      title: COMMUTE_MOVE_TOOLTIP,
+    };
+  }
+  const isGap = Math.abs(change1dPct) >= COMMUTE_GAP_THRESHOLD_PCT;
+  const sign = rounded1 > 0 ? "+" : "";
+  const formattedPct = `${sign}${rounded1.toFixed(1)}%`;
+  const tone: CommuteMove1dTone = rounded1 > 0 ? "green" : "red";
+  return {
+    label: isGap ? `Gap ${formattedPct}` : formattedPct,
+    exportText: isGap ? `1D: ${formattedPct} (Gap)` : `1D: ${formattedPct}`,
+    tone,
+    isGap,
+    title: isGap ? COMMUTE_GAP_TOOLTIP : COMMUTE_MOVE_TOOLTIP,
+  };
+}
+
+function toLiveQuotesMap(
+  input: CommuteQuotesLookupInput,
+): Map<string, CommuteLiveQuote> {
+  const out = new Map<string, CommuteLiveQuote>();
+  if (!input) return out;
+  if (input instanceof Map) {
+    for (const [key, item] of input.entries()) {
+      const sym = key.trim().toUpperCase();
+      if (sym && item) {
+        out.set(sym, {
+          change1dPct: isFiniteNumber(item.change1dPct)
+            ? item.change1dPct
+            : null,
+          price: isFiniteNumber(item.price) ? item.price : null,
+        });
+      }
+    }
+    return out;
+  }
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      const sym = item?.ticker?.trim().toUpperCase();
+      if (!sym) continue;
+      out.set(sym, {
+        change1dPct: isFiniteNumber(item.change_1d_pct)
+          ? item.change_1d_pct
+          : null,
+        price: isFiniteNumber(item.price) ? item.price : null,
+      });
+    }
+    return out;
+  }
+  for (const [key, item] of Object.entries(input)) {
+    const sym = key.trim().toUpperCase();
+    if (sym && item) {
+      out.set(sym, {
+        change1dPct: isFiniteNumber(item.change1dPct)
+          ? item.change1dPct
+          : null,
+        price: isFiniteNumber(item.price) ? item.price : null,
+      });
+    }
+  }
+  return out;
 }
 
 const REGIME_BADGE_META: Record<
@@ -1805,6 +1947,7 @@ export function buildMorningPacketMarkdown(
   activeMarket?: MarketId,
   catalysts?: CatalystLookupInput,
   regime?: api.MarketRegimeResponse | null,
+  quotes?: CommuteQuotesLookupInput,
 ): string {
   const effectiveDate = now ?? new Date();
   const dateStamp = formatHktDateStamp(effectiveDate);
@@ -1815,6 +1958,7 @@ export function buildMorningPacketMarkdown(
     rows,
     activeMarket,
   );
+  const quoteLookup = toLiveQuotesMap(quotes);
 
   const buckets: TriageBucket[] = ["action", "watch", "ignore"];
   const grouped: Record<TriageBucket, CommuteBriefRow[]> = {
@@ -1874,8 +2018,16 @@ export function buildMorningPacketMarkdown(
     lines.push("| --- | --- | --- | --- | --- | --- |");
 
     for (const row of bucketRows) {
+      const baseTickerLabel = row.displayName
+        ? `${row.ticker} (${row.displayName})`
+        : row.ticker;
+      const moveView = buildCommuteMove1dView(
+        quoteLookup.get(row.ticker)?.change1dPct,
+      );
       const tickerCell = escapeMarkdownTableCell(
-        row.displayName ? `${row.ticker} (${row.displayName})` : row.ticker,
+        moveView
+          ? `${baseTickerLabel} · ${moveView.exportText}`
+          : baseTickerLabel,
       );
       const marketCell = row.market === "hk" ? "HKEX" : "US";
       const consensusCell = escapeMarkdownTableCell(
@@ -2052,6 +2204,102 @@ export function CommuteBriefPanel({
 
   const [marketRegime, setMarketRegime] =
     useState<api.MarketRegimeResponse | null>(() => getFreshCommuteRegimeCache());
+
+  // Lazily fetch cached per-market 1D % moves for active market(s) needed by visible rows.
+  const neededQuoteMarkets = useMemo<MarketId[]>(() => {
+    if (isLoading || scopedBaseRows.length === 0) return [];
+    let hasUs = false;
+    let hasHk = false;
+    for (const row of scopedBaseRows) {
+      if (row.market === "hk") hasHk = true;
+      else hasUs = true;
+      if (hasUs && hasHk) break;
+    }
+    const markets: MarketId[] = [];
+    if (hasUs) markets.push("us");
+    if (hasHk) markets.push("hk");
+    return markets;
+  }, [isLoading, scopedBaseRows]);
+  const neededQuoteMarketsKey = neededQuoteMarkets.join(",");
+
+  const [liveQuotesByTicker, setLiveQuotesByTicker] = useState<
+    Record<string, CommuteLiveQuote>
+  >(() => readAllFreshCommuteQuotes());
+
+  useEffect(() => {
+    if (!neededQuoteMarketsKey) return;
+    const markets = neededQuoteMarketsKey.split(",") as MarketId[];
+    const missingMarkets = markets.filter(
+      (market) => !getFreshCommuteQuotesCache(market),
+    );
+    if (missingMarkets.length === 0) return;
+
+    let fetchQuotesFn: typeof api.fetchMarketQuotes | null = null;
+    try {
+      if (
+        "fetchMarketQuotes" in api &&
+        typeof api.fetchMarketQuotes === "function"
+      ) {
+        fetchQuotesFn = api.fetchMarketQuotes;
+      }
+    } catch {
+      return;
+    }
+    if (!fetchQuotesFn) return;
+
+    let cancelled = false;
+
+    for (const market of missingMarkets) {
+      let pending: Promise<api.MarketQuotesResponse> | undefined;
+      try {
+        pending = fetchQuotesFn(market);
+      } catch {
+        continue;
+      }
+      if (!pending || typeof pending.then !== "function") continue;
+
+      void pending
+        .then((res) => {
+          if (cancelled || !res || !Array.isArray(res.rows)) return;
+          const marketQuotes: Record<string, CommuteLiveQuote> = {};
+          for (const item of res.rows) {
+            const sym = item?.ticker?.trim().toUpperCase();
+            if (!sym) continue;
+            marketQuotes[sym] = {
+              change1dPct: isFiniteNumber(item.change_1d_pct)
+                ? item.change_1d_pct
+                : null,
+              price: isFiniteNumber(item.price) ? item.price : null,
+            };
+          }
+          if (Object.keys(marketQuotes).length > 0) {
+            commuteQuotesCache.set(market, {
+              quotes: marketQuotes,
+              fetchedAtMs: Date.now(),
+            });
+            setLiveQuotesByTicker((prev) => ({ ...prev, ...marketQuotes }));
+          }
+        })
+        .catch(() => {
+          /* non-blocking enhancement: omit 1D% move pills cleanly on API error */
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [neededQuoteMarketsKey]);
+
+  const scopedQuotesMap = useMemo(() => {
+    const map = new Map<string, CommuteLiveQuote>();
+    for (const row of scopedBaseRows) {
+      const quote =
+        liveQuotesByTicker[row.ticker] ??
+        getFreshCommuteQuotesCache(row.market)?.[row.ticker];
+      if (quote) map.set(row.ticker, quote);
+    }
+    return map;
+  }, [scopedBaseRows, liveQuotesByTicker]);
 
   useEffect(() => {
     if (getFreshCommuteRegimeCache()) return;
@@ -2403,6 +2651,7 @@ export function CommuteBriefPanel({
       sessions,
       scope: marketScope,
       activeMarket,
+      quotes: scopedQuotesMap,
     });
     try {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -2435,6 +2684,7 @@ export function CommuteBriefPanel({
       activeMarket,
       scopedCatalystMap,
       marketRegime,
+      scopedQuotesMap,
     );
     downloadMarkdownFile(filename, markdown);
     setPacketSaved(true);
@@ -2932,6 +3182,9 @@ export function CommuteBriefPanel({
               {visibleRows.map((row) => {
                 const splitText = `${row.bullish}B · ${row.neutral}H · ${row.bearish}S`;
                 const isReviewed = normalizedReviewed.has(row.ticker);
+                const move1dView = buildCommuteMove1dView(
+                  scopedQuotesMap.get(row.ticker)?.change1dPct,
+                );
                 const rowLevels =
                   row.bucket === "action"
                     ? buildCommuteRowLevelsView(row)
@@ -2944,7 +3197,7 @@ export function CommuteBriefPanel({
                   >
                     {/* Stock */}
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                         <span className="truncate font-mono text-xs font-extrabold tracking-tight text-[var(--al-on-surface)]">
                           {row.ticker}
                         </span>
@@ -2969,6 +3222,51 @@ export function CommuteBriefPanel({
                             className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
                           >
                             ✓
+                          </span>
+                        ) : null}
+                        {move1dView ? (
+                          <span
+                            data-testid={`commute-move-1d-${row.ticker}`}
+                            data-move-tone={move1dView.tone}
+                            data-move-gap={move1dView.isGap ? "true" : "false"}
+                            title={move1dView.title}
+                            className={cn(
+                              "inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums",
+                              move1dView.isGap ? "font-semibold" : "font-medium",
+                              move1dView.isGap &&
+                                move1dView.tone === "green" &&
+                                "border-[var(--al-green-bold)]/45",
+                              move1dView.isGap &&
+                                move1dView.tone === "red" &&
+                                "border-[var(--al-red-bold)]/45",
+                              !move1dView.isGap &&
+                                move1dView.tone === "green" &&
+                                "border-[var(--al-outline)]/80 bg-[var(--al-green-bg)]/55",
+                              !move1dView.isGap &&
+                                move1dView.tone === "red" &&
+                                "border-[var(--al-outline)]/80 bg-[var(--al-red-bg)]/55",
+                              move1dView.tone === "muted" &&
+                                "border-[var(--al-outline)]/80 bg-[var(--al-gray-bg)]/80 text-[var(--al-on-surface-muted)]",
+                            )}
+                            style={
+                              move1dView.isGap
+                                ? move1dView.tone === "green"
+                                  ? {
+                                      backgroundColor: "var(--al-green-bg)",
+                                      color: "var(--al-green-fg)",
+                                    }
+                                  : {
+                                      backgroundColor: "var(--al-red-bg)",
+                                      color: "var(--al-red-fg)",
+                                    }
+                                : move1dView.tone === "green"
+                                  ? { color: "var(--al-green-fg)" }
+                                  : move1dView.tone === "red"
+                                    ? { color: "var(--al-red-fg)" }
+                                    : undefined
+                            }
+                          >
+                            {move1dView.label}
                           </span>
                         ) : null}
                       </div>

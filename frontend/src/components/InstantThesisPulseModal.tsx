@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Calendar,
   Check,
   Copy,
   FileText,
@@ -31,6 +32,7 @@ import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 import type { Signal, SignalCard } from "@/types/api";
 import { Pill, type PillVariant } from "@/components/primitives";
+import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import { buttonVariants } from "@/components/ui/button";
 
 export interface InstantThesisPulseModalProps {
@@ -43,6 +45,279 @@ export interface InstantThesisPulseModalProps {
   onToggleReviewed?: (ticker: string) => void;
   onNavigateTicker?: (nextTicker: string) => void;
   onClose: () => void;
+}
+
+const INSTANT_PULSE_CATALYST_TTL_MS = 10 * 60 * 1000;
+const PULSE_IMMINENT_EARNINGS_DAYS = 14;
+const PULSE_IMMINENT_DIVIDEND_DAYS = 14;
+const PULSE_UPCOMING_EARNINGS_DAYS = 90;
+
+const PULSE_SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+type PulseCatalystItem = api.MarketCatalystItem & {
+  upcoming_dividend_date?: string | null;
+  upcoming_dividend_label?: string | null;
+};
+
+interface InstantPulseCatalystCacheEntry {
+  item: PulseCatalystItem | null;
+  asOf: Date | null;
+  fetchedAt: number;
+}
+
+const instantPulseCatalystCache = new Map<
+  string,
+  InstantPulseCatalystCacheEntry
+>();
+
+export function clearInstantPulseCatalystCache(): void {
+  instantPulseCatalystCache.clear();
+}
+
+function getFreshInstantPulseCatalystEntry(
+  ticker: string,
+): InstantPulseCatalystCacheEntry | undefined {
+  const key = ticker.trim().toUpperCase();
+  if (!key) return undefined;
+  const entry = instantPulseCatalystCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() - entry.fetchedAt > INSTANT_PULSE_CATALYST_TTL_MS) {
+    instantPulseCatalystCache.delete(key);
+    return undefined;
+  }
+  return entry;
+}
+
+function parsePulseCatalystAsOf(raw: string | null | undefined): Date | null {
+  if (!raw || typeof raw !== "string") return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function extractPulseIsoDateKey(
+  isoDate: string | null | undefined,
+): string | null {
+  if (!isoDate || typeof isoDate !== "string") return null;
+  const match = isoDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+function formatPulseShortDate(
+  isoDate: string | null | undefined,
+): string | null {
+  const key = extractPulseIsoDateKey(isoDate);
+  if (!key) return null;
+  const monthIdx = Number(key.slice(5, 7)) - 1;
+  const day = Number(key.slice(8, 10));
+  if (
+    monthIdx < 0 ||
+    monthIdx > 11 ||
+    !Number.isFinite(day) ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+  return `${PULSE_SHORT_MONTHS[monthIdx]} ${day}`;
+}
+
+function diffPulseIsoDays(targetIso: string, todayIso: string): number | null {
+  const targetMs = Date.parse(`${targetIso}T00:00:00Z`);
+  const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+  if (!Number.isFinite(targetMs) || !Number.isFinite(todayMs)) return null;
+  return Math.round((targetMs - todayMs) / (24 * 60 * 60 * 1000));
+}
+
+export type InstantPulseCatalystTone = "imminent" | "dividend" | "upcoming";
+
+export interface InstantPulseCatalystPill {
+  kind: "earnings" | "dividend";
+  tone: InstantPulseCatalystTone;
+  days: number;
+  dateIso: string;
+  label: string;
+}
+
+function resolvePulseUpcomingEarnings(
+  item: PulseCatalystItem,
+  todayIso: string,
+): { days: number; dateIso: string } | null {
+  const earningsIso = extractPulseIsoDateKey(item.earnings_date);
+  if (!earningsIso || earningsIso < todayIso) return null;
+
+  if (
+    typeof item.days_to_earnings === "number" &&
+    Number.isFinite(item.days_to_earnings)
+  ) {
+    if (item.days_to_earnings < 0) return null;
+    return { days: Math.round(item.days_to_earnings), dateIso: earningsIso };
+  }
+
+  const computedDays = diffPulseIsoDays(earningsIso, todayIso);
+  if (computedDays == null || computedDays < 0) return null;
+  return { days: computedDays, dateIso: earningsIso };
+}
+
+function resolvePulseUpcomingDividend(
+  item: PulseCatalystItem,
+  todayIso: string,
+): { prefix: "Ex-Div" | "Div"; days: number; dateIso: string } | null {
+  const explicitUpcomingIso = extractPulseIsoDateKey(
+    item.upcoming_dividend_date,
+  );
+  const exDivIso = extractPulseIsoDateKey(item.ex_dividend_date);
+  const divIso = extractPulseIsoDateKey(item.dividend_date);
+
+  let chosenDateIso: string | null = null;
+  let chosenPrefix: "Ex-Div" | "Div" = "Div";
+
+  if (explicitUpcomingIso && explicitUpcomingIso >= todayIso) {
+    chosenDateIso = explicitUpcomingIso;
+    const rawLabel = item.upcoming_dividend_label?.trim().toLowerCase() ?? "";
+    if (rawLabel === "ex-dividend" || rawLabel === "ex-div") {
+      chosenPrefix = "Ex-Div";
+    } else if (rawLabel === "dividend" || rawLabel === "div") {
+      chosenPrefix = "Div";
+    } else if (exDivIso != null && explicitUpcomingIso === exDivIso) {
+      chosenPrefix = "Ex-Div";
+    } else {
+      chosenPrefix = "Div";
+    }
+  } else {
+    const exDivUpcoming = exDivIso != null && exDivIso >= todayIso;
+    const divUpcoming = divIso != null && divIso >= todayIso;
+
+    if (exDivUpcoming && divUpcoming) {
+      if (exDivIso <= divIso) {
+        chosenDateIso = exDivIso;
+        chosenPrefix = "Ex-Div";
+      } else {
+        chosenDateIso = divIso;
+        chosenPrefix = "Div";
+      }
+    } else if (divUpcoming) {
+      chosenDateIso = divIso;
+      chosenPrefix = "Div";
+    } else if (exDivUpcoming) {
+      chosenDateIso = exDivIso;
+      chosenPrefix = "Ex-Div";
+    }
+  }
+
+  if (!chosenDateIso) return null;
+
+  if (
+    typeof item.days_to_dividend === "number" &&
+    Number.isFinite(item.days_to_dividend)
+  ) {
+    if (item.days_to_dividend < 0) return null;
+    return {
+      prefix: chosenPrefix,
+      days: Math.round(item.days_to_dividend),
+      dateIso: chosenDateIso,
+    };
+  }
+
+  const computedDays = diffPulseIsoDays(chosenDateIso, todayIso);
+  if (computedDays == null || computedDays < 0) return null;
+  return {
+    prefix: chosenPrefix,
+    days: computedDays,
+    dateIso: chosenDateIso,
+  };
+}
+
+export function buildInstantPulseCatalystPill(
+  item: PulseCatalystItem | null | undefined,
+  now?: Date,
+): InstantPulseCatalystPill | null {
+  if (!item) return null;
+  const refDate = now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const todayIso = refDate.toISOString().slice(0, 10);
+
+  const earnings = resolvePulseUpcomingEarnings(item, todayIso);
+  const dividend = resolvePulseUpcomingDividend(item, todayIso);
+
+  // Priority 1: Imminent Earnings (0 <= days <= 14)
+  if (
+    earnings &&
+    earnings.days >= 0 &&
+    earnings.days <= PULSE_IMMINENT_EARNINGS_DAYS
+  ) {
+    const shortDate = formatPulseShortDate(earnings.dateIso);
+    const label =
+      earnings.days === 0
+        ? "Earnings Today"
+        : shortDate
+          ? `Earnings in ${earnings.days}d · ${shortDate}`
+          : `Earnings in ${earnings.days}d`;
+    return {
+      kind: "earnings",
+      tone: "imminent",
+      days: earnings.days,
+      dateIso: earnings.dateIso,
+      label,
+    };
+  }
+
+  // Priority 2: Upcoming Dividend (0 <= days <= 14)
+  if (
+    dividend &&
+    dividend.days >= 0 &&
+    dividend.days <= PULSE_IMMINENT_DIVIDEND_DAYS
+  ) {
+    const shortDate = formatPulseShortDate(dividend.dateIso);
+    const label =
+      dividend.days === 0
+        ? shortDate
+          ? `${dividend.prefix} ${shortDate} · Today`
+          : `${dividend.prefix} Today`
+        : shortDate
+          ? `${dividend.prefix} ${shortDate} · ${dividend.days}d`
+          : `${dividend.prefix} in ${dividend.days}d`;
+    return {
+      kind: "dividend",
+      tone: "dividend",
+      days: dividend.days,
+      dateIso: dividend.dateIso,
+      label,
+    };
+  }
+
+  // Priority 3: Upcoming Earnings (15 <= days <= 90)
+  if (
+    earnings &&
+    earnings.days > PULSE_IMMINENT_EARNINGS_DAYS &&
+    earnings.days <= PULSE_UPCOMING_EARNINGS_DAYS
+  ) {
+    const shortDate = formatPulseShortDate(earnings.dateIso);
+    const label = shortDate
+      ? `Earnings ${shortDate} · ${earnings.days}d`
+      : `Earnings in ${earnings.days}d`;
+    return {
+      kind: "earnings",
+      tone: "upcoming",
+      days: earnings.days,
+      dateIso: earnings.dateIso,
+      label,
+    };
+  }
+
+  return null;
 }
 
 const DEFAULT_DESK_LABELS: Record<number, string> = {
@@ -967,15 +1242,15 @@ export function InstantThesisPulseModal({
     staleTime: 60_000,
   });
 
-  const priceLevels = React.useMemo(() => {
-    if (!brief || !normalizedTicker) return null;
+  const telemetryPool = React.useMemo(() => {
+    if (!brief || !normalizedTicker) return [] as SignalCard[];
     const hydrated =
       leadDetailQuery.data &&
       (leadDetailQuery.data.id === leadCardId ||
         leadDetailQuery.data.ticker?.trim().toUpperCase() === normalizedTicker)
         ? leadDetailQuery.data
         : null;
-    const telemetryPool: SignalCard[] = hydrated
+    return hydrated
       ? [
           hydrated,
           ...brief.rankedPool.filter((c) => c.id !== hydrated.id),
@@ -990,8 +1265,151 @@ export function InstantThesisPulseModal({
             (c) => !brief.rankedPool.some((r) => r.id === c.id),
           ),
         ];
-    return buildBriefPriceLevels(telemetryPool, normalizedTicker);
   }, [brief, leadDetailQuery.data, leadCardId, normalizedTicker]);
+
+  const priceLevels = React.useMemo(() => {
+    if (!normalizedTicker || telemetryPool.length === 0) return null;
+    return buildBriefPriceLevels(telemetryPool, normalizedTicker);
+  }, [telemetryPool, normalizedTicker]);
+
+  const spotForMinTicket = React.useMemo(() => {
+    if (priceLevels != null && isPositiveFinite(priceLevels.spot)) {
+      return priceLevels.spot;
+    }
+    if (!normalizedTicker || telemetryPool.length === 0) return null;
+    for (const card of telemetryPool) {
+      const normalized = normalizeCardTelemetry(card);
+      if (!cardHasSnapshotTelemetry(normalized)) continue;
+      const extracted = extractPriceLevels(normalized);
+      if (isPositiveFinite(extracted.spotPrice)) {
+        return extracted.spotPrice;
+      }
+    }
+    return null;
+  }, [priceLevels, telemetryPool, normalizedTicker]);
+
+  const minTicketPill = React.useMemo(() => {
+    if (!normalizedTicker || !isPositiveFinite(spotForMinTicket)) return null;
+    if (marketForTicker(normalizedTicker) === "hk") {
+      const lotSize = getHkexBoardLotSize(normalizedTicker) ?? 100;
+      const lotCost = Math.round(spotForMinTicket * lotSize);
+      return {
+        label: `Min 1 lot (${lotSize} sh): HK$${lotCost.toLocaleString("en-US")}`,
+        title: `HKEX minimum board lot (${lotSize} shares × HK$${spotForMinTicket.toFixed(2)})`,
+      };
+    }
+    return {
+      label: `1 share: $${spotForMinTicket.toFixed(2)}`,
+      title: `US single-share reference ticket ($${spotForMinTicket.toFixed(2)})`,
+    };
+  }, [normalizedTicker, spotForMinTicket]);
+
+  const [catalystState, setCatalystState] = React.useState<{
+    ticker: string;
+    item: PulseCatalystItem | null;
+    asOf: Date | null;
+  } | null>(() => {
+    if (!normalizedTicker) return null;
+    const cached = getFreshInstantPulseCatalystEntry(normalizedTicker);
+    return cached
+      ? {
+          ticker: normalizedTicker,
+          item: cached.item,
+          asOf: cached.asOf,
+        }
+      : null;
+  });
+
+  // Lazily fetch live earnings/dividend catalysts per active ticker with 10-min cache;
+  // silently omits pill on network/mock absence so zero existing views or tests break.
+  React.useEffect(() => {
+    if (!open || !normalizedTicker) return;
+    const cached = getFreshInstantPulseCatalystEntry(normalizedTicker);
+    if (cached !== undefined) {
+      let cancelled = false;
+      void Promise.resolve(cached).then((entry) => {
+        if (cancelled) return;
+        setCatalystState((prev) =>
+          prev &&
+          prev.ticker === normalizedTicker &&
+          prev.item === entry.item &&
+          prev.asOf === entry.asOf
+            ? prev
+            : {
+                ticker: normalizedTicker,
+                item: entry.item,
+                asOf: entry.asOf,
+              },
+        );
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let fetcher: typeof api.fetchMarketCatalysts | undefined;
+    try {
+      if (
+        "fetchMarketCatalysts" in api &&
+        typeof api.fetchMarketCatalysts === "function"
+      ) {
+        fetcher = api.fetchMarketCatalysts;
+      }
+    } catch {
+      return;
+    }
+    if (!fetcher) return;
+
+    let cancelled = false;
+    let request: Promise<api.MarketCatalystsResponse> | undefined;
+    try {
+      request = fetcher([normalizedTicker]);
+    } catch {
+      return;
+    }
+    if (!request || typeof request.then !== "function") return;
+
+    void Promise.resolve(request)
+      .then((res) => {
+        if (cancelled || !res || !Array.isArray(res.items)) return;
+        const parsedAsOf = parsePulseCatalystAsOf(res.as_of);
+        const exactMatch = res.items.find(
+          (item) =>
+            item?.ticker != null &&
+            item.ticker.trim().toUpperCase() === normalizedTicker,
+        );
+        const match: PulseCatalystItem | null =
+          (exactMatch as PulseCatalystItem | undefined) ?? null;
+        instantPulseCatalystCache.set(normalizedTicker, {
+          item: match,
+          asOf: parsedAsOf,
+          fetchedAt: Date.now(),
+        });
+        setCatalystState({
+          ticker: normalizedTicker,
+          item: match,
+          asOf: parsedAsOf,
+        });
+      })
+      .catch(() => {
+        /* fail silently — omit pulse catalyst pill cleanly when unavailable */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, normalizedTicker]);
+
+  const pulseCatalystPill = React.useMemo(() => {
+    if (!open || !normalizedTicker) return null;
+    if (!catalystState || catalystState.ticker !== normalizedTicker) {
+      return null;
+    }
+    return buildInstantPulseCatalystPill(
+      catalystState.item,
+      catalystState.asOf ?? undefined,
+    );
+  }, [open, normalizedTicker, catalystState]);
 
   if (!open || !isClient || !brief) return null;
 
@@ -1060,11 +1478,8 @@ export function InstantThesisPulseModal({
         aria-modal="true"
         aria-labelledby="instant-brief-title"
         data-testid="instant-brief-drawer"
-        className={cn(
-          "relative z-10 flex h-full w-full max-w-full flex-col overflow-x-hidden rounded-none border-l border-[var(--al-outline)]",
-          "bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)]",
-          "sm:max-w-xl sm:rounded-l-2xl",
-        )}
+        className="relative z-10 flex h-full w-full max-w-full flex-col overflow-x-hidden rounded-none border-l border-[var(--al-outline)] bg-[var(--al-surface-elevated)] bg-white opacity-100 text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)] dark:bg-[#161e2e] sm:max-w-xl sm:rounded-l-2xl"
+        style={{ opacity: 1, isolation: "isolate" }}
       >
         {/* Signature 2px warm-gold top hairline */}
         <span
@@ -1382,92 +1797,149 @@ export function InstantThesisPulseModal({
             </div>
           </section>
 
-          {/* Key Price Levels Strip (hydrated seamlessly from card telemetry; omitted when unavailable) */}
-          {priceLevels ? (
-            <section
-              aria-label="Key price levels"
-              data-testid="instant-brief-price-levels"
-              className="grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-outline)]/75 sm:grid-cols-4"
-            >
-              <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
-                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
-                  Spot
-                </div>
-                <div className="mt-0.5 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] sm:text-[13px]">
-                  {priceLevels.spotLabel}
-                </div>
-              </div>
-
-              <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
-                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
-                  Stop / Support
-                </div>
-                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] sm:text-[13px]">
-                  {priceLevels.stopPriceLabel ? (
-                    <>
-                      <span className="whitespace-nowrap">
-                        {priceLevels.stopPriceLabel}
-                      </span>
-                      {priceLevels.stopDeltaLabel ? (
-                        <span className="whitespace-nowrap text-[11px] font-medium text-[var(--al-on-surface-muted)]">
-                          {" "}
-                          · {priceLevels.stopDeltaLabel}
-                        </span>
-                      ) : null}
-                    </>
-                  ) : (
-                    <span className="text-[var(--al-on-surface-muted)]">—</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
-                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
-                  Resistance
-                </div>
-                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] sm:text-[13px]">
-                  {priceLevels.resistancePriceLabel ? (
-                    <>
-                      <span className="whitespace-nowrap">
-                        {priceLevels.resistancePriceLabel}
-                      </span>
-                      {priceLevels.resistanceDeltaLabel ? (
-                        <span className="whitespace-nowrap text-[11px] font-medium text-[var(--al-on-surface-muted)]">
-                          {" "}
-                          · {priceLevels.resistanceDeltaLabel}
-                        </span>
-                      ) : null}
-                    </>
-                  ) : (
-                    <span className="text-[var(--al-on-surface-muted)]">—</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
-                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
-                  Spot R:R
-                </div>
-                <div
-                  className={cn(
-                    "mt-0.5 font-mono text-xs font-bold tabular-nums sm:text-[13px]",
-                    priceLevels.spotRRTone === "neutral" &&
-                      "text-[var(--al-on-surface)]",
-                    priceLevels.spotRRTone === "muted" &&
-                      "text-[var(--al-on-surface-muted)]",
-                  )}
-                  style={
-                    priceLevels.spotRRTone === "emerald"
-                      ? { color: "var(--al-green-fg)" }
-                      : priceLevels.spotRRTone === "amber"
-                        ? { color: "var(--al-amber-fg)" }
-                        : undefined
-                  }
+          {/* Key Price Levels Strip + Pre-Trade Event-Risk & Min-Ticket Affordability Pills */}
+          {priceLevels || pulseCatalystPill || minTicketPill ? (
+            <div className="min-w-0 space-y-2">
+              {priceLevels ? (
+                <section
+                  aria-label="Key price levels"
+                  data-testid="instant-brief-price-levels"
+                  className="grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-outline)]/75 sm:grid-cols-4"
                 >
-                  {priceLevels.spotRRLabel}
+                  <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
+                    <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                      Spot
+                    </div>
+                    <div className="mt-0.5 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] sm:text-[13px]">
+                      {priceLevels.spotLabel}
+                    </div>
+                  </div>
+
+                  <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
+                    <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                      Stop / Support
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] sm:text-[13px]">
+                      {priceLevels.stopPriceLabel ? (
+                        <>
+                          <span className="whitespace-nowrap">
+                            {priceLevels.stopPriceLabel}
+                          </span>
+                          {priceLevels.stopDeltaLabel ? (
+                            <span className="whitespace-nowrap text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                              {" "}
+                              · {priceLevels.stopDeltaLabel}
+                            </span>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span className="text-[var(--al-on-surface-muted)]">—</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
+                    <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                      Resistance
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1 font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] sm:text-[13px]">
+                      {priceLevels.resistancePriceLabel ? (
+                        <>
+                          <span className="whitespace-nowrap">
+                            {priceLevels.resistancePriceLabel}
+                          </span>
+                          {priceLevels.resistanceDeltaLabel ? (
+                            <span className="whitespace-nowrap text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                              {" "}
+                              · {priceLevels.resistanceDeltaLabel}
+                            </span>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span className="text-[var(--al-on-surface-muted)]">—</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="min-w-0 bg-[var(--al-surface-card)] px-3 py-2.5">
+                    <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                      Spot R:R
+                    </div>
+                    <div
+                      className={cn(
+                        "mt-0.5 font-mono text-xs font-bold tabular-nums sm:text-[13px]",
+                        priceLevels.spotRRTone === "neutral" &&
+                          "text-[var(--al-on-surface)]",
+                        priceLevels.spotRRTone === "muted" &&
+                          "text-[var(--al-on-surface-muted)]",
+                      )}
+                      style={
+                        priceLevels.spotRRTone === "emerald"
+                          ? { color: "var(--al-green-fg)" }
+                          : priceLevels.spotRRTone === "amber"
+                            ? { color: "var(--al-amber-fg)" }
+                            : undefined
+                      }
+                    >
+                      {priceLevels.spotRRLabel}
+                    </div>
+                  </div>
+                </section>
+              ) : null}
+
+              {pulseCatalystPill || minTicketPill ? (
+                <div
+                  data-testid="instant-brief-pretrade-pills"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {pulseCatalystPill ? (
+                    <span
+                      data-testid="pulse-catalyst-pill"
+                      data-catalyst-kind={pulseCatalystPill.kind}
+                      data-catalyst-tone={pulseCatalystPill.tone}
+                      title={
+                        pulseCatalystPill.kind === "earnings"
+                          ? pulseCatalystPill.days === 0
+                            ? "Earnings scheduled today — elevated event risk"
+                            : `Next earnings on ${pulseCatalystPill.dateIso} (${pulseCatalystPill.days}d)`
+                          : pulseCatalystPill.days === 0
+                            ? `${pulseCatalystPill.label} (${pulseCatalystPill.dateIso})`
+                            : `Upcoming dividend on ${pulseCatalystPill.dateIso} (${pulseCatalystPill.days}d)`
+                      }
+                      className={cn(
+                        "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums",
+                        pulseCatalystPill.tone === "imminent"
+                          ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                          : pulseCatalystPill.tone === "dividend"
+                            ? "border-[var(--al-gold)]/40 bg-[var(--al-surface-card)] text-[var(--al-on-surface)]"
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                      )}
+                    >
+                      <Calendar
+                        className="size-3 shrink-0"
+                        style={
+                          pulseCatalystPill.tone === "dividend"
+                            ? { color: "var(--al-gold)" }
+                            : undefined
+                        }
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{pulseCatalystPill.label}</span>
+                    </span>
+                  ) : null}
+
+                  {minTicketPill ? (
+                    <span
+                      data-testid="pulse-min-ticket-pill"
+                      title={minTicketPill.title}
+                      className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 font-mono text-[11px] font-semibold leading-tight tabular-nums text-[var(--al-on-surface-muted)]"
+                    >
+                      <span className="truncate">{minTicketPill.label}</span>
+                    </span>
+                  ) : null}
                 </div>
-              </div>
-            </section>
+              ) : null}
+            </div>
           ) : null}
 
           {/* 3-Row Structured Synthesis Grid */}
@@ -1596,7 +2068,7 @@ export function InstantThesisPulseModal({
         </div>
 
         {/* Solid Action Footer (execution, compare, dossier & desk paths) */}
-        <div className="shrink-0 space-y-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5">
+        <div className="shrink-0 space-y-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] bg-white px-4 py-3 dark:bg-[#161e2e] sm:px-5">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <button
               type="button"

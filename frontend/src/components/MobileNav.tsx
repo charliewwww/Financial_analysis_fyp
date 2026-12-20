@@ -304,7 +304,11 @@ export function MobileNav() {
                       <button
                         type="button"
                         data-testid="mobile-nav-alerts-copy-btn"
-                        aria-label="Copy armed price level alerts"
+                        aria-label={
+                          alertsCopied
+                            ? "Copied armed price level alerts"
+                            : "Copy armed price level alerts"
+                        }
                         title="Copy broker-ready Markdown checklist of armed alerts"
                         onClick={() => void handleCopyAlerts()}
                         className="al-chip-btn shrink-0 whitespace-nowrap bg-slate-50 px-2 py-0.5 text-[11px] text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b]"
