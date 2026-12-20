@@ -1428,12 +1428,38 @@ function ZeroLookaheadBenchmarkProof({
   );
 }
 
+function readAnalystFromLocation(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const raw = new URLSearchParams(window.location.search).get("analyst");
+    return raw ? raw.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+function clearAnalystFromLocation(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("analyst")) return;
+    url.searchParams.delete("analyst");
+    const nextRelative = `${url.pathname}${url.search}${url.hash}`;
+    const currentRelative = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextRelative !== currentRelative) {
+      window.history.replaceState(window.history.state, "", nextRelative);
+    }
+  } catch {
+    // Ignore restricted history environments
+  }
+}
+
 export default function PerformancePage() {
   const { market } = useMarket();
   const queryClient = useQueryClient();
   const [source, setSource] = useState("all");
   const [horizon, setHorizon] = useState("all");
-  const [agent, setAgent] = useState("");
+  const [agent, setAgent] = useState<string>(() => readAnalystFromLocation());
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [tickerSelection, setTickerSelection] = useState<{
@@ -1455,7 +1481,22 @@ export default function PerformancePage() {
   const csvExportTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+
+    const syncFromUrl = () => {
+      if (cancelled) return;
+      const fromUrl = readAnalystFromLocation();
+      if (fromUrl) {
+        setAgent((prev) => (prev === fromUrl ? prev : fromUrl));
+      }
+    };
+
+    queueMicrotask(syncFromUrl);
+    window.addEventListener("popstate", syncFromUrl);
+
     return () => {
+      cancelled = true;
+      window.removeEventListener("popstate", syncFromUrl);
       if (auditExportTimerRef.current !== null) {
         window.clearTimeout(auditExportTimerRef.current);
       }
@@ -1547,6 +1588,7 @@ export default function PerformancePage() {
   };
 
   const handleResetAllFilters = () => {
+    clearAnalystFromLocation();
     setAgent("");
     setHorizon("all");
     setSource("all");
@@ -1620,7 +1662,10 @@ export default function PerformancePage() {
       label: "Analyst",
       value: trimmedAgent,
       ariaLabel: `Remove analyst filter ${trimmedAgent}`,
-      onRemove: () => setAgent(""),
+      onRemove: () => {
+        clearAnalystFromLocation();
+        setAgent("");
+      },
     });
   }
   if (horizon !== "all") {
@@ -1778,7 +1823,13 @@ export default function PerformancePage() {
         <div className="flex flex-wrap items-center gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
           <input
             value={agent}
-            onChange={(event) => setAgent(event.target.value)}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              if (!nextValue.trim()) {
+                clearAnalystFromLocation();
+              }
+              setAgent(nextValue);
+            }}
             placeholder="Analyst name"
             aria-label="Filter by analyst name"
             className="h-8 min-w-0 max-w-full rounded-full border bg-[var(--al-surface-elevated)] px-3 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)]/55 focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
@@ -1927,11 +1978,16 @@ export default function PerformancePage() {
           title="By analyst"
           rows={data.by_agent}
           activeKey={trimmedAgent || undefined}
-          onSelect={(key) =>
-            setAgent((prev) =>
-              prev.trim().toLowerCase() === key.trim().toLowerCase() ? "" : key,
-            )
-          }
+          onSelect={(key) => {
+            const isClearing =
+              trimmedAgent.toLowerCase() === key.trim().toLowerCase();
+            if (isClearing) {
+              clearAnalystFromLocation();
+              setAgent("");
+            } else {
+              setAgent(key);
+            }
+          }}
           testId="breakdown-by-agent"
         />
         <BreakdownTable

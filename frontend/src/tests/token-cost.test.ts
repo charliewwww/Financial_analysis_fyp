@@ -6,6 +6,7 @@ import {
   formatLiveSpend,
   formatTokens,
   hasTokenUsage,
+  isLocalZeroCostModel,
   priceForModel,
   summarizeSpend,
 } from "@/lib/token-cost";
@@ -26,6 +27,57 @@ describe("priceForModel", () => {
     expect(priceForModel("some-private-model-xyz")).toBeNull();
     expect(priceForModel("")).toBeNull();
     expect(priceForModel(null)).toBeNull();
+  });
+
+  it("recognizes modern self-hosted Ollama tags as zero-cost local models", () => {
+    const localModels = [
+      "qwen3.5:9b",
+      "llama3.2:8b",
+      "gemma3:12b",
+      "deepseek-r1:14b",
+      "ollama/llama3.1",
+      "qwen2.5:14b",
+      "mistral:7b",
+      "custom-finance:7b-q4_k_m",
+    ];
+    for (const model of localModels) {
+      expect(priceForModel(model)).toEqual({ inputPerM: 0, outputPerM: 0 });
+      expect(isLocalZeroCostModel(model)).toBe(true);
+      const usage = computeTokenUsage({
+        llm_prompt_tokens: 12_000,
+        llm_completion_tokens: 3_000,
+        llm_model: model,
+      });
+      expect(usage.estimatedCostUsd).toBe(0);
+      expect(formatCostUsd(usage.estimatedCostUsd)).toBe("$0.00");
+    }
+  });
+
+  it("preserves exact cloud rates and null unknown behavior without false local matches", () => {
+    expect(priceForModel("qwen-2.5-72b")).toEqual({ inputPerM: 0.35, outputPerM: 0.4 });
+    expect(priceForModel("llama-3.3-70b")).toEqual({ inputPerM: 0.12, outputPerM: 0.3 });
+    expect(priceForModel("gemini-2.5-flash")).toEqual({ inputPerM: 0.15, outputPerM: 0.6 });
+    expect(priceForModel("deepseek-v4-pro")).toEqual({ inputPerM: 0.66, outputPerM: 1.98 });
+    expect(priceForModel("deepseek-chat")).toEqual({ inputPerM: 0.15, outputPerM: 0.6 });
+    expect(priceForModel("gpt-4o")).toEqual({ inputPerM: 2.5, outputPerM: 10 });
+    expect(priceForModel("claude-3.5-sonnet")).toEqual({ inputPerM: 3, outputPerM: 15 });
+    expect(priceForModel("unknown-model-xyz")).toBeNull();
+
+    for (const model of [
+      "qwen-2.5-72b",
+      "llama-3.3-70b",
+      "gemini-2.5-flash",
+      "deepseek-v4-pro",
+      "deepseek-chat",
+      "gpt-4o",
+      "claude-3.5-sonnet",
+      "unknown-model-xyz",
+      "",
+      null,
+      undefined,
+    ]) {
+      expect(isLocalZeroCostModel(model)).toBe(false);
+    }
   });
 });
 

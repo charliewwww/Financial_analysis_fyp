@@ -261,6 +261,119 @@ describe("SpendBoard (Cost-vs-Quality Frontier Metrics)", () => {
     fireEvent.mouseEnter(ollamaBarSegment);
     expect(screen.getByText(/· 86% avg evidence · 100% pass/)).toBeInTheDocument();
   });
+
+  it("treats qwen3.5:9b as zero-cost local ($0.00, not Unpriced) and renders Full Board Unit Economics with /plans and /settings links", async () => {
+    const api = await import("@/lib/api");
+    const cards: SignalCard[] = [
+      // 2 local qwen3.5:9b runs: 12,500 tokens each = 25,000 tokens at $0.00
+      makeCard({
+        id: 201,
+        ticker: "NVDA",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+        confidence: 0.86,
+        validation_score: "PASSED",
+        created_at: "2026-06-11T10:00:00Z",
+      }),
+      makeCard({
+        id: 202,
+        ticker: "MSFT",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+        confidence: 0.84,
+        validation_score: "PASSED",
+        created_at: "2026-06-11T10:05:00Z",
+      }),
+      // 2 cloud gemini-2.5-flash runs: 10k in ($0.0015) + 2.5k out ($0.0015) = $0.0030 each ($0.0060 total)
+      makeCard({
+        id: 203,
+        ticker: "AAPL",
+        llm_model: "google/gemini-2.5-flash",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+        confidence: 0.82,
+        validation_score: "PASSED",
+        created_at: "2026-06-11T10:10:00Z",
+      }),
+      makeCard({
+        id: 204,
+        ticker: "LLY",
+        llm_model: "google/gemini-2.5-flash",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+        confidence: 0.8,
+        validation_score: "PASSED",
+        created_at: "2026-06-11T10:15:00Z",
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    const { SpendBoard } = await import("@/components/SpendBoard");
+    renderWithProviders(<SpendBoard />);
+
+    const unitEconomics = await screen.findByTestId("spend-unit-economics");
+    expect(unitEconomics).toHaveTextContent("Full Board Unit Economics");
+    expect(unitEconomics).toHaveTextContent("Avg 1-Desk Run");
+    expect(unitEconomics).toHaveTextContent("$0.0015");
+    expect(unitEconomics).toHaveTextContent("Est. Full 4-Desk + Dossier Board");
+    expect(unitEconomics).toHaveTextContent("~$0.0060 / board");
+    expect(unitEconomics).toHaveTextContent("$24k/yr terminal");
+    expect(unitEconomics).toHaveTextContent("Local Zero-Cost Routing");
+    expect(unitEconomics).toHaveTextContent("50.0%");
+    expect(unitEconomics).toHaveTextContent("25,000 of 50,000 tokens at $0.00");
+
+    const plansLink = within(unitEconomics).getByRole("link", { name: /plans & roi/i });
+    expect(plansLink).toHaveAttribute("href", "/plans");
+    const settingsLink = within(unitEconomics).getByRole("link", { name: /tune models/i });
+    expect(settingsLink).toHaveAttribute("href", "/settings");
+
+    // qwen3.5:9b rolls into zero-cost local ($0.00 / Local), never Unpriced
+    expect(screen.getByText("50% zero-cost local")).toBeInTheDocument();
+    expect(screen.queryByText("Unpriced")).not.toBeInTheDocument();
+    expect(screen.queryByText(/without a price entry/i)).not.toBeInTheDocument();
+    expect(screen.getAllByText("$0.00").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Local").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("highlights $0.00 local unit economics when 100% of runs use local qwen3.5:9b", async () => {
+    const api = await import("@/lib/api");
+    const cards: SignalCard[] = [
+      makeCard({
+        id: 301,
+        ticker: "NVDA",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 15_000,
+        llm_completion_tokens: 5_000,
+        confidence: 0.85,
+        validation_score: "PASSED",
+        created_at: "2026-06-12T10:00:00Z",
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    const { SpendBoard } = await import("@/components/SpendBoard");
+    renderWithProviders(<SpendBoard />);
+
+    const unitEconomics = await screen.findByTestId("spend-unit-economics");
+    expect(unitEconomics).toHaveTextContent("$0.00 local");
+    expect(unitEconomics).toHaveTextContent("~$0.00");
+    expect(unitEconomics).toHaveTextContent("100%");
+    expect(screen.queryByText("Unpriced")).not.toBeInTheDocument();
+  });
 });
 
 // ── ProfilePage (US Company Names + Balanced 3x2 Watchlist Grid) ──────────────

@@ -239,11 +239,13 @@ function buildReport(overrides: Partial<MockPerformanceReport> = {}): MockPerfor
 
 beforeEach(() => {
   localStorage.clear();
+  window.history.replaceState({}, "", "/performance");
   mockedFetchPerformance.mockReset();
 });
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState({}, "", "/performance");
   vi.clearAllMocks();
 });
 
@@ -609,5 +611,69 @@ describe("PerformancePage interactive cross-filtering & per-ticker attribution",
         date_to: undefined,
       }),
     );
+  });
+
+  it("hydrates the analyst filter automatically from ?analyst= in window.location.search and resets cleanly on Reset all", async () => {
+    window.history.replaceState({}, "", "/performance?analyst=Risk+Analyst");
+
+    mockedFetchPerformance.mockImplementation(async (params) => {
+      if (params?.agent === "Risk Analyst") {
+        const riskCalls = MULTI_DESK_CALLS.filter(
+          (c) => c.agent_name === "Risk Analyst",
+        );
+        return buildReport({
+          counts: { calls: riskCalls.length, scored: 1, pending: 0, correct: 0 },
+          hit_rate: 0.0,
+          directional_hit_rate: 0.0,
+          by_agent: [{ key: "Risk Analyst", n: 1, correct: 0, hit_rate: 0.0 }],
+          calls: riskCalls,
+        });
+      }
+      return buildReport();
+    });
+
+    renderPage();
+
+    // Immediately fetches with agent: "Risk Analyst" and displays active Analyst filter chip
+    const banner = await screen.findByTestId("active-filters-banner");
+    const agentChip = within(banner).getByTestId("active-filter-chip-agent");
+    expect(agentChip).toHaveTextContent("Analyst:");
+    expect(agentChip).toHaveTextContent("Risk Analyst");
+
+    expect(mockedFetchPerformance).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: "Risk Analyst",
+        market: "us",
+        source: "all",
+        horizon: "all",
+      }),
+    );
+
+    // Breakdown table row & calls section reflect the hydrated Risk Analyst filter
+    const agentTable = screen.getByTestId("breakdown-by-agent");
+    expect(
+      within(agentTable).getByRole("button", { name: /Risk Analyst/i }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(screen.getByTestId("scored-calls-section")).getByText("1 total"),
+    ).toBeInTheDocument();
+
+    // Clicking Reset all clears the hydrated analyst filter cleanly and strips ?analyst=
+    fireEvent.click(within(banner).getByRole("button", { name: /Reset all/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("active-filters-banner")).not.toBeInTheDocument();
+    });
+    expect(mockedFetchPerformance).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        agent: undefined,
+        source: "all",
+        horizon: "all",
+      }),
+    );
+    expect(new URLSearchParams(window.location.search).get("analyst")).toBeNull();
+    expect(
+      await within(screen.getByTestId("scored-calls-section")).findByText("8 total"),
+    ).toBeInTheDocument();
   });
 });

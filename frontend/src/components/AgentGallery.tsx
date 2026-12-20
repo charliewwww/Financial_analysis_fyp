@@ -39,6 +39,16 @@ type DeskKey = "supply_chain" | "momentum" | "value" | "risk";
 type WeightPresetId = "equal" | "risk_first" | "accuracy" | "custom";
 type DeskWeights = Record<DeskKey, number>;
 type SandboxPosture = "BULLISH" | "MIXED" | "NEUTRAL" | "BEARISH";
+type TopDeskBadgeMode = "none" | "unique" | "partial_tie" | "evenly_matched";
+type SignalCardWithAgentName = SignalCard & { agent_name?: string | null };
+
+interface DeskStanceProfile {
+  bullCount: number;
+  neutralCount: number;
+  bearCount: number;
+  total: number;
+  avgConviction: number | null;
+}
 
 interface DeskConfig {
   key: DeskKey;
@@ -180,6 +190,15 @@ function getFetchSignalsFn(): typeof api.fetchSignals | null {
   } catch {
     return null;
   }
+}
+
+function agentSlug(agent: AgentSummary): string {
+  const slug = agent.name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || `agent-${agent.id}`;
 }
 
 function classifyDeskKey(raw: string | null | undefined): DeskKey | null {
@@ -532,27 +551,143 @@ export function AgentGallery() {
 
   const topDesks = useMemo(() => {
     const candidates: Array<{ id: number; rate: number; n: number }> = [];
+    let scoredDeskCount = 0;
+
     for (const agent of items) {
       const stat = statsByAgent.get(agent.name.trim().toLowerCase());
       const rate = resolveHitRate(stat);
-      if (!stat || stat.n < 1 || rate == null || rate < 0.5) continue;
+      if (!stat || stat.n < 1 || rate == null) continue;
+      scoredDeskCount += 1;
+      if (rate < 0.5) continue;
       candidates.push({ id: agent.id, rate, n: stat.n });
     }
 
     if (candidates.length === 0) {
-      return { ids: new Set<number>(), isTied: false };
+      return {
+        ids: new Set<number>(),
+        mode: "none" as TopDeskBadgeMode,
+        scoredDeskCount,
+      };
     }
 
     const maxRate = Math.max(...candidates.map((c) => c.rate));
     const rateLeaders = candidates.filter((c) => Math.abs(c.rate - maxRate) < 1e-9);
     const maxCount = Math.max(...rateLeaders.map((c) => c.n));
     const leaders = rateLeaders.filter((c) => c.n === maxCount);
+    const topCount = leaders.length;
+
+    let mode: TopDeskBadgeMode = "none";
+    if (topCount === 1) {
+      mode = "unique";
+    } else if (topCount === scoredDeskCount && scoredDeskCount > 1) {
+      mode = "evenly_matched";
+    } else if (topCount > 1 && topCount < scoredDeskCount) {
+      mode = "partial_tie";
+    }
 
     return {
       ids: new Set(leaders.map((c) => c.id)),
-      isTied: leaders.length > 1,
+      mode,
+      scoredDeskCount,
     };
   }, [items, statsByAgent]);
+
+  const stanceProfilesByAgentId = useMemo(() => {
+    const rawCards = Array.isArray(signals.data?.items)
+      ? (signals.data.items as SignalCardWithAgentName[])
+      : [];
+    const map = new Map<number, DeskStanceProfile>();
+    if (rawCards.length === 0 || items.length === 0) return map;
+
+    const agentIds = new Set<number>();
+    const agentIdByName = new Map<string, number>();
+    const agentIdByDeskKey = new Map<DeskKey, number>();
+
+    for (const agent of items) {
+      agentIds.add(agent.id);
+      agentIdByName.set(agent.name.trim().toLowerCase(), agent.id);
+      if (agent.is_builtin) {
+        const dk = classifyDeskKey(agent.name);
+        if (dk && !agentIdByDeskKey.has(dk)) {
+          agentIdByDeskKey.set(dk, agent.id);
+        }
+      }
+    }
+
+    const accumulators = new Map<
+      number,
+      {
+        bullCount: number;
+        neutralCount: number;
+        bearCount: number;
+        total: number;
+        convictionSum: number;
+        convictionCount: number;
+      }
+    >();
+
+    for (const card of rawCards) {
+      let matchedId: number | undefined;
+      if (card.agent_id != null && agentIds.has(card.agent_id)) {
+        matchedId = card.agent_id;
+      } else if (typeof card.agent_name === "string" && card.agent_name.trim()) {
+        const normalizedName = card.agent_name.trim().toLowerCase();
+        matchedId = agentIdByName.get(normalizedName);
+        if (matchedId === undefined) {
+          const dk = classifyDeskKey(normalizedName);
+          if (dk) matchedId = agentIdByDeskKey.get(dk);
+        }
+      } else {
+        const dk = classifyDeskKey(card.signal_type);
+        if (dk) matchedId = agentIdByDeskKey.get(dk);
+      }
+
+      if (matchedId === undefined) continue;
+
+      let acc = accumulators.get(matchedId);
+      if (!acc) {
+        acc = {
+          bullCount: 0,
+          neutralCount: 0,
+          bearCount: 0,
+          total: 0,
+          convictionSum: 0,
+          convictionCount: 0,
+        };
+        accumulators.set(matchedId, acc);
+      }
+
+      const stance = normalizeSignalStance(card.signal);
+      if (stance === "BULLISH") acc.bullCount += 1;
+      else if (stance === "BEARISH") acc.bearCount += 1;
+      else acc.neutralCount += 1;
+      acc.total += 1;
+
+      if (
+        typeof card.conviction === "number" &&
+        Number.isFinite(card.conviction) &&
+        card.conviction > 0
+      ) {
+        acc.convictionSum += Math.max(1, Math.min(5, card.conviction));
+        acc.convictionCount += 1;
+      }
+    }
+
+    for (const [agentId, acc] of accumulators.entries()) {
+      map.set(agentId, {
+        bullCount: acc.bullCount,
+        neutralCount: acc.neutralCount,
+        bearCount: acc.bearCount,
+        total: acc.total,
+        avgConviction:
+          acc.convictionCount > 0
+            ? Math.round((acc.convictionSum / acc.convictionCount) * 10) / 10
+            : null,
+      });
+    }
+
+    return map;
+  }, [items, signals.data]);
 
   const coveredTickers = useMemo<CoveredTickerEntry[]>(() => {
     const rawCards = Array.isArray(signals.data?.items) ? signals.data.items : [];
@@ -836,17 +971,85 @@ export function AgentGallery() {
             const hitPct = hitRate != null ? hitRate * 100 : 0;
             const palette = hitRate != null ? hitRatePalette(hitRate) : null;
             const isTopDesk = topDesks.ids.has(agent.id);
-            const isUniqueTopDesk = isTopDesk && !topDesks.isTied;
+            const topBadgeMode: TopDeskBadgeMode = isTopDesk ? topDesks.mode : "none";
+            const isUniqueTopDesk = topBadgeMode === "unique";
+            const isPartialTieTopDesk = topBadgeMode === "partial_tie";
+            const isEvenlyMatched = topBadgeMode === "evenly_matched";
             const isPlaybookOpen = Boolean(expandedPlaybooks[agent.id]);
             const playbook = agent.is_builtin ? resolvePlaybook(agent.name) : null;
+            const slug = agentSlug(agent);
+            const builtinDeskKey = agent.is_builtin ? classifyDeskKey(agent.name) : null;
+            const stanceProfile = stanceProfilesByAgentId.get(agent.id) ?? null;
+            const stanceProfileTestId = builtinDeskKey
+              ? `desk-stance-profile-${builtinDeskKey}`
+              : `desk-stance-profile-agent-${agent.id}`;
+
+            const bullWidthPct =
+              stanceProfile && stanceProfile.total > 0
+                ? (stanceProfile.bullCount / stanceProfile.total) * 100
+                : 0;
+            const neutralWidthPct =
+              stanceProfile && stanceProfile.total > 0
+                ? (stanceProfile.neutralCount / stanceProfile.total) * 100
+                : 0;
+            const bearWidthPct =
+              stanceProfile && stanceProfile.total > 0
+                ? (stanceProfile.bearCount / stanceProfile.total) * 100
+                : 0;
+            const bullPct = Math.round(bullWidthPct);
+            const neutralPct = Math.round(neutralWidthPct);
+            const bearPct = Math.round(bearWidthPct);
+
+            const stanceLegendSegments: Array<{
+              key: string;
+              text: string;
+              color: string;
+              bold?: boolean;
+            }> = [];
+            if (stanceProfile && stanceProfile.total > 0) {
+              if (bullPct > 0) {
+                stanceLegendSegments.push({
+                  key: "bull",
+                  text: `${bullPct}% Bull`,
+                  color: "var(--al-green-fg)",
+                  bold: true,
+                });
+              }
+              if (neutralPct > 0) {
+                stanceLegendSegments.push({
+                  key: "neut",
+                  text: `${neutralPct}% Neut`,
+                  color: "var(--al-on-surface-muted)",
+                });
+              }
+              if (bearPct > 0) {
+                stanceLegendSegments.push({
+                  key: "bear",
+                  text: `${bearPct}% Bear`,
+                  color: "var(--al-red-fg)",
+                  bold: true,
+                });
+              }
+              if (stanceProfile.avgConviction != null) {
+                stanceLegendSegments.push({
+                  key: "conv",
+                  text: `avg ${stanceProfile.avgConviction.toFixed(1)}/5`,
+                  color: "var(--al-on-surface-muted)",
+                });
+              }
+            }
+            const stanceLegendSummary = stanceLegendSegments
+              .map((seg) => seg.text)
+              .join(" · ");
 
             return (
               <article
                 key={agent.id}
                 data-testid={`agent-card-${agent.id}`}
                 className={cn(
-                  "al-glass al-card-interactive group relative flex min-h-[228px] flex-col overflow-hidden p-5",
-                  isTopDesk && "border-[var(--al-gold)]/45",
+                  "al-glass al-card-interactive group relative flex min-h-[228px] min-w-0 flex-col overflow-hidden p-5",
+                  isUniqueTopDesk && "border-[var(--al-gold)]/45",
+                  isPartialTieTopDesk && "border-[var(--al-gold)]/28",
                 )}
               >
                 <span
@@ -874,7 +1077,7 @@ export function AgentGallery() {
                     </div>
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-                    {isTopDesk ? (
+                    {isUniqueTopDesk ? (
                       <span
                         data-testid="top-performing-desk-badge"
                         className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide"
@@ -886,8 +1089,31 @@ export function AgentGallery() {
                         }}
                       >
                         <Crown className="size-3 shrink-0" aria-hidden />
-                        {topDesks.isTied ? "Top Performing (Tied)" : "Top Performing Desk"}
+                        Top Performing Desk
                       </span>
+                    ) : isPartialTieTopDesk ? (
+                      <span
+                        data-testid="top-performing-desk-badge"
+                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-wide"
+                        style={{
+                          backgroundColor:
+                            "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-elevated))",
+                          color: "var(--al-gold)",
+                          borderColor:
+                            "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
+                        }}
+                      >
+                        <Crown className="size-3 shrink-0 opacity-80" aria-hidden />
+                        Tied #1
+                      </span>
+                    ) : isEvenlyMatched ? (
+                      <Pill
+                        variant="gray"
+                        data-testid="evenly-matched-desk-badge"
+                        className="shrink-0 normal-case"
+                      >
+                        Evenly Matched
+                      </Pill>
                     ) : null}
                     <Pill variant={agent.is_builtin ? "gold" : "green"} className="shrink-0 normal-case">
                       {agent.is_builtin ? "Built-in" : "Custom"}
@@ -902,7 +1128,10 @@ export function AgentGallery() {
                 {/* Desk Track-Record Strip */}
                 <div
                   data-testid="agent-track-record-strip"
-                  className="mt-4 mb-3.5 rounded-xl border border-[var(--al-outline)]/75 bg-[var(--al-surface-elevated)]/70 px-3 py-2.5"
+                  className={cn(
+                    "mt-4 rounded-xl border border-[var(--al-outline)]/75 bg-[var(--al-surface-elevated)]/70 px-3 py-2.5",
+                    stanceProfile && stanceProfile.total > 0 ? "mb-2.5" : "mb-3.5",
+                  )}
                 >
                   {hasScoredCalls && palette ? (
                     <div className="space-y-2">
@@ -962,6 +1191,74 @@ export function AgentGallery() {
                     </div>
                   )}
                 </div>
+
+                {/* Live Desk Stance Profile Strip */}
+                {stanceProfile && stanceProfile.total > 0 ? (
+                  <div
+                    data-testid={stanceProfileTestId}
+                    className="mb-3.5 space-y-1.5 rounded-xl border border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/55 px-3 py-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                        Stance profile
+                      </span>
+                      <span className="font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
+                        {stanceProfile.total} {stanceProfile.total === 1 ? "call" : "calls"}
+                      </span>
+                    </div>
+                    <div
+                      role="img"
+                      aria-label={`${agent.name} stance profile: ${stanceLegendSummary}`}
+                      className="flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+                    >
+                      {stanceProfile.bullCount > 0 ? (
+                        <div
+                          className="al-bar-fill-smooth h-full"
+                          style={{
+                            width: `${bullWidthPct.toFixed(1)}%`,
+                            backgroundColor: "var(--al-bullish)",
+                          }}
+                        />
+                      ) : null}
+                      {stanceProfile.neutralCount > 0 ? (
+                        <div
+                          className="al-bar-fill-smooth h-full"
+                          style={{
+                            width: `${neutralWidthPct.toFixed(1)}%`,
+                            backgroundColor: "var(--al-on-surface-muted)",
+                            opacity: 0.45,
+                          }}
+                        />
+                      ) : null}
+                      {stanceProfile.bearCount > 0 ? (
+                        <div
+                          className="al-bar-fill-smooth h-full"
+                          style={{
+                            width: `${bearWidthPct.toFixed(1)}%`,
+                            backgroundColor: "var(--al-bearish)",
+                          }}
+                        />
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-center font-mono text-[11px] leading-tight tabular-nums">
+                      {stanceLegendSegments.map((seg, idx) => (
+                        <span key={seg.key} className="inline-flex items-center whitespace-pre">
+                          {idx > 0 ? (
+                            <span className="text-[var(--al-on-surface-muted)]" aria-hidden>
+                              {" · "}
+                            </span>
+                          ) : null}
+                          <span
+                            className={seg.bold ? "font-semibold" : "font-medium"}
+                            style={{ color: seg.color }}
+                          >
+                            {seg.text}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
 
                 {/* Expandable Built-in Specialist Playbook Mandate Drawer */}
                 {playbook && isPlaybookOpen ? (
@@ -1065,6 +1362,17 @@ export function AgentGallery() {
                         {isDeleting ? "Deleting" : "Delete"}
                       </button>
                     ) : null}
+                    <Link
+                      href={`/performance?analyst=${encodeURIComponent(agent.name)}`}
+                      data-testid={`agent-track-record-link-${slug}`}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold",
+                        "text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      )}
+                    >
+                      Track Record →
+                    </Link>
                     <Link
                       href="/tickers"
                       className={cn(

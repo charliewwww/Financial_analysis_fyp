@@ -682,9 +682,11 @@ function CitationPillWithPreview({
       data-followed-by-punctuation={followedByPunctuation ? "true" : undefined}
       className={cn(
         "relative inline-flex max-w-full align-baseline",
-        followedByPunctuation ? "mr-0 gap-0" : "",
+        followedByPunctuation ? "ml-0.5 mr-0 gap-0 pr-0" : "",
       )}
-      style={followedByPunctuation ? { marginRight: 0 } : undefined}
+      style={
+        followedByPunctuation ? { marginRight: 0, paddingRight: 0 } : undefined
+      }
       onMouseEnter={openPopover}
       onMouseLeave={() => setOpen(false)}
       onFocus={openPopover}
@@ -705,7 +707,7 @@ function CitationPillWithPreview({
         data-followed-by-punctuation={followedByPunctuation ? "true" : undefined}
         style={
           followedByPunctuation
-            ? { margin: 0, paddingRight: "4px", gap: 0 }
+            ? { margin: 0, paddingRight: "3px", gap: 0 }
             : { margin: 0 }
         }
         className={cn(
@@ -968,6 +970,15 @@ const MarkdownBlock = memo(function MarkdownBlock({
           ),
           blockquote: ({ children: bqChildren, ...rest }) => (
             <blockquote {...rest}>{trimPostCitationPunctuationSpace(bqChildren)}</blockquote>
+          ),
+          td: ({ children: tdChildren, ...rest }) => (
+            <td {...rest}>{trimPostCitationPunctuationSpace(tdChildren)}</td>
+          ),
+          th: ({ children: thChildren, ...rest }) => (
+            <th {...rest}>{trimPostCitationPunctuationSpace(thChildren)}</th>
+          ),
+          span: ({ children: spanChildren, ...rest }) => (
+            <span {...rest}>{trimPostCitationPunctuationSpace(spanChildren)}</span>
           ),
           a: ({ href, children: linkChildren, ...rest }) => {
             const restRecord = rest as Record<string, unknown>;

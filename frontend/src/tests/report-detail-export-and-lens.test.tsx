@@ -739,13 +739,19 @@ describe("ReportDetailPage (/reports/[id]) export cluster, Evidence Lens & HK$ f
     expect(thesisBanner.textContent).not.toContain("[1] .");
 
     const thesisCite1 = within(thesisBanner).getByRole("button", { name: /\[1\]/ });
+    const thesisCite1Wrapper = thesisCite1.parentElement as HTMLElement;
     expect(thesisCite1.className).toContain("mx-0");
     expect(thesisCite1.className).toContain("mr-0");
     expect(thesisCite1.className).toContain("pr-1");
+    expect(thesisCite1.className).not.toMatch(/\b(?:mx-(?!0\b)|mr-(?!0\b))/);
+    expect(thesisCite1Wrapper.className).toContain("ml-0.5");
+    expect(thesisCite1Wrapper.className).toContain("mr-0");
+    expect(thesisCite1Wrapper.className).not.toMatch(/\b(?:mx-|mr-(?!0\b))/);
     expect(thesisCite1).toHaveAttribute("data-followed-by-punctuation", "true");
     expect(thesisCite1.style.margin).toBe("0px");
-    expect(thesisCite1.parentElement?.style.marginRight).toBe("0px");
-    expect(thesisCite1.parentElement?.nextSibling?.textContent?.startsWith(".")).toBe(true);
+    expect(thesisCite1Wrapper.style.marginRight).toBe("0px");
+    expect(thesisCite1Wrapper.style.paddingRight).toBe("0px");
+    expect(thesisCite1Wrapper.nextSibling?.textContent?.startsWith(".")).toBe(true);
 
     // Structured Section Checkpoints bullets: zero stray space before '.' or ','
     const keyDevCard = screen.getByTestId("report-section-key-developments");

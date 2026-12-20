@@ -22,6 +22,7 @@ import type { SignalCard } from "@/types/api";
 import {
   formatCostUsd,
   formatTokens,
+  isLocalZeroCostModel,
   summarizeSpend,
   type SpendLine,
   type SpendSummary,
@@ -110,6 +111,13 @@ function formatEfficiencyCost(cost: number): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+function formatTokenSharePct(pct: number, localTokens: number): string {
+  if (!Number.isFinite(pct) || localTokens <= 0 || pct <= 0) return "0%";
+  if (pct >= 99.95) return "100%";
+  if (pct < 0.05) return "<0.1%";
+  return `${pct.toFixed(1)}%`;
 }
 
 function normalizeConfidencePct(value: number | null | undefined): number | null {
@@ -255,6 +263,7 @@ function buildModelBreakdown(
 
 function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) {
   const isZeroCost = line.recorded && line.estimatedCostUsd === 0;
+  const isLocal = isZeroCost && isLocalZeroCostModel(line.model);
   const isUnpriced = line.recorded && line.estimatedCostUsd == null;
 
   return (
@@ -274,7 +283,9 @@ function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) 
               </span>
             ) : null}
             {isZeroCost ? (
-              <Pill variant="gray" className="normal-case">Zero-cost</Pill>
+              <Pill variant="gray" className="normal-case">
+                {isLocal ? "Local" : "Zero-cost"}
+              </Pill>
             ) : null}
             {isByoModel ? (
               <Pill variant="gold" className="normal-case">
@@ -365,6 +376,19 @@ export function SpendBoard() {
   const allZeroCost =
     Boolean(summary && summary.recordedRuns > 0 && summary.estimatedCostUsd === 0 && !summary.hasUnknownPrice);
   const zeroCostRunCount = recordedLines.filter((line) => line.estimatedCostUsd === 0).length;
+  const pricedLines = recordedLines.filter((line) => line.estimatedCostUsd != null);
+  const pricedRunCount = pricedLines.length;
+  const avgPricedRunCost =
+    summary && pricedRunCount > 0 ? summary.estimatedCostUsd / pricedRunCount : null;
+  const estFullBoardCost = avgPricedRunCost != null ? avgPricedRunCost * 4 : null;
+  const localZeroCostTokens = recordedLines.reduce(
+    (sum, line) => (isLocalZeroCostModel(line.model) ? sum + line.totalTokens : sum),
+    0,
+  );
+  const localZeroCostTokenSharePct =
+    summary && summary.totalTokens > 0
+      ? (localZeroCostTokens / summary.totalTokens) * 100
+      : 0;
   const pricedCloudRunCount = recordedLines.filter(
     (line) => line.estimatedCostUsd != null && line.estimatedCostUsd > 0,
   ).length;
@@ -386,13 +410,13 @@ export function SpendBoard() {
       .filter(
         (item) =>
           item.isZeroCost &&
-          item.model.toLowerCase().includes("ollama") &&
+          isLocalZeroCostModel(item.model) &&
           item.avgEvidencePct != null &&
           item.avgEvidencePct >= 80,
       )
       .sort((a, b) => (b.avgEvidencePct ?? 0) - (a.avgEvidencePct ?? 0));
     const cloudModels = breakdown.filter(
-      (item) => !item.isZeroCost && !item.model.toLowerCase().includes("ollama"),
+      (item) => !item.isZeroCost && !isLocalZeroCostModel(item.model),
     );
     if (localHighQuality.length === 0 || cloudModels.length === 0) return null;
     const topLocal = localHighQuality[0];
@@ -550,6 +574,127 @@ export function SpendBoard() {
               adornment={<Cpu className="size-4" style={{ color: "var(--al-gold)" }} aria-hidden />}
             />
           </div>
+
+          {summary.recordedRuns > 0 ? (
+            <section
+              data-testid="spend-unit-economics"
+              aria-label="Full Board Unit Economics"
+              className="al-glass min-w-0 max-w-full space-y-4 p-4 sm:p-5"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="al-eyebrow">Unit economics</div>
+                  <h2 className="mt-0.5 text-base font-semibold tracking-tight text-[var(--al-on-surface)] sm:text-lg">
+                    Full Board Unit Economics
+                  </h2>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href="/plans"
+                    className="inline-flex items-center rounded-full border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/50 px-3 py-1 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/70 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  >
+                    Plans &amp; ROI →
+                  </Link>
+                  <Link
+                    href="/settings"
+                    className="inline-flex items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1 text-xs font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  >
+                    Tune Models →
+                  </Link>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3.5">
+                  <div
+                    className="text-[11px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Avg 1-Desk Run
+                  </div>
+                  <div className="mt-1.5 font-mono text-lg font-bold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                    {avgPricedRunCost == null
+                      ? "n/a"
+                      : avgPricedRunCost === 0
+                        ? "$0.00 local"
+                        : formatCostUsd(avgPricedRunCost)}
+                  </div>
+                  <p
+                    className="mt-1 text-xs leading-5 tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {avgPricedRunCost == null
+                      ? "No priced models recorded yet"
+                      : avgPricedRunCost === 0
+                        ? `Across ${pricedRunCount.toLocaleString("en-US")} zero-cost run${pricedRunCount === 1 ? "" : "s"}`
+                        : `Across ${pricedRunCount.toLocaleString("en-US")} priced run${pricedRunCount === 1 ? "" : "s"}`}
+                  </p>
+                </div>
+
+                <div
+                  className="min-w-0 rounded-xl border p-3.5"
+                  style={{
+                    borderColor: "color-mix(in srgb, var(--al-gold) 32%, var(--al-outline))",
+                    backgroundColor:
+                      "color-mix(in srgb, var(--al-gold-container) 28%, var(--al-surface-elevated))",
+                  }}
+                >
+                  <div
+                    className="text-[11px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Est. Full 4-Desk + Dossier Board
+                  </div>
+                  <div className="mt-1.5 font-mono text-lg font-bold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                    {estFullBoardCost == null
+                      ? "n/a"
+                      : estFullBoardCost === 0
+                        ? "~$0.00"
+                        : `~${formatCostUsd(estFullBoardCost)} / board`}
+                  </div>
+                  <p
+                    className="mt-1 text-xs leading-5 tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {estFullBoardCost == null
+                      ? "Price a model to project 4-desk board cost"
+                      : estFullBoardCost === 0
+                        ? "100% local · vs $24k/yr terminal"
+                        : "4× avg desk · vs $24k/yr terminal"}
+                  </p>
+                </div>
+
+                <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3.5">
+                  <div
+                    className="text-[11px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Local Zero-Cost Routing
+                  </div>
+                  <div className="mt-1.5 font-mono text-lg font-bold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                    {formatTokenSharePct(localZeroCostTokenSharePct, localZeroCostTokens)}
+                  </div>
+                  <div className="mt-1.5 space-y-1">
+                    <div className="bar-track h-1.5">
+                      <div
+                        className="bar-fill"
+                        style={{
+                          width: `${Math.min(100, Math.max(0, Math.round(localZeroCostTokenSharePct)))}%`,
+                        }}
+                      />
+                    </div>
+                    <p
+                      className="text-xs leading-5 tabular-nums"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {formatTokens(localZeroCostTokens)} of {formatTokens(summary.totalTokens)}{" "}
+                      tokens at $0.00
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </section>
+          ) : null}
 
           {breakdown.length > 0 ? (
             <section
@@ -782,7 +927,9 @@ export function SpendBoard() {
                             {item.runs.toLocaleString("en-US")} run{item.runs === 1 ? "" : "s"}
                           </span>
                           {item.isZeroCost ? (
-                            <Pill variant="gray" className="normal-case">Zero-cost</Pill>
+                            <Pill variant="gray" className="normal-case">
+                              {isLocalZeroCostModel(item.model) ? "Local" : "Zero-cost"}
+                            </Pill>
                           ) : null}
                           {item.hasUnpriced ? (
                             <Pill variant="amber" className="normal-case">Unpriced</Pill>

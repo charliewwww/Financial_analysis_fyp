@@ -1,21 +1,32 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Coins,
   Download,
   Flame,
   Gauge,
   Layers,
+  SlidersHorizontal,
   Target,
 } from "lucide-react";
 
 import { downloadObservabilityCsv, fetchObservability, type ObservabilitySummary } from "@/lib/api";
+import {
+  diagnosePipelineBottleneck,
+  formatStageDuration,
+  formatStageLabel,
+  partitionWaterfallStages,
+  type IndexedObservabilityStage,
+} from "@/lib/observability-diagnosis";
 import { ErrorState } from "@/components/StateMessage";
 import { HubSubNav } from "@/components/HubSubNav";
 import { Pill, type PillVariant } from "@/components/primitives";
@@ -42,20 +53,6 @@ const CANONICAL_HORIZONS = [
 function num(value: number | null | undefined, digits = 1): string {
   if (value == null || Number.isNaN(value)) return "—";
   return value.toFixed(digits);
-}
-
-function fmtDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return "0.0s";
-  if (seconds >= 60) {
-    const mins = Math.floor(seconds / 60);
-    const rem = seconds - mins * 60;
-    return `${mins}m ${rem.toFixed(1)}s`;
-  }
-  return `${seconds.toFixed(1)}s`;
-}
-
-function formatStageLabel(nodeName: string): string {
-  return nodeName.replace(/[_-]+/g, " ");
 }
 
 function hitRateVisual(pct: number | null): {
@@ -468,6 +465,7 @@ function HorizonAccuracySection({
 
 export default function ObservabilityPage() {
   const [hoveredTokenStage, setHoveredTokenStage] = useState<string | null>(null);
+  const [showFastStages, setShowFastStages] = useState(false);
 
   const report = useQuery({
     queryKey: ["observability"],
@@ -488,8 +486,10 @@ export default function ObservabilityPage() {
 
   const data = report.data;
   const healthGauges = buildHealthGauges(data);
+  const diagnosis = diagnosePipelineBottleneck(data);
 
   const stages = data.stages;
+  const { primaryStages, fastStages } = partitionWaterfallStages(stages);
   const maxStageSeconds = stages.reduce(
     (max, s) => Math.max(max, s.avg_seconds ?? 0),
     0,
@@ -529,8 +529,166 @@ export default function ObservabilityPage() {
   const inspectedTokenStage =
     activeTokenStages.find((s) => s.node_name === hoveredTokenStage) ?? null;
 
+  const renderStageRow = ({ stage, stageNumber }: IndexedObservabilityStage) => {
+    const avgSec = stage.avg_seconds ?? 0;
+    const slotWaitMs = stage.avg_slot_wait_ms ?? 0;
+    const slotWaitSec = slotWaitMs / 1000;
+    const promptTokens = stage.prompt_tokens ?? 0;
+    const completionTokens = stage.completion_tokens ?? 0;
+    const stageTokens = promptTokens + completionTokens;
+    const failures = stage.failures ?? 0;
+    const isBottleneck = bottleneckNode != null && stage.node_name === bottleneckNode;
+
+    const effectiveMaxSec = Math.max(maxStageSeconds, slotWaitSec);
+    const effectiveStageSec = avgSec > 0 ? avgSec : slotWaitSec;
+    const barWidthPct =
+      effectiveMaxSec > 0
+        ? effectiveStageSec > 0
+          ? Math.max(3, Math.min(100, (effectiveStageSec / effectiveMaxSec) * 100))
+          : 0
+        : 0;
+
+    const slotOverlayPct =
+      slotWaitMs > 0 && effectiveStageSec > 0
+        ? Math.min(100, Math.max(4, (slotWaitSec / effectiveStageSec) * 100))
+        : 0;
+
+    const latencySharePct =
+      totalAvgDuration > 0 && avgSec > 0 ? (avgSec / totalAvgDuration) * 100 : 0;
+
+    return (
+      <div
+        key={stage.node_name}
+        data-testid={`obs-stage-row-${stage.node_name}`}
+        className="min-w-0 space-y-2.5 rounded-xl border p-3.5 transition-colors"
+        style={{
+          borderColor: isBottleneck
+            ? "color-mix(in srgb, var(--al-gold) 50%, var(--al-outline))"
+            : failures > 0
+              ? "color-mix(in srgb, var(--al-bearish) 35%, var(--al-outline))"
+              : "var(--al-outline)",
+          backgroundColor: isBottleneck
+            ? "color-mix(in srgb, var(--al-gold) 6%, var(--al-surface-elevated))"
+            : "color-mix(in srgb, var(--al-surface-elevated) 72%, transparent)",
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span
+              className="inline-flex h-5 min-w-[1.5rem] shrink-0 items-center justify-center rounded-md border px-1 font-mono text-[10px] font-bold tabular-nums"
+              style={{
+                borderColor: isBottleneck
+                  ? "color-mix(in srgb, var(--al-gold) 40%, transparent)"
+                  : "var(--al-outline)",
+                backgroundColor: isBottleneck
+                  ? "var(--al-gold-container)"
+                  : "var(--al-gray-bg)",
+                color: isBottleneck ? "var(--al-gold)" : "var(--al-on-surface-muted)",
+              }}
+            >
+              {String(stageNumber).padStart(2, "0")}
+            </span>
+            <span
+              className="break-words font-mono text-sm font-bold text-[var(--al-on-surface)]"
+              title={stage.node_name}
+            >
+              {formatStageLabel(stage.node_name)}
+            </span>
+            {isBottleneck ? (
+              <Pill variant="gold" className="normal-case">
+                <Flame className="size-3 shrink-0" aria-hidden />
+                Bottleneck
+              </Pill>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-sm font-extrabold tabular-nums text-[var(--al-on-surface)]">
+              {stage.avg_seconds == null ? "—" : `${num(stage.avg_seconds)}s`}
+            </span>
+            {failures === 0 ? (
+              <Pill variant="gray" className="normal-case">
+                <CheckCircle2 className="size-3 shrink-0" aria-hidden />
+                0 errors
+              </Pill>
+            ) : (
+              <Pill variant="red" className="normal-case">
+                <AlertTriangle className="size-3 shrink-0" aria-hidden />
+                {failures.toLocaleString("en-US")} {failures === 1 ? "failure" : "failures"}
+              </Pill>
+            )}
+          </div>
+        </div>
+
+        {/* Proportional Latency Bar with Slot-Wait Overlay */}
+        <div
+          className="relative h-3 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+          role="progressbar"
+          aria-label={`${stage.node_name} latency ${num(stage.avg_seconds)} seconds`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(barWidthPct)}
+          title={`${stage.node_name}: avg ${num(stage.avg_seconds)}s · slot wait ${num(stage.avg_slot_wait_ms, 0)} ms`}
+        >
+          {barWidthPct > 0 ? (
+            <div
+              className="al-bar-fill-smooth relative h-full overflow-hidden rounded-full"
+              style={{
+                width: `${barWidthPct.toFixed(1)}%`,
+                background: isBottleneck
+                  ? "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)"
+                  : failures > 0
+                    ? "var(--al-bearish)"
+                    : "linear-gradient(90deg, #475569 0%, #64748b 100%)",
+              }}
+            >
+              {slotWaitMs > 0 ? (
+                <div
+                  aria-label={`Slot wait ${num(stage.avg_slot_wait_ms, 0)} ms`}
+                  title={`Slot wait overlay: ${num(stage.avg_slot_wait_ms, 0)} ms`}
+                  className="absolute inset-y-0 left-0 border-r border-amber-300/90"
+                  style={{
+                    width: `${slotOverlayPct.toFixed(1)}%`,
+                    backgroundImage:
+                      "repeating-linear-gradient(-45deg, rgba(251,191,36,0.92) 0 4px, rgba(217,119,6,0.78) 4px 8px)",
+                  }}
+                />
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        {/* Metrics Footer Strip */}
+        <div
+          className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs tabular-nums"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>
+              Avg <strong className="text-[var(--al-on-surface)]">{stage.avg_seconds == null ? "—" : `${num(stage.avg_seconds)}s`}</strong>
+            </span>
+            <span>
+              Slot wait <strong className="text-[var(--al-on-surface)]">{num(stage.avg_slot_wait_ms, 0)} ms</strong>
+            </span>
+            <span
+              title={`Prompt: ${promptTokens.toLocaleString("en-US")} · Completion: ${completionTokens.toLocaleString("en-US")}`}
+            >
+              Tokens <strong className="text-[var(--al-on-surface)]">{stageTokens.toLocaleString("en-US")}</strong>
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            {latencySharePct > 0 ? (
+              <span>{latencySharePct.toFixed(0)}% of pipeline time</span>
+            ) : null}
+            {stage.n > 0 ? <span>n={stage.n.toLocaleString("en-US")}</span> : null}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
-    <div className="min-w-0 max-w-full space-y-6">
+    <div className="min-w-0 max-w-full space-y-6 overflow-x-clip">
       <HubSubNav items={SYSTEM_SUB_NAV} ariaLabel="System navigation" />
 
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
@@ -576,6 +734,68 @@ export default function ObservabilityPage() {
         ))}
       </section>
 
+      {/* Actionable Pipeline Bottleneck Diagnosis Strip */}
+      {diagnosis ? (
+        <section
+          data-testid="observability-bottleneck-banner"
+          aria-label="Pipeline bottleneck diagnosis"
+          className="al-glass relative min-w-0 max-w-full overflow-hidden p-4 sm:px-5"
+          style={{
+            borderLeft:
+              diagnosis.slotWaitSharePct !== null && diagnosis.slotWaitSharePct >= 30
+                ? "3px solid var(--al-amber-bold)"
+                : "3px solid var(--al-gold)",
+          }}
+        >
+          <div className="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="al-eyebrow inline-flex items-center gap-1.5">
+                  <SlidersHorizontal
+                    className="size-3 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  Pipeline Bottleneck Diagnosis
+                </span>
+                {diagnosis.slotWaitSharePct !== null ? (
+                  <Pill
+                    variant={diagnosis.slotWaitSharePct >= 30 ? "amber" : "gray"}
+                    className="normal-case tabular-nums"
+                  >
+                    {diagnosis.slotWaitSharePct}% slot wait
+                  </Pill>
+                ) : null}
+              </div>
+              <p className="break-words text-sm font-bold leading-snug text-[var(--al-on-surface)] sm:text-[15px]">
+                {diagnosis.headline}
+              </p>
+              <p
+                className="break-words text-xs leading-5"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {diagnosis.actionNote}
+              </p>
+            </div>
+
+            <div className="flex min-w-0 flex-wrap items-center gap-2 lg:shrink-0">
+              <Link
+                href="/settings"
+                className="al-chip-btn max-w-full whitespace-normal text-left no-underline"
+              >
+                Tune Models &amp; Concurrency →
+              </Link>
+              <Link
+                href="/spend"
+                className="al-chip-btn max-w-full whitespace-normal text-left no-underline"
+              >
+                Inspect Spend →
+              </Link>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
       {/* Pipeline Latency Waterfall + Stacked Token Distribution */}
       <section className="al-glass min-w-0 space-y-5 p-4 sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -605,7 +825,7 @@ export default function ObservabilityPage() {
               </span>
               <div className="mt-1 flex items-baseline gap-2 tabular-nums">
                 <span className="font-heading text-xl font-extrabold tracking-tight text-[var(--al-on-surface)]">
-                  {stages.length > 0 ? fmtDuration(totalAvgDuration) : "—"}
+                  {stages.length > 0 ? formatStageDuration(totalAvgDuration) : "—"}
                 </span>
                 {stages.length > 0 ? (
                   <span className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -686,164 +906,47 @@ export default function ObservabilityPage() {
             </div>
 
             {/* Stage Waterfall Rows */}
-            <div className="space-y-2.5">
-              {stages.map((stage, index) => {
-                const avgSec = stage.avg_seconds ?? 0;
-                const slotWaitMs = stage.avg_slot_wait_ms ?? 0;
-                const slotWaitSec = slotWaitMs / 1000;
-                const promptTokens = stage.prompt_tokens ?? 0;
-                const completionTokens = stage.completion_tokens ?? 0;
-                const stageTokens = promptTokens + completionTokens;
-                const failures = stage.failures ?? 0;
-                const isBottleneck = bottleneckNode != null && stage.node_name === bottleneckNode;
-
-                const effectiveMaxSec = Math.max(maxStageSeconds, slotWaitSec);
-                const effectiveStageSec = avgSec > 0 ? avgSec : slotWaitSec;
-                const barWidthPct =
-                  effectiveMaxSec > 0
-                    ? effectiveStageSec > 0
-                      ? Math.max(3, Math.min(100, (effectiveStageSec / effectiveMaxSec) * 100))
-                      : 0
-                    : 0;
-
-                const slotOverlayPct =
-                  slotWaitMs > 0 && effectiveStageSec > 0
-                    ? Math.min(100, Math.max(4, (slotWaitSec / effectiveStageSec) * 100))
-                    : 0;
-
-                const latencySharePct =
-                  totalAvgDuration > 0 && avgSec > 0 ? (avgSec / totalAvgDuration) * 100 : 0;
-
-                return (
-                  <div
-                    key={stage.node_name}
-                    className="min-w-0 space-y-2.5 rounded-xl border p-3.5 transition-colors"
-                    style={{
-                      borderColor: isBottleneck
-                        ? "color-mix(in srgb, var(--al-gold) 50%, var(--al-outline))"
-                        : failures > 0
-                          ? "color-mix(in srgb, var(--al-bearish) 35%, var(--al-outline))"
-                          : "var(--al-outline)",
-                      backgroundColor: isBottleneck
-                        ? "color-mix(in srgb, var(--al-gold) 6%, var(--al-surface-elevated))"
-                        : "color-mix(in srgb, var(--al-surface-elevated) 72%, transparent)",
-                    }}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <span
-                          className="inline-flex h-5 min-w-[1.5rem] shrink-0 items-center justify-center rounded-md border px-1 font-mono text-[10px] font-bold tabular-nums"
-                          style={{
-                            borderColor: isBottleneck
-                              ? "color-mix(in srgb, var(--al-gold) 40%, transparent)"
-                              : "var(--al-outline)",
-                            backgroundColor: isBottleneck
-                              ? "var(--al-gold-container)"
-                              : "var(--al-gray-bg)",
-                            color: isBottleneck ? "var(--al-gold)" : "var(--al-on-surface-muted)",
-                          }}
-                        >
-                          {String(index + 1).padStart(2, "0")}
-                        </span>
-                        <span
-                          className="break-words font-mono text-sm font-bold text-[var(--al-on-surface)]"
-                          title={stage.node_name}
-                        >
-                          {formatStageLabel(stage.node_name)}
-                        </span>
-                        {isBottleneck ? (
-                          <Pill variant="gold" className="normal-case">
-                            <Flame className="size-3 shrink-0" aria-hidden />
-                            Bottleneck
-                          </Pill>
-                        ) : null}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-sm font-extrabold tabular-nums text-[var(--al-on-surface)]">
-                          {stage.avg_seconds == null ? "—" : `${num(stage.avg_seconds)}s`}
-                        </span>
-                        {failures === 0 ? (
-                          <Pill variant="gray" className="normal-case">
-                            <CheckCircle2 className="size-3 shrink-0" aria-hidden />
-                            0 errors
-                          </Pill>
-                        ) : (
-                          <Pill variant="red" className="normal-case">
-                            <AlertTriangle className="size-3 shrink-0" aria-hidden />
-                            {failures.toLocaleString("en-US")} {failures === 1 ? "failure" : "failures"}
-                          </Pill>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Proportional Latency Bar with Slot-Wait Overlay */}
-                    <div
-                      className="relative h-3 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
-                      role="progressbar"
-                      aria-label={`${stage.node_name} latency ${num(stage.avg_seconds)} seconds`}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={Math.round(barWidthPct)}
-                      title={`${stage.node_name}: avg ${num(stage.avg_seconds)}s · slot wait ${num(stage.avg_slot_wait_ms, 0)} ms`}
-                    >
-                      {barWidthPct > 0 ? (
-                        <div
-                          className="al-bar-fill-smooth relative h-full overflow-hidden rounded-full"
-                          style={{
-                            width: `${barWidthPct.toFixed(1)}%`,
-                            background: isBottleneck
-                              ? "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)"
-                              : failures > 0
-                                ? "var(--al-bearish)"
-                                : "linear-gradient(90deg, #475569 0%, #64748b 100%)",
-                          }}
-                        >
-                          {slotWaitMs > 0 ? (
-                            <div
-                              aria-label={`Slot wait ${num(stage.avg_slot_wait_ms, 0)} ms`}
-                              title={`Slot wait overlay: ${num(stage.avg_slot_wait_ms, 0)} ms`}
-                              className="absolute inset-y-0 left-0 border-r border-amber-300/90"
-                              style={{
-                                width: `${slotOverlayPct.toFixed(1)}%`,
-                                backgroundImage:
-                                  "repeating-linear-gradient(-45deg, rgba(251,191,36,0.92) 0 4px, rgba(217,119,6,0.78) 4px 8px)",
-                              }}
-                            />
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-
-                    {/* Metrics Footer Strip */}
-                    <div
-                      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs tabular-nums"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <span>
-                          Avg <strong className="text-[var(--al-on-surface)]">{stage.avg_seconds == null ? "—" : `${num(stage.avg_seconds)}s`}</strong>
-                        </span>
-                        <span>
-                          Slot wait <strong className="text-[var(--al-on-surface)]">{num(stage.avg_slot_wait_ms, 0)} ms</strong>
-                        </span>
-                        <span
-                          title={`Prompt: ${promptTokens.toLocaleString("en-US")} · Completion: ${completionTokens.toLocaleString("en-US")}`}
-                        >
-                          Tokens <strong className="text-[var(--al-on-surface)]">{stageTokens.toLocaleString("en-US")}</strong>
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        {latencySharePct > 0 ? (
-                          <span>{latencySharePct.toFixed(0)}% of pipeline time</span>
-                        ) : null}
-                        {stage.n > 0 ? <span>n={stage.n.toLocaleString("en-US")}</span> : null}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+            <div className="space-y-2.5" data-testid="obs-primary-stages-list">
+              {primaryStages.map((item) => renderStageRow(item))}
             </div>
+
+            {fastStages.length > 0 ? (
+              <div className="min-w-0 space-y-2.5 pt-1">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="obs-toggle-fast-stages"
+                    aria-expanded={showFastStages}
+                    onClick={() => setShowFastStages((prev) => !prev)}
+                    className="al-chip-btn max-w-full whitespace-normal text-left"
+                  >
+                    {showFastStages ? (
+                      <>
+                        <ChevronUp className="size-3.5 shrink-0" aria-hidden />
+                        <span>
+                          Hide {fastStages.length} sub-100ms{" "}
+                          {fastStages.length === 1 ? "stage" : "stages"}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+                        <span>
+                          Show {fastStages.length} sub-100ms{" "}
+                          {fastStages.length === 1 ? "stage" : "stages"} (0.0s · 0 errors)
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {showFastStages ? (
+                  <div className="space-y-2.5" data-testid="obs-fast-stages-list">
+                    {fastStages.map((item) => renderStageRow(item))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             {/* Stacked Token Distribution Bar */}
             <div

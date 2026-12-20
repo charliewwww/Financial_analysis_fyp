@@ -1,0 +1,197 @@
+import type { ObservabilitySummary } from "@/lib/api";
+
+export type ObservabilityStage = ObservabilitySummary["stages"][number];
+
+export interface PipelineBottleneckDiagnosis {
+  topStageNode: string;
+  topStageLabel: string;
+  topStageDurationS: number;
+  sharePct: number;
+  slotWaitSharePct: number | null;
+  headline: string;
+  actionNote: string;
+}
+
+export interface IndexedObservabilityStage {
+  stage: ObservabilityStage;
+  stageNumber: number;
+}
+
+export interface PartitionedWaterfallStages {
+  primaryStages: IndexedObservabilityStage[];
+  fastStages: IndexedObservabilityStage[];
+}
+
+export const SUB_100MS_STAGE_THRESHOLD_S = 0.1;
+
+const LLM_STAGE_NAME_RE =
+  /reason|validat|synth|analy|verdict|llm|chat|draft|report|summar|criti|debate|plan|dossier|thesis/i;
+
+export function formatStageLabel(nodeName: string): string {
+  return nodeName.replace(/[_-]+/g, " ").trim();
+}
+
+export function formatStageDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "0.0s";
+  if (seconds >= 60) {
+    const mins = Math.floor(seconds / 60);
+    const rem = seconds - mins * 60;
+    return `${mins}m ${rem.toFixed(1)}s`;
+  }
+  return `${seconds.toFixed(1)}s`;
+}
+
+function finiteNonNegative(value: number | null | undefined): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  return value;
+}
+
+function stageTotalTokens(stage: ObservabilityStage): number {
+  const prompt = finiteNonNegative(stage.prompt_tokens) ?? 0;
+  const completion = finiteNonNegative(stage.completion_tokens) ?? 0;
+  return prompt + completion;
+}
+
+/**
+ * Partition pipeline stages so meaningful latency, error, or token-bearing
+ * stages stay immediately visible while sub-100ms zero-error / zero-token
+ * overhead rows can be collapsed cleanly behind a toggle.
+ */
+export function partitionWaterfallStages(
+  stages: ObservabilityStage[],
+): PartitionedWaterfallStages {
+  const indexed: IndexedObservabilityStage[] = stages.map((stage, idx) => ({
+    stage,
+    stageNumber: idx + 1,
+  }));
+
+  const primaryStages: IndexedObservabilityStage[] = [];
+  const fastStages: IndexedObservabilityStage[] = [];
+
+  for (const item of indexed) {
+    const avgDuration = finiteNonNegative(item.stage.avg_seconds) ?? 0;
+    const errors = finiteNonNegative(item.stage.failures) ?? 0;
+    const tokens = stageTotalTokens(item.stage);
+
+    if (avgDuration >= SUB_100MS_STAGE_THRESHOLD_S || errors > 0 || tokens > 0) {
+      primaryStages.push(item);
+    } else {
+      fastStages.push(item);
+    }
+  }
+
+  // Fallback to showing everything if all stages are sub-100ms overhead.
+  if (primaryStages.length === 0) {
+    return { primaryStages: indexed, fastStages: [] };
+  }
+
+  return { primaryStages, fastStages };
+}
+
+/**
+ * Derive a concise, plain-English bottleneck diagnosis from pipeline stage
+ * telemetry. Returns `null` when no stages have positive recorded duration.
+ */
+export function diagnosePipelineBottleneck(
+  summary: ObservabilitySummary | null | undefined,
+): PipelineBottleneckDiagnosis | null {
+  if (!summary || !Array.isArray(summary.stages) || summary.stages.length === 0) {
+    return null;
+  }
+
+  const timedStages = summary.stages.filter(
+    (stage) => typeof stage.avg_seconds === "number" && Number.isFinite(stage.avg_seconds) && stage.avg_seconds > 0,
+  );
+  if (timedStages.length === 0) {
+    return null;
+  }
+
+  let totalStageSeconds = 0;
+  let topStage = timedStages[0];
+  let topStageDurationS = timedStages[0].avg_seconds as number;
+
+  for (const stage of timedStages) {
+    const dur = stage.avg_seconds as number;
+    totalStageSeconds += dur;
+    if (
+      dur > topStageDurationS ||
+      (dur === topStageDurationS && stageTotalTokens(stage) > stageTotalTokens(topStage))
+    ) {
+      topStage = stage;
+      topStageDurationS = dur;
+    }
+  }
+
+  if (totalStageSeconds <= 0 || topStageDurationS <= 0) {
+    return null;
+  }
+
+  const sharePct = Math.min(100, Math.max(0, Math.round((topStageDurationS / totalStageSeconds) * 100)));
+  const topStageLabel = formatStageLabel(topStage.node_name);
+
+  // Determine slot-wait share if slot-wait telemetry is present.
+  const anySlotWaitField = summary.stages.some(
+    (stage) => finiteNonNegative(stage.avg_slot_wait_ms) !== null,
+  );
+  const topSlotWaitMs = finiteNonNegative(topStage.avg_slot_wait_ms);
+  const totalSlotWaitMs = summary.stages.reduce(
+    (sum, stage) => sum + (finiteNonNegative(stage.avg_slot_wait_ms) ?? 0),
+    0,
+  );
+
+  let slotWaitSharePct: number | null = null;
+  if (anySlotWaitField) {
+    if (topSlotWaitMs !== null && topSlotWaitMs > 0) {
+      slotWaitSharePct = Math.min(
+        100,
+        Math.max(0, Math.round(((topSlotWaitMs / 1000) / topStageDurationS) * 100)),
+      );
+    } else if (totalSlotWaitMs > 0) {
+      slotWaitSharePct = Math.min(
+        100,
+        Math.max(0, Math.round(((totalSlotWaitMs / 1000) / totalStageSeconds) * 100)),
+      );
+    } else {
+      slotWaitSharePct = 0;
+    }
+  }
+
+  const headline = `Top bottleneck: ${topStageLabel} (${sharePct}% of stage time · ${formatStageDuration(topStageDurationS)} avg)`;
+
+  const topStageTokens = stageTotalTokens(topStage);
+  const topStageFailures = finiteNonNegative(topStage.failures) ?? 0;
+  const isLlmStage = topStageTokens > 0 || LLM_STAGE_NAME_RE.test(topStage.node_name);
+  const refetchRate =
+    typeof summary.refetch_rate === "number" && Number.isFinite(summary.refetch_rate)
+      ? summary.refetch_rate
+      : null;
+  const highRefetch = refetchRate !== null && refetchRate > 0.15;
+
+  let actionNote: string;
+  if (slotWaitSharePct !== null && slotWaitSharePct >= 30) {
+    actionNote =
+      topStageFailures > 0
+        ? `${slotWaitSharePct}% of this stage is spent in LLM concurrency slot-wait queue contention alongside ${topStageFailures} recorded ${topStageFailures === 1 ? "failure" : "failures"}. Raise concurrency limits or switch to a faster provider tier in Settings, and inspect token spend before scaling parallel batches.`
+        : `${slotWaitSharePct}% of this stage is spent waiting in the LLM concurrency slot-wait queue rather than active compute. Tune model concurrency or pick a higher-throughput provider tier in Settings to clear the queue.`;
+  } else if (topStageFailures > 0) {
+    actionNote = `Model latency and ${topStageFailures} recorded ${topStageFailures === 1 ? "retry/failure" : "retries/failures"} in ${topStageLabel} are stretching pipeline runtime. Review model selection in Settings or inspect retry token volume in Spend.`;
+  } else if (highRefetch && isLlmStage) {
+    actionNote = `Elevated evidence refetch rate (${Math.round(refetchRate * 100)}%) is amplifying ${topStageLabel} latency and retries. Consider a faster model in Settings or inspect retry token volume in Spend.`;
+  } else if (isLlmStage) {
+    actionNote = `Active LLM model latency in ${topStageLabel} accounts for most pipeline runtime with minimal queue wait. Try a lower-latency model in Settings or inspect prompt/completion token volume in Spend.`;
+  } else {
+    actionNote = `${topStageLabel} is a data or retrieval stage driving most pipeline runtime rather than LLM tokens. Check upstream feed responsiveness, or review batch concurrency in Settings.`;
+  }
+
+  return {
+    topStageNode: topStage.node_name,
+    topStageLabel,
+    topStageDurationS,
+    sharePct,
+    slotWaitSharePct,
+    headline,
+    actionNote,
+  };
+}

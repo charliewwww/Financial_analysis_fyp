@@ -490,6 +490,172 @@ describe("AgentGallery Desk Weighting Sandbox & Playbooks", () => {
     fireEvent.click(playbookBtn);
     expect(screen.queryByTestId("agent-playbook-1")).not.toBeInTheDocument();
   });
+
+  it("displays calm Evenly Matched neutral pills when all scored desks tie, subtle Tied #1 on partial tie, and gold Top Performing only on a unique leader", async () => {
+    vi.mocked(api.fetchAgents).mockResolvedValue(BUILTIN_AGENTS);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    // 1. All 4 desks tied at 66.7% (2/3 scored) -> calm neutral slate "Evenly Matched" pills, zero gold Top Performing pills
+    vi.mocked(api.fetchPerformance).mockResolvedValue(
+      makePerformanceReport({
+        by_agent: [
+          { key: "Supply Chain Analyst", n: 3, correct: 2, hit_rate: 2 / 3 },
+          { key: "Momentum Analyst", n: 3, correct: 2, hit_rate: 2 / 3 },
+          { key: "Value Analyst", n: 3, correct: 2, hit_rate: 2 / 3 },
+          { key: "Risk Analyst", n: 3, correct: 2, hit_rate: 2 / 3 },
+        ],
+      }),
+    );
+
+    const firstRender = renderWithProviders(<AgentGallery />);
+    const evenlyBadges = await screen.findAllByTestId("evenly-matched-desk-badge");
+    expect(evenlyBadges).toHaveLength(4);
+    for (const badge of evenlyBadges) {
+      expect(badge).toHaveTextContent("Evenly Matched");
+      expect(badge).toHaveAttribute("data-variant", "gray");
+    }
+    expect(screen.queryByTestId("top-performing-desk-badge")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Top Performing \(Tied\)/i)).not.toBeInTheDocument();
+    firstRender.unmount();
+
+    // 2. Partial tie (2 of 4 scored desks tied at 75.0%) -> subtle gold "Tied #1" on only those 2 desks
+    vi.mocked(api.fetchPerformance).mockResolvedValue(
+      makePerformanceReport({
+        by_agent: [
+          { key: "Supply Chain Analyst", n: 4, correct: 3, hit_rate: 0.75 },
+          { key: "Momentum Analyst", n: 4, correct: 3, hit_rate: 0.75 },
+          { key: "Value Analyst", n: 4, correct: 2, hit_rate: 0.5 },
+          { key: "Risk Analyst", n: 4, correct: 1, hit_rate: 0.25 },
+        ],
+      }),
+    );
+
+    const secondRender = renderWithProviders(<AgentGallery />);
+    const tiedBadges = await screen.findAllByTestId("top-performing-desk-badge");
+    expect(tiedBadges).toHaveLength(2);
+    for (const badge of tiedBadges) {
+      expect(badge).toHaveTextContent("Tied #1");
+    }
+    expect(screen.queryByTestId("evenly-matched-desk-badge")).not.toBeInTheDocument();
+    secondRender.unmount();
+
+    // 3. Unique clear leader -> warm gold "Top Performing" on only the leading desk
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+
+    renderWithProviders(<AgentGallery />);
+    const uniqueBadges = await screen.findAllByTestId("top-performing-desk-badge");
+    expect(uniqueBadges).toHaveLength(1);
+    expect(uniqueBadges[0]).toHaveTextContent(/Top Performing/i);
+    expect(
+      within(screen.getByTestId("agent-card-1")).getByTestId(
+        "top-performing-desk-badge",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("agent-card-2")).queryByTestId(
+        "top-performing-desk-badge",
+      ),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("evenly-matched-desk-badge")).not.toBeInTheDocument();
+  });
+
+  it("renders Live Desk Stance Profile with Bull/Neut/Bear percentages, omitted 0% buckets, avg conviction, and Track Record deep-links", async () => {
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      ...BUILTIN_AGENTS,
+      {
+        id: 99,
+        name: "Custom Options Desk",
+        description: "User-defined options positioning analyst.",
+        is_builtin: false,
+        created_at: "2026-06-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        // Supply Chain (agent_id: 1): 2 Bullish (conv 4, 4) + 1 Neutral (conv 3) -> 67% Bull · 33% Neut · avg 3.7/5 (0% Bear omitted)
+        makeSignalCard({ id: 101, ticker: "NVDA", agent_id: 1, signal: "BULLISH", conviction: 4 }),
+        makeSignalCard({ id: 102, ticker: "MSFT", agent_id: 1, signal: "BULLISH", conviction: 4 }),
+        makeSignalCard({ id: 103, ticker: "LLY", agent_id: 1, signal: "NEUTRAL", conviction: 3 }),
+        // Momentum (agent_id: 2): 1 Bullish (5), 1 Neutral (3), 1 Bearish (4) -> 33% Bull · 33% Neut · 33% Bear · avg 4.0/5
+        makeSignalCard({ id: 104, ticker: "NVDA", agent_id: 2, signal: "BULLISH", conviction: 5 }),
+        makeSignalCard({ id: 105, ticker: "MSFT", agent_id: 2, signal: "NEUTRAL", conviction: 3 }),
+        makeSignalCard({ id: 106, ticker: "LLY", agent_id: 2, signal: "BEARISH", conviction: 4 }),
+        // Risk (matched by normalized agent_name when agent_id is null): 2 Bearish (4, 5) -> 100% Bear · avg 4.5/5
+        {
+          ...makeSignalCard({
+            id: 107,
+            ticker: "NVDA",
+            agent_id: null,
+            signal_type: null,
+            signal: "BEARISH",
+            conviction: 4,
+          }),
+          agent_name: "risk analyst",
+        } as SignalCard,
+        {
+          ...makeSignalCard({
+            id: 108,
+            ticker: "MSFT",
+            agent_id: null,
+            signal_type: null,
+            signal: "BEARISH",
+            conviction: 5,
+          }),
+          agent_name: "Risk Analyst",
+        } as SignalCard,
+      ],
+      total: 8,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<AgentGallery />);
+
+    // Supply Chain stance profile omits 0% Bear bucket
+    const supplyProfile = await screen.findByTestId("desk-stance-profile-supply_chain");
+    expect(supplyProfile).toHaveTextContent("67% Bull · 33% Neut · avg 3.7/5");
+    expect(supplyProfile).not.toHaveTextContent(/Bear/i);
+
+    // Momentum stance profile shows all 3 segments + avg conviction
+    const momentumProfile = screen.getByTestId("desk-stance-profile-momentum");
+    expect(momentumProfile).toHaveTextContent("33% Bull · 33% Neut · 33% Bear · avg 4.0/5");
+    const momentumBar = within(momentumProfile).getByRole("img", {
+      name: /Momentum Analyst stance profile/i,
+    });
+    expect(momentumBar.children).toHaveLength(3);
+
+    // Risk stance profile matches normalized agent_name fallback and omits 0% Bull/Neut
+    const riskProfile = screen.getByTestId("desk-stance-profile-risk");
+    expect(riskProfile).toHaveTextContent("100% Bear · avg 4.5/5");
+    expect(riskProfile).not.toHaveTextContent(/Bull|Neut/i);
+
+    // Value Analyst had 0 published calls -> stance profile strip omitted cleanly
+    expect(screen.queryByTestId("desk-stance-profile-value")).not.toBeInTheDocument();
+
+    // Every analyst card (built-in & custom) exposes a 1-click "Track Record →" deep-link
+    const expectedLinks = [
+      { slug: "supply-chain-analyst", name: "Supply Chain Analyst" },
+      { slug: "momentum-analyst", name: "Momentum Analyst" },
+      { slug: "value-analyst", name: "Value Analyst" },
+      { slug: "risk-analyst", name: "Risk Analyst" },
+      { slug: "custom-options-desk", name: "Custom Options Desk" },
+    ];
+    for (const item of expectedLinks) {
+      const link = screen.getByTestId(`agent-track-record-link-${item.slug}`);
+      expect(link).toHaveTextContent("Track Record →");
+      expect(link).toHaveAttribute(
+        "href",
+        `/performance?analyst=${encodeURIComponent(item.name)}`,
+      );
+    }
+  });
 });
 
 // ── PerformancePage: Market & Evaluation Snapshot + Date Filter Wrappers ──────
