@@ -4418,6 +4418,15 @@ describe("Track 41C — Live Macro Regime Context & Per-Ticker Halve Earnings Ri
     expect(regimePill).toHaveTextContent(
       "Risk-Off · VIX 27.4 — consider 0.5% risk/trade",
     );
+    const regimeSectorsLink = within(regimePill).getByTestId(
+      "risk-guard-regime-sectors-link",
+    );
+    expect(regimeSectorsLink).toHaveAttribute("href", "/sectors");
+    expect(regimeSectorsLink).toHaveAttribute(
+      "title",
+      "Open Sector Rotation Leaderboard",
+    );
+    expect(regimeSectorsLink).toHaveTextContent("Sectors →");
 
     // Defensive 1-click button is shown when riskPerTradePct > 0.5 (default 1%)
     const defensiveBtn = screen.getByTestId("risk-guard-defensive-btn");
@@ -4479,6 +4488,11 @@ describe("Track 41C — Live Macro Regime Context & Per-Ticker Halve Earnings Ri
     expect(calmPill).toHaveAttribute("data-regime", "risk_on");
     expect(calmPill).toHaveTextContent("Risk-On · VIX 13.8");
     expect(calmPill).not.toHaveTextContent(/consider 0\.5%/i);
+    const calmSectorsLink = within(calmPill).getByTestId(
+      "risk-guard-regime-sectors-link",
+    );
+    expect(calmSectorsLink).toHaveAttribute("href", "/sectors");
+    expect(calmSectorsLink).toHaveTextContent("Sectors →");
     expect(
       screen.queryByTestId("risk-guard-defensive-btn"),
     ).not.toBeInTheDocument();
@@ -4495,6 +4509,9 @@ describe("Track 41C — Live Macro Regime Context & Per-Ticker Halve Earnings Ri
     });
     expect(
       screen.queryByTestId("risk-guard-regime-pill"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("risk-guard-regime-sectors-link"),
     ).not.toBeInTheDocument();
   });
 

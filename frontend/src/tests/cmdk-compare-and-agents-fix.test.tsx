@@ -517,6 +517,89 @@ describe("CommandPalette instant head-to-head pair compare", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.queryByRole("dialog", { name: /command palette/i })).not.toBeInTheDocument();
   });
+
+  it("matches bilingual Overnight Macro Regime & Sectors (vix, 宏觀, 恆指) and Plans & Verified Proof (方案, pricing, roi) with zero duplicate /sectors or /plans rows", () => {
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<CommandPalette />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // Idle state stays uncluttered without Workflows group
+    expect(within(dialog).queryByRole("group", { name: "Workflows" })).not.toBeInTheDocument();
+
+    // 1. Overnight Macro Regime & Sectors · 宏觀風險 -> /sectors (zero duplicate /sectors rows)
+    const macroRegimeTerms = [
+      "regime",
+      "vix",
+      "macro",
+      "s&p",
+      "sp500",
+      "nasdaq",
+      "hang seng",
+      "hsi",
+      "宏觀",
+      "大市",
+      "恐慌指數",
+      "恆指",
+    ];
+    for (const term of macroRegimeTerms) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      const topOpt = options[0];
+      expect(topOpt).toHaveTextContent("Overnight Macro Regime & Sectors · 宏觀風險");
+      expect(topOpt).toHaveAttribute("href", "/sectors");
+      expect(topOpt).toHaveAttribute("aria-selected", "true");
+      const sectorsRows = options.filter((opt) => opt.getAttribute("href") === "/sectors");
+      expect(sectorsRows).toHaveLength(1);
+    }
+
+    // Searching "sector" also deduplicates cleanly to a single /sectors row (Sector Rotation · 板塊輪動)
+    fireEvent.change(input, { target: { value: "sector" } });
+    const sectorSearchOptions = within(dialog).getAllByRole("option");
+    expect(sectorSearchOptions[0]).toHaveTextContent("Sector Rotation · 板塊輪動");
+    expect(
+      sectorSearchOptions.filter((opt) => opt.getAttribute("href") === "/sectors"),
+    ).toHaveLength(1);
+
+    // 2. Plans & Verified Proof · 方案與實績 -> /plans (zero duplicate /plans rows)
+    const plansProofTerms = [
+      "pricing",
+      "plans",
+      "proof",
+      "roi",
+      "billing",
+      "upgrade",
+      "方案",
+      "收費",
+      "實績",
+    ];
+    for (const term of plansProofTerms) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      const topOpt = options[0];
+      expect(topOpt).toHaveTextContent("Plans & Verified Proof · 方案與實績");
+      expect(topOpt).toHaveAttribute("href", "/plans");
+      expect(topOpt).toHaveAttribute("aria-selected", "true");
+      const plansRows = options.filter((opt) => opt.getAttribute("href") === "/plans");
+      expect(plansRows).toHaveLength(1);
+    }
+
+    // Short English macro/plans tokens never generate bogus "Analyze <WORD>" ticker options
+    for (const shortTerm of ["vix", "macro", "hsi", "sp500", "roi", "proof"]) {
+      fireEvent.change(input, { target: { value: shortTerm } });
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${shortTerm.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+  });
 });
 
 // ── AgentGallery Cycle 10 P1 & P2 Defect Fixes ───────────────────────────────

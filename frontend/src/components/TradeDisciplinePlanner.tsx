@@ -4,6 +4,7 @@ import Link from "next/link";
 import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   Bell,
   BellRing,
@@ -230,6 +231,103 @@ const plannerCatalystCache = new Map<string, CatalystCacheEntry>();
 
 export function clearPlannerCatalystCache(): void {
   plannerCatalystCache.clear();
+}
+
+const REGIME_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface PlannerRegimeCacheEntry {
+  data: api.MarketRegimeResponse;
+  fetchedAt: number;
+}
+
+let plannerRegimeCache: PlannerRegimeCacheEntry | null = null;
+
+export function clearPlannerRegimeCache(): void {
+  plannerRegimeCache = null;
+}
+
+function readFreshPlannerRegimeCache(): api.MarketRegimeResponse | null {
+  if (!plannerRegimeCache) return null;
+  if (Date.now() - plannerRegimeCache.fetchedAt > REGIME_CACHE_TTL_MS) {
+    plannerRegimeCache = null;
+    return null;
+  }
+  return plannerRegimeCache.data;
+}
+
+const PLANNER_REGIME_FALLBACK_LABELS: Record<api.MarketRegimeLabel, string> = {
+  risk_on: "Risk-On",
+  neutral: "Neutral",
+  cautious: "Cautious",
+  risk_off: "Risk-Off",
+};
+
+function resolveRegimeVix(
+  regime: api.MarketRegimeResponse | null,
+): number | null {
+  if (!regime) return null;
+  if (typeof regime.vix_level === "number" && Number.isFinite(regime.vix_level)) {
+    return regime.vix_level;
+  }
+  if (Array.isArray(regime.indices)) {
+    const vixIdx = regime.indices.find(
+      (idx) =>
+        idx != null &&
+        (idx.market === "vol" ||
+          idx.symbol?.trim().toUpperCase() === "^VIX" ||
+          idx.label?.trim().toUpperCase() === "VIX"),
+    );
+    if (vixIdx && typeof vixIdx.last === "number" && Number.isFinite(vixIdx.last)) {
+      return vixIdx.last;
+    }
+  }
+  return null;
+}
+
+function hasUsableRegimePayload(res: api.MarketRegimeResponse): boolean {
+  if (typeof res.regime !== "string" || !res.regime.trim()) return false;
+  if (resolveRegimeVix(res) != null) return true;
+  if (Array.isArray(res.indices) && res.indices.length > 0) {
+    return res.indices.some(
+      (idx) =>
+        idx != null && typeof idx.last === "number" && Number.isFinite(idx.last),
+    );
+  }
+  return Boolean(res.regime_label?.trim() || PLANNER_REGIME_FALLBACK_LABELS[res.regime]);
+}
+
+function plannerRegimePillStyle(
+  regime: api.MarketRegimeLabel,
+): React.CSSProperties {
+  if (regime === "risk_off") {
+    return {
+      borderColor:
+        "color-mix(in srgb, var(--al-red-bold) 36%, var(--al-outline))",
+      backgroundColor: "var(--al-red-bg)",
+      color: "var(--al-red-fg)",
+    };
+  }
+  if (regime === "cautious") {
+    return {
+      borderColor:
+        "color-mix(in srgb, var(--al-amber-bold) 40%, var(--al-outline))",
+      backgroundColor: "var(--al-amber-bg)",
+      color: "var(--al-amber-fg)",
+    };
+  }
+  if (regime === "risk_on") {
+    return {
+      borderColor:
+        "color-mix(in srgb, var(--al-green-bold) 30%, var(--al-outline))",
+      backgroundColor: "var(--al-green-bg)",
+      color: "var(--al-green-fg)",
+    };
+  }
+  return {
+    borderColor: "var(--al-outline)",
+    backgroundColor: "var(--al-surface-card)",
+    color: "var(--al-on-surface-muted)",
+  };
 }
 
 function getCachedCatalystEntry(
@@ -908,6 +1006,9 @@ export function TradeDisciplinePlanner({
     item: MarketCatalystItem | null;
     asOf: Date | null;
   } | null>(null);
+  const [regimeData, setRegimeData] = useState<api.MarketRegimeResponse | null>(
+    () => readFreshPlannerRegimeCache(),
+  );
   const allAlerts = useLevelAlerts();
   const journalEntries = useTradeJournal();
   const normalizedTicker = ticker.trim().toUpperCase();
@@ -986,6 +1087,73 @@ export function TradeDisciplinePlanner({
       cancelled = true;
     };
   }, [normalizedTicker, hasValidSpot]);
+
+  useEffect(() => {
+    if (!hasValidSpot) return;
+    const cached = readFreshPlannerRegimeCache();
+    if (cached) {
+      let cancelled = false;
+      void Promise.resolve(cached).then((data) => {
+        if (!cancelled) {
+          setRegimeData((prev) => (prev === data ? prev : data));
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let fetcher: typeof api.fetchMarketRegime | undefined;
+    try {
+      if (
+        "fetchMarketRegime" in api &&
+        typeof api.fetchMarketRegime === "function"
+      ) {
+        fetcher = api.fetchMarketRegime;
+      }
+    } catch {
+      return;
+    }
+    if (!fetcher) return;
+
+    let cancelled = false;
+    let request: Promise<api.MarketRegimeResponse> | undefined;
+    try {
+      request = fetcher();
+    } catch {
+      return;
+    }
+    if (!request || typeof request.then !== "function") return;
+
+    void Promise.resolve(request)
+      .then((res) => {
+        if (cancelled || !res || !hasUsableRegimePayload(res)) return;
+        plannerRegimeCache = { data: res, fetchedAt: Date.now() };
+        setRegimeData(res);
+      })
+      .catch(() => {
+        /* fail silently — planner stays math-ready offline */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasValidSpot]);
+
+  const isDefensiveRegime =
+    regimeData != null &&
+    (regimeData.regime === "cautious" || regimeData.regime === "risk_off");
+  const regimeLabel = regimeData
+    ? regimeData.regime_label?.trim() ||
+      PLANNER_REGIME_FALLBACK_LABELS[regimeData.regime] ||
+      regimeData.regime
+    : "";
+  const regimeVix = resolveRegimeVix(regimeData);
+  const regimePillText = regimeData
+    ? regimeVix != null
+      ? `${regimeLabel} · VIX ${regimeVix.toFixed(1)}`
+      : regimeLabel
+    : null;
 
   const cachedCatalystEntry = getCachedCatalystEntry(normalizedTicker);
   const catalyst: MarketCatalystItem | null =
@@ -1500,6 +1668,31 @@ export function TradeDisciplinePlanner({
                   );
                 })}
               </div>
+              {regimeData && regimePillText ? (
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 pt-0.5">
+                  <span
+                    data-testid="planner-regime-pill"
+                    data-regime={regimeData.regime}
+                    title={regimeData.regime_note || undefined}
+                    className="inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-4 tabular-nums"
+                    style={plannerRegimePillStyle(regimeData.regime)}
+                  >
+                    <Activity className="size-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{regimePillText}</span>
+                  </span>
+                  {isDefensiveRegime && prefs.riskPct > 0.5 ? (
+                    <button
+                      type="button"
+                      data-testid="planner-regime-defensive-btn"
+                      onClick={() => handleRiskChange(0.5)}
+                      title="Switch max risk per trade to 0.5% for elevated macro volatility"
+                      className="al-chip-btn shrink-0 px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    >
+                      Set 0.5%
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
 
             {/* Entry Anchor */}

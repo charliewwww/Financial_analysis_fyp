@@ -548,6 +548,47 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
     ],
     icon: Workflow,
   },
+  {
+    id: "workflow-macro-regime",
+    label: "Overnight Macro Regime & Sectors · 宏觀風險",
+    subtitle: "VIX volatility, S&P 500, Nasdaq, Hang Seng & macro regime cues · 環球大市與恐慌指數",
+    badge: "Regime",
+    href: "/sectors",
+    keywords: [
+      "regime",
+      "vix",
+      "macro",
+      "s&p",
+      "sp500",
+      "nasdaq",
+      "hang seng",
+      "hsi",
+      "宏觀",
+      "大市",
+      "恐慌指數",
+      "恆指",
+    ],
+    icon: Activity,
+  },
+  {
+    id: "workflow-plans-proof",
+    label: "Plans & Verified Proof · 方案與實績",
+    subtitle: "Plans & Proof · zero-lookahead benchmarks, ROI & workspace tiers",
+    badge: "Plans",
+    href: "/plans",
+    keywords: [
+      "pricing",
+      "plans",
+      "proof",
+      "roi",
+      "billing",
+      "upgrade",
+      "方案",
+      "收費",
+      "實績",
+    ],
+    icon: ShieldCheck,
+  },
 ];
 
 const GROUP_LABELS: Record<CommandGroupId, string> = {
@@ -900,10 +941,15 @@ function hasExactNonTickerKeywordMatch(
 function matchPriorityScore(item: CommandItem, normalizedQuery: string): number {
   const label = item.label.toLowerCase();
   const subtitle = (item.subtitle ?? "").toLowerCase();
+  const hasExactKeyword = item.keywords.some(
+    (kw) => kw.toLowerCase() === normalizedQuery,
+  );
   if (label === normalizedQuery) return 0;
-  if (label.includes(normalizedQuery)) return 1;
-  if (subtitle.includes(normalizedQuery)) return 2;
-  return 3;
+  if (label.includes(normalizedQuery) && hasExactKeyword) return 1;
+  if (hasExactKeyword) return 2;
+  if (label.includes(normalizedQuery)) return 3;
+  if (subtitle.includes(normalizedQuery)) return 4;
+  return 5;
 }
 
 export function CommandPalette({ className }: CommandPaletteProps) {
@@ -1216,18 +1262,27 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       return [...recentCommandItems, ...baseMatched];
     }
 
-    const workflowMatches: LinkCommandItem[] = WORKFLOW_SHORTCUT_ITEMS.map((item) => ({
+    const rawWorkflowMatches: LinkCommandItem[] = WORKFLOW_SHORTCUT_ITEMS.map((item) => ({
       ...item,
       kind: "link" as const,
       group: "workflows" as const,
-    })).filter((item) => matchesQuery(item, normalized));
-    const workflowHrefs = new Set(workflowMatches.map((item) => item.href));
+    }))
+      .filter((item) => matchesQuery(item, normalized))
+      .sort((a, b) => matchPriorityScore(a, normalized) - matchPriorityScore(b, normalized));
+
+    const workflowHrefs = new Set<string>();
+    const workflowMatches: LinkCommandItem[] = [];
+    for (const item of rawWorkflowMatches) {
+      if (workflowHrefs.has(item.href)) continue;
+      workflowHrefs.add(item.href);
+      workflowMatches.push(item);
+    }
 
     const dedupedBaseMatched = baseMatched.filter(
       (item) =>
         !(
           item.kind === "link" &&
-          item.group === "actions" &&
+          (item.group === "actions" || item.group === "workspaces") &&
           workflowHrefs.has(item.href)
         ),
     );

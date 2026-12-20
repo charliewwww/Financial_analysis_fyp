@@ -32,13 +32,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildBrokerOrderPlanText,
   clearPlannerCatalystCache,
+  clearPlannerRegimeCache,
   computeTradePlan,
   getHkexBoardLotSize,
   resolveUpcomingDividendDate,
   TradeDisciplinePlanner,
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
-import type { MarketCatalystItem } from "@/lib/api";
+import type { MarketCatalystItem, MarketRegimeResponse } from "@/lib/api";
 import { MarketProvider } from "@/lib/market-context";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import type { AgentSummary, SignalCard } from "@/types/api";
@@ -58,6 +59,7 @@ vi.mock("@/lib/api", () => ({
   fetchMe: vi.fn(),
   fetchMarkets: vi.fn(),
   fetchMarketCatalysts: vi.fn(),
+  fetchMarketRegime: vi.fn(),
   fetchMarketSectorCatalog: vi.fn(),
   fetchModelCatalog: vi.fn(),
   fetchVectorDbStats: vi.fn(),
@@ -90,11 +92,13 @@ function renderPlanner(overrides: Partial<TradeDisciplinePlannerProps> = {}) {
 beforeEach(() => {
   window.localStorage.clear();
   clearPlannerCatalystCache();
+  clearPlannerRegimeCache();
 });
 
 afterEach(() => {
   cleanup();
   clearPlannerCatalystCache();
+  clearPlannerRegimeCache();
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -767,6 +771,149 @@ describe("TradeDisciplinePlanner", () => {
 
     const usPill = await screen.findByTestId("planner-catalyst-pill");
     expect(usPill).toHaveTextContent("Next Earnings: Feb 24 (66d) · Est. EPS $2.87");
+  });
+
+  it("renders Macro Regime Context Pill (Risk-On calm vs Risk-Off/Cautious with 1-click Set 0.5% recalculating US shares & HKEX board lots), caches 5m, and omits cleanly when unavailable", async () => {
+    const api = await import("@/lib/api");
+
+    const riskOnRegime: MarketRegimeResponse = {
+      as_of: "2026-12-20T12:00:00Z",
+      regime: "risk_on",
+      regime_label: "Risk-On",
+      regime_note: "Calm implied volatility and constructive breadth.",
+      vix_level: 17.4,
+      indices: [],
+    };
+    const riskOffRegime: MarketRegimeResponse = {
+      as_of: "2026-12-20T12:05:00Z",
+      regime: "risk_off",
+      regime_label: "Risk-Off",
+      regime_note: "VIX elevated above 25 — tighten per-trade risk.",
+      vix_level: 27.4,
+      indices: [],
+    };
+    const cautiousRegime: MarketRegimeResponse = {
+      as_of: "2026-12-20T12:10:00Z",
+      regime: "cautious",
+      regime_label: "Cautious",
+      regime_note: "Elevated volatility — stay selective.",
+      vix_level: 22.3,
+      indices: [],
+    };
+
+    // 1. Risk-On (VIX 17.4): calm pill, NO Set 0.5% CTA even at default 1% risk
+    vi.mocked(api.fetchMarketRegime).mockResolvedValue(riskOnRegime);
+    const riskOnView = renderPlanner();
+
+    const riskOnPill = await screen.findByTestId("planner-regime-pill");
+    expect(riskOnPill).toHaveAttribute("data-regime", "risk_on");
+    expect(riskOnPill).toHaveTextContent("Risk-On · VIX 17.4");
+    expect(
+      screen.queryByTestId("planner-regime-defensive-btn"),
+    ).not.toBeInTheDocument();
+
+    // 5-minute module cache avoids re-fetching on remount
+    expect(api.fetchMarketRegime).toHaveBeenCalledTimes(1);
+    riskOnView.unmount();
+    const cachedView = renderPlanner();
+    expect(screen.getByTestId("planner-regime-pill")).toHaveTextContent(
+      "Risk-On · VIX 17.4",
+    );
+    expect(api.fetchMarketRegime).toHaveBeenCalledTimes(1);
+    cachedView.unmount();
+
+    // 2. Risk-Off (VIX 27.4) on US ticker: displays Risk-Off · VIX 27.4 + Set 0.5% CTA
+    //    Clicking Set 0.5% immediately drops risk 1% -> 0.5% & recalculates shares (25 -> 12)
+    clearPlannerRegimeCache();
+    vi.mocked(api.fetchMarketRegime).mockResolvedValue(riskOffRegime);
+
+    const usRiskOffView = renderPlanner();
+    const riskOffPill = await screen.findByTestId("planner-regime-pill");
+    expect(riskOffPill).toHaveAttribute("data-regime", "risk_off");
+    expect(riskOffPill).toHaveTextContent("Risk-Off · VIX 27.4");
+
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent("25 shares (20.0%)");
+    expect(screen.getByTestId("order-leg-stop")).toHaveTextContent("Max Loss: -$250 (-1.0%)");
+
+    const defensiveBtn = screen.getByTestId("planner-regime-defensive-btn");
+    expect(defensiveBtn).toHaveTextContent("Set 0.5%");
+    fireEvent.click(defensiveBtn);
+
+    const riskGroup = screen.getByRole("group", { name: /max risk per trade/i });
+    expect(
+      within(riskGroup).getByRole("button", { name: /0\.5%/i }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent("12 shares (9.6%)");
+    expect(screen.getByTestId("order-leg-stop")).toHaveTextContent("Max Loss: -$120 (-0.5%)");
+    expect(
+      screen.queryByTestId("planner-regime-defensive-btn"),
+    ).not.toBeInTheDocument();
+
+    const storedAfterDefensive = JSON.parse(
+      window.localStorage.getItem("marketpulse-trade-sizer") ?? "{}",
+    ) as { riskPct?: number };
+    expect(storedAfterDefensive.riskPct).toBe(0.5);
+    usRiskOffView.unmount();
+
+    // 3. Risk-Off on HKEX ticker (0700.HK on HK$500k @ 1% = 2 lots -> Set 0.5% drops to 1 lot)
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 25_000, accountHkd: 500_000, riskPct: 1 }),
+    );
+    const hkRiskOffView = renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+    });
+    expect(screen.getByTestId("planner-regime-pill")).toHaveTextContent(
+      "Risk-Off · VIX 27.4",
+    );
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent(
+      "200 sh (2 lots) · 20.8%",
+    );
+    fireEvent.click(screen.getByTestId("planner-regime-defensive-btn"));
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent(
+      "100 sh (1 lot) · 10.4%",
+    );
+    expect(screen.getByTestId("order-leg-stop")).toHaveTextContent(
+      "Max Loss: -HK$2,500 (-0.5%)",
+    );
+    expect(
+      screen.queryByTestId("planner-regime-defensive-btn"),
+    ).not.toBeInTheDocument();
+    hkRiskOffView.unmount();
+
+    // 4. Cautious (VIX 22.3): displays Cautious · VIX 22.3 + Set 0.5% when risk > 0.5%
+    window.localStorage.clear();
+    clearPlannerRegimeCache();
+    vi.mocked(api.fetchMarketRegime).mockResolvedValue(cautiousRegime);
+    const cautiousView = renderPlanner();
+    const cautiousPill = await screen.findByTestId("planner-regime-pill");
+    expect(cautiousPill).toHaveAttribute("data-regime", "cautious");
+    expect(cautiousPill).toHaveTextContent("Cautious · VIX 22.3");
+    expect(
+      screen.getByTestId("planner-regime-defensive-btn"),
+    ).toHaveTextContent("Set 0.5%");
+    cautiousView.unmount();
+
+    // 5. Unavailable / rejected endpoint omits planner-regime-pill cleanly
+    clearPlannerRegimeCache();
+    const callsBeforeFail = vi.mocked(api.fetchMarketRegime).mock.calls.length;
+    vi.mocked(api.fetchMarketRegime).mockRejectedValue(
+      new Error("Macro regime unavailable"),
+    );
+    renderPlanner();
+    await waitFor(() => {
+      expect(api.fetchMarketRegime).toHaveBeenCalledTimes(callsBeforeFail + 1);
+    });
+    expect(screen.queryByTestId("planner-regime-pill")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("planner-regime-defensive-btn"),
+    ).not.toBeInTheDocument();
   });
 });
 

@@ -907,13 +907,24 @@ export function WatchlistRiskGuard({
                 data-testid="risk-guard-regime-pill"
                 data-regime={regimeData.regime}
                 title={regimeData.regime_note || undefined}
-                className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-xl border px-2.5 py-0.5 text-[11px] font-medium leading-snug tabular-nums sm:rounded-full"
+                className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-xl border px-2.5 py-0.5 text-[11px] font-medium leading-snug tabular-nums sm:rounded-full"
                 style={regimePillStyle}
               >
                 <Activity className="size-3 shrink-0" aria-hidden="true" />
                 <span className="whitespace-normal break-words">
                   {regimePillText}
                 </span>
+                <span aria-hidden="true" className="opacity-50">
+                  ·
+                </span>
+                <Link
+                  href="/sectors"
+                  data-testid="risk-guard-regime-sectors-link"
+                  title="Open Sector Rotation Leaderboard"
+                  className="shrink-0 font-semibold underline decoration-current/40 underline-offset-2 transition-opacity hover:opacity-80 focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  Sectors →
+                </Link>
               </span>
               {isDefensiveRegime && heatBudget.riskPerTradePct > 0.5 ? (
                 <button

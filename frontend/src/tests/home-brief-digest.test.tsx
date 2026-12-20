@@ -2938,6 +2938,17 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
         "VIX 17.4 · 1D -4.20% · 5D -8.15%",
       );
 
+      // Clickable Regime-to-Sectors Bridge links straight to /sectors
+      const sectorsLink = within(tape).getByTestId(
+        "commute-regime-sectors-link",
+      );
+      expect(sectorsLink).toHaveAttribute("href", "/sectors");
+      expect(sectorsLink).toHaveAttribute(
+        "title",
+        "Open Sector Rotation Leaderboard",
+      );
+      expect(sectorsLink).toHaveTextContent("Sectors →");
+
       // Morning Packet (.md) download from UI includes Overnight Macro Regime line
       fireEvent.click(screen.getByTestId("commute-download-packet-btn"));
       expect(capturedBlob).toBeInstanceOf(Blob);
@@ -3118,7 +3129,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     }
   });
 
-  it("launches 1-click Start 60s Blitz starting on the first unreviewed actionable setup, updates to Replay 60s Blitz once complete, falls back to Watch rows, and omits cleanly when unavailable", async () => {
+  it("launches 1-click Start 60s Blitz starting on the first unreviewed actionable setup, updates dynamically across US + HKEX vs US Only scopes, flips to Blitz Complete (N/N) · Replay once done, falls back to Watch rows, and omits cleanly when unavailable", async () => {
     const api = await import("@/lib/api");
     const { CommuteBriefPanel } = await import(
       "@/components/CommuteBriefPanel"
@@ -3170,6 +3181,18 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     expect(blitzBtn).toHaveTextContent("Start 60s Blitz (2 left)");
     expect(blitzBtn).toHaveAttribute("data-blitz-mode", "start");
 
+    // Switching scope to US Only dynamically updates Blitz count & queue (2 left -> 1 left)
+    const scopeToggle = within(briefSection).getByTestId("commute-scope-toggle");
+    const activeScopeBtn = within(scopeToggle).getByTestId("commute-scope-active");
+    const combinedScopeBtn = within(scopeToggle).getByTestId(
+      "commute-scope-combined",
+    );
+    fireEvent.click(activeScopeBtn);
+    expect(blitzBtn).toHaveTextContent("Start 60s Blitz (1 left)");
+    expect(blitzBtn).toHaveAttribute("data-blitz-mode", "start");
+    fireEvent.click(combinedScopeBtn);
+    expect(blitzBtn).toHaveTextContent("Start 60s Blitz (2 left)");
+
     // Clicking opens InstantThesisPulseModal on first unreviewed actionable ticker (NVDA) with 2-stock action queue
     fireEvent.click(blitzBtn);
     const drawer = screen.getByTestId("instant-brief-drawer");
@@ -3191,6 +3214,16 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     expect(blitzBtn).toHaveTextContent("Start 60s Blitz (1 left)");
     expect(blitzBtn).toHaveAttribute("data-blitz-mode", "start");
 
+    // Switching to US Only now sees NVDA already reviewed -> calm Blitz Complete (1/1) · Replay!
+    fireEvent.click(activeScopeBtn);
+    expect(blitzBtn).toHaveTextContent("✓ Blitz Complete (1/1) · Replay");
+    expect(blitzBtn).toHaveAttribute("data-blitz-mode", "complete");
+
+    // Switching back to US + HKEX restores Start 60s Blitz (1 left) for remaining 0700.HK
+    fireEvent.click(combinedScopeBtn);
+    expect(blitzBtn).toHaveTextContent("Start 60s Blitz (1 left)");
+    expect(blitzBtn).toHaveAttribute("data-blitz-mode", "start");
+
     // Clicking again starts directly on the first unreviewed actionable ticker (0700.HK) with full 2-stock queue
     fireEvent.click(blitzBtn);
     const resumedDrawer = screen.getByTestId("instant-brief-drawer");
@@ -3201,14 +3234,14 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       within(resumedDrawer).getByTestId("instant-brief-stepper"),
     ).toHaveTextContent("1 / 2");
 
-    // Mark 0700.HK reviewed -> both actionable setups reviewed today -> Replay 60s Blitz (2)
+    // Mark 0700.HK reviewed -> both actionable setups reviewed today -> ✓ Blitz Complete (2/2) · Replay
     fireEvent.keyDown(document, { key: "r" });
     fireEvent.keyDown(document, { key: "Escape" });
 
-    expect(blitzBtn).toHaveTextContent("Replay 60s Blitz (2)");
-    expect(blitzBtn).toHaveAttribute("data-blitz-mode", "replay");
+    expect(blitzBtn).toHaveTextContent("✓ Blitz Complete (2/2) · Replay");
+    expect(blitzBtn).toHaveAttribute("data-blitz-mode", "complete");
 
-    // Clicking Replay 60s Blitz (2) reopens the full 2-stock action queue from NVDA
+    // Clicking ✓ Blitz Complete (2/2) · Replay reopens the full 2-stock action queue from NVDA
     fireEvent.click(blitzBtn);
     const replayDrawer = screen.getByTestId("instant-brief-drawer");
     expect(

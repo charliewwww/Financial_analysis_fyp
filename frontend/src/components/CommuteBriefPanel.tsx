@@ -2745,6 +2745,16 @@ export function CommuteBriefPanel({
               </span>
             ))}
           </div>
+
+          <Link
+            href="/sectors"
+            data-testid="commute-regime-sectors-link"
+            title="Open Sector Rotation Leaderboard"
+            className="ml-auto inline-flex shrink-0 items-center whitespace-nowrap rounded text-[11px] font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            style={{ color: "var(--al-gold)" }}
+          >
+            Sectors →
+          </Link>
         </div>
       ) : null}
 
@@ -3043,7 +3053,7 @@ export function CommuteBriefPanel({
                 type="button"
                 data-testid="commute-start-blitz-btn"
                 data-blitz-mode={
-                  blitzPlan.unreviewedCount > 0 ? "start" : "replay"
+                  blitzPlan.unreviewedCount > 0 ? "start" : "complete"
                 }
                 onClick={() =>
                   onQuickBrief(blitzPlan.startTicker, blitzPlan.queue)
@@ -3051,40 +3061,36 @@ export function CommuteBriefPanel({
                 title={
                   blitzPlan.unreviewedCount > 0
                     ? `Launch 60s Blitz on ${blitzPlan.startTicker} (${blitzPlan.unreviewedCount} of ${blitzPlan.totalCount} left — press R to mark reviewed & advance)`
-                    : `Replay all ${blitzPlan.totalCount} Blitz setups starting on ${blitzPlan.startTicker}`
+                    : `All ${blitzPlan.totalCount} setups reviewed today — click to replay starting on ${blitzPlan.startTicker}`
                 }
                 className={cn(
                   "inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                   blitzPlan.unreviewedCount > 0
                     ? "al-gold-gradient"
-                    : "al-chip-btn text-[var(--al-on-surface)]",
+                    : "al-chip-btn",
                 )}
                 style={
                   blitzPlan.unreviewedCount === 0
                     ? {
                         borderColor:
-                          "color-mix(in srgb, var(--al-gold) 50%, var(--al-outline))",
+                          "color-mix(in srgb, var(--al-green-bold) 36%, var(--al-gold) 28%)",
                         backgroundColor:
-                          "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-card))",
-                        color: "var(--al-on-surface)",
+                          "color-mix(in srgb, var(--al-green-bg) 78%, var(--al-surface-card))",
+                        color: "var(--al-green-fg)",
                       }
                     : undefined
                 }
               >
-                <Zap
-                  className="size-3.5 shrink-0"
-                  style={
-                    blitzPlan.unreviewedCount === 0
-                      ? { color: "var(--al-gold)" }
-                      : undefined
-                  }
-                  aria-hidden="true"
-                />
-                <span>
-                  {blitzPlan.unreviewedCount > 0
-                    ? `Start 60s Blitz (${blitzPlan.unreviewedCount} left)`
-                    : `Replay 60s Blitz (${blitzPlan.totalCount})`}
-                </span>
+                {blitzPlan.unreviewedCount > 0 ? (
+                  <>
+                    <Zap className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{`Start 60s Blitz (${blitzPlan.unreviewedCount} left)`}</span>
+                  </>
+                ) : (
+                  <span>
+                    {`✓ Blitz Complete (${blitzPlan.totalCount}/${blitzPlan.totalCount}) · Replay`}
+                  </span>
+                )}
               </button>
             ) : null}
 
