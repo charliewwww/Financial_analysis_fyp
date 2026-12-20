@@ -393,13 +393,43 @@ def _source_bucket(src: SignalSourceSchema) -> str:
     return "market_news"
 
 
+def _parse_created_at_epoch(value: Any) -> float:
+    """Parse an ISO timestamp or datetime into UTC epoch seconds for deterministic recency ordering."""
+    if value is None:
+        return 0.0
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return 0.0
+        cand = raw.replace("Z", "+00:00")
+        if "T" not in cand and " " in cand:
+            cand = cand.replace(" ", "T", 1)
+        try:
+            dt = datetime.fromisoformat(cand)
+        except ValueError:
+            return 0.0
+    else:
+        return 0.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _card_recency_key(card: SignalCardSchema, idx: int = 0) -> tuple[float, int, int]:
+    """Newest-first ordering key: (created_at_epoch DESC, card.id DESC, input index ASC)."""
+    return (_parse_created_at_epoch(card.created_at), int(card.id or 0), -idx)
+
+
 def _card_snapshot_row(
     card: SignalCardSchema,
     attr: Literal["price_snapshot", "technical_snapshot"],
     ticker: str,
 ) -> tuple[dict[str, Any] | None, bool]:
-    """Return (row, exact_ticker_match) for a single card's snapshot list."""
+    """Return (row, target_ticker_match) for a single card's snapshot list."""
     target = ticker.strip().upper()
+    card_matches_target = (card.ticker or "").strip().upper() == target
     rows = getattr(card, attr, None) or []
     untagged: dict[str, Any] | None = None
     first_any: dict[str, Any] | None = None
@@ -414,7 +444,7 @@ def _card_snapshot_row(
         if first_any is None:
             first_any = row
     if untagged is not None:
-        return untagged, False
+        return untagged, card_matches_target
     if first_any is not None:
         return first_any, False
     return None, False
@@ -436,13 +466,34 @@ def _snapshot_spot(
     return None
 
 
+def _snapshot_tech_indicator_count(tech_row: dict[str, Any] | None) -> int:
+    """Count populated core technical indicators (SMA20, SMA50, Support, Resistance, RSI14)."""
+    t = tech_row or {}
+    count = 0
+    for keys in (
+        ("sma_20", "sma20"),
+        ("sma_50", "sma50"),
+        ("support_level", "support"),
+        ("resistance_level", "resistance"),
+    ):
+        if any((_as_float(t.get(k)) or 0.0) > 0.0 for k in keys):
+            count += 1
+    rsi = _as_float(t.get("rsi_14"))
+    if rsi is None:
+        rsi = _as_float(t.get("rsi"))
+    if rsi is None:
+        rsi = _as_float(t.get("rsi14"))
+    if rsi is not None and 0.0 <= rsi <= 100.0:
+        count += 1
+    return count
+
+
 def _snapshot_completeness_score(
     price_row: dict[str, Any] | None,
     tech_row: dict[str, Any] | None,
 ) -> int:
     """Score combined price + technical snapshot completeness across the 8 core fields."""
     p = price_row or {}
-    t = tech_row or {}
     score = 0
     if _snapshot_spot(price_row, tech_row) is not None:
         score += 1
@@ -452,22 +503,45 @@ def _snapshot_completeness_score(
     mcap = _as_float(p.get("market_cap"))
     if mcap is not None and mcap > 0:
         score += 1
-    for keys in (
-        ("sma_20", "sma20"),
-        ("sma_50", "sma50"),
-        ("support_level", "support"),
-        ("resistance_level", "resistance"),
-    ):
-        if any((_as_float(t.get(k)) or 0.0) > 0.0 for k in keys):
-            score += 1
-    rsi = _as_float(t.get("rsi_14"))
-    if rsi is None:
-        rsi = _as_float(t.get("rsi"))
-    if rsi is None:
-        rsi = _as_float(t.get("rsi14"))
-    if rsi is not None and 0.0 <= rsi <= 100.0:
-        score += 1
+    score += _snapshot_tech_indicator_count(tech_row)
     return score
+
+
+_PRICE_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("price", "current_price"),
+)
+_TECH_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("current_price", "price"),
+    ("sma_20", "sma20"),
+    ("sma_50", "sma50"),
+    ("support_level", "support"),
+    ("resistance_level", "resistance"),
+    ("rsi_14", "rsi", "rsi14"),
+)
+
+
+def _merge_missing_snapshot_fields(
+    target: dict[str, Any],
+    donor: dict[str, Any] | None,
+    alias_groups: tuple[tuple[str, ...], ...],
+) -> None:
+    """Fill only genuinely missing keys (respecting field aliases) from a coherent donor."""
+    if not donor:
+        return
+    alias_map: dict[str, tuple[str, ...]] = {}
+    for group in alias_groups:
+        for key in group:
+            alias_map[key] = group
+    for k, v in donor.items():
+        if v is None or v == "":
+            continue
+        group = alias_map.get(k, (k,))
+        if any(
+            ak in target and target[ak] is not None and target[ak] != ""
+            for ak in group
+        ):
+            continue
+        target[k] = v
 
 
 def _extract_coherent_snapshots(
@@ -475,21 +549,33 @@ def _extract_coherent_snapshots(
     ticker: str,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """
-    Pick the richest complete coherent (price_row, tech_row) pair across Stage-1 cards.
+    Pick the newest valid coherent (price_row, tech_row) pair across Stage-1 cards.
 
-    Scores each card on combined price + technical completeness (price/current_price,
-    pe_ratio, market_cap, sma_20, sma_50, support_level, resistance_level, rsi_14) so
-    Spot, SMAs, Support, Resistance, and P/E always originate from one coherent market
-    snapshot, then fills any remaining missing keys from the next-richest coherent card(s).
+    Precedence rules:
+      1. Exact/untagged match for ``ticker`` beats mismatched-ticker rows.
+      2. A valid coherent price+technical pair (positive spot AND >= 1 valid technical
+         indicator) beats degraded spot-only rows with null technicals.
+      3. Among valid coherent cards (or when no card has technicals), the **newest**
+         card strictly wins by ``(created_at DESC, id DESC)`` so live cross-run updates
+         always supersede older seeded/higher-conviction snapshots.
+      4. Missing auxiliary keys (e.g. ``pe_ratio`` or ``market_cap``) are filled only
+         from coherent same-regime donors whose spot is within ±15% of the anchor spot.
     """
     candidates: list[
-        tuple[tuple[int, int, int, int, int, int], dict[str, Any] | None, dict[str, Any] | None]
+        tuple[
+            tuple[int, int, int, tuple[float, int, int], int, int, int, int],
+            dict[str, Any] | None,
+            dict[str, Any] | None,
+        ]
     ] = []
     for idx, card in enumerate(cards):
         p_row, p_exact = _card_snapshot_row(card, "price_snapshot", ticker)
         t_row, t_exact = _card_snapshot_row(card, "technical_snapshot", ticker)
         if p_row is None and t_row is None:
             continue
+        has_spot = int(_snapshot_spot(p_row, t_row) is not None)
+        tech_count = _snapshot_tech_indicator_count(t_row)
+        has_coherent_pair = int(has_spot and tech_count >= 1)
         completeness = _snapshot_completeness_score(p_row, t_row)
         any_exact = int(p_exact or t_exact)
         exact_matches = int(p_exact) + int(t_exact)
@@ -498,7 +584,17 @@ def _extract_coherent_snapshots(
             sum(1 for v in (p_row or {}).values() if v is not None and v != "")
             + sum(1 for v in (t_row or {}).values() if v is not None and v != "")
         )
-        rank = (any_exact, completeness, has_both, exact_matches, non_empty_fields, -idx)
+        recency = _card_recency_key(card, idx)
+        rank = (
+            any_exact,
+            has_coherent_pair,
+            has_spot,
+            recency,
+            completeness,
+            has_both,
+            exact_matches,
+            non_empty_fields,
+        )
         candidates.append((rank, p_row, t_row))
 
     if not candidates:
@@ -519,14 +615,8 @@ def _extract_coherent_snapshots(
             and abs(donor_spot - anchor_spot) / anchor_spot > 0.15
         ):
             continue
-        if donor_price:
-            for k, v in donor_price.items():
-                if v is not None and v != "" and (k not in merged_price or merged_price[k] is None or merged_price[k] == ""):
-                    merged_price[k] = v
-        if donor_tech:
-            for k, v in donor_tech.items():
-                if v is not None and v != "" and (k not in merged_tech or merged_tech[k] is None or merged_tech[k] == ""):
-                    merged_tech[k] = v
+        _merge_missing_snapshot_fields(merged_price, donor_price, _PRICE_ALIAS_GROUPS)
+        _merge_missing_snapshot_fields(merged_tech, donor_tech, _TECH_ALIAS_GROUPS)
         if anchor_spot is None:
             anchor_spot = _snapshot_spot(merged_price or None, merged_tech or None)
 
@@ -545,11 +635,20 @@ def _extract_snapshot_row(
 def _extract_invalidation_level(
     cards: list[SignalCardSchema],
     spot: float | None,
+    ticker: str | None = None,
 ) -> float | None:
     if spot is None or spot <= 0:
         return None
     candidates: list[float] = []
     for card in cards:
+        # Ignore dollar stops authored under a stale/divergent price regime (>15% from spot)
+        target_ticker = (ticker or card.ticker or "").strip().upper()
+        if target_ticker:
+            p_row, _ = _card_snapshot_row(card, "price_snapshot", target_ticker)
+            t_row, _ = _card_snapshot_row(card, "technical_snapshot", target_ticker)
+            card_spot = _snapshot_spot(p_row, t_row)
+            if card_spot is not None and abs(card_spot - spot) / spot > 0.15:
+                continue
         texts = [
             card.key_risk,
             str((card.horizons or {}).get("short", {}).get("invalidated_if") or ""),
@@ -658,12 +757,14 @@ def _build_audit_claims(
     prefix = _currency_prefix(ticker, price_row)
     filing_src = "HKEX Filing / Market Fundamentals" if is_hk else "SEC 10-Q / Market Fundamentals"
 
-    spot = _as_float((price_row or {}).get("price")) or _as_float((tech_row or {}).get("current_price")) or _as_float((tech_row or {}).get("price"))
-    sma_50 = _as_float((tech_row or {}).get("sma_50"))
-    sma_20 = _as_float((tech_row or {}).get("sma_20"))
+    spot = _snapshot_spot(price_row, tech_row)
+    sma_50 = _as_float((tech_row or {}).get("sma_50")) or _as_float((tech_row or {}).get("sma50"))
+    sma_20 = _as_float((tech_row or {}).get("sma_20")) or _as_float((tech_row or {}).get("sma20"))
     rsi = _as_float((tech_row or {}).get("rsi_14"))
     if rsi is None:
         rsi = _as_float((tech_row or {}).get("rsi"))
+    if rsi is None:
+        rsi = _as_float((tech_row or {}).get("rsi14"))
     pe_ratio = _as_float((price_row or {}).get("pe_ratio"))
     support = _as_float((tech_row or {}).get("support_level")) or _as_float((tech_row or {}).get("support"))
     resistance = _as_float((tech_row or {}).get("resistance_level")) or _as_float((tech_row or {}).get("resistance"))
@@ -949,6 +1050,50 @@ def _build_evidence_math(
     return dimensions, evidence_score_pct
 
 
+def _select_bull_invalidation_level(
+    spot: float,
+    *,
+    sma_20: float | None,
+    sma_50: float | None,
+    support: float | None,
+) -> float:
+    """Select a Bull invalidation anchor strictly below ``spot``."""
+    spot_r = round(spot, 2)
+    for candidate in (sma_20, sma_50, support):
+        if candidate is not None and 0.0 < candidate < spot and round(candidate, 2) < spot_r:
+            return round(candidate, 2)
+    return round(spot * 0.96, 2)
+
+
+def _select_base_invalidation_level(
+    spot: float,
+    *,
+    support: float | None,
+    sma_20: float | None,
+) -> float:
+    """Select a Base invalidation anchor strictly below ``spot``."""
+    spot_r = round(spot, 2)
+    for candidate in (support, sma_20):
+        if candidate is not None and 0.0 < candidate < spot and round(candidate, 2) < spot_r:
+            return round(candidate, 2)
+    return round(spot * 0.92, 2)
+
+
+def _select_bear_invalidation_level(
+    spot: float,
+    *,
+    resistance: float | None,
+    sma_50: float | None,
+    sma_20: float | None,
+) -> float:
+    """Select a Bear invalidation (upside reclaim) anchor strictly above ``spot``."""
+    spot_r = round(spot, 2)
+    for candidate in (resistance, sma_50, sma_20):
+        if candidate is not None and candidate > spot and round(candidate, 2) > spot_r:
+            return round(candidate, 2)
+    return round(spot * 1.05, 2)
+
+
 def _build_scenarios(
     ticker: str,
     consensus_signal: str,
@@ -958,13 +1103,14 @@ def _build_scenarios(
     price_row: dict[str, Any] | None,
     tech_row: dict[str, Any] | None,
 ) -> list[DossierScenario]:
-    """Build deterministic Bull / Base / Bear scenarios strictly anchored to real levels."""
+    """Build deterministic Bull / Base / Bear scenarios with strict directional price coherence."""
     prefix = _currency_prefix(ticker, price_row)
-    spot = _as_float((price_row or {}).get("price")) or _as_float((tech_row or {}).get("current_price")) or _as_float((tech_row or {}).get("price"))
-    sma_50 = _as_float((tech_row or {}).get("sma_50"))
+    spot = _snapshot_spot(price_row, tech_row)
+    sma_20 = _as_float((tech_row or {}).get("sma_20")) or _as_float((tech_row or {}).get("sma20"))
+    sma_50 = _as_float((tech_row or {}).get("sma_50")) or _as_float((tech_row or {}).get("sma50"))
     support = _as_float((tech_row or {}).get("support_level")) or _as_float((tech_row or {}).get("support"))
     resistance = _as_float((tech_row or {}).get("resistance_level")) or _as_float((tech_row or {}).get("resistance"))
-    invalidation = _extract_invalidation_level(all_cards, spot)
+    invalidation = _extract_invalidation_level(all_cards, spot, ticker=ticker)
 
     bull_count = sum(1 for c in all_cards if c.signal == "BULLISH")
     bear_count = sum(1 for c in all_cards if c.signal == "BEARISH")
@@ -983,50 +1129,113 @@ def _build_scenarios(
     bull_catalyst = _strip_end_punct(supply_card.key_catalyst or supply_card.one_line)
     base_driver = _strip_end_punct(value_card.one_line or momentum_card.one_line)
     bear_trigger = _strip_end_punct(risk_card.one_line or risk_card.key_catalyst)
-    bear_invalidation = _strip_end_punct(momentum_card.key_risk or supply_card.key_risk)
 
     bull_target: float | None = None
     base_target: float | None = None
     bear_target: float | None = None
 
+    bull_inv_level: float | None = None
+    base_inv_level: float | None = None
+    bear_inv_level: float | None = None
+
     if spot is not None and spot > 0:
-        # Anchor Base near resistance (if bullish) or support/SMA50 (if bearish) or midpoint (if neutral/mixed)
+        bull_inv_level = _select_bull_invalidation_level(
+            spot, sma_20=sma_20, sma_50=sma_50, support=support
+        )
+        base_inv_level = _select_base_invalidation_level(
+            spot, support=support, sma_20=sma_20
+        )
+        bear_inv_level = _select_bear_invalidation_level(
+            spot, resistance=resistance, sma_50=sma_50, sma_20=sma_20
+        )
+
+        # Anchor Base near resistance (if bullish) or support/SMA floor (if bearish) or moderate drift (if neutral/mixed)
         if consensus_signal == "BULLISH":
-            base_anchor = resistance if (resistance and resistance > spot) else (verdict.target_price if verdict and verdict.target_price and verdict.target_price > spot else spot * 1.055)
+            verdict_target_ok = (
+                verdict is not None
+                and verdict.target_price is not None
+                and spot < verdict.target_price <= spot * 1.50
+            )
+            base_anchor = (
+                resistance
+                if (resistance is not None and resistance > spot)
+                else (verdict.target_price if verdict_target_ok and verdict is not None and verdict.target_price is not None else spot * 1.055)
+            )
             base_target = round(base_anchor, 2)
             bull_target = round(max(base_target * 1.075, spot * 1.135), 2)
         elif consensus_signal == "BEARISH":
-            base_anchor = support if (support and support < spot) else (sma_50 if (sma_50 and sma_50 < spot) else spot * 0.965)
+            base_anchor = (
+                support
+                if (support is not None and 0 < support < spot)
+                else (
+                    sma_50
+                    if (sma_50 is not None and 0 < sma_50 < spot)
+                    else (
+                        sma_20
+                        if (sma_20 is not None and 0 < sma_20 < spot)
+                        else spot * 0.965
+                    )
+                )
+            )
             base_target = round(base_anchor, 2)
-            bull_target = round(max(resistance or spot * 1.06, spot * 1.08), 2)
+            bull_target = round(max(bear_inv_level, spot * 1.08), 2)
         else:
-            if resistance and support and resistance > spot > support:
+            if resistance is not None and support is not None and resistance > spot > support > 0:
                 base_target = round(spot * 1.025, 2)
             else:
                 base_target = round(spot * 1.02, 2)
-            bull_target = round(max(resistance or spot * 1.08, spot * 1.10), 2)
+            bull_target = round(max(bear_inv_level, spot * 1.10), 2)
 
-        # Anchor Bear strictly to invalidation / support / SMA50 floor below spot
-        floor_candidates = [x for x in (invalidation, support, sma_50) if x is not None and x < spot]
+        # Anchor Bear strictly to invalidation / support / moving-average floor below spot
+        floor_candidates = [
+            x for x in (invalidation, support, sma_50, sma_20) if x is not None and 0 < x < spot
+        ]
         if floor_candidates:
             anchor_floor = min(floor_candidates)
             bear_target = round(min(anchor_floor * 0.965, base_target * 0.92, spot * 0.91), 2)
         else:
             bear_target = round(min(base_target * 0.90, spot * 0.89), 2)
 
-        # Guarantee strict monotonicity Bull > Base > Bear
+        # Guarantee strict directional & monotonicity invariants:
+        # bull_target > spot, bear_target < spot, and bull_target > base_target > bear_target
+        if bull_target <= spot:
+            bull_target = round(spot * 1.08, 2)
         if bull_target <= base_target:
-            bull_target = round(base_target * 1.08, 2)
+            bull_target = round(max(base_target * 1.08, spot * 1.08), 2)
+        if bear_target >= spot:
+            bear_target = round(spot * 0.90, 2)
         if bear_target >= base_target:
-            bear_target = round(base_target * 0.90, 2)
+            bear_target = round(min(base_target * 0.90, spot * 0.90), 2)
 
     def _ret(target: float | None) -> float | None:
         if target is None or spot is None or spot <= 0:
             return None
         return round(((target - spot) / spot) * 100.0, 2)
 
-    res_str = _fmt_price(resistance, prefix) if resistance else "overhead range highs"
-    sup_str = _fmt_price(support or invalidation or sma_50, prefix) if (support or invalidation or sma_50) else "primary moving-average support"
+    res_str = (
+        _fmt_price(bear_inv_level, prefix)
+        if bear_inv_level is not None
+        else (_fmt_price(resistance, prefix) if resistance else "overhead range highs")
+    )
+    sup_str = (
+        _fmt_price(base_inv_level, prefix)
+        if base_inv_level is not None
+        else (
+            _fmt_price(support or invalidation or sma_20 or sma_50, prefix)
+            if (support or invalidation or sma_20 or sma_50)
+            else "primary moving-average support"
+        )
+    )
+    bull_inv_str = (
+        _fmt_price(bull_inv_level, prefix)
+        if bull_inv_level is not None
+        else "primary trend support"
+    )
+    bear_inv_text = (
+        f"Decisive reclaim above {_fmt_price(bear_inv_level, prefix)} invalidates downside breakdown"
+        if bear_inv_level is not None
+        else f"Decisive reclaim above {res_str} invalidates downside breakdown"
+    )
 
     return [
         DossierScenario(
@@ -1042,7 +1251,7 @@ def _build_scenarios(
             ),
             invalidation=_normalize_prose_punctuation(
                 _ensure_sentence(
-                    f"Failed breakout back below {_fmt_price(sma_50 or spot, prefix)} or stalling order visibility"
+                    f"Failed breakout back below {bull_inv_str} or stalling order visibility"
                 )
             ),
         ),
@@ -1075,9 +1284,7 @@ def _build_scenarios(
                 )
             ),
             invalidation=_normalize_prose_punctuation(
-                _ensure_sentence(
-                    bear_invalidation or f"High-volume reclaim above resistance ({res_str})"
-                )
+                _ensure_sentence(bear_inv_text)
             ),
         ),
     ]
@@ -1434,22 +1641,20 @@ def _build_deterministic_sections(
     bench = "^HSI" if is_hk else "SPY"
     filing_label = "HKEX Filing" if is_hk else "SEC 10-Q"
 
-    spot = (
-        _as_float((price_row or {}).get("price"))
-        or _as_float((tech_row or {}).get("current_price"))
-        or _as_float((tech_row or {}).get("price"))
-    )
+    spot = _snapshot_spot(price_row, tech_row)
     pe_ratio = _as_float((price_row or {}).get("pe_ratio"))
     market_cap = _as_float((price_row or {}).get("market_cap"))
     chg_1w = _as_float((price_row or {}).get("change_1w_pct"))
-    sma_20 = _as_float((tech_row or {}).get("sma_20"))
-    sma_50 = _as_float((tech_row or {}).get("sma_50"))
+    sma_20 = _as_float((tech_row or {}).get("sma_20")) or _as_float((tech_row or {}).get("sma20"))
+    sma_50 = _as_float((tech_row or {}).get("sma_50")) or _as_float((tech_row or {}).get("sma50"))
     support = _as_float((tech_row or {}).get("support_level")) or _as_float((tech_row or {}).get("support"))
     resistance = _as_float((tech_row or {}).get("resistance_level")) or _as_float((tech_row or {}).get("resistance"))
     rsi = _as_float((tech_row or {}).get("rsi_14"))
     if rsi is None:
         rsi = _as_float((tech_row or {}).get("rsi"))
-    invalidation = _extract_invalidation_level(cards, spot)
+    if rsi is None:
+        rsi = _as_float((tech_row or {}).get("rsi14"))
+    invalidation = _extract_invalidation_level(cards, spot, ticker=ticker)
 
     # Citation helpers guaranteed to point to real 1-based entries in `sources`
     def _cite_id(bucket: str) -> int | None:
@@ -1530,7 +1735,23 @@ def _build_deterministic_sections(
     total_dims_earned = round(sum(d.earned for d in evidence_math), 2)
 
     bull_sc, base_sc, bear_sc = scenarios[0], scenarios[1], scenarios[2]
-    stop_ref = invalidation or support or sma_50
+    if spot is not None and spot > 0:
+        if invalidation is not None and 0 < invalidation < spot:
+            stop_ref: float | None = invalidation
+        elif support is not None and 0 < support < spot:
+            stop_ref = support
+        elif sma_20 is not None and 0 < sma_20 < spot:
+            stop_ref = sma_20
+        elif sma_50 is not None and 0 < sma_50 < spot:
+            stop_ref = sma_50
+        else:
+            stop_ref = round(spot * 0.92, 2)
+        overhead_ref: float | None = _select_bear_invalidation_level(
+            spot, resistance=resistance, sma_50=sma_50, sma_20=sma_20
+        )
+    else:
+        stop_ref = invalidation or support or sma_20 or sma_50
+        overhead_ref = resistance
     stop_dn_pct = _pct_vs_spot(stop_ref)
 
     up_pct: float | None = None
@@ -1666,7 +1887,7 @@ def _build_deterministic_sections(
     memory_quote = (
         _strip_end_punct(memory_sources[0][1].quote or memory_sources[0][1].summary)
         if memory_sources
-        else f"Zero-lookahead discipline enforces explicit stop levels anchored to the 50-day SMA ({_fmt_price(sma_50, prefix)})"
+        else f"Zero-lookahead discipline enforces explicit stop levels anchored to {_fmt_price(stop_ref, prefix)}"
     )
 
     # ── SECTION 1: Executive Summary & Investment Thesis ──────────
@@ -2240,7 +2461,7 @@ def _build_deterministic_sections(
         DossierBulletItem(
             lead="Upgrade Rule (Bull Path)",
             detail=_ensure_sentence(
-                f"Press sizing on confirmed close above {_fmt_price(resistance, prefix)} paired with upward EPS revisions"
+                f"Press sizing on confirmed close above {_fmt_price(overhead_ref, prefix)} paired with upward EPS revisions"
             ),
             citation_ids=_cite_ids("filing", "market_news"),
             tone="bull",
@@ -2351,13 +2572,21 @@ def _build_deterministic_sections(
                     "20-Day SMA",
                     _fmt_price(sma_20, prefix),
                     _fmt_pct(_pct_vs_spot(sma_20)),
-                    "Tactical pullback shelf & momentum support",
+                    (
+                        "Tactical pullback shelf & momentum support"
+                        if (spot is None or sma_20 is None or sma_20 <= spot)
+                        else "Near-term overhead moving-average cap"
+                    ),
                 ],
                 [
                     "50-Day SMA",
                     _fmt_price(sma_50, prefix),
                     _fmt_pct(_pct_vs_spot(sma_50)),
-                    "Intermediate institutional trend anchor",
+                    (
+                        "Intermediate institutional trend anchor"
+                        if (spot is None or sma_50 is None or sma_50 <= spot)
+                        else "Overhead intermediate trend resistance"
+                    ),
                 ],
                 [
                     "Structural Support",
@@ -2375,20 +2604,29 @@ def _build_deterministic_sections(
         )
     ]
 
+    if spot is not None and sma_50 is not None and spot < sma_50:
+        pullback_low = support if (support is not None and 0 < support < spot) else stop_ref
+        pullback_high = sma_20 if (sma_20 is not None and 0 < sma_20 < spot) else spot
+        pullback_detail = (
+            f"Pullback support band sits between {_fmt_price(pullback_low, prefix)} and {_fmt_price(pullback_high, prefix)} while overhead 50d SMA ({_fmt_price(sma_50, prefix)}) caps rebounds"
+        )
+    else:
+        pullback_detail = (
+            f"Accumulation band sits between {_fmt_price(sma_20, prefix)} and {_fmt_price(sma_50, prefix)} while RSI stays below 70"
+        )
+
     s5_bullets = [
         DossierBulletItem(
             lead="Entry Zone",
             detail=_ensure_sentence(
-                f"Stage entries near 20d SMA ({_fmt_price(sma_20, prefix)}) or confirmed volume breakout above {_fmt_price(resistance, prefix)}"
+                f"Stage entries near 20d SMA ({_fmt_price(sma_20, prefix)}) or confirmed volume breakout above {_fmt_price(overhead_ref, prefix)}"
             ),
             citation_ids=_cite_ids("market_news"),
             tone="bull",
         ),
         DossierBulletItem(
             lead="Pullback Zone",
-            detail=_ensure_sentence(
-                f"Accumulation band sits between {_fmt_price(sma_20, prefix)} and {_fmt_price(sma_50, prefix)} while RSI stays below 70"
-            ),
+            detail=_ensure_sentence(pullback_detail),
             citation_ids=_cite_ids("market_news"),
             tone="neutral",
         ),
@@ -2448,10 +2686,26 @@ def _build_deterministic_sections(
         ),
     ]
 
+    if spot is not None and sma_50 is not None and 0 < sma_50 < spot:
+        tech_breach_label = "20d/50d SMA"
+        level_breach_label = "50d SMA"
+        tech_breach_level: float | None = sma_50
+    elif spot is not None and sma_20 is not None and 0 < sma_20 < spot:
+        tech_breach_label = "20d SMA"
+        level_breach_label = "20d SMA"
+        tech_breach_level = sma_20
+    else:
+        tech_breach_label = "structural support"
+        level_breach_label = "structural support"
+        tech_breach_level = stop_ref
+
     failure_rows = [
         [
             "Technical Breakdown",
-            _with_cite(f"High-volume close below 20d/50d SMA ({_fmt_price(sma_50, prefix)})", "market_news"),
+            _with_cite(
+                f"High-volume close below {tech_breach_label} ({_fmt_price(tech_breach_level, prefix)})",
+                "market_news",
+            ),
             _concise(mom_risk or f"Weekly close below {_fmt_price(stop_ref, prefix)}", 16),
             "Momentum Desk",
         ],
@@ -2513,7 +2767,7 @@ def _build_deterministic_sections(
         DossierBulletItem(
             lead="Level Breach Protocol",
             detail=_ensure_sentence(
-                f"Review sizing immediately if daily closes breach 50d SMA ({_fmt_price(sma_50, prefix)}) or stop ({_fmt_price(stop_ref, prefix)})"
+                f"Review sizing immediately if daily closes breach {level_breach_label} ({_fmt_price(tech_breach_level, prefix)}) or stop ({_fmt_price(stop_ref, prefix)})"
             ),
             citation_ids=_cite_ids("market_news"),
             tone="bear",
@@ -2787,9 +3041,16 @@ async def generate_ticker_dossier(
     if not list_cards:
         return None
 
+    # Enforce strict newest-first order by (created_at, id) descending before per-agent deduplication
+    ordered_stubs = sorted(
+        enumerate(list_cards),
+        key=lambda pair: _card_recency_key(pair[1], pair[0]),
+        reverse=True,
+    )
+
     # Deduplicate to latest card per specialist agent
     latest_stub_by_agent: dict[Any, SignalCardSchema] = {}
-    for card in list_cards:
+    for _, card in ordered_stubs:
         key = card.agent_id if card.agent_id is not None else f"_legacy_{card.id}"
         if key not in latest_stub_by_agent:
             latest_stub_by_agent[key] = card

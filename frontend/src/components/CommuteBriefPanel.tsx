@@ -51,7 +51,7 @@ export const COMMUTE_ROUTINE_STORAGE_KEY = "marketpulse-commute-routine";
 const COMMUTE_ROUTINE_EVENT = "marketpulse-commute-routine-change";
 
 export type TriageBucket = "action" | "watch" | "ignore";
-export type TriageFilter = "all" | TriageBucket;
+export type TriageFilter = "all" | TriageBucket | "gaps";
 export type CommuteMarketScope = "active" | "combined";
 
 export interface CommuteRoutineState {
@@ -208,6 +208,12 @@ const TRIAGE_META: Record<
       "Nothing in Safe to Ignore — every covered stock currently shows an active signal or split debate.",
   },
 };
+
+const GAPS_FILTER_META = {
+  label: "Gaps (≥3%)",
+  hint: "Large ≥3.0% single-session move — verify entry & stop levels before market open",
+  emptyCopy: "No ≥3.0% gap movers in this scope right now.",
+} as const;
 
 const BUCKET_ORDER: Record<TriageBucket, number> = {
   action: 0,
@@ -676,6 +682,41 @@ export function formatCommuteDigestText(
     );
   }
 
+  const formatRowLine = (row: CommuteBriefRow): string => {
+    const namePart = row.displayName ? ` (${row.displayName})` : "";
+    const marketTag =
+      options.scope === "active"
+        ? ""
+        : row.market === "hk"
+          ? " [HK]"
+          : " [US]";
+    const moveView = buildCommuteMove1dView(
+      quoteLookup.get(row.ticker)?.change1dPct,
+    );
+    const movePart = moveView ? ` · ${moveView.exportText}` : "";
+    const split = `${row.bullish}B/${row.neutral}H/${row.bearish}S`;
+    const evid =
+      row.avgEvidencePct != null ? `${row.avgEvidencePct}% evid.` : "—";
+    return `- ${row.ticker}${namePart}${marketTag}${movePart} · ${row.consensusSignal} · ${split} · ${evid} — ${row.bottomLine}`;
+  };
+
+  if (options.activeFilter === "gaps") {
+    const gapRows =
+      quoteLookup.size > 0
+        ? rows.filter(
+            (row) =>
+              buildCommuteMove1dView(quoteLookup.get(row.ticker)?.change1dPct)
+                ?.isGap === true,
+          )
+        : rows;
+    const body =
+      gapRows.length > 0 ? gapRows.map((row) => formatRowLine(row)) : ["- None"];
+    const section = [`${GAPS_FILTER_META.label} (${gapRows.length})`, ...body].join(
+      "\n",
+    );
+    return `${headerLines.join("\n")}\n\n${section}`;
+  }
+
   const bucketsToRender: TriageBucket[] =
     options.activeFilter === "all"
       ? ["action", "watch", "ignore"]
@@ -686,23 +727,7 @@ export function formatCommuteDigestText(
     const label = TRIAGE_META[bucket].label;
     const body =
       bucketRows.length > 0
-        ? bucketRows.map((row) => {
-            const namePart = row.displayName ? ` (${row.displayName})` : "";
-            const marketTag =
-              options.scope === "active"
-                ? ""
-                : row.market === "hk"
-                  ? " [HK]"
-                  : " [US]";
-            const moveView = buildCommuteMove1dView(
-              quoteLookup.get(row.ticker)?.change1dPct,
-            );
-            const movePart = moveView ? ` · ${moveView.exportText}` : "";
-            const split = `${row.bullish}B/${row.neutral}H/${row.bearish}S`;
-            const evid =
-              row.avgEvidencePct != null ? `${row.avgEvidencePct}% evid.` : "—";
-            return `- ${row.ticker}${namePart}${marketTag}${movePart} · ${row.consensusSignal} · ${split} · ${evid} — ${row.bottomLine}`;
-          })
+        ? bucketRows.map((row) => formatRowLine(row))
         : ["- None"];
     return [`${label} (${bucketRows.length})`, ...body].join("\n");
   });
@@ -2511,13 +2536,30 @@ export function CommuteBriefPanel({
     return { all: rows.length, action, watch, ignore };
   }, [rows]);
 
-  const visibleRows = useMemo(
-    () =>
-      activeFilter === "all"
-        ? rows
-        : rows.filter((row) => row.bucket === activeFilter),
-    [rows, activeFilter],
-  );
+  const gapCount = useMemo(() => {
+    let count = 0;
+    for (const row of rows) {
+      if (
+        buildCommuteMove1dView(scopedQuotesMap.get(row.ticker)?.change1dPct)
+          ?.isGap === true
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [rows, scopedQuotesMap]);
+
+  const visibleRows = useMemo(() => {
+    if (activeFilter === "all") return rows;
+    if (activeFilter === "gaps") {
+      return rows.filter(
+        (row) =>
+          buildCommuteMove1dView(scopedQuotesMap.get(row.ticker)?.change1dPct)
+            ?.isGap === true,
+      );
+    }
+    return rows.filter((row) => row.bucket === activeFilter);
+  }, [rows, activeFilter, scopedQuotesMap]);
 
   const visibleTickerQueue = useMemo(
     () => visibleRows.map((row) => row.ticker),
@@ -2578,7 +2620,7 @@ export function CommuteBriefPanel({
   const blitzPlan = useMemo(() => {
     if (rows.length === 0) return null;
     let pool: CommuteBriefRow[];
-    let bucket: TriageBucket;
+    let bucket: TriageBucket | "gaps";
 
     if (activeFilter !== "all") {
       pool = visibleRows;
@@ -2607,7 +2649,8 @@ export function CommuteBriefPanel({
       startTicker: queue[0],
       queue,
       bucket,
-      bucketLabel: TRIAGE_META[bucket].label,
+      bucketLabel:
+        bucket === "gaps" ? GAPS_FILTER_META.label : TRIAGE_META[bucket].label,
       unreviewedCount: unreviewed.length,
       totalCount: pool.length,
     };
@@ -2641,6 +2684,12 @@ export function CommuteBriefPanel({
       : activeMarket === "hk"
         ? "Hong Kong (HKEX)"
         : "US Equities";
+  const printFilterLabel =
+    activeFilter === "all"
+      ? null
+      : activeFilter === "gaps"
+        ? GAPS_FILTER_META.label
+        : TRIAGE_META[activeFilter].label;
 
   function handlePrintSheet() {
     if (typeof window !== "undefined" && typeof window.print === "function") {
@@ -2843,13 +2892,24 @@ export function CommuteBriefPanel({
             {sessions ? ` · ${sessions.hktTime} HKT` : ""}
           </span>
         </div>
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+        <div className="mt-1.5 flex min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
           <span>
             <strong className="font-semibold text-[var(--al-on-surface)]">
               Scope:
             </strong>{" "}
             {printScopeLabel}
           </span>
+          {printFilterLabel ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span data-testid="commute-print-active-filter">
+                <strong className="font-semibold text-[var(--al-on-surface)]">
+                  Filter:
+                </strong>{" "}
+                {printFilterLabel}
+              </span>
+            </>
+          ) : null}
           <span aria-hidden="true">·</span>
           <span>
             <strong className="font-semibold text-[var(--al-on-surface)]">
@@ -2966,11 +3026,11 @@ export function CommuteBriefPanel({
       </div>
 
       {/* 3-Bucket Action Triage Bar */}
-      <div className="flex flex-col gap-2 border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)]/40 px-4 py-3 print:hidden sm:flex-row sm:items-center sm:justify-between sm:px-5">
+      <div className="flex min-w-0 max-w-full flex-col gap-2 border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)]/40 px-4 py-3 print:hidden sm:flex-row sm:items-center sm:justify-between sm:px-5">
         <div
           role="group"
           aria-label="Action triage buckets"
-          className="flex flex-wrap items-center gap-1.5"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
         >
           {triageTabs.map((tab) => {
             const active = activeFilter === tab.id;
@@ -2982,7 +3042,7 @@ export function CommuteBriefPanel({
                 title={tab.title}
                 onClick={() => setActiveFilter(tab.id)}
                 className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
                   active
                     ? "border-[var(--al-gold)]/60 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
                     : "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-outline)] hover:bg-[var(--al-surface-elevated)]/60 hover:text-[var(--al-on-surface)]",
@@ -3002,13 +3062,63 @@ export function CommuteBriefPanel({
               </button>
             );
           })}
+          {gapCount > 0 || activeFilter === "gaps" ? (
+            <button
+              type="button"
+              data-testid="commute-filter-gaps"
+              data-active={activeFilter === "gaps" ? "true" : "false"}
+              aria-pressed={activeFilter === "gaps"}
+              title="Show only stocks with a ≥3.0% single-session move"
+              onClick={() =>
+                setActiveFilter((prev) => (prev === "gaps" ? "all" : "gaps"))
+              }
+              className={cn(
+                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                activeFilter === "gaps"
+                  ? "border-[var(--al-gold)]/60 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
+                  : "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:bg-[var(--al-surface-elevated)]/60 hover:text-[var(--al-on-surface)]",
+              )}
+              style={
+                activeFilter === "gaps"
+                  ? undefined
+                  : {
+                      borderColor:
+                        "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
+                    }
+              }
+            >
+              <Zap
+                className="size-3 shrink-0"
+                style={{
+                  color:
+                    activeFilter === "gaps"
+                      ? "var(--al-gold)"
+                      : "var(--al-amber-bold)",
+                }}
+                aria-hidden="true"
+              />
+              <span>Gaps</span>{" "}
+              <span
+                className={cn(
+                  "font-mono text-[11px] tabular-nums",
+                  activeFilter === "gaps"
+                    ? "text-[var(--al-on-surface)]"
+                    : "text-[var(--al-on-surface-muted)]",
+                )}
+              >
+                ({gapCount})
+              </span>
+            </button>
+          ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
           <p>
             {activeFilter === "all"
               ? `${counts.action} to review · ${counts.watch} watch · ${counts.ignore} safe to ignore`
-              : TRIAGE_META[activeFilter].hint}
+              : activeFilter === "gaps"
+                ? GAPS_FILTER_META.hint
+                : TRIAGE_META[activeFilter].hint}
           </p>
           {reviewedCount > 0 ? (
             <span
@@ -3423,12 +3533,31 @@ export function CommuteBriefPanel({
             </ul>
           </div>
         ) : (
-          <div className="rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/40 px-4 py-5 text-center text-xs leading-5 text-[var(--al-on-surface-muted)]">
-            {activeFilter === "all"
-              ? marketScope === "active" && allRows.length > 0
-                ? `No covered ${marketLabel} signals yet — switch to US + HKEX or refresh your watchlist.`
-                : "No covered signals yet — pick any stock above or refresh your watchlist to build today's 60-second brief."
-              : TRIAGE_META[activeFilter].emptyCopy}
+          <div
+            data-testid="commute-empty-state"
+            className="flex min-w-0 max-w-full flex-col items-center gap-2.5 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/40 px-4 py-5 text-center text-xs leading-5 text-[var(--al-on-surface-muted)]"
+          >
+            <p>
+              {activeFilter === "all"
+                ? marketScope === "active" && allRows.length > 0
+                  ? `No covered ${marketLabel} signals yet — switch to US + HKEX or refresh your watchlist.`
+                  : "No covered signals yet — pick any stock above or refresh your watchlist to build today's 60-second brief."
+                : activeFilter === "gaps"
+                  ? marketScope === "active"
+                    ? `No ≥3.0% gap movers in ${marketLabel} right now.`
+                    : GAPS_FILTER_META.emptyCopy
+                  : TRIAGE_META[activeFilter].emptyCopy}
+            </p>
+            {activeFilter === "gaps" ? (
+              <button
+                type="button"
+                data-testid="commute-gaps-show-all-btn"
+                onClick={() => setActiveFilter("all")}
+                className="al-chip-btn max-w-full cursor-pointer whitespace-nowrap px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              >
+                Show All
+              </button>
+            ) : null}
           </div>
         )}
       </div>

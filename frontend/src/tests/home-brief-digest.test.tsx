@@ -4089,4 +4089,303 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     expect(nvdaPill).toHaveAttribute("data-move-gap", "false");
     expect(nvdaPill).toHaveAttribute("data-move-tone", "green");
   });
+
+  it("renders conditional Gaps (N) quick filter pill, filters rows and Start 60s Blitz queue strictly to ≥±3.0% gappers, updates print masthead, supports Show All reset on empty scope, toggles back to All, and stays hidden with 0 gaps", async () => {
+    const api = await import("@/lib/api");
+    const { CommuteBriefPanel } = await import(
+      "@/components/CommuteBriefPanel"
+    );
+
+    const cards: SignalCard[] = [
+      // NVDA (US, Action): +2.94% -> +2.9% (NOT a gap)
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.88 }),
+      // MSFT (US, Action): +2.96% -> Gap +3.0% (IS a gap)
+      makeCard("MSFT", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("MSFT", 2, "BULLISH", 4, { confidence: 0.84 }),
+      // LLY (US, Watch): -1.4% (NOT a gap)
+      makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("LLY", 2, "BEARISH", 4, { confidence: 0.84 }),
+      // 0700.HK (HKEX, Watch): -3.6% -> Gap -3.6% (IS a gap)
+      makeCard("0700.HK", 1, "BULLISH", 3, { confidence: 0.82 }),
+      makeCard("0700.HK", 2, "BEARISH", 3, { confidence: 0.82 }),
+    ];
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) =>
+      market === "hk"
+        ? {
+            market: { id: "hk", name: "Hong Kong (HKEX)", currency: "HKD" },
+            scanned_at: 1766270000,
+            count: 1,
+            rows: [
+              {
+                ticker: "0700.HK",
+                sectors: ["internet"],
+                price: 388.4,
+                change_1d_pct: -3.6,
+                change_1w_pct: -2.1,
+                volume: 22_000_000,
+                error: null,
+              },
+            ],
+          }
+        : {
+            market: { id: "us", name: "US Equities", currency: "USD" },
+            scanned_at: 1766270000,
+            count: 3,
+            rows: [
+              {
+                ticker: "NVDA",
+                sectors: ["ai"],
+                price: 196.4,
+                change_1d_pct: 2.94,
+                change_1w_pct: 4.1,
+                volume: 42_000_000,
+                error: null,
+              },
+              {
+                ticker: "MSFT",
+                sectors: ["ai"],
+                price: 428.1,
+                change_1d_pct: 2.96,
+                change_1w_pct: 3.1,
+                volume: 19_000_000,
+                error: null,
+              },
+              {
+                ticker: "LLY",
+                sectors: ["pharma"],
+                price: 812.5,
+                change_1d_pct: -1.4,
+                change_1w_pct: -0.9,
+                volume: 3_000_000,
+                error: null,
+              },
+            ],
+          },
+    );
+
+    const onQuickBrief = vi.fn();
+    const view = render(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        onQuickBrief={onQuickBrief}
+      />,
+    );
+
+    // 1. Gaps (2) pill hydrates once quotes resolve (+2.96% -> Gap +3.0% & -3.6% -> Gap -3.6%)
+    const gapsBtn = await screen.findByTestId("commute-filter-gaps");
+    expect(gapsBtn).toHaveTextContent("Gaps (2)");
+    expect(gapsBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("commute-move-1d-MSFT")).toHaveTextContent(
+      "Gap +3.0%",
+    );
+    expect(screen.getByTestId("commute-move-1d-0700.HK")).toHaveTextContent(
+      "Gap -3.6%",
+    );
+    expect(screen.getByTestId("commute-move-1d-NVDA")).toHaveTextContent(
+      "+2.9%",
+    );
+
+    // Default Blitz on All queues Action rows (NVDA, MSFT)
+    const blitzBtn = screen.getByTestId("commute-start-blitz-btn");
+    expect(blitzBtn.getAttribute("title")).toContain("Blitz queue: NVDA, MSFT");
+
+    // 2. Click Gaps (2) -> strictly filters rows & Blitz queue to MSFT and 0700.HK
+    fireEvent.click(gapsBtn);
+    expect(gapsBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("commute-row-MSFT")).toBeInTheDocument();
+    expect(screen.getByTestId("commute-row-0700.HK")).toBeInTheDocument();
+    expect(screen.queryByTestId("commute-row-NVDA")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("commute-row-LLY")).not.toBeInTheDocument();
+
+    expect(blitzBtn).toHaveTextContent("Start 60s Blitz (2 left)");
+    expect(blitzBtn).toHaveAttribute("data-blitz-bucket", "gaps");
+    expect(blitzBtn.getAttribute("title")).toContain(
+      "Blitz queue: MSFT, 0700.HK",
+    );
+    expect(blitzBtn.getAttribute("title")).toContain("Gaps (≥3%)");
+
+    fireEvent.click(blitzBtn);
+    expect(onQuickBrief).toHaveBeenCalledTimes(1);
+    expect(onQuickBrief).toHaveBeenLastCalledWith("MSFT", ["MSFT", "0700.HK"]);
+
+    // Print masthead reflects active Gaps (≥3%) filter
+    const masthead = screen.getByTestId("commute-print-masthead");
+    expect(masthead).toHaveTextContent("Gaps (≥3%)");
+
+    // 3. Clicking Gaps pill again toggles cleanly back to All
+    fireEvent.click(gapsBtn);
+    expect(gapsBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("commute-row-NVDA")).toBeInTheDocument();
+    expect(screen.getByTestId("commute-row-MSFT")).toBeInTheDocument();
+    expect(screen.getByTestId("commute-row-LLY")).toBeInTheDocument();
+    expect(screen.getByTestId("commute-row-0700.HK")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("commute-print-active-filter"),
+    ).not.toBeInTheDocument();
+
+    // Clicking Gaps then All tab also resets cleanly to All
+    fireEvent.click(gapsBtn);
+    expect(screen.queryByTestId("commute-row-NVDA")).not.toBeInTheDocument();
+    const triageGroup = screen.getByRole("group", {
+      name: /action triage buckets/i,
+    });
+    fireEvent.click(within(triageGroup).getByRole("button", { name: /All 4/i }));
+    expect(screen.getByTestId("commute-row-NVDA")).toBeInTheDocument();
+    expect(gapsBtn).toHaveAttribute("aria-pressed", "false");
+
+    view.unmount();
+
+    // 4. Switching scope while activeFilter === "gaps" empties the view -> Show All resets cleanly
+    clearCommuteQuotesCache();
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) =>
+      market === "hk"
+        ? {
+            market: { id: "hk", name: "Hong Kong (HKEX)", currency: "HKD" },
+            scanned_at: 1766270000,
+            count: 1,
+            rows: [
+              {
+                ticker: "0700.HK",
+                sectors: ["internet"],
+                price: 388.4,
+                change_1d_pct: -3.6,
+                change_1w_pct: -2.1,
+                volume: 22_000_000,
+                error: null,
+              },
+            ],
+          }
+        : {
+            market: { id: "us", name: "US Equities", currency: "USD" },
+            scanned_at: 1766270000,
+            count: 3,
+            rows: [
+              {
+                ticker: "NVDA",
+                sectors: ["ai"],
+                price: 196.4,
+                change_1d_pct: 1.8,
+                change_1w_pct: 3.1,
+                volume: 40_000_000,
+                error: null,
+              },
+              {
+                ticker: "MSFT",
+                sectors: ["ai"],
+                price: 428.1,
+                change_1d_pct: 1.1,
+                change_1w_pct: 2.0,
+                volume: 18_000_000,
+                error: null,
+              },
+              {
+                ticker: "LLY",
+                sectors: ["pharma"],
+                price: 812.5,
+                change_1d_pct: -1.4,
+                change_1w_pct: -0.9,
+                volume: 3_000_000,
+                error: null,
+              },
+            ],
+          },
+    );
+
+    const scopeEmptyView = render(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        onQuickBrief={onQuickBrief}
+      />,
+    );
+
+    const hkOnlyGapBtn = await screen.findByTestId("commute-filter-gaps");
+    expect(hkOnlyGapBtn).toHaveTextContent("Gaps (1)");
+    fireEvent.click(hkOnlyGapBtn);
+    expect(screen.getByTestId("commute-row-0700.HK")).toBeInTheDocument();
+
+    // Switch to US Only where 0 gaps exist -> empty state + 1-click Show All button
+    fireEvent.click(screen.getByTestId("commute-scope-active"));
+    expect(screen.getByTestId("commute-filter-gaps")).toHaveTextContent(
+      "Gaps (0)",
+    );
+    expect(
+      screen.queryByTestId("commute-start-blitz-btn"),
+    ).not.toBeInTheDocument();
+    const showAllBtn = screen.getByTestId("commute-gaps-show-all-btn");
+    expect(showAllBtn).toHaveTextContent("Show All");
+
+    fireEvent.click(showAllBtn);
+    expect(screen.getByTestId("commute-row-NVDA")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("commute-filter-gaps"),
+    ).not.toBeInTheDocument();
+    scopeEmptyView.unmount();
+
+    // 5. Stays completely hidden when 0 gaps exist across all scoped stocks
+    clearCommuteQuotesCache();
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) =>
+      market === "hk"
+        ? {
+            market: { id: "hk", name: "Hong Kong (HKEX)", currency: "HKD" },
+            scanned_at: 1766270000,
+            count: 1,
+            rows: [
+              {
+                ticker: "0700.HK",
+                sectors: ["internet"],
+                price: 388.4,
+                change_1d_pct: -2.94,
+                change_1w_pct: -1.1,
+                volume: 20_000_000,
+                error: null,
+              },
+            ],
+          }
+        : {
+            market: { id: "us", name: "US Equities", currency: "USD" },
+            scanned_at: 1766270000,
+            count: 2,
+            rows: [
+              {
+                ticker: "NVDA",
+                sectors: ["ai"],
+                price: 196.4,
+                change_1d_pct: 2.94,
+                change_1w_pct: 3.1,
+                volume: 40_000_000,
+                error: null,
+              },
+              {
+                ticker: "MSFT",
+                sectors: ["ai"],
+                price: 428.1,
+                change_1d_pct: 1.2,
+                change_1w_pct: 2.0,
+                volume: 18_000_000,
+                error: null,
+              },
+            ],
+          },
+    );
+
+    const zeroGapsView = render(
+      <CommuteBriefPanel cards={cards} activeMarket="us" />,
+    );
+    await screen.findByTestId("commute-move-1d-NVDA");
+    await screen.findByTestId("commute-move-1d-0700.HK");
+    expect(screen.getByTestId("commute-move-1d-NVDA")).toHaveTextContent(
+      "+2.9%",
+    );
+    expect(screen.getByTestId("commute-move-1d-0700.HK")).toHaveTextContent(
+      "-2.9%",
+    );
+    expect(
+      screen.queryByTestId("commute-filter-gaps"),
+    ).not.toBeInTheDocument();
+    zeroGapsView.unmount();
+  });
 });

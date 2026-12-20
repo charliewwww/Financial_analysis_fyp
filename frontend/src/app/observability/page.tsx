@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -11,10 +11,12 @@ import {
   ChevronUp,
   Clock,
   Coins,
+  Copy,
   Download,
   Flame,
   Gauge,
   Layers,
+  Printer,
   SlidersHorizontal,
   Target,
 } from "lucide-react";
@@ -26,7 +28,9 @@ import {
   formatStageLabel,
   partitionWaterfallStages,
   type IndexedObservabilityStage,
+  type PipelineBottleneckDiagnosis,
 } from "@/lib/observability-diagnosis";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { ErrorState } from "@/components/StateMessage";
 import { HubSubNav } from "@/components/HubSubNav";
 import { Pill, type PillVariant } from "@/components/primitives";
@@ -49,6 +53,157 @@ const CANONICAL_HORIZONS = [
   { days: 63, label: "63d · Medium", sub: "1–3 months" },
   { days: 252, label: "252d · Long", sub: "6–12 months" },
 ] as const;
+
+const ACTIVE_WINDOW_LABEL = "All Recorded Runs";
+
+function escapeMarkdownCell(text: string): string {
+  return text.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+function buildObservabilityTelemetryMarkdown(
+  summary: ObservabilitySummary,
+  diagnosis: PipelineBottleneckDiagnosis | null,
+): string {
+  const snapshotDate = new Date().toISOString().slice(0, 10);
+  const runs = summary.runs ?? 0;
+  const stages = summary.stages ?? [];
+  const totalAvgDuration = stages.reduce((sum, s) => sum + (s.avg_seconds ?? 0), 0);
+  const totalSlotWaitMs = stages.reduce((sum, s) => sum + (s.avg_slot_wait_ms ?? 0), 0);
+  const totalFailures = stages.reduce((sum, s) => sum + (s.failures ?? 0), 0);
+  const totalStageExecs = stages.reduce((sum, s) => sum + (s.n ?? 0), 0);
+
+  const latencyValue =
+    stages.length > 0 && totalAvgDuration > 0
+      ? `${formatStageDuration(totalAvgDuration)}${
+          totalSlotWaitMs > 0
+            ? ` (${Math.round(totalSlotWaitMs).toLocaleString("en-US")} ms slot wait)`
+            : ""
+        }`
+      : stages.length > 0
+        ? "0.0s"
+        : "—";
+
+  let verificationPassValue = "—";
+  if (summary.refetch_rate != null && Number.isFinite(summary.refetch_rate)) {
+    const clampedRefetch = Math.min(1, Math.max(0, summary.refetch_rate));
+    const firstPassPct = ((1 - clampedRefetch) * 100).toFixed(1);
+    const refetchPct = (clampedRefetch * 100).toFixed(0);
+    const errorSuffix =
+      totalFailures > 0
+        ? ` · ${totalFailures.toLocaleString("en-US")} stage ${totalFailures === 1 ? "failure" : "failures"}`
+        : " · 0 stage errors";
+    verificationPassValue = `${firstPassPct}% first-pass (${refetchPct}% refetch rate${errorSuffix})`;
+  } else if (totalStageExecs > 0) {
+    const stagePassPct = (
+      (Math.max(0, totalStageExecs - totalFailures) / totalStageExecs) *
+      100
+    ).toFixed(1);
+    verificationPassValue = `${stagePassPct}% stage pass (${
+      totalFailures === 0
+        ? "0 errors"
+        : `${totalFailures.toLocaleString("en-US")} ${totalFailures === 1 ? "failure" : "failures"}`
+    })`;
+  }
+
+  const bottleneckValue = diagnosis
+    ? `${diagnosis.topStageLabel} (${diagnosis.sharePct}% of stage time · ${formatStageDuration(diagnosis.topStageDurationS)} avg${
+        diagnosis.slotWaitSharePct !== null
+          ? ` · ${diagnosis.slotWaitSharePct}% slot wait`
+          : ""
+      })`
+    : "Nominal (no bottleneck recorded)";
+
+  const ragParts: string[] = [];
+  if (summary.avg_retrieval_hits != null && Number.isFinite(summary.avg_retrieval_hits)) {
+    ragParts.push(`${num(summary.avg_retrieval_hits)} avg hits/run`);
+  }
+  if (
+    summary.avg_same_ticker_share != null &&
+    Number.isFinite(summary.avg_same_ticker_share)
+  ) {
+    ragParts.push(`${(summary.avg_same_ticker_share * 100).toFixed(0)}% same-ticker precision`);
+  }
+  if (summary.articles_per_card != null && Number.isFinite(summary.articles_per_card)) {
+    ragParts.push(`${num(summary.articles_per_card)} articles/card`);
+  }
+
+  const lines: string[] = [
+    `# MarketPulse Pipeline Telemetry & SLA Brief (${ACTIVE_WINDOW_LABEL} · ${snapshotDate})`,
+    "",
+    "| Metric | Value |",
+    "| --- | --- |",
+    `| Total Runs | ${runs.toLocaleString("en-US")} |`,
+    `| Mean Pipeline Latency | ${escapeMarkdownCell(latencyValue)} |`,
+    `| Verification Pass Rate | ${escapeMarkdownCell(verificationPassValue)} |`,
+    `| Active Bottleneck Stage / Status | ${escapeMarkdownCell(bottleneckValue)} |`,
+  ];
+
+  if (ragParts.length > 0) {
+    lines.push(`| RAG Hit / Grounding | ${escapeMarkdownCell(ragParts.join(" · "))} |`);
+  }
+
+  if (stages.length > 0) {
+    lines.push(
+      "",
+      "## Stage Waterfall",
+      "",
+      "| Stage | Avg Duration | Share | Prompt / Completion Tokens | Failures |",
+      "| --- | --- | --- | --- | --- |",
+    );
+
+    for (const stage of stages) {
+      const avgSec = stage.avg_seconds ?? 0;
+      const durationText =
+        stage.avg_seconds == null ? "—" : formatStageDuration(stage.avg_seconds);
+      const shareText =
+        totalAvgDuration > 0 && avgSec > 0
+          ? `${Math.round((avgSec / totalAvgDuration) * 100)}%`
+          : "0%";
+      const prompt = stage.prompt_tokens ?? 0;
+      const completion = stage.completion_tokens ?? 0;
+      const tokensText = `${prompt.toLocaleString("en-US")} / ${completion.toLocaleString("en-US")}`;
+      const failuresText = (stage.failures ?? 0).toLocaleString("en-US");
+
+      lines.push(
+        `| ${escapeMarkdownCell(formatStageLabel(stage.node_name))} | ${durationText} | ${shareText} | ${tokensText} | ${failuresText} |`,
+      );
+    }
+  }
+
+  lines.push(
+    "",
+    "> Generated by MarketPulse · Live Pipeline Observability & RAG Telemetry.",
+  );
+
+  return lines.join("\n");
+}
+
+function copyWithFocusedTextareaFallback(text: string): boolean {
+  if (typeof document === "undefined" || !text) return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return typeof document.execCommand === "function"
+      ? document.execCommand("copy")
+      : false;
+  } catch {
+    return false;
+  } finally {
+    if (textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+}
 
 function num(value: number | null | undefined, digits = 1): string {
   if (value == null || Number.isNaN(value)) return "—";
@@ -466,11 +621,27 @@ function HorizonAccuracySection({
 export default function ObservabilityPage() {
   const [hoveredTokenStage, setHoveredTokenStage] = useState<string | null>(null);
   const [showFastStages, setShowFastStages] = useState(false);
+  const [copiedBrief, setCopiedBrief] = useState(false);
+  const copyBriefTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyBriefTimerRef.current !== null) {
+        window.clearTimeout(copyBriefTimerRef.current);
+        copyBriefTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const report = useQuery({
     queryKey: ["observability"],
     queryFn: fetchObservability,
   });
+
+  const isExportDisabled = report.isLoading || !report.data;
 
   if (report.isLoading) {
     return (
@@ -487,6 +658,42 @@ export default function ObservabilityPage() {
   const data = report.data;
   const healthGauges = buildHealthGauges(data);
   const diagnosis = diagnosePipelineBottleneck(data);
+  const printDateStamp = new Date().toISOString().slice(0, 10);
+
+  async function handleCopyTelemetryBrief() {
+    if (isExportDisabled) return;
+    const markdown = buildObservabilityTelemetryMarkdown(data, diagnosis);
+    if (!markdown) return;
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      copyWithFocusedTextareaFallback(markdown);
+    }
+
+    if (!isMountedRef.current) return;
+    setCopiedBrief(true);
+    if (copyBriefTimerRef.current !== null) {
+      window.clearTimeout(copyBriefTimerRef.current);
+    }
+    copyBriefTimerRef.current = window.setTimeout(() => {
+      if (!isMountedRef.current) return;
+      setCopiedBrief(false);
+      copyBriefTimerRef.current = null;
+    }, 2000);
+  }
+
+  function handlePrintTelemetry() {
+    if (isExportDisabled) return;
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  }
 
   const stages = data.stages;
   const { primaryStages, fastStages } = partitionWaterfallStages(stages);
@@ -689,9 +896,61 @@ export default function ObservabilityPage() {
 
   return (
     <div className="min-w-0 max-w-full space-y-6 overflow-x-clip">
-      <HubSubNav items={SYSTEM_SUB_NAV} ariaLabel="System navigation" />
+      {/* Print-Only Institutional Telemetry Masthead (uses <section> so @media print preserves it) */}
+      <section
+        data-testid="observability-print-masthead"
+        aria-label="Pipeline telemetry and RAG health print masthead"
+        className="al-print-block hidden border-b-2 border-[var(--al-gold)] pb-3 mb-4 print:block"
+      >
+        <div
+          aria-hidden="true"
+          className="mb-2 h-[2px] w-full"
+          style={{ backgroundColor: "var(--al-gold)" }}
+        />
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            MarketPulse · Pipeline Telemetry &amp; RAG Health
+          </div>
+          <span
+            suppressHydrationWarning
+            className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            {printDateStamp}
+          </span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Window:
+            </strong>{" "}
+            {ACTIVE_WINDOW_LABEL}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Runs:
+            </strong>{" "}
+            {(data.runs ?? 0).toLocaleString("en-US")}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Diagnosis:
+            </strong>{" "}
+            {diagnosis
+              ? `${diagnosis.topStageLabel} (${diagnosis.sharePct}% · ${formatStageDuration(diagnosis.topStageDurationS)}${diagnosis.slotWaitSharePct !== null ? ` · ${diagnosis.slotWaitSharePct}% slot wait` : ""})`
+              : "Nominal (no bottleneck recorded)"}
+          </span>
+        </div>
+      </section>
 
-      <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+      <HubSubNav
+        items={SYSTEM_SUB_NAV}
+        ariaLabel="System navigation"
+        className="al-print-hide print:hidden"
+      />
+
+      <header className="flex min-w-0 max-w-full flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div className="min-w-0">
           <div className="al-eyebrow">Operator</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Observability</h1>
@@ -701,10 +960,10 @@ export default function ObservabilityPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
           <button
             type="button"
-            className="al-chip-btn"
+            className="al-chip-btn max-w-full whitespace-normal text-left sm:whitespace-nowrap print:hidden"
             onClick={() => downloadObservabilityCsv("/observability/stage-metrics.csv", "run_stage_metrics.csv")}
           >
             <Download className="size-3.5 shrink-0" aria-hidden />
@@ -712,11 +971,49 @@ export default function ObservabilityPage() {
           </button>
           <button
             type="button"
-            className="al-chip-btn"
+            className="al-chip-btn max-w-full whitespace-normal text-left sm:whitespace-nowrap print:hidden"
             onClick={() => downloadObservabilityCsv("/observability/run-stats.csv", "run_stats.csv")}
           >
             <Download className="size-3.5 shrink-0" aria-hidden />
             Export run stats CSV
+          </button>
+          <button
+            type="button"
+            data-testid="observability-copy-brief-btn"
+            onClick={handleCopyTelemetryBrief}
+            disabled={isExportDisabled}
+            title="Copy structured Markdown pipeline telemetry and SLA brief"
+            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            style={
+              copiedBrief
+                ? {
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                  }
+                : undefined
+            }
+          >
+            {copiedBrief ? (
+              <span>✓ Copied brief</span>
+            ) : (
+              <>
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copy Telemetry Brief</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            data-testid="observability-print-btn"
+            onClick={handlePrintTelemetry}
+            disabled={isExportDisabled}
+            title="Print or save Pipeline Telemetry & RAG Health sheet as PDF"
+            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+          >
+            <Printer className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Print / PDF</span>
           </button>
         </div>
       </header>

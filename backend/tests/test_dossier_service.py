@@ -1461,3 +1461,472 @@ async def test_dossier_normalizes_legacy_supply_chain_ripples_and_dirty_source_e
             assert "**Product Launch:**" not in dossier["full_markdown"]
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_dossier_rebound_below_sma50_directional_price_coherence(
+    db: AsyncConnection,
+) -> None:
+    """
+    Cycle 55 Track 55A regression test (Cycle 54 live QA finding on NVDA):
+      When spot ($141.22) sits above SMA20 ($139.31) and support ($119.22) but below
+      SMA50 ($173.92) and resistance ($164.79):
+        - Bull Invalidation MUST sit strictly below spot ($139.31, NEVER $173.92!).
+        - Base Invalidation MUST sit strictly below spot ($119.22).
+        - Bear Invalidation MUST sit strictly above spot ($164.79, upside reclaim phrasing,
+          NEVER a stale/inverted 'Close below $190.00' card risk!).
+        - bull_target > spot > bear_target and bull_target > base_target > bear_target hold
+          across BULLISH, NEUTRAL, and BEARISH consensus regimes.
+    """
+    from app.main import app
+    from app.schemas.analysis import SignalCardSchema
+    from app.services.dossier_service import (
+        _build_scenarios,
+        _select_base_invalidation_level,
+        _select_bear_invalidation_level,
+        _select_bull_invalidation_level,
+    )
+
+    # 1. Direct unit checks on directional anchor selection & fallback ladders
+    assert (
+        _select_bull_invalidation_level(141.22, sma_20=139.31, sma_50=173.92, support=119.22)
+        == pytest.approx(139.31)
+    )
+    assert (
+        _select_bull_invalidation_level(195.00, sma_20=202.00, sma_50=192.00, support=186.00)
+        == pytest.approx(192.00)
+    )
+    assert (
+        _select_bull_invalidation_level(135.00, sma_20=139.31, sma_50=173.92, support=119.22)
+        == pytest.approx(119.22)
+    )
+    assert (
+        _select_bull_invalidation_level(110.00, sma_20=139.31, sma_50=173.92, support=119.22)
+        == pytest.approx(round(110.00 * 0.96, 2))
+    )
+
+    assert (
+        _select_base_invalidation_level(141.22, support=119.22, sma_20=139.31)
+        == pytest.approx(119.22)
+    )
+    assert (
+        _select_base_invalidation_level(141.22, support=None, sma_20=139.31)
+        == pytest.approx(139.31)
+    )
+    assert (
+        _select_base_invalidation_level(135.00, support=140.00, sma_20=139.31)
+        == pytest.approx(round(135.00 * 0.92, 2))
+    )
+
+    assert (
+        _select_bear_invalidation_level(141.22, resistance=164.79, sma_50=173.92, sma_20=139.31)
+        == pytest.approx(164.79)
+    )
+    assert (
+        _select_bear_invalidation_level(141.22, resistance=None, sma_50=173.92, sma_20=139.31)
+        == pytest.approx(173.92)
+    )
+    assert (
+        _select_bear_invalidation_level(135.00, resistance=None, sma_50=None, sma_20=139.31)
+        == pytest.approx(139.31)
+    )
+    assert (
+        _select_bear_invalidation_level(230.00, resistance=225.00, sma_50=192.00, sma_20=202.00)
+        == pytest.approx(round(230.00 * 1.05, 2))
+    )
+
+    # 2. Direct _build_scenarios checks across BULLISH / NEUTRAL / BEARISH regimes
+    spot = 141.22
+    price_row = {"ticker": "NVDA", "price": spot, "pe_ratio": 29.8, "currency": "USD"}
+    tech_row = {
+        "ticker": "NVDA",
+        "current_price": spot,
+        "sma_20": 139.31,
+        "sma_50": 173.92,
+        "support_level": 119.22,
+        "resistance_level": 164.79,
+        "rsi_14": 46.5,
+    }
+    sample_cards = [
+        SignalCardSchema(
+            id=1,
+            ticker="NVDA",
+            signal="BULLISH",
+            conviction=4,
+            confidence=0.88,
+            one_line="CoWoS packaging ramp supports AI server demand recovery.",
+            key_catalyst="Hyperscaler rack shipments accelerate in 2H.",
+            key_risk="Close below $190.00 invalidates short-term breakout.",
+            price_snapshot=[price_row],
+            technical_snapshot=[tech_row],
+        ),
+        SignalCardSchema(
+            id=2,
+            ticker="NVDA",
+            signal="BEARISH",
+            conviction=3,
+            confidence=0.84,
+            one_line="Export curbs and macro rates weigh on near-term multiple expansion.",
+            key_catalyst="Higher sovereign yields compress semiconductor multiples.",
+            key_risk="Rebound above resistance clears technical overhang.",
+            price_snapshot=[price_row],
+            technical_snapshot=[tech_row],
+        ),
+    ]
+    cards_by_role = {
+        "supply_chain": sample_cards[0],
+        "momentum": sample_cards[0],
+        "value": sample_cards[0],
+        "risk": sample_cards[1],
+    }
+
+    for consensus in ("BULLISH", "NEUTRAL", "BEARISH"):
+        scenarios = _build_scenarios(
+            "NVDA", consensus, cards_by_role, sample_cards, None, price_row, tech_row
+        )
+        assert [sc.case for sc in scenarios] == ["Bull", "Base", "Bear"]
+        assert sum(sc.probability_pct for sc in scenarios) == 100
+        bull, base, bear = scenarios
+
+        assert bull.target_price is not None and base.target_price is not None and bear.target_price is not None
+        assert bull.target_price > base.target_price > bear.target_price
+        assert bull.target_price > spot > bear.target_price
+        assert bull.expected_return_pct is not None and bull.expected_return_pct > 0
+        assert bear.expected_return_pct is not None and bear.expected_return_pct < 0
+
+        # Probability-weighted EV sits cleanly within [bear, bull]
+        ev = sum((sc.target_price or 0.0) * (sc.probability_pct / 100.0) for sc in scenarios)
+        assert bear.target_price < ev < bull.target_price
+
+        # Directional invalidation assertions
+        assert "$139.31" in bull.invalidation
+        assert "$173.92" not in bull.invalidation
+        assert "$119.22" in base.invalidation
+        assert "$173.92" not in base.invalidation
+        assert "$164.79" in bear.invalidation
+        assert "above $164.79" in bear.invalidation.lower()
+        assert "close below" not in bear.invalidation.lower()
+        assert "$190.00" not in bear.invalidation
+
+    # 3. End-to-end Stage-2 synthesis via FastAPI route in rebound-below-SMA50 regime
+    await agent_repo.ensure_builtin_agents(db)
+    agents = await agent_repo.list_agents(db)
+    by_name = {a.name: a.id for a in agents}
+
+    for idx, (desk_name, sig, conv, risk_txt) in enumerate(
+        [
+            ("Supply Chain Analyst", "BULLISH", 4, "Order deferrals across hyperscale OEMs."),
+            ("Momentum Analyst", "BULLISH", 4, "Close below $190.00 invalidates short-term breakout."),
+            ("Value Analyst", "NEUTRAL", 3, "Gross margin slippage below 68%."),
+            ("Risk Analyst", "BEARISH", 3, "Export-licensing clarity clears overhang."),
+        ]
+    ):
+        await signal_repo.create_signal_card(
+            db,
+            ticker="NVDA",
+            run_id=f"run-rebound-55a-{idx}",
+            agent_id=by_name[desk_name],
+            signal=sig,  # type: ignore[arg-type]
+            conviction=conv,
+            one_line=f"{desk_name} notes NVDA rebounding off $139.31 20-day SMA.",
+            key_catalyst="AI server demand remains resilient after pullback.",
+            key_risk=risk_txt,
+            confidence=0.88,
+            validation_score="PASSED",
+            raw_pipeline_state={
+                "prices": [price_row],
+                "technicals": [tech_row],
+            },
+            user_email=TEST_USER,
+        )
+
+    try:
+        async with _make_app_client(db) as client:
+            resp = await client.post("/api/v1/signals/dossier/NVDA")
+            assert resp.status_code == 200
+            dossier = resp.json()
+
+            bull, base, bear = dossier["scenarios"]
+            assert "$139.31" in bull["invalidation"]
+            assert "$173.92" not in bull["invalidation"]
+            assert "$119.22" in base["invalidation"]
+            assert "$164.79" in bear["invalidation"]
+            assert "close below" not in bear["invalidation"].lower()
+            assert bull["target_price"] > spot > bear["target_price"]
+            assert bull["target_price"] > base["target_price"] > bear["target_price"]
+
+            # No section or markdown may cite 'below $173.92' when spot ($141.22) is already below SMA50
+            assert "below $173.92" not in dossier["full_markdown"].lower()
+            assert "below 20d/50d sma ($173.92)" not in dossier["full_markdown"].lower()
+            assert "breach 50d sma ($173.92)" not in dossier["full_markdown"].lower()
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_dossier_cross_run_newest_snapshot_precedence(
+    db: AsyncConnection,
+) -> None:
+    """
+    Cycle 55 Track 55A regression test:
+      When an older high-conviction seeded run ($196.40, SMA50 $192.10, 8/8 fields)
+      coexists with a newer valid live run ($141.22, SMA20 $139.31, SMA50 $173.92,
+      support $119.22, resistance $164.79, lower conviction & missing P/E), Stage-2
+      MUST anchor spot, SMAs, support, resistance, audit claims, raw data locker, and
+      scenarios strictly on the newest card's snapshot ($141.22).
+    """
+    from sqlalchemy import update
+
+    from app.db.tables import signal_cards
+    from app.main import app
+    from app.schemas.analysis import SignalCardSchema
+    from app.services.dossier_service import _extract_coherent_snapshots
+
+    # 1. Direct unit checks (both list orderings & id tie-breaking)
+    older_rich_card = SignalCardSchema(
+        id=10,
+        ticker="NVDA",
+        signal="BULLISH",
+        conviction=5,
+        confidence=0.95,
+        one_line="Older seeded high-conviction thesis at $196.40.",
+        created_at="2026-06-11T09:00:00Z",
+        price_snapshot=[
+            {
+                "ticker": "NVDA",
+                "price": 196.40,
+                "pe_ratio": 31.4,
+                "market_cap": 4.82e12,
+                "change_1w_pct": -2.4,
+                "currency": "USD",
+            }
+        ],
+        technical_snapshot=[
+            {
+                "ticker": "NVDA",
+                "current_price": 196.40,
+                "sma_20": 194.83,
+                "sma_50": 192.10,
+                "support_level": 186.34,
+                "resistance_level": 207.20,
+                "rsi_14": 54.2,
+                "trend": "uptrend",
+            }
+        ],
+    )
+    newer_live_card = SignalCardSchema(
+        id=11,
+        ticker="NVDA",
+        signal="NEUTRAL",
+        conviction=3,
+        confidence=0.85,
+        one_line="Newer live pullback thesis at $141.22.",
+        created_at="2026-06-12T09:00:00Z",
+        price_snapshot=[{"ticker": "NVDA", "price": 141.22, "currency": "USD"}],
+        technical_snapshot=[
+            {
+                "ticker": "NVDA",
+                "current_price": 141.22,
+                "sma_20": 139.31,
+                "sma_50": 173.92,
+                "support_level": 119.22,
+                "resistance_level": 164.79,
+                "rsi_14": 46.1,
+            }
+        ],
+    )
+
+    for ordered_pair in ([older_rich_card, newer_live_card], [newer_live_card, older_rich_card]):
+        p_row, t_row = _extract_coherent_snapshots(ordered_pair, "NVDA")
+        assert p_row is not None and t_row is not None
+        assert p_row["price"] == pytest.approx(141.22)
+        assert "pe_ratio" not in p_row  # Must NOT bleed stale $196.40 P/E across >15% price shift
+        assert t_row["sma_20"] == pytest.approx(139.31)
+        assert t_row["sma_50"] == pytest.approx(173.92)
+        assert t_row["support_level"] == pytest.approx(119.22)
+        assert t_row["resistance_level"] == pytest.approx(164.79)
+
+    # Same created_at timestamp -> higher card.id wins deterministically
+    same_ts_older = older_rich_card.model_copy(update={"id": 20, "created_at": "2026-06-12T09:00:00Z"})
+    same_ts_newer = newer_live_card.model_copy(update={"id": 21, "created_at": "2026-06-12T09:00:00Z"})
+    p_tie, t_tie = _extract_coherent_snapshots([same_ts_older, same_ts_newer], "NVDA")
+    assert p_tie is not None and t_tie is not None
+    assert p_tie["price"] == pytest.approx(141.22)
+    assert t_tie["sma_20"] == pytest.approx(139.31)
+
+    # 2. End-to-end DB + API check: older seeded board ($196.40) + newer live card ($141.22)
+    older_ids = await _seed_nvda_stage1_board(db)
+    yesterday = datetime.now(timezone.utc) - timedelta(days=1)
+    await db.execute(
+        update(signal_cards)
+        .where(signal_cards.c.id.in_(older_ids))
+        .values(created_at=yesterday)
+    )
+
+    agents = await agent_repo.list_agents(db)
+    by_name = {a.name: a.id for a in agents}
+    await signal_repo.create_signal_card(
+        db,
+        ticker="NVDA",
+        run_id="run-live-nvda-141",
+        agent_id=by_name["Momentum Analyst"],
+        signal="NEUTRAL",
+        conviction=3,
+        one_line="Live session bounce stabilizes above 20d SMA ($139.31) below 50d SMA ($173.92).",
+        key_catalyst="Intraday buyers defend $139.31 shelf.",
+        key_risk="Weekly close below $119.22 breaks pullback base.",
+        confidence=0.87,
+        validation_score="PASSED",
+        raw_pipeline_state={
+            "prices": [{"ticker": "NVDA", "price": 141.22, "currency": "USD"}],
+            "technicals": [
+                {
+                    "ticker": "NVDA",
+                    "current_price": 141.22,
+                    "sma_20": 139.31,
+                    "sma_50": 173.92,
+                    "support_level": 119.22,
+                    "resistance_level": 164.79,
+                    "rsi_14": 46.1,
+                }
+            ],
+        },
+        user_email=TEST_USER,
+    )
+
+    try:
+        async with _make_app_client(db) as client:
+            resp = await client.post("/api/v1/signals/dossier/NVDA")
+            assert resp.status_code == 200
+            dossier = resp.json()
+
+            claims_by_name = {c["claim"]: c for c in dossier["audit_claims"]}
+            assert claims_by_name["NVDA Spot Price"]["observed_value"] == "$141.22"
+            assert claims_by_name["NVDA 20-day SMA"]["observed_value"] == "$139.31"
+            assert claims_by_name["NVDA 50-day SMA"]["observed_value"] == "$173.92"
+            assert claims_by_name["NVDA Support Level"]["observed_value"] == "$119.22"
+            assert claims_by_name["NVDA Resistance Level"]["observed_value"] == "$164.79"
+
+            locker = dossier["raw_data_locker"]
+            assert locker["prices"][0]["price"] == pytest.approx(141.22)
+            assert locker["technicals"][0]["sma_20"] == pytest.approx(139.31)
+            assert locker["technicals"][0]["sma_50"] == pytest.approx(173.92)
+            assert locker["technicals"][0]["support_level"] == pytest.approx(119.22)
+            assert locker["technicals"][0]["resistance_level"] == pytest.approx(164.79)
+
+            bull, base, bear = dossier["scenarios"]
+            assert "$139.31" in bull["invalidation"]
+            assert "$173.92" not in bull["invalidation"]
+            assert "$192.10" not in bull["invalidation"]
+            assert "$119.22" in base["invalidation"]
+            assert "$164.79" in bear["invalidation"]
+            assert "close below" not in bear["invalidation"].lower()
+            assert "$190.00" not in bear["invalidation"]
+            assert bull["target_price"] > 141.22 > bear["target_price"]
+            assert bull["target_price"] > base["target_price"] > bear["target_price"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_dossier_standard_uptrend_regime_usd_and_hkd_currencies(
+    db: AsyncConnection,
+) -> None:
+    """
+    Cycle 55 Track 55A regression test:
+      Standard uptrend regime (spot=210, sma_20=202, sma_50=192, support=186, resistance=225)
+      must preserve crisp directional coherence and currency formatting for both US ($) and
+      HKEX (HK$) tickers.
+    """
+    from app.main import app
+
+    await agent_repo.ensure_builtin_agents(db)
+    agents = await agent_repo.list_agents(db)
+    by_name = {a.name: a.id for a in agents}
+
+    cases = [
+        ("NVDA", "USD", "$"),
+        ("0700.HK", "HKD", "HK$"),
+    ]
+
+    for ticker, currency, prefix in cases:
+        for idx, (desk_name, sig, conv) in enumerate(
+            [
+                ("Supply Chain Analyst", "BULLISH", 5),
+                ("Momentum Analyst", "BULLISH", 4),
+                ("Value Analyst", "NEUTRAL", 3),
+                ("Risk Analyst", "BEARISH", 3),
+            ]
+        ):
+            await signal_repo.create_signal_card(
+                db,
+                ticker=ticker,
+                run_id=f"run-uptrend-{ticker}-{idx}",
+                agent_id=by_name[desk_name],
+                signal=sig,  # type: ignore[arg-type]
+                conviction=conv,
+                one_line=f"{ticker} trends cleanly above 20d ({prefix}202.00) and 50d ({prefix}192.00) SMAs.",
+                key_catalyst="Sustained institutional accumulation and earnings momentum.",
+                key_risk=f"Close below {prefix}186.00 breaks structural uptrend support.",
+                confidence=0.90,
+                validation_score="PASSED",
+                raw_pipeline_state={
+                    "prices": [
+                        {
+                            "ticker": ticker,
+                            "price": 210.00,
+                            "pe_ratio": 24.5,
+                            "market_cap": 2.40e12,
+                            "currency": currency,
+                        }
+                    ],
+                    "technicals": [
+                        {
+                            "ticker": ticker,
+                            "current_price": 210.00,
+                            "sma_20": 202.00,
+                            "sma_50": 192.00,
+                            "support_level": 186.00,
+                            "resistance_level": 225.00,
+                            "rsi_14": 58.4,
+                            "trend": "uptrend",
+                        }
+                    ],
+                },
+                user_email=TEST_USER,
+            )
+
+    try:
+        async with _make_app_client(db) as client:
+            for ticker, _currency, prefix in cases:
+                resp = await client.post(f"/api/v1/signals/dossier/{ticker}")
+                assert resp.status_code == 200
+                dossier = resp.json()
+
+                bull, base, bear = dossier["scenarios"]
+                assert sum(sc["probability_pct"] for sc in dossier["scenarios"]) == 100
+                assert bull["target_price"] > base["target_price"] > bear["target_price"]
+                assert bull["target_price"] > 210.00 > bear["target_price"]
+                assert bull["expected_return_pct"] > 0
+                assert bear["expected_return_pct"] < 0
+
+                assert f"{prefix}202.00" in bull["invalidation"]
+                assert f"{prefix}186.00" in base["invalidation"]
+                assert f"{prefix}225.00" in bear["invalidation"]
+                assert f"above {prefix}225.00" in bear["invalidation"]
+                assert f"{prefix}225.00" in bull["trigger"]
+                assert f"{prefix}186.00" in bear["trigger"]
+
+                # Currency prefix consistency in full_markdown
+                assert f"{prefix}210.00" in dossier["full_markdown"]
+                assert f"{prefix}202.00" in dossier["full_markdown"]
+                assert f"{prefix}192.00" in dossier["full_markdown"]
+                assert f"{prefix}186.00" in dossier["full_markdown"]
+                assert f"{prefix}225.00" in dossier["full_markdown"]
+                if prefix == "HK$":
+                    # Ensure HK$ ticker scenarios never drop the HK prefix on price levels
+                    for sc in dossier["scenarios"]:
+                        assert not re.search(r"(?<!HK)\$\d", sc["trigger"])
+                        assert not re.search(r"(?<!HK)\$\d", sc["invalidation"])
+    finally:
+        app.dependency_overrides.clear()
