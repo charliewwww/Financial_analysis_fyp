@@ -1,11 +1,13 @@
 /**
  * Unit tests for Stage-2 Full Research Dossier & Audit Proof Ledger:
  * - Pre-generation Step 2 state with "Generate Full Research Dossier" button
- * - Clicking generates & renders 6-section Full Research Report + Bull/Base/Bear Scenario Matrix
- * - Interactive inline [1] citation pills open CitationDrawer with PageIndex metadata
+ * - Clicking generates & renders 6-section Institutional Tear-Sheet (Bottom Line banner,
+ *   KPI grids, structured tables, Bull-vs-Bear columns, action bullets) + Scenario Matrix
+ * - Interactive inline [1] citation pills inside structured table cells & bullets open CitationDrawer
  * - Switching to "Audit Proof & Raw Data" renders 7-dimension Evidence Math,
  *   Claim-by-Claim Verification Table, "Challenge" Evidence Chat event dispatch,
  *   5-Day Outcome Proof Receipt, and 4-tab Raw Data Locker
+ * - Backward-compatible markdown fallback for older persisted dossiers without structured fields
  * - Step-1 locked preview when hasStage1Cards=false + HKD formatting for .HK tickers
  */
 
@@ -62,6 +64,72 @@ function makeSampleDossier(overrides: Partial<TickerDossier> = {}): TickerDossie
         markdown:
           "Hyperscaler CoWoS-L allocation checks confirm durable GPU demand [1] while spot holds above SMA50 [2].",
         word_count: 280,
+        key_takeaway:
+          "NVIDIA Corporation (NVDA) screens BULLISH (2 Bull / 1 Neutral / 1 Bear) with a BUY house stance and $206.94 (+5.37% vs spot) EV.",
+        metrics: [
+          { label: "Desk Consensus", value: "BULLISH", sub: "2 Bull / 1 Neutral / 1 Bear", tone: "bull" },
+          { label: "House Verdict", value: "BUY", sub: "4/5 · mixed agreement", tone: "bull" },
+          { label: "Prob-Weighted EV", value: "$206.94", sub: "+5.37% vs spot", tone: "bull" },
+          { label: "Audited Evidence", value: "92%", sub: "3/3 claims · 9.2/10", tone: "neutral" },
+        ],
+        tables: [
+          {
+            title: "Multi-Desk Verdict Ledger",
+            columns: ["Desk", "Signal", "Conviction", "Evidence", "Core Thesis", "Key Catalyst", "Invalidation"],
+            rows: [
+              [
+                "Supply Chain Analyst",
+                "BULLISH",
+                "5/5",
+                "93%",
+                "TSMC CoWoS-L allocation checks confirm durable GPU demand [1]",
+                "Hyperscaler capex revisions up 14% YoY",
+                "Break below 50-day SMA ($192.10)",
+              ],
+              [
+                "Risk Analyst",
+                "BEARISH",
+                "3/5",
+                "90%",
+                "Export-control headlines cap upside asymmetry [3]",
+                "Elevated 10Y Treasury yields",
+                "Clarity on next-gen export licensing",
+              ],
+            ],
+          },
+        ],
+        columns: [
+          {
+            title: "Bull Case Drivers",
+            tone: "bull",
+            items: [
+              "Hyperscaler capex revisions up 14% YoY [1]",
+              "Gross margins remain resilient above 70% [1]",
+            ],
+          },
+          {
+            title: "Key Bear / Invalidation Risks",
+            tone: "bear",
+            items: [
+              "Export-control headlines and top-4 cloud concentration [3]",
+              "Close below $190.00 invalidates short-term breakout [2]",
+            ],
+          },
+        ],
+        bullets: [
+          {
+            lead: "Pricing vs. Edge",
+            detail: "Spot $196.40 (31.4x P/E, 3.18% earnings yield) prices baseline delivery with asymmetric catalyst upside.",
+            citation_ids: [1, 2],
+            tone: "neutral",
+          },
+          {
+            lead: "Discipline Trigger",
+            detail: "Defend hard stop at $190.00; latest 5d receipt delivered +4.30% (HIT).",
+            citation_ids: [2],
+            tone: "bear",
+          },
+        ],
       },
       {
         id: "business-supply-chain",
@@ -69,6 +137,29 @@ function makeSampleDossier(overrides: Partial<TickerDossier> = {}): TickerDossie
         summary: "Supply-chain dynamics and PageIndex MD&A excerpts.",
         markdown: "TSMC CoWoS-L wafer starts remain tightly booked into year-end [1].",
         word_count: 240,
+        key_takeaway: "Supply Chain desk scores NVDA BULLISH (5/5) on tight CoWoS-L wafer allocation.",
+        metrics: [
+          { label: "Market Cap", value: "$4.82T", sub: "Spot $196.40", tone: "neutral" },
+          { label: "Primary Filings", value: "1 PageIndex", sub: "SEC EDGAR MD&A", tone: "neutral" },
+          { label: "Supply-Chain Nodes", value: "3 mapped", sub: "Upstream & downstream flow", tone: "neutral" },
+        ],
+        tables: [
+          {
+            title: "Supply-Chain & Ecosystem Ripple Matrix",
+            columns: ["Entity / Node", "Impact Direction", "Transmission Mechanism", "Filing / Source"],
+            rows: [
+              ["TSM", "▲ TAILWIND", "CoWoS-L advanced packaging expansion drives wafer utilization [1]", "SEC 10-Q"],
+            ],
+          },
+        ],
+        bullets: [
+          {
+            lead: "Filing Verification",
+            detail: "SEC 10-Q MD&A confirms consolidated gross margins held above 70%.",
+            citation_ids: [1],
+            tone: "bull",
+          },
+        ],
       },
       {
         id: "financial-valuation",
@@ -76,6 +167,30 @@ function makeSampleDossier(overrides: Partial<TickerDossier> = {}): TickerDossie
         summary: "Trailing P/E sensitivity and gross margin durability.",
         markdown: "Consolidated gross margins stayed above 70% at 31.4x trailing earnings [1].",
         word_count: 250,
+        key_takeaway: "At $196.40 (31.4x P/E / 3.18% earnings yield), upside beyond Base requires EPS delivery.",
+        metrics: [
+          { label: "Spot Price", value: "$196.40", sub: "Mkt Cap $4.82T", tone: "neutral" },
+          { label: "Trailing P/E", value: "31.4x", sub: "Value desk: NEUTRAL", tone: "neutral" },
+          { label: "Implied Earnings Yield", value: "3.18%", sub: "Inverse trailing multiple", tone: "gold" },
+          { label: "1W Move", value: "-2.40%", sub: "vs SPY macro regime", tone: "bear" },
+        ],
+        tables: [
+          {
+            title: "Valuation & Quality Bridge",
+            columns: ["Metric", "Current Reading", "Context / Anchor", "Verification Source"],
+            rows: [
+              ["Trailing P/E", "31.4x", "Bull 35.6x · Base 33.1x · Bear 28.6x", "SEC 10-Q [1]"],
+            ],
+          },
+        ],
+        bullets: [
+          {
+            lead: "Margin-of-Safety Risk",
+            detail: "Gross margin compression below 68% pressures long-duration multiples.",
+            citation_ids: [1, 3],
+            tone: "bear",
+          },
+        ],
       },
       {
         id: "scenario-framework",
@@ -83,6 +198,30 @@ function makeSampleDossier(overrides: Partial<TickerDossier> = {}): TickerDossie
         summary: "Probability-weighted valuation targets.",
         markdown: "Expected value remains positively skewed toward Bull breakout [2].",
         word_count: 220,
+        key_takeaway: "Probability-weighted EV is $206.94 (+5.37%), positively skewed with 1.49x Bull-to-Bear asymmetry.",
+        metrics: [
+          { label: "Prob-Weighted EV", value: "$206.94", sub: "+5.37% vs spot", tone: "bull" },
+          { label: "Bull Upside", value: "+13.41%", sub: "35% prob", tone: "bull" },
+          { label: "Bear Downside", value: "-9.00%", sub: "20% prob", tone: "bear" },
+          { label: "Asymmetry Ratio", value: "1.49x", sub: "Bull upside / Bear downside", tone: "bull" },
+        ],
+        tables: [
+          {
+            title: "Scenario Catalyst & Re-Rating Triggers",
+            columns: ["Scenario", "Prob", "Target", "Return", "Primary Trigger", "Exit / Invalidation"],
+            rows: [
+              ["BULL", "35%", "$222.74", "+13.41%", "Breakout above $207.20 resistance [1]", "Failed breakout below $192.10"],
+            ],
+          },
+        ],
+        bullets: [
+          {
+            lead: "Upgrade Rule (Bull Path)",
+            detail: "Press sizing on confirmed close above $207.20 paired with upward EPS revisions.",
+            citation_ids: [1, 2],
+            tone: "bull",
+          },
+        ],
       },
       {
         id: "technical-geometry",
@@ -90,6 +229,31 @@ function makeSampleDossier(overrides: Partial<TickerDossier> = {}): TickerDossie
         summary: "SMA20/SMA50 spreads, RSI(14), and R:R.",
         markdown: "Spot $196.40 sits above 50-day SMA $192.10 with RSI(14) at 54.2 [2].",
         word_count: 230,
+        key_takeaway: "NVDA trades in an uptrend (+2.24% vs 50d SMA, RSI 54.2) inside the $186.34–$207.20 box.",
+        metrics: [
+          { label: "Trend Regime", value: "UPTREND", sub: "Momentum desk: BULLISH", tone: "bull" },
+          { label: "RSI (14)", value: "54.2", sub: "Balanced (48–62)", tone: "neutral" },
+          { label: "Distance to 50d SMA", value: "+2.24%", sub: "50d SMA at $192.10", tone: "bull" },
+          { label: "Spot R:R to Resistance", value: "1.69:1", sub: "+5.5% upside / -3.3% stop", tone: "bull" },
+        ],
+        tables: [
+          {
+            title: "Key Price Levels & Execution Map",
+            columns: ["Level", "Price", "% vs Spot", "Role / Action"],
+            rows: [
+              ["Overhead Resistance", "$207.20", "+5.50%", "Breakout confirmation [2]"],
+              ["Hard Invalidation", "$190.00", "-3.26%", "Thesis stop trigger [2]"],
+            ],
+          },
+        ],
+        bullets: [
+          {
+            lead: "Hard Stop Discipline",
+            detail: "Enforce strict exit below $190.00 support shelf.",
+            citation_ids: [2],
+            tone: "bear",
+          },
+        ],
       },
       {
         id: "premortem-risks",
@@ -97,6 +261,30 @@ function makeSampleDossier(overrides: Partial<TickerDossier> = {}): TickerDossie
         summary: "Failure modes and desk invalidation triggers.",
         markdown: "Export licensing curbs and hyperscaler capex moderation are key failure paths [3].",
         word_count: 260,
+        key_takeaway: "Thesis fails within 1–4 weeks if NVDA loses $190.00 support alongside gross-margin compression.",
+        metrics: [
+          { label: "Verified Claims", value: "3/3", sub: "Cross-checked telemetry", tone: "neutral" },
+          { label: "Evidence Math", value: "9.16/10", sub: "92% audited score", tone: "neutral" },
+          { label: "Source Diversity", value: "3 domains", sub: "3 grounded sources", tone: "neutral" },
+          { label: "5d Realized Proof", value: "+4.30% (HIT)", sub: "Alpha +3.15% vs SPY", tone: "bull" },
+        ],
+        tables: [
+          {
+            title: "Pre-Mortem Failure Modes Register",
+            columns: ["Risk Vector", "Early Warning Signal", "Invalidation Threshold", "Desk Source"],
+            rows: [
+              ["Macro / Rates Headwind", "Elevated 10Y yields tighten multiples [3]", "Weekly close below $190.00", "Risk & Macro Desk"],
+            ],
+          },
+        ],
+        bullets: [
+          {
+            lead: "Quarterly Filing Audit",
+            detail: "Re-verify baseline claims against upcoming SEC 10-Q disclosures.",
+            citation_ids: [1],
+            tone: "neutral",
+          },
+        ],
       },
     ],
     scenarios: [
@@ -310,13 +498,16 @@ describe("FullResearchDossierPanel", () => {
     expect(screen.getByRole("button", { name: /Download \.md/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Print \/ PDF/i })).toBeInTheDocument();
 
+    // Crisp Executive Bottom Line strip & headline KPI pills
+    expect(screen.getByText(/Executive Bottom Line/i)).toBeInTheDocument();
+
     // Bull / Base / Bear Scenario Matrix table
     expect(screen.getByText(/Bull \/ Base \/ Bear Scenario Matrix/i)).toBeInTheDocument();
-    expect(screen.getByText("$222.74")).toBeInTheDocument();
-    expect(screen.getByText("$207.20")).toBeInTheDocument();
-    expect(screen.getByText("$178.72")).toBeInTheDocument();
+    expect(screen.getAllByText("$222.74").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("$207.20").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("$178.72").length).toBeGreaterThan(0);
 
-    // All 6 section headings present
+    // All 6 section headings & structured Tear-Sheet components present
     expect(screen.getByText("Executive Summary & Investment Thesis")).toBeInTheDocument();
     expect(screen.getByText("Business Model & Supply-Chain Deep Dive")).toBeInTheDocument();
     expect(screen.getByText("Financial Quality & Valuation Bridge")).toBeInTheDocument();
@@ -324,14 +515,41 @@ describe("FullResearchDossierPanel", () => {
     expect(screen.getByText("Technical Regime, Positioning & Entry Geometry")).toBeInTheDocument();
     expect(screen.getByText("Pre-Mortem, Adversarial Risks & Catalyst Watchlist")).toBeInTheDocument();
 
-    // Clicking an inline citation pill [1] opens CitationDrawer with SEC 10-Q provenance
-    const citeButtons = screen.getAllByRole("button", { name: /\[1\]/ });
-    expect(citeButtons.length).toBeGreaterThan(0);
-    fireEvent.click(citeButtons[0]);
+    // Structured tables, KPI grids, and Bull-vs-Bear comparison columns
+    expect(screen.getByText("Multi-Desk Verdict Ledger")).toBeInTheDocument();
+    expect(screen.getByText("Supply-Chain & Ecosystem Ripple Matrix")).toBeInTheDocument();
+    expect(screen.getByText("Valuation & Quality Bridge")).toBeInTheDocument();
+    expect(screen.getByText("Scenario Catalyst & Re-Rating Triggers")).toBeInTheDocument();
+    expect(screen.getByText("Key Price Levels & Execution Map")).toBeInTheDocument();
+    expect(screen.getByText("Pre-Mortem Failure Modes Register")).toBeInTheDocument();
+    expect(screen.getByText("Bull Case Drivers")).toBeInTheDocument();
+    expect(screen.getByText("Key Bear / Invalidation Risks")).toBeInTheDocument();
+    expect(screen.getByText("Desk Consensus")).toBeInTheDocument();
+    expect(screen.getByText("Implied Earnings Yield")).toBeInTheDocument();
+    expect(screen.getByText("Asymmetry Ratio")).toBeInTheDocument();
+
+    // Clicking an inline citation pill [1] inside structured table cell opens CitationDrawer with SEC 10-Q provenance
+    const ledgerHeading = screen.getByText("Multi-Desk Verdict Ledger");
+    const ledgerContainer = ledgerHeading.parentElement?.parentElement;
+    expect(ledgerContainer).toBeTruthy();
+    const tableCiteButtons = within(ledgerContainer as HTMLElement).getAllByRole("button", {
+      name: /\[1\]/,
+    });
+    expect(tableCiteButtons.length).toBeGreaterThan(0);
+    fireEvent.click(tableCiteButtons[0]);
     const drawerTitles = await screen.findAllByText(/NVDA Form 10-Q \(SEC EDGAR\)/i);
     expect(drawerTitles.length).toBeGreaterThan(0);
 
-    // Close CitationDrawer via its close button before switching tabs
+    // Close CitationDrawer via its close button before verifying bullet citations & switching tabs
+    fireEvent.click(screen.getByRole("button", { name: /Close provenance drawer/i }));
+
+    // Also verify clickable [1] citation chip on structured bullet opens CitationDrawer
+    const bulletLead = screen.getByText(/Pricing vs\. Edge:/i);
+    const bulletItem = bulletLead.closest("li");
+    expect(bulletItem).toBeTruthy();
+    const bulletCite = within(bulletItem as HTMLElement).getByRole("button", { name: /\[1\]/ });
+    fireEvent.click(bulletCite);
+    expect((await screen.findAllByText(/NVDA Form 10-Q \(SEC EDGAR\)/i)).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: /Close provenance drawer/i }));
 
     // 3. Switch to "Audit Proof & Raw Data" tab
@@ -442,5 +660,29 @@ describe("FullResearchDossierPanel", () => {
     expect(
       await screen.findByText(/No 5-trading-day prediction outcome has matured/i),
     ).toBeInTheDocument();
+  });
+
+  it("falls back cleanly to markdown rendering for legacy persisted dossiers without structured fields", async () => {
+    const legacyDossier = makeSampleDossier({
+      sections: [
+        {
+          id: "executive-summary",
+          title: "Executive Summary & Investment Thesis",
+          summary: "Legacy prose section.",
+          markdown: "Legacy markdown body with clickable primary filing reference [1].",
+          word_count: 10,
+        },
+      ],
+    });
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(legacyDossier);
+
+    renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+
+    expect(
+      await screen.findByText(/Legacy markdown body with clickable primary filing reference/i),
+    ).toBeInTheDocument();
+    const legacyCite = screen.getByRole("button", { name: /\[1\]/ });
+    fireEvent.click(legacyCite);
+    expect((await screen.findAllByText(/NVDA Form 10-Q \(SEC EDGAR\)/i)).length).toBeGreaterThan(0);
   });
 });

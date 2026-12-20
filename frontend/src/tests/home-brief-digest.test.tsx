@@ -55,6 +55,8 @@ vi.mock("next/link", () => ({
 vi.mock("@/lib/api", () => ({
   fetchSignals: vi.fn(),
   fetchPerformance: vi.fn(),
+  fetchWatchlist: vi.fn(),
+  createBatch: vi.fn(),
 }));
 
 function renderHomePage(ui: React.ReactElement) {
@@ -219,6 +221,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
         page_size: 80,
       });
       vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+      vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
 
       const { default: HomePage } = await import("@/app/page");
       renderHomePage(<HomePage />);
@@ -401,6 +404,7 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       page_size: 80,
     });
     vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
 
     const { default: HomePage } = await import("@/app/page");
     renderHomePage(<HomePage />);
@@ -420,5 +424,308 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
         name: "Compare MSFT with 0700.HK",
       }),
     ).toHaveAttribute("href", "/tickers?ticker=MSFT&compare=0700.HK");
+  });
+
+  it("renders 60-Second Commute Brief with 3 triage buckets, filters rows, strips citations, copies digest, persists Auto-Brief Routine, and triggers watchlist refresh", async () => {
+    const api = await import("@/lib/api");
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const cards: SignalCard[] = [
+      // Action / Review (US): NVDA 2B · 1H · 1S, 84% evidence, includes citation tag to strip
+      makeCard("NVDA", 1, "BULLISH", 4, {
+        confidence: 0.88,
+        one_line: "Blackwell rack shipments accelerate hyperscaler revenue [SOURCE: SEC 10-Q p.14].",
+      }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("NVDA", 3, "NEUTRAL", 3, { confidence: 0.82 }),
+      makeCard("NVDA", 4, "BEARISH", 3, { confidence: 0.8 }),
+
+      // Action / Review (HKEX): 0700.HK 3B · 1H · 0S, 87% evidence
+      makeCard("0700.HK", 1, "BULLISH", 4, {
+        confidence: 0.9,
+        one_line: "Tencent evergreen gaming and video ads lift margin [SOURCE: HKEX Filing].",
+      }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("0700.HK", 3, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("0700.HK", 4, "NEUTRAL", 3, { confidence: 0.82 }),
+
+      // Watch Levels (US): LLY 2B · 0H · 2S (split desks)
+      makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("LLY", 2, "BULLISH", 3, { confidence: 0.84 }),
+      makeCard("LLY", 3, "BEARISH", 4, { confidence: 0.84 }),
+      makeCard("LLY", 4, "BEARISH", 3, { confidence: 0.82 }),
+
+      // Watch Levels (US): AMD 2B · 1H · 1S with < 75% evidence (68%)
+      makeCard("AMD", 1, "BULLISH", 3, { confidence: 0.7 }),
+      makeCard("AMD", 2, "BULLISH", 3, { confidence: 0.68 }),
+      makeCard("AMD", 3, "NEUTRAL", 2, { confidence: 0.66 }),
+      makeCard("AMD", 4, "BEARISH", 2, { confidence: 0.68 }),
+
+      // Safe to Ignore (US): AAPL 0B · 4H · 0S (neutral / no clear edge)
+      makeCard("AAPL", 1, "NEUTRAL", 2, { confidence: 0.82 }),
+      makeCard("AAPL", 2, "NEUTRAL", 2, { confidence: 0.8 }),
+      makeCard("AAPL", 3, "NEUTRAL", 2, { confidence: 0.78 }),
+      makeCard("AAPL", 4, "NEUTRAL", 2, { confidence: 0.8 }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 80,
+    });
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([
+      {
+        id: 1,
+        ticker: "NVDA",
+        notes: null,
+        sector_id: "ai",
+        added_at: "2026-06-15T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.createBatch).mockResolvedValue({
+      id: "batch-commute-1",
+      status: "running",
+      stock_count: 4,
+      running_count: 4,
+      done_count: 0,
+      failed_count: 0,
+      skipped_count: 0,
+      eta_seconds: 60,
+      spend_usd: null,
+      preflight: {
+        stocks: 4,
+        analysts: 4,
+        runs: 16,
+        eta_seconds: 60,
+        estimated_cost_usd: null,
+        note: "",
+        exempt_from_daily_quota: false,
+        exempt_from_active_cap: false,
+      },
+      digest: [],
+      failures: [],
+      items: [],
+    });
+
+    const { default: HomePage } = await import("@/app/page");
+    const view = renderHomePage(<HomePage />);
+
+    const briefSection = await screen.findByRole("region", {
+      name: /60-second commute brief/i,
+    });
+
+    expect(
+      within(briefSection).getByRole("heading", {
+        name: "60-Second Commute Brief",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(briefSection).getByText(
+        /without staying up until 4:00 AM HKT/i,
+      ),
+    ).toBeInTheDocument();
+
+    // Live session status pills render cleanly
+    expect(within(briefSection).getByTestId("session-pill-hkex")).toHaveTextContent(
+      /HKEX/,
+    );
+    expect(within(briefSection).getByTestId("session-pill-us")).toHaveTextContent(
+      /US Market/,
+    );
+
+    // Wait for rows to populate from signals query
+    const nvdaRow = await within(briefSection).findByTestId("commute-row-NVDA");
+    expect(nvdaRow).toHaveTextContent("2B · 1H · 1S");
+    expect(nvdaRow).toHaveTextContent("84%");
+    expect(nvdaRow).toHaveTextContent(
+      "Blackwell rack shipments accelerate hyperscaler revenue.",
+    );
+    expect(nvdaRow).not.toHaveTextContent("[SOURCE:");
+    expect(
+      within(nvdaRow).getByRole("link", { name: /Open NVDA from commute brief/i }),
+    ).toHaveAttribute("href", "/tickers?ticker=NVDA");
+    expect(
+      within(nvdaRow).getByRole("link", { name: /Compare NVDA/i }),
+    ).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=LLY");
+
+    // Verify triage tab counts: All (5), Action / Review (2), Watch Levels (2), Safe to Ignore (1)
+    const triageGroup = within(briefSection).getByRole("group", {
+      name: /action triage buckets/i,
+    });
+    const allTab = within(triageGroup).getByRole("button", { name: /All 5/i });
+    const actionTab = within(triageGroup).getByRole("button", {
+      name: /Action \/ Review 2/i,
+    });
+    const watchTab = within(triageGroup).getByRole("button", {
+      name: /Watch Levels 2/i,
+    });
+    const ignoreTab = within(triageGroup).getByRole("button", {
+      name: /Safe to Ignore 1/i,
+    });
+
+    expect(allTab).toHaveAttribute("aria-pressed", "true");
+
+    // Click Action / Review -> shows NVDA and 0700.HK only
+    fireEvent.click(actionTab);
+    expect(actionTab).toHaveAttribute("aria-pressed", "true");
+    expect(within(briefSection).getByTestId("commute-row-NVDA")).toBeInTheDocument();
+    expect(within(briefSection).getByTestId("commute-row-0700.HK")).toBeInTheDocument();
+    expect(within(briefSection).queryByTestId("commute-row-LLY")).not.toBeInTheDocument();
+    expect(within(briefSection).queryByTestId("commute-row-AAPL")).not.toBeInTheDocument();
+
+    // Click Watch Levels -> shows LLY (split) and AMD (<75% evidence)
+    fireEvent.click(watchTab);
+    expect(within(briefSection).getByTestId("commute-row-LLY")).toBeInTheDocument();
+    expect(within(briefSection).getByTestId("commute-row-AMD")).toBeInTheDocument();
+    expect(within(briefSection).queryByTestId("commute-row-NVDA")).not.toBeInTheDocument();
+    expect(within(briefSection).queryByTestId("commute-row-AAPL")).not.toBeInTheDocument();
+
+    // Click Safe to Ignore -> shows AAPL only
+    fireEvent.click(ignoreTab);
+    expect(within(briefSection).getByTestId("commute-row-AAPL")).toBeInTheDocument();
+    expect(within(briefSection).queryByTestId("commute-row-NVDA")).not.toBeInTheDocument();
+    expect(within(briefSection).queryByTestId("commute-row-LLY")).not.toBeInTheDocument();
+
+    // Return to All and test Copy 60s Brief
+    fireEvent.click(allTab);
+    const copyBtn = within(briefSection).getByRole("button", {
+      name: /Copy 60s Brief/i,
+    });
+    fireEvent.click(copyBtn);
+
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+    });
+    const copiedDigest = writeTextMock.mock.calls[0]?.[0] as string;
+    expect(copiedDigest).toContain("MarketPulse Commute Brief · US & HKEX");
+    expect(copiedDigest).toContain("Action / Review (2)");
+    expect(copiedDigest).toContain("Watch Levels (2)");
+    expect(copiedDigest).toContain("Safe to Ignore (1)");
+    expect(copiedDigest).toContain("NVDA (NVIDIA)");
+    expect(copiedDigest).toContain("0700.HK (Tencent 騰訊)");
+    expect(copiedDigest).not.toContain("[SOURCE:");
+    expect(
+      await within(briefSection).findByRole("button", { name: /Copied brief/i }),
+    ).toBeInTheDocument();
+
+    // Auto-Brief Routine drawer is collapsed by default
+    expect(
+      within(briefSection).queryByTestId("commute-routine-panel"),
+    ).not.toBeInTheDocument();
+
+    // Open Auto-Brief Routine drawer and verify defaults + localStorage persistence
+    const routineToggle = within(briefSection).getByRole("button", {
+      name: /Auto-Brief Routine/i,
+    });
+    fireEvent.click(routineToggle);
+    expect(routineToggle).toHaveAttribute("aria-expanded", "true");
+
+    const routinePanel = within(briefSection).getByTestId("commute-routine-panel");
+    const postUsCheckbox = within(routinePanel).getByRole("checkbox", {
+      name: "08:15 HKT · Post-US Close Brief",
+    });
+    const hkLunchCheckbox = within(routinePanel).getByRole("checkbox", {
+      name: "12:15 HKT · HKEX Lunch Check",
+    });
+    const preUsCheckbox = within(routinePanel).getByRole("checkbox", {
+      name: "21:00 HKT · Pre-US Open Plan",
+    });
+
+    expect(postUsCheckbox).toBeChecked();
+    expect(hkLunchCheckbox).toBeChecked();
+    expect(preUsCheckbox).not.toBeChecked();
+
+    // Toggle 21:00 HKT ON and 12:15 HKT OFF
+    fireEvent.click(preUsCheckbox);
+    fireEvent.click(hkLunchCheckbox);
+
+    await waitFor(() => {
+      const saved = JSON.parse(
+        window.localStorage.getItem("marketpulse-commute-routine") ?? "{}",
+      ) as Record<string, boolean>;
+      expect(saved).toEqual({
+        post_us_close: true,
+        hkex_lunch: false,
+        pre_us_open: true,
+      });
+    });
+
+    // Test Refresh Watchlist Now triggers createBatch for active US market tickers
+    const refreshBtn = within(briefSection).getByRole("button", {
+      name: /Refresh Watchlist Now/i,
+    });
+    fireEvent.click(refreshBtn);
+
+    await waitFor(() => {
+      expect(api.createBatch).toHaveBeenCalledWith({
+        tickers: ["NVDA", "LLY", "AMD", "AAPL"],
+        skip_if_recent_hours: 0,
+      });
+    });
+    expect(
+      await within(briefSection).findByText(/Queued 4 US stocks/i),
+    ).toBeInTheDocument();
+
+    // Remount to verify localStorage routine persistence survives reload
+    view.unmount();
+    renderHomePage(<HomePage />);
+    const remountedBrief = await screen.findByRole("region", {
+      name: /60-second commute brief/i,
+    });
+    fireEvent.click(
+      within(remountedBrief).getByRole("button", {
+        name: /Auto-Brief Routine/i,
+      }),
+    );
+    const remountedPanel = within(remountedBrief).getByTestId(
+      "commute-routine-panel",
+    );
+    expect(
+      within(remountedPanel).getByRole("checkbox", {
+        name: "08:15 HKT · Post-US Close Brief",
+      }),
+    ).toBeChecked();
+    expect(
+      within(remountedPanel).getByRole("checkbox", {
+        name: "12:15 HKT · HKEX Lunch Check",
+      }),
+    ).not.toBeChecked();
+    expect(
+      within(remountedPanel).getByRole("checkbox", {
+        name: "21:00 HKT · Pre-US Open Plan",
+      }),
+    ).toBeChecked();
+  });
+
+  it("computes deterministic HKEX and US Market session labels across trading windows", async () => {
+    const { computeMarketSessions } = await import(
+      "@/components/CommuteBriefPanel"
+    );
+
+    // Mon 2026-06-15 10:15 HKT (02:15 UTC = Sun 22:15 EDT): HKEX Open, US Closed · 21:30 HKT
+    const hkMorning = computeMarketSessions(new Date("2026-06-15T02:15:00Z"));
+    expect(hkMorning.hkexLabel).toBe("Open");
+    expect(hkMorning.usLabel).toBe("Closed · 21:30 HKT");
+    expect(hkMorning.hktTime).toBe("10:15");
+
+    // Mon 2026-06-15 12:30 HKT (04:30 UTC): HKEX Lunch
+    const hkLunch = computeMarketSessions(new Date("2026-06-15T04:30:00Z"));
+    expect(hkLunch.hkexLabel).toBe("Lunch");
+
+    // Mon 2026-06-15 20:00 HKT (12:00 UTC = Mon 08:00 EDT): HKEX After-Hours, US Pre-Market
+    const usPreMarket = computeMarketSessions(new Date("2026-06-15T12:00:00Z"));
+    expect(usPreMarket.hkexLabel).toBe("After-Hours");
+    expect(usPreMarket.usLabel).toBe("Pre-Market");
+
+    // Mon 2026-06-15 22:30 HKT (14:30 UTC = Mon 10:30 EDT): HKEX After-Hours, US Open
+    const usOpen = computeMarketSessions(new Date("2026-06-15T14:30:00Z"));
+    expect(usOpen.hkexLabel).toBe("After-Hours");
+    expect(usOpen.usLabel).toBe("Open");
   });
 });

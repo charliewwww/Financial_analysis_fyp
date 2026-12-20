@@ -1,0 +1,1174 @@
+"use client";
+
+import * as React from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
+
+import { Pill } from "@/components/primitives";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { cn } from "@/lib/utils";
+
+export type TradeConsensusSignal = "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED";
+export type TradeEntryAnchor = "spot" | "sma20" | "sma50";
+export type TradeRiskPct = 0.5 | 1 | 2;
+export type GuardrailStatus = "pass" | "caution" | "flag";
+
+export interface TradeDisciplinePlannerProps {
+  ticker: string;
+  currencyPrefix: string;
+  spot: number | null;
+  sma20: number | null;
+  sma50: number | null;
+  support: number | null;
+  resistance: number | null;
+  rsi14: number | null;
+  consensusSignal: TradeConsensusSignal;
+  evidenceScorePct: number | null;
+  bullTarget?: number | null;
+}
+
+export interface TradeGuardrailCheck {
+  id: "evidence" | "rr" | "rsi" | "direction";
+  label: string;
+  status: GuardrailStatus;
+  detail: string;
+}
+
+export interface ComputedTradePlan {
+  isHk: boolean;
+  currencyPrefix: string;
+  accountSize: number;
+  riskPct: TradeRiskPct;
+  entryAnchor: TradeEntryAnchor;
+  anchorLabel: string;
+  entryPrice: number;
+  stopPrice: number;
+  stopBasisLabel: string;
+  isEntryInvalid: boolean;
+  isCapitalCapped: boolean;
+  maxRiskDollars: number;
+  riskPerShare: number;
+  shares: number;
+  positionCost: number;
+  allocationPct: number;
+  actualMaxLoss: number;
+  actualRiskPct: number;
+  stopPct: number;
+  baseTarget: number;
+  baseTargetIsFallback: boolean;
+  basePct: number;
+  bullExtTarget: number;
+  bullPct: number;
+  rewardBase: number;
+  rrBase: number;
+  rewardBull: number;
+  rrBull: number;
+  guardrails: TradeGuardrailCheck[];
+  passedGuardrails: number;
+  verdictLabel: string;
+  verdictStatus: GuardrailStatus;
+}
+
+interface PersistedSizerPrefs {
+  accountUsd: number;
+  accountHkd: number;
+  riskPct: TradeRiskPct;
+}
+
+const STORAGE_KEY = "marketpulse-trade-sizer";
+
+const DEFAULT_USD_ACCOUNT = 25_000;
+const DEFAULT_HKD_ACCOUNT = 250_000;
+const DEFAULT_RISK_PCT: TradeRiskPct = 1;
+
+const US_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
+  { label: "$10k", value: 10_000 },
+  { label: "$25k", value: 25_000 },
+  { label: "$50k", value: 50_000 },
+  { label: "$100k", value: 100_000 },
+];
+
+const HK_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
+  { label: "HK$100k", value: 100_000 },
+  { label: "HK$250k", value: 250_000 },
+  { label: "HK$500k", value: 500_000 },
+  { label: "HK$1M", value: 1_000_000 },
+];
+
+const RISK_OPTIONS: ReadonlyArray<{
+  value: TradeRiskPct;
+  label: string;
+  tag: string;
+}> = [
+  { value: 0.5, label: "0.5%", tag: "Conservative" },
+  { value: 1, label: "1.0%", tag: "Standard" },
+  { value: 2, label: "2.0%", tag: "Active" },
+];
+
+function round2(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function isPositiveFinite(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function isValidRiskPct(value: unknown): value is TradeRiskPct {
+  return value === 0.5 || value === 1 || value === 2;
+}
+
+function readPersistedPrefs(): PersistedSizerPrefs {
+  const defaults: PersistedSizerPrefs = {
+    accountUsd: DEFAULT_USD_ACCOUNT,
+    accountHkd: DEFAULT_HKD_ACCOUNT,
+    riskPct: DEFAULT_RISK_PCT,
+  };
+  if (typeof window === "undefined") return defaults;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<PersistedSizerPrefs> & {
+      accountSize?: number;
+    };
+    const accountUsd = isPositiveFinite(parsed.accountUsd)
+      ? parsed.accountUsd
+      : isPositiveFinite(parsed.accountSize)
+        ? parsed.accountSize
+        : defaults.accountUsd;
+    const accountHkd = isPositiveFinite(parsed.accountHkd)
+      ? parsed.accountHkd
+      : defaults.accountHkd;
+    const riskPct = isValidRiskPct(parsed.riskPct)
+      ? parsed.riskPct
+      : defaults.riskPct;
+    return { accountUsd, accountHkd, riskPct };
+  } catch {
+    return defaults;
+  }
+}
+
+function writePersistedPrefs(prefs: PersistedSizerPrefs): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    /* ignore storage quota / privacy mode failures */
+  }
+}
+
+function fmtPrice(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0.00`;
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtCash(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  const abs = round2(Math.abs(value));
+  const hasCents = Math.abs(abs - Math.round(abs)) >= 0.005;
+  return `${prefix}${abs.toLocaleString("en-US", {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function anchorDisplayLabel(anchor: TradeEntryAnchor): string {
+  if (anchor === "sma20") return "20d SMA";
+  if (anchor === "sma50") return "50d SMA";
+  return "Spot";
+}
+
+function statusPillStyle(status: GuardrailStatus): React.CSSProperties {
+  if (status === "pass") {
+    return {
+      backgroundColor: "var(--al-green-bg)",
+      color: "var(--al-green-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bullish) 28%, transparent)",
+    };
+  }
+  if (status === "caution") {
+    return {
+      backgroundColor: "var(--al-amber-bg)",
+      color: "var(--al-amber-fg)",
+      borderColor: "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
+    };
+  }
+  return {
+    backgroundColor: "var(--al-red-bg)",
+    color: "var(--al-red-fg)",
+    borderColor: "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
+  };
+}
+
+function statusBadgeLabel(status: GuardrailStatus): string {
+  if (status === "pass") return "Pass";
+  if (status === "caution") return "Caution";
+  return "Flag";
+}
+
+export function computeTradePlan(input: {
+  ticker: string;
+  currencyPrefix: string;
+  spot: number;
+  sma20: number | null;
+  sma50: number | null;
+  support: number | null;
+  resistance: number | null;
+  rsi14: number | null;
+  consensusSignal: TradeConsensusSignal;
+  evidenceScorePct: number | null;
+  bullTarget?: number | null;
+  accountSize: number;
+  riskPct: TradeRiskPct;
+  entryAnchor: TradeEntryAnchor;
+}): ComputedTradePlan {
+  const isHk =
+    input.currencyPrefix === "HK$" ||
+    input.ticker.trim().toUpperCase().endsWith(".HK");
+  const prefix = isHk ? "HK$" : input.currencyPrefix || "$";
+
+  const hasSma20 = isPositiveFinite(input.sma20);
+  const hasSma50 = isPositiveFinite(input.sma50);
+  const hasSupport = isPositiveFinite(input.support);
+
+  const effectiveAnchor: TradeEntryAnchor =
+    input.entryAnchor === "sma20" && hasSma20
+      ? "sma20"
+      : input.entryAnchor === "sma50" && hasSma50
+        ? "sma50"
+        : "spot";
+
+  const entryPrice = round2(
+    effectiveAnchor === "sma20"
+      ? (input.sma20 as number)
+      : effectiveAnchor === "sma50"
+        ? (input.sma50 as number)
+        : input.spot,
+  );
+
+  let stopPrice: number;
+  let stopBasisLabel: string;
+  if (hasSma50 && hasSupport) {
+    stopPrice = round2(Math.min(input.sma50 as number, input.support as number));
+    stopBasisLabel =
+      (input.sma50 as number) <= (input.support as number)
+        ? "50d SMA floor"
+        : "Technical support";
+  } else if (hasSupport) {
+    stopPrice = round2(input.support as number);
+    stopBasisLabel = "Technical support";
+  } else if (hasSma50) {
+    stopPrice = round2(input.sma50 as number);
+    stopBasisLabel = "50d SMA floor";
+  } else {
+    stopPrice = round2(input.spot * 0.94);
+    stopBasisLabel = "6% structural buffer";
+  }
+
+  const safeAccountSize =
+    Number.isFinite(input.accountSize) && input.accountSize > 0
+      ? input.accountSize
+      : 0;
+  const maxRiskDollars = round2(safeAccountSize * (input.riskPct / 100));
+  const riskPerShare = round2(entryPrice - stopPrice);
+  const isEntryInvalid = !(riskPerShare > 0);
+
+  const rawShares =
+    !isEntryInvalid && safeAccountSize > 0
+      ? Math.floor(maxRiskDollars / riskPerShare)
+      : 0;
+  const maxAffordableShares =
+    safeAccountSize > 0 && entryPrice > 0
+      ? Math.floor(safeAccountSize / entryPrice)
+      : 0;
+  const shares = Math.max(0, Math.min(rawShares, maxAffordableShares));
+  const isCapitalCapped =
+    !isEntryInvalid && rawShares > maxAffordableShares && maxAffordableShares > 0;
+
+  const positionCost = round2(shares * entryPrice);
+  const allocationPct =
+    safeAccountSize > 0 ? (positionCost / safeAccountSize) * 100 : 0;
+  const actualMaxLoss = !isEntryInvalid ? round2(shares * riskPerShare) : 0;
+  const actualRiskPct =
+    safeAccountSize > 0 ? (actualMaxLoss / safeAccountSize) * 100 : 0;
+  const stopPct =
+    entryPrice > 0 && !isEntryInvalid
+      ? ((entryPrice - stopPrice) / entryPrice) * 100
+      : 0;
+
+  const hasValidResistance =
+    isPositiveFinite(input.resistance) && input.resistance > entryPrice;
+  const baseTarget = hasValidResistance
+    ? round2(input.resistance as number)
+    : round2(entryPrice * 1.06);
+  const bullExtTarget =
+    isPositiveFinite(input.bullTarget) && input.bullTarget > baseTarget
+      ? round2(input.bullTarget)
+      : round2(baseTarget * 1.075);
+
+  const basePct =
+    entryPrice > 0 ? ((baseTarget - entryPrice) / entryPrice) * 100 : 0;
+  const bullPct =
+    entryPrice > 0 ? ((bullExtTarget - entryPrice) / entryPrice) * 100 : 0;
+
+  const rewardBase = !isEntryInvalid
+    ? round2(shares * (baseTarget - entryPrice))
+    : 0;
+  const rrBase =
+    !isEntryInvalid && riskPerShare > 0
+      ? (baseTarget - entryPrice) / riskPerShare
+      : 0;
+  const rewardBull = !isEntryInvalid
+    ? round2(shares * (bullExtTarget - entryPrice))
+    : 0;
+  const rrBull =
+    !isEntryInvalid && riskPerShare > 0
+      ? (bullExtTarget - entryPrice) / riskPerShare
+      : 0;
+
+  // 4-Point Anti-FOMO Pre-Trade Guardrails
+  const hasEvidence =
+    typeof input.evidenceScorePct === "number" &&
+    Number.isFinite(input.evidenceScorePct);
+  const evidenceRounded = hasEvidence
+    ? Math.max(0, Math.min(100, Math.round(input.evidenceScorePct as number)))
+    : null;
+  const evidenceStatus: GuardrailStatus =
+    evidenceRounded != null && evidenceRounded >= 75 ? "pass" : "caution";
+
+  const rrStatus: GuardrailStatus =
+    isEntryInvalid || rrBase < 1.2
+      ? "flag"
+      : rrBase >= 1.8
+        ? "pass"
+        : "caution";
+
+  const hasRsi = typeof input.rsi14 === "number" && Number.isFinite(input.rsi14);
+  const rsiOverbought = hasRsi && (input.rsi14 as number) >= 70;
+  const rsiStatus: GuardrailStatus = rsiOverbought ? "caution" : "pass";
+
+  const directionStatus: GuardrailStatus =
+    input.consensusSignal === "BULLISH"
+      ? "pass"
+      : input.consensusSignal === "BEARISH"
+        ? "flag"
+        : "caution";
+
+  const guardrails: TradeGuardrailCheck[] = [
+    {
+      id: "evidence",
+      label: "Evidence Backing",
+      status: evidenceStatus,
+      detail: evidenceRounded != null ? `${evidenceRounded}%` : "Unscored",
+    },
+    {
+      id: "rr",
+      label: "Reward-to-Risk",
+      status: rrStatus,
+      detail: isEntryInvalid ? "0.0:1" : `${rrBase.toFixed(1)}:1`,
+    },
+    {
+      id: "rsi",
+      label: "RSI Stretch Guard",
+      status: rsiStatus,
+      detail: rsiOverbought
+        ? `RSI ${(input.rsi14 as number).toFixed(1)} · Overbought FOMO risk`
+        : hasRsi
+          ? `RSI ${(input.rsi14 as number).toFixed(1)} · Calm`
+          : "No stretch flag",
+    },
+    {
+      id: "direction",
+      label: "Desk Direction",
+      status: directionStatus,
+      detail:
+        input.consensusSignal === "BULLISH"
+          ? "Bullish consensus"
+          : input.consensusSignal === "BEARISH"
+            ? "Avoid Long · Wait / Defensive"
+            : "Split / Defensive",
+    },
+  ];
+
+  const passedGuardrails = guardrails.filter((g) => g.status === "pass").length;
+
+  let verdictLabel: string;
+  let verdictStatus: GuardrailStatus;
+  if (
+    isEntryInvalid ||
+    passedGuardrails <= 2 ||
+    input.consensusSignal === "BEARISH"
+  ) {
+    verdictLabel = "Hold Off — Low Edge";
+    verdictStatus = "flag";
+  } else if (passedGuardrails === 4) {
+    verdictLabel = "4/4 Ready to Stage";
+    verdictStatus = "pass";
+  } else {
+    verdictLabel = "3/4 Review Caution";
+    verdictStatus = "caution";
+  }
+
+  return {
+    isHk,
+    currencyPrefix: prefix,
+    accountSize: safeAccountSize,
+    riskPct: input.riskPct,
+    entryAnchor: effectiveAnchor,
+    anchorLabel: anchorDisplayLabel(effectiveAnchor),
+    entryPrice,
+    stopPrice,
+    stopBasisLabel,
+    isEntryInvalid,
+    isCapitalCapped,
+    maxRiskDollars,
+    riskPerShare,
+    shares,
+    positionCost,
+    allocationPct,
+    actualMaxLoss,
+    actualRiskPct,
+    stopPct,
+    baseTarget,
+    baseTargetIsFallback: !hasValidResistance,
+    basePct,
+    bullExtTarget,
+    bullPct,
+    rewardBase,
+    rrBase,
+    rewardBull,
+    rrBull,
+    guardrails,
+    passedGuardrails,
+    verdictLabel,
+    verdictStatus,
+  };
+}
+
+export function buildBrokerOrderPlanText(
+  ticker: string,
+  consensusSignal: TradeConsensusSignal,
+  plan: ComputedTradePlan,
+): string {
+  const symbol = ticker.trim().toUpperCase() || "TICKER";
+  const p = plan.currencyPrefix;
+  const riskBudgetStr = `${plan.riskPct.toFixed(1)}% (${fmtCash(plan.maxRiskDollars, p)})`;
+  const guardrailSummary = plan.guardrails
+    .map((g) => `${g.label}: ${g.detail} [${g.status.toUpperCase()}]`)
+    .join(" | ");
+
+  const lines: string[] = [
+    `MARKETPULSE SLEEP-WELL TRADE PLAN — ${symbol}`,
+    `Posture: ${consensusSignal} | Verdict: ${plan.verdictLabel} | Account: ${fmtCash(plan.accountSize, p)} | Max Risk: ${riskBudgetStr}`,
+    "------------------------------------------------------------",
+  ];
+
+  if (plan.isEntryInvalid) {
+    lines.push(
+      `WARNING: Entry (${fmtPrice(plan.entryPrice, p)}) is at or below stop (${fmtPrice(plan.stopPrice, p)}) — pick a higher anchor or wait for structure.`,
+    );
+  } else {
+    lines.push(
+      `1. LIMIT ENTRY      ${fmtPrice(plan.entryPrice, p)} | ${plan.shares.toLocaleString("en-US")} shares (${plan.allocationPct.toFixed(1)}%, ${fmtCash(plan.positionCost, p)}) | Anchor: ${plan.anchorLabel}`,
+      `2. HARD STOP-LOSS   ${fmtPrice(plan.stopPrice, p)} (-${plan.stopPct.toFixed(1)}%) | 100% exit | Max Loss: -${fmtCash(plan.actualMaxLoss, p)} (-${plan.actualRiskPct.toFixed(1)}%)`,
+      `3. TARGET 1 (BASE)  ${fmtPrice(plan.baseTarget, p)} (+${plan.basePct.toFixed(1)}%) | Trim 50% / Move stop to BE | +${fmtCash(plan.rewardBase, p)} (${plan.rrBase.toFixed(1)}:1 R)`,
+      `4. TARGET 2 (BULL)  ${fmtPrice(plan.bullExtTarget, p)} (+${plan.bullPct.toFixed(1)}%) | Exit remaining 50% | +${fmtCash(plan.rewardBull, p)} (${plan.rrBull.toFixed(1)}:1 R)`,
+    );
+  }
+
+  lines.push(
+    "------------------------------------------------------------",
+    `Guardrails: ${guardrailSummary}`,
+    "Disclaimer: Math-only sizing helper — not financial advice.",
+  );
+
+  return lines.join("\n");
+}
+
+function GuardrailIcon({ status }: { status: GuardrailStatus }) {
+  if (status === "pass") {
+    return (
+      <CheckCircle2
+        className="size-3.5 shrink-0"
+        style={{ color: "var(--al-bullish)" }}
+        aria-hidden="true"
+      />
+    );
+  }
+  if (status === "caution") {
+    return (
+      <AlertTriangle
+        className="size-3.5 shrink-0"
+        style={{ color: "var(--al-amber-bold)" }}
+        aria-hidden="true"
+      />
+    );
+  }
+  return (
+    <ShieldAlert
+      className="size-3.5 shrink-0"
+      style={{ color: "var(--al-bearish)" }}
+      aria-hidden="true"
+    />
+  );
+}
+
+export function TradeDisciplinePlanner({
+  ticker,
+  currencyPrefix,
+  spot,
+  sma20,
+  sma50,
+  support,
+  resistance,
+  rsi14,
+  consensusSignal,
+  evidenceScorePct,
+  bullTarget,
+}: TradeDisciplinePlannerProps) {
+  const isHk =
+    currencyPrefix === "HK$" || ticker.trim().toUpperCase().endsWith(".HK");
+  const effectivePrefix = isHk ? "HK$" : currencyPrefix || "$";
+  const presets = isHk ? HK_PRESETS : US_PRESETS;
+  const currencyKey = isHk ? "HKD" : "USD";
+
+  const [expanded, setExpanded] = useState(true);
+  const [prefs, setPrefs] = useState<PersistedSizerPrefs>(readPersistedPrefs);
+  const [customDraft, setCustomDraft] = useState<{
+    currencyKey: string;
+    value: string;
+  } | null>(null);
+  const [anchorSelection, setAnchorSelection] = useState<{
+    ticker: string;
+    anchor: TradeEntryAnchor;
+  }>({ ticker, anchor: "spot" });
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const activeAccountSize = isHk ? prefs.accountHkd : prefs.accountUsd;
+  const activeAnchor: TradeEntryAnchor =
+    anchorSelection.ticker === ticker ? anchorSelection.anchor : "spot";
+
+  const plan = useMemo(() => {
+    if (!isPositiveFinite(spot)) return null;
+    return computeTradePlan({
+      ticker,
+      currencyPrefix: effectivePrefix,
+      spot,
+      sma20,
+      sma50,
+      support,
+      resistance,
+      rsi14,
+      consensusSignal,
+      evidenceScorePct,
+      bullTarget,
+      accountSize: activeAccountSize,
+      riskPct: prefs.riskPct,
+      entryAnchor: activeAnchor,
+    });
+  }, [
+    ticker,
+    effectivePrefix,
+    spot,
+    sma20,
+    sma50,
+    support,
+    resistance,
+    rsi14,
+    consensusSignal,
+    evidenceScorePct,
+    bullTarget,
+    activeAccountSize,
+    prefs.riskPct,
+    activeAnchor,
+  ]);
+
+  if (!plan) return null;
+
+  const hasSma20 = isPositiveFinite(sma20);
+  const hasSma50 = isPositiveFinite(sma50);
+  const inputDisplayValue =
+    customDraft && customDraft.currencyKey === currencyKey
+      ? customDraft.value
+      : String(activeAccountSize);
+
+  function updateAccountSize(nextAmount: number) {
+    const clamped =
+      Number.isFinite(nextAmount) && nextAmount >= 0 ? Math.round(nextAmount) : 0;
+    const nextPrefs: PersistedSizerPrefs = isHk
+      ? { ...prefs, accountHkd: clamped }
+      : { ...prefs, accountUsd: clamped };
+    setPrefs(nextPrefs);
+    writePersistedPrefs(nextPrefs);
+  }
+
+  function handlePresetSelect(amount: number) {
+    setCustomDraft(null);
+    updateAccountSize(amount);
+  }
+
+  function handleCustomAccountChange(raw: string) {
+    setCustomDraft({ currencyKey, value: raw });
+    const cleaned = raw.replaceAll(",", "").trim();
+    if (!cleaned) {
+      updateAccountSize(0);
+      return;
+    }
+    const parsed = Number(cleaned);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      updateAccountSize(parsed);
+    }
+  }
+
+  function handleCustomAccountBlur() {
+    setCustomDraft(null);
+  }
+
+  function handleRiskChange(nextRisk: TradeRiskPct) {
+    const nextPrefs: PersistedSizerPrefs = { ...prefs, riskPct: nextRisk };
+    setPrefs(nextPrefs);
+    writePersistedPrefs(nextPrefs);
+  }
+
+  function handleAnchorSelect(nextAnchor: TradeEntryAnchor) {
+    setAnchorSelection({ ticker, anchor: nextAnchor });
+  }
+
+  async function handleCopyPlan() {
+    if (!plan) return;
+    const text = buildBrokerOrderPlanText(ticker, consensusSignal, plan);
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopied(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      setCopied(false);
+    }, 2000);
+  }
+
+  return (
+    <section
+      data-testid="trade-discipline-planner"
+      aria-label={`Sleep-Well Trade Plan & Position Sizer for ${ticker}`}
+      className="al-glass max-w-full overflow-hidden p-4 md:p-5 space-y-4"
+    >
+      {/* Header */}
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="al-eyebrow flex items-center gap-1.5">
+            <ShieldCheck
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span>Sleep-Well Execution Plan · {ticker}</span>
+          </div>
+          <h2 className="mt-1 text-base font-bold tracking-tight text-foreground md:text-lg">
+            Sleep-Well Trade Plan &amp; Position Sizer
+          </h2>
+          <p
+            className="mt-0.5 text-xs leading-5"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Set-and-forget limit order math &amp; anti-FOMO discipline before you step away.
+          </p>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <span
+            data-testid="trade-planner-verdict"
+            data-verdict-status={plan.verdictStatus}
+            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold"
+            style={statusPillStyle(plan.verdictStatus)}
+          >
+            <GuardrailIcon status={plan.verdictStatus} />
+            <span>{plan.verdictLabel}</span>
+          </span>
+
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+            className="al-chip-btn al-print-hide print:hidden px-2.5 py-1 text-[11px]"
+          >
+            {expanded ? (
+              <>
+                <ChevronUp className="size-3.5" aria-hidden="true" />
+                <span>Hide</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="size-3.5" aria-hidden="true" />
+                <span>Expand</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Compact summary ribbon when collapsed */}
+      {!expanded ? (
+        <div
+          data-testid="trade-planner-collapsed-summary"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-2.5 font-mono text-xs tabular-nums"
+        >
+          <span className="font-semibold text-foreground">
+            {plan.isEntryInvalid
+              ? "0 shares · Entry ≤ Stop"
+              : `${plan.shares.toLocaleString("en-US")} shares @ ${fmtPrice(plan.entryPrice, plan.currencyPrefix)} (${plan.anchorLabel})`}
+          </span>
+          <span style={{ color: "var(--al-on-surface-muted)" }}>
+            Stop {fmtPrice(plan.stopPrice, plan.currencyPrefix)} · Base{" "}
+            {plan.isEntryInvalid ? "—" : `${plan.rrBase.toFixed(1)}:1 R`} · Max Loss{" "}
+            <span style={{ color: "var(--al-red-fg)" }}>
+              -{fmtCash(plan.actualMaxLoss, plan.currencyPrefix)}
+            </span>
+          </span>
+        </div>
+      ) : (
+        <>
+          {/* Interactive Controls Bar */}
+          <div className="grid gap-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3 lg:grid-cols-[1.35fr_1fr_0.95fr]">
+            {/* Account Size */}
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="al-eyebrow">Account Size ({plan.currencyPrefix})</span>
+                <span
+                  className="font-mono text-[11px] font-semibold tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {fmtCash(plan.accountSize, plan.currencyPrefix)}
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="Account size presets"
+                className="flex min-w-0 flex-wrap items-center gap-1.5"
+              >
+                {presets.map((preset) => {
+                  const active = activeAccountSize === preset.value;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      aria-pressed={active}
+                      data-active={active}
+                      onClick={() => handlePresetSelect(preset.value)}
+                      className="al-chip-btn px-2.5 py-1 font-mono text-[11px]"
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+                <div className="relative inline-flex items-center">
+                  <span
+                    className="pointer-events-none absolute left-2.5 font-mono text-[11px] font-semibold"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                    aria-hidden="true"
+                  >
+                    {plan.currencyPrefix}
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="1000"
+                    aria-label="Custom account size"
+                    value={inputDisplayValue}
+                    onChange={(event) => handleCustomAccountChange(event.target.value)}
+                    onBlur={handleCustomAccountBlur}
+                    className={cn(
+                      "h-7 w-28 min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] pr-2.5 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                      isHk ? "pl-9" : "pl-6",
+                    )}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Max Risk / Trade */}
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="al-eyebrow">Max Risk / Trade</span>
+                <span
+                  className="font-mono text-[11px] font-semibold tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {fmtCash(plan.maxRiskDollars, plan.currencyPrefix)} cap
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="Max risk per trade"
+                className="flex min-w-0 flex-wrap items-center gap-1.5"
+              >
+                {RISK_OPTIONS.map((opt) => {
+                  const active = prefs.riskPct === opt.value;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      aria-pressed={active}
+                      data-active={active}
+                      onClick={() => handleRiskChange(opt.value)}
+                      className="al-chip-btn px-2.5 py-1 text-[11px]"
+                    >
+                      <span className="font-mono">{opt.label}</span>
+                      <span className="font-normal opacity-80">{opt.tag}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Entry Anchor */}
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="al-eyebrow">Entry Anchor</span>
+                <span
+                  className="font-mono text-[11px] font-semibold tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {fmtPrice(plan.entryPrice, plan.currencyPrefix)}
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="Entry anchor"
+                className="flex min-w-0 flex-wrap items-center gap-1.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={plan.entryAnchor === "spot"}
+                  data-active={plan.entryAnchor === "spot"}
+                  onClick={() => handleAnchorSelect("spot")}
+                  className="al-chip-btn px-2.5 py-1 text-[11px]"
+                >
+                  Spot
+                </button>
+                {hasSma20 ? (
+                  <button
+                    type="button"
+                    aria-pressed={plan.entryAnchor === "sma20"}
+                    data-active={plan.entryAnchor === "sma20"}
+                    onClick={() => handleAnchorSelect("sma20")}
+                    className="al-chip-btn px-2.5 py-1 text-[11px]"
+                  >
+                    20d SMA
+                  </button>
+                ) : null}
+                {hasSma50 ? (
+                  <button
+                    type="button"
+                    aria-pressed={plan.entryAnchor === "sma50"}
+                    data-active={plan.entryAnchor === "sma50"}
+                    onClick={() => handleAnchorSelect("sma50")}
+                    className="al-chip-btn px-2.5 py-1 text-[11px]"
+                  >
+                    50d SMA
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          {/* Entry <= Stop Warning */}
+          {plan.isEntryInvalid ? (
+            <div
+              role="alert"
+              data-testid="trade-planner-stop-warning"
+              className="flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold"
+              style={statusPillStyle("flag")}
+            >
+              <ShieldAlert className="size-4 shrink-0" aria-hidden="true" />
+              <span>
+                Entry is at or below stop level — pick a higher anchor or wait for structure.
+              </span>
+            </div>
+          ) : null}
+
+          {/* 4-Point Anti-FOMO Pre-Trade Guardrail Strip */}
+          <div
+            data-testid="trade-planner-guardrails"
+            className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4"
+          >
+            {plan.guardrails.map((check) => (
+              <div
+                key={check.id}
+                data-testid={`guardrail-${check.id}`}
+                data-status={check.status}
+                className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="truncate text-[11px] font-semibold"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {check.label}
+                  </span>
+                  <span
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                    style={statusPillStyle(check.status)}
+                  >
+                    <GuardrailIcon status={check.status} />
+                    <span>{statusBadgeLabel(check.status)}</span>
+                  </span>
+                </div>
+                <div className="mt-1 truncate font-mono text-xs font-bold tabular-nums text-foreground">
+                  {check.detail}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Structured Set-and-Forget Order Ticket Table */}
+          <div
+            className="overflow-hidden rounded-2xl border"
+            style={{
+              borderColor: "var(--al-outline)",
+              background: "var(--al-surface-elevated)",
+            }}
+          >
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3"
+              style={{ borderColor: "var(--al-outline)" }}
+            >
+              <div>
+                <div className="al-eyebrow">Set-and-Forget Order Ticket</div>
+                <h3 className="mt-0.5 text-sm font-bold text-foreground">
+                  {consensusSignal === "BEARISH"
+                    ? "Defensive Reference Math (Avoid Long Until Turn)"
+                    : "Limit Entry, Hard Stop & Scaled Profit Targets"}
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                <span style={{ color: "var(--al-on-surface-muted)" }}>
+                  Risk / Share:
+                </span>
+                <span className="font-mono font-bold text-foreground">
+                  {plan.isEntryInvalid
+                    ? "—"
+                    : fmtPrice(plan.riskPerShare, plan.currencyPrefix)}
+                </span>
+                {plan.isCapitalCapped ? (
+                  <Pill variant="gray">100% cash cap</Pill>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table
+                data-testid="trade-planner-order-table"
+                className="w-full min-w-[600px] border-collapse text-left text-xs"
+              >
+                <thead>
+                  <tr
+                    className="border-b text-[11px] uppercase tracking-wider"
+                    style={{
+                      borderColor: "var(--al-outline)",
+                      color: "var(--al-on-surface-muted)",
+                    }}
+                  >
+                    <th className="px-4 py-2.5 font-semibold">Order Leg</th>
+                    <th className="px-3 py-2.5 font-semibold">Price</th>
+                    <th className="px-3 py-2.5 font-semibold">Size / Allocation</th>
+                    <th className="px-3 py-2.5 font-semibold">Risk / Reward Impact</th>
+                    <th className="px-4 py-2.5 font-semibold">Purpose</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+                  {/* 1. Limit Entry */}
+                  <tr data-testid="order-leg-entry" className="align-middle">
+                    <td className="px-4 py-3">
+                      <Pill variant="gray">Limit Entry</Pill>
+                    </td>
+                    <td className="px-3 py-3 font-mono font-bold tabular-nums text-foreground">
+                      {fmtPrice(plan.entryPrice, plan.currencyPrefix)}
+                    </td>
+                    <td className="px-3 py-3 font-mono font-semibold tabular-nums text-foreground">
+                      {plan.shares.toLocaleString("en-US")} shares ({plan.allocationPct.toFixed(1)}%)
+                    </td>
+                    <td className="px-3 py-3 font-mono font-semibold tabular-nums text-foreground">
+                      Capital: {fmtCash(plan.positionCost, plan.currencyPrefix)}
+                    </td>
+                    <td
+                      className="px-4 py-3 leading-5"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Selected anchor ({plan.anchorLabel})
+                    </td>
+                  </tr>
+
+                  {/* 2. Hard Stop-Loss */}
+                  <tr data-testid="order-leg-stop" className="align-middle">
+                    <td className="px-4 py-3">
+                      <Pill variant="red">Hard Stop-Loss</Pill>
+                    </td>
+                    <td className="px-3 py-3 font-mono font-bold tabular-nums text-foreground">
+                      {fmtPrice(plan.stopPrice, plan.currencyPrefix)}{" "}
+                      {!plan.isEntryInvalid ? (
+                        <span
+                          className="font-semibold"
+                          style={{ color: "var(--al-red-fg)" }}
+                        >
+                          (-{plan.stopPct.toFixed(1)}%)
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="px-3 py-3 font-medium text-foreground">
+                      100% exit
+                    </td>
+                    <td
+                      className="px-3 py-3 font-mono font-bold tabular-nums"
+                      style={{ color: "var(--al-red-fg)" }}
+                    >
+                      Max Loss: -{fmtCash(plan.actualMaxLoss, plan.currencyPrefix)} (-
+                      {plan.actualRiskPct.toFixed(1)}%)
+                    </td>
+                    <td
+                      className="px-4 py-3 leading-5"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Sleep-safe thesis invalidation · {plan.stopBasisLabel}
+                    </td>
+                  </tr>
+
+                  {/* 3. Target 1 (Base) */}
+                  <tr data-testid="order-leg-target1" className="align-middle">
+                    <td className="px-4 py-3">
+                      <Pill variant="green">Target 1 (Base)</Pill>
+                    </td>
+                    <td className="px-3 py-3 font-mono font-bold tabular-nums text-foreground">
+                      {fmtPrice(plan.baseTarget, plan.currencyPrefix)}{" "}
+                      <span
+                        className="font-semibold"
+                        style={{ color: "var(--al-green-fg)" }}
+                      >
+                        (+{plan.basePct.toFixed(1)}%)
+                      </span>
+                    </td>
+                    <td className="px-3 py-3 font-medium text-foreground">
+                      Trim 50% / Move stop to BE
+                    </td>
+                    <td
+                      className="px-3 py-3 font-mono font-bold tabular-nums"
+                      style={{
+                        color: plan.isEntryInvalid
+                          ? "var(--al-on-surface-muted)"
+                          : "var(--al-green-fg)",
+                      }}
+                    >
+                      {plan.isEntryInvalid
+                        ? "—"
+                        : `+${fmtCash(plan.rewardBase, plan.currencyPrefix)} (${plan.rrBase.toFixed(1)}:1 R)`}
+                    </td>
+                    <td
+                      className="px-4 py-3 leading-5"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Key technical resistance
+                    </td>
+                  </tr>
+
+                  {/* 4. Target 2 (Bull) */}
+                  <tr data-testid="order-leg-target2" className="align-middle">
+                    <td className="px-4 py-3">
+                      <Pill variant="green">Target 2 (Bull)</Pill>
+                    </td>
+                    <td className="px-3 py-3 font-mono font-bold tabular-nums text-foreground">
+                      {fmtPrice(plan.bullExtTarget, plan.currencyPrefix)}{" "}
+                      <span
+                        className="font-semibold"
+                        style={{ color: "var(--al-green-fg)" }}
+                      >
+                        (+{plan.bullPct.toFixed(1)}%)
+                      </span>
+                    </td>
+                    <td className="px-3 py-3 font-medium text-foreground">
+                      Exit remaining 50%
+                    </td>
+                    <td
+                      className="px-3 py-3 font-mono font-bold tabular-nums"
+                      style={{
+                        color: plan.isEntryInvalid
+                          ? "var(--al-on-surface-muted)"
+                          : "var(--al-green-fg)",
+                      }}
+                    >
+                      {plan.isEntryInvalid
+                        ? "—"
+                        : `+${fmtCash(plan.rewardBull, plan.currencyPrefix)} (${plan.rrBull.toFixed(1)}:1 R)`}
+                    </td>
+                    <td
+                      className="px-4 py-3 leading-5"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Breakout upside extension
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Action Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+            <span
+              className="text-[11px]"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Math-only sizing helper — not financial advice.
+            </span>
+
+            <button
+              type="button"
+              onClick={handleCopyPlan}
+              className="al-chip-btn al-print-hide print:hidden px-3 py-1.5 text-xs"
+              style={
+                copied
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {copied ? (
+                <>
+                  <Check className="size-3.5" aria-hidden="true" />
+                  <span>Copied plan</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3.5" aria-hidden="true" />
+                  <span>Copy Broker Order Plan</span>
+                </>
+              )}
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

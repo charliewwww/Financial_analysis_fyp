@@ -37,10 +37,14 @@ from app.db.tables import chief_verdicts, predictions, signal_cards
 from app.schemas.analysis import (
     ChiefVerdictResponse,
     DossierAuditClaim,
+    DossierBulletItem,
+    DossierColumnCard,
     DossierEvidenceMathDimension,
+    DossierMetricItem,
     DossierOutcomeReceipt,
     DossierScenario,
     DossierSection,
+    DossierTable,
     SignalCardSchema,
     SignalSourceSchema,
     TickerDossierResponse,
@@ -97,12 +101,63 @@ _INVALIDATION_PRICE_RE = re.compile(
 
 # ── Small value & formatting helpers ──────────────────────────────
 
+def _normalize_prose_punctuation(text: str) -> str:
+    """Collapse accidental double periods ('..') while preserving ellipses ('...')."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"(?<!\.)\.\.(?!\.)", ".", text)
+    cleaned = re.sub(r"\.\s+\.", ".", cleaned)
+    return cleaned
+
+
 def _clean_text(value: Any) -> str:
     if value is None:
         return ""
     cleaned = _SOURCE_TAG_RE.sub("", str(value))
     cleaned = re.sub(r"\s+([.,;:!?])", r"\1", cleaned)
+    cleaned = _normalize_prose_punctuation(cleaned)
     return " ".join(cleaned.split()).strip()
+
+
+def _strip_end_punct(value: Any) -> str:
+    """Clean text and remove trailing terminal period(s) so callers can compose safely."""
+    return _clean_text(value).rstrip(". ").strip()
+
+
+def _ensure_sentence(value: Any) -> str:
+    """Normalize punctuation and guarantee clean single terminal punctuation."""
+    cleaned = _clean_text(value)
+    if not cleaned:
+        return ""
+    if cleaned[-1] in ".!?":
+        return cleaned
+    return f"{cleaned}."
+
+
+def _concise(value: Any, max_words: int = 22) -> str:
+    """Keep a tear-sheet clause crisp and scannable without creating double-period artifacts."""
+    cleaned = _strip_end_punct(value)
+    if not cleaned:
+        return ""
+    words = cleaned.split()
+    if len(words) <= max_words:
+        return cleaned
+    return " ".join(words[:max_words]).rstrip(".,;:- ") + "…"
+
+
+def _signal_tone(signal: str) -> Literal["neutral", "bull", "bear"]:
+    up = (signal or "").strip().upper()
+    if up in {"BULLISH", "BUY", "UPTREND", "BULL", "HIT"}:
+        return "bull"
+    if up in {"BEARISH", "SELL", "DOWNTREND", "BEAR", "MISS", "AVOID"}:
+        return "bear"
+    return "neutral"
+
+
+def _signed_tone(value: float | None) -> Literal["neutral", "bull", "bear"]:
+    if value is None or value == 0:
+        return "neutral"
+    return "bull" if value > 0 else "bear"
 
 
 def _as_float(value: Any) -> float | None:
@@ -545,7 +600,18 @@ def _build_audit_claims(
                 )
             )
 
-    return claims
+    return [
+        DossierAuditClaim(
+            claim=_normalize_prose_punctuation(c.claim),
+            claimed_value=_normalize_prose_punctuation(c.claimed_value),
+            observed_value=_normalize_prose_punctuation(c.observed_value),
+            delta=_normalize_prose_punctuation(c.delta),
+            tolerance_rule=_normalize_prose_punctuation(c.tolerance_rule),
+            source=_normalize_prose_punctuation(c.source),
+            status=c.status,
+        )
+        for c in claims
+    ]
 
 
 def _build_evidence_math(
@@ -645,10 +711,10 @@ def _build_scenarios(
     momentum_card = cards_by_role.get("momentum") or all_cards[0]
     risk_card = cards_by_role.get("risk") or all_cards[-1]
 
-    bull_catalyst = _clean_text(supply_card.key_catalyst or supply_card.one_line)
-    base_driver = _clean_text(value_card.one_line or momentum_card.one_line)
-    bear_trigger = _clean_text(risk_card.one_line or risk_card.key_catalyst)
-    bear_invalidation = _clean_text(momentum_card.key_risk or supply_card.key_risk)
+    bull_catalyst = _strip_end_punct(supply_card.key_catalyst or supply_card.one_line)
+    base_driver = _strip_end_punct(value_card.one_line or momentum_card.one_line)
+    bear_trigger = _strip_end_punct(risk_card.one_line or risk_card.key_catalyst)
+    bear_invalidation = _strip_end_punct(momentum_card.key_risk or supply_card.key_risk)
 
     bull_target: float | None = None
     base_target: float | None = None
@@ -699,12 +765,12 @@ def _build_scenarios(
             probability_pct=probs[0],
             target_price=bull_target,
             expected_return_pct=_ret(bull_target),
-            trigger=(
+            trigger=_ensure_sentence(
                 f"Sustained breakout above resistance ({res_str}) driven by upward earnings revisions: "
-                f"{bull_catalyst or 'accelerating core segment execution'}."
+                f"{bull_catalyst or 'accelerating core segment execution'}"
             ),
-            invalidation=(
-                f"Failed breakout back below {_fmt_price(sma_50 or spot, prefix)} or stalling order visibility."
+            invalidation=_ensure_sentence(
+                f"Failed breakout back below {_fmt_price(sma_50 or spot, prefix)} or stalling order visibility"
             ),
         ),
         DossierScenario(
@@ -712,12 +778,12 @@ def _build_scenarios(
             probability_pct=probs[1],
             target_price=base_target,
             expected_return_pct=_ret(base_target),
-            trigger=(
+            trigger=_ensure_sentence(
                 f"In-line quarterly delivery within current multiple regime: "
-                f"{base_driver or 'balanced margin execution and steady institutional sponsorship'}."
+                f"{base_driver or 'balanced margin execution and steady institutional sponsorship'}"
             ),
-            invalidation=(
-                f"Decisive weekly break below {sup_str} or gross-margin guidance miss."
+            invalidation=_ensure_sentence(
+                f"Decisive weekly break below {sup_str} or gross-margin guidance miss"
             ),
         ),
         DossierScenario(
@@ -725,12 +791,12 @@ def _build_scenarios(
             probability_pct=probs[2],
             target_price=bear_target,
             expected_return_pct=_ret(bear_target),
-            trigger=(
+            trigger=_ensure_sentence(
                 f"Breakdown beneath support ({sup_str}) as downside risks materialize: "
-                f"{bear_trigger or 'multiple compression and macro headwinds'}."
+                f"{bear_trigger or 'multiple compression and macro headwinds'}"
             ),
-            invalidation=(
-                f"{bear_invalidation or f'High-volume reclaim above resistance ({res_str})'}."
+            invalidation=_ensure_sentence(
+                bear_invalidation or f"High-volume reclaim above resistance ({res_str})"
             ),
         ),
     ]
@@ -934,12 +1000,115 @@ async def _fetch_outcome_receipt(
     return None
 
 
-def _normalize_prose_punctuation(text: str) -> str:
-    """Collapse accidental double periods ('..') while preserving ellipses ('...')."""
-    return re.sub(r"(?<!\.)\.\.(?!\.)", ".", text)
+def _render_section_markdown(
+    *,
+    key_takeaway: str,
+    metrics: list[DossierMetricItem],
+    tables: list[DossierTable],
+    columns: list[DossierColumnCard],
+    bullets: list[DossierBulletItem],
+) -> str:
+    """Compile structured Tear-Sheet blocks into crisp Markdown tables & bullets (no prose walls)."""
+    parts: list[str] = []
+
+    if key_takeaway:
+        parts.append(f"> **Bottom Line:** {key_takeaway}")
+
+    if metrics:
+        metric_lines = ["### Key Metrics", ""]
+        for m in metrics:
+            sub_str = f" — {m.sub}" if m.sub else ""
+            metric_lines.append(f"- **{m.label}:** {m.value}{sub_str}")
+        parts.append("\n".join(metric_lines))
+
+    for tbl in tables:
+        if not tbl.columns or not tbl.rows:
+            continue
+        t_lines: list[str] = []
+        if tbl.title:
+            t_lines.append(f"### {tbl.title}")
+            t_lines.append("")
+        t_lines.append("| " + " | ".join(c.replace("|", "/") for c in tbl.columns) + " |")
+        t_lines.append("| " + " | ".join("---" for _ in tbl.columns) + " |")
+        for row in tbl.rows:
+            padded = list(row[: len(tbl.columns)]) + [""] * max(0, len(tbl.columns) - len(row))
+            t_lines.append("| " + " | ".join(str(cell).replace("|", "/") for cell in padded) + " |")
+        parts.append("\n".join(t_lines))
+
+    for col in columns:
+        if not col.items:
+            continue
+        c_lines = [f"### {col.title}", ""]
+        for item in col.items:
+            c_lines.append(f"- {item}")
+        parts.append("\n".join(c_lines))
+
+    if bullets:
+        b_lines = ["### Actionable Checkpoints", ""]
+        for b in bullets:
+            existing = {int(m) for m in re.findall(r"\[(\d+)\]", b.detail)}
+            extra = [cid for cid in b.citation_ids if cid not in existing]
+            cite_suffix = (" " + " ".join(f"[{cid}]" for cid in extra)) if extra else ""
+            b_lines.append(f"- **{b.lead}:** {b.detail}{cite_suffix}")
+        parts.append("\n".join(b_lines))
+
+    return _normalize_prose_punctuation("\n\n".join(parts).strip())
 
 
-# ── Deterministic 6-Section Institutional Research Prose Builder ──
+def _sanitize_section(section: DossierSection) -> DossierSection:
+    """Normalize punctuation across every structured Tear-Sheet field and recompute word_count."""
+    norm = _normalize_prose_punctuation
+    clean_metrics = [
+        DossierMetricItem(
+            label=norm(m.label).strip(),
+            value=norm(m.value).strip(),
+            sub=norm(m.sub).strip(),
+            tone=m.tone,
+        )
+        for m in section.metrics
+    ]
+    clean_tables = [
+        DossierTable(
+            title=norm(t.title).strip(),
+            columns=[norm(col).strip() for col in t.columns],
+            rows=[[norm(cell).strip() for cell in row] for row in t.rows],
+        )
+        for t in section.tables
+    ]
+    clean_bullets = [
+        DossierBulletItem(
+            lead=norm(b.lead).strip(),
+            detail=norm(b.detail).strip(),
+            citation_ids=list(b.citation_ids),
+            tone=b.tone,
+        )
+        for b in section.bullets
+    ]
+    clean_columns = [
+        DossierColumnCard(
+            title=norm(c.title).strip(),
+            tone=c.tone,
+            items=[norm(it).strip() for it in c.items if norm(it).strip()],
+        )
+        for c in section.columns
+    ]
+    clean_takeaway = norm(section.key_takeaway).strip()
+    clean_markdown = norm(section.markdown).strip()
+    return DossierSection(
+        id=section.id,
+        title=norm(section.title).strip(),
+        summary=norm(section.summary).strip(),
+        markdown=clean_markdown,
+        word_count=_word_count(clean_markdown),
+        key_takeaway=clean_takeaway,
+        metrics=clean_metrics,
+        tables=clean_tables,
+        bullets=clean_bullets,
+        columns=clean_columns,
+    )
+
+
+# ── Deterministic 6-Section Institutional Tear-Sheet Builder ──────
 
 def _build_deterministic_sections(
     *,
@@ -960,13 +1129,18 @@ def _build_deterministic_sections(
     tech_row: dict[str, Any] | None,
     outcome_receipt: DossierOutcomeReceipt | None,
 ) -> tuple[str, list[DossierSection]]:
-    """Synthesize a deep 6-section (~1,450–1,950 words) institutional equity research dossier."""
+    """Synthesize a crisp 6-section institutional Tear-Sheet dossier (tables, KPIs, and action bullets)."""
     company = _COMPANY_NAMES.get(ticker, ticker)
     is_hk = ticker.endswith(".HK")
     prefix = _currency_prefix(ticker, price_row)
     bench = "^HSI" if is_hk else "SPY"
+    filing_label = "HKEX Filing" if is_hk else "SEC 10-Q"
 
-    spot = _as_float((price_row or {}).get("price")) or _as_float((tech_row or {}).get("current_price")) or _as_float((tech_row or {}).get("price"))
+    spot = (
+        _as_float((price_row or {}).get("price"))
+        or _as_float((tech_row or {}).get("current_price"))
+        or _as_float((tech_row or {}).get("price"))
+    )
     pe_ratio = _as_float((price_row or {}).get("pe_ratio"))
     market_cap = _as_float((price_row or {}).get("market_cap"))
     chg_1w = _as_float((price_row or {}).get("change_1w_pct"))
@@ -979,17 +1153,31 @@ def _build_deterministic_sections(
         rsi = _as_float((tech_row or {}).get("rsi"))
     invalidation = _extract_invalidation_level(cards, spot)
 
-    # Citation tags guaranteed to point to real entries in `sources`
-    def _cite(bucket: str) -> str:
+    # Citation helpers guaranteed to point to real 1-based entries in `sources`
+    def _cite_id(bucket: str) -> int | None:
         idx = cite_indices.get(bucket)
         if idx is None and sources:
             idx = 1
-        return f" [{idx}]" if idx else ""
+        return idx
 
-    c_filing = _cite("filing")
-    c_market = _cite("market_news")
-    c_macro = _cite("macro")
-    c_memory = _cite("memory")
+    def _cite_tag(bucket: str) -> str:
+        idx = _cite_id(bucket)
+        return f"[{idx}]" if idx else ""
+
+    def _cite_ids(*buckets: str) -> list[int]:
+        out: list[int] = []
+        for bucket in buckets:
+            idx = _cite_id(bucket)
+            if idx and idx not in out:
+                out.append(idx)
+        return out
+
+    def _with_cite(text: str, bucket: str) -> str:
+        tag = _cite_tag(bucket)
+        clean = _strip_end_punct(text)
+        if not clean:
+            return tag
+        return f"{clean} {tag}".strip() if tag else clean
 
     supply_card = cards_by_role.get("supply_chain")
     momentum_card = cards_by_role.get("momentum")
@@ -999,7 +1187,7 @@ def _build_deterministic_sections(
     bull_cards = [c for c in cards if c.signal == "BULLISH"]
     bear_cards = [c for c in cards if c.signal == "BEARISH"]
     neutral_cards = [c for c in cards if c.signal == "NEUTRAL"]
-    vote_split = f"{len(bull_cards)} Bullish / {len(neutral_cards)} Neutral / {len(bear_cards)} Bearish"
+    vote_split = f"{len(bull_cards)} Bull / {len(neutral_cards)} Neutral / {len(bear_cards)} Bear"
 
     filing_sources = [
         (i, s) for i, s in enumerate(sources, start=1) if _source_bucket(s) == "filing"
@@ -1010,34 +1198,16 @@ def _build_deterministic_sections(
     memory_sources = [
         (i, s) for i, s in enumerate(sources, start=1) if _source_bucket(s) == "memory"
     ]
+    unique_domains = len(
+        {(s.domain or s.source_type or "").lower() for s in sources if (s.domain or s.source_type)}
+    )
 
-    # Helper to extract per-horizon summary across cards or house verdict
-    def _horizon_line(window_key: str, label: str) -> str:
-        vh = (verdict.horizons or {}).get(window_key) if verdict and isinstance(verdict.horizons, dict) else None
-        if isinstance(vh, dict) and vh.get("stance"):
-            stance = str(vh.get("stance")).upper()
-            conv = vh.get("conviction")
-            why = _clean_text(vh.get("why"))
-            inv = _clean_text(vh.get("invalidated_if"))
-            conv_str = f" (Conviction {conv}/5)" if conv is not None else ""
-            inv_str = f" Key invalidation: {inv}." if inv else ""
-            return f"- **{label} — {stance}{conv_str}:** {why or 'Weighted specialist balance.'}{inv_str}{c_market}"
+    # Derived quantitative metrics
+    def _pct_vs_spot(level: float | None) -> float | None:
+        if level is None or spot is None or spot <= 0:
+            return None
+        return round(((level - spot) / spot) * 100.0, 2)
 
-        stances: list[str] = []
-        whys: list[str] = []
-        for card in cards:
-            h = (card.horizons or {}).get(window_key) if isinstance(card.horizons, dict) else None
-            if isinstance(h, dict) and h.get("stance"):
-                name = agent_names.get(card.agent_id, "Analyst") if card.agent_id is not None else "Analyst"
-                stances.append(f"{name.replace(' Analyst', '')}: {str(h['stance']).upper()}")
-                if h.get("why"):
-                    whys.append(_clean_text(h["why"]))
-        if stances:
-            lead_why = whys[0] if whys else "Grounded in multi-desk Stage-1 synthesis."
-            return f"- **{label} ({'; '.join(stances)}):** {lead_why}{c_market}"
-        return f"- **{label}:** Aligned with the {consensus_signal} desk posture across {len(cards)} active specialist views.{c_market}"
-
-    # Derived quantitative comparisons
     sma50_spread_pct = (
         round(((spot - sma_50) / sma_50) * 100.0, 2)
         if spot is not None and sma_50 is not None and sma_50 > 0
@@ -1061,116 +1231,320 @@ def _build_deterministic_sections(
     verified_count = sum(1 for a in audit_claims if a.status == "VERIFIED")
     total_dims_earned = round(sum(d.earned for d in evidence_math), 2)
 
-    # Executive Summary (concise lead paragraph stored in DB + hero callout)
-    clean_reason = _clean_text(verdict.deciding_reason).rstrip(".") if verdict and verdict.deciding_reason else ""
+    bull_sc, base_sc, bear_sc = scenarios[0], scenarios[1], scenarios[2]
+    stop_ref = invalidation or support or sma_50
+    stop_dn_pct = _pct_vs_spot(stop_ref)
+
+    up_pct: float | None = None
+    dn_pct: float | None = None
+    rr_ratio: float | None = None
+    if spot and resistance and stop_ref and resistance > spot > stop_ref:
+        up_pct = round(((resistance - spot) / spot) * 100.0, 2)
+        dn_pct = round(((spot - stop_ref) / spot) * 100.0, 2)
+        if dn_pct > 0:
+            rr_ratio = round(up_pct / dn_pct, 2)
+
+    asym_ratio: float | None = None
+    if (
+        bull_sc.expected_return_pct is not None
+        and bear_sc.expected_return_pct is not None
+        and bear_sc.expected_return_pct < 0
+    ):
+        asym_ratio = round(abs(bull_sc.expected_return_pct / bear_sc.expected_return_pct), 2)
+
+    # Concise 2-sentence Executive Summary (stored in DB & rendered in compact top banner)
+    clean_reason = _strip_end_punct(verdict.deciding_reason) if verdict and verdict.deciding_reason else ""
+    house_action = verdict.action if verdict else consensus_signal
     house_clause = (
-        f" The Chief Strategist house call stands at **{verdict.action}** "
-        f"({verdict.conviction}/5 conviction, {verdict.agreement} agreement): {clean_reason}."
+        f" House Verdict stands at **{verdict.action}** ({verdict.conviction}/5, {verdict.agreement}): {clean_reason}."
         if verdict and clean_reason
         else ""
     )
     ev_clause = (
-        f" Probability-weighted expected value across Bull/Base/Bear cases maps to **{_fmt_price(prob_weighted_target, prefix)}** ({_fmt_pct(prob_weighted_ret)} vs. spot {_fmt_price(spot, prefix)})."
+        f" Probability-weighted EV maps to **{_fmt_price(prob_weighted_target, prefix)}** ({_fmt_pct(prob_weighted_ret)} vs spot {_fmt_price(spot, prefix)})."
         if prob_weighted_target is not None and spot is not None
         else ""
     )
-    executive_summary = (
-        f"{company} ({ticker}) carries a **{consensus_signal}** Stage-2 desk consensus "
-        f"({vote_split}; mean conviction {avg_conviction:.1f}/5; audited evidence score {evidence_score_pct}% "
-        f"across {total_dims_earned:.2f}/10.0 verified dimensions and {verified_count}/{len(audit_claims)} checked telemetry claims)."
+    executive_summary = _normalize_prose_punctuation(
+        f"{company} ({ticker}) holds a **{consensus_signal}** consensus ({vote_split}; {avg_conviction:.1f}/5 conviction; {evidence_score_pct}% audited evidence across {verified_count}/{len(audit_claims)} verified claims)."
         f"{house_clause}{ev_clause}"
     )
 
-    # ── Section 1: Executive Summary & Investment Thesis ──────────
-    desk_bullets: list[str] = []
-    for card in cards:
-        a_name = agent_names.get(card.agent_id, "Specialist Analyst") if card.agent_id is not None else "Specialist Analyst"
-        desk_bullets.append(
-            f"- **{a_name} — {card.signal} ({card.conviction}/5 conviction, {round((card.confidence or 0.0) * 100)}% evidence):** "
-            f"{_clean_text(card.one_line)} Primary catalyst: {_clean_text(card.key_catalyst) or 'Not stated'}. "
-            f"Primary invalidation risk: {_clean_text(card.key_risk) or 'Not stated'}.{c_filing if _desk_role_key(a_name) in ('supply_chain', 'value') else c_market}"
-        )
-
-    priced_in_note = (
-        f"At **{_fmt_price(spot, prefix)}** (market capitalization **{_fmt_market_cap(market_cap, prefix)}**, "
-        f"trailing P/E **{pe_ratio:.1f}x** / implied earnings yield **{earnings_yield:.2f}%**), "
-        f"the market is discounting steady baseline execution while leaving asymmetric repricing around near-term catalyst delivery and margin durability.{c_filing}{c_market}"
-        if spot is not None and pe_ratio is not None and earnings_yield is not None
-        else f"Current market positioning at **{_fmt_price(spot, prefix)}** reflects active debate between growth execution catalysts and risk-adjusted valuation discipline.{c_market}"
-    )
-
-    outcome_clause = ""
-    if outcome_receipt is not None and outcome_receipt.actual_change_pct is not None:
-        bench_str = (
-            f" versus {outcome_receipt.benchmark_ticker} {_fmt_pct(outcome_receipt.benchmark_change_pct)} "
-            f"(excess alpha **{_fmt_pct(outcome_receipt.excess_return_pct)}**)"
-            if outcome_receipt.benchmark_change_pct is not None
-            else ""
-        )
-        verdict_word = (
-            "HIT" if outcome_receipt.correct is True else ("MISS" if outcome_receipt.correct is False else "RESOLVED")
-        )
-        outcome_clause = (
-            f"\n\n### Point-in-Time Accountability Snapshot\n\n"
-            f"MarketPulse's latest resolved {outcome_receipt.horizon_days}-trading-day receipt for {ticker} "
-            f"(published strictly prior to evaluation at cutoff `{outcome_receipt.zero_lookahead_cutoff or outcome_receipt.published_at}`) "
-            f"moved from **{_fmt_price(outcome_receipt.entry_price, prefix)}** to **{_fmt_price(outcome_receipt.exit_price, prefix)}**, "
-            f"delivering **{_fmt_pct(outcome_receipt.actual_change_pct)}**{bench_str} — audited outcome: **{verdict_word}**.{c_memory}"
-        )
-
-    sec1_md = (
-        f"{executive_summary}{c_filing}{c_market}\n\n"
-        f"### What Is Priced In vs. Where the Edge Sits\n\n"
-        f"{priced_in_note} "
-        f"Rather than collapsing specialist disagreement into a single opaque headline, this initiation dossier synthesizes all {len(cards)} independent analytical lenses, "
-        f"audits every quoted statistic against raw OHLCV and regulatory filings, and isolates the exact operational and technical checkpoints required to upgrade or exit the position. "
-        f"Recent 1-week price action ({_fmt_pct(chg_1w)} prior to snapshot) frames whether short-term expectations are crowded or reset relative to the 50-day trend anchor ({_fmt_price(sma_50, prefix)}).{c_market}\n\n"
-        f"### Multi-Desk Consensus Ledger\n\n"
-        + "\n".join(desk_bullets)
-        + f"\n\n### Cross-Horizon Stance Trajectory (5d / 1–3m / 6–12m)\n\n"
-        f"Institutional sizing requires separating tactical 5-trading-day tape catalysts from medium-term earnings revisions and 6–12 month structural compounding:\n\n"
-        + "\n".join(
-            [
-                _horizon_line("short", "Short Horizon (5 trading days)"),
-                _horizon_line("medium", "Medium Horizon (1–3 months)"),
-                _horizon_line("long", "Long Horizon (6–12 months)"),
-            ]
-        )
-        + outcome_clause
-    )
-
-    # ── Section 2: Business Model & Supply-Chain Deep Dive ────────
-    supply_thesis = _clean_text(supply_card.one_line) if supply_card else _clean_text(cards[0].one_line)
-    supply_catalyst = _clean_text(supply_card.key_catalyst) if supply_card else _clean_text(cards[0].key_catalyst)
+    # Shared desk attributes
+    supply_signal = supply_card.signal if supply_card else consensus_signal
+    supply_conv = supply_card.conviction if supply_card else round(avg_conviction)
+    supply_thesis = _strip_end_punct(supply_card.one_line if supply_card else cards[0].one_line)
+    supply_catalyst = _strip_end_punct(supply_card.key_catalyst if supply_card else cards[0].key_catalyst)
+    supply_risk = _strip_end_punct(supply_card.key_risk if supply_card else cards[0].key_risk)
     supply_med = (
-        _clean_text((supply_card.horizons or {}).get("medium", {}).get("why"))
+        _strip_end_punct((supply_card.horizons or {}).get("medium", {}).get("why"))
         if supply_card and isinstance(supply_card.horizons, dict)
         else ""
     )
     supply_long = (
-        _clean_text((supply_card.horizons or {}).get("long", {}).get("why"))
+        _strip_end_punct((supply_card.horizons or {}).get("long", {}).get("why"))
         if supply_card and isinstance(supply_card.horizons, dict)
         else ""
     )
 
-    filing_block_lines: list[str] = []
-    for idx, fsrc in filing_sources[:4]:
-        loc_parts = []
-        if fsrc.section_path:
-            loc_parts.append(fsrc.section_path)
-        if fsrc.page_number is not None:
-            loc_parts.append(f"p. {fsrc.page_number}")
-        loc = f" ({' · '.join(loc_parts)})" if loc_parts else ""
-        quote_txt = _clean_text(fsrc.quote or fsrc.summary)
-        filing_block_lines.append(
-            f"- **{fsrc.title}**{loc}: \"{quote_txt}\" [{idx}]"
-        )
-    if not filing_block_lines:
-        filing_block_lines.append(
-            f"- Primary filing disclosures were cross-referenced via Stage-1 specialist catalysts: {supply_catalyst or supply_thesis}.{c_filing}"
+    val_signal = value_card.signal if value_card else consensus_signal
+    val_conv = value_card.conviction if value_card else round(avg_conviction)
+    val_thesis = (
+        _strip_end_punct(value_card.one_line)
+        if value_card
+        else f"Valuation discipline weighs current multiple against {ticker} cash-flow durability"
+    )
+    val_cat = (
+        _strip_end_punct(value_card.key_catalyst)
+        if value_card
+        else "Resilient operating margins and free-cash-flow conversion"
+    )
+    val_risk = (
+        _strip_end_punct(value_card.key_risk)
+        if value_card
+        else "Gross-margin compression or capital intensity outpacing revenue"
+    )
+    val_med = (
+        _strip_end_punct((value_card.horizons or {}).get("medium", {}).get("why"))
+        if value_card and isinstance(value_card.horizons, dict)
+        else ""
+    )
+    val_long = (
+        _strip_end_punct((value_card.horizons or {}).get("long", {}).get("why"))
+        if value_card and isinstance(value_card.horizons, dict)
+        else ""
+    )
+
+    mom_signal = momentum_card.signal if momentum_card else consensus_signal
+    mom_conv = momentum_card.conviction if momentum_card else round(avg_conviction)
+    mom_thesis = (
+        _strip_end_punct(momentum_card.one_line)
+        if momentum_card
+        else "Technical structure anchored by moving-average support and momentum regime"
+    )
+    mom_cat = (
+        _strip_end_punct(momentum_card.key_catalyst)
+        if momentum_card
+        else "Price action relative to intermediate trend anchors"
+    )
+    mom_risk = (
+        _strip_end_punct(momentum_card.key_risk)
+        if momentum_card
+        else f"Weekly break below {_fmt_price(stop_ref, prefix)} support"
+    )
+
+    risk_signal = risk_card.signal if risk_card else "NEUTRAL"
+    risk_thesis = (
+        _strip_end_punct(risk_card.one_line)
+        if risk_card
+        else "Macro sensitivity, customer concentration, and execution risks require explicit stops"
+    )
+    risk_cat = (
+        _strip_end_punct(risk_card.key_catalyst)
+        if risk_card
+        else "Elevated sovereign yields tightening growth multiples"
+    )
+    risk_inv = (
+        _strip_end_punct(risk_card.key_risk)
+        if risk_card
+        else "Clear fundamental or policy resolution removing the valuation overhang"
+    )
+    dissent_note = _strip_end_punct(verdict.dissent) if verdict and verdict.dissent else ""
+    risk_assess_note = _strip_end_punct(verdict.risk_assessment) if verdict and verdict.risk_assessment else ""
+
+    macro_quote = (
+        _strip_end_punct(macro_sources[0][1].quote or macro_sources[0][1].summary)
+        if macro_sources
+        else f"Discount-rate discipline anchored to 10Y sovereign yields and {bench} equity risk premia"
+    )
+    memory_quote = (
+        _strip_end_punct(memory_sources[0][1].quote or memory_sources[0][1].summary)
+        if memory_sources
+        else f"Zero-lookahead discipline enforces explicit stop levels anchored to the 50-day SMA ({_fmt_price(sma_50, prefix)})"
+    )
+
+    # ── SECTION 1: Executive Summary & Investment Thesis ──────────
+    s1_ev_phrase = (
+        f"probability-weighted EV of {_fmt_price(prob_weighted_target, prefix)} ({_fmt_pct(prob_weighted_ret)} vs spot)"
+        if prob_weighted_target is not None
+        else f"spot reference {_fmt_price(spot, prefix)}"
+    )
+    s1_takeaway = _ensure_sentence(
+        f"{company} ({ticker}) screens {consensus_signal} ({vote_split}) with a {house_action} house stance and {s1_ev_phrase}"
+    )
+
+    s1_metrics = [
+        DossierMetricItem(
+            label="Desk Consensus",
+            value=consensus_signal,
+            sub=vote_split,
+            tone=_signal_tone(consensus_signal),
+        ),
+        DossierMetricItem(
+            label="House Verdict",
+            value=house_action,
+            sub=(
+                f"{verdict.conviction}/5 · {verdict.agreement} agreement"
+                if verdict
+                else f"Mean {avg_conviction:.1f}/5 across {len(cards)} desk(s)"
+            ),
+            tone=_signal_tone(house_action),
+        ),
+        DossierMetricItem(
+            label="Prob-Weighted EV",
+            value=_fmt_price(prob_weighted_target, prefix) if prob_weighted_target is not None else _fmt_price(spot, prefix),
+            sub=f"{_fmt_pct(prob_weighted_ret)} vs spot" if prob_weighted_ret is not None else "Spot reference",
+            tone=_signed_tone(prob_weighted_ret),
+        ),
+        DossierMetricItem(
+            label="Audited Evidence",
+            value=f"{evidence_score_pct}%",
+            sub=f"{verified_count}/{len(audit_claims)} claims · {total_dims_earned:.1f}/10",
+            tone="neutral",
+        ),
+    ]
+
+    desk_rows: list[list[str]] = []
+    for card in cards:
+        a_name = agent_names.get(card.agent_id, "Specialist Analyst") if card.agent_id is not None else "Specialist Analyst"
+        role = _desk_role_key(a_name)
+        bucket = "filing" if role in ("supply_chain", "value") else ("macro" if role == "risk" else "market_news")
+        desk_rows.append(
+            [
+                a_name,
+                card.signal,
+                f"{card.conviction}/5",
+                f"{round((card.confidence or 0.0) * 100)}%",
+                _with_cite(_concise(card.one_line, 18), bucket),
+                _concise(card.key_catalyst, 14) or "Not stated",
+                _concise(card.key_risk, 14) or "Not stated",
+            ]
         )
 
-    ripple_lines: list[str] = []
+    def _horizon_row(window_key: str, label: str) -> list[str]:
+        vh = (verdict.horizons or {}).get(window_key) if verdict and isinstance(verdict.horizons, dict) else None
+        if isinstance(vh, dict) and vh.get("stance"):
+            return [
+                label,
+                str(vh.get("stance")).upper(),
+                f"{vh.get('conviction')}/5" if vh.get("conviction") is not None else f"{avg_conviction:.1f}/5",
+                _with_cite(_concise(vh.get("why") or "Weighted specialist balance", 18), "market_news"),
+                _concise(vh.get("invalidated_if") or mom_risk, 14),
+            ]
+        for card in cards:
+            h = (card.horizons or {}).get(window_key) if isinstance(card.horizons, dict) else None
+            if isinstance(h, dict) and h.get("stance"):
+                return [
+                    label,
+                    str(h.get("stance")).upper(),
+                    f"{h.get('conviction', card.conviction)}/5",
+                    _with_cite(_concise(h.get("why") or card.one_line, 18), "market_news"),
+                    _concise(h.get("invalidated_if") or card.key_risk, 14),
+                ]
+        return [
+            label,
+            house_action,
+            f"{avg_conviction:.1f}/5",
+            _with_cite(f"Aligned with {consensus_signal} multi-desk synthesis", "market_news"),
+            _concise(mom_risk, 14),
+        ]
+
+    s1_tables = [
+        DossierTable(
+            title="Multi-Desk Verdict Ledger",
+            columns=["Desk", "Signal", "Conviction", "Evidence", "Core Thesis", "Key Catalyst", "Invalidation"],
+            rows=desk_rows,
+        ),
+        DossierTable(
+            title="Cross-Horizon Stance Trajectory",
+            columns=["Horizon", "Stance", "Conviction", "Primary Driver", "Invalidation"],
+            rows=[
+                _horizon_row("short", "Short (5 trading days)"),
+                _horizon_row("medium", "Medium (1–3 months)"),
+                _horizon_row("long", "Long (6–12 months)"),
+            ],
+        ),
+    ]
+
+    # Deduplicated Bull vs Bear comparison columns
+    bull_items: list[str] = []
+    seen_bull: set[str] = set()
+    for raw_txt, bucket in [
+        (supply_catalyst, "filing"),
+        (supply_thesis, "filing"),
+        (val_cat, "filing"),
+        (mom_cat, "market_news"),
+        (bull_sc.trigger, "market_news"),
+    ]:
+        short = _concise(raw_txt, 18)
+        if short and short.lower() not in seen_bull:
+            seen_bull.add(short.lower())
+            bull_items.append(_with_cite(short, bucket))
+        if len(bull_items) >= 3:
+            break
+
+    bear_items: list[str] = []
+    seen_bear: set[str] = set()
+    for raw_txt, bucket in [
+        (risk_thesis, "macro"),
+        (val_risk, "filing"),
+        (mom_risk, "market_news"),
+        (dissent_note, "macro"),
+        (bear_sc.trigger, "macro"),
+    ]:
+        short = _concise(raw_txt, 18)
+        if short and short.lower() not in seen_bear:
+            seen_bear.add(short.lower())
+            bear_items.append(_with_cite(short, bucket))
+        if len(bear_items) >= 3:
+            break
+
+    s1_columns = [
+        DossierColumnCard(title="Bull Case Drivers", tone="bull", items=bull_items),
+        DossierColumnCard(title="Key Bear / Invalidation Risks", tone="bear", items=bear_items),
+    ]
+
+    pricing_detail = (
+        f"Spot {_fmt_price(spot, prefix)} ({pe_ratio:.1f}x P/E, {earnings_yield:.2f}% earnings yield) prices baseline execution while leaving catalyst-driven upside"
+        if spot is not None and pe_ratio is not None and earnings_yield is not None
+        else f"Spot {_fmt_price(spot, prefix)} reflects active specialist debate between execution catalysts and valuation discipline"
+    )
+    catalyst_detail = (
+        f"{_concise(clean_reason or supply_catalyst or supply_thesis, 18)}; 1W move {_fmt_pct(chg_1w)} vs SMA50 {_fmt_price(sma_50, prefix)}"
+    )
+    discipline_detail = (
+        f"Defend hard stop at {_fmt_price(stop_ref, prefix)}; latest {outcome_receipt.horizon_days}d receipt delivered {_fmt_pct(outcome_receipt.actual_change_pct)} ({'HIT' if outcome_receipt.correct else 'MISS'})"
+        if outcome_receipt is not None and outcome_receipt.actual_change_pct is not None
+        else f"Defend hard stop at {_fmt_price(stop_ref, prefix)} ({_concise(risk_assess_note or mom_risk, 12)})"
+    )
+
+    s1_bullets = [
+        DossierBulletItem(
+            lead="Pricing vs. Edge",
+            detail=_ensure_sentence(pricing_detail),
+            citation_ids=_cite_ids("filing", "market_news"),
+            tone="neutral",
+        ),
+        DossierBulletItem(
+            lead="Near-Term Catalyst",
+            detail=_ensure_sentence(catalyst_detail),
+            citation_ids=_cite_ids("filing", "market_news"),
+            tone=_signal_tone(consensus_signal),
+        ),
+        DossierBulletItem(
+            lead="Discipline Trigger",
+            detail=_ensure_sentence(discipline_detail),
+            citation_ids=_cite_ids("market_news", "memory"),
+            tone="bear",
+        ),
+    ]
+
+    # ── SECTION 2: Business Model & Supply-Chain Deep Dive ────────
+    s2_takeaway = _ensure_sentence(
+        f"Supply Chain desk scores {ticker} {supply_signal} ({supply_conv}/5): {_concise(supply_thesis, 16)}; throughput hinges on {_concise(supply_catalyst, 12)}"
+    )
+
+    ripple_rows: list[list[str]] = []
     seen_ripples: set[str] = set()
     for card in cards:
         for imp in card.supply_chain_impact or []:
@@ -1178,56 +1552,174 @@ def _build_deterministic_sections(
             if rk in seen_ripples:
                 continue
             seen_ripples.add(rk)
-            ripple_lines.append(
-                f"- **{imp.direction} {imp.ticker}:** {_clean_text(imp.reason)}{c_filing}"
+            dir_label = (
+                "▲ TAILWIND"
+                if imp.direction == "▲"
+                else ("▼ HEADWIND" if imp.direction == "▼" else "◆ WATCH")
             )
-    if not ripple_lines:
-        ripple_lines = [
-            f"- **Upstream Capacity & Input Bottlenecks:** Operational throughput hinges directly on execution of the core supply-chain catalyst — {supply_catalyst or supply_thesis}.{c_filing}",
-            f"- **Downstream Demand & Customer Mix:** Monitoring quarterly enterprise/end-market absorption alongside customer concentration flagged by the Risk desk ({_clean_text(risk_card.one_line) if risk_card else 'macro demand cyclicality'}).{c_market}",
-            f"- **Ecosystem Lock-In & Switching Costs:** Medium-to-long-horizon durability is anchored by structural platform moats: {supply_long or supply_med or supply_thesis}.{c_filing}",
+            ripple_rows.append(
+                [
+                    imp.ticker,
+                    dir_label,
+                    _with_cite(_concise(imp.reason, 20), "filing"),
+                    filing_label,
+                ]
+            )
+    tracked_node_count = len(ripple_rows)
+    if len(ripple_rows) < 3:
+        fallback_nodes = [
+            (
+                "Upstream Supply & Capacity",
+                "▲ TAILWIND" if supply_signal == "BULLISH" else "◆ WATCH",
+                _with_cite(_concise(supply_catalyst or supply_thesis, 20), "filing"),
+                f"{filing_label} / Channel",
+            ),
+            (
+                "Downstream Demand & Mix",
+                "▼ HEADWIND" if risk_signal == "BEARISH" else "◆ WATCH",
+                _with_cite(_concise(risk_thesis, 20), "market_news"),
+                "Risk & Market Desk",
+            ),
+            (
+                "Platform & Ecosystem Moat",
+                "▲ TAILWIND" if consensus_signal == "BULLISH" else "◆ WATCH",
+                _with_cite(_concise(supply_long or supply_med or supply_thesis, 20), "filing"),
+                "PageIndex MD&A",
+            ),
         ]
+        for node in fallback_nodes:
+            if len(ripple_rows) >= 4:
+                break
+            ripple_rows.append(list(node))
 
-    sec2_md = (
-        f"The Supply Chain & Ecosystem desk positions {company} ({ticker}) as **{supply_card.signal if supply_card else consensus_signal}** "
-        f"(conviction {supply_card.conviction if supply_card else round(avg_conviction)}/5), anchored by a concrete operational thesis: "
-        f"*{supply_thesis}*{c_filing}\n\n"
-        f"### Primary Filing & PageIndex MD&A Anchors\n\n"
-        f"Every fundamental claim in this report is grounded in verbatim regulatory excerpts indexed directly from primary disclosures rather than secondary commentary:\n\n"
-        + "\n".join(filing_block_lines)
-        + f"\n\n### Upstream, Downstream & Competitive Moat Dynamics\n\n"
-        f"Over the **1–3 month** operating window, supply-chain execution centers on converting visible backlog and channel checks into realized gross-profit dollars: "
-        f"{supply_med or supply_catalyst or 'sustaining sequential volume and margin delivery'}.{c_filing} "
-        f"Zooming out to **6–12 months**, durable competitive advantages determine whether {ticker} defends pricing power when industry capacity normalizes: "
-        f"{supply_long or 'maintaining ecosystem lock-in, capital efficiency, and disciplined channel execution'}.{c_filing}\n\n"
-        f"### Supply-Chain Transmission Map\n\n"
-        + "\n".join(ripple_lines)
+    s2_metrics = [
+        DossierMetricItem(
+            label="Market Cap",
+            value=_fmt_market_cap(market_cap, prefix),
+            sub=f"Spot {_fmt_price(spot, prefix)}",
+            tone="neutral",
+        ),
+        DossierMetricItem(
+            label="Primary Filings",
+            value=f"{len(filing_sources)} PageIndex",
+            sub="HKEX disclosures" if is_hk else "SEC EDGAR MD&A",
+            tone="neutral",
+        ),
+        DossierMetricItem(
+            label="Supply-Chain Nodes",
+            value=f"{max(tracked_node_count, len(ripple_rows))} mapped",
+            sub="Upstream & downstream flow",
+            tone="neutral",
+        ),
+        DossierMetricItem(
+            label="Supply Desk View",
+            value=supply_signal,
+            sub=f"Conviction {supply_conv}/5",
+            tone=_signal_tone(supply_signal),
+        ),
+    ]
+
+    moat_rows: list[list[str]] = []
+    for idx, fsrc in filing_sources[:2]:
+        loc = f"p. {fsrc.page_number}" if fsrc.page_number is not None else "MD&A"
+        sec_path = _concise(fsrc.section_path or fsrc.title, 8)
+        quote_short = _concise(fsrc.quote or fsrc.summary, 20)
+        moat_rows.append(
+            [
+                f"Primary Filing ({loc})",
+                "VERIFIED",
+                f"{quote_short} [{idx}]",
+                sec_path or filing_label,
+            ]
+        )
+    moat_rows.extend(
+        [
+            [
+                "Operating Leverage (1–3m)",
+                supply_signal,
+                _with_cite(_concise(supply_med or supply_catalyst or supply_thesis, 20), "filing"),
+                "Supply Chain Desk",
+            ],
+            [
+                "Structural Moat (6–12m)",
+                consensus_signal,
+                _with_cite(_concise(supply_long or val_cat or supply_thesis, 20), "filing"),
+                "Multi-Desk Synthesis",
+            ],
+        ]
     )
 
-    # ── Section 3: Financial Quality & Valuation Bridge ───────────
-    val_signal = value_card.signal if value_card else consensus_signal
-    val_conv = value_card.conviction if value_card else round(avg_conviction)
-    val_thesis = _clean_text(value_card.one_line) if value_card else f"Valuation discipline weighs current multiple against {ticker} cash-flow durability."
-    val_cat = _clean_text(value_card.key_catalyst) if value_card else "Resilient operating margins and cash conversion."
-    val_risk = _clean_text(value_card.key_risk) if value_card else "Margin compression or capital intensity outpacing revenue."
-    val_med = (
-        _clean_text((value_card.horizons or {}).get("medium", {}).get("why"))
-        if value_card and isinstance(value_card.horizons, dict)
-        else ""
-    )
-    val_long = (
-        _clean_text((value_card.horizons or {}).get("long", {}).get("why"))
-        if value_card and isinstance(value_card.horizons, dict)
-        else ""
-    )
+    s2_tables = [
+        DossierTable(
+            title="Supply-Chain & Ecosystem Ripple Matrix",
+            columns=["Entity / Node", "Impact Direction", "Transmission Mechanism", "Filing / Source"],
+            rows=ripple_rows,
+        ),
+        DossierTable(
+            title="Operational Moat Checklist",
+            columns=["Moat Pillar", "Posture", "Evidence & Filing Anchor", "Source"],
+            rows=moat_rows,
+        ),
+    ]
 
-    macro_quote = (
-        _clean_text(macro_sources[0][1].quote or macro_sources[0][1].summary)
-        if macro_sources
-        else f"Discount-rate discipline anchored to 10-year sovereign yields and {bench} equity risk premia."
-    )
+    s2_columns = [
+        DossierColumnCard(
+            title="Upstream & Operating Tailwinds",
+            tone="bull",
+            items=[
+                _with_cite(_concise(supply_catalyst or supply_thesis, 18), "filing"),
+                _with_cite(_concise(supply_long or val_cat, 18), "filing"),
+            ],
+        ),
+        DossierColumnCard(
+            title="Bottlenecks & Concentration Watch",
+            tone="bear",
+            items=[
+                _with_cite(_concise(supply_risk or val_risk, 18), "filing"),
+                _with_cite(_concise(risk_thesis, 18), "macro"),
+            ],
+        ),
+    ]
 
-    bull_sc, base_sc, bear_sc = scenarios[0], scenarios[1], scenarios[2]
+    first_filing_quote = (
+        _concise(filing_sources[0][1].quote or filing_sources[0][1].summary, 20)
+        if filing_sources
+        else _concise(supply_catalyst or supply_thesis, 20)
+    )
+    s2_bullets = [
+        DossierBulletItem(
+            lead="Filing Verification",
+            detail=_ensure_sentence(f"{filing_label} MD&A anchor confirms: {first_filing_quote}"),
+            citation_ids=_cite_ids("filing"),
+            tone="neutral",
+        ),
+        DossierBulletItem(
+            lead="Near-Term Throughput",
+            detail=_ensure_sentence(
+                f"1–3m gross-profit conversion tracks {_concise(supply_med or supply_catalyst, 18)}"
+            ),
+            citation_ids=_cite_ids("filing", "market_news"),
+            tone=_signal_tone(supply_signal),
+        ),
+        DossierBulletItem(
+            lead="Pricing-Power Durability",
+            detail=_ensure_sentence(
+                f"6–12m moat defense relies on {_concise(supply_long or val_cat, 18)}"
+            ),
+            citation_ids=_cite_ids("filing"),
+            tone="neutral",
+        ),
+        DossierBulletItem(
+            lead="Bottleneck Guardrail",
+            detail=_ensure_sentence(
+                f"Watch for slippage on {_concise(supply_risk or risk_thesis, 18)}"
+            ),
+            citation_ids=_cite_ids("macro", "filing"),
+            tone="bear",
+        ),
+    ]
+
+    # ── SECTION 3: Financial Quality & Valuation Bridge ───────────
     implied_bull_pe = (
         round(pe_ratio * (bull_sc.target_price / spot), 1)
         if pe_ratio and spot and bull_sc.target_price and spot > 0
@@ -1244,204 +1736,585 @@ def _build_deterministic_sections(
         else None
     )
 
-    val_bridge_text = (
-        f"Holding trailing earnings constant as a stress test, our **Bull** target ({_fmt_price(bull_sc.target_price, prefix)}) implies **{implied_bull_pe:.1f}x** "
-        f"(requiring either upward EPS revisions or modest multiple expansion), our **Base** target ({_fmt_price(base_sc.target_price, prefix)}) implies **{implied_base_pe:.1f}x** "
-        f"(broadly consistent with current regime stability), and our **Bear** downside floor ({_fmt_price(bear_sc.target_price, prefix)}) compresses the multiple to **{implied_bear_pe:.1f}x** "
-        f"(reflecting rate-driven derating or estimate cuts).{c_filing}{c_macro}"
+    s3_takeaway = _ensure_sentence(
+        f"At {_fmt_price(spot, prefix)} ({pe_ratio:.1f}x trailing P/E / {earnings_yield:.2f}% earnings yield), {ticker} requires steady EPS delivery to justify upside beyond Base ({_fmt_price(base_sc.target_price, prefix)})"
+        if spot is not None and pe_ratio is not None and earnings_yield is not None
+        else f"Value desk rates {ticker} {val_signal} ({val_conv}/5): {_concise(val_thesis, 20)}"
+    )
+
+    s3_metrics = [
+        DossierMetricItem(
+            label="Spot Price",
+            value=_fmt_price(spot, prefix),
+            sub=f"Mkt Cap {_fmt_market_cap(market_cap, prefix)}",
+            tone="neutral",
+        ),
+        DossierMetricItem(
+            label="Trailing P/E",
+            value=f"{pe_ratio:.1f}x" if pe_ratio is not None else "N/A",
+            sub=f"Value desk: {val_signal} ({val_conv}/5)",
+            tone="neutral",
+        ),
+        DossierMetricItem(
+            label="Implied Earnings Yield",
+            value=f"{earnings_yield:.2f}%" if earnings_yield is not None else "N/A",
+            sub="Inverse trailing multiple (E/P)",
+            tone="gold" if earnings_yield is not None else "neutral",
+        ),
+        DossierMetricItem(
+            label="1W Move" if chg_1w is not None else "Market Cap",
+            value=_fmt_pct(chg_1w) if chg_1w is not None else _fmt_market_cap(market_cap, prefix),
+            sub=f"vs {bench} benchmark regime",
+            tone=_signed_tone(chg_1w) if chg_1w is not None else "neutral",
+        ),
+    ]
+
+    pe_context = (
+        f"Constant-EPS stress: Bull {implied_bull_pe:.1f}x · Base {implied_base_pe:.1f}x · Bear {implied_bear_pe:.1f}x"
         if implied_bull_pe and implied_base_pe and implied_bear_pe
-        else f"Valuation re-rating sensitivity depends directly on whether forward free-cash-flow margins hold above the Value desk's discipline threshold while discount rates remain contained.{c_filing}{c_macro}"
+        else _concise(val_thesis, 18)
+    )
+    s3_tables = [
+        DossierTable(
+            title="Valuation & Quality Bridge",
+            columns=["Metric", "Current Reading", "Context / Anchor", "Verification Source"],
+            rows=[
+                [
+                    "Spot Price & Cap",
+                    _fmt_price(spot, prefix),
+                    f"Market cap {_fmt_market_cap(market_cap, prefix)}; 1W move {_fmt_pct(chg_1w)}",
+                    _with_cite("Yahoo Finance OHLCV", "market_news"),
+                ],
+                [
+                    "Trailing P/E",
+                    f"{pe_ratio:.1f}x" if pe_ratio is not None else "N/A",
+                    pe_context,
+                    _with_cite(f"{filing_label} / Fundamentals", "filing"),
+                ],
+                [
+                    "Implied Earnings Yield",
+                    f"{earnings_yield:.2f}%" if earnings_yield is not None else "N/A",
+                    _concise(macro_quote, 18),
+                    _with_cite("FRED / Macro Anchor", "macro"),
+                ],
+                [
+                    "20d / 50d SMA Spread",
+                    f"{_fmt_pct(sma20_spread_pct)} / {_fmt_pct(sma50_spread_pct)}",
+                    f"SMA20 {_fmt_price(sma_20, prefix)} · SMA50 {_fmt_price(sma_50, prefix)}",
+                    _with_cite("Technical Snapshot", "market_news"),
+                ],
+                [
+                    "Upside to Base / Bull",
+                    f"{_fmt_pct(base_sc.expected_return_pct)} / {_fmt_pct(bull_sc.expected_return_pct)}",
+                    f"Base {_fmt_price(base_sc.target_price, prefix)} · Bull {_fmt_price(bull_sc.target_price, prefix)}",
+                    _with_cite("Scenario Framework", "filing"),
+                ],
+                [
+                    "Downside to Bear / Stop",
+                    f"{_fmt_pct(bear_sc.expected_return_pct)} / {_fmt_pct(stop_dn_pct)}",
+                    f"Bear {_fmt_price(bear_sc.target_price, prefix)} · Stop {_fmt_price(stop_ref, prefix)}",
+                    _with_cite("Risk Guardrail", "market_news"),
+                ],
+                [
+                    "Quality & Margin Anchor",
+                    val_signal,
+                    _concise(val_cat, 18),
+                    _with_cite(filing_label, "filing"),
+                ],
+            ],
+        )
+    ]
+
+    s3_bullets = [
+        DossierBulletItem(
+            lead="Multiple Sensitivity",
+            detail=_ensure_sentence(
+                f"Bull target implies {implied_bull_pe:.1f}x vs Bear floor {implied_bear_pe:.1f}x on trailing earnings"
+                if implied_bull_pe and implied_bear_pe
+                else f"Re-rating requires sustained EPS beats rather than multiple expansion alone"
+            ),
+            citation_ids=_cite_ids("filing", "macro"),
+            tone="neutral",
+        ),
+        DossierBulletItem(
+            lead="Margin-of-Safety Risk",
+            detail=_ensure_sentence(
+                f"{_concise(val_risk, 18)}; benchmark yield shifts pressure long-duration multiples"
+            ),
+            citation_ids=_cite_ids("filing", "macro"),
+            tone="bear",
+        ),
+        DossierBulletItem(
+            lead="Intrinsic Cash Floor",
+            detail=_ensure_sentence(
+                f"6–12m compounding rests on {_concise(val_long or val_med or val_cat, 18)}"
+            ),
+            citation_ids=_cite_ids("filing"),
+            tone=_signal_tone(val_signal),
+        ),
+    ]
+
+    # ── SECTION 4: Bull / Base / Bear Scenario Framework ──────────
+    skew_word = (
+        "positively skewed"
+        if prob_weighted_ret is not None and prob_weighted_ret > 0
+        else ("defensively skewed" if prob_weighted_ret is not None and prob_weighted_ret < 0 else "balanced")
+    )
+    s4_takeaway = _ensure_sentence(
+        f"Probability-weighted EV is {_fmt_price(prob_weighted_target, prefix)} ({_fmt_pct(prob_weighted_ret)}), {skew_word} with {f'{asym_ratio:.2f}x' if asym_ratio is not None else 'bounded'} Bull-to-Bear asymmetry"
+        if prob_weighted_target is not None
+        else f"Scenario weights ({bull_sc.probability_pct}% Bull / {base_sc.probability_pct}% Base / {bear_sc.probability_pct}% Bear) reflect {vote_split} analyst dispersion"
     )
 
-    sec3_md = (
-        f"The Value & Capital Allocation desk rates {company} ({ticker}) **{val_signal}** (conviction {val_conv}/5): *{val_thesis}*{c_filing}\n\n"
-        f"### Observed Fundamental & Valuation Telemetry\n\n"
-        f"- **Reference Market Capitalization:** {_fmt_market_cap(market_cap, prefix)} at spot {_fmt_price(spot, prefix)}{c_market}\n"
-        f"- **Trailing Earnings Multiple (P/E):** {f'{pe_ratio:.1f}x (implied earnings yield {earnings_yield:.2f}%)' if pe_ratio and earnings_yield else 'Not disclosed in Stage-1 snapshot'}{c_filing}\n"
-        f"- **Fundamental Quality Anchor:** {val_cat}{c_filing}\n"
-        f"- **Primary Margin-of-Safety Risk:** {val_risk}{c_filing}\n"
-        f"- **Macro Discount-Rate Anchor:** {macro_quote}{c_macro}\n\n"
-        f"### Multiple Sensitivity & Earnings-Quality Bridge\n\n"
-        f"{val_bridge_text} "
-        f"Across the **1–3 month** horizon, the Value desk emphasizes near-term earnings visibility: {val_med or val_thesis}.{c_filing} "
-        f"Over the **6–12 month** compounding horizon, balance-sheet quality, free-cash-flow conversion, and capital returns establish the intrinsic floor: {val_long or val_cat}.{c_filing} "
-        f"Comparing the implied earnings yield against prevailing benchmark rates ensures we do not mistake momentum narratives for undervalued cash flows — every percentage point of upside must be earned by either verifiable EPS revision momentum or disciplined capital return."
-    )
+    s4_metrics = [
+        DossierMetricItem(
+            label="Prob-Weighted EV",
+            value=_fmt_price(prob_weighted_target, prefix) if prob_weighted_target is not None else "N/A",
+            sub=f"{_fmt_pct(prob_weighted_ret)} vs spot" if prob_weighted_ret is not None else vote_split,
+            tone=_signed_tone(prob_weighted_ret),
+        ),
+        DossierMetricItem(
+            label="Bull Upside",
+            value=_fmt_pct(bull_sc.expected_return_pct),
+            sub=f"{bull_sc.probability_pct}% prob · {_fmt_price(bull_sc.target_price, prefix)}",
+            tone="bull",
+        ),
+        DossierMetricItem(
+            label="Bear Downside",
+            value=_fmt_pct(bear_sc.expected_return_pct),
+            sub=f"{bear_sc.probability_pct}% prob · {_fmt_price(bear_sc.target_price, prefix)}",
+            tone="bear",
+        ),
+        DossierMetricItem(
+            label="Asymmetry Ratio",
+            value=f"{asym_ratio:.2f}x" if asym_ratio is not None else "N/A",
+            sub="Bull upside / Bear downside",
+            tone=(
+                "bull"
+                if asym_ratio is not None and asym_ratio >= 1.25
+                else ("bear" if asym_ratio is not None and asym_ratio < 0.85 else "neutral")
+            ),
+        ),
+    ]
 
-    # ── Section 4: Bull / Base / Bear Scenario Framework ──────────
-    ev_math_sentence = (
-        f"Weighting all three cases by their explicit probabilities (`{bull_sc.probability_pct}% × {_fmt_price(bull_sc.target_price, prefix)} + "
-        f"{base_sc.probability_pct}% × {_fmt_price(base_sc.target_price, prefix)} + "
-        f"{bear_sc.probability_pct}% × {_fmt_price(bear_sc.target_price, prefix)}`) yields a probability-weighted fair-value anchor of "
-        f"**{_fmt_price(prob_weighted_target, prefix)}**, representing **{_fmt_pct(prob_weighted_ret)}** expected skew relative to spot ({_fmt_price(spot, prefix)}).{c_market}"
-        if prob_weighted_target is not None and spot is not None
-        else f"Scenario probability weights (`{bull_sc.probability_pct}% Bull / {base_sc.probability_pct}% Base / {bear_sc.probability_pct}% Bear`) reflect the current {vote_split} analyst dispersion across desks.{c_market}"
-    )
+    scenario_cites = {"Bull": "filing", "Base": "market_news", "Bear": "macro"}
+    s4_tables = [
+        DossierTable(
+            title="Scenario Catalyst & Re-Rating Triggers",
+            columns=["Scenario", "Prob", "Target", "Return", "Primary Trigger", "Exit / Invalidation"],
+            rows=[
+                [
+                    sc.case.upper(),
+                    f"{sc.probability_pct}%",
+                    _fmt_price(sc.target_price, prefix),
+                    _fmt_pct(sc.expected_return_pct),
+                    _with_cite(_strip_end_punct(sc.trigger), scenario_cites.get(sc.case, "market_news")),
+                    _strip_end_punct(sc.invalidation),
+                ]
+                for sc in scenarios
+            ],
+        )
+    ]
 
-    sec4_md = (
-        f"Rather than issuing a single fragile point target, institutional underwriting frames {ticker} as a probability-weighted distribution anchored strictly to audited technical levels and fundamental catalysts. "
-        f"{ev_math_sentence}\n\n"
-        f"### Bull Case ({bull_sc.probability_pct}% Probability · Target {_fmt_price(bull_sc.target_price, prefix)} · {_fmt_pct(bull_sc.expected_return_pct)})\n\n"
-        f"The upside distribution materializes when operational catalysts force positive consensus estimate revisions alongside clean technical confirmation. "
-        f"**Activation Trigger:** {bull_sc.trigger}{c_filing}{c_market} "
-        f"In this path, gross-margin resilience and order visibility overwhelm macro multiple friction, allowing institutional accumulation to carry {ticker} beyond near-term overhead supply. "
-        f"**Case Invalidation:** {bull_sc.invalidation}\n\n"
-        f"### Base Case ({base_sc.probability_pct}% Probability · Target {_fmt_price(base_sc.target_price, prefix)} · {_fmt_pct(base_sc.expected_return_pct)})\n\n"
-        f"The central path assumes quarterly execution tracks Street consensus while valuation multiples remain range-bound under prevailing sovereign yields. "
-        f"**Activation Trigger:** {base_sc.trigger}{c_filing} "
-        f"Under the Base regime, returns accrue primarily through incremental earnings compounding and disciplined capital allocation rather than speculative multiple expansion. "
-        f"**Case Invalidation:** {base_sc.invalidation}\n\n"
-        f"### Bear Case ({bear_sc.probability_pct}% Probability · Target {_fmt_price(bear_sc.target_price, prefix)} · {_fmt_pct(bear_sc.expected_return_pct)})\n\n"
-        f"The downside tail captures simultaneous fundamental deceleration and technical trend failure. "
-        f"**Activation Trigger:** {bear_sc.trigger}{c_macro} "
-        f"If support gives way on expanding volume, crowding unwinds rapidly as valuation compresses toward historical trough multiples. "
-        f"**Case Invalidation:** {bear_sc.invalidation}"
-    )
+    s4_bullets = [
+        DossierBulletItem(
+            lead="Upgrade Rule (Bull Path)",
+            detail=_ensure_sentence(
+                f"Press sizing on confirmed close above {_fmt_price(resistance, prefix)} paired with upward EPS revisions"
+            ),
+            citation_ids=_cite_ids("filing", "market_news"),
+            tone="bull",
+        ),
+        DossierBulletItem(
+            lead="Hold & Carry Rule (Base Path)",
+            detail=_ensure_sentence(
+                f"Maintain core weight toward {_fmt_price(base_sc.target_price, prefix)} while margins track current regime"
+            ),
+            citation_ids=_cite_ids("filing"),
+            tone="neutral",
+        ),
+        DossierBulletItem(
+            lead="Cut / De-Risk Rule (Bear Path)",
+            detail=_ensure_sentence(
+                f"Trim or exit on decisive weekly break below {_fmt_price(stop_ref, prefix)} before Bear floor ({_fmt_price(bear_sc.target_price, prefix)})"
+            ),
+            citation_ids=_cite_ids("macro", "market_news"),
+            tone="bear",
+        ),
+    ]
 
-    # ── Section 5: Technical Regime, Positioning & Entry Geometry ─
-    mom_signal = momentum_card.signal if momentum_card else consensus_signal
-    mom_conv = momentum_card.conviction if momentum_card else round(avg_conviction)
-    mom_thesis = _clean_text(momentum_card.one_line) if momentum_card else "Technical regime evaluated from moving averages and momentum oscillators."
-    mom_cat = _clean_text(momentum_card.key_catalyst) if momentum_card else "Price structure relative to moving-average anchors."
-    mom_risk = _clean_text(momentum_card.key_risk) if momentum_card else "Loss of key intermediate support."
-
+    # ── SECTION 5: Technical Regime, Positioning & Entry Geometry ─
     if rsi is None:
-        rsi_regime = "unavailable in snapshot"
+        rsi_short = "Not reported"
+        rsi_tone: Literal["neutral", "bull", "bear"] = "neutral"
     elif rsi < 35:
-        rsi_regime = "oversold / capitulation watch (<35)"
+        rsi_short = "Oversold (<35)"
+        rsi_tone = "bull"
     elif rsi < 48:
-        rsi_regime = "soft / below-equilibrium momentum (35–48)"
+        rsi_short = "Soft (35–48)"
+        rsi_tone = "neutral"
     elif rsi <= 62:
-        rsi_regime = "balanced / constructive neutral zone (48–62)"
+        rsi_short = "Balanced (48–62)"
+        rsi_tone = "neutral"
     elif rsi <= 70:
-        rsi_regime = "extended bullish momentum nearing overbought (62–70)"
+        rsi_short = "Constructive (62–70)"
+        rsi_tone = "neutral"
     else:
-        rsi_regime = "overbought / mean-reversion caution (>70)"
+        rsi_short = "Overbought (>70)"
+        rsi_tone = "bear"
 
-    stop_ref = invalidation or support or sma_50
-    rr_sentence = ""
-    if spot and resistance and stop_ref and resistance > spot > stop_ref:
-        up_pct = ((resistance - spot) / spot) * 100.0
-        dn_pct = ((spot - stop_ref) / spot) * 100.0
-        rr_ratio = up_pct / dn_pct if dn_pct > 0 else 0.0
-        rr_sentence = (
-            f"Measuring directly from spot ({_fmt_price(spot, prefix)}) to overhead resistance ({_fmt_price(resistance, prefix)}, **+{up_pct:.2f}%**) "
-            f"against structural stop/invalidation ({_fmt_price(stop_ref, prefix)}, **-{dn_pct:.2f}%**) establishes a live tactical **Reward-to-Risk ratio of {rr_ratio:.2f}:1**.{c_market}"
-        )
+    raw_trend = str((tech_row or {}).get("trend") or "").strip().upper()
+    if raw_trend in {"UPTREND", "BULLISH"} or (spot and sma_50 and spot > sma_50 and (sma_20 is None or spot >= sma_20)):
+        trend_label = "UPTREND"
+    elif raw_trend in {"DOWNTREND", "BEARISH"} or (spot and sma_50 and spot < sma_50):
+        trend_label = "DOWNTREND"
     else:
-        rr_sentence = (
-            f"Tactical positioning should remain sized around confirmed breaks of structural support ({_fmt_price(support, prefix)}) "
-            f"and overhead resistance ({_fmt_price(resistance, prefix)}) rather than chasing mid-range noise.{c_market}"
-        )
+        trend_label = "RANGE-BOUND"
 
-    memory_quote = (
-        _clean_text(memory_sources[0][1].quote or memory_sources[0][1].summary)
-        if memory_sources
-        else f"Zero-lookahead discipline enforces explicit stop levels anchored to the 50-day SMA ({_fmt_price(sma_50, prefix)})."
+    s5_takeaway = _ensure_sentence(
+        f"{ticker} trades in a {trend_label.lower()} ({_fmt_pct(sma50_spread_pct)} vs 50d SMA, RSI {f'{rsi:.1f}' if rsi is not None else 'N/A'}) inside the {_fmt_price(support, prefix)}–{_fmt_price(resistance, prefix)} box"
     )
 
-    sec5_md = (
-        f"The Momentum & Positioning desk scores {ticker} **{mom_signal}** (conviction {mom_conv}/5): *{mom_thesis}*{c_market}\n\n"
-        f"### Quantitative Tape Telemetry\n\n"
-        f"- **Spot vs. 20-Day SMA:** {_fmt_price(spot, prefix)} vs. {_fmt_price(sma_20, prefix)} ({_fmt_pct(sma20_spread_pct)} spread){c_market}\n"
-        f"- **Spot vs. 50-Day SMA:** {_fmt_price(spot, prefix)} vs. {_fmt_price(sma_50, prefix)} ({_fmt_pct(sma50_spread_pct)} spread){c_market}\n"
-        f"- **14-Day RSI Regime:** {f'{rsi:.1f} — {rsi_regime}' if rsi is not None else 'Not reported in snapshot'}{c_market}\n"
-        f"- **Structural Support / Invalidation:** Support at {_fmt_price(support, prefix)}; explicit invalidation trigger at {_fmt_price(invalidation or support, prefix)}{c_market}\n"
-        f"- **Overhead Resistance:** {_fmt_price(resistance, prefix)}{c_market}\n"
-        f"- **Trailing 1-Week Tape Move:** {_fmt_pct(chg_1w)} ({mom_cat}){c_market}\n\n"
-        f"### Entry Geometry, Sizing & Episodic Calibration\n\n"
-        f"{rr_sentence} "
-        f"When spot holds above the 50-day SMA with a non-overbought RSI, pullbacks toward the 20-day moving average ({_fmt_price(sma_20, prefix)}) historically offer superior execution slippage compared with chasing vertical breakouts; "
-        f"conversely, trading beneath the 50-day SMA requires demanding volume-backed reclaim confirmation before committing full sizing. "
-        f"Primary technical invalidation remains unambiguous: **{mom_risk}**{c_market} "
-        f"Episodic desk memory reinforces this discipline: *{memory_quote}*{c_memory}"
-    )
-
-    # ── Section 6: Pre-Mortem, Adversarial Risks & Catalyst Watchlist ─
-    risk_signal = risk_card.signal if risk_card else "NEUTRAL"
-    risk_conv = risk_card.conviction if risk_card else 3
-    risk_thesis = _clean_text(risk_card.one_line) if risk_card else "Macro, competitive, and execution risks warrant continuous hedging."
-    risk_cat = _clean_text(risk_card.key_catalyst) if risk_card else "Interest-rate sensitivity and benchmark beta."
-    risk_inv = _clean_text(risk_card.key_risk) if risk_card else "Clear fundamental or policy resolution removing the overhang."
-    dissent_note = _clean_text(verdict.dissent) if verdict and verdict.dissent else ""
-    risk_assess_note = _clean_text(verdict.risk_assessment) if verdict and verdict.risk_assessment else ""
-
-    desk_invalidations: list[str] = []
-    for card in cards:
-        a_name = agent_names.get(card.agent_id, "Specialist Analyst") if card.agent_id is not None else "Specialist Analyst"
-        kr = _clean_text(card.key_risk)
-        if kr:
-            desk_invalidations.append(f"- **{a_name} Invalidation:** {kr}{c_macro if _desk_role_key(a_name) == 'risk' else c_filing}")
-
-    sec6_md = (
-        f"Every high-conviction thesis demands an adversarial stress test. The Risk & Macro desk assigns {ticker} a **{risk_signal}** stance "
-        f"(conviction {risk_conv}/5): *{risk_thesis}* Primary risk vector highlighted: **{risk_cat}**{c_macro}"
-        + (f" Chief Strategist dissent record: *{dissent_note}*" if dissent_note else "")
-        + (f" House risk gate: *{risk_assess_note}*" if risk_assess_note else "")
-        + f"\n\n### Institutional Pre-Mortem: Assume This Thesis Fails in 90 Days\n\n"
-        f"Working backward from a hypothetical -15% to -25% drawdown over the next quarter, three failure pathways dominate our adversarial risk register:\n\n"
-        f"1. **Fundamental Revision Shock:** Operating execution or gross-margin trajectory breaks below the Value and Supply Chain desks' guardrails, forcing downward Street EPS revisions across two consecutive quarters.{c_filing}\n"
-        f"2. **Discount-Rate & Macro Regime Tightening:** Renewed upward pressure in benchmark yields or {bench} risk-off contagion compresses valuation multiples faster than organic earnings growth can offset.{c_macro}\n"
-        f"3. **Technical Breakdown & Positioning Unwind:** A decisive weekly close beneath structural support ({_fmt_price(stop_ref, prefix)}) converts constructive institutional accumulation into systematic stop-loss distribution.{c_market}\n\n"
-        f"### Explicit Desk-by-Desk Invalidation Triggers\n\n"
-        + ("\n".join(desk_invalidations) if desk_invalidations else f"- Monitor structural support ({_fmt_price(stop_ref, prefix)}) and quarterly earnings disclosures.{c_macro}")
-        + f"\n\n### Actionable Catalyst & Verification Watchlist\n\n"
-        f"- **Earnings & Filing Checkpoint:** Audit upcoming quarterly MD&A disclosures against the verified baseline claims ({verified_count}/{len(audit_claims)} checked today) to confirm no margin or backlog slippage.{c_filing}\n"
-        f"- **Tape & Level Trigger:** Track daily closes relative to resistance ({_fmt_price(resistance, prefix)}), 50-day SMA ({_fmt_price(sma_50, prefix)}), and stop floor ({_fmt_price(stop_ref, prefix)}).{c_market}\n"
-        f"- **Macro & Policy Resolution:** Watch the Risk desk's upside-clearing condition — *{risk_inv}* — alongside 10-year yield and {bench} relative-strength breadth.{c_macro}\n\n"
-        f"> *Research & Audit Notice: This dossier synthesizes persisted Stage-1 specialist evidence ({evidence_score_pct}% audited evidence score) with zero fabricated data. Not personalized investment advice.*"
-    )
-
-    section_specs: list[tuple[str, str, str, str]] = [
-        (
-            "executive-summary",
-            "Executive Summary & Investment Thesis",
-            f"{consensus_signal} consensus ({vote_split}), cross-horizon synthesis, and priced-in expectations.",
-            sec1_md,
+    s5_metrics = [
+        DossierMetricItem(
+            label="Trend Regime",
+            value=trend_label,
+            sub=f"Momentum desk: {mom_signal} ({mom_conv}/5)",
+            tone=_signal_tone(trend_label),
         ),
-        (
-            "business-supply-chain",
-            "Business Model & Supply-Chain Deep Dive",
-            "Supply-chain checks, primary PageIndex MD&A excerpts, and ecosystem moat durability.",
-            sec2_md,
+        DossierMetricItem(
+            label="RSI (14)",
+            value=f"{rsi:.1f}" if rsi is not None else "N/A",
+            sub=rsi_short,
+            tone=rsi_tone,
         ),
-        (
-            "financial-valuation",
-            "Financial Quality & Valuation Bridge",
-            "Multiple sensitivity, implied earnings yield, margin durability, and macro rate anchor.",
-            sec3_md,
+        DossierMetricItem(
+            label="Distance to 50d SMA",
+            value=_fmt_pct(sma50_spread_pct),
+            sub=f"50d SMA at {_fmt_price(sma_50, prefix)}",
+            tone=_signed_tone(sma50_spread_pct),
         ),
-        (
-            "scenario-framework",
-            "Bull / Base / Bear Scenario Framework",
-            "Probability-weighted target matrix anchored to real resistance, SMA50, and support levels.",
-            sec4_md,
-        ),
-        (
-            "technical-geometry",
-            "Technical Regime, Positioning & Entry Geometry",
-            "Spot vs. SMA20/SMA50, RSI(14) regime, Reward-to-Risk geometry, and sizing discipline.",
-            sec5_md,
-        ),
-        (
-            "premortem-risks",
-            "Pre-Mortem, Adversarial Risks & Catalyst Watchlist",
-            "Adversarial failure modes, desk-by-desk invalidation triggers, and monitoring checklist.",
-            sec6_md,
+        DossierMetricItem(
+            label="Spot R:R to Resistance",
+            value=f"{rr_ratio:.2f}:1" if rr_ratio is not None else "N/A",
+            sub=(
+                f"+{up_pct:.1f}% upside / -{dn_pct:.1f}% stop"
+                if rr_ratio is not None and up_pct is not None and dn_pct is not None
+                else "Level-gated entry"
+            ),
+            tone=(
+                "bull"
+                if rr_ratio is not None and rr_ratio >= 1.5
+                else ("bear" if rr_ratio is not None and rr_ratio < 1.0 else "neutral")
+            ),
         ),
     ]
 
-    executive_summary = _normalize_prose_punctuation(executive_summary)
-    sections = [
+    s5_tables = [
+        DossierTable(
+            title="Key Price Levels & Execution Map",
+            columns=["Level", "Price", "% vs Spot", "Role / Action"],
+            rows=[
+                [
+                    "Overhead Resistance",
+                    _fmt_price(resistance, prefix),
+                    _fmt_pct(_pct_vs_spot(resistance)),
+                    _with_cite("Breakout confirmation & Bull case trigger", "market_news"),
+                ],
+                [
+                    "Spot Price",
+                    _fmt_price(spot, prefix),
+                    "0.00%",
+                    f"Live reference ({trend_label.lower()}; 1W {_fmt_pct(chg_1w)})",
+                ],
+                [
+                    "20-Day SMA",
+                    _fmt_price(sma_20, prefix),
+                    _fmt_pct(_pct_vs_spot(sma_20)),
+                    "Tactical pullback shelf & momentum support",
+                ],
+                [
+                    "50-Day SMA",
+                    _fmt_price(sma_50, prefix),
+                    _fmt_pct(_pct_vs_spot(sma_50)),
+                    "Intermediate institutional trend anchor",
+                ],
+                [
+                    "Structural Support",
+                    _fmt_price(support, prefix),
+                    _fmt_pct(_pct_vs_spot(support)),
+                    "Lower range demand zone; defend on retest",
+                ],
+                [
+                    "Hard Invalidation",
+                    _fmt_price(stop_ref, prefix),
+                    _fmt_pct(_pct_vs_spot(stop_ref)),
+                    _with_cite(f"Thesis stop trigger ({_concise(mom_risk, 12)})", "memory"),
+                ],
+            ],
+        )
+    ]
+
+    s5_bullets = [
+        DossierBulletItem(
+            lead="Entry Zone",
+            detail=_ensure_sentence(
+                f"Stage entries near 20d SMA ({_fmt_price(sma_20, prefix)}) or confirmed volume breakout above {_fmt_price(resistance, prefix)}"
+            ),
+            citation_ids=_cite_ids("market_news"),
+            tone="bull",
+        ),
+        DossierBulletItem(
+            lead="Pullback Zone",
+            detail=_ensure_sentence(
+                f"Accumulation band sits between {_fmt_price(sma_20, prefix)} and {_fmt_price(sma_50, prefix)} while RSI stays below 70"
+            ),
+            citation_ids=_cite_ids("market_news"),
+            tone="neutral",
+        ),
+        DossierBulletItem(
+            lead="Hard Stop Discipline",
+            detail=_ensure_sentence(
+                f"Enforce strict exit below {_fmt_price(stop_ref, prefix)}; episodic recall notes {_concise(memory_quote, 14)}"
+            ),
+            citation_ids=_cite_ids("memory", "market_news"),
+            tone="bear",
+        ),
+    ]
+
+    # ── SECTION 6: Pre-Mortem, Adversarial Risks & Catalyst Watchlist ─
+    s6_takeaway = _ensure_sentence(
+        f"Thesis fails within 1–4 weeks if {ticker} loses {_fmt_price(stop_ref, prefix)} support alongside {_concise(val_risk or risk_thesis, 14)}"
+    )
+
+    if outcome_receipt is not None and outcome_receipt.actual_change_pct is not None:
+        receipt_tag = "HIT" if outcome_receipt.correct is True else ("MISS" if outcome_receipt.correct is False else "RESOLVED")
+        proof_val = f"{_fmt_pct(outcome_receipt.actual_change_pct)} ({receipt_tag})"
+        proof_sub = (
+            f"Alpha {_fmt_pct(outcome_receipt.excess_return_pct)} vs {outcome_receipt.benchmark_ticker}"
+            if outcome_receipt.excess_return_pct is not None
+            else f"{outcome_receipt.horizon_days}d realized window"
+        )
+        proof_tone = _signed_tone(outcome_receipt.actual_change_pct)
+    else:
+        proof_val = "Pending T+5d"
+        proof_sub = "Zero-lookahead window open"
+        proof_tone = "neutral"
+
+    s6_metrics = [
+        DossierMetricItem(
+            label="Verified Claims",
+            value=f"{verified_count}/{len(audit_claims)}",
+            sub="Cross-checked telemetry",
+            tone="neutral",
+        ),
+        DossierMetricItem(
+            label="Evidence Math",
+            value=f"{total_dims_earned:.2f}/10",
+            sub=f"{evidence_score_pct}% audited score",
+            tone="neutral",
+        ),
+        DossierMetricItem(
+            label="Source Diversity",
+            value=f"{unique_domains} domains",
+            sub=f"{len(sources)} grounded sources",
+            tone="neutral",
+        ),
+        DossierMetricItem(
+            label="5d Realized Proof",
+            value=proof_val,
+            sub=proof_sub,
+            tone=proof_tone,
+        ),
+    ]
+
+    failure_rows = [
+        [
+            "Technical Breakdown",
+            _with_cite(f"High-volume close below 20d/50d SMA ({_fmt_price(sma_50, prefix)})", "market_news"),
+            _concise(mom_risk or f"Weekly close below {_fmt_price(stop_ref, prefix)}", 16),
+            "Momentum Desk",
+        ],
+        [
+            "Valuation / Margin Compression",
+            _with_cite(
+                f"Guidance or margin deceleration pressuring {f'{pe_ratio:.1f}x' if pe_ratio else 'current'} multiple",
+                "filing",
+            ),
+            _concise(val_risk, 16),
+            "Value Desk",
+        ],
+        [
+            "Macro / Rates Headwind",
+            _with_cite(f"{_concise(risk_cat, 14)} ({bench} risk-off drag)", "macro"),
+            _concise(risk_assess_note or risk_thesis, 16),
+            "Risk & Macro Desk",
+        ],
+        [
+            "Company / Supply-Chain Shock",
+            _with_cite(_concise(dissent_note or risk_thesis, 16), "filing"),
+            _concise(supply_risk or "Backlog or order-visibility deterioration", 16),
+            "Supply Chain / Chief",
+        ],
+    ]
+
+    invalidation_rows = [
+        [
+            agent_names.get(card.agent_id, "Specialist Analyst") if card.agent_id is not None else "Specialist Analyst",
+            card.signal,
+            _concise(card.key_risk, 18) or f"Break below {_fmt_price(stop_ref, prefix)}",
+            _concise(card.key_catalyst, 16) or "Monitor next filing",
+        ]
+        for card in cards
+    ]
+
+    s6_tables = [
+        DossierTable(
+            title="Pre-Mortem Failure Modes Register",
+            columns=["Risk Vector", "Early Warning Signal", "Invalidation Threshold", "Desk Source"],
+            rows=failure_rows,
+        ),
+        DossierTable(
+            title="Desk-by-Desk Invalidation Triggers",
+            columns=["Specialist Desk", "Signal", "Explicit Invalidation", "Watch Catalyst"],
+            rows=invalidation_rows,
+        ),
+    ]
+
+    s6_bullets = [
+        DossierBulletItem(
+            lead="Quarterly Filing Audit",
+            detail=_ensure_sentence(
+                f"Re-verify {verified_count}/{len(audit_claims)} baseline claims against upcoming {filing_label} MD&A disclosures"
+            ),
+            citation_ids=_cite_ids("filing"),
+            tone="neutral",
+        ),
+        DossierBulletItem(
+            lead="Level Breach Protocol",
+            detail=_ensure_sentence(
+                f"Review sizing immediately if daily closes breach 50d SMA ({_fmt_price(sma_50, prefix)}) or stop ({_fmt_price(stop_ref, prefix)})"
+            ),
+            citation_ids=_cite_ids("market_news"),
+            tone="bear",
+        ),
+        DossierBulletItem(
+            lead="Overhang Resolution Watch",
+            detail=_ensure_sentence(
+                f"Track Risk desk clearing trigger ({_concise(risk_inv, 14)}) alongside 10Y yields and {bench} breadth"
+            ),
+            citation_ids=_cite_ids("macro"),
+            tone="bull",
+        ),
+    ]
+
+    # Assemble all 6 sections with compiled structured Markdown & double-period sanitization
+    raw_sections = [
         DossierSection(
-            id=sec_id,
-            title=title,
-            summary=_normalize_prose_punctuation(summary),
-            markdown=_normalize_prose_punctuation(body),
-            word_count=_word_count(_normalize_prose_punctuation(body)),
-        )
-        for sec_id, title, summary, body in section_specs
+            id="executive-summary",
+            title="Executive Summary & Investment Thesis",
+            summary=f"{consensus_signal} consensus ({vote_split}), multi-desk ledger, and Bull vs Bear comparison.",
+            markdown=_render_section_markdown(
+                key_takeaway=s1_takeaway,
+                metrics=s1_metrics,
+                tables=s1_tables,
+                columns=s1_columns,
+                bullets=s1_bullets,
+            ),
+            key_takeaway=s1_takeaway,
+            metrics=s1_metrics,
+            tables=s1_tables,
+            bullets=s1_bullets,
+            columns=s1_columns,
+        ),
+        DossierSection(
+            id="business-supply-chain",
+            title="Business Model & Supply-Chain Deep Dive",
+            summary="Supply-chain ripple matrix, PageIndex MD&A checklist, and operating leverage points.",
+            markdown=_render_section_markdown(
+                key_takeaway=s2_takeaway,
+                metrics=s2_metrics,
+                tables=s2_tables,
+                columns=s2_columns,
+                bullets=s2_bullets,
+            ),
+            key_takeaway=s2_takeaway,
+            metrics=s2_metrics,
+            tables=s2_tables,
+            bullets=s2_bullets,
+            columns=s2_columns,
+        ),
+        DossierSection(
+            id="financial-valuation",
+            title="Financial Quality & Valuation Bridge",
+            summary="Spot multiple, implied earnings yield, SMA spreads, and Bull/Bear valuation bridge.",
+            markdown=_render_section_markdown(
+                key_takeaway=s3_takeaway,
+                metrics=s3_metrics,
+                tables=s3_tables,
+                columns=[],
+                bullets=s3_bullets,
+            ),
+            key_takeaway=s3_takeaway,
+            metrics=s3_metrics,
+            tables=s3_tables,
+            bullets=s3_bullets,
+            columns=[],
+        ),
+        DossierSection(
+            id="scenario-framework",
+            title="Bull / Base / Bear Scenario Framework",
+            summary="Probability-weighted EV, asymmetry ratio, and scenario trigger-watch discipline.",
+            markdown=_render_section_markdown(
+                key_takeaway=s4_takeaway,
+                metrics=s4_metrics,
+                tables=s4_tables,
+                columns=[],
+                bullets=s4_bullets,
+            ),
+            key_takeaway=s4_takeaway,
+            metrics=s4_metrics,
+            tables=s4_tables,
+            bullets=s4_bullets,
+            columns=[],
+        ),
+        DossierSection(
+            id="technical-geometry",
+            title="Technical Regime, Positioning & Entry Geometry",
+            summary="Trend posture, RSI(14) regime, key price levels map, and execution rules.",
+            markdown=_render_section_markdown(
+                key_takeaway=s5_takeaway,
+                metrics=s5_metrics,
+                tables=s5_tables,
+                columns=[],
+                bullets=s5_bullets,
+            ),
+            key_takeaway=s5_takeaway,
+            metrics=s5_metrics,
+            tables=s5_tables,
+            bullets=s5_bullets,
+            columns=[],
+        ),
+        DossierSection(
+            id="premortem-risks",
+            title="Pre-Mortem, Adversarial Risks & Catalyst Watchlist",
+            summary="Pre-mortem failure register, desk invalidation triggers, and audit checkpoints.",
+            markdown=_render_section_markdown(
+                key_takeaway=s6_takeaway,
+                metrics=s6_metrics,
+                tables=s6_tables,
+                columns=[],
+                bullets=s6_bullets,
+            ),
+            key_takeaway=s6_takeaway,
+            metrics=s6_metrics,
+            tables=s6_tables,
+            bullets=s6_bullets,
+            columns=[],
+        ),
     ]
+
+    sections = [_sanitize_section(sec) for sec in raw_sections]
     return executive_summary, sections
 
 
@@ -1495,7 +2368,7 @@ def _compose_full_markdown(
             lines.append(f"- **[{idx}]** {src.title or src.domain}{loc}{pg}{url}")
         lines.append("")
 
-    return "\n".join(lines).strip()
+    return _normalize_prose_punctuation("\n".join(lines).strip())
 
 
 def _is_safe_byo_llm(llm_creds: dict[str, str | None] | None) -> bool:
@@ -1694,6 +2567,7 @@ async def generate_ticker_dossier(
         )
         if enriched is not None:
             executive_summary, model_used = enriched
+            executive_summary = _normalize_prose_punctuation(executive_summary)
 
     now = datetime.now(timezone.utc)
     generated_at_iso = now.isoformat().replace("+00:00", "Z")

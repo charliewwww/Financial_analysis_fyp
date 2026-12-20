@@ -350,7 +350,7 @@ async def test_dossier_two_stage_lifecycle_and_readonly_get(db: AsyncConnection)
             assert set(dossier["source_card_ids"]) == set(card_ids)
             assert dossier["generated_at"].endswith("Z")
 
-            # Verify 6 deep sections & total prose word count >= 800
+            # Verify 6 deep sections & total word count >= 800
             sections = dossier["sections"]
             assert len(sections) == 6
             expected_titles = [
@@ -364,11 +364,42 @@ async def test_dossier_two_stage_lifecycle_and_readonly_get(db: AsyncConnection)
             assert [s["title"] for s in sections] == expected_titles
             total_words = sum(s["word_count"] for s in sections)
             assert total_words >= 800, f"Expected >= 800 words, got {total_words}"
+
+            # Verify structured Institutional Tear-Sheet fields on ALL 6 sections
+            for sec in sections:
+                assert sec["key_takeaway"], f"Missing key_takeaway in {sec['id']}"
+                assert 3 <= len(sec["metrics"]) <= 4, f"Expected 3-4 metrics in {sec['id']}"
+                assert len(sec["tables"]) >= 1, f"Expected >= 1 table in {sec['id']}"
+                for tbl in sec["tables"]:
+                    assert len(tbl["columns"]) >= 3
+                    assert len(tbl["rows"]) >= 1
+                    for row in tbl["rows"]:
+                        assert len(row) == len(tbl["columns"])
+                assert 3 <= len(sec["bullets"]) <= 5, f"Expected 3-5 bullets in {sec['id']}"
+                for bullet in sec["bullets"]:
+                    assert bullet["lead"] and bullet["detail"]
+                    assert isinstance(bullet["citation_ids"], list)
+
+            # Section 1 has Bull vs Bear comparison columns + Multi-Desk Verdict Ledger
+            sec1 = sections[0]
+            assert len(sec1["columns"]) == 2
+            assert sec1["columns"][0]["tone"] == "bull"
+            assert sec1["columns"][1]["tone"] == "bear"
+            assert sec1["tables"][0]["title"] == "Multi-Desk Verdict Ledger"
+            assert len(sec1["tables"][0]["rows"]) == 4
+
+            # Expected institutional tables across sections 2..6
+            assert sections[1]["tables"][0]["title"] == "Supply-Chain & Ecosystem Ripple Matrix"
+            assert sections[2]["tables"][0]["title"] == "Valuation & Quality Bridge"
+            assert sections[3]["tables"][0]["title"] == "Scenario Catalyst & Re-Rating Triggers"
+            assert sections[4]["tables"][0]["title"] == "Key Price Levels & Execution Map"
+            assert sections[5]["tables"][0]["title"] == "Pre-Mortem Failure Modes Register"
+
             # Verify inline clickable citations map to real sources
             assert "[1]" in dossier["full_markdown"]
             assert len(dossier["sources"]) == 4
 
-            # Verify 3 Bull/Base/Bear scenarios anchored to real levels
+            # Verify 3 Bull/Base/Bear scenarios anchored to real levels & zero '..'
             scenarios = dossier["scenarios"]
             assert [sc["case"] for sc in scenarios] == ["Bull", "Base", "Bear"]
             assert sum(sc["probability_pct"] for sc in scenarios) == 100
@@ -376,7 +407,10 @@ async def test_dossier_two_stage_lifecycle_and_readonly_get(db: AsyncConnection)
             assert bull["target_price"] > base["target_price"] > bear["target_price"]
             assert bull["expected_return_pct"] > 0
             assert bear["expected_return_pct"] < 0
-            assert bull["trigger"] and bull["invalidation"]
+            for sc in scenarios:
+                assert sc["trigger"] and sc["invalidation"]
+                assert ".." not in sc["trigger"], f"Double period in trigger: {sc['trigger']}"
+                assert ".." not in sc["invalidation"], f"Double period in invalidation: {sc['invalidation']}"
 
             # Verify deterministic Audit Claims table
             audit_claims = dossier["audit_claims"]
@@ -580,7 +614,54 @@ async def test_dossier_outcome_receipt_prefers_house_verdict_and_no_double_perio
             assert dossier["outcome_receipt"]["actual_change_pct"] == pytest.approx(4.30)
 
             assert ".." not in dossier["executive_summary"]
+            assert ".." not in dossier["full_markdown"]
+            for sc in dossier["scenarios"]:
+                assert ".." not in sc["trigger"]
+                assert ".." not in sc["invalidation"]
+            for claim in dossier["audit_claims"]:
+                for field in ("claim", "claimed_value", "observed_value", "delta", "tolerance_rule", "source"):
+                    assert ".." not in claim[field]
             for sec in dossier["sections"]:
+                assert ".." not in sec["summary"]
+                assert ".." not in sec["key_takeaway"]
                 assert ".." not in sec["markdown"]
+                for m in sec["metrics"]:
+                    assert ".." not in m["label"]
+                    assert ".." not in m["value"]
+                    assert ".." not in m["sub"]
+                for tbl in sec["tables"]:
+                    assert ".." not in tbl["title"]
+                    for col in tbl["columns"]:
+                        assert ".." not in col
+                    for row in tbl["rows"]:
+                        for cell in row:
+                            assert ".." not in cell
+                for b in sec["bullets"]:
+                    assert ".." not in b["lead"]
+                    assert ".." not in b["detail"]
+                for col_card in sec["columns"]:
+                    assert ".." not in col_card["title"]
+                    for item in col_card["items"]:
+                        assert ".." not in item
     finally:
         app.dependency_overrides.clear()
+
+
+def test_dossier_section_schema_backward_compatible_with_legacy_rows() -> None:
+    """Older persisted DossierSection rows without structured fields must still validate cleanly."""
+    from app.schemas.analysis import DossierSection
+
+    legacy = DossierSection.model_validate(
+        {
+            "id": "executive-summary",
+            "title": "Executive Summary & Investment Thesis",
+            "summary": "Legacy summary",
+            "markdown": "Legacy markdown content.",
+            "word_count": 3,
+        }
+    )
+    assert legacy.key_takeaway == ""
+    assert legacy.metrics == []
+    assert legacy.tables == []
+    assert legacy.bullets == []
+    assert legacy.columns == []

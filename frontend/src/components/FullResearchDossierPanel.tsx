@@ -25,10 +25,15 @@ import {
 import * as api from "@/lib/api";
 import type {
   DossierAuditClaim,
+  DossierBulletItem,
+  DossierColumnCard,
   DossierEvidenceMathDimension,
+  DossierMetricItem,
   DossierOutcomeReceipt,
   DossierRawDataLocker,
   DossierScenario,
+  DossierSection,
+  DossierTable,
   TickerDossier,
 } from "@/lib/api";
 import {
@@ -280,6 +285,517 @@ const DossierMarkdown = memo(function DossierMarkdown({
   );
 });
 
+function computeScenarioEv(
+  scenarios: DossierScenario[],
+  spotPrice: number | null,
+): { weightedTarget: number | null; weightedReturnPct: number | null } {
+  if (!scenarios.length || !scenarios.every((s) => s.target_price != null)) {
+    return { weightedTarget: null, weightedReturnPct: null };
+  }
+  const weightedTarget = scenarios.reduce(
+    (acc, sc) => acc + (sc.target_price ?? 0) * (sc.probability_pct / 100),
+    0,
+  );
+  const weightedReturnPct =
+    spotPrice != null && spotPrice > 0
+      ? ((weightedTarget - spotPrice) / spotPrice) * 100
+      : null;
+  return { weightedTarget, weightedReturnPct };
+}
+
+function metricToneStyle(tone?: DossierMetricItem["tone"]): React.CSSProperties {
+  if (tone === "bull") return { color: "var(--al-bullish)" };
+  if (tone === "bear") return { color: "var(--al-bearish)" };
+  if (tone === "gold") return { color: "var(--al-gold)" };
+  return { color: "var(--al-on-surface)" };
+}
+
+function accentColorForTone(tone?: "neutral" | "bull" | "bear" | "gold"): string {
+  if (tone === "bull") return "var(--al-bullish)";
+  if (tone === "bear") return "var(--al-bearish)";
+  if (tone === "gold") return "var(--al-gold)";
+  return "var(--al-on-surface-muted)";
+}
+
+function classifyTableBadge(cell: string): PillVariant | null {
+  const up = cell.trim().toUpperCase();
+  if (
+    up === "BULLISH" ||
+    up === "BUY" ||
+    up === "BULL" ||
+    up === "UPTREND" ||
+    up === "▲ TAILWIND"
+  ) {
+    return "green";
+  }
+  if (
+    up === "BEARISH" ||
+    up === "SELL" ||
+    up === "BEAR" ||
+    up === "DOWNTREND" ||
+    up === "AVOID" ||
+    up === "▼ HEADWIND"
+  ) {
+    return "red";
+  }
+  if (
+    up === "NEUTRAL" ||
+    up === "MIXED" ||
+    up === "HOLD" ||
+    up === "NO_EDGE" ||
+    up === "BASE" ||
+    up === "RANGE-BOUND" ||
+    up === "VERIFIED" ||
+    up === "◆ WATCH"
+  ) {
+    return "gray";
+  }
+  return null;
+}
+
+const SIGNED_PCT_RE = /^[+-]\d+(?:\.\d+)?%$/;
+const SIGNED_PAIR_RE = /^([+-]\d+(?:\.\d+)?%|N\/A)\s*\/\s*([+-]\d+(?:\.\d+)?%|N\/A)$/;
+const MONO_NUMERIC_RE =
+  /^(?:(?:HK|US)?\$[\d,]+(?:\.\d+)?[TBMK]?|\d+(?:\.\d+)?(?:x|%|:1)|0\.00%|\d+\/\d+|N\/A|—)$/i;
+
+function renderSignedToken(token: string): React.ReactNode {
+  const trimmed = token.trim();
+  if (SIGNED_PCT_RE.test(trimmed)) {
+    const num = Number.parseFloat(trimmed);
+    return (
+      <span className="font-mono font-semibold tabular-nums" style={deltaToneStyle(num)}>
+        {trimmed}
+      </span>
+    );
+  }
+  return (
+    <span className="font-mono font-semibold tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
+      {trimmed}
+    </span>
+  );
+}
+
+const InlineCitedText = memo(function InlineCitedText({
+  text,
+  richSources,
+  onCitationClick,
+  allowBold = false,
+}: {
+  text: string;
+  richSources: RichSource[];
+  onCitationClick: (label: string) => void;
+  allowBold?: boolean;
+}) {
+  const parts = useMemo(() => {
+    if (!text) return [] as Array<{ type: "text" | "bold" | "cite"; value: string }>;
+    const tokenRe = allowBold ? /(\*\*[^*]+\*\*|\[\d{1,2}\])/g : /(\[\d{1,2}\])/g;
+    const out: Array<{ type: "text" | "bold" | "cite"; value: string }> = [];
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = tokenRe.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        out.push({ type: "text", value: text.slice(lastIndex, match.index) });
+      }
+      const token = match[0];
+      if (token.startsWith("**") && token.endsWith("**")) {
+        out.push({ type: "bold", value: token.slice(2, -2) });
+      } else if (token.startsWith("[") && token.endsWith("]")) {
+        out.push({ type: "cite", value: token.slice(1, -1) });
+      }
+      lastIndex = tokenRe.lastIndex;
+    }
+    if (lastIndex < text.length) {
+      out.push({ type: "text", value: text.slice(lastIndex) });
+    }
+    return out;
+  }, [text, allowBold]);
+
+  return (
+    <>
+      {parts.map((part, idx) => {
+        if (part.type === "bold") {
+          return (
+            <strong key={idx} className="font-semibold text-foreground">
+              {part.value}
+            </strong>
+          );
+        }
+        if (part.type === "cite") {
+          const matched = resolveCitationEntry(part.value, richSources);
+          return (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => onCitationClick(part.value)}
+              className="al-cite-pill mx-0.5 font-sans tracking-normal"
+              title={`Inspect verified source ${matched.label || part.value}`}
+            >
+              ↗ [{part.value}]
+            </button>
+          );
+        }
+        return <React.Fragment key={idx}>{part.value}</React.Fragment>;
+      })}
+    </>
+  );
+});
+
+function TearSheetTable({
+  table,
+  richSources,
+  onCitationClick,
+}: {
+  table: DossierTable;
+  richSources: RichSource[];
+  onCitationClick: (label: string) => void;
+}) {
+  if (!table.columns?.length || !table.rows?.length) return null;
+
+  return (
+    <div
+      className="overflow-hidden rounded-xl border"
+      style={{
+        borderColor: "var(--al-outline)",
+        background: "var(--al-surface)",
+      }}
+    >
+      {table.title ? (
+        <div
+          className="border-b px-4 py-2.5"
+          style={{
+            borderColor: "var(--al-outline)",
+            background: "var(--al-surface-elevated)",
+          }}
+        >
+          <h4 className="text-xs font-bold tracking-tight text-foreground">{table.title}</h4>
+        </div>
+      ) : null}
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[580px] border-collapse text-left text-xs">
+          <thead>
+            <tr
+              className="border-b text-[11px] uppercase tracking-wider"
+              style={{
+                borderColor: "var(--al-outline)",
+                color: "var(--al-on-surface-muted)",
+              }}
+            >
+              {table.columns.map((col, idx) => (
+                <th
+                  key={`${col}-${idx}`}
+                  className={cn(
+                    "py-2.5 font-semibold",
+                    idx === 0 ? "px-4" : idx === table.columns.length - 1 ? "px-4" : "px-3",
+                  )}
+                >
+                  {col}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
+            {table.rows.map((row, rowIdx) => (
+              <tr key={rowIdx} className="align-top">
+                {table.columns.map((_col, colIdx) => {
+                  const rawCell = row[colIdx] ?? "";
+                  const trimmed = rawCell.trim();
+                  const padCls =
+                    colIdx === 0
+                      ? "px-4 py-2.5"
+                      : colIdx === table.columns.length - 1
+                        ? "px-4 py-2.5"
+                        : "px-3 py-2.5";
+
+                  const badgeVariant = classifyTableBadge(trimmed);
+                  if (badgeVariant) {
+                    return (
+                      <td key={colIdx} className={padCls}>
+                        <Pill variant={badgeVariant}>{trimmed}</Pill>
+                      </td>
+                    );
+                  }
+
+                  if (SIGNED_PCT_RE.test(trimmed)) {
+                    const num = Number.parseFloat(trimmed);
+                    return (
+                      <td
+                        key={colIdx}
+                        className={cn(padCls, "whitespace-nowrap font-mono font-semibold tabular-nums")}
+                        style={deltaToneStyle(num)}
+                      >
+                        {trimmed}
+                      </td>
+                    );
+                  }
+
+                  const pairMatch = trimmed.match(SIGNED_PAIR_RE);
+                  if (pairMatch) {
+                    return (
+                      <td key={colIdx} className={cn(padCls, "whitespace-nowrap")}>
+                        {renderSignedToken(pairMatch[1])}
+                        <span className="mx-1" style={{ color: "var(--al-on-surface-muted)" }}>
+                          /
+                        </span>
+                        {renderSignedToken(pairMatch[2])}
+                      </td>
+                    );
+                  }
+
+                  if (MONO_NUMERIC_RE.test(trimmed)) {
+                    return (
+                      <td
+                        key={colIdx}
+                        className={cn(
+                          padCls,
+                          "whitespace-nowrap font-mono font-semibold tabular-nums text-foreground",
+                        )}
+                      >
+                        {trimmed}
+                      </td>
+                    );
+                  }
+
+                  return (
+                    <td
+                      key={colIdx}
+                      className={cn(
+                        padCls,
+                        "leading-5",
+                        colIdx === 0 ? "font-semibold text-foreground" : "text-foreground",
+                      )}
+                    >
+                      <InlineCitedText
+                        text={rawCell}
+                        richSources={richSources}
+                        onCitationClick={onCitationClick}
+                      />
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function TearSheetSectionBody({
+  section,
+  richSources,
+  onCitationClick,
+}: {
+  section: DossierSection;
+  richSources: RichSource[];
+  onCitationClick: (label: string) => void;
+}) {
+  const metrics: DossierMetricItem[] = section.metrics ?? [];
+  const tables: DossierTable[] = section.tables ?? [];
+  const columns: DossierColumnCard[] = section.columns ?? [];
+  const bullets: DossierBulletItem[] = section.bullets ?? [];
+  const keyTakeaway = (section.key_takeaway ?? "").trim();
+
+  const hasStructured =
+    Boolean(keyTakeaway) ||
+    metrics.length > 0 ||
+    tables.length > 0 ||
+    columns.length > 0 ||
+    bullets.length > 0;
+
+  if (!hasStructured) {
+    return (
+      <DossierMarkdown
+        markdown={section.markdown}
+        richSources={richSources}
+        onCitationClick={onCitationClick}
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Bottom-Line Takeaway Banner */}
+      {keyTakeaway ? (
+        <div
+          className="rounded-r-xl border border-l-[3px] px-3.5 py-2.5 text-xs leading-5"
+          style={{
+            borderColor: "var(--al-outline)",
+            borderLeftColor: "var(--al-gold)",
+            background: "color-mix(in srgb, var(--al-gold) 6%, var(--al-surface))",
+          }}
+        >
+          <span
+            className="mr-2 font-mono text-[10px] font-bold uppercase tracking-wider"
+            style={{ color: "var(--al-gold)" }}
+          >
+            Bottom Line
+          </span>
+          <span className="font-medium text-foreground">
+            <InlineCitedText
+              text={keyTakeaway}
+              richSources={richSources}
+              onCitationClick={onCitationClick}
+            />
+          </span>
+        </div>
+      ) : null}
+
+      {/* Responsive 2-col / 4-col Tabular KPI Strip */}
+      {metrics.length > 0 ? (
+        <div
+          className={cn(
+            "grid gap-2.5",
+            metrics.length === 3 ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2 lg:grid-cols-4",
+          )}
+        >
+          {metrics.map((metric, idx) => (
+            <div
+              key={`${metric.label}-${idx}`}
+              className="rounded-xl border px-3.5 py-2.5"
+              style={{
+                borderColor: "var(--al-outline)",
+                background: "var(--al-surface)",
+              }}
+            >
+              <div
+                className="text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {metric.label}
+              </div>
+              <div
+                className="mt-1 font-mono text-sm font-bold tabular-nums"
+                style={metricToneStyle(metric.tone)}
+              >
+                {metric.value}
+              </div>
+              {metric.sub ? (
+                <div
+                  className="mt-0.5 text-[11px] leading-4"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {metric.sub}
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {/* Structured Institutional Tables */}
+      {tables.map((tbl, idx) => (
+        <TearSheetTable
+          key={`${tbl.title || "table"}-${idx}`}
+          table={tbl}
+          richSources={richSources}
+          onCitationClick={onCitationClick}
+        />
+      ))}
+
+      {/* Optional 2-Column Side-by-Side Comparison Cards */}
+      {columns.length > 0 ? (
+        <div className="grid gap-3 md:grid-cols-2">
+          {columns.map((col, idx) => {
+            const accent = accentColorForTone(col.tone);
+            return (
+              <div
+                key={`${col.title}-${idx}`}
+                className="rounded-xl border border-t-2 p-3.5"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  borderTopColor: accent,
+                  background: "var(--al-surface)",
+                }}
+              >
+                <div className="flex items-center gap-2 text-xs font-bold text-foreground">
+                  <span
+                    className="inline-block size-2 shrink-0 rounded-full"
+                    style={{ background: accent }}
+                    aria-hidden
+                  />
+                  {col.title}
+                </div>
+                <ul className="mt-2.5 space-y-2 text-xs leading-5 text-foreground">
+                  {col.items.map((item, j) => (
+                    <li key={j} className="flex items-start gap-2">
+                      <span
+                        className="mt-2 inline-block size-1 shrink-0 rounded-full"
+                        style={{ background: "var(--al-on-surface-muted)" }}
+                        aria-hidden
+                      />
+                      <span className="min-w-0 flex-1">
+                        <InlineCitedText
+                          text={item}
+                          richSources={richSources}
+                          onCitationClick={onCitationClick}
+                        />
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* Concise Actionable Checkpoints Checklist */}
+      {bullets.length > 0 ? (
+        <ul className="space-y-2">
+          {bullets.map((bullet, idx) => {
+            const inlineNums = new Set(
+              Array.from(bullet.detail.matchAll(/\[(\d{1,2})\]/g), (m) => Number(m[1])),
+            );
+            const extraCites = (bullet.citation_ids ?? []).filter((id) => !inlineNums.has(id));
+            return (
+              <li
+                key={`${bullet.lead}-${idx}`}
+                className="flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs leading-5"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  background: "var(--al-surface)",
+                }}
+              >
+                <span
+                  className="mt-1.5 inline-block size-1.5 shrink-0 rounded-full"
+                  style={{ background: accentColorForTone(bullet.tone) }}
+                  aria-hidden
+                />
+                <div className="min-w-0 flex-1">
+                  <span className="font-bold text-foreground">{bullet.lead}: </span>
+                  <span style={{ color: "var(--al-on-surface)" }}>
+                    <InlineCitedText
+                      text={bullet.detail}
+                      richSources={richSources}
+                      onCitationClick={onCitationClick}
+                    />
+                  </span>
+                  {extraCites.map((cid) => {
+                    const label = String(cid);
+                    const matched = resolveCitationEntry(label, richSources);
+                    return (
+                      <button
+                        key={cid}
+                        type="button"
+                        onClick={() => onCitationClick(label)}
+                        className="al-cite-pill ml-1 font-sans tracking-normal"
+                        title={`Inspect verified source ${matched.label || label}`}
+                      >
+                        ↗ [{label}]
+                      </button>
+                    );
+                  })}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 function ScenarioMatrixTable({
   scenarios,
   prefix,
@@ -291,17 +807,7 @@ function ScenarioMatrixTable({
 }) {
   if (!scenarios.length) return null;
 
-  const hasTargets = scenarios.every((s) => s.target_price != null);
-  const weightedTarget = hasTargets
-    ? scenarios.reduce(
-        (acc, sc) => acc + (sc.target_price ?? 0) * (sc.probability_pct / 100),
-        0,
-      )
-    : null;
-  const weightedReturnPct =
-    weightedTarget != null && spotPrice != null && spotPrice > 0
-      ? ((weightedTarget - spotPrice) / spotPrice) * 100
-      : null;
+  const { weightedTarget, weightedReturnPct } = computeScenarioEv(scenarios, spotPrice);
 
   return (
     <div
@@ -1180,6 +1686,7 @@ export function FullResearchDossierPanel({
   const verifiedClaimsCount = dossier.audit_claims.filter(
     (c) => c.status === "VERIFIED",
   ).length;
+  const headlineEv = computeScenarioEv(dossier.scenarios, spotPrice);
 
   return (
     <section
@@ -1281,23 +1788,98 @@ export function FullResearchDossierPanel({
         </div>
       </div>
 
-      {/* Executive Summary Callout */}
-      {dossier.executive_summary ? (
-        <div
-          className="rounded-2xl border px-4 py-3.5 text-sm leading-6"
-          style={{
-            borderColor: "var(--al-outline)",
-            background: "var(--al-surface-elevated)",
-          }}
-        >
-          <div className="al-eyebrow mb-1">Executive Takeaway</div>
-          <DossierMarkdown
-            markdown={dossier.executive_summary}
-            richSources={richSources}
-            onCitationClick={handleCitationClick}
-          />
+      {/* Crisp Executive Bottom Line Strip + 4 Compact Headline KPI Pills */}
+      <div
+        className="space-y-3 rounded-2xl border p-4"
+        style={{
+          borderColor: "var(--al-outline)",
+          background: "var(--al-surface-elevated)",
+        }}
+      >
+        {dossier.executive_summary ? (
+          <div
+            className="rounded-r-xl border border-l-[3px] px-3.5 py-2.5 text-xs leading-5"
+            style={{
+              borderColor: "var(--al-outline)",
+              borderLeftColor: "var(--al-gold)",
+              background: "color-mix(in srgb, var(--al-gold) 6%, var(--al-surface))",
+            }}
+          >
+            <div className="al-eyebrow mb-0.5" style={{ color: "var(--al-gold)" }}>
+              Executive Bottom Line
+            </div>
+            <p className="line-clamp-2 text-xs leading-5 text-foreground">
+              <InlineCitedText
+                text={dossier.executive_summary}
+                richSources={richSources}
+                onCitationClick={handleCitationClick}
+                allowBold
+              />
+            </p>
+          </div>
+        ) : null}
+
+        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+          <div
+            className="rounded-xl border px-3.5 py-2.5"
+            style={{ borderColor: "var(--al-outline)", background: "var(--al-surface)" }}
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--al-on-surface-muted)" }}>
+              Consensus
+            </div>
+            <div className="mt-1">
+              <Pill variant={stanceVariant(dossier.consensus_signal)}>
+                {dossier.consensus_signal}
+              </Pill>
+            </div>
+          </div>
+          <div
+            className="rounded-xl border px-3.5 py-2.5"
+            style={{ borderColor: "var(--al-outline)", background: "var(--al-surface)" }}
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--al-on-surface-muted)" }}>
+              Conviction
+            </div>
+            <div className="mt-1 font-mono text-sm font-bold tabular-nums text-foreground">
+              {dossier.conviction.toFixed(1)}/5
+            </div>
+          </div>
+          <div
+            className="rounded-xl border px-3.5 py-2.5"
+            style={{ borderColor: "var(--al-outline)", background: "var(--al-surface)" }}
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--al-on-surface-muted)" }}>
+              Audited Evidence
+            </div>
+            <div className="mt-1 flex items-baseline gap-1.5 font-mono text-sm font-bold tabular-nums text-foreground">
+              <span>{dossier.evidence_score_pct}%</span>
+              <span className="text-[11px] font-normal" style={{ color: "var(--al-on-surface-muted)" }}>
+                ({verifiedClaimsCount}/{dossier.audit_claims.length})
+              </span>
+            </div>
+          </div>
+          <div
+            className="rounded-xl border px-3.5 py-2.5"
+            style={{ borderColor: "var(--al-outline)", background: "var(--al-surface)" }}
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--al-on-surface-muted)" }}>
+              Prob-Weighted EV
+            </div>
+            <div className="mt-1 flex flex-wrap items-baseline gap-1.5 font-mono text-sm font-bold tabular-nums text-foreground">
+              <span>
+                {headlineEv.weightedTarget != null
+                  ? fmtPrice(headlineEv.weightedTarget, prefix)
+                  : fmtPrice(spotPrice, prefix)}
+              </span>
+              {headlineEv.weightedReturnPct != null ? (
+                <span className="text-xs font-semibold" style={deltaToneStyle(headlineEv.weightedReturnPct)}>
+                  {fmtSignedPct(headlineEv.weightedReturnPct)}
+                </span>
+              ) : null}
+            </div>
+          </div>
         </div>
-      ) : null}
+      </div>
 
       {/* Two Clean Sub-Tabs */}
       <div
@@ -1393,8 +1975,8 @@ export function FullResearchDossierPanel({
                     {section.word_count} words
                   </span>
                 </div>
-                <DossierMarkdown
-                  markdown={section.markdown}
+                <TearSheetSectionBody
+                  section={section}
                   richSources={richSources}
                   onCitationClick={handleCitationClick}
                 />

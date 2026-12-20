@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useMemo, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 
-import { fetchPerformance, fetchSignals } from "@/lib/api";
+import { fetchPerformance, fetchSignals, fetchWatchlist } from "@/lib/api";
 import { stripCitationTags } from "@/lib/citations";
 import { formatDateTime } from "@/lib/format";
 import {
@@ -28,6 +28,7 @@ import type { Signal, SignalCard } from "@/types/api";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Pill, type PillVariant } from "@/components/primitives";
+import { CommuteBriefPanel } from "@/components/CommuteBriefPanel";
 
 const STARTER_TICKERS: Record<MarketId, readonly string[]> = {
   us: ["NVDA", "MSFT", "LLY"],
@@ -551,6 +552,7 @@ function CompactTickerPreview({
 
 export default function HomePage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { market, setMarket } = useMarket();
   const [symbolInput, setSymbolInput] = useState("");
   const [previewSelection, setPreviewSelection] = useState<{
@@ -575,6 +577,25 @@ export default function HomePage() {
     retry: false,
     staleTime: 60_000,
   });
+
+  const watchlistQuery = useQuery({
+    queryKey: ["landing", "watchlist"],
+    queryFn: async () => {
+      try {
+        const items = await fetchWatchlist();
+        return Array.isArray(items) ? items : [];
+      } catch {
+        return [];
+      }
+    },
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const watchlistTickers = useMemo(
+    () => (watchlistQuery.data ?? []).map((item) => item.ticker),
+    [watchlistQuery.data],
+  );
 
   const allGroupedByTicker = useMemo(
     () => buildTickerPulseMap(signalsQuery.data?.items),
@@ -854,6 +875,17 @@ export default function HomePage() {
           />
         ) : null}
       </section>
+
+      {/* 60-Second Commute Brief & HK/US Action Triage */}
+      <CommuteBriefPanel
+        cards={signalsQuery.data?.items ?? []}
+        activeMarket={market}
+        watchlistTickers={watchlistTickers}
+        isLoading={signalsQuery.isLoading}
+        onBatchQueued={() => {
+          void queryClient.invalidateQueries({ queryKey: ["runs"] });
+        }}
+      />
 
       {/* Section 3 — Quiet 3-Tile Guide Strip ("How MarketPulse is Organized") */}
       <section

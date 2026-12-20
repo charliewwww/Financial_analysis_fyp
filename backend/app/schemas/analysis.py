@@ -373,14 +373,53 @@ class ChiefVerdictAccuracy(BaseModel):
 # ══════════════════════════════════════════════════════════════════
 
 
+class DossierMetricItem(BaseModel):
+    """Single KPI tile displayed in a structured Tear-Sheet section."""
+
+    label: str
+    value: str
+    sub: str = ""
+    tone: Literal["neutral", "bull", "bear", "gold"] = "neutral"
+
+
+class DossierTable(BaseModel):
+    """Structured institutional table inside a Tear-Sheet section (cells may include [N] citations)."""
+
+    title: str = ""
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[str]] = Field(default_factory=list)
+
+
+class DossierBulletItem(BaseModel):
+    """Concise scannable action bullet with optional inline citation IDs."""
+
+    lead: str
+    detail: str
+    citation_ids: list[int] = Field(default_factory=list)
+    tone: Literal["neutral", "bull", "bear"] = "neutral"
+
+
+class DossierColumnCard(BaseModel):
+    """One side of a 2-column comparison block (e.g., Bull Catalysts vs Bear Risks)."""
+
+    title: str
+    tone: Literal["neutral", "bull", "bear", "gold"] = "neutral"
+    items: list[str] = Field(default_factory=list)
+
+
 class DossierSection(BaseModel):
-    """One structured long-form section of a Stage-2 equity research dossier."""
+    """One structured Tear-Sheet section of a Stage-2 equity research dossier."""
 
     id: str
     title: str
     summary: str = ""
     markdown: str
     word_count: int = 0
+    key_takeaway: str = ""
+    metrics: list[DossierMetricItem] = Field(default_factory=list)
+    tables: list[DossierTable] = Field(default_factory=list)
+    bullets: list[DossierBulletItem] = Field(default_factory=list)
+    columns: list[DossierColumnCard] = Field(default_factory=list)
 
 
 class DossierScenario(BaseModel):

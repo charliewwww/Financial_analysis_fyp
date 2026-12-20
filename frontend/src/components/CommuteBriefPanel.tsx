@@ -1,0 +1,1209 @@
+"use client";
+
+import Link from "next/link";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  Check,
+  ChevronDown,
+  Clock,
+  Copy,
+  RefreshCw,
+  Scale,
+  SlidersHorizontal,
+  Star,
+} from "lucide-react";
+
+import { createBatch } from "@/lib/api";
+import { stripCitationTags } from "@/lib/citations";
+import { marketForTicker, type MarketId } from "@/lib/market-context";
+import { cn } from "@/lib/utils";
+import type { Signal, SignalCard } from "@/types/api";
+import { Pill, type PillVariant } from "@/components/primitives";
+
+export const COMMUTE_ROUTINE_STORAGE_KEY = "marketpulse-commute-routine";
+const COMMUTE_ROUTINE_EVENT = "marketpulse-commute-routine-change";
+
+export type TriageBucket = "action" | "watch" | "ignore";
+export type TriageFilter = "all" | TriageBucket;
+
+export interface CommuteRoutineState {
+  post_us_close: boolean;
+  hkex_lunch: boolean;
+  pre_us_open: boolean;
+}
+
+export const DEFAULT_COMMUTE_ROUTINE: CommuteRoutineState = {
+  post_us_close: true,
+  hkex_lunch: true,
+  pre_us_open: false,
+};
+
+const DEFAULT_ROUTINE_JSON = JSON.stringify(DEFAULT_COMMUTE_ROUTINE);
+
+export interface CommuteRoutinePreset {
+  key: keyof CommuteRoutineState;
+  label: string;
+  description: string;
+}
+
+export const COMMUTE_ROUTINE_PRESETS: readonly CommuteRoutinePreset[] = [
+  {
+    key: "post_us_close",
+    label: "08:15 HKT · Post-US Close Brief",
+    description: "Catch overnight US moves on your morning commute.",
+  },
+  {
+    key: "hkex_lunch",
+    label: "12:15 HKT · HKEX Lunch Check",
+    description: "Review morning HKEX setups during midday break.",
+  },
+  {
+    key: "pre_us_open",
+    label: "21:00 HKT · Pre-US Open Plan",
+    description: "Set alerts or limit orders before US cash open.",
+  },
+] as const;
+
+export interface MarketSessionSnapshot {
+  hkexStatus: "Open" | "Lunch" | "After-Hours";
+  hkexLabel: string;
+  usStatus: "Open" | "Pre-Market" | "Closed";
+  usLabel: string;
+  hktTime: string;
+}
+
+export interface CommuteBriefRow {
+  ticker: string;
+  displayName: string | null;
+  market: MarketId;
+  consensusSignal: Signal;
+  bullish: number;
+  neutral: number;
+  bearish: number;
+  deskCount: number;
+  avgEvidencePct: number | null;
+  bottomLine: string;
+  bucket: TriageBucket;
+  inWatchlist: boolean;
+  comparePeer: string;
+}
+
+export interface CommuteBriefPanelProps {
+  /** Live Stage-1 signal cards across US & HKEX. */
+  cards: SignalCard[];
+  /** Currently selected market in the app shell ("us" | "hk"). */
+  activeMarket: MarketId;
+  /** Optional saved watchlist tickers to highlight and prioritize for refresh. */
+  watchlistTickers?: string[];
+  /** Optional loading state while Stage-1 signals are fetching. */
+  isLoading?: boolean;
+  /** Optional callback fired after a watchlist refresh batch is queued. */
+  onBatchQueued?: () => void;
+  /** Optional fixed clock for deterministic rendering in tests. */
+  now?: Date;
+}
+
+const STARTER_FALLBACK: Record<MarketId, readonly string[]> = {
+  us: ["NVDA", "MSFT", "LLY"],
+  hk: ["0700.HK", "9988.HK", "1299.HK"],
+};
+
+const TICKER_DISPLAY_NAMES: Record<string, string> = {
+  NVDA: "NVIDIA",
+  MSFT: "Microsoft",
+  LLY: "Eli Lilly",
+  TSLA: "Tesla",
+  TSM: "TSMC",
+  AMD: "AMD",
+  AAPL: "Apple",
+  AMZN: "Amazon",
+  GOOGL: "Alphabet",
+  GOOG: "Alphabet",
+  META: "Meta",
+  AVGO: "Broadcom",
+  NFLX: "Netflix",
+  JPM: "JPMorgan Chase",
+  "0700.HK": "Tencent 騰訊",
+  "9988.HK": "Alibaba 阿里巴巴",
+  "1299.HK": "AIA 友邦",
+  "0005.HK": "HSBC 滙豐",
+  "3690.HK": "Meituan 美團",
+  "9618.HK": "JD.com 京東",
+  "1810.HK": "Xiaomi 小米",
+  "1398.HK": "ICBC 工商銀行",
+  "0388.HK": "HKEX 香港交易所",
+  "0941.HK": "China Mobile 中國移動",
+  "9999.HK": "NetEase 網易",
+  "2318.HK": "Ping An 中國平安",
+  "1211.HK": "BYD 比亞迪",
+  "0981.HK": "SMIC 中芯國際",
+  "9888.HK": "Baidu 百度",
+};
+
+/**
+ * Strict editorial palette: soft sage emerald and restrained crimson
+ * are used ONLY on true directional market signals (BULLISH / BEARISH).
+ */
+const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
+  BULLISH: "green",
+  BEARISH: "red",
+  NEUTRAL: "gray",
+};
+
+const TRIAGE_META: Record<
+  TriageBucket,
+  { label: string; hint: string; emptyCopy: string }
+> = {
+  action: {
+    label: "Action / Review",
+    hint: "Directional consensus, ≥75% evidence, ≥2 desks aligned",
+    emptyCopy:
+      "No high-conviction directional setups right now — check Watch Levels or refresh.",
+  },
+  watch: {
+    label: "Watch Levels",
+    hint: "Split desk debate or directional thesis under 75% evidence",
+    emptyCopy: "No split or low-evidence tickers waiting on levels right now.",
+  },
+  ignore: {
+    label: "Safe to Ignore",
+    hint: "Neutral consensus with no clear edge — skip the FOMO",
+    emptyCopy:
+      "Nothing in Safe to Ignore — every covered stock currently shows an active signal or split debate.",
+  },
+};
+
+const BUCKET_ORDER: Record<TriageBucket, number> = {
+  action: 0,
+  watch: 1,
+  ignore: 2,
+};
+
+function normalizeSignal(raw: string | null | undefined): Signal {
+  const upper = (raw ?? "").trim().toUpperCase();
+  if (upper === "BULLISH" || upper === "BUY") return "BULLISH";
+  if (upper === "BEARISH" || upper === "SELL") return "BEARISH";
+  return "NEUTRAL";
+}
+
+function confidenceToPct(value: number | null | undefined): number | null {
+  if (value == null || Number.isNaN(value)) return null;
+  const normalized = value <= 1 ? value * 100 : value <= 10 ? value * 10 : value;
+  return Math.max(0, Math.min(Math.round(normalized), 100));
+}
+
+function resolveConsensusSignal(
+  bullish: number,
+  neutral: number,
+  bearish: number,
+): Signal {
+  if (bullish > bearish && bullish >= neutral) return "BULLISH";
+  if (bearish > bullish && bearish >= neutral) return "BEARISH";
+  return "NEUTRAL";
+}
+
+function compareLeadPriority(a: SignalCard, b: SignalCard): number {
+  const convA =
+    a.conviction_stated !== false &&
+    typeof a.conviction === "number" &&
+    Number.isFinite(a.conviction)
+      ? a.conviction
+      : -1;
+  const convB =
+    b.conviction_stated !== false &&
+    typeof b.conviction === "number" &&
+    Number.isFinite(b.conviction)
+      ? b.conviction
+      : -1;
+  if (convA !== convB) return convB - convA;
+
+  const confA = confidenceToPct(a.confidence) ?? -1;
+  const confB = confidenceToPct(b.confidence) ?? -1;
+  if (confA !== confB) return confB - confA;
+
+  const tA = Date.parse(a.created_at);
+  const tB = Date.parse(b.created_at);
+  if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+    return tB - tA;
+  }
+  return b.id - a.id;
+}
+
+export function classifyTriageBucket(input: {
+  consensusSignal: Signal;
+  bullish: number;
+  neutral: number;
+  bearish: number;
+  avgEvidencePct: number | null;
+}): TriageBucket {
+  const evidence = input.avgEvidencePct ?? 0;
+  const hasDirectionalConsensus =
+    input.consensusSignal === "BULLISH" || input.consensusSignal === "BEARISH";
+  const hasMajorityAgreement =
+    (input.consensusSignal === "BULLISH" && input.bullish >= 2) ||
+    (input.consensusSignal === "BEARISH" && input.bearish >= 2);
+
+  if (hasDirectionalConsensus && hasMajorityAgreement && evidence >= 75) {
+    return "action";
+  }
+
+  const isDirectionalSplit =
+    input.bullish > 0 &&
+    input.bearish > 0 &&
+    input.bullish + input.bearish > input.neutral;
+
+  if (hasDirectionalConsensus || isDirectionalSplit) {
+    return "watch";
+  }
+
+  return "ignore";
+}
+
+function extractZonedParts(
+  date: Date,
+  timeZone: string,
+): {
+  weekday: string;
+  hour: number;
+  minute: number;
+  timeText: string;
+  offsetHours: number | null;
+} {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      timeZoneName: "shortOffset",
+    }).formatToParts(date);
+
+    const map = new Map(parts.map((p) => [p.type, p.value]));
+    const weekday = map.get("weekday") ?? "Mon";
+    const rawHour = Number(map.get("hour") ?? "0");
+    const hour = rawHour === 24 ? 0 : rawHour;
+    const minute = Number(map.get("minute") ?? "0");
+    const timeText = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+    const tzName = map.get("timeZoneName") ?? "";
+    const offsetMatch = tzName.match(/([+-]\d{1,2})/);
+    const offsetHours = offsetMatch ? Number(offsetMatch[1]) : null;
+    return { weekday, hour, minute, timeText, offsetHours };
+  } catch {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(date);
+    const map = new Map(parts.map((p) => [p.type, p.value]));
+    const weekday = map.get("weekday") ?? "Mon";
+    const rawHour = Number(map.get("hour") ?? "0");
+    const hour = rawHour === 24 ? 0 : rawHour;
+    const minute = Number(map.get("minute") ?? "0");
+    const timeText = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+    return { weekday, hour, minute, timeText, offsetHours: null };
+  }
+}
+
+export function computeMarketSessions(date: Date): MarketSessionSnapshot {
+  const hk = extractZonedParts(date, "Asia/Hong_Kong");
+  const us = extractZonedParts(date, "America/New_York");
+
+  const hkWeekday = hk.weekday !== "Sat" && hk.weekday !== "Sun";
+  const hkMins = hk.hour * 60 + hk.minute;
+  let hkexStatus: MarketSessionSnapshot["hkexStatus"] = "After-Hours";
+  if (hkWeekday) {
+    if (
+      (hkMins >= 9 * 60 + 30 && hkMins < 12 * 60) ||
+      (hkMins >= 13 * 60 && hkMins < 16 * 60)
+    ) {
+      hkexStatus = "Open";
+    } else if (hkMins >= 12 * 60 && hkMins < 13 * 60) {
+      hkexStatus = "Lunch";
+    }
+  }
+
+  const usWeekday = us.weekday !== "Sat" && us.weekday !== "Sun";
+  const usMins = us.hour * 60 + us.minute;
+  const usOpenHkt = us.offsetHours === -5 ? "22:30 HKT" : "21:30 HKT";
+  let usStatus: MarketSessionSnapshot["usStatus"] = "Closed";
+  let usLabel = `Closed · ${usOpenHkt}`;
+  if (usWeekday) {
+    if (usMins >= 9 * 60 + 30 && usMins < 16 * 60) {
+      usStatus = "Open";
+      usLabel = "Open";
+    } else if (usMins >= 4 * 60 && usMins < 9 * 60 + 30) {
+      usStatus = "Pre-Market";
+      usLabel = "Pre-Market";
+    }
+  }
+
+  return {
+    hkexStatus,
+    hkexLabel: hkexStatus,
+    usStatus,
+    usLabel,
+    hktTime: hk.timeText,
+  };
+}
+
+// ── SSR-safe minute clock via useSyncExternalStore ───────────────────────────
+
+const clockListeners = new Set<() => void>();
+let clockTimer: ReturnType<typeof setInterval> | null = null;
+let clockTickMs = 0;
+
+function subscribeClock(onStoreChange: () => void): () => void {
+  clockTickMs = Date.now();
+  clockListeners.add(onStoreChange);
+  if (!clockTimer && typeof window !== "undefined") {
+    clockTimer = setInterval(() => {
+      clockTickMs = Date.now();
+      for (const listener of clockListeners) listener();
+    }, 30_000);
+  }
+  return () => {
+    clockListeners.delete(onStoreChange);
+    if (clockListeners.size === 0 && clockTimer) {
+      clearInterval(clockTimer);
+      clockTimer = null;
+    }
+  };
+}
+
+function getClockSnapshot(): number {
+  if (clockTickMs === 0) clockTickMs = Date.now();
+  return clockTickMs;
+}
+
+function getServerClockSnapshot(): null {
+  return null;
+}
+
+// ── SSR-safe localStorage routine store via useSyncExternalStore ─────────────
+
+function subscribeRoutine(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === COMMUTE_ROUTINE_STORAGE_KEY) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(COMMUTE_ROUTINE_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(COMMUTE_ROUTINE_EVENT, handleCustom);
+  };
+}
+
+function getRoutineSnapshot(): string {
+  if (typeof window === "undefined") return DEFAULT_ROUTINE_JSON;
+  try {
+    return (
+      window.localStorage.getItem(COMMUTE_ROUTINE_STORAGE_KEY) ??
+      DEFAULT_ROUTINE_JSON
+    );
+  } catch {
+    return DEFAULT_ROUTINE_JSON;
+  }
+}
+
+function getServerRoutineSnapshot(): string {
+  return DEFAULT_ROUTINE_JSON;
+}
+
+function parseRoutine(raw: string): CommuteRoutineState {
+  try {
+    const parsed = JSON.parse(raw) as Partial<CommuteRoutineState>;
+    return {
+      post_us_close:
+        typeof parsed.post_us_close === "boolean"
+          ? parsed.post_us_close
+          : DEFAULT_COMMUTE_ROUTINE.post_us_close,
+      hkex_lunch:
+        typeof parsed.hkex_lunch === "boolean"
+          ? parsed.hkex_lunch
+          : DEFAULT_COMMUTE_ROUTINE.hkex_lunch,
+      pre_us_open:
+        typeof parsed.pre_us_open === "boolean"
+          ? parsed.pre_us_open
+          : DEFAULT_COMMUTE_ROUTINE.pre_us_open,
+    };
+  } catch {
+    return { ...DEFAULT_COMMUTE_ROUTINE };
+  }
+}
+
+function writeRoutine(next: CommuteRoutineState): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      COMMUTE_ROUTINE_STORAGE_KEY,
+      JSON.stringify(next),
+    );
+    window.dispatchEvent(new Event(COMMUTE_ROUTINE_EVENT));
+  } catch {
+    /* ignore storage quota / private mode failures */
+  }
+}
+
+// ── Commute Brief Aggregation & Export ───────────────────────────────────────
+
+export function buildCommuteBriefRows(
+  cards: SignalCard[],
+  activeMarket: MarketId,
+  watchlistTickers?: string[],
+): CommuteBriefRow[] {
+  const watchlistSet = new Set(
+    (watchlistTickers ?? [])
+      .map((t) => t.trim().toUpperCase())
+      .filter(Boolean),
+  );
+
+  const grouped = new Map<string, SignalCard[]>();
+  for (const card of cards ?? []) {
+    const key = card.ticker.trim().toUpperCase();
+    if (!key) continue;
+    const list = grouped.get(key);
+    if (list) list.push(card);
+    else grouped.set(key, [card]);
+  }
+
+  const interim: Omit<CommuteBriefRow, "comparePeer">[] = [];
+
+  for (const [ticker, rawCards] of grouped.entries()) {
+    const sorted = [...rawCards].sort((a, b) => {
+      const tA = Date.parse(a.created_at);
+      const tB = Date.parse(b.created_at);
+      if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+        return tB - tA;
+      }
+      return b.id - a.id;
+    });
+
+    const seenAgents = new Set<number>();
+    const deskCards: SignalCard[] = [];
+    for (const card of sorted) {
+      if (card.agent_id != null) {
+        if (seenAgents.has(card.agent_id)) continue;
+        seenAgents.add(card.agent_id);
+      }
+      deskCards.push(card);
+    }
+
+    let bullish = 0;
+    let neutral = 0;
+    let bearish = 0;
+    let evidenceSum = 0;
+    let evidenceCount = 0;
+
+    for (const card of deskCards) {
+      const sig = normalizeSignal(card.signal);
+      if (sig === "BULLISH") bullish += 1;
+      else if (sig === "BEARISH") bearish += 1;
+      else neutral += 1;
+
+      const pct = confidenceToPct(card.confidence);
+      if (pct != null) {
+        evidenceSum += pct;
+        evidenceCount += 1;
+      }
+    }
+
+    const consensusSignal = resolveConsensusSignal(bullish, neutral, bearish);
+    const matching = deskCards.filter(
+      (c) => normalizeSignal(c.signal) === consensusSignal,
+    );
+    const rankedPool = [...(matching.length > 0 ? matching : deskCards)].sort(
+      compareLeadPriority,
+    );
+    const leadCard = rankedPool[0] ?? sorted[0];
+
+    const avgEvidencePct =
+      evidenceCount > 0 ? Math.round(evidenceSum / evidenceCount) : null;
+
+    const rawThesis =
+      (leadCard.one_line?.trim() ? leadCard.one_line : null) ??
+      rankedPool.find((c) => c.one_line?.trim())?.one_line ??
+      deskCards.find((c) => c.one_line?.trim())?.one_line ??
+      (leadCard.key_catalyst?.trim() ? leadCard.key_catalyst : null) ??
+      rankedPool.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
+      "";
+
+    const cleanBottomLine =
+      stripCitationTags(rawThesis) || "4-desk consensus ready to inspect.";
+
+    const bucket = classifyTriageBucket({
+      consensusSignal,
+      bullish,
+      neutral,
+      bearish,
+      avgEvidencePct,
+    });
+
+    interim.push({
+      ticker,
+      displayName: TICKER_DISPLAY_NAMES[ticker] ?? null,
+      market: marketForTicker(ticker),
+      consensusSignal,
+      bullish,
+      neutral,
+      bearish,
+      deskCount: deskCards.length,
+      avgEvidencePct,
+      bottomLine: cleanBottomLine,
+      bucket,
+      inWatchlist: watchlistSet.has(ticker),
+    });
+  }
+
+  interim.sort((a, b) => {
+    const bucketDiff = BUCKET_ORDER[a.bucket] - BUCKET_ORDER[b.bucket];
+    if (bucketDiff !== 0) return bucketDiff;
+    if (a.inWatchlist !== b.inWatchlist) return a.inWatchlist ? -1 : 1;
+    const marketRankA = a.market === activeMarket ? 0 : 1;
+    const marketRankB = b.market === activeMarket ? 0 : 1;
+    if (marketRankA !== marketRankB) return marketRankA - marketRankB;
+    const evidDiff = (b.avgEvidencePct ?? -1) - (a.avgEvidencePct ?? -1);
+    if (evidDiff !== 0) return evidDiff;
+    return a.ticker.localeCompare(b.ticker);
+  });
+
+  const byMarket: Record<MarketId, string[]> = { us: [], hk: [] };
+  for (const row of interim) {
+    byMarket[row.market].push(row.ticker);
+  }
+
+  return interim.map((row) => {
+    const peers = byMarket[row.market];
+    let comparePeer: string;
+    if (peers.length > 1) {
+      const idx = peers.indexOf(row.ticker);
+      comparePeer = peers[(idx + 1) % peers.length];
+    } else {
+      const crossFlagship = row.market === "us" ? "0700.HK" : "NVDA";
+      comparePeer =
+        crossFlagship !== row.ticker
+          ? crossFlagship
+          : row.market === "us"
+            ? "MSFT"
+            : "9988.HK";
+    }
+    return { ...row, comparePeer };
+  });
+}
+
+export function formatCommuteDigestText(
+  rows: CommuteBriefRow[],
+  options: {
+    activeFilter: TriageFilter;
+    sessions?: MarketSessionSnapshot | null;
+  },
+): string {
+  const headerLines = ["MarketPulse Commute Brief · US & HKEX"];
+  if (options.sessions) {
+    headerLines.push(
+      `HKEX: ${options.sessions.hkexLabel} | US Market: ${options.sessions.usLabel} (${options.sessions.hktTime} HKT)`,
+    );
+  }
+
+  const bucketsToRender: TriageBucket[] =
+    options.activeFilter === "all"
+      ? ["action", "watch", "ignore"]
+      : [options.activeFilter];
+
+  const sections = bucketsToRender.map((bucket) => {
+    const bucketRows = rows.filter((r) => r.bucket === bucket);
+    const label = TRIAGE_META[bucket].label;
+    const body =
+      bucketRows.length > 0
+        ? bucketRows.map((row) => {
+            const namePart = row.displayName ? ` (${row.displayName})` : "";
+            const split = `${row.bullish}B/${row.neutral}H/${row.bearish}S`;
+            const evid =
+              row.avgEvidencePct != null ? `${row.avgEvidencePct}% evid.` : "—";
+            return `- ${row.ticker}${namePart} · ${row.consensusSignal} · ${split} · ${evid} — ${row.bottomLine}`;
+          })
+        : ["- None"];
+    return [`${label} (${bucketRows.length})`, ...body].join("\n");
+  });
+
+  return `${headerLines.join("\n")}\n\n${sections.join("\n\n")}`;
+}
+
+export function CommuteBriefPanel({
+  cards,
+  activeMarket,
+  watchlistTickers,
+  isLoading = false,
+  onBatchQueued,
+  now,
+}: CommuteBriefPanelProps) {
+  const [activeFilter, setActiveFilter] = useState<TriageFilter>("all");
+  const [copied, setCopied] = useState(false);
+  const [routineOpen, setRoutineOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
+
+  const liveTickMs = useSyncExternalStore(
+    subscribeClock,
+    getClockSnapshot,
+    getServerClockSnapshot,
+  );
+
+  const sessions = useMemo<MarketSessionSnapshot | null>(() => {
+    if (now) return computeMarketSessions(now);
+    if (liveTickMs == null) return null;
+    return computeMarketSessions(new Date(liveTickMs));
+  }, [now, liveTickMs]);
+
+  const routineRaw = useSyncExternalStore(
+    subscribeRoutine,
+    getRoutineSnapshot,
+    getServerRoutineSnapshot,
+  );
+  const routine = useMemo(() => parseRoutine(routineRaw), [routineRaw]);
+
+  const enabledWindowCount = useMemo(
+    () =>
+      COMMUTE_ROUTINE_PRESETS.reduce(
+        (count, preset) => count + (routine[preset.key] ? 1 : 0),
+        0,
+      ),
+    [routine],
+  );
+
+  const rows = useMemo(
+    () => buildCommuteBriefRows(cards, activeMarket, watchlistTickers),
+    [cards, activeMarket, watchlistTickers],
+  );
+
+  const counts = useMemo(() => {
+    let action = 0;
+    let watch = 0;
+    let ignore = 0;
+    for (const row of rows) {
+      if (row.bucket === "action") action += 1;
+      else if (row.bucket === "watch") watch += 1;
+      else ignore += 1;
+    }
+    return { all: rows.length, action, watch, ignore };
+  }, [rows]);
+
+  const visibleRows = useMemo(
+    () =>
+      activeFilter === "all"
+        ? rows
+        : rows.filter((row) => row.bucket === activeFilter),
+    [rows, activeFilter],
+  );
+
+  const refreshTargets = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (sym: string) => {
+      const cleaned = sym.trim().toUpperCase();
+      if (!cleaned || seen.has(cleaned)) return;
+      if (marketForTicker(cleaned) !== activeMarket) return;
+      seen.add(cleaned);
+      out.push(cleaned);
+    };
+
+    for (const sym of watchlistTickers ?? []) add(sym);
+    for (const row of rows) {
+      if (row.market === activeMarket) add(row.ticker);
+    }
+    if (out.length === 0) {
+      for (const sym of STARTER_FALLBACK[activeMarket]) add(sym);
+    }
+    return out.slice(0, 8);
+  }, [activeMarket, watchlistTickers, rows]);
+
+  const marketLabel = activeMarket === "hk" ? "HKEX" : "US";
+
+  async function handleCopyBrief() {
+    const text = formatCommuteDigestText(visibleRows, {
+      activeFilter,
+      sessions,
+    });
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+      setCopied(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* ignore clipboard permission errors */
+    }
+  }
+
+  function handleToggleRoutinePreset(key: keyof CommuteRoutineState) {
+    const next: CommuteRoutineState = {
+      ...routine,
+      [key]: !routine[key],
+    };
+    writeRoutine(next);
+  }
+
+  async function handleRefreshWatchlist() {
+    if (refreshing || refreshTargets.length === 0) return;
+    setRefreshing(true);
+    setRefreshError(null);
+    setRefreshNotice(null);
+    try {
+      await createBatch({
+        tickers: refreshTargets,
+        skip_if_recent_hours: 0,
+      });
+      setRefreshNotice(
+        `Queued ${refreshTargets.length} ${marketLabel} ${refreshTargets.length === 1 ? "stock" : "stocks"}`,
+      );
+      onBatchQueued?.();
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = setTimeout(() => setRefreshNotice(null), 4000);
+    } catch (err) {
+      setRefreshError(
+        err instanceof Error ? err.message : "Could not start refresh batch.",
+      );
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  const triageTabs: Array<{
+    id: TriageFilter;
+    label: string;
+    count: number;
+    title: string;
+  }> = [
+    {
+      id: "all",
+      label: "All",
+      count: counts.all,
+      title: "Show all covered US & HKEX tickers",
+    },
+    {
+      id: "action",
+      label: TRIAGE_META.action.label,
+      count: counts.action,
+      title: TRIAGE_META.action.hint,
+    },
+    {
+      id: "watch",
+      label: TRIAGE_META.watch.label,
+      count: counts.watch,
+      title: TRIAGE_META.watch.hint,
+    },
+    {
+      id: "ignore",
+      label: TRIAGE_META.ignore.label,
+      count: counts.ignore,
+      title: TRIAGE_META.ignore.hint,
+    },
+  ];
+
+  return (
+    <section
+      aria-label="60-Second Commute Brief"
+      data-testid="commute-brief-panel"
+      className="al-glass min-w-0 overflow-hidden"
+    >
+      {/* Header Strip with Live HK / US Session Clocks */}
+      <div className="flex flex-col gap-3 border-b border-[var(--al-outline)]/80 px-4 py-4 sm:px-5 lg:flex-row lg:items-start lg:justify-between">
+        <div className="min-w-0">
+          <div className="al-eyebrow">HK / US Action Triage</div>
+          <h2 className="mt-1 text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl">
+            60-Second Commute Brief
+          </h2>
+          <p className="mt-0.5 text-xs leading-5 text-[var(--al-on-surface-muted)]">
+            What needs your attention today — without staying up until 4:00 AM
+            HKT.
+          </p>
+        </div>
+
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          aria-label="Live HK and US market sessions"
+        >
+          <span
+            data-testid="session-pill-hkex"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            <span className="font-semibold text-[var(--al-on-surface)]">
+              HKEX
+            </span>
+            <span aria-hidden>·</span>
+            <span>{sessions ? sessions.hkexLabel : "Syncing…"}</span>
+          </span>
+
+          <span
+            data-testid="session-pill-us"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-2.5 py-1 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            <span className="font-semibold text-[var(--al-on-surface)]">
+              US Market
+            </span>
+            <span aria-hidden>·</span>
+            <span>{sessions ? sessions.usLabel : "Syncing…"}</span>
+          </span>
+
+          {sessions ? (
+            <span
+              data-testid="session-clock-hkt"
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--al-outline)]/75 bg-transparent px-2.5 py-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]"
+            >
+              <Clock className="size-3 shrink-0" aria-hidden />
+              {sessions.hktTime} HKT
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      {/* 3-Bucket Action Triage Bar */}
+      <div className="flex flex-col gap-2 border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)]/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+        <div
+          role="group"
+          aria-label="Action triage buckets"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {triageTabs.map((tab) => {
+            const active = activeFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                aria-pressed={active}
+                title={tab.title}
+                onClick={() => setActiveFilter(tab.id)}
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  active
+                    ? "border-[var(--al-gold)]/60 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
+                    : "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-outline)] hover:bg-[var(--al-surface-elevated)]/60 hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                <span>{tab.label}</span>{" "}
+                <span
+                  className={cn(
+                    "rounded-full px-1.5 py-0.5 font-mono text-[11px] tabular-nums",
+                    active
+                      ? "bg-[var(--al-gray-bg)] text-[var(--al-on-surface)]"
+                      : "text-[var(--al-on-surface-muted)]",
+                  )}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <p className="text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+          {activeFilter === "all"
+            ? `${counts.action} to review · ${counts.watch} watch · ${counts.ignore} safe to ignore`
+            : TRIAGE_META[activeFilter].hint}
+        </p>
+      </div>
+
+      {/* Scannable Commute Table (Single-DOM Responsive Tear-Sheet) */}
+      <div className="min-w-0 px-4 py-3 sm:px-5">
+        {isLoading ? (
+          <div className="space-y-2 py-1" aria-busy="true">
+            {Array.from({ length: 3 }, (_, idx) => (
+              <div
+                key={idx}
+                className="h-11 animate-pulse rounded-xl bg-[var(--al-bar-track)]"
+              />
+            ))}
+          </div>
+        ) : visibleRows.length > 0 ? (
+          <div className="min-w-0">
+            {/* Desktop institutional tear-sheet column header */}
+            <div
+              aria-hidden="true"
+              className="hidden border-b border-[var(--al-outline)]/80 pb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--al-on-surface-muted)] md:grid md:grid-cols-[minmax(124px,1.15fr)_94px_92px_68px_minmax(0,2fr)_148px] md:items-center md:gap-3"
+            >
+              <span>Stock</span>
+              <span>Signal</span>
+              <span>Desk Split</span>
+              <span>Evidence</span>
+              <span>1-Line Bottom Line</span>
+              <span className="text-right">Action</span>
+            </div>
+
+            <ul
+              role="list"
+              aria-label="Commute brief tickers"
+              className="mt-1 space-y-2.5 md:mt-0 md:space-y-0 md:divide-y md:divide-[var(--al-outline)]/65"
+            >
+              {visibleRows.map((row) => {
+                const splitText = `${row.bullish}B · ${row.neutral}H · ${row.bearish}S`;
+                return (
+                  <li
+                    key={row.ticker}
+                    data-testid={`commute-row-${row.ticker}`}
+                    className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3 transition-colors md:grid-cols-[minmax(124px,1.15fr)_94px_92px_68px_minmax(0,2fr)_148px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)]"
+                  >
+                    {/* Stock */}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-mono text-xs font-extrabold tracking-tight text-[var(--al-on-surface)]">
+                          {row.ticker}
+                        </span>
+                        <span className="shrink-0 rounded border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                          {row.market === "hk" ? "HKEX" : "US"}
+                        </span>
+                        {row.inWatchlist ? (
+                          <Star
+                            className="size-3 shrink-0 fill-current text-[var(--al-gold)]"
+                            aria-label="In watchlist"
+                          />
+                        ) : null}
+                      </div>
+                      {row.displayName ? (
+                        <div className="mt-0.5 truncate text-[11px] text-[var(--al-on-surface-muted)]">
+                          {row.displayName}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {/* Signal */}
+                    <div className="justify-self-end md:justify-self-start">
+                      <Pill
+                        variant={SIGNAL_VARIANT[row.consensusSignal]}
+                        className="uppercase tracking-wider"
+                      >
+                        {row.consensusSignal}
+                      </Pill>
+                    </div>
+
+                    {/* Desk Split */}
+                    <div
+                      title={`${row.bullish} bullish, ${row.neutral} neutral, ${row.bearish} bearish`}
+                      className="font-mono text-xs tabular-nums text-[var(--al-on-surface-muted)] md:text-[var(--al-on-surface)]"
+                    >
+                      <span className="mr-1 font-sans text-[10px] uppercase tracking-wider text-[var(--al-on-surface-muted)] md:hidden">
+                        Split
+                      </span>
+                      {splitText}
+                    </div>
+
+                    {/* Evidence */}
+                    <div className="justify-self-end font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] md:justify-self-start">
+                      {row.avgEvidencePct != null
+                        ? `${row.avgEvidencePct}%`
+                        : "—"}
+                      <span className="ml-1 font-sans text-[10px] font-normal text-[var(--al-on-surface-muted)] md:hidden">
+                        evid.
+                      </span>
+                    </div>
+
+                    {/* 1-Line Bottom Line */}
+                    <div className="col-span-2 min-w-0 md:col-span-1">
+                      <p
+                        title={row.bottomLine}
+                        className="truncate text-xs leading-5 text-[var(--al-on-surface-muted)]"
+                      >
+                        {row.bottomLine}
+                      </p>
+                    </div>
+
+                    {/* Action */}
+                    <div className="col-span-2 flex items-center justify-between gap-2 border-t border-[var(--al-outline)]/60 pt-2 md:col-span-1 md:justify-end md:border-t-0 md:pt-0">
+                      <Link
+                        href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
+                        aria-label={`Open ${row.ticker} from commute brief`}
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                        style={{ color: "var(--al-gold)" }}
+                      >
+                        <span>Open →</span>
+                      </Link>
+                      <Link
+                        href={`/tickers?ticker=${encodeURIComponent(row.ticker)}&compare=${encodeURIComponent(row.comparePeer)}`}
+                        aria-label={`Compare ${row.ticker} with ${row.comparePeer} from commute brief`}
+                        title={`Compare ${row.ticker} vs ${row.comparePeer}`}
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-background/60 px-2 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      >
+                        <Scale className="size-3 shrink-0" aria-hidden />
+                        <span>Compare</span>
+                      </Link>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/40 px-4 py-5 text-center text-xs leading-5 text-[var(--al-on-surface-muted)]">
+            {activeFilter === "all"
+              ? "No covered signals yet — pick any stock above or refresh your watchlist to build today's 60-second brief."
+              : TRIAGE_META[activeFilter].emptyCopy}
+          </div>
+        )}
+      </div>
+
+      {/* Office-Worker "Zero-Sleep" Actions Bar */}
+      <div className="border-t border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/45 px-4 py-3 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyBrief()}
+              disabled={visibleRows.length === 0}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            >
+              {copied ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden />
+                  <span>Copied brief</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3.5 shrink-0" aria-hidden />
+                  <span>Copy 60s Brief</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              aria-expanded={routineOpen}
+              aria-controls="commute-routine-panel"
+              onClick={() => setRoutineOpen((prev) => !prev)}
+              className={cn(
+                "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                routineOpen
+                  ? "border-[var(--al-gold)]/60 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]"
+                  : "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              <SlidersHorizontal className="size-3.5 shrink-0" aria-hidden />
+              <span>Auto-Brief Routine</span>{" "}
+              <span className="font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
+                {enabledWindowCount}/3
+              </span>
+              <ChevronDown
+                className={cn(
+                  "size-3.5 shrink-0 transition-transform duration-150",
+                  routineOpen && "rotate-180",
+                )}
+                aria-hidden
+              />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {refreshNotice ? (
+              <span
+                role="status"
+                className="text-[11px] font-medium text-[var(--al-on-surface-muted)]"
+              >
+                {refreshNotice}
+              </span>
+            ) : null}
+            {refreshError ? (
+              <span
+                role="alert"
+                className="text-[11px] font-medium text-[var(--al-on-surface-muted)]"
+              >
+                {refreshError}
+              </span>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => void handleRefreshWatchlist()}
+              disabled={refreshing || refreshTargets.length === 0}
+              title={`Run 4-desk refresh on ${refreshTargets.join(", ")}`}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            >
+              <RefreshCw
+                className={cn(
+                  "size-3.5 shrink-0",
+                  refreshing && "animate-spin",
+                )}
+                aria-hidden
+              />
+              <span>
+                {refreshing ? "Refreshing…" : "Refresh Watchlist Now"}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Inline Expandable Auto-Brief Routine Drawer (Collapsed by Default) */}
+        {routineOpen ? (
+          <div
+            id="commute-routine-panel"
+            data-testid="commute-routine-panel"
+            className="mt-3 space-y-2.5 border-t border-[var(--al-outline)]/70 pt-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--al-on-surface)]">
+                Preferred HKT Check-In Windows
+              </div>
+              <div className="font-mono text-[11px] text-[var(--al-on-surface-muted)]">
+                Next refresh scope ({marketLabel}): {refreshTargets.join(", ")}
+              </div>
+            </div>
+
+            <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3">
+              {COMMUTE_ROUTINE_PRESETS.map((preset) => {
+                const checked = routine[preset.key];
+                return (
+                  <label
+                    key={preset.key}
+                    className={cn(
+                      "flex min-w-0 cursor-pointer items-start justify-between gap-2.5 rounded-xl border p-2.5 transition-colors",
+                      checked
+                        ? "border-[var(--al-gold)]/50 bg-[var(--al-surface-elevated)]"
+                        : "border-[var(--al-outline)] bg-background/50 hover:border-[var(--al-outline)]",
+                    )}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-semibold text-[var(--al-on-surface)]">
+                        {preset.label}
+                      </div>
+                      <p className="text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                        {preset.description}
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => handleToggleRoutinePreset(preset.key)}
+                      aria-label={preset.label}
+                      className="mt-0.5 size-4 shrink-0 cursor-pointer accent-[var(--al-gold)]"
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}

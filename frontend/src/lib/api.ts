@@ -173,12 +173,43 @@ export function fetchChiefVerdictAccuracy(market?: string): Promise<ChiefVerdict
 
 // ── Stage-2 Full Research Dossier & Audit Proof ──────────────────────────────
 
+export interface DossierMetricItem {
+  label: string;
+  value: string;
+  sub?: string;
+  tone?: "neutral" | "bull" | "bear" | "gold";
+}
+
+export interface DossierTable {
+  title?: string;
+  columns: string[];
+  rows: string[][];
+}
+
+export interface DossierBulletItem {
+  lead: string;
+  detail: string;
+  citation_ids?: number[];
+  tone?: "neutral" | "bull" | "bear";
+}
+
+export interface DossierColumnCard {
+  title: string;
+  tone?: "neutral" | "bull" | "bear" | "gold";
+  items: string[];
+}
+
 export interface DossierSection {
   id: string;
   title: string;
   summary: string;
   markdown: string;
   word_count: number;
+  key_takeaway?: string;
+  metrics?: DossierMetricItem[];
+  tables?: DossierTable[];
+  bullets?: DossierBulletItem[];
+  columns?: DossierColumnCard[];
 }
 
 export interface DossierScenario {

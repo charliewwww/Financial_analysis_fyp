@@ -73,6 +73,7 @@ import { hasHorizonCall, HorizonBadges, HorizonCard } from "@/components/Horizon
 import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
 import { FullResearchDossierPanel } from "@/components/FullResearchDossierPanel";
 import { TickerComparePanel } from "@/components/TickerComparePanel";
+import { TradeDisciplinePlanner } from "@/components/TradeDisciplinePlanner";
 import {
   CatalystRiskBalance,
   ConvictionPips,
@@ -2470,6 +2471,19 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       index === 0 && card.id === leadDetail.data?.id ? leadDetail.data : card
     );
   }, [leadDetail.data, prioritizedCards]);
+  const plannerTechnicalRow = useMemo(
+    () =>
+      snapshotRowForTicker(
+        enrichedCards,
+        (card) => card.technical_snapshot,
+        visibleTicker
+      ),
+    [enrichedCards, visibleTicker]
+  );
+  const plannerRsi14 =
+    asNumber(plannerTechnicalRow?.rsi_14) ??
+    asNumber(plannerTechnicalRow?.rsi) ??
+    asNumber(plannerTechnicalRow?.rsi14);
   const chiefVerdict = useMutation<ChiefVerdict, Error, string>({
     mutationFn: (targetTicker) => fetchChiefVerdict(targetTicker),
   });
@@ -3091,6 +3105,36 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                 ticker={visibleTicker}
                 signal={trust.posture}
                 {...priceLevels}
+              />
+            ) : null}
+
+            {/* Sleep-Well Trade Plan, Position Sizer & Anti-FOMO Guardrail */}
+            {!boardLoading && priceLevels.spotPrice != null ? (
+              <TradeDisciplinePlanner
+                ticker={visibleTicker}
+                currencyPrefix={
+                  priceLevels.currency === "HKD" ||
+                  visibleTicker.toUpperCase().endsWith(".HK")
+                    ? "HK$"
+                    : "$"
+                }
+                spot={priceLevels.spotPrice}
+                sma20={priceLevels.sma20}
+                sma50={priceLevels.sma50}
+                support={
+                  priceLevels.supportPrice ??
+                  (priceLevels.invalidationPrice != null &&
+                  priceLevels.invalidationPrice < priceLevels.spotPrice
+                    ? priceLevels.invalidationPrice
+                    : null)
+                }
+                resistance={priceLevels.resistancePrice}
+                rsi14={plannerRsi14}
+                consensusSignal={trust.posture === "NONE" ? "NEUTRAL" : trust.posture}
+                evidenceScorePct={
+                  averageConfidence ??
+                  (liveCards.length > 0 ? trust.evidenceScore : null)
+                }
               />
             ) : null}
 
