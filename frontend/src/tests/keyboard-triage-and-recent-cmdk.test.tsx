@@ -25,7 +25,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MarketProvider, useMarket } from "@/lib/market-context";
 import SignalsPage from "@/app/signals/page";
-import { KeyboardShortcuts } from "@/components/KeyboardShortcuts";
+import { AppNav } from "@/components/AppNav";
+import {
+  KeyboardShortcuts,
+  triggerKeyboardShortcutsModal,
+} from "@/components/KeyboardShortcuts";
 import {
   CommandPalette,
   RECENT_CMDK_STORAGE_KEY,
@@ -44,6 +48,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/api", () => ({
   fetchSignals: (...args: unknown[]) => mockFetchSignals(...args),
   fetchAgents: (...args: unknown[]) => mockFetchAgents(...args),
+  fetchMarketQuotes: vi.fn(),
 }));
 
 const MOCK_AGENTS: AgentSummary[] = [
@@ -295,26 +300,82 @@ describe("SignalsPage keyboard-first analyst triage", () => {
   });
 });
 
-// ── 2. KeyboardShortcuts ? Modal Signals Triage Docs ─────────────────────────
+// ── 2. Unified Solid-Opaque KeyboardShortcuts (? & Footer Trigger) ──────────
 
-describe("KeyboardShortcuts Signals Triage documentation", () => {
-  it("lists J, K, and I triage shortcuts inside the ? help modal", () => {
-    render(<KeyboardShortcuts />);
+describe("KeyboardShortcuts unified solid-opaque documentation", () => {
+  it("lists J, K, I triage, R Blitz review, ←/→ drawer stepping, and G chords on a solid-opaque modal via ? and footer trigger without stacking", async () => {
+    render(
+      <div>
+        <AppNav />
+        <button
+          type="button"
+          onClick={triggerKeyboardShortcutsModal}
+          aria-label="Show keyboard shortcuts"
+        >
+          ? Shortcuts
+        </button>
+        <KeyboardShortcuts />
+      </div>,
+    );
 
+    const footerBtn = screen.getByRole("button", { name: /show keyboard shortcuts/i });
+
+    // Open via ? hotkey -> exactly ONE solid-opaque modal dialog (zero al-glass / backdrop-blur)
     fireEvent.keyDown(document, { key: "?" });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
 
     const dialog = screen.getByRole("dialog", { name: /keyboard shortcuts/i });
-    const triageSection = within(dialog).getByRole("region", {
-      name: /signals triage shortcuts/i,
+    expect(dialog.className).toContain("bg-white");
+    expect(dialog.className).toContain("dark:bg-[#161e2e]");
+    expect(dialog.className).not.toContain("al-glass");
+    expect(dialog.className).not.toContain("backdrop-blur");
+    expect(dialog.style.isolation).toBe("isolate");
+
+    // Workspace & 60s Blitz commands include J, K, I, R, ←, →
+    const commandsList = within(dialog).getByRole("list", {
+      name: /available keyboard shortcuts/i,
+    });
+    expect(within(commandsList).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(commandsList).getByText("J")).toBeInTheDocument();
+    expect(within(commandsList).getByText("K")).toBeInTheDocument();
+    expect(within(commandsList).getByText("I")).toBeInTheDocument();
+    expect(within(commandsList).getByText("R")).toBeInTheDocument();
+    expect(within(commandsList).getByText("←")).toBeInTheDocument();
+    expect(within(commandsList).getByText("→")).toBeInTheDocument();
+
+    // Quick Navigation Chords section lists G then H / D / L / R / P / A / S
+    const chordsRegion = within(dialog).getByRole("region", {
+      name: /workspace navigation chords/i,
+    });
+    for (const key of ["H", "D", "L", "R", "P", "A", "S"]) {
+      expect(within(chordsRegion).getByText(key)).toBeInTheDocument();
+    }
+
+    // Clicking footer ? Shortcuts while open toggles it closed (never stacks a second modal)
+    fireEvent.click(footerBtn);
+    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+
+    // Clicking footer ? Shortcuts re-opens the exact same single solid-opaque modal
+    footerBtn.focus();
+    fireEvent.click(footerBtn);
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.getByTestId("keyboard-shortcuts-modal")).toBeInTheDocument();
+
+    // Escape dismisses cleanly and restores focus to footer trigger
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(footerBtn);
     });
 
-    expect(within(triageSection).getByText("Signals Triage")).toBeInTheDocument();
-    expect(within(triageSection).getByText("Next signal card")).toBeInTheDocument();
-    expect(within(triageSection).getByText("Previous signal card")).toBeInTheDocument();
-    expect(within(triageSection).getByText("Quick inspect focused card")).toBeInTheDocument();
-    expect(within(triageSection).getByText("J")).toBeInTheDocument();
-    expect(within(triageSection).getByText("K")).toBeInTheDocument();
-    expect(within(triageSection).getByText("I")).toBeInTheDocument();
+    // G then D navigation chord still routes cleanly via router.push
+    fireEvent.keyDown(document, { key: "g" });
+    const chordPill = screen.getByRole("status");
+    expect(chordPill.className).toContain("bg-white");
+    expect(chordPill.className).toContain("dark:bg-[#161e2e]");
+    expect(chordPill.className).not.toContain("al-glass");
+    fireEvent.keyDown(document, { key: "d" });
+    expect(mockPush).toHaveBeenCalledWith("/tickers");
   });
 });
 

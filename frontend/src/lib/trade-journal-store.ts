@@ -61,6 +61,7 @@ export interface AddTradeJournalEntryInput {
 export interface OpenUnrealizedPnl {
   pnlAmount: number;
   pnlPct: number;
+  rMultiple: number | null;
   nearStop: boolean;
   nearTarget: boolean;
 }
@@ -85,6 +86,10 @@ export interface JournalDisciplineStats {
   withDefinedStopPct: number | null;
   /** Mean planned risk percentage across entries with riskPct > 0, or null if none. */
   avgRiskPct: number | null;
+  /** Mean realized R-Multiple across closed entries (hit_target + stopped), or null if none closed. */
+  expectancyR: number | null;
+  /** Net cumulative realized R-Multiple across closed entries, or null if none closed. */
+  totalRealizedR: number | null;
 }
 
 const MAX_JOURNAL_ENTRIES = 200;
@@ -447,6 +452,9 @@ export function computeOpenUnrealizedPnl(
       : livePrice - entry.entryPrice;
   const pnlAmount = round2(priceDelta * entry.shares);
   const pnlPct = round2((priceDelta / entry.entryPrice) * 100);
+  const rMultiple = isPositiveFinite(entry.riskAmount)
+    ? round2(pnlAmount / entry.riskAmount)
+    : null;
 
   const nearStop = isPositiveFinite(entry.stopPrice)
     ? entry.direction === "SHORT"
@@ -465,6 +473,7 @@ export function computeOpenUnrealizedPnl(
   return {
     pnlAmount,
     pnlPct,
+    rMultiple,
     nearStop,
     nearTarget,
   };
@@ -545,6 +554,23 @@ export function clearTradeJournal(): void {
 }
 
 /**
+ * Pure computation of realized R-Multiple for a closed trade journal entry.
+ * Stopped trades realize -1.0R (honoring hard stop); hit-target trades realize
+ * their positive finite plannedRr (or +1.0R fallback if plannedRr is absent).
+ */
+export function computeEntryRealizedR(entry: TradeJournalEntry): number | null {
+  if (entry.status === "stopped") return -1;
+  if (entry.status === "hit_target") {
+    return entry.plannedRr != null &&
+      Number.isFinite(entry.plannedRr) &&
+      entry.plannedRr > 0
+      ? round2(entry.plannedRr)
+      : 1;
+  }
+  return null;
+}
+
+/**
  * Pure computation of personal trade-discipline KPIs across logged plans.
  */
 export function computeJournalDisciplineStats(
@@ -560,6 +586,8 @@ export function computeJournalDisciplineStats(
       avgPlannedRr: null,
       withDefinedStopPct: null,
       avgRiskPct: null,
+      expectancyR: null,
+      totalRealizedR: null,
     };
   }
 
@@ -571,6 +599,7 @@ export function computeJournalDisciplineStats(
   let rrCount = 0;
   let riskSum = 0;
   let riskCount = 0;
+  let realizedRSum = 0;
 
   for (const entry of entries) {
     if (entry.status === "planned" || entry.status === "open") {
@@ -579,6 +608,11 @@ export function computeJournalDisciplineStats(
       hitTargetCount += 1;
     } else if (entry.status === "stopped") {
       stoppedCount += 1;
+    }
+
+    const realizedR = computeEntryRealizedR(entry);
+    if (realizedR != null) {
+      realizedRSum += realizedR;
     }
 
     const hasValidStop =
@@ -608,6 +642,9 @@ export function computeJournalDisciplineStats(
   const avgPlannedRr = rrCount > 0 ? round2(rrSum / rrCount) : null;
   const withDefinedStopPct = round1((definedStopCount / total) * 100);
   const avgRiskPct = riskCount > 0 ? round2(riskSum / riskCount) : null;
+  const expectancyR =
+    closedCount > 0 ? round2(realizedRSum / closedCount) : null;
+  const totalRealizedR = closedCount > 0 ? round2(realizedRSum) : null;
 
   return {
     total,
@@ -617,6 +654,8 @@ export function computeJournalDisciplineStats(
     avgPlannedRr,
     withDefinedStopPct,
     avgRiskPct,
+    expectancyR,
+    totalRealizedR,
   };
 }
 

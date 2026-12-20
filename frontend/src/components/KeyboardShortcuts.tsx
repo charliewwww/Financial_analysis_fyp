@@ -2,19 +2,15 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Activity,
-  ArrowDown,
-  ArrowUp,
   BarChart3,
   BookOpen,
   Compass,
-  Eye,
-  HelpCircle,
   Home,
   Keyboard,
-  Search,
   Star,
   Users,
   X,
@@ -26,13 +22,193 @@ import { cn } from "@/lib/utils";
 const CHORD_TIMEOUT_MS = 900;
 
 export const KEYBOARD_SHORTCUTS_EVENT = "marketpulse:keyboard-shortcuts-toggle";
+export const OPEN_SHORTCUTS_EVENT = "marketpulse:open-shortcuts";
 
-/** Programmatically toggle the global Keyboard Shortcuts overlay (e.g. from a footer hint button). */
+// ── Shared Singleton Shortcuts Store & Host Registry ──────────────────────────
+// Ensures that even when BOTH <AppNav /> and <KeyboardShortcuts /> are mounted
+// (as in AppChrome), pressing `?`, clicking footer `? Shortcuts`, or clicking
+// Tools -> Keyboard Shortcuts opens EXACTLY ONE unified solid-opaque modal.
+
+let shortcutsModalOpen = false;
+let shortcutsPreviousFocus: HTMLElement | null = null;
+const shortcutsStoreListeners = new Set<() => void>();
+const shortcutsOpenCallbacks = new Set<() => void>();
+const mountedHostIds: number[] = [];
+let nextHostId = 0;
+
+function notifyShortcutsStore(): void {
+  for (const listener of shortcutsStoreListeners) {
+    listener();
+  }
+}
+
+function subscribeShortcutsStore(listener: () => void): () => void {
+  shortcutsStoreListeners.add(listener);
+  return () => {
+    shortcutsStoreListeners.delete(listener);
+  };
+}
+
+function getShortcutsModalOpen(): boolean {
+  return shortcutsModalOpen;
+}
+
+function getPrimaryHostId(): number | null {
+  return mountedHostIds.length > 0 ? mountedHostIds[0] : null;
+}
+
+function registerShortcutsHost(hostId: number): void {
+  if (!mountedHostIds.includes(hostId)) {
+    mountedHostIds.push(hostId);
+    notifyShortcutsStore();
+  }
+}
+
+function unregisterShortcutsHost(hostId: number): void {
+  const idx = mountedHostIds.indexOf(hostId);
+  if (idx !== -1) {
+    mountedHostIds.splice(idx, 1);
+  }
+  if (mountedHostIds.length === 0) {
+    shortcutsModalOpen = false;
+    shortcutsPreviousFocus = null;
+  }
+  notifyShortcutsStore();
+}
+
+function registerShortcutsOpenCallback(cb: () => void): () => void {
+  shortcutsOpenCallbacks.add(cb);
+  return () => {
+    shortcutsOpenCallbacks.delete(cb);
+  };
+}
+
+function restorePreviousFocus(): void {
+  const prevEl = shortcutsPreviousFocus;
+  shortcutsPreviousFocus = null;
+  if (prevEl && typeof prevEl.focus === "function" && prevEl.isConnected) {
+    requestAnimationFrame(() => {
+      if (prevEl.isConnected) {
+        prevEl.focus();
+      }
+    });
+  }
+}
+
+/** Open or close the unified Keyboard Shortcuts modal cleanly with focus restoration. */
+export function setKeyboardShortcutsModalOpen(
+  next: boolean,
+  returnFocusTo?: HTMLElement | null,
+): void {
+  if (next === shortcutsModalOpen) return;
+  if (next) {
+    shortcutsPreviousFocus =
+      returnFocusTo !== undefined
+        ? returnFocusTo
+        : typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+    for (const cb of shortcutsOpenCallbacks) {
+      cb();
+    }
+  } else {
+    restorePreviousFocus();
+  }
+  shortcutsModalOpen = next;
+  notifyShortcutsStore();
+}
+
+function closeKeyboardShortcutsModalForNavigation(): void {
+  shortcutsPreviousFocus = null;
+  if (!shortcutsModalOpen) return;
+  shortcutsModalOpen = false;
+  notifyShortcutsStore();
+}
+
+function toggleKeyboardShortcutsModal(): void {
+  setKeyboardShortcutsModalOpen(!shortcutsModalOpen);
+}
+
+/** Programmatically toggle the global Keyboard Shortcuts overlay (e.g. from the footer `? Shortcuts` button). */
 export function triggerKeyboardShortcutsModal(): void {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(KEYBOARD_SHORTCUTS_EVENT));
   }
 }
+
+// ── Shortcut Catalog (Workspace & 60s Blitz Commands + Quick Navigation Chords) ──
+
+interface ShortcutEntry {
+  id: string;
+  keys: readonly string[];
+  separator?: "/";
+  title: string;
+  detail: string;
+  scope: "Global" | "/ · /list · /signals" | "30s Blitz · HKT" | "30s Drawer";
+  accent?: boolean;
+}
+
+const WORKSPACE_BLITZ_SHORTCUTS: readonly ShortcutEntry[] = [
+  {
+    id: "command-palette",
+    keys: ["⌘K", "Ctrl+K"],
+    separator: "/",
+    title: "Bilingual Ticker, Pair Compare & Workflow Palette",
+    detail:
+      "Search US/HKEX tickers (NVDA, 騰訊, 0700.HK), bilingual workflows, or pairs (NVDA vs 0700.HK · NVDA vs MSFT)",
+    scope: "Global",
+    accent: true,
+  },
+  {
+    id: "signals-step",
+    keys: ["J", "K"],
+    separator: "/",
+    title: "Move Down / Up",
+    detail:
+      "Step down / up rows in Library (/signals) & Watchlist (/list), plus Commute Brief (/)",
+    scope: "/ · /list · /signals",
+  },
+  {
+    id: "signals-inspect",
+    keys: ["I"],
+    title: "30s Instant Thesis Pulse Drawer (Blitz)",
+    detail:
+      "Open Quick-Inspect (/signals) or 30s Instant Brief (/list) & Commute Brief (/) in Blitz mode",
+    scope: "/ · /list · /signals",
+  },
+  {
+    id: "commute-blitz-review",
+    keys: ["R"],
+    title: "Mark Reviewed (HKT Sync) & Advance",
+    detail:
+      "Mark stock reviewed & auto-advance inside 30s Instant Brief (Commute Blitz) · HKT daily sync",
+    scope: "30s Blitz · HKT",
+  },
+  {
+    id: "drawer-step",
+    keys: ["←", "→"],
+    separator: "/",
+    title: "Step Previous / Next Covered Stock",
+    detail: "Step Prev / Next stock inside 30s Instant Brief & Quick-Inspect Drawers",
+    scope: "30s Drawer",
+  },
+  {
+    id: "toggle-cheatsheet",
+    keys: ["?"],
+    title: "Keyboard Shortcuts Cheat-Sheet",
+    detail: "Toggle this Keyboard Shortcuts guide & cheat-sheet",
+    scope: "Global",
+    accent: true,
+  },
+  {
+    id: "escape-dismiss",
+    keys: ["Esc"],
+    title: "Close Active Drawer, Modal, or Popover",
+    detail:
+      "Close any open drawer, modal, or clear keyboard focus, popover, or compare picks",
+    scope: "Global",
+  },
+] as const;
 
 interface GoToShortcut {
   key: string;
@@ -42,7 +218,7 @@ interface GoToShortcut {
   icon: LucideIcon;
 }
 
-const GO_TO_SHORTCUTS: GoToShortcut[] = [
+const GO_TO_SHORTCUTS: readonly GoToShortcut[] = [
   {
     key: "H",
     label: "Home",
@@ -92,35 +268,7 @@ const GO_TO_SHORTCUTS: GoToShortcut[] = [
     href: "/observability",
     icon: Activity,
   },
-];
-
-interface SingleKeyShortcut {
-  key: string;
-  label: string;
-  description: string;
-  icon: LucideIcon;
-}
-
-const SIGNALS_TRIAGE_SHORTCUTS: SingleKeyShortcut[] = [
-  {
-    key: "J",
-    label: "Next signal card",
-    description: "Advance keyboard focus to the next visible signal",
-    icon: ArrowDown,
-  },
-  {
-    key: "K",
-    label: "Previous signal card",
-    description: "Move keyboard focus to the previous visible signal",
-    icon: ArrowUp,
-  },
-  {
-    key: "I",
-    label: "Quick inspect focused card",
-    description: "Open the Quick-Inspect drawer on the focused signal",
-    icon: Eye,
-  },
-];
+] as const;
 
 const GO_TO_BY_KEY: Record<string, GoToShortcut> = Object.fromEntries(
   GO_TO_SHORTCUTS.map((item) => [item.key.toLowerCase(), item]),
@@ -148,10 +296,10 @@ function KeyCap({ children, accent = false }: { children: React.ReactNode; accen
   return (
     <kbd
       className={cn(
-        "inline-flex min-w-[1.5rem] items-center justify-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-bold leading-none shadow-2xs",
+        "inline-flex min-w-[1.5rem] items-center justify-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none shadow-2xs",
         accent
           ? "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
-          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)]",
+          : "border-slate-200 bg-white text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
       )}
     >
       {children}
@@ -160,25 +308,328 @@ function KeyCap({ children, accent = false }: { children: React.ReactNode; accen
 }
 
 /**
+ * UnifiedKeyboardShortcutsHost — Router-free singleton modal host mounted by
+ * both `AppNav` and `KeyboardShortcuts`. Only the primary mounted host binds
+ * global `?` / `Escape` / custom event listeners and portals the dialog, so
+ * two shortcuts modals can never stack or diverge.
+ */
+export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }) {
+  const isClient = useIsClient();
+  const [hostId] = React.useState<number>(() => {
+    nextHostId += 1;
+    return nextHostId;
+  });
+  const closeButtonRef = React.useRef<HTMLButtonElement>(null);
+
+  const isOpen = React.useSyncExternalStore(
+    subscribeShortcutsStore,
+    getShortcutsModalOpen,
+    () => false,
+  );
+  const primaryHostId = React.useSyncExternalStore(
+    subscribeShortcutsStore,
+    getPrimaryHostId,
+    () => null,
+  );
+  const isPrimaryHost = primaryHostId === hostId;
+
+  React.useEffect(() => {
+    registerShortcutsHost(hostId);
+    return () => unregisterShortcutsHost(hostId);
+  }, [hostId]);
+
+  React.useEffect(() => {
+    if (!onOpen) return;
+    return registerShortcutsOpenCallback(onOpen);
+  }, [onOpen]);
+
+  // Listen for footer `? Shortcuts` toggle event and programmatic open event on the primary host only.
+  React.useEffect(() => {
+    if (!isPrimaryHost) return;
+    const handleToggleEvent = () => toggleKeyboardShortcutsModal();
+    const handleOpenEvent = () => setKeyboardShortcutsModalOpen(true);
+    window.addEventListener(KEYBOARD_SHORTCUTS_EVENT, handleToggleEvent);
+    window.addEventListener(OPEN_SHORTCUTS_EVENT, handleOpenEvent);
+    return () => {
+      window.removeEventListener(KEYBOARD_SHORTCUTS_EVENT, handleToggleEvent);
+      window.removeEventListener(OPEN_SHORTCUTS_EVENT, handleOpenEvent);
+    };
+  }, [isPrimaryHost]);
+
+  // Global `?` toggle & `Escape` dismissal (capture phase on primary host only).
+  React.useEffect(() => {
+    if (!isPrimaryHost) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) {
+        return;
+      }
+
+      if (event.key === "Escape" && getShortcutsModalOpen()) {
+        event.preventDefault();
+        event.stopPropagation();
+        setKeyboardShortcutsModalOpen(false);
+        return;
+      }
+
+      if (
+        event.repeat ||
+        isEditableTarget(event.target) ||
+        isEditableTarget(document.activeElement)
+      ) {
+        return;
+      }
+
+      if (event.key === "?") {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleKeyboardShortcutsModal();
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [isPrimaryHost]);
+
+  // Lock body scroll and focus the close button while open on the primary host.
+  React.useEffect(() => {
+    if (!isPrimaryHost || !isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const raf = requestAnimationFrame(() => {
+      closeButtonRef.current?.focus();
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isPrimaryHost, isOpen]);
+
+  if (!isClient || !isPrimaryHost || !isOpen) return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-x-hidden p-3 sm:p-4">
+      {/* Separate backdrop button with blur so the solid modal card never uses backdrop-filter */}
+      <button
+        type="button"
+        aria-label="Close keyboard shortcuts backdrop"
+        data-testid="keyboard-shortcuts-backdrop"
+        onClick={() => setKeyboardShortcutsModalOpen(false)}
+        className="fixed inset-0 cursor-default bg-black/40 backdrop-blur-sm dark:bg-black/60"
+      />
+
+      {/* 100% Solid-surface institutional modal dialog (Light & Dark) */}
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="keyboard-shortcuts-title"
+        data-testid="keyboard-shortcuts-modal"
+        className="relative z-10 flex max-h-[calc(100dvh-1.5rem)] w-full min-w-0 max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e] sm:max-h-[calc(100dvh-2rem)] sm:max-w-2xl"
+        style={{ opacity: 1, isolation: "isolate" }}
+      >
+        {/* Warm-gold editorial hairline */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+          style={{
+            background:
+              "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+          }}
+        />
+
+        {/* Modal Header */}
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3.5 sm:px-5 sm:py-4 dark:border-slate-700 dark:bg-[#161e2e]">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]">
+              <Keyboard className="size-4" aria-hidden />
+            </span>
+            <div className="min-w-0">
+              <div className="al-eyebrow">Workspace &amp; Navigation Commands</div>
+              <h2
+                id="keyboard-shortcuts-title"
+                className="truncate font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]"
+              >
+                Keyboard Shortcuts
+              </h2>
+            </div>
+          </div>
+
+          <button
+            ref={closeButtonRef}
+            type="button"
+            onClick={() => setKeyboardShortcutsModalOpen(false)}
+            aria-label="Close keyboard shortcuts"
+            className={cn(
+              "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700",
+              "bg-slate-50 text-[var(--al-on-surface-muted)] transition-colors duration-150 dark:bg-[#1e293b]",
+              "hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#161e2e]",
+            )}
+          >
+            <X className="size-4" aria-hidden />
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="min-h-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto bg-white p-4 sm:p-5 dark:bg-[#161e2e]">
+          {/* Section 1: Workspace & 60s Blitz Commands */}
+          <section aria-label="Workspace and 60s Blitz commands" className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="al-eyebrow">Workspace &amp; 60s Blitz Commands</span>
+              <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
+                Global &amp; Triage
+              </span>
+            </div>
+
+            <div
+              role="list"
+              aria-label="Available keyboard shortcuts"
+              className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+            >
+              {WORKSPACE_BLITZ_SHORTCUTS.map((entry, entryIdx) => (
+                <div
+                  key={entry.id}
+                  role="listitem"
+                  className={cn(
+                    "flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]",
+                    WORKSPACE_BLITZ_SHORTCUTS.length % 2 === 1 &&
+                      entryIdx === WORKSPACE_BLITZ_SHORTCUTS.length - 1
+                      ? "sm:col-span-2"
+                      : "",
+                  )}
+                >
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <span className="min-w-0 break-words font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                      {entry.scope}
+                    </span>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1">
+                      {entry.keys.map((keyLabel, idx) => (
+                        <React.Fragment key={keyLabel}>
+                          {idx > 0 && entry.separator ? (
+                            <span
+                              aria-hidden="true"
+                              className="font-mono text-[10px] text-[var(--al-on-surface-muted)]"
+                            >
+                              {entry.separator}
+                            </span>
+                          ) : null}
+                          <KeyCap accent={entry.accent}>{keyLabel}</KeyCap>
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="break-words text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
+                      {entry.title}
+                    </div>
+                    <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
+                      {entry.detail}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Section 2: Quick Navigation Chords (G then key) */}
+          <section aria-label="Workspace navigation chords" className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="al-eyebrow">Quick Navigation Chords</span>
+              <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
+                Press G, then key
+              </span>
+            </div>
+
+            <div
+              role="list"
+              aria-label="Quick navigation chords"
+              className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+            >
+              {GO_TO_SHORTCUTS.map((item, idx) => {
+                const Icon = item.icon;
+                return (
+                  <div
+                    key={item.key}
+                    role="listitem"
+                    className={cn(
+                      "min-w-0",
+                      GO_TO_SHORTCUTS.length % 2 === 1 && idx === GO_TO_SHORTCUTS.length - 1
+                        ? "sm:col-span-2"
+                        : "",
+                    )}
+                  >
+                    <Link
+                      href={item.href}
+                      prefetch={false}
+                      onClick={closeKeyboardShortcutsModalForNavigation}
+                      className={cn(
+                        "group flex w-full min-w-0 cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left transition-colors duration-150",
+                        "hover:border-[var(--al-gold)]/45 hover:bg-slate-100",
+                        "dark:border-slate-700 dark:bg-[#1e293b] dark:hover:bg-[#263348]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      )}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Icon
+                          className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover:text-[var(--al-gold)]"
+                          aria-hidden
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-semibold leading-tight text-[var(--al-on-surface)]">
+                            {item.label}
+                          </div>
+                          <div className="mt-0.5 truncate text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
+                            {item.description}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1 text-[10px] text-[var(--al-on-surface-muted)]">
+                        <KeyCap>G</KeyCap>
+                        <span className="px-0.5 text-[10px]">then</span>
+                        <KeyCap accent>{item.key}</KeyCap>
+                      </div>
+                    </Link>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+
+        {/* Footer */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-[11px] text-[var(--al-on-surface-muted)] sm:px-5 dark:border-slate-700 dark:bg-[#0f172a]">
+          <span>Paused automatically while typing in inputs or forms.</span>
+          <span className="inline-flex items-center gap-1.5 font-mono">
+            <span>Press</span>
+            <KeyCap accent>?</KeyCap>
+            <span>anytime</span>
+            <span className="hidden sm:inline">· 900ms G chord</span>
+          </span>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/**
  * KeyboardShortcuts — Linear/Bloomberg-style global keyboard navigation (`G` + letter chords)
- * and `?` shortcuts help modal. Strictly ignores modifier combos and editable form fields.
+ * paired with the unified solid-opaque `?` shortcuts reference modal. Strictly ignores
+ * modifier combos and editable form fields.
  */
 export function KeyboardShortcuts() {
   const router = useRouter();
   const isClient = useIsClient();
 
-  const [open, setOpen] = React.useState(false);
   const [chordActive, setChordActive] = React.useState(false);
 
-  const openRef = React.useRef(false);
+  const routerRef = React.useRef(router);
   const chordActiveRef = React.useRef(false);
   const chordTimerRef = React.useRef<number | null>(null);
-  const closeButtonRef = React.useRef<HTMLButtonElement>(null);
-  const previousFocusRef = React.useRef<HTMLElement | null>(null);
 
   React.useEffect(() => {
-    openRef.current = open;
-  }, [open]);
+    routerRef.current = router;
+  }, [router]);
 
   const clearChord = React.useCallback(() => {
     if (chordTimerRef.current !== null) {
@@ -189,40 +640,7 @@ export function KeyboardShortcuts() {
     setChordActive(false);
   }, []);
 
-  const closeModal = React.useCallback(() => {
-    setOpen(false);
-    const prev = previousFocusRef.current;
-    previousFocusRef.current = null;
-    if (prev && typeof prev.focus === "function" && prev.isConnected) {
-      requestAnimationFrame(() => prev.focus());
-    }
-  }, []);
-
-  const toggleModal = React.useCallback(() => {
-    clearChord();
-    setOpen((prev) => {
-      if (!prev) {
-        previousFocusRef.current =
-          document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        return true;
-      }
-      const prevEl = previousFocusRef.current;
-      previousFocusRef.current = null;
-      if (prevEl && typeof prevEl.focus === "function" && prevEl.isConnected) {
-        requestAnimationFrame(() => prevEl.focus());
-      }
-      return false;
-    });
-  }, [clearChord]);
-
-  // Listen for footer hint button / programmatic toggle events.
-  React.useEffect(() => {
-    const handleToggleEvent = () => toggleModal();
-    window.addEventListener(KEYBOARD_SHORTCUTS_EVENT, handleToggleEvent);
-    return () => window.removeEventListener(KEYBOARD_SHORTCUTS_EVENT, handleToggleEvent);
-  }, [toggleModal]);
-
-  // Global keyboard handler for `?` overlay toggle, `Escape` dismissal, and `G` -> key chords.
+  // Global keyboard handler for `G` -> key navigation chords and chord cancellation on `Escape`.
   React.useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       // Strictly ignore modifier shortcuts (Cmd/Ctrl/Alt) and IME composition.
@@ -230,13 +648,8 @@ export function KeyboardShortcuts() {
         return;
       }
 
-      // Allow Escape to dismiss an open shortcuts modal or cancel an active chord.
+      // Cancel an active chord on Escape (modal dismissal is handled by UnifiedKeyboardShortcutsHost).
       if (event.key === "Escape") {
-        if (openRef.current) {
-          event.preventDefault();
-          closeModal();
-          return;
-        }
         if (chordActiveRef.current) {
           clearChord();
         }
@@ -244,14 +657,11 @@ export function KeyboardShortcuts() {
       }
 
       // Strictly ignore keystrokes inside editable elements or held-key repeats.
-      if (event.repeat || isEditableTarget(event.target)) {
-        return;
-      }
-
-      // `?` toggles the Keyboard Shortcuts Overlay Modal.
-      if (event.key === "?") {
-        event.preventDefault();
-        toggleModal();
+      if (
+        event.repeat ||
+        isEditableTarget(event.target) ||
+        isEditableTarget(document.activeElement)
+      ) {
         return;
       }
 
@@ -263,11 +673,10 @@ export function KeyboardShortcuts() {
         const match = !event.shiftKey ? GO_TO_BY_KEY[lowerKey] : undefined;
         if (match) {
           event.preventDefault();
-          if (openRef.current) {
-            setOpen(false);
-            previousFocusRef.current = null;
+          if (getShortcutsModalOpen()) {
+            closeKeyboardShortcutsModalForNavigation();
           }
-          router.push(match.href);
+          routerRef.current.push(match.href);
         }
         return;
       }
@@ -276,7 +685,7 @@ export function KeyboardShortcuts() {
       if (lowerKey === "g" && !event.shiftKey) {
         // Avoid starting a background chord when another modal dialog (e.g. CommandPalette) is open.
         const anotherModalOpen =
-          !openRef.current &&
+          !getShortcutsModalOpen() &&
           Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
         if (anotherModalOpen) return;
 
@@ -298,36 +707,20 @@ export function KeyboardShortcuts() {
       document.removeEventListener("keydown", handleKeyDown);
       clearChord();
     };
-  }, [clearChord, closeModal, router, toggleModal]);
-
-  // Lock body scroll and focus close button while the overlay modal is open.
-  React.useEffect(() => {
-    if (!open) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const raf = requestAnimationFrame(() => {
-      closeButtonRef.current?.focus();
-    });
-    return () => {
-      cancelAnimationFrame(raf);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [open]);
-
-  if (!isClient) return null;
+  }, [clearChord]);
 
   return (
     <>
+      <UnifiedKeyboardShortcutsHost onOpen={clearChord} />
+
       {/* Transient unobtrusive corner chord indicator pill (900ms window after pressing G) */}
-      {chordActive
+      {isClient && chordActive
         ? createPortal(
             <div
               role="status"
               aria-live="polite"
-              className={cn(
-                "al-glass pointer-events-none fixed bottom-5 left-5 z-50 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium shadow-[var(--al-shadow-hover)] backdrop-blur-md",
-                "border-[var(--al-gold)]/45 bg-[var(--al-surface-elevated)]/95 text-[var(--al-on-surface)]",
-              )}
+              className="pointer-events-none fixed bottom-5 left-5 z-50 inline-flex items-center gap-2 rounded-full border border-[var(--al-gold)]/45 bg-white px-3 py-1.5 text-xs font-medium text-[var(--al-on-surface)] shadow-xl dark:bg-[#161e2e]"
+              style={{ opacity: 1, isolation: "isolate" }}
             >
               <span
                 className="size-1.5 rounded-full"
@@ -338,210 +731,6 @@ export function KeyboardShortcuts() {
               <span className="font-mono text-[11px] tracking-tight text-[var(--al-on-surface-muted)]">
                 Go to… <span className="font-semibold text-[var(--al-on-surface)]">(H/D/L/R/P/A/S)</span>
               </span>
-            </div>,
-            document.body,
-          )
-        : null}
-
-      {/* Sleek .al-glass Keyboard Shortcuts Overlay Modal */}
-      {open
-        ? createPortal(
-            <div
-              className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4 py-6 backdrop-blur-sm dark:bg-black/65"
-              onMouseDown={(event) => {
-                if (event.target === event.currentTarget) {
-                  closeModal();
-                }
-              }}
-            >
-              <div
-                role="dialog"
-                aria-modal="true"
-                aria-label="Keyboard shortcuts"
-                className={cn(
-                  "al-glass relative w-full max-w-lg overflow-hidden rounded-2xl border",
-                  "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
-                  "shadow-[var(--al-shadow-premium)]",
-                )}
-              >
-                {/* Gold hairline accent */}
-                <div
-                  aria-hidden
-                  className="h-[2px] w-full"
-                  style={{
-                    background:
-                      "linear-gradient(90deg, transparent 0%, var(--al-gold) 35%, var(--al-gold-light) 65%, transparent 100%)",
-                  }}
-                />
-
-                {/* Modal Header */}
-                <div className="flex items-center justify-between gap-3 border-b border-[var(--al-outline)] px-5 py-4">
-                  <div className="flex items-center gap-3">
-                    <span className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]">
-                      <Keyboard className="size-4" aria-hidden />
-                    </span>
-                    <div>
-                      <div className="al-eyebrow">Quick navigation</div>
-                      <h2 className="font-heading text-base font-extrabold tracking-tight">
-                        Keyboard Shortcuts
-                      </h2>
-                    </div>
-                  </div>
-                  <button
-                    ref={closeButtonRef}
-                    type="button"
-                    onClick={closeModal}
-                    aria-label="Close keyboard shortcuts"
-                    className={cn(
-                      "inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[10px] font-semibold",
-                      "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
-                      "transition-colors duration-150 hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
-                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                    )}
-                  >
-                    <span>ESC</span>
-                    <X className="size-3.5" aria-hidden />
-                  </button>
-                </div>
-
-                {/* Modal Body */}
-                <div className="max-h-[70vh] space-y-5 overflow-y-auto px-5 py-4">
-                  {/* Global Commands */}
-                  <section aria-label="Global shortcuts" className="space-y-2">
-                    <div className="al-eyebrow">Global</div>
-                    <div className="divide-y divide-[var(--al-outline)]/70 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/70">
-                      <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <Search className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden />
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold leading-tight">Command Palette</div>
-                            <div className="text-[11px] text-[var(--al-on-surface-muted)]">
-                              Jump to any ticker, workspace, or theme action
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <KeyCap accent>⌘K</KeyCap>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <HelpCircle
-                            className="size-3.5 shrink-0 text-[var(--al-gold)]"
-                            aria-hidden
-                          />
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold leading-tight">Toggle Help</div>
-                            <div className="text-[11px] text-[var(--al-on-surface-muted)]">
-                              Open or dismiss this keyboard shortcuts reference
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <KeyCap accent>?</KeyCap>
-                        </div>
-                      </div>
-                    </div>
-                  </section>
-
-                  {/* Signals Triage */}
-                  <section aria-label="Signals triage shortcuts" className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="al-eyebrow">Signals Triage</span>
-                      <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
-                        On /signals
-                      </span>
-                    </div>
-                    <div className="divide-y divide-[var(--al-outline)]/70 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/70">
-                      {SIGNALS_TRIAGE_SHORTCUTS.map((item) => {
-                        const Icon = item.icon;
-                        return (
-                          <div
-                            key={item.key}
-                            className="flex items-center justify-between gap-3 px-3.5 py-2.5"
-                          >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <Icon
-                                className="size-3.5 shrink-0 text-[var(--al-gold)]"
-                                aria-hidden
-                              />
-                              <div className="min-w-0">
-                                <div className="text-sm font-semibold leading-tight text-[var(--al-on-surface)]">
-                                  {item.label}
-                                </div>
-                                <div className="text-[11px] text-[var(--al-on-surface-muted)]">
-                                  {item.description}
-                                </div>
-                              </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                              <KeyCap accent>{item.key}</KeyCap>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </section>
-
-                  {/* Go To Workspaces */}
-                  <section aria-label="Workspace navigation chords" className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="al-eyebrow">Go to workspace</span>
-                      <span className="font-mono text-[10px] text-[var(--al-on-surface-muted)]">
-                        Press G, then key
-                      </span>
-                    </div>
-                    <div className="divide-y divide-[var(--al-outline)]/70 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/70">
-                      {GO_TO_SHORTCUTS.map((item) => {
-                        const Icon = item.icon;
-                        return (
-                          <button
-                            key={item.key}
-                            type="button"
-                            onClick={() => {
-                              setOpen(false);
-                              previousFocusRef.current = null;
-                              router.push(item.href);
-                            }}
-                            className={cn(
-                              "group flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors duration-150",
-                              "first:rounded-t-xl last:rounded-b-xl",
-                              "hover:bg-[var(--al-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50",
-                            )}
-                          >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <Icon
-                                className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover:text-[var(--al-gold)]"
-                                aria-hidden
-                              />
-                              <div className="min-w-0">
-                                <div className="text-sm font-semibold leading-tight text-[var(--al-on-surface)]">
-                                  {item.label}
-                                </div>
-                                <div className="truncate text-[11px] text-[var(--al-on-surface-muted)]">
-                                  {item.description}
-                                </div>
-                              </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1 text-[10px] text-[var(--al-on-surface-muted)]">
-                              <KeyCap>G</KeyCap>
-                              <span className="px-0.5 text-[10px]">then</span>
-                              <KeyCap accent>{item.key}</KeyCap>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </section>
-                </div>
-
-                {/* Subtle Footer */}
-                <div className="flex items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-card)]/50 px-5 py-2.5 text-[11px] text-[var(--al-on-surface-muted)]">
-                  <span>Shortcuts pause automatically while typing in inputs.</span>
-                  <span className="hidden font-mono sm:inline">900ms chord window</span>
-                </div>
-              </div>
             </div>,
             document.body,
           )

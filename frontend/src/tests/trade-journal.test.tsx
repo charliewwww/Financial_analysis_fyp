@@ -52,6 +52,7 @@ import {
   buildTradeJournalCsv,
   clearTradeJournal,
   computeAggregatedOpenPnl,
+  computeEntryRealizedR,
   computeJournalDisciplineStats,
   computeOpenUnrealizedPnl,
   readTradeJournal,
@@ -238,6 +239,8 @@ describe("trade-journal-store (CRUD, KPI stats & RFC-4180 CSV)", () => {
       avgPlannedRr: null,
       withDefinedStopPct: null,
       avgRiskPct: null,
+      expectancyR: null,
+      totalRealizedR: null,
     });
 
     const entries: TradeJournalEntry[] = [
@@ -335,6 +338,9 @@ describe("trade-journal-store (CRUD, KPI stats & RFC-4180 CSV)", () => {
     expect(stats.withDefinedStopPct).toBe(75);
     // (1.0 + 1.0 + 0.5 + 0.5) / 4 = 0.75
     expect(stats.avgRiskPct).toBe(0.75);
+    // Realized R: (+2.0 + 3.0 - 1.0) = +4.0 net, 4 / 3 = +1.33R expectancy
+    expect(stats.totalRealizedR).toBe(4);
+    expect(stats.expectancyR).toBe(1.33);
   });
 
   it("builds strict RFC-4180 CSV with double-quote escaping, CRLF endings, and formula neutralization", () => {
@@ -421,6 +427,7 @@ describe("trade-journal-store (CRUD, KPI stats & RFC-4180 CSV)", () => {
     expect(computeOpenUnrealizedPnl(longOpen, 148)).toEqual({
       pnlAmount: 320,
       pnlPct: 5.71,
+      rMultiple: 0.8,
       nearStop: false,
       nearTarget: false,
     });
@@ -429,6 +436,7 @@ describe("trade-journal-store (CRUD, KPI stats & RFC-4180 CSV)", () => {
     expect(computeOpenUnrealizedPnl(longOpen, 132)).toEqual({
       pnlAmount: -320,
       pnlPct: -5.71,
+      rMultiple: -0.8,
       nearStop: true,
       nearTarget: false,
     });
@@ -437,6 +445,7 @@ describe("trade-journal-store (CRUD, KPI stats & RFC-4180 CSV)", () => {
     expect(computeOpenUnrealizedPnl(longOpen, 128)).toEqual({
       pnlAmount: -480,
       pnlPct: -8.57,
+      rMultiple: -1.2,
       nearStop: true,
       nearTarget: false,
     });
@@ -445,12 +454,14 @@ describe("trade-journal-store (CRUD, KPI stats & RFC-4180 CSV)", () => {
     expect(computeOpenUnrealizedPnl(longOpen, 157)).toEqual({
       pnlAmount: 680,
       pnlPct: 12.14,
+      rMultiple: 1.7,
       nearStop: false,
       nearTarget: true,
     });
     expect(computeOpenUnrealizedPnl(longOpen, 165)).toEqual({
       pnlAmount: 1000,
       pnlPct: 17.86,
+      rMultiple: 2.5,
       nearStop: false,
       nearTarget: true,
     });
@@ -471,6 +482,7 @@ describe("trade-journal-store (CRUD, KPI stats & RFC-4180 CSV)", () => {
     expect(computeOpenUnrealizedPnl(shortOpen, 182)).toEqual({
       pnlAmount: 450,
       pnlPct: 9,
+      rMultiple: 1.13,
       nearStop: false,
       nearTarget: true,
     });
@@ -479,13 +491,26 @@ describe("trade-journal-store (CRUD, KPI stats & RFC-4180 CSV)", () => {
     expect(computeOpenUnrealizedPnl(shortOpen, 207)).toEqual({
       pnlAmount: -175,
       pnlPct: -3.5,
+      rMultiple: -0.44,
       nearStop: true,
       nearTarget: false,
     });
     expect(computeOpenUnrealizedPnl(shortOpen, 212)).toEqual({
       pnlAmount: -300,
       pnlPct: -6,
+      rMultiple: -0.75,
       nearStop: true,
+      nearTarget: false,
+    });
+
+    // Zero riskAmount yields null rMultiple cleanly without division by zero
+    expect(
+      computeOpenUnrealizedPnl({ ...longOpen, riskAmount: 0 }, 148),
+    ).toEqual({
+      pnlAmount: 320,
+      pnlPct: 5.71,
+      rMultiple: null,
+      nearStop: false,
       nearTarget: false,
     });
 
@@ -749,6 +774,108 @@ describe("trade-journal-store (CRUD, KPI stats & RFC-4180 CSV)", () => {
       hkdPnl: null,
       openWithQuoteCount: 0,
     });
+  });
+
+  it("computes computeEntryRealizedR across all statuses and plannedRr edge cases", () => {
+    const base: TradeJournalEntry = {
+      id: "r-base",
+      createdAt: "2026-12-20T10:00:00Z",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 225,
+      plannedRr: 2.5,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 250,
+      riskPct: 1,
+      note: "Breakout",
+      status: "hit_target",
+    };
+
+    expect(computeEntryRealizedR({ ...base, status: "hit_target", plannedRr: 2.5 })).toBe(2.5);
+    expect(computeEntryRealizedR({ ...base, status: "hit_target", plannedRr: 2.345 })).toBe(2.35);
+    expect(computeEntryRealizedR({ ...base, status: "hit_target", plannedRr: null })).toBe(1);
+    expect(computeEntryRealizedR({ ...base, status: "hit_target", plannedRr: 0 })).toBe(1);
+    expect(computeEntryRealizedR({ ...base, status: "hit_target", plannedRr: -2 })).toBe(1);
+    expect(computeEntryRealizedR({ ...base, status: "hit_target", plannedRr: Number.NaN })).toBe(1);
+
+    expect(computeEntryRealizedR({ ...base, status: "stopped", plannedRr: 2.5 })).toBe(-1);
+    expect(computeEntryRealizedR({ ...base, status: "stopped", plannedRr: null })).toBe(-1);
+
+    expect(computeEntryRealizedR({ ...base, status: "open" })).toBeNull();
+    expect(computeEntryRealizedR({ ...base, status: "planned" })).toBeNull();
+    expect(computeEntryRealizedR({ ...base, status: "skipped" })).toBeNull();
+  });
+
+  it("computes realized expectancyR and totalRealizedR in computeJournalDisciplineStats across positive, breakeven, negative, and unclosed sets", () => {
+    const makeEntry = (
+      id: string,
+      status: TradeJournalEntry["status"],
+      plannedRr: number | null,
+    ): TradeJournalEntry => ({
+      id,
+      createdAt: "2026-12-20T10:00:00Z",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: plannedRr != null ? 200 + 10 * plannedRr : null,
+      plannedRr,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 250,
+      riskPct: 1,
+      note: "Setup",
+      status,
+    });
+
+    // 2 wins at +2.5R + 1 stop at -1.0R (+ 1 open ignored) -> expectancyR: 1.33, totalRealizedR: 4
+    const positive = computeJournalDisciplineStats([
+      makeEntry("w1", "hit_target", 2.5),
+      makeEntry("w2", "hit_target", 2.5),
+      makeEntry("s1", "stopped", 2.5),
+      makeEntry("o1", "open", 3.0),
+    ]);
+    expect(positive.closedCount).toBe(3);
+    expect(positive.expectancyR).toBe(1.33);
+    expect(positive.totalRealizedR).toBe(4);
+
+    // Breakeven: 1 win at +1.0R + 1 stop at -1.0R -> 0R expectancy & 0R net
+    const breakeven = computeJournalDisciplineStats([
+      makeEntry("w-even", "hit_target", 1),
+      makeEntry("s-even", "stopped", 2),
+    ]);
+    expect(breakeven.expectancyR).toBe(0);
+    expect(breakeven.totalRealizedR).toBe(0);
+
+    // Negative: 1 win without plannedRr (+1.0R fallback) + 2 stops (-2.0R) -> -0.33R expectancy, -1R net
+    const negative = computeJournalDisciplineStats([
+      makeEntry("w-fallback", "hit_target", null),
+      makeEntry("s-neg-1", "stopped", 2),
+      makeEntry("s-neg-2", "stopped", 2),
+    ]);
+    expect(negative.expectancyR).toBe(-0.33);
+    expect(negative.totalRealizedR).toBe(-1);
+
+    // Zero closed trades -> both expectancyR & totalRealizedR are null
+    const unclosed = computeJournalDisciplineStats([
+      makeEntry("p1", "planned", 2.5),
+      makeEntry("o2", "open", 2.0),
+      makeEntry("sk1", "skipped", 3.0),
+    ]);
+    expect(unclosed.closedCount).toBe(0);
+    expect(unclosed.expectancyR).toBeNull();
+    expect(unclosed.totalRealizedR).toBeNull();
   });
 });
 
@@ -1341,9 +1468,9 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
 
     render(<TradeJournalPanel />);
 
-    // Clean separator & spacing before Near stop (no concatenated "0.0%)Near stop")
+    // Clean separator & spacing before R-Multiple and Near stop (no concatenated "0.0%)Near stop")
     const flatHkBadge = await screen.findByTestId("journal-live-pnl-0700.HK");
-    expect(flatHkBadge.textContent).toBe("Live HK$0.00 (0.0%) · Near stop");
+    expect(flatHkBadge.textContent).toBe("Live HK$0.00 (0.0%) · 0.0R · Near stop");
     expect(flatHkBadge.textContent).not.toContain("0.0%)Near stop");
     expect(flatHkBadge).toHaveAttribute(
       "title",
@@ -1354,7 +1481,7 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
       "journal-mobile-live-pnl-0700.HK",
     );
     expect(mobileFlatHkBadge.textContent).toBe(
-      "Live HK$0.00 (0.0%) · Near stop",
+      "Live HK$0.00 (0.0%) · 0.0R · Near stop",
     );
     expect(mobileFlatHkBadge).toHaveAttribute(
       "title",
@@ -2092,6 +2219,254 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
     expect(screen.getByTestId("journal-unified-pnl-value")).toHaveStyle({
       color: "var(--al-red-fg)",
     });
+  });
+
+  it("renders live open R-Multiples (+1.4R / -0.5R), closed realized R badges (+2.5R / -1.0R), and currency-scoped realized expectancy KPI", async () => {
+    // Open USD trade: entry 200, live 214, 25 sh -> +$350.00 / $250 risk = +1.4R
+    addTradeJournalEntry({
+      id: "r-open-usd",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 225,
+      plannedRr: 2.5,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 250,
+      riskPct: 1,
+      note: "Open USD momentum",
+      status: "open",
+    });
+
+    // Open HKD trade: entry 500, live 497.5, 200 sh -> -HK$500.00 / HK$1,000 risk = -0.5R
+    addTradeJournalEntry({
+      id: "r-open-hk",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 500,
+      stopPrice: 495,
+      targetPrice: 505,
+      plannedRr: 1,
+      shares: 200,
+      lots: 2,
+      lotSize: 100,
+      notional: 100000,
+      riskAmount: 1000,
+      riskPct: 0.5,
+      note: "Open HKEX 2-lot",
+      status: "open",
+    });
+
+    // 2 USD wins at +2.5R + 1 USD stop at -1.0R -> USD expectancy = +1.33R, +4.0R net
+    addTradeJournalEntry({
+      id: "r-win-1",
+      ticker: "AAPL",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 225,
+      plannedRr: 2.5,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 250,
+      riskPct: 1,
+      note: "USD win 1",
+      status: "hit_target",
+    });
+
+    addTradeJournalEntry({
+      id: "r-win-2",
+      ticker: "MSFT",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 400,
+      stopPrice: 390,
+      targetPrice: 425,
+      plannedRr: 2.5,
+      shares: 20,
+      lots: null,
+      lotSize: null,
+      notional: 8000,
+      riskAmount: 200,
+      riskPct: 1,
+      note: "USD win 2",
+      status: "hit_target",
+    });
+
+    addTradeJournalEntry({
+      id: "r-stop-usd",
+      ticker: "META",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "NEUTRAL",
+      entryPrice: 500,
+      stopPrice: 485,
+      targetPrice: 530,
+      plannedRr: 2,
+      shares: 10,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 150,
+      riskPct: 0.6,
+      note: "USD stop honored",
+      status: "stopped",
+    });
+
+    // 1 HKD stop at -1.0R -> HKD expectancy = -1.0R, -1.0R net; All = (+2.5+2.5-1-1)/4 = +0.75R, +3.0R net
+    addTradeJournalEntry({
+      id: "r-stop-hk",
+      ticker: "9988.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "NEUTRAL",
+      entryPrice: 100,
+      stopPrice: 95,
+      targetPrice: 110,
+      plannedRr: 2,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 10000,
+      riskAmount: 500,
+      riskPct: 0.5,
+      note: "HKD stop honored",
+      status: "stopped",
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+      if (market === "hk") {
+        return {
+          market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+          scanned_at: 1766200000,
+          count: 1,
+          rows: [
+            {
+              ticker: "0700.HK",
+              sectors: ["hk_tech"],
+              price: 497.5, // -HK$500.00 / HK$1,000 = -0.5R
+              change_1d_pct: -0.5,
+              change_1w_pct: -1.0,
+              volume: 12000000,
+              error: null,
+            },
+          ],
+        };
+      }
+      return {
+        market: { id: "us", name: "US Equities", currency: "USD" },
+        scanned_at: 1766200000,
+        count: 1,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["ai_semiconductors"],
+            price: 214, // +$350.00 / $250 = +1.4R
+            change_1d_pct: 2.5,
+            change_1w_pct: 7.0,
+            volume: 45000000,
+            error: null,
+          },
+        ],
+      };
+    });
+
+    vi.mocked(api.fetchMarketFx).mockResolvedValueOnce({
+      pair: "USDHKD",
+      rate: 7.78,
+      inverse_rate: 0.1285,
+      as_of: "2026-12-20T09:10:00Z",
+      source: "yfinance",
+      cached: true,
+    });
+
+    render(<TradeJournalPanel />);
+
+    // 1. Live Open rows display signed R-Multiple cleanly with explicit spacing (desktop & mobile)
+    await screen.findByTestId("journal-unified-pnl");
+    const nvdaLivePill = await screen.findByTestId("journal-live-pnl-NVDA");
+    expect(nvdaLivePill.textContent).toBe("Live +$350.00 (+7.0%) · +1.4R");
+    expect(nvdaLivePill.textContent).not.toContain("+$350.00+1.4R");
+    expect(
+      screen.getByTestId("journal-mobile-live-pnl-NVDA").textContent,
+    ).toBe("Live +$350.00 (+7.0%) · +1.4R");
+
+    const hkLivePill = await screen.findByTestId("journal-live-pnl-0700.HK");
+    expect(hkLivePill).toHaveTextContent("Live -HK$500.00 (-0.5%) · -0.5R");
+    expect(
+      screen.getByTestId("journal-mobile-live-pnl-0700.HK"),
+    ).toHaveTextContent("Live -HK$500.00 (-0.5%) · -0.5R");
+
+    // 2. Closed rows render realized R-Multiple badges (emerald win / crimson stop); open rows omit them
+    const winBadge = screen.getByTestId("journal-realized-r-r-win-1");
+    expect(winBadge).toHaveTextContent("Realized +2.5R");
+    expect(winBadge).toHaveStyle({
+      backgroundColor: "var(--al-green-bg)",
+      color: "var(--al-green-fg)",
+    });
+    expect(
+      screen.getByTestId("journal-mobile-realized-r-r-win-1"),
+    ).toHaveTextContent("Realized +2.5R");
+
+    const stopBadge = screen.getByTestId("journal-realized-r-r-stop-usd");
+    expect(stopBadge).toHaveTextContent("Realized -1.0R");
+    expect(stopBadge).toHaveStyle({
+      backgroundColor: "var(--al-red-bg)",
+      color: "var(--al-red-fg)",
+    });
+    expect(
+      screen.getByTestId("journal-mobile-realized-r-r-stop-usd"),
+    ).toHaveTextContent("Realized -1.0R");
+
+    expect(
+      screen.queryByTestId("journal-realized-r-r-open-usd"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("journal-mobile-realized-r-r-open-usd"),
+    ).not.toBeInTheDocument();
+
+    // 3. Realized Expectancy KPI under All, USD ($), HKD (HK$), and live breakeven transition
+    const expectancyAll = screen.getByTestId("journal-kpi-expectancy");
+    expect(expectancyAll).toHaveTextContent("Expectancy +0.75R · +3.0R net");
+    expect(expectancyAll).toHaveStyle({ color: "var(--al-green-fg)" });
+
+    // Switch to USD ($): 2 wins (+2.5R) + 1 stop (-1.0R) -> +1.33R expectancy · +4.0R net
+    fireEvent.click(screen.getByTestId("journal-currency-usd"));
+    const expectancyUsd = screen.getByTestId("journal-kpi-expectancy");
+    expect(expectancyUsd).toHaveTextContent("Expectancy +1.33R · +4.0R net");
+    expect(expectancyUsd).toHaveStyle({ color: "var(--al-green-fg)" });
+
+    // Switch to HKD (HK$): 1 stop (-1.0R) -> -1.0R expectancy · -1.0R net (crimson)
+    fireEvent.click(screen.getByTestId("journal-currency-hkd"));
+    const expectancyHkd = screen.getByTestId("journal-kpi-expectancy");
+    expect(expectancyHkd).toHaveTextContent("Expectancy -1.0R · -1.0R net");
+    expect(expectancyHkd).toHaveStyle({ color: "var(--al-red-fg)" });
+
+    // Flip 0700.HK (plannedRr: 1) from open -> hit_target -> HKD expectancy becomes 0.0R (muted)
+    fireEvent.change(screen.getByTestId("journal-status-select-r-open-hk"), {
+      target: { value: "hit_target" },
+    });
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(3);
+    });
+    const expectancyEven = screen.getByTestId("journal-kpi-expectancy");
+    expect(expectancyEven).toHaveTextContent("Expectancy 0.0R · 0.0R net");
+    expect(expectancyEven).toHaveStyle({ color: "var(--al-on-surface-muted)" });
+    expect(screen.getByTestId("journal-realized-r-r-open-hk")).toHaveTextContent(
+      "Realized +1.0R",
+    );
   });
 });
 

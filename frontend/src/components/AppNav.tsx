@@ -23,7 +23,10 @@ import {
   X,
 } from "lucide-react";
 
-import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
+import {
+  setKeyboardShortcutsModalOpen,
+  UnifiedKeyboardShortcutsHost,
+} from "@/components/KeyboardShortcuts";
 import { fetchMarketQuotes } from "@/lib/api";
 import {
   clearAllLevelAlerts,
@@ -274,7 +277,6 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   const pathname = usePathname() || "/";
   const [openedPath, setOpenedPath] = React.useState<string | null>(null);
   const [alertsOpenedPath, setAlertsOpenedPath] = React.useState<string | null>(null);
-  const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
   const [spotByTicker, setSpotByTicker] = React.useState<ReadonlyMap<string, number>>(
     () => new Map(),
   );
@@ -305,13 +307,10 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
     return `${hasUs ? "us" : ""}:${hasHk ? "hk" : ""}`;
   }, [alerts]);
 
-  const handleShortcutsOpenChange = React.useCallback((next: boolean) => {
-    if (next) {
-      setOpenedPath(null);
-      setAlertsOpenedPath(null);
-      setQuotesBusy(false);
-    }
-    setShortcutsOpen(next);
+  const handleShortcutsOpened = React.useCallback(() => {
+    setOpenedPath(null);
+    setAlertsOpenedPath(null);
+    setQuotesBusy(false);
   }, []);
 
   const toolsOpen = openedPath === pathname;
@@ -512,8 +511,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
             id="workspace-tools-menu"
             role="menu"
             aria-label="Workspace tools"
-            className="al-glass absolute left-0 mt-2 w-72 p-1.5 z-50 shadow-xl"
-            style={{ background: "var(--al-surface-elevated)" }}
+            className="absolute left-0 z-50 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-[var(--al-outline)] bg-white p-1.5 text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e]"
+            style={{ opacity: 1, isolation: "isolate" }}
           >
             <div className="space-y-0.5">
               {workspaceTools.map((item) => {
@@ -528,8 +527,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                     onClick={() => setOpenedPath(null)}
                     className={
                       active
-                        ? "flex items-start gap-2.5 rounded-xl bg-muted/85 px-2.5 py-2 text-foreground transition-colors"
-                        : "flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-muted-foreground transition-colors hover:bg-muted/55 hover:text-foreground"
+                        ? "flex items-start gap-2.5 rounded-xl bg-slate-100 px-2.5 py-2 text-foreground transition-colors dark:bg-[#1e293b]"
+                        : "flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground dark:hover:bg-[#1e293b]"
                     }
                   >
                     <Icon
@@ -552,8 +551,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
 
             <div
               role="separator"
-              className="my-1.5 border-t"
-              style={{ borderColor: "var(--al-outline)" }}
+              className="my-1.5 border-t border-slate-200 dark:border-slate-700"
             />
 
             <div className="space-y-0.5">
@@ -569,8 +567,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                     onClick={() => setOpenedPath(null)}
                     className={
                       active
-                        ? "flex items-start gap-2.5 rounded-xl bg-muted/85 px-2.5 py-2 text-foreground transition-colors"
-                        : "flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-muted-foreground transition-colors hover:bg-muted/55 hover:text-foreground"
+                        ? "flex items-start gap-2.5 rounded-xl bg-slate-100 px-2.5 py-2 text-foreground transition-colors dark:bg-[#1e293b]"
+                        : "flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground dark:hover:bg-[#1e293b]"
                     }
                   >
                     <Icon
@@ -595,8 +593,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
               <>
                 <div
                   role="separator"
-                  className="my-1.5 border-t"
-                  style={{ borderColor: "var(--al-outline)" }}
+                  className="my-1.5 border-t border-slate-200 dark:border-slate-700"
                 />
 
                 <div className="space-y-0.5">
@@ -612,8 +609,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                         onClick={() => setOpenedPath(null)}
                         className={
                           active
-                            ? "flex items-start gap-2.5 rounded-xl bg-muted/85 px-2.5 py-2 text-foreground transition-colors"
-                            : "flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-muted-foreground transition-colors hover:bg-muted/55 hover:text-foreground"
+                            ? "flex items-start gap-2.5 rounded-xl bg-slate-100 px-2.5 py-2 text-foreground transition-colors dark:bg-[#1e293b]"
+                            : "flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground dark:hover:bg-[#1e293b]"
                         }
                       >
                         <Icon
@@ -638,8 +635,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
 
             <div
               role="separator"
-              className="my-1.5 border-t"
-              style={{ borderColor: "var(--al-outline)" }}
+              className="my-1.5 border-t border-slate-200 dark:border-slate-700"
             />
 
             <button
@@ -648,9 +644,9 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
               data-testid="tools-keyboard-shortcuts-btn"
               onClick={() => {
                 setOpenedPath(null);
-                setShortcutsOpen(true);
+                setKeyboardShortcutsModalOpen(true, triggerRef.current);
               }}
-              className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left text-muted-foreground transition-colors hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-[#1e293b]"
             >
               <span className="flex min-w-0 items-center gap-2.5">
                 <Keyboard className="size-4 shrink-0" aria-hidden />
@@ -658,7 +654,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                   Keyboard Shortcuts
                 </span>
               </span>
-              <kbd className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-card)] font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]">
+              <kbd className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)] dark:border-slate-700 dark:bg-[#0f172a]">
                 ?
               </kbd>
             </button>
@@ -873,10 +869,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
           )}
       </div>
 
-      <KeyboardShortcutsModal
-        open={shortcutsOpen}
-        onOpenChange={handleShortcutsOpenChange}
-      />
+      <UnifiedKeyboardShortcutsHost onOpen={handleShortcutsOpened} />
     </>
   );
 }

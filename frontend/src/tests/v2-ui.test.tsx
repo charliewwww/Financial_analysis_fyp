@@ -8,11 +8,15 @@
  */
 
 import React from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MarketProvider } from "@/lib/market-context";
 import { AppNav } from "@/components/AppNav";
+import {
+  KeyboardShortcuts,
+  triggerKeyboardShortcutsModal,
+} from "@/components/KeyboardShortcuts";
 import { KeyboardShortcutsModal, OPEN_SHORTCUTS_EVENT } from "@/components/KeyboardShortcutsModal";
 import { MobileNav } from "@/components/MobileNav";
 import { HubSubNav } from "@/components/HubSubNav";
@@ -39,8 +43,11 @@ import {
 
 let mockedPathname = "/tickers";
 
+const mockRouterPush = vi.fn();
+
 vi.mock("next/navigation", () => ({
   usePathname: () => mockedPathname,
+  useRouter: () => ({ push: mockRouterPush }),
 }));
 
 afterEach(() => {
@@ -111,6 +118,13 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
     expect(toolsBtn).toHaveAttribute("aria-expanded", "true");
 
     const menu = screen.getByRole("menu", { name: /workspace tools/i });
+    expect(menu).toHaveAttribute("id", "workspace-tools-menu");
+    // 100% solid opaque Light & Dark surface (never al-glass or backdrop-blur)
+    expect(menu.className).toContain("bg-white");
+    expect(menu.className).toContain("dark:bg-[#161e2e]");
+    expect(menu.className).not.toContain("al-glass");
+    expect(menu.className).not.toContain("backdrop-blur");
+    expect(menu.style.isolation).toBe("isolate");
     const items = within(menu).getAllByRole("menuitem");
     const routeItems = items.filter((el) => el.hasAttribute("href"));
     expect(routeItems.map((el) => el.getAttribute("href"))).toEqual([
@@ -303,6 +317,81 @@ describe("KeyboardShortcutsModal (? cheatsheet & AppNav Tools wiring)", () => {
     expect(modal).toBeInTheDocument();
     fireEvent.click(within(modal).getByRole("button", { name: /close keyboard shortcuts/i }));
     expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+  });
+
+  it("unifies footer ? Shortcuts and ? hotkey across AppNav + KeyboardShortcuts into one solid-opaque modal with G chords and never stacks two dialogs", async () => {
+    render(
+      <div>
+        <AppNav />
+        <button
+          type="button"
+          onClick={triggerKeyboardShortcutsModal}
+          aria-label="Show keyboard shortcuts"
+        >
+          ? Shortcuts
+        </button>
+        <KeyboardShortcuts />
+      </div>,
+    );
+
+    const footerBtn = screen.getByRole("button", { name: /show keyboard shortcuts/i });
+    footerBtn.focus();
+
+    // 1. Clicking footer ? Shortcuts opens EXACTLY ONE solid-opaque unified modal
+    fireEvent.click(footerBtn);
+    const dialogsAfterFooter = screen.getAllByRole("dialog");
+    expect(dialogsAfterFooter).toHaveLength(1);
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    expect(modal.className).toContain("bg-white");
+    expect(modal.className).toContain("dark:bg-[#161e2e]");
+    expect(modal.className).not.toContain("al-glass");
+    expect(modal.className).not.toContain("backdrop-blur");
+    expect(modal.style.isolation).toBe("isolate");
+
+    // Contains BOTH Workspace & 60s Blitz commands (including R and ←/→) AND Quick Navigation Chords (G then H/D/L/R/P/A/S)
+    const commandsList = within(modal).getByRole("list", {
+      name: /available keyboard shortcuts/i,
+    });
+    expect(within(commandsList).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(commandsList).getByText("R")).toBeInTheDocument();
+    expect(within(commandsList).getByText("←")).toBeInTheDocument();
+    expect(within(commandsList).getByText("→")).toBeInTheDocument();
+
+    const chordsRegion = within(modal).getByRole("region", {
+      name: /workspace navigation chords/i,
+    });
+    expect(within(chordsRegion).getByText("Quick Navigation Chords")).toBeInTheDocument();
+    const chordLinks = within(chordsRegion).getAllByRole("link");
+    expect(chordLinks.map((el) => el.getAttribute("href"))).toEqual([
+      "/",
+      "/tickers",
+      "/list",
+      "/signals",
+      "/performance",
+      "/agents",
+      "/observability",
+    ]);
+
+    // 2. Pressing ? while open via footer closes the single dialog (never stacks a second modal)
+    fireEvent.keyDown(document, { key: "?", shiftKey: true });
+    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+
+    // 3. Pressing ? opens the EXACT SAME single unified modal (still 1 dialog, never 2)
+    footerBtn.focus();
+    fireEvent.keyDown(document, { key: "?", shiftKey: true });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    const modalFromKey = screen.getByTestId("keyboard-shortcuts-modal");
+    expect(
+      within(modalFromKey).getByRole("region", { name: /workspace navigation chords/i }),
+    ).toBeInTheDocument();
+
+    // 4. Pressing Escape closes cleanly and restores focus to the previous trigger
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(footerBtn);
+    });
   });
 });
 

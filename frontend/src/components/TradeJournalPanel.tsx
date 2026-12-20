@@ -28,6 +28,7 @@ import {
   buildTradeJournalCsv,
   clearTradeJournal,
   computeAggregatedOpenPnl,
+  computeEntryRealizedR,
   computeJournalDisciplineStats,
   computeOpenUnrealizedPnl,
   removeTradeJournalEntry,
@@ -143,6 +144,19 @@ function fmtSignedPct(value: number): string {
   if (rounded === 0) return "0.0%";
   const sign = rounded > 0 ? "+" : "-";
   return `${sign}${Math.abs(rounded).toFixed(1)}%`;
+}
+
+function fmtSignedR(value: number): string {
+  if (!Number.isFinite(value)) return "0.0R";
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
+  if (rounded === 0) return "0.0R";
+  const sign = rounded > 0 ? "+" : "-";
+  const abs = Math.abs(rounded);
+  const formatted =
+    Math.abs(abs * 10 - Math.round(abs * 10)) >= 0.01
+      ? abs.toFixed(2)
+      : abs.toFixed(1);
+  return `${sign}${formatted}R`;
 }
 
 function livePnlPillStyle(pnlAmount: number): React.CSSProperties {
@@ -405,6 +419,15 @@ function LivePnlBadge({
         Live {fmtSignedMoney(livePnl.pnlAmount, entry.currencyPrefix)} (
         {fmtSignedPct(livePnl.pnlPct)})
       </span>
+      {livePnl.rMultiple != null ? (
+        <>
+          {" "}
+          <span aria-hidden="true" className="opacity-60">
+            ·
+          </span>{" "}
+          <span>{fmtSignedR(livePnl.rMultiple)}</span>
+        </>
+      ) : null}
       {livePnl.nearStop ? (
         <>
           {" "}
@@ -444,6 +467,33 @@ function LivePnlBadge({
           </span>
         </>
       ) : null}
+    </span>
+  );
+}
+
+function RealizedRBadge({
+  realizedR,
+  status,
+  testId,
+}: {
+  realizedR: number;
+  status: TradeJournalStatus;
+  testId: string;
+}) {
+  const formatted = fmtSignedR(realizedR);
+  const tooltip =
+    status === "stopped"
+      ? `Realized ${formatted} (hard stop honored)`
+      : `Realized ${formatted} (target reached)`;
+
+  return (
+    <span
+      data-testid={testId}
+      title={tooltip}
+      className="inline-flex max-w-full flex-wrap items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
+      style={livePnlPillStyle(realizedR)}
+    >
+      Realized {formatted}
     </span>
   );
 }
@@ -1015,6 +1065,17 @@ export function TradeJournalPanel() {
               ? `${counts.hitTarget}/${stats.closedCount} hit target`
               : "Mark closed outcomes"}
           </div>
+          {stats.expectancyR != null && stats.totalRealizedR != null ? (
+            <div
+              data-testid="journal-kpi-expectancy"
+              title={`Realized expectancy across ${stats.closedCount} closed ${stats.closedCount === 1 ? "trade" : "trades"}`}
+              className="mt-0.5 truncate font-mono text-[11px] font-semibold tabular-nums"
+              style={{ color: pnlValueColor(stats.expectancyR) }}
+            >
+              Expectancy {fmtSignedR(stats.expectancyR)} ·{" "}
+              {fmtSignedR(stats.totalRealizedR)} net
+            </div>
+          ) : null}
         </div>
 
         {aggregatedOpenPnl.openWithQuoteCount > 0 ? (
@@ -1298,6 +1359,7 @@ export function TradeJournalPanel() {
             {visibleEntries.map((entry) => {
               const livePrice = livePricesByTicker.get(entry.ticker);
               const livePnl = computeOpenUnrealizedPnl(entry, livePrice);
+              const realizedR = computeEntryRealizedR(entry);
               const showArmStop = canArmJournalStop(entry);
               const stopArmed = showArmStop
                 ? isEntryStopArmed(entry, levelAlerts)
@@ -1373,6 +1435,14 @@ export function TradeJournalPanel() {
                         livePrice={livePrice}
                         livePnl={livePnl}
                         testId={`journal-mobile-live-pnl-${entry.ticker}`}
+                      />
+                    </div>
+                  ) : realizedR != null ? (
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center">
+                      <RealizedRBadge
+                        realizedR={realizedR}
+                        status={entry.status}
+                        testId={`journal-mobile-realized-r-${entry.id}`}
                       />
                     </div>
                   ) : null}
@@ -1507,6 +1577,7 @@ export function TradeJournalPanel() {
                 {visibleEntries.map((entry) => {
                   const livePrice = livePricesByTicker.get(entry.ticker);
                   const livePnl = computeOpenUnrealizedPnl(entry, livePrice);
+                  const realizedR = computeEntryRealizedR(entry);
                   const showArmStop = canArmJournalStop(entry);
                   const stopArmed = showArmStop
                     ? isEntryStopArmed(entry, levelAlerts)
@@ -1640,6 +1711,12 @@ export function TradeJournalPanel() {
                               livePrice={livePrice}
                               livePnl={livePnl}
                               testId={`journal-live-pnl-${entry.ticker}`}
+                            />
+                          ) : realizedR != null ? (
+                            <RealizedRBadge
+                              realizedR={realizedR}
+                              status={entry.status}
+                              testId={`journal-realized-r-${entry.id}`}
                             />
                           ) : null}
                         </div>

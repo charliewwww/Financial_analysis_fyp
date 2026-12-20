@@ -39,6 +39,7 @@ vi.mock("@/lib/api", () => ({
   fetchRun: vi.fn(),
   fetchMe: vi.fn(),
   fetchMarkets: vi.fn(),
+  fetchMarketCatalysts: vi.fn(),
   fetchMarketSectorCatalog: vi.fn(),
   fetchModelCatalog: vi.fn(),
   fetchVectorDbStats: vi.fn(),
@@ -302,14 +303,26 @@ async function mockBoardApis(
   return api;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   window.localStorage.clear();
   window.history.replaceState({}, "", "/tickers?ticker=NVDA");
+  const { clearTickerHeroCatalystCache } = await import("@/components/TickerBoard");
+  const { clearPlannerCatalystCache } = await import(
+    "@/components/TradeDisciplinePlanner"
+  );
+  clearTickerHeroCatalystCache();
+  clearPlannerCatalystCache();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   vi.clearAllMocks();
+  const { clearTickerHeroCatalystCache } = await import("@/components/TickerBoard");
+  const { clearPlannerCatalystCache } = await import(
+    "@/components/TradeDisciplinePlanner"
+  );
+  clearTickerHeroCatalystCache();
+  clearPlannerCatalystCache();
 });
 
 // ── 1. Client-Side Nav ?compare=... & ?ticker=... Sync ────────────────────────
@@ -519,5 +532,267 @@ describe("DecisionHero Desk Roster & Stance-Drift Quick-Jump Strip", () => {
       ).toBeInTheDocument();
     });
     expect(screen.queryByTestId("desk-roster-strip")).not.toBeInTheDocument();
+  });
+});
+
+// ── 3. DecisionHero Live Event-Risk Countdown Pill (Cycle 48 Track 48C) ──────
+
+describe("DecisionHero Live Event-Risk Countdown Pill", () => {
+  const NVDA_CARDS_WITH_PRICE: SignalCard[] = NVDA_LIVE_CARDS.map((card, idx) =>
+    idx === 0
+      ? {
+          ...card,
+          price_snapshot: [
+            {
+              ticker: "NVDA",
+              price: 142.5,
+              sma_20: 138.0,
+              sma_50: 131.0,
+              support_level: 134.0,
+              resistance_level: 156.0,
+            },
+          ],
+          technical_snapshot: [{ ticker: "NVDA", rsi_14: 54.2 }],
+        }
+      : card,
+  );
+
+  it("renders amber imminent earnings pill (<= 14d), handles Earnings Today, caches per ticker, and scrolls #trade-discipline-planner into view on click", async () => {
+    const api = await mockBoardApis({ NVDA: NVDA_CARDS_WITH_PRICE });
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2026-12-24",
+          days_to_earnings: 4,
+          is_earnings_estimate: false,
+          eps_estimate_avg: 0.89,
+          eps_estimate_low: 0.84,
+          eps_estimate_high: 0.94,
+          revenue_estimate_avg: null,
+          ex_dividend_date: "2026-12-04",
+          dividend_date: "2026-12-23",
+          days_to_dividend: 3,
+          event_risk_level: "imminent",
+        },
+      ],
+    });
+
+    const { TickerBoard, clearTickerHeroCatalystCache } = await import(
+      "@/components/TickerBoard"
+    );
+    const Wrapper = createProvidersWrapper();
+    render(<TickerBoard initialTicker="NVDA" />, { wrapper: Wrapper });
+
+    const pill = await screen.findByTestId("ticker-hero-catalyst-pill");
+    expect(pill.tagName).toBe("BUTTON");
+    expect(pill).toHaveAttribute("type", "button");
+    expect(pill).toHaveAttribute("title", "Jump to Trade Plan & Event-Risk Guard");
+    expect(pill).toHaveAttribute("data-catalyst-kind", "earnings");
+    expect(pill).toHaveAttribute("data-catalyst-tone", "imminent");
+    expect(pill).toHaveTextContent("Earnings in 4d · Dec 24");
+    expect(pill.className).toContain("bg-amber-500/12");
+    expect(pill.className).toContain("text-amber-700");
+    expect(pill.className).toContain("border-amber-500/35");
+
+    // Clicking smoothly scrolls #trade-discipline-planner into view
+    const planner = await screen.findByTestId("trade-discipline-planner");
+    expect(planner).toHaveAttribute("id", "trade-discipline-planner");
+    const scrollIntoViewMock = vi.fn();
+    Object.defineProperty(planner, "scrollIntoView", {
+      value: scrollIntoViewMock,
+      configurable: true,
+    });
+
+    fireEvent.click(pill);
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "start",
+    });
+
+    // Remounting NVDA hits the 10-minute module cache without calling fetchMarketCatalysts again
+    const callsBeforeRemount = vi.mocked(api.fetchMarketCatalysts).mock.calls.length;
+    cleanup();
+    const CachedWrapper = createProvidersWrapper();
+    render(<TickerBoard initialTicker="NVDA" />, { wrapper: CachedWrapper });
+    const cachedPill = await screen.findByTestId("ticker-hero-catalyst-pill");
+    expect(cachedPill).toHaveTextContent("Earnings in 4d · Dec 24");
+    expect(vi.mocked(api.fetchMarketCatalysts).mock.calls.length).toBe(
+      callsBeforeRemount,
+    );
+
+    // Verify days === 0 renders "Earnings Today" after clearing the cache
+    cleanup();
+    clearTickerHeroCatalystCache();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValueOnce({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2026-12-20",
+          days_to_earnings: 0,
+          is_earnings_estimate: false,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+      ],
+    });
+
+    const Wrapper2 = createProvidersWrapper();
+    render(<TickerBoard initialTicker="NVDA" />, { wrapper: Wrapper2 });
+    const todayPill = await screen.findByTestId("ticker-hero-catalyst-pill");
+    expect(todayPill).toHaveTextContent("Earnings Today");
+    expect(todayPill.className).toContain("bg-amber-500/12");
+  });
+
+  it("renders imminent upcoming dividend (ignoring past ex_dividend_date) when earnings are > 14d away, and supports Ex-Dividend label", async () => {
+    const api = await mockBoardApis();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValueOnce({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "0700.HK",
+          earnings_date: "2027-01-27",
+          days_to_earnings: 38,
+          is_earnings_estimate: true,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: "2026-12-04", // strictly past — must be ignored
+          dividend_date: "2026-12-23",
+          days_to_dividend: 3,
+          event_risk_level: "dividend_soon",
+        },
+      ],
+    });
+
+    const { TickerBoard, clearTickerHeroCatalystCache } = await import(
+      "@/components/TickerBoard"
+    );
+    const Wrapper = createProvidersWrapper();
+    render(<TickerBoard initialTicker="0700.HK" />, { wrapper: Wrapper });
+
+    const divPill = await screen.findByTestId("ticker-hero-catalyst-pill");
+    expect(divPill).toHaveAttribute("data-catalyst-kind", "dividend");
+    expect(divPill).toHaveAttribute("data-catalyst-tone", "dividend");
+    expect(divPill).toHaveTextContent("Div Dec 23 · 3d");
+    expect(divPill).not.toHaveTextContent("Dec 4");
+    expect(divPill.className).toContain("border-[var(--al-outline)]");
+    expect(divPill.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(divPill.className).toContain("text-[var(--al-on-surface)]");
+
+    // Verify explicit upcoming_dividend_date with upcoming_dividend_label === "Ex-Dividend"
+    cleanup();
+    clearTickerHeroCatalystCache();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValueOnce({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "0700.HK",
+          earnings_date: "2027-01-27",
+          days_to_earnings: 38,
+          is_earnings_estimate: true,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: "2026-12-23",
+          dividend_date: "2027-01-05",
+          days_to_dividend: 3,
+          upcoming_dividend_date: "2026-12-23",
+          upcoming_dividend_label: "Ex-Dividend",
+          event_risk_level: "dividend_soon",
+        } as unknown as import("@/lib/api").MarketCatalystItem,
+      ],
+    });
+
+    const Wrapper2 = createProvidersWrapper();
+    render(<TickerBoard initialTicker="0700.HK" />, { wrapper: Wrapper2 });
+    const exDivPill = await screen.findByTestId("ticker-hero-catalyst-pill");
+    expect(exDivPill).toHaveTextContent("Ex-Div Dec 23 · 3d");
+  });
+
+  it("renders calm muted pill for longer-dated earnings (38d) and omits cleanly without console errors when catalyst API rejects or is unavailable", async () => {
+    const api = await mockBoardApis();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValueOnce({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2027-01-27",
+          days_to_earnings: 38,
+          is_earnings_estimate: true,
+          eps_estimate_avg: 0.92,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: "2026-12-04", // past ex-div must not show
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "clear",
+        },
+      ],
+    });
+
+    const { TickerBoard, clearTickerHeroCatalystCache } = await import(
+      "@/components/TickerBoard"
+    );
+    const Wrapper = createProvidersWrapper();
+    render(<TickerBoard initialTicker="NVDA" />, { wrapper: Wrapper });
+
+    const upcomingPill = await screen.findByTestId("ticker-hero-catalyst-pill");
+    expect(upcomingPill).toHaveAttribute("data-catalyst-kind", "earnings");
+    expect(upcomingPill).toHaveAttribute("data-catalyst-tone", "upcoming");
+    expect(upcomingPill).toHaveTextContent("Earnings Jan 27 · 38d");
+    expect(upcomingPill.className).toContain("border-[var(--al-outline)]");
+    expect(upcomingPill.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(upcomingPill.className).toContain("text-[var(--al-on-surface-muted)]");
+
+    // Rejected catalyst API fails silently with zero console errors
+    cleanup();
+    clearTickerHeroCatalystCache();
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      vi.mocked(api.fetchMarketCatalysts).mockRejectedValueOnce(
+        new Error("Catalysts endpoint unavailable"),
+      );
+
+      const Wrapper2 = createProvidersWrapper();
+      render(<TickerBoard initialTicker="MSFT" />, { wrapper: Wrapper2 });
+
+      await waitFor(() => {
+        expect(api.fetchMarketCatalysts).toHaveBeenCalledWith(["MSFT"]);
+      });
+      await screen.findByRole("button", { name: /^compare$/i });
+      expect(
+        screen.queryByTestId("ticker-hero-catalyst-pill"),
+      ).not.toBeInTheDocument();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+      // Undefined return (partial/unconfigured mock) also omits cleanly without console errors
+      cleanup();
+      clearTickerHeroCatalystCache();
+      vi.mocked(api.fetchMarketCatalysts).mockImplementationOnce(
+        () => undefined as unknown as Promise<import("@/lib/api").MarketCatalystsResponse>,
+      );
+
+      const Wrapper3 = createProvidersWrapper();
+      render(<TickerBoard initialTicker="MSFT" />, { wrapper: Wrapper3 });
+      await screen.findByRole("button", { name: /^compare$/i });
+      expect(
+        screen.queryByTestId("ticker-hero-catalyst-pill"),
+      ).not.toBeInTheDocument();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

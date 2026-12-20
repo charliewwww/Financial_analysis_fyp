@@ -9,6 +9,7 @@ import {
   AlertCircle,
   ArrowRight,
   BarChart3,
+  Calendar,
   Check,
   CheckCircle2,
   Clock,
@@ -37,6 +38,7 @@ import {
   Users,
 } from "lucide-react";
 
+import * as api from "@/lib/api";
 import {
   fetchAgents,
   fetchMarkets,
@@ -473,6 +475,279 @@ function scrollToDebateMatrix() {
   if (typeof target.scrollIntoView === "function") {
     target.scrollIntoView({ behavior: "smooth", block: "start" });
   }
+}
+
+function scrollToTradeDisciplinePlanner() {
+  if (typeof document === "undefined") return;
+  const target = document.getElementById("trade-discipline-planner");
+  if (!target) return;
+  if (typeof target.scrollIntoView === "function") {
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
+const TICKER_HERO_CATALYST_TTL_MS = 10 * 60 * 1000;
+const HERO_IMMINENT_EARNINGS_DAYS = 14;
+const HERO_IMMINENT_DIVIDEND_DAYS = 14;
+const HERO_UPCOMING_EARNINGS_DAYS = 90;
+
+const HERO_SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+type TickerHeroCatalystItem = api.MarketCatalystItem & {
+  upcoming_dividend_date?: string | null;
+  upcoming_dividend_label?: string | null;
+};
+
+interface TickerHeroCatalystCacheEntry {
+  item: TickerHeroCatalystItem | null;
+  asOf: Date | null;
+  fetchedAt: number;
+}
+
+const tickerHeroCatalystCache = new Map<string, TickerHeroCatalystCacheEntry>();
+
+export function clearTickerHeroCatalystCache(): void {
+  tickerHeroCatalystCache.clear();
+}
+
+function getFreshTickerHeroCatalystEntry(
+  ticker: string,
+): TickerHeroCatalystCacheEntry | undefined {
+  const key = normalizeTicker(ticker);
+  if (!key) return undefined;
+  const entry = tickerHeroCatalystCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() - entry.fetchedAt > TICKER_HERO_CATALYST_TTL_MS) {
+    tickerHeroCatalystCache.delete(key);
+    return undefined;
+  }
+  return entry;
+}
+
+function parseHeroCatalystAsOf(raw: string | null | undefined): Date | null {
+  if (!raw || typeof raw !== "string") return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function extractIsoDateKey(isoDate: string | null | undefined): string | null {
+  if (!isoDate || typeof isoDate !== "string") return null;
+  const match = isoDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+function formatHeroShortDate(isoDate: string | null | undefined): string | null {
+  const key = extractIsoDateKey(isoDate);
+  if (!key) return null;
+  const monthIdx = Number(key.slice(5, 7)) - 1;
+  const day = Number(key.slice(8, 10));
+  if (
+    monthIdx < 0 ||
+    monthIdx > 11 ||
+    !Number.isFinite(day) ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+  return `${HERO_SHORT_MONTHS[monthIdx]} ${day}`;
+}
+
+function diffIsoDays(targetIso: string, todayIso: string): number | null {
+  const targetMs = Date.parse(`${targetIso}T00:00:00Z`);
+  const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+  if (!Number.isFinite(targetMs) || !Number.isFinite(todayMs)) return null;
+  return Math.round((targetMs - todayMs) / (24 * 60 * 60 * 1000));
+}
+
+export type TickerHeroCatalystTone = "imminent" | "dividend" | "upcoming";
+
+export interface TickerHeroCatalystPill {
+  kind: "earnings" | "dividend";
+  tone: TickerHeroCatalystTone;
+  days: number;
+  dateIso: string;
+  label: string;
+}
+
+function resolveHeroUpcomingEarnings(
+  item: TickerHeroCatalystItem,
+  todayIso: string,
+): { days: number; dateIso: string } | null {
+  const earningsIso = extractIsoDateKey(item.earnings_date);
+  if (!earningsIso || earningsIso < todayIso) return null;
+
+  if (
+    typeof item.days_to_earnings === "number" &&
+    Number.isFinite(item.days_to_earnings)
+  ) {
+    if (item.days_to_earnings < 0) return null;
+    return { days: Math.round(item.days_to_earnings), dateIso: earningsIso };
+  }
+
+  const computedDays = diffIsoDays(earningsIso, todayIso);
+  if (computedDays == null || computedDays < 0) return null;
+  return { days: computedDays, dateIso: earningsIso };
+}
+
+function resolveHeroUpcomingDividend(
+  item: TickerHeroCatalystItem,
+  todayIso: string,
+): { prefix: "Ex-Div" | "Div"; days: number; dateIso: string } | null {
+  const explicitUpcomingIso = extractIsoDateKey(item.upcoming_dividend_date);
+  const exDivIso = extractIsoDateKey(item.ex_dividend_date);
+  const divIso = extractIsoDateKey(item.dividend_date);
+
+  let chosenDateIso: string | null = null;
+  let chosenPrefix: "Ex-Div" | "Div" = "Div";
+
+  if (explicitUpcomingIso && explicitUpcomingIso >= todayIso) {
+    chosenDateIso = explicitUpcomingIso;
+    const rawLabel = item.upcoming_dividend_label?.trim().toLowerCase() ?? "";
+    if (rawLabel === "ex-dividend" || rawLabel === "ex-div") {
+      chosenPrefix = "Ex-Div";
+    } else if (rawLabel === "dividend" || rawLabel === "div") {
+      chosenPrefix = "Div";
+    } else if (exDivIso != null && explicitUpcomingIso === exDivIso) {
+      chosenPrefix = "Ex-Div";
+    } else {
+      chosenPrefix = "Div";
+    }
+  } else {
+    const exDivUpcoming = exDivIso != null && exDivIso >= todayIso;
+    const divUpcoming = divIso != null && divIso >= todayIso;
+
+    if (exDivUpcoming && divUpcoming) {
+      if (exDivIso <= divIso) {
+        chosenDateIso = exDivIso;
+        chosenPrefix = "Ex-Div";
+      } else {
+        chosenDateIso = divIso;
+        chosenPrefix = "Div";
+      }
+    } else if (divUpcoming) {
+      chosenDateIso = divIso;
+      chosenPrefix = "Div";
+    } else if (exDivUpcoming) {
+      chosenDateIso = exDivIso;
+      chosenPrefix = "Ex-Div";
+    }
+  }
+
+  if (!chosenDateIso) return null;
+
+  if (
+    typeof item.days_to_dividend === "number" &&
+    Number.isFinite(item.days_to_dividend)
+  ) {
+    if (item.days_to_dividend < 0) return null;
+    return {
+      prefix: chosenPrefix,
+      days: Math.round(item.days_to_dividend),
+      dateIso: chosenDateIso,
+    };
+  }
+
+  const computedDays = diffIsoDays(chosenDateIso, todayIso);
+  if (computedDays == null || computedDays < 0) return null;
+  return {
+    prefix: chosenPrefix,
+    days: computedDays,
+    dateIso: chosenDateIso,
+  };
+}
+
+export function buildTickerHeroCatalystPill(
+  item: TickerHeroCatalystItem | null | undefined,
+  now?: Date,
+): TickerHeroCatalystPill | null {
+  if (!item) return null;
+  const refDate = now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const todayIso = refDate.toISOString().slice(0, 10);
+
+  const earnings = resolveHeroUpcomingEarnings(item, todayIso);
+  const dividend = resolveHeroUpcomingDividend(item, todayIso);
+
+  // Priority 1: Imminent Earnings (0 <= days <= 14)
+  if (
+    earnings &&
+    earnings.days >= 0 &&
+    earnings.days <= HERO_IMMINENT_EARNINGS_DAYS
+  ) {
+    const shortDate = formatHeroShortDate(earnings.dateIso);
+    const label =
+      earnings.days === 0
+        ? "Earnings Today"
+        : shortDate
+          ? `Earnings in ${earnings.days}d · ${shortDate}`
+          : `Earnings in ${earnings.days}d`;
+    return {
+      kind: "earnings",
+      tone: "imminent",
+      days: earnings.days,
+      dateIso: earnings.dateIso,
+      label,
+    };
+  }
+
+  // Priority 2: Upcoming Dividend (0 <= days <= 14)
+  if (
+    dividend &&
+    dividend.days >= 0 &&
+    dividend.days <= HERO_IMMINENT_DIVIDEND_DAYS
+  ) {
+    const shortDate = formatHeroShortDate(dividend.dateIso);
+    const label =
+      dividend.days === 0
+        ? shortDate
+          ? `${dividend.prefix} ${shortDate} · Today`
+          : `${dividend.prefix} Today`
+        : shortDate
+          ? `${dividend.prefix} ${shortDate} · ${dividend.days}d`
+          : `${dividend.prefix} in ${dividend.days}d`;
+    return {
+      kind: "dividend",
+      tone: "dividend",
+      days: dividend.days,
+      dateIso: dividend.dateIso,
+      label,
+    };
+  }
+
+  // Priority 3: Upcoming Earnings (15 <= days <= 90)
+  if (
+    earnings &&
+    earnings.days > HERO_IMMINENT_EARNINGS_DAYS &&
+    earnings.days <= HERO_UPCOMING_EARNINGS_DAYS
+  ) {
+    const shortDate = formatHeroShortDate(earnings.dateIso);
+    const label = shortDate
+      ? `Earnings ${shortDate} · ${earnings.days}d`
+      : `Earnings in ${earnings.days}d`;
+    return {
+      kind: "earnings",
+      tone: "upcoming",
+      days: earnings.days,
+      dateIso: earnings.dateIso,
+      label,
+    };
+  }
+
+  return null;
 }
 
 function latestRunsByAgent(runs: RunSummary[], agents: AgentSummary[]): Map<number, RunSummary> {
@@ -1595,6 +1870,7 @@ function DecisionHero({
   liveCards,
   totalAgents,
   deskRoster,
+  catalystPill,
   exportInput,
   onRefreshNow,
   isLaunching = false,
@@ -1607,6 +1883,7 @@ function DecisionHero({
   liveCards: SignalCard[];
   totalAgents: number;
   deskRoster?: DeskRosterEntry[];
+  catalystPill?: TickerHeroCatalystPill | null;
   exportInput?: DeskTearSheetInput | null;
   onRefreshNow?: () => void;
   isLaunching?: boolean;
@@ -1661,7 +1938,7 @@ function DecisionHero({
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 flex-1">
               <div className="al-eyebrow">Decision read</div>
-              <div className="mt-1 flex flex-wrap items-center gap-2.5">
+              <div className="mt-1 flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
                 <h1 className="text-3xl md:text-4xl">{ticker}</h1>
                 {bilingualName ? (
                   <span
@@ -1677,6 +1954,35 @@ function DecisionHero({
                   <PostureGlyph signal={trust.posture} className="size-3" />
                   {consensusLabel(trust.posture)}
                 </Pill>
+                {catalystPill ? (
+                  <button
+                    type="button"
+                    data-testid="ticker-hero-catalyst-pill"
+                    data-catalyst-kind={catalystPill.kind}
+                    data-catalyst-tone={catalystPill.tone}
+                    title="Jump to Trade Plan & Event-Risk Guard"
+                    onClick={scrollToTradeDisciplinePlanner}
+                    className={cn(
+                      "inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      catalystPill.tone === "imminent"
+                        ? "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/35 hover:bg-amber-500/18"
+                        : catalystPill.tone === "dividend"
+                          ? "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    <Calendar
+                      className="size-3 shrink-0"
+                      style={
+                        catalystPill.tone === "dividend"
+                          ? { color: "var(--al-gold)" }
+                          : undefined
+                      }
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{catalystPill.label}</span>
+                  </button>
+                ) : null}
               </div>
               <p className="mt-2 max-w-xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
                 {trust.reasons[0]
@@ -2842,6 +3148,110 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
 
   const activeTickerSymbol = normalizeTicker(visibleTicker);
   const activeTickerMarket = marketForTicker(activeTickerSymbol);
+
+  const [heroCatalystState, setHeroCatalystState] = useState<{
+    ticker: string;
+    item: TickerHeroCatalystItem | null;
+    asOf: Date | null;
+  } | null>(() => {
+    const cached = getFreshTickerHeroCatalystEntry(initialActiveTicker);
+    return cached
+      ? {
+          ticker: initialActiveTicker,
+          item: cached.item,
+          asOf: cached.asOf,
+        }
+      : null;
+  });
+
+  useEffect(() => {
+    if (scope !== "ticker" || !activeTickerSymbol) return;
+    const cached = getFreshTickerHeroCatalystEntry(activeTickerSymbol);
+    if (cached !== undefined) {
+      let cancelled = false;
+      void Promise.resolve(cached).then((entry) => {
+        if (cancelled) return;
+        setHeroCatalystState((prev) =>
+          prev &&
+          prev.ticker === activeTickerSymbol &&
+          prev.item === entry.item &&
+          prev.asOf === entry.asOf
+            ? prev
+            : {
+                ticker: activeTickerSymbol,
+                item: entry.item,
+                asOf: entry.asOf,
+              },
+        );
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let fetcher: typeof api.fetchMarketCatalysts | undefined;
+    try {
+      if (
+        "fetchMarketCatalysts" in api &&
+        typeof api.fetchMarketCatalysts === "function"
+      ) {
+        fetcher = api.fetchMarketCatalysts;
+      }
+    } catch {
+      return;
+    }
+    if (!fetcher) return;
+
+    let cancelled = false;
+    let request: Promise<api.MarketCatalystsResponse> | undefined;
+    try {
+      request = fetcher([activeTickerSymbol]);
+    } catch {
+      return;
+    }
+    if (!request || typeof request.then !== "function") return;
+
+    void Promise.resolve(request)
+      .then((res) => {
+        if (cancelled || !res || !Array.isArray(res.items)) return;
+        const parsedAsOf = parseHeroCatalystAsOf(res.as_of);
+        const exactMatch = res.items.find(
+          (item) =>
+            item?.ticker != null &&
+            normalizeTicker(item.ticker) === activeTickerSymbol,
+        );
+        const match: TickerHeroCatalystItem | null =
+          (exactMatch as TickerHeroCatalystItem | undefined) ?? null;
+        tickerHeroCatalystCache.set(activeTickerSymbol, {
+          item: match,
+          asOf: parsedAsOf,
+          fetchedAt: Date.now(),
+        });
+        setHeroCatalystState({
+          ticker: activeTickerSymbol,
+          item: match,
+          asOf: parsedAsOf,
+        });
+      })
+      .catch(() => {
+        /* fail silently — omit hero catalyst pill cleanly when unavailable */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [scope, activeTickerSymbol]);
+
+  const heroCatalystPill = useMemo(() => {
+    if (scope !== "ticker" || !activeTickerSymbol) return null;
+    if (!heroCatalystState || heroCatalystState.ticker !== activeTickerSymbol) {
+      return null;
+    }
+    return buildTickerHeroCatalystPill(
+      heroCatalystState.item,
+      heroCatalystState.asOf ?? undefined,
+    );
+  }, [scope, activeTickerSymbol, heroCatalystState]);
   const activeTickerSectorCatalog = useQuery({
     queryKey: ["sector-catalog", activeTickerMarket],
     queryFn: () => fetchMarketSectorCatalog(activeTickerMarket),
@@ -3748,6 +4158,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                   liveCards={prioritizedCards}
                   totalAgents={agentItems.length}
                   deskRoster={deskRoster}
+                  catalystPill={heroCatalystPill}
                   exportInput={deskExportInput}
                   onRefreshNow={() => runBoard(visibleTicker)}
                   isLaunching={boardRun.isPending}
