@@ -35,7 +35,7 @@ const SHORTCUT_ENTRIES: readonly ShortcutEntry[] = [
     keys: ["⌘K", "Ctrl+K"],
     separator: "/",
     title: "Command Palette & Pair Compare",
-    detail: "Open Command Palette & Pair Compare (NVDA vs MSFT)",
+    detail: "Search US/HKEX stocks (NVDA, 騰訊, 0700.HK) or compare pairs (NVDA vs MSFT · 騰訊 vs 阿里)",
     scope: "Global",
     accent: true,
   },
@@ -73,7 +73,7 @@ const SHORTCUT_ENTRIES: readonly ShortcutEntry[] = [
     id: "escape-dismiss",
     keys: ["Esc"],
     title: "Dismiss Active Surface",
-    detail: "Close any open drawer, modal, or clear keyboard focus",
+    detail: "Close any open drawer, modal, or clear keyboard focus / compare picks",
     scope: "Global",
   },
   {
@@ -116,8 +116,8 @@ function KeyCap({
       className={cn(
         "inline-flex min-w-[1.5rem] items-center justify-center rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none shadow-2xs",
         accent
-          ? "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/70 text-[var(--al-gold)]"
-          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]",
+          ? "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
+          : "border-slate-200 bg-white text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
       )}
     >
       {children}
@@ -231,7 +231,7 @@ export function KeyboardShortcutsModal({
   if (!isClient || !isOpen) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4">
       {/* Separate backdrop button with blur so the solid modal surface never uses backdrop-filter */}
       <button
         type="button"
@@ -247,10 +247,8 @@ export function KeyboardShortcutsModal({
         aria-modal="true"
         aria-labelledby="keyboard-shortcuts-title"
         data-testid="keyboard-shortcuts-modal"
-        className={cn(
-          "relative z-10 w-full max-w-2xl overflow-hidden rounded-2xl border border-[var(--al-outline)]",
-          "bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)]",
-        )}
+        className="relative z-10 w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e]"
+        style={{ opacity: 1, isolation: "isolate" }}
       >
         {/* Warm-gold editorial hairline */}
         <span
@@ -263,9 +261,9 @@ export function KeyboardShortcutsModal({
         />
 
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-[var(--al-outline)] px-5 py-4">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3.5 sm:px-5 sm:py-4 dark:border-slate-700 dark:bg-[#161e2e]">
           <div className="flex min-w-0 items-center gap-3">
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/70 text-[var(--al-gold)]">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]">
               <Keyboard className="size-4" aria-hidden />
             </span>
             <div className="min-w-0">
@@ -285,8 +283,8 @@ export function KeyboardShortcutsModal({
             onClick={() => setOpenState(false)}
             aria-label="Close keyboard shortcuts"
             className={cn(
-              "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[var(--al-outline)]",
-              "bg-[var(--al-surface)] text-[var(--al-on-surface-muted)] transition-colors duration-150",
+              "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700",
+              "bg-slate-50 text-[var(--al-on-surface-muted)] transition-colors duration-150 dark:bg-[#1e293b]",
               "hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
             )}
@@ -296,7 +294,7 @@ export function KeyboardShortcutsModal({
         </div>
 
         {/* 2-Column Institutional Shortcut Grid */}
-        <div className="max-h-[75vh] overflow-y-auto p-5">
+        <div className="max-h-[75vh] overflow-x-hidden overflow-y-auto bg-white p-4 sm:p-5 dark:bg-[#161e2e]">
           <div
             role="list"
             aria-label="Available keyboard shortcuts"
@@ -307,17 +305,17 @@ export function KeyboardShortcutsModal({
                 key={entry.id}
                 role="listitem"
                 className={cn(
-                  "flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] px-3.5 py-3",
+                  "flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]",
                   SHORTCUT_ENTRIES.length % 2 === 1 && entryIdx === SHORTCUT_ENTRIES.length - 1
                     ? "sm:col-span-2"
                     : "",
                 )}
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
                     {entry.scope}
                   </span>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex shrink-0 flex-wrap items-center gap-1">
                     {entry.keys.map((keyLabel, idx) => (
                       <React.Fragment key={keyLabel}>
                         {idx > 0 && entry.separator ? (
@@ -337,7 +335,7 @@ export function KeyboardShortcutsModal({
                   <div className="text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
                     {entry.title}
                   </div>
-                  <p className="mt-0.5 text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
+                  <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
                     {entry.detail}
                   </p>
                 </div>
@@ -347,7 +345,7 @@ export function KeyboardShortcutsModal({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface)] px-5 py-2.5 text-[11px] text-[var(--al-on-surface-muted)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-[11px] text-[var(--al-on-surface-muted)] sm:px-5 dark:border-slate-700 dark:bg-[#0f172a]">
           <span>Paused automatically while typing in inputs or forms.</span>
           <span className="inline-flex items-center gap-1.5 font-mono">
             <span>Press</span>

@@ -618,3 +618,351 @@ describe("TickerBoard Compare mode integration", () => {
     expect(await screen.findByTestId("ticker-compare-panel")).toBeInTheDocument();
   });
 });
+
+// ── 5. Head-to-Head Edge Summary Banner & Copy Compare Brief (Cycle 31A) ──────
+
+describe("TickerComparePanel Head-to-Head Edge Summary & Copy Compare Brief", () => {
+  it("renders compare-edge-summary above the grid for clear US/HKEX edge winners and split decisions", async () => {
+    const api = await import("@/lib/api");
+
+    const STRONG_TENCENT_CARDS: SignalCard[] = [
+      makeCard({
+        id: 2101,
+        ticker: "0700.HK",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.9,
+        key_catalyst: "WeChat Video Accounts monetization scaling faster than expected [SOURCE: HKEX 2026].",
+        key_risk: "Macro ad spend softness across mainland e-commerce [SOURCE: Filing].",
+      }),
+      makeCard({
+        id: 2102,
+        ticker: "0700.HK",
+        agent_id: 2,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.88,
+      }),
+      makeCard({
+        id: 2103,
+        ticker: "0700.HK",
+        agent_id: 3,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.86,
+      }),
+      makeCard({
+        id: 2104,
+        ticker: "0700.HK",
+        agent_id: 4,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.88,
+      }),
+    ];
+
+    const MODERATE_NVDA_CARDS: SignalCard[] = [
+      makeCard({
+        id: 1101,
+        ticker: "NVDA",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.8,
+      }),
+      makeCard({
+        id: 1102,
+        ticker: "NVDA",
+        agent_id: 2,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.78,
+      }),
+      makeCard({
+        id: 1103,
+        ticker: "NVDA",
+        agent_id: 3,
+        signal: "NEUTRAL",
+        conviction: 4,
+        confidence: 0.76,
+      }),
+      makeCard({
+        id: 1104,
+        ticker: "NVDA",
+        agent_id: 4,
+        signal: "BEARISH",
+        conviction: 4,
+        confidence: 0.78,
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: STRONG_TENCENT_CARDS,
+          total: STRONG_TENCENT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "MSFT") {
+        return {
+          items: MSFT_CARDS,
+          total: MSFT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    const { TickerComparePanel, summarizeHeadToHeadEdge } = await import(
+      "@/components/TickerComparePanel"
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const Wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>{children}</OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>
+    );
+
+    const { rerender } = render(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={MODERATE_NVDA_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    // Clear HKEX edge winner: 0700.HK (Tencent 騰訊) leads alignment & 88% evidence (conviction tied at 4.0/5)
+    const summaryBanner = await screen.findByTestId("compare-edge-summary");
+    const primaryCol = screen.getByTestId("compare-col-primary");
+    expect(
+      summaryBanner.compareDocumentPosition(primaryCol) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await waitFor(() => {
+      expect(summaryBanner).toHaveAttribute("data-winner", "0700.HK");
+    });
+    expect(summaryBanner).toHaveTextContent("Edge · 0700.HK");
+    expect(summaryBanner).toHaveTextContent(
+      "Stronger setup: 0700.HK (Tencent 騰訊) — higher desk alignment & 88% evidence backing",
+    );
+
+    // Split decision on US vs HKEX pair: NVDA leads conviction (4.3/5), 0700.HK leads desk alignment & evidence (88%)
+    rerender(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const splitHkBanner = screen.getByTestId("compare-edge-summary");
+      expect(splitHkBanner).toHaveAttribute("data-winner", "NONE");
+      expect(splitHkBanner).toHaveTextContent("Split Decision");
+      expect(splitHkBanner).toHaveTextContent(
+        /NVDA leads on conviction \(4\.3\/5\), 0700\.HK leads on desk alignment & evidence backing \(88%\)/i,
+      );
+    });
+
+    // Switch peer to MSFT while NVDA has stronger NVDA_CARDS (4.3/5 conv, 86% ev) vs MSFT (4.0/5 conv, 91% ev) -> Split Decision
+    rerender(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="MSFT"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const updatedBanner = screen.getByTestId("compare-edge-summary");
+      expect(updatedBanner).toHaveAttribute("data-winner", "NONE");
+      expect(updatedBanner).toHaveTextContent("Split Decision");
+      expect(updatedBanner).toHaveTextContent(/NVDA leads on/i);
+      expect(updatedBanner).toHaveTextContent(/MSFT leads on evidence backing \(91%\)/i);
+    });
+
+    // Pure helper edge cases: neither leg has cards -> null; identical metrics -> Evenly Matched
+    const emptyLeg = {
+      ticker: "NVDA",
+      subtitle: "NVIDIA",
+      cards: [],
+      leadCard: null,
+      posture: "NONE" as const,
+      avgConviction: null,
+      avgEvidenceScore: null,
+      bullishCount: 0,
+      bearishCount: 0,
+      neutralCount: 0,
+      specialistVotes: [],
+      leadHorizons: null,
+      topCatalyst: null,
+      invalidationRisk: null,
+    };
+    expect(
+      summarizeHeadToHeadEdge(emptyLeg, {
+        ...emptyLeg,
+        ticker: "0700.HK",
+        subtitle: "Tencent 騰訊",
+      }),
+    ).toBeNull();
+
+    const tiedPrimary = {
+      ...emptyLeg,
+      cards: [NVDA_CARDS[0]],
+      leadCard: NVDA_CARDS[0],
+      posture: "BULLISH" as const,
+      avgConviction: 4.0,
+      avgEvidenceScore: 85,
+      bullishCount: 3,
+      bearishCount: 1,
+      neutralCount: 0,
+    };
+    const tiedPeer = {
+      ...tiedPrimary,
+      ticker: "0700.HK",
+      subtitle: "Tencent 騰訊",
+    };
+    expect(summarizeHeadToHeadEdge(tiedPrimary, tiedPeer)).toEqual({
+      winnerTicker: null,
+      edgeTag: "Evenly Matched",
+      headline:
+        "Evenly matched — compare invalidation stops and position sizing on each Decision Desk",
+    });
+  });
+
+  it("copies a structured side-by-side Markdown comparison brief on click and flips to Brief copied", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: TENCENT_CARDS,
+      total: TENCENT_CARDS.length,
+      page: 1,
+      page_size: 20,
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      const { TickerComparePanel, buildCompareBriefMarkdown } = await import(
+        "@/components/TickerComparePanel"
+      );
+
+      renderWithProviders(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      // Wait for peer coverage and executive edge summary to settle
+      const edgeBanner = await screen.findByTestId("compare-edge-summary");
+      await waitFor(() => {
+        expect(edgeBanner).toHaveAttribute("data-winner", "NVDA");
+      });
+
+      const copyBtn = screen.getByTestId("compare-copy-brief-btn");
+      expect(copyBtn).toHaveClass("al-chip-btn");
+      expect(copyBtn).toHaveTextContent("Copy Compare Brief");
+
+      fireEvent.click(copyBtn);
+
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+
+      const copiedMarkdown = writeText.mock.calls[0][0] as string;
+      expect(copiedMarkdown).toContain("# MarketPulse Head-to-Head: NVDA vs 0700.HK");
+      expect(copiedMarkdown).toContain("**Edge · NVDA:**");
+      expect(copiedMarkdown).toContain("| Metric | NVDA | 0700.HK |");
+      expect(copiedMarkdown).toContain("| Posture | BULLISH | Mixed |");
+      expect(copiedMarkdown).toContain("| Mean Conviction | 4.3/5 | 3.0/5 |");
+      expect(copiedMarkdown).toContain("| Evidence Backing | 86% | 74% |");
+      expect(copiedMarkdown).toContain("| Desk Split | 3B · 0N · 1S | 1B · 2N · 1S |");
+      expect(copiedMarkdown).toContain(
+        "| Key Catalyst | Blackwell rack shipments accelerating into Q3. | WeChat mini-games and video ad monetization accelerating. |",
+      );
+      expect(copiedMarkdown).toContain(
+        "| Primary Risk | Export control tightening on flagship data-center GPUs. | Domestic gaming regulatory review cadence. |",
+      );
+      expect(copiedMarkdown).not.toContain("[SOURCE:");
+
+      // Button flips calmly to "Brief copied"
+      expect(await screen.findByTestId("compare-copy-brief-btn")).toHaveTextContent(
+        "Brief copied",
+      );
+
+      // Direct helper check: strips [SOURCE: ...], escapes pipes, and omits takeaway when edgeSummary is null
+      const sanitizedBrief = buildCompareBriefMarkdown(
+        {
+          ticker: "NVDA",
+          subtitle: "NVIDIA",
+          cards: [NVDA_CARDS[0]],
+          leadCard: NVDA_CARDS[0],
+          posture: "BULLISH",
+          avgConviction: 4.5,
+          avgEvidenceScore: 90,
+          bullishCount: 3,
+          bearishCount: 1,
+          neutralCount: 0,
+          specialistVotes: [],
+          leadHorizons: null,
+          topCatalyst: "CoWoS | Blackwell ramp [SOURCE: Reuters].",
+          invalidationRisk: "Export curbs [SOURCE: SEC 10-Q].",
+        },
+        {
+          ticker: "0700.HK",
+          subtitle: "Tencent 騰訊",
+          cards: [TENCENT_CARDS[0]],
+          leadCard: TENCENT_CARDS[0],
+          posture: "MIXED",
+          avgConviction: 3.0,
+          avgEvidenceScore: 74,
+          bullishCount: 1,
+          bearishCount: 1,
+          neutralCount: 2,
+          specialistVotes: [],
+          leadHorizons: null,
+          topCatalyst: "Video Accounts monetization [SOURCE: HKEX].",
+          invalidationRisk: "Regulatory review cadence [SOURCE: Bloomberg].",
+        },
+        null,
+      );
+      expect(sanitizedBrief).not.toContain("[SOURCE:");
+      expect(sanitizedBrief).toContain("CoWoS \\| Blackwell ramp.");
+      expect(sanitizedBrief).not.toContain("**Edge");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+  });
+});

@@ -1727,7 +1727,9 @@ export default function PerformancePage() {
               : horizon === "5"
                 ? "Short calls are scored on the close 5 trading days later."
                 : "Medium and long calls stay pending until that window closes."}{" "}
-            Compared with {market === "hk" ? "the Hang Seng" : "SPY"} for US names and the Hang Seng for Hong Kong names.
+            {market === "hk"
+              ? "Benchmarked against the Hang Seng Index (^HSI) for Hong Kong equities."
+              : "Benchmarked against SPY (S&P 500) for US equities."}{" "}
             A number is treated as meaningful only after {data.meaningful_min} scored calls. This is a track
             record, not financial advice.
           </p>

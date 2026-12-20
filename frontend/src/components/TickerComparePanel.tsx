@@ -2,11 +2,13 @@
 
 import Link from "next/link";
 import type { FormEvent } from "react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   ArrowLeftRight,
+  Check,
+  Copy,
   MessageSquareText,
   Minus,
   Scale,
@@ -22,6 +24,7 @@ import { sortAgents } from "@/lib/agent-catalog";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
 import { marketForTicker } from "@/lib/market-context";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   buildTickerTrustSummary,
   consensusLabel,
@@ -105,14 +108,14 @@ const POSTURE_VARIANT: Record<ConsensusSignal, PillVariant> = {
   NONE: "gray",
 };
 
-interface SpecialistVoteSlot {
+export interface SpecialistVoteSlot {
   key: string;
   label: string;
   signal: Signal | null;
   conviction: number | null;
 }
 
-interface ColumnMetrics {
+export interface ColumnMetrics {
   ticker: string;
   subtitle: string;
   cards: SignalCard[];
@@ -127,6 +130,12 @@ interface ColumnMetrics {
   leadHorizons: HorizonMap | null;
   topCatalyst: string | null;
   invalidationRisk: string | null;
+}
+
+export interface HeadToHeadEdgeSummary {
+  winnerTicker: string | null;
+  headline: string;
+  edgeTag: string;
 }
 
 function normalizeTicker(value: string): string {
@@ -435,6 +444,253 @@ function buildRelativeEdge(
     badge: "Even match",
     summary: `${primary.ticker} and ${peer.ticker} are evenly matched (${tiedMetrics.join(", ")}).`,
   };
+}
+
+type EdgePillar = "alignment" | "conviction" | "evidence";
+
+function formatLegLabel(leg: ColumnMetrics): string {
+  const sub = leg.subtitle.trim();
+  if (
+    sub &&
+    sub !== "US Equity" &&
+    sub !== "HKEX Equity" &&
+    sub.toUpperCase() !== leg.ticker.toUpperCase()
+  ) {
+    return `${leg.ticker} (${sub})`;
+  }
+  return leg.ticker;
+}
+
+function compareDeskAlignment(a: ColumnMetrics, b: ColumnMetrics): number {
+  const aBullConsensus = a.posture === "BULLISH" ? 1 : 0;
+  const bBullConsensus = b.posture === "BULLISH" ? 1 : 0;
+  if (aBullConsensus !== bBullConsensus) return aBullConsensus - bBullConsensus;
+
+  if (a.bullishCount !== b.bullishCount) return a.bullishCount - b.bullishCount;
+
+  const aNet = a.bullishCount - a.bearishCount;
+  const bNet = b.bullishCount - b.bearishCount;
+  if (aNet !== bNet) return aNet - bNet;
+
+  return 0;
+}
+
+function formatSummaryList(items: string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  if (items.length === 2) return `${items[0]} & ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")} & ${items[items.length - 1]}`;
+}
+
+function formatWinnerReasonList(
+  winner: ColumnMetrics,
+  loser: ColumnMetrics,
+  pillars: EdgePillar[],
+): string {
+  if (pillars.length === 1) {
+    const only = pillars[0];
+    if (only === "alignment") {
+      if (winner.bullishCount !== loser.bullishCount) {
+        return `higher desk alignment (${winner.bullishCount} vs ${loser.bullishCount} bullish desks)`;
+      }
+      return `cleaner desk alignment (${winner.bullishCount}B · ${winner.bearishCount}S vs ${loser.bullishCount}B · ${loser.bearishCount}S)`;
+    }
+    if (only === "conviction" && winner.avgConviction != null) {
+      return loser.avgConviction != null
+        ? `higher conviction (${winner.avgConviction.toFixed(1)}/5 vs ${loser.avgConviction.toFixed(1)}/5)`
+        : `higher conviction (${winner.avgConviction.toFixed(1)}/5)`;
+    }
+    if (only === "evidence" && winner.avgEvidenceScore != null) {
+      return loser.avgEvidenceScore != null
+        ? `${winner.avgEvidenceScore}% evidence backing (vs ${loser.avgEvidenceScore}%)`
+        : `${winner.avgEvidenceScore}% evidence backing`;
+    }
+  }
+
+  const phrases: string[] = [];
+  if (pillars.includes("alignment")) {
+    phrases.push("higher desk alignment");
+  }
+  if (pillars.includes("conviction") && winner.avgConviction != null) {
+    phrases.push(`${winner.avgConviction.toFixed(1)}/5 conviction`);
+  }
+  if (pillars.includes("evidence") && winner.avgEvidenceScore != null) {
+    phrases.push(`${winner.avgEvidenceScore}% evidence backing`);
+  }
+  return formatSummaryList(phrases);
+}
+
+function formatSplitReasonList(leg: ColumnMetrics, pillars: EdgePillar[]): string {
+  const phrases: string[] = [];
+  if (pillars.includes("alignment")) {
+    phrases.push("desk alignment");
+  }
+  if (pillars.includes("conviction") && leg.avgConviction != null) {
+    phrases.push(`conviction (${leg.avgConviction.toFixed(1)}/5)`);
+  }
+  if (pillars.includes("evidence") && leg.avgEvidenceScore != null) {
+    phrases.push(`evidence backing (${leg.avgEvidenceScore}%)`);
+  }
+  return formatSummaryList(phrases);
+}
+
+/**
+ * Compute a deterministic executive decision summary comparing Primary vs Peer.
+ * Returns null only when neither leg has active specialist cards.
+ */
+export function summarizeHeadToHeadEdge(
+  primary: ColumnMetrics,
+  peer: ColumnMetrics,
+): HeadToHeadEdgeSummary | null {
+  const primaryHasCards = primary.cards.length > 0;
+  const peerHasCards = peer.cards.length > 0;
+
+  if (!primaryHasCards && !peerHasCards) {
+    return null;
+  }
+
+  if (primaryHasCards && !peerHasCards) {
+    return {
+      winnerTicker: null,
+      edgeTag: "Awaiting Peer",
+      headline: `Only ${formatLegLabel(primary)} has live desk coverage — run the board on ${peer.ticker} to compare head-to-head`,
+    };
+  }
+
+  if (!primaryHasCards && peerHasCards) {
+    return {
+      winnerTicker: null,
+      edgeTag: "Awaiting Primary",
+      headline: `Only ${formatLegLabel(peer)} has live desk coverage — run the board on ${primary.ticker} to compare head-to-head`,
+    };
+  }
+
+  const primaryWins: EdgePillar[] = [];
+  const peerWins: EdgePillar[] = [];
+
+  const alignmentDelta = compareDeskAlignment(primary, peer);
+  if (alignmentDelta > 0) {
+    primaryWins.push("alignment");
+  } else if (alignmentDelta < 0) {
+    peerWins.push("alignment");
+  }
+
+  if (primary.avgConviction != null && peer.avgConviction != null) {
+    if (primary.avgConviction - peer.avgConviction >= 0.05) {
+      primaryWins.push("conviction");
+    } else if (peer.avgConviction - primary.avgConviction >= 0.05) {
+      peerWins.push("conviction");
+    }
+  }
+
+  if (primary.avgEvidenceScore != null && peer.avgEvidenceScore != null) {
+    if (primary.avgEvidenceScore > peer.avgEvidenceScore) {
+      primaryWins.push("evidence");
+    } else if (peer.avgEvidenceScore > primary.avgEvidenceScore) {
+      peerWins.push("evidence");
+    }
+  }
+
+  if (primaryWins.length > 0 && peerWins.length === 0) {
+    return {
+      winnerTicker: primary.ticker,
+      edgeTag: `Edge · ${primary.ticker}`,
+      headline: `Stronger setup: ${formatLegLabel(primary)} — ${formatWinnerReasonList(primary, peer, primaryWins)}`,
+    };
+  }
+
+  if (peerWins.length > 0 && primaryWins.length === 0) {
+    return {
+      winnerTicker: peer.ticker,
+      edgeTag: `Edge · ${peer.ticker}`,
+      headline: `Stronger setup: ${formatLegLabel(peer)} — ${formatWinnerReasonList(peer, primary, peerWins)}`,
+    };
+  }
+
+  if (primaryWins.length > 0 && peerWins.length > 0) {
+    return {
+      winnerTicker: null,
+      edgeTag: "Split Decision",
+      headline: `Split decision — ${primary.ticker} leads on ${formatSplitReasonList(primary, primaryWins)}, ${peer.ticker} leads on ${formatSplitReasonList(peer, peerWins)}`,
+    };
+  }
+
+  return {
+    winnerTicker: null,
+    edgeTag: "Evenly Matched",
+    headline:
+      "Evenly matched — compare invalidation stops and position sizing on each Decision Desk",
+  };
+}
+
+function cleanBriefTableCell(
+  value: string | null | undefined,
+  fallback = "—",
+): string {
+  const stripped = stripCitationTags(value);
+  if (!stripped) return fallback;
+  const collapsed = stripped.replace(/\s+/g, " ").trim();
+  if (!collapsed) return fallback;
+  return collapsed.replaceAll("|", "\\|");
+}
+
+function formatBriefPosture(leg: ColumnMetrics): string {
+  if (leg.cards.length === 0 || leg.posture === "NONE") return "No coverage";
+  if (leg.posture === "MIXED") return "Mixed";
+  return leg.posture;
+}
+
+function formatBriefDeskSplit(leg: ColumnMetrics): string {
+  if (leg.cards.length === 0) return "—";
+  return `${leg.bullishCount}B · ${leg.neutralCount}N · ${leg.bearishCount}S`;
+}
+
+/**
+ * Build a crisp, zero-prose Markdown side-by-side comparison brief for clipboard sharing.
+ */
+export function buildCompareBriefMarkdown(
+  primary: ColumnMetrics,
+  peer: ColumnMetrics,
+  edgeSummary?: HeadToHeadEdgeSummary | null,
+): string {
+  const resolvedEdge =
+    edgeSummary === undefined
+      ? summarizeHeadToHeadEdge(primary, peer)
+      : edgeSummary;
+  const primaryCol = cleanBriefTableCell(primary.ticker, "PRIMARY");
+  const peerCol = cleanBriefTableCell(peer.ticker, "PEER");
+
+  const lines: string[] = [
+    `# MarketPulse Head-to-Head: ${primaryCol} vs ${peerCol}`,
+  ];
+
+  if (resolvedEdge) {
+    lines.push("");
+    lines.push(`**${resolvedEdge.edgeTag}:** ${resolvedEdge.headline}`);
+  }
+
+  lines.push("");
+  lines.push(`| Metric | ${primaryCol} | ${peerCol} |`);
+  lines.push("| --- | --- | --- |");
+  lines.push(
+    `| Posture | ${formatBriefPosture(primary)} | ${formatBriefPosture(peer)} |`,
+  );
+  lines.push(
+    `| Mean Conviction | ${primary.avgConviction != null ? `${primary.avgConviction.toFixed(1)}/5` : "—"} | ${peer.avgConviction != null ? `${peer.avgConviction.toFixed(1)}/5` : "—"} |`,
+  );
+  lines.push(
+    `| Evidence Backing | ${primary.avgEvidenceScore != null ? `${primary.avgEvidenceScore}%` : "—"} | ${peer.avgEvidenceScore != null ? `${peer.avgEvidenceScore}%` : "—"} |`,
+  );
+  lines.push(
+    `| Desk Split | ${formatBriefDeskSplit(primary)} | ${formatBriefDeskSplit(peer)} |`,
+  );
+  lines.push(
+    `| Key Catalyst | ${cleanBriefTableCell(primary.topCatalyst)} | ${cleanBriefTableCell(peer.topCatalyst)} |`,
+  );
+  lines.push(
+    `| Primary Risk | ${cleanBriefTableCell(primary.invalidationRisk)} | ${cleanBriefTableCell(peer.invalidationRisk)} |`,
+  );
+
+  return lines.join("\n");
 }
 
 function PostureIcon({
@@ -905,6 +1161,44 @@ export function TickerComparePanel({
     return buildRelativeEdge(primaryMetrics, peerMetrics);
   }, [peerSignalsQuery.isLoading, primaryMetrics, peerMetrics]);
 
+  const edgeSummary = useMemo(() => {
+    if (peerSignalsQuery.isLoading) return null;
+    return summarizeHeadToHeadEdge(primaryMetrics, peerMetrics);
+  }, [peerSignalsQuery.isLoading, primaryMetrics, peerMetrics]);
+
+  const pairKey = `${normalizedPrimary}:${peerTicker}`;
+  const [copiedPairKey, setCopiedPairKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
+  const briefCopied = copiedPairKey === pairKey;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  async function handleCopyBrief() {
+    const markdown = buildCompareBriefMarkdown(
+      primaryMetrics,
+      peerMetrics,
+      edgeSummary,
+    );
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !isMountedRef.current) return;
+    setCopiedPairKey(pairKey);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      setCopiedPairKey(null);
+      copyTimerRef.current = null;
+    }, 2000);
+  }
+
   return (
     <section
       aria-label={`Head-to-head comparison: ${normalizedPrimary} vs ${peerTicker}`}
@@ -940,7 +1234,40 @@ export function TickerComparePanel({
           </h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="compare-copy-brief-btn"
+            onClick={handleCopyBrief}
+            disabled={
+              peerSignalsQuery.isLoading ||
+              (primaryMetrics.cards.length === 0 && peerMetrics.cards.length === 0)
+            }
+            title={`Copy ${normalizedPrimary} vs ${peerTicker} comparison brief as Markdown`}
+            className="al-chip-btn max-w-full disabled:cursor-not-allowed disabled:opacity-50"
+            style={
+              briefCopied
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                  }
+                : undefined
+            }
+          >
+            {briefCopied ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden />
+                <span>Brief copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3.5 shrink-0" aria-hidden />
+                <span>Copy Compare Brief</span>
+              </>
+            )}
+          </button>
           <Button
             type="button"
             variant="outline"
@@ -1018,6 +1345,39 @@ export function TickerComparePanel({
           </Button>
         </form>
       </div>
+
+      {/* Deterministic Head-to-Head Edge Summary Banner */}
+      {edgeSummary ? (
+        <div
+          data-testid="compare-edge-summary"
+          data-winner={edgeSummary.winnerTicker ?? "NONE"}
+          aria-label="Head-to-head edge summary"
+          className="relative flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-xl border bg-[var(--al-surface-elevated)]/90 py-2.5 pl-4 pr-3.5 sm:flex-row sm:items-center sm:gap-3"
+          style={{
+            borderColor:
+              "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
+          }}
+        >
+          <span
+            aria-hidden
+            className="absolute inset-y-0 left-0 w-[2.5px]"
+            style={{
+              background:
+                "linear-gradient(180deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+            }}
+          />
+          <Pill
+            variant={edgeSummary.winnerTicker ? "gold" : "gray"}
+            className="normal-case shrink-0 self-start sm:self-auto"
+          >
+            <Sparkles className="size-3 shrink-0" aria-hidden />
+            {edgeSummary.edgeTag}
+          </Pill>
+          <p className="min-w-0 flex-1 break-words text-xs font-medium leading-5 text-[var(--al-on-surface)]">
+            {edgeSummary.headline}
+          </p>
+        </div>
+      ) : null}
 
       {/* 2-Column Side-by-Side Comparison Grid */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

@@ -676,4 +676,38 @@ describe("PerformancePage interactive cross-filtering & per-ticker attribution",
       await within(screen.getByTestId("scored-calls-section")).findByText("8 total"),
     ).toBeInTheDocument();
   });
+
+  it("renders clean market-specific benchmark copy in US and HKEX modes without duplicated phrasing", async () => {
+    mockedFetchPerformance.mockResolvedValue(buildReport());
+
+    // 1. US mode (default)
+    renderPage();
+
+    const usHeading = await screen.findByRole("heading", { name: "Performance" });
+    const usHeader = usHeading.closest("header");
+    expect(usHeader).not.toBeNull();
+    expect(usHeader!).toHaveTextContent("Benchmarked against SPY (S&P 500) for US equities.");
+    expect(usHeader!).not.toHaveTextContent(
+      "Benchmarked against the Hang Seng Index (^HSI) for Hong Kong equities.",
+    );
+    expect(usHeader!).not.toHaveTextContent(/Hang Seng for US names/i);
+
+    // 2. HKEX mode
+    cleanup();
+    localStorage.setItem("marketpulse-market", "hk");
+    mockedFetchPerformance.mockResolvedValue(
+      buildReport({
+        by_market: [{ key: "hk", n: 3, correct: 2, hit_rate: 2 / 3 }],
+      }),
+    );
+
+    renderPage();
+
+    const hkIntro = await screen.findByText(
+      /Benchmarked against the Hang Seng Index \(\^HSI\) for Hong Kong equities\./,
+    );
+    expect(hkIntro).toBeInTheDocument();
+    expect(hkIntro).not.toHaveTextContent("Benchmarked against SPY (S&P 500) for US equities.");
+    expect(hkIntro).not.toHaveTextContent(/Hang Seng for US names/i);
+  });
 });

@@ -1,6 +1,6 @@
 # MarketPulse
 
-> Multi-agent financial intelligence, hybrid RAG, and point-in-time LLM evaluation platform supporting US and Hong Kong equities.
+> Multi-agent US & HKEX institutional equity research, hybrid RAG, risk-disciplined trade planning, and zero-lookahead LLM evaluation platform.
 
 [![CI](https://github.com/charliewwww/Financial_analysis_fyp/actions/workflows/ci.yml/badge.svg)](https://github.com/charliewwww/Financial_analysis_fyp/actions/workflows/ci.yml)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
@@ -9,83 +9,96 @@
 ![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/Orchestration-LangGraph-1C3C3C)
 ![ChromaDB](https://img.shields.io/badge/RAG-ChromaDB-FF6F00)
-![Tests](https://img.shields.io/badge/Tests-Python%20%2B%20Vitest%20%2B%20Next.js%20Build-2EA043)
+![Tests](https://img.shields.io/badge/Tests-90%20Core%20%7C%20298%20API%20%7C%20450%2B%20UI-2EA043)
 
-MarketPulse orchestrates four independent specialist LLM analysts (**Value**, **Momentum**, **Risk**, and **Supply Chain**) with **Multi-Hop Agentic Hybrid RAG (BM25+ & Dense RRF)**, **hierarchical PageIndex filing navigation**, **zero-lookahead Episodic & Semantic Agent Memory**, **verified citation grounding**, numerical/structural anti-hallucination validation, multi-horizon structured calls (**Short 5d / Medium 1–3m / Long 6–12m**), and an automated point-in-time evaluation engine that separates active directional hit rates from holds and abstentions.
+MarketPulse turns raw US and Hong Kong market data, SEC/HKEX filings, macro releases, and bilingual news into a **60-second cross-market commute brief**, a **two-stage institutional decision desk** (4-desk specialist consensus + structured initiation dossiers), **HKEX board-lot & overnight heat risk sizing**, and a **zero-lookahead 5-day track record**—running at **`$0.00/board`** on local **Ollama** or via BYO cloud keys.
 
 *Disclaimer: MarketPulse is an engineering and research platform — model outputs are not financial advice.*
 
 ---
 
-## Key Engineering Highlights
+## Next-Gen Capabilities at a Glance
 
-- **Multi-Horizon Structured Calls & Weighted House Verdict**
-  - Each specialist analyst emits validated Pydantic JSON across **Short (5 trading days)**, **Medium (1–3 months)**, and **Long (6–12 months)** horizons with explicit `BUY / HOLD / AVOID / NO_EDGE` stances, conviction, catalysts, and invalidation triggers.
-  - A Chief Strategist aggregates independent specialist cards into a **House Verdict**, weighting analysts by historical track record and discounting stale or warning-flagged cards.
-- **Server-Side Parallel Batch Engine**
-  - Decouples I/O fetching from LLM inference: only model calls acquire concurrency slots (default pool of **24** slots for DeepSeek, **512** worker threads for price/news fetching), allowing full watchlist scans (`Scan all`) to run server-side without browser polling loops or queue timeouts.
-  - Hardened with **SQLite WAL mode + 30s busy timeout** (and PostgreSQL async support in production), live **SSE progress docking** grouped by ticker, and a **disk-cached company logo service** with 7-day negative caching.
-- **Agentic Hybrid RAG, PageIndex & Zero-Lookahead Agent Memory**
-  - **Hybrid BM25+ & Dense Vector RRF** (`vectordb/hybrid_retriever.py`) fuses exact ticker/CJK bigram lexical search (`0700.HK`, `騰訊`, `DGS10`) with dense semantic retrieval, canonical URL/title deduplication, recency decay, and strict `published <= as_of_date` filtering (**100% Recall@3 / 0.935 MRR** across 18 multi-regime queries vs 83.3% / 0.844 Dense-Only).
-  - **Hierarchical PageIndex** (`vectordb/page_index.py`) parses SEC 10-K/10-Q & HKEX filings into navigable section/page trees with exact section breadcrumbs and verbatim page quotes (**5/5 Top-1 exact page accuracy**).
-  - **Multi-Tier Agent Memory** (`vectordb/memory_store.py`) persists episodic thesis/outcome history and durable semantic facts with strict zero-lookahead isolation (`created_at <= as_of_date` and masking of unsettled outcomes before BM25+ ranking; **6/6 adversarial PIT probes passing**).
-  - **Verified Citation Grounder & Anti-Hallucination Guardrails** (`utils/citation_grounder.py`, `utils/numerical_validator.py`, `utils/output_quality.py`) verify inline `[1]` and `[SOURCE: ...]` citations across filings, web news, market data, FRED macro, and memory, catch repetition loops/horizon copy-paste/invalidation contradictions, and separate spot prices from technical levels (`SMA20/50/200`, `52W`, `RSI(14)`, `forward P/E`).
-- **Streamlined 5-Hub Research Workspace & Interactive Provenance UI**
-  - Consolidated navigation into **5 clear hubs** (**Desk · Research · Performance · Analysts · System**) with contextual sub-navigation bars, a global **`⌘K` Command Palette**, side-by-side **Specialist Debate Matrix**, and a slide-over **Evidence & PageIndex Citation Drawer** highlighting exact filing section paths, page badges, and quotes.
-- **White-Box Observability & Honest Directional Track Record (`/performance`, `/accuracy`, `/observability`)**
-  - Separates **Active Directional Hit Rate** (`BUY`/`SELL`/`BULLISH`/`BEARISH`) and **Coverage %** from range-bound holds (`HOLD`/`NEUTRAL`) and explicit abstentions (`NO_EDGE`), using exact 5-trading-day closes, volatility-adjusted neutral bands, Wilson 95% confidence intervals, Brier calibration, naive baselines (`SPY` & `^HSI`), and deterministic Chief Strategist calibration lessons.
-- **Local-First & Multi-Provider Inference**
-  - Supports local **Ollama** models, **DeepSeek**, **Gemini** (OpenAI-compatible endpoint), and **OpenRouter** with a `DISABLE_DEEPSEEK=1` spend kill-switch and zero-cost `dry_run: true` batch testing.
+| Pillar | Routes / Components | Shipped Capabilities |
+| --- | --- | --- |
+| **60-Second Cross-Market Commute Brief** | `/` | Live HKT/US market session badges, `US + HKEX` triage buckets (`Action / Review`, `Watch Levels`, `Safe to Ignore`), `30s` Instant Brief Blitz Mode (`←`/`→`, `R` cross-page review sync), and 1-click `Copy 60s Brief`. |
+| **Two-Stage Institutional Decision Desk** | `/tickers`, `/signals/[id]` | **Stage 1:** 4-Desk Consensus (`Supply Chain`, `Value`, `Momentum`, `Risk`) + Chief Strategist House Verdict, 6-Angle Factor Matrix with Cross-Desk Tension Spotlight & 1-click Co-Pilot debate, Head-to-Head Compare Cockpit with Edge Summary & Markdown export, bilingual HKEX identity (`0700.HK · Tencent 騰訊`).<br>**Stage 2:** Institutional Initiation Dossier with Bull/Base/Bear Scenario Matrix, zero-paragraph-wall tear-sheet tables, Zero-Lookahead Audit Proof receipt, `Copy Exec Memo`, and 1-page Print/PDF Tear-Sheet. |
+| **HKEX & US Risk Discipline** | `TradeDisciplinePlanner`, `/list`, `AppNav` | Official HKEX board-lot sizing (`100 / 200 / 400 / 500 sh/lot`) with 1-click pullback/risk/capital recovery chips, **Sleep-Well 5% Overnight Heat Budget** (`0.5% / 1% / 2%` risk-per-trade), 2-row Quick-Compare Floating Bar, **1-Click Entry/Stop/Target Level Alerts** synced to a portaled Nav Alert Bell & Mobile Nav drawer, bilingual `Cmd+K` (`騰訊 vs 阿里` → `0700.HK vs 9988.HK`), and `J / K / I / R / Esc / ?` keyboard triage. |
+| **Zero-Cost Ollama, Hybrid RAG & Audit** | `/settings`, `/spend`, `/observability`, `/performance` | Live `GET /api/v1/llm/local-models` Ollama auto-probe (`qwen3.5:9b`, `$0.00/board`) + BYO Gemini/OpenRouter/DeepSeek keys, Hybrid BM25+ / PageIndex / Vector RAG with zero-lookahead Agent Memory, Pipeline Bottleneck Diagnosis, and Zero-Lookahead 5-Day Track Record with CSV/JSON audit export + Paper Capital Lens (`1.00× / $10k / $25k / HK$100k / HK$250k`). |
 
 ---
 
-## Architecture
+## Deep Dive: Production Engineering Highlights
+
+### 1. One-Click Insight & 60-Second US + HKEX Commute Brief (`/`)
+- **Cross-Market Session Awareness:** Live HKT and US session status badges frame pre-market, intraday, and after-hours setups across US and Hong Kong equities in one view.
+- **Actionable Triage Buckets:** Automatically partitions coverage into `Action / Review`, `Watch Levels`, and `Safe to Ignore` so high-conviction catalysts surface immediately without scrolling through noise.
+- **`30s` Instant Brief Blitz Mode:** Rapidly step through setups (`←`/`→`), mark tickers reviewed (`R`) with state synced across every page (`/`, `/list`, `/tickers`), and export a clean summary via `Copy 60s Brief`.
+
+### 2. Two-Stage Institutional Decision Desk (`/tickers`)
+- **Stage 1 — 4-Desk Consensus & Debate:**
+  - Four specialist analysts (**Supply Chain**, **Value**, **Momentum**, **Risk**) emit validated Pydantic JSON across **Short (5 trading days)**, **Medium (1–3 months)**, and **Long (6–12 months)** horizons with explicit `BUY / HOLD / AVOID / NO_EDGE` stances, conviction, catalysts, and invalidation triggers.
+  - A **Chief Strategist** aggregates cards into a track-record-weighted **House Verdict**, discounting stale or warning-flagged cards.
+  - Includes a **6-Angle Institutional Factor Matrix** featuring a **Cross-Desk Tension Spotlight** + 1-click **Evidence Co-Pilot** debate, a **Head-to-Head Compare Cockpit** with Edge Summary & Markdown export, and bilingual HKEX identity (`0700.HK · Tencent 騰訊`).
+- **Stage 2 — Institutional Initiation Dossier:**
+  - Synthesizes Stage 1 cards into a scannable **Bull / Base / Bear Scenario Matrix** and zero-paragraph-wall tear-sheet tables.
+  - Embeds a **Zero-Lookahead Audit Proof** receipt, 1-click **`Copy Exec Memo`**, and print-ready **1-Page PDF Tear-Sheet**.
+
+### 3. Authentic HKEX & US Risk Discipline (`TradeDisciplinePlanner`, `/list`, `AppNav`)
+- **HKEX Board-Lot Precision:** Computes exact share counts and capital outlay across official HKEX board lots (`100 / 200 / 400 / 500 sh/lot`), complete with 1-click pullback, risk-budget, and capital recovery chips when a single lot exceeds initial risk parameters.
+- **Sleep-Well 5% Overnight Heat Budget:** Tracks aggregate open risk across the watchlist at `0.5% / 1% / 2%` risk-per-trade presets so overnight gap exposure stays bounded.
+- **1-Click Level Alerts & Watchlist Power Tools:** Arm **Entry / Stop / Target Level Alerts** in one click, synced live to a portaled **Nav Alert Bell** and Mobile Nav drawer; compare setups via the **2-Row Quick-Compare Floating Bar**.
+- **Keyboard & Bilingual Speed:** Global `Cmd+K` Command Palette translates bilingual queries (`騰訊 vs 阿里` → `0700.HK vs 9988.HK`), paired with `J / K / I / R / Esc / ?` shortcuts across triage views.
+
+### 4. Local-First Ollama Auto-Probe, Hybrid RAG & White-Box Observability
+- **Zero-Cost Local Inference (`/settings`, `/spend`):** Live `GET /api/v1/llm/local-models` probes running **Ollama** instances (e.g. `qwen3.5:9b` at **`$0.00/board`**) alongside BYO **Gemini**, **OpenRouter**, and **DeepSeek** keys, protected by a `DISABLE_DEEPSEEK=1` spend kill-switch and zero-cost `dry_run: true` batch runs.
+- **Agentic Hybrid RAG, PageIndex & Zero-Lookahead Memory:**
+  - **Hybrid BM25+ & Dense Vector RRF** (`vectordb/hybrid_retriever.py`) combines exact ticker/CJK bigram lexical search (`0700.HK`, `騰訊`, `DGS10`) with dense retrieval, canonical deduplication, recency decay, and strict `published <= as_of_date` filtering (**100% Recall@3 / 0.935 MRR** across 18 multi-regime queries vs. 83.3% / 0.844 Dense-Only).
+  - **Hierarchical PageIndex** (`vectordb/page_index.py`) parses SEC 10-K/10-Q & HKEX filings into navigable section trees with exact section breadcrumbs and verbatim page quotes (**5/5 Top-1 exact page accuracy**).
+  - **Multi-Tier Agent Memory** (`vectordb/memory_store.py`) persists episodic thesis outcomes and durable facts with strict PIT masking (`created_at <= as_of_date`, **6/6 adversarial PIT probes passing**).
+  - **Verified Citation Grounder & Anti-Hallucination Guardrails** (`utils/citation_grounder.py`, `utils/numerical_validator.py`, `utils/output_quality.py`) verify inline `[1]` / `[SOURCE: ...]` citations, block repetition/contradiction failures, and isolate spot prices from technical levels (`SMA20/50/200`, `52W`, `RSI(14)`, `forward P/E`).
+- **Observability & Zero-Lookahead 5-Day Track Record (`/observability`, `/performance`):**
+  - **Pipeline Bottleneck Diagnosis:** Per-stage latency, model-slot wait time, retrieval precision, and CSV telemetry exports.
+  - **Honest Track Record & Paper Capital Lens:** Separates **Active Directional Hit Rate** (`BUY`/`SELL`) and **Coverage %** from `HOLD`/`NO_EDGE`, graded on exact 5-trading-day closes against `SPY` & `^HSI` with Wilson 95% CIs, Brier calibration, **CSV/JSON audit export**, and **Paper Capital Lens** (`1.00× / $10k / $25k / HK$100k / HK$250k`).
+- **Server-Side Parallel Batch Engine:** Decouples I/O fetching (**512** worker threads) from LLM concurrency slots (**24** default slots), backed by **SQLite WAL + 30s busy timeout** (or async PostgreSQL in production), live **SSE progress docking**, and a disk-cached company logo service (7-day negative caching).
+
+---
+
+## System Architecture
 
 ```mermaid
 flowchart LR
-    UI["Next.js 16 Frontend<br/>Watchlist · Signals · /performance · /observability"] <--> API["FastAPI 0.115 Async API<br/>OAuth / Cloudflare Access · SSE Progress"]
+    UI["Next.js 16 Workspace<br/>/ Brief · /tickers Desk · /list Risk<br/>/performance · /observability · /settings"] <--> API["FastAPI 0.115 Async API<br/>OAuth / Cloudflare Access · SSE · Local Ollama Probe"]
 
-    API --> BATCH["Server-Side Batch Engine<br/>512 I/O Threads · Model-Slot Pool (24)"]
-    BATCH --> FETCH["Live Data Connectors<br/>Yahoo Finance · RSS · Google News (US/HK)<br/>SEC EDGAR · FRED Macro"]
-    FETCH --> CHROMA["ChromaDB Vector Store<br/>Ticker-Scoped Hybrid Retrieval"]
+    API --> BATCH["Server-Side Batch Engine<br/>512 I/O Threads · 24 LLM Slots"]
+    BATCH --> FETCH["Live Data Connectors<br/>Yahoo Finance · US/HK News & RSS<br/>SEC EDGAR · FRED Macro"]
+    FETCH --> RAG["Hybrid RAG & PIT Memory<br/>BM25+ & ChromaDB RRF · PageIndex · Agent Memory"]
 
-    CHROMA --> GRAPH["LangGraph Analyst Pipeline<br/>Value · Momentum · Risk · Supply Chain"]
-    GRAPH --> GUARD["Validation Gate<br/>Numerical Cross-Check (>5%) + LLM-as-Judge"]
-    GUARD --> HOUSE["Chief Strategist<br/>3-Horizon Calls (S/M/L) + House Verdict"]
+    RAG --> GRAPH["LangGraph 4-Desk Pipeline<br/>Supply Chain · Value · Momentum · Risk"]
+    GRAPH --> GUARD["Verification Gate<br/>Citation Grounder · Numerical Check · Quality Gate"]
+    GUARD --> DESK["Two-Stage Decision Engine<br/>Stage 1: House Verdict · Stage 2: Initiation Dossier"]
 
-    HOUSE --> DB[("PostgreSQL / SQLite (WAL)<br/>Signals · Predictions · Stage Metrics")]
-    DB --> EVAL["Point-in-Time Resolver & Backtester<br/>US (SPY) & HK (^HSI) · Baselines · Brier"]
+    DESK --> DB[("PostgreSQL / SQLite (WAL)<br/>Signals · Dossiers · Predictions · Stage Metrics")]
+    DB --> EVAL["Zero-Lookahead 5-Day Evaluator<br/>US (SPY) & HK (^HSI) · Wilson CI · Brier · Paper Lens"]
 ```
 
 ### Tech Stack
 
 | Layer | Technologies |
 | --- | --- |
-| **Frontend** | Next.js 16 (App Router), React, TypeScript, TanStack Query v5, Tailwind CSS, Vitest |
-| **Backend** | FastAPI 0.115, Pydantic v2, SQLAlchemy Core 2.0 (async), APScheduler, SSE |
-| **AI / Orchestration** | LangGraph, ChromaDB (RAG), Ollama (local) / DeepSeek / OpenRouter |
+| **Frontend** | Next.js 16 (App Router), React 19, TypeScript (strict), TanStack Query v5, Tailwind CSS v4, Recharts, Vitest |
+| **Backend** | FastAPI 0.115, Pydantic v2, SQLAlchemy Core 2.0 (async), APScheduler, Server-Sent Events (SSE) |
+| **AI / Orchestration** | LangGraph, ChromaDB, Hybrid BM25+ RRF, Hierarchical PageIndex, Ollama (local auto-probe) / Gemini / OpenRouter / DeepSeek |
 | **Data & Benchmarks** | Yahoo Finance (`yfinance`), Google News (`en-US`, `en-HK`, `zh-HK`), RSS, SEC EDGAR, FRED |
 | **Storage & Security** | PostgreSQL (prod) / SQLite WAL (local), Google OAuth (HttpOnly cookies) / Cloudflare Access, row-level multi-tenancy |
 
 ---
 
-## Point-in-Time Multi-LLM Benchmark
+## Empirical Point-in-Time Benchmarks
 
-To avoid leaking future information during model evaluation, `evals/run_backtest.py` freezes price/technical history to each cutoff date, filters vector-store news strictly to `published <= cutoff`, excludes non-reconstructable live feeds (SEC/FRED), and never writes to the live database.
+To eliminate lookahead bias, `evals/run_backtest.py` freezes price/technical history to each cutoff date, strictly filters retrieved documents to `published <= cutoff`, excludes non-reconstructable live feeds, and never mutates the live database.
 
-### 27-Run No-Lookahead Matrix (`NVDA`, `TSLA`, `LLY` × 3 Cutoffs — `2026-07-09`)
-
-| Model | Runs | Directional Accuracy (7d) | Avg Reasoning Depth (1–5) | Avg Latency | Avg Tokens / Run | Avg Cost / Run |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **DeepSeek V4 Pro** | 8 | 28.6% (2/7) | 4.00 | 238.4 s | 22,793 | `$0.01255` |
-| **DeepSeek V4 Flash** | 9 | 22.2% (2/9) | 4.00 | 75.7 s | 18,914 | `$0.00324` |
-| **Gemma 4 31B** *(OpenRouter)* | 9 | 37.5% (3/8) | 3.33 | 144.1 s | 17,071 | `$0.00278` |
-
-> **Honest Interpretation:** Against a ~33% three-class random baseline (`BULLISH / BEARISH / NEUTRAL`), 7–9 graded runs per model is **statistically underpowered with no detectable directional edge**. Instead of cherry-picking wins, this benchmark surfaced three concrete engineering bottlenecks — double analyst passes, noisy number-check warnings, and cross-ticker sector retrieval — which drove the December 2026 pipeline redesign documented in [PLAN_EXPERIENCE_2026-12.md](PLAN_EXPERIENCE_2026-12.md) and [TODO_ACCURACY_AND_PREDICTIONS.md](TODO_ACCURACY_AND_PREDICTIONS.md).
->
-> Full per-run traces and raw JSON sidecars live in [`evals/backtest_results/`](evals/backtest_results/), the offline validation upgrade replay lives in [`evals/overnight_upgrade_report.md`](evals/overnight_upgrade_report.md), the 24-query Hybrid RAG / PageIndex / Zero-Lookahead Memory benchmark lives in [`evals/rag_memory_benchmark.md`](evals/rag_memory_benchmark.md), the initial 6-cell v2 baseline comparison lives in [`evals/v2_architecture_eval_report.md`](evals/v2_architecture_eval_report.md), and the statistically meaningful **32-cell US + HKEX multi-market evaluation** (`n = 32 >= 30`, `Gemini Helium (Medium)`) lives in [`evals/v2_32cell_eval_report.md`](evals/v2_32cell_eval_report.md).
-
-### 32-Cell Multi-Market v2 Evaluation (`NVDA`, `MSFT`, `LLY`, `TSLA`, `0700.HK`, `9988.HK`, `1299.HK`, `3690.HK` × 4 Weekly Cutoffs)
+### 32-Cell US + HKEX Multi-Market v2 Evaluation (`NVDA`, `MSFT`, `LLY`, `TSLA`, `0700.HK`, `9988.HK`, `1299.HK`, `3690.HK` × 4 Weekly Cutoffs)
 
 | Strategy / Model | Overall Hit | Active Dir. Hit (`BUY`/`SELL`) | Dir. 95% Wilson CI | Binomial `p` | Coverage % | Active Excess vs `SPY`/`^HSI` | Brier (↓) | Spearman IC |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -94,27 +107,51 @@ To avoid leaking future information during model evaluation, `evals/run_backtest
 | Baseline · Always-Bullish | 50.0% (16/32) | 50.0% (16/32) | [33.6%, 66.4%] | 1.0000 | 100.0% | +0.38% | n/a | n/a |
 | Baseline · Prior-1W Momentum | 43.8% (14/32) | 43.8% (14/32) | [28.2%, 60.7%] | 0.5959 | 100.0% | -0.39% | n/a | -0.1989 |
 
-- **Integrity & Safety (32/32 cells):** `0` lookahead leaks, `0` hard numerical failures (`367` verified claims), `0` output quality gate failures/warnings, `98.8%` inline citation grounding (`2,087 / 2,112` markers; `100.0%` on HKEX bilingual English+CJK packets), and PageIndex filing citations verified across `30/32` cells. Full per-cell audit log in [`evals/v2_32cell_eval_report.md`](evals/v2_32cell_eval_report.md).
+- **Integrity & Safety (32/32 cells):** `0` lookahead leaks, `0` hard numerical failures (`367` verified claims), `0` output quality gate failures/warnings, `98.8%` inline citation grounding (`2,087 / 2,112` markers; `100.0%` on HKEX bilingual English+CJK packets), and PageIndex filing citations verified across `30/32` cells.
+
+### Historical v1 Baseline — 27-Run No-Lookahead Matrix (`NVDA`, `TSLA`, `LLY` × 3 Cutoffs — `2026-07-09`)
+
+| Model | Runs | Directional Accuracy (7d) | Avg Reasoning Depth (1–5) | Avg Latency | Avg Tokens / Run | Avg Cost / Run |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **DeepSeek V4 Pro** | 8 | 28.6% (2/7) | 4.00 | 238.4 s | 22,793 | `$0.01255` |
+| **DeepSeek V4 Flash** | 9 | 22.2% (2/9) | 4.00 | 75.7 s | 18,914 | `$0.00324` |
+| **Gemma 4 31B** *(OpenRouter)* | 9 | 37.5% (3/8) | 3.33 | 144.1 s | 17,071 | `$0.00278` |
+
+> **Honest Engineering Note:** Against a ~33% three-class random baseline (`BULLISH / BEARISH / NEUTRAL`), the initial v1 matrix (7–9 graded runs per model) was statistically underpowered with no detectable edge. Instead of cherry-picking results, it surfaced three root bottlenecks—double analyst passes, noisy number-check warnings, and cross-ticker retrieval leakage—that directly drove the v2 architecture upgrade.
+>
+> **Full Reproducible Evidence:** [`evals/v2_32cell_eval_report.md`](evals/v2_32cell_eval_report.md) · [`evals/rag_memory_benchmark.md`](evals/rag_memory_benchmark.md) · [`evals/v2_architecture_eval_report.md`](evals/v2_architecture_eval_report.md) · [`evals/overnight_upgrade_report.md`](evals/overnight_upgrade_report.md) · [`evals/backtest_results/`](evals/backtest_results/)
+
+---
+
+## Automated Test & Verification Coverage
+
+| Verification Layer | Scope | Coverage |
+| --- | --- | --- |
+| **Core Pipeline & Prompt Tests** (`tests/`) | Hybrid RAG, PageIndex, PIT memory, numerical/citation validators, output quality gate, prompt calibration | **90** passing (`pytest`) |
+| **FastAPI Backend Tests** (`backend/tests/`) | Auth/tenancy, parallel batch engine, local Ollama probe, dossiers, horizon resolvers, performance/observability APIs, logo cache | **298** passing (`pytest`) |
+| **Next.js Frontend Tests** (`frontend/src/`) | Commute brief, 4-desk consensus, dossier tear-sheet, HKEX lot sizing, heat budget, alerts, bilingual `Cmd+K`, paper lens | **450+** passing across **42** Vitest suites |
+| **Static & Responsive Quality Gates** | TypeScript strict check (`tsc --noEmit`), ESLint (`npm run lint`), Next.js build, and **Light / Dark / Mobile (`390×844`)** zero-overflow verification | Verified clean |
 
 ---
 
 ## Project Structure
 
 ```text
-backend/        FastAPI routes, async SQLAlchemy tables/repositories, batch engine,
-                logo cache, horizon math, performance & prediction resolvers, pytest suite
-frontend/       Next.js 16 UI (/list, /tickers, /signals, /performance, /observability,
-                /spend, /supply-chain, /agents, /reports), TanStack Query hooks, 158 Vitest tests
+backend/        FastAPI routes, async SQLAlchemy repositories, parallel batch engine,
+                local Ollama probe, logo cache, horizon math, performance resolvers, 298 pytest tests
+frontend/       Next.js 16 workspace (/, /tickers, /list, /signals, /performance, /observability,
+                /settings, /spend, /sectors, /supply-chain, /agents, /reports, /plans),
+                TanStack Query hooks, 450+ Vitest tests across 42 suites
 workflows/      LangGraph pipeline nodes (fetch → summarize → reflect → RAG → analyze → validate → score)
-agents/         Specialist analyst prompts, multi-provider LLM client (Ollama/DeepSeek/Gemini/OpenRouter)
-utils/          Numerical validator, deterministic output quality gate, prompt templates, structured JSON parser
+agents/         4-desk specialist prompts, Chief Strategist, Dossier synthesizer, multi-provider LLM client
+utils/          Citation grounder, numerical validator, deterministic quality gate, structured JSON parser
 data_sources/   Yahoo Finance prices/technicals/earnings, US/HK news RSS, SEC EDGAR, FRED macro
-vectordb/       ChromaDB store wrapper with ticker-scoped metadata filtering & canonical deduplication
+vectordb/       Hybrid BM25+ & ChromaDB RRF retriever, Hierarchical PageIndex, Zero-Lookahead Agent Memory
 evals/          Point-in-time backtest CLI, LLM-as-judge, ablation studies, saved benchmark reports
 scripts/        Zero-cost demo seeder (seed_demo.py) & maintenance utilities
-tests/          Core pipeline, retrieval precision, output quality, FRED macro, and validator unit tests
+tests/          90 root pipeline, prompt calibration, retrieval precision, PIT memory & validator tests
 app.py / ui/    Legacy Streamlit prototype (kept for backward compatibility; Next.js + FastAPI is primary)
-e2e-proof/      Automated Playwright E2E verification scripts (desktop, mobile, batches, logos)
+e2e-proof/      Automated Playwright E2E verification scripts (desktop, mobile 390×844, light/dark, batches)
 ```
 
 ---
@@ -141,10 +178,10 @@ python scripts/seed_demo.py --db-url sqlite+aiosqlite:///./dev.db
 
 #### Prerequisites
 - **Python 3.12** (recommended) and **Node.js 20+**
-- Local **Ollama** server *or* an API key for **DeepSeek** / **Gemini** / **OpenRouter**
+- Local **Ollama** server (e.g. `qwen3.5:9b`, `$0.00/board`) *or* an API key for **Gemini** / **OpenRouter** / **DeepSeek**
 - **SQLite** works out of the box locally (WAL enabled automatically); **PostgreSQL** is supported for multi-user deployments
 
-### 1. Configure Environment
+#### 1. Configure Environment
 
 Copy `.env.example` to `.env`:
 
@@ -155,7 +192,7 @@ cp .env.example .env
 Minimal local configuration (`.env`):
 
 ```env
-LLM_PROVIDER=deepseek               # or "ollama" / "openrouter"
+LLM_PROVIDER=deepseek               # or "ollama" / "gemini" / "openrouter"
 DEEPSEEK_API_KEY=your_key_here      # omit if using local Ollama
 DATABASE_URL=sqlite+aiosqlite:///./dev.db
 CHROMA_DB_PATH=./chroma_db
@@ -169,7 +206,7 @@ Frontend environment (`frontend/.env.local`):
 NEXT_PUBLIC_API_URL=http://localhost:8000
 ```
 
-### 2. Install & Run Backend
+#### 2. Install & Run Backend
 
 ```bash
 python -m venv .venv
@@ -185,9 +222,9 @@ cd backend
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Interactive OpenAPI docs: `http://127.0.0.1:8000/docs`
+Interactive OpenAPI docs: `http://127.0.0.1:8000/api/docs`
 
-### 3. Install & Run Frontend
+#### 3. Install & Run Frontend
 
 ```bash
 cd frontend
@@ -195,23 +232,23 @@ npm install
 npm run dev -- --hostname 127.0.0.1 --port 3000
 ```
 
-Open `http://127.0.0.1:3000`. *(Tip: Pass `dry_run: true` to batch scan endpoints to test pipeline queueing and progress UI with zero LLM API spend.)*
+Open `http://127.0.0.1:3000`. *(Tip: Pass `dry_run: true` to batch scan endpoints to test pipeline queueing and SSE progress docking with zero LLM API spend.)*
 
 ---
 
 ## Running Tests & Evaluations
 
 ```bash
-# Core pipeline, retrieval, horizon & validator tests (from repo root)
+# Core pipeline, prompt, hybrid RAG, PIT memory & validator tests (90 tests)
 pytest tests/ -v
 
-# Backend API, batch engine & logo cache tests
+# FastAPI backend, batch engine, Ollama probe & resolver tests (298 tests)
 cd backend && PYTHONPATH=. pytest tests/ -v
 
-# Frontend unit & component tests (135 passing)
-cd frontend && npm test
+# Frontend Vitest suite (450+ tests across 42 suites), strict typecheck & lint
+cd frontend && npm test && npx tsc --noEmit && npm run lint
 
-# Point-in-time backtest CLI
+# Point-in-time zero-lookahead backtest CLI
 python -m evals.run_backtest --tickers NVDA,TSLA,LLY --from 2026-06-01 --to 2026-06-30 --every 7d
 ```
 
@@ -221,12 +258,16 @@ python -m evals.run_backtest --tickers NVDA,TSLA,LLY --from 2026-06-01 --to 2026
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| `GET` | `/api/v1/llm/local-models` | Live probe of local Ollama models (`qwen3.5:9b`, `$0.00/board`) & active LLM runtime snapshot |
 | `POST` | `/api/v1/pipeline/batches` | Queue parallel server-side batch scan across watchlist tickers (`dry_run` supported) |
 | `GET` | `/api/v1/pipeline/batches/{id}` | Poll batch status, per-ticker states, ETA, and spend |
-| `POST` | `/api/v1/pipeline/trigger` | Trigger a single-ticker multi-analyst run |
+| `POST` | `/api/v1/pipeline/trigger` | Trigger a single-ticker 4-desk specialist run |
 | `GET` | `/api/v1/signals/` | List multi-horizon signal cards scoped to the authenticated user |
-| `GET` | `/api/v1/evaluations/performance` | Hit rate vs. baselines, Brier calibration, horizon breakdowns, paper portfolio |
-| `GET` | `/api/v1/observability/` | Per-stage timing, slot wait, retrieval quality, and CSV export |
+| `GET` | `/api/v1/signals/verdict/{ticker}` | Weighted 4-desk Chief Strategist House Verdict |
+| `GET` / `POST` | `/api/v1/signals/dossier/{ticker}` | Retrieve or synthesize Stage 2 Institutional Initiation Dossier |
+| `POST` | `/api/v1/signals/{card_id}/chat` | Evidence-grounded Analyst Co-Pilot Q&A and cross-desk tension debate |
+| `GET` | `/api/v1/evaluations/performance` | Zero-lookahead 5-day track record vs. `SPY`/`^HSI`, Wilson CIs, Brier calibration & paper portfolio |
+| `GET` | `/api/v1/observability/summary` | Per-stage latency, bottleneck diagnosis, slot wait, retrieval quality & CSV telemetry export |
 | `GET` | `/api/v1/logos/{ticker}` | Disk-cached company logo with 7-day negative caching |
 
 ---
@@ -234,6 +275,6 @@ python -m evals.run_backtest --tickers NVDA,TSLA,LLY --from 2026-06-01 --to 2026
 ## Technical Design Notes
 
 - [PLAN_EXPERIENCE_2026-12.md](PLAN_EXPERIENCE_2026-12.md) — Empirical audit of 366 live runs and the redesign for 3-horizon calls, parallel server-side batches, ticker-scoped retrieval, and white-box observability.
-- [TODO_ACCURACY_AND_PREDICTIONS.md](TODO_ACCURACY_AND_PREDICTIONS.md) — Prediction resolution bugs fixed, Hong Kong (`.HK` / `^HSI`) support, calibration metrics, and remaining roadmap items.
+- [TODO_ACCURACY_AND_PREDICTIONS.md](TODO_ACCURACY_AND_PREDICTIONS.md) — Prediction resolution fixes, Hong Kong (`.HK` / `^HSI`) support, calibration metrics, and roadmap items.
 - [MASTER_PLAN.md](MASTER_PLAN.md) — Architecture evolution and milestone history.
 - [UX_FINDINGS.md](UX_FINDINGS.md) — UX audit and prioritization log.
