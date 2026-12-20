@@ -1513,4 +1513,243 @@ describe("TickerComparePanel Live Price Levels & Trade Plan Bridges", () => {
       expect(babaLevels).toHaveTextContent("2.82:1");
     });
   });
+
+  it("stacks the Compare Cockpit header vertically below sm: so Copy Compare Brief never collides with Head-to-Head Compare on 390px mobile", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: TENCENT_CARDS,
+      total: TENCENT_CARDS.length,
+      page: 1,
+      page_size: 20,
+    });
+
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+    renderWithProviders(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const header = screen.getByTestId("compare-panel-header");
+    expect(header.className).toContain("flex-col");
+    expect(header.className).toContain("items-stretch");
+    expect(header.className).toContain("sm:flex-row");
+    expect(header.className).toContain("sm:items-center");
+    expect(header.className).toContain("sm:justify-between");
+
+    const eyebrow = within(header).getByText("Head-to-Head Compare").closest("div");
+    expect(eyebrow).not.toBeNull();
+    expect(eyebrow!.className).toContain("flex-wrap");
+    expect(eyebrow!.className).not.toContain("whitespace-nowrap");
+
+    const actions = screen.getByTestId("compare-header-actions");
+    expect(actions.className).toContain("flex-wrap");
+    expect(actions.className).toContain("items-center");
+    expect(actions.className).toContain("sm:shrink-0");
+
+    const copyBtn = within(actions).getByTestId("compare-copy-brief-btn");
+    expect(copyBtn.className).toContain("max-w-full");
+    expect(copyBtn.className).not.toContain("whitespace-nowrap");
+    expect(within(actions).getByRole("button", { name: "Swap" })).toBeInTheDocument();
+    expect(
+      within(actions).getByRole("button", { name: /close head-to-head compare/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("aligns invalidationRisk and topCatalyst with the anchor snapshot run ($141.22 -> $135.00 stop) instead of a stale older price regime ($190.00)", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: TENCENT_CARDS,
+      total: TENCENT_CARDS.length,
+      page: 1,
+      page_size: 20,
+    });
+
+    const CROSS_RUN_NVDA_CARDS: SignalCard[] = [
+      // Older seeded card (#10) has higher conviction (5/5) so it leads consensus order,
+      // but its snapshot & invalidation risk belong to an older $196/$190 price regime.
+      makeCard({
+        id: 10,
+        ticker: "NVDA",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 5,
+        confidence: 0.92,
+        created_at: "2026-06-10T10:00:00Z",
+        key_catalyst: "Breakout above $200.00 psychological level.",
+        key_risk: "Close below $190.00 invalidates short-term breakout [SOURCE: Chart].",
+        price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "NVDA",
+            current_price: 196.4,
+            support_level: 190.0,
+            resistance_level: 212.4,
+          },
+        ],
+      }),
+      // Newer live card (#25) anchors Spot $141.22 / Stop $135.00 / Resistance $156.00.
+      makeCard({
+        id: 25,
+        ticker: "NVDA",
+        agent_id: 2,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.86,
+        created_at: "2026-06-15T10:00:00Z",
+        key_catalyst: "Blackwell Ultra rack deployments accelerating into Q4.",
+        key_risk: "Close below $135.00 support invalidates short-term breakout [SOURCE: Desk].",
+        price_snapshot: [{ ticker: "NVDA", price: 141.22, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "NVDA",
+            current_price: 141.22,
+            support_level: 135.0,
+            resistance_level: 156.0,
+          },
+        ],
+      }),
+    ];
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const Wrapper = ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>{children}</OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>
+      );
+
+      const { rerender } = render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={CROSS_RUN_NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      const levels = await screen.findByTestId("compare-levels-NVDA");
+      expect(levels).toHaveTextContent("$141.22");
+      expect(levels).toHaveTextContent("$135.00");
+      expect(levels).toHaveTextContent("$156.00");
+
+      const primaryCol = screen.getByTestId("compare-col-primary");
+      expect(primaryCol).toHaveTextContent(
+        "Close below $135.00 support invalidates short-term breakout.",
+      );
+      expect(primaryCol).toHaveTextContent(
+        "Blackwell Ultra rack deployments accelerating into Q4.",
+      );
+      expect(primaryCol).not.toHaveTextContent("$190.00");
+      expect(primaryCol).not.toHaveTextContent("$200.00");
+
+      // Copied Markdown brief also stays coherent with the $141.22 / $135.00 regime
+      await waitFor(() => {
+        expect(screen.getByTestId("compare-copy-brief-btn")).not.toBeDisabled();
+      });
+      fireEvent.click(screen.getByTestId("compare-copy-brief-btn"));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+      const brief = writeText.mock.calls[0][0] as string;
+      expect(brief).toContain("Spot $141.22");
+      expect(brief).toContain("Close below $135.00 support invalidates short-term breakout.");
+      expect(brief).not.toContain("$190.00");
+
+      // Anchor card with empty key_risk falls back to its own horizons.short.invalidated_if ($135.00)
+      const HORIZON_FALLBACK_CARDS: SignalCard[] = [
+        CROSS_RUN_NVDA_CARDS[0],
+        {
+          ...CROSS_RUN_NVDA_CARDS[1],
+          key_risk: null,
+          horizons: {
+            short: {
+              stance: "BUY",
+              conviction: 4,
+              invalidated_if: "Close below $135.00 invalidates rebound.",
+            },
+          },
+        },
+      ];
+      rerender(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={HORIZON_FALLBACK_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      expect(screen.getByTestId("compare-col-primary")).toHaveTextContent(
+        "Close below $135.00 invalidates rebound.",
+      );
+      expect(screen.getByTestId("compare-col-primary")).not.toHaveTextContent("$190.00");
+
+      // When anchor card has no risk text at all, reject out-of-regime $190.00 (>±25% from $141.22)
+      // in favor of a regime-coherent qualitative risk from another card
+      const REGIME_FILTER_CARDS: SignalCard[] = [
+        CROSS_RUN_NVDA_CARDS[0],
+        makeCard({
+          id: 11,
+          ticker: "NVDA",
+          agent_id: 3,
+          signal: "BULLISH",
+          conviction: 4,
+          confidence: 0.84,
+          created_at: "2026-06-10T10:00:00Z",
+          key_risk: "Export control tightening on flagship data-center GPUs.",
+        }),
+        {
+          ...CROSS_RUN_NVDA_CARDS[1],
+          key_risk: null,
+          horizons: { short: { stance: "BUY", conviction: 4 } },
+        },
+      ];
+      rerender(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={REGIME_FILTER_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      expect(screen.getByTestId("compare-col-primary")).toHaveTextContent(
+        "Export control tightening on flagship data-center GPUs.",
+      );
+      expect(screen.getByTestId("compare-col-primary")).not.toHaveTextContent("$190.00");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+  });
 });

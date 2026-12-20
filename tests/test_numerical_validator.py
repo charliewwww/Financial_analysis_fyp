@@ -377,4 +377,112 @@ class TestOvernightRegressionFixes:
         assert ("margin", 54.2) in nvda_verified
 
 
+class TestSingleTickerAttributionAndHKEX:
+    """Cycle 34 regressions from live 0700.HK Card #30 run."""
+
+    def test_single_ticker_hkex_claims_attributed_without_repeating_ticker(self):
+        """When known_tickers has 1 ticker, target-stock prose lines without repeating
+        '0700.HK' still attribute and verify HK$ spot, SMAs, RSI, and 1W change."""
+        analysis = (
+            "## WHAT CHANGED THIS WEEK\n"
+            "* Price closed at HK$341.0 (1W: -1.8%), failing to reclaim key moving averages.\n"
+            "* Technical indicators show a bullish MACD crossover despite the price being "
+            "below the 50-day SMA of HK$376.66.\n"
+            "\n\n\n\n"
+            "## SECOND-ORDER READ\n"
+            "The RSI at 34.8 suggests oversold conditions with low volume.\n"
+            "\n\n\n\n"
+            "## RISKS TO THE VIEW\n"
+            "* A daily close above HK$345.06 (20-day SMA) would invalidate the bearish setup.\n"
+        )
+        prices = [
+            {
+                "ticker": "0700.HK",
+                "price": 341.0,
+                "change_1w_pct": -1.79,
+                "currency": "HKD",
+            }
+        ]
+        technicals = [
+            {
+                "ticker": "0700.HK",
+                "current_price": 341.0,
+                "sma_20": 345.06,
+                "sma_50": 376.66,
+                "rsi_14": 34.8,
+            }
+        ]
+
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        verified = {
+            (c.ticker, c.claim_type, round(c.claimed_value, 2))
+            for c in result.checks
+            if c.status == "VERIFIED"
+        }
+        assert ("0700.HK", "price", 341.0) in verified
+        assert ("0700.HK", "change_1w_pct", -1.8) in verified
+        assert ("0700.HK", "sma_50", 376.66) in verified
+        assert ("0700.HK", "sma_20", 345.06) in verified
+        assert ("0700.HK", "rsi", 34.8) in verified
+        md = result.to_markdown()
+        assert "HK$341.00" in md
+        assert "HK$376.66" in md
+        assert "HK$345.06" in md
+
+    def test_single_ticker_hkex_wrong_price_still_hard_fails(self):
+        analysis = "Price closed at HK$520.0 today on light volume."
+        prices = [{"ticker": "0700.HK", "price": 341.0, "currency": "HKD"}]
+        result = validate_numbers(analysis, prices, [])
+        assert result.status == "FAILED"
+        assert result.hard_discrepancy_count == 1
+        assert any(
+            c.ticker == "0700.HK" and c.claim_type == "price" and c.status == "DISCREPANCY"
+            for c in result.checks
+        )
+
+    def test_single_ticker_skips_competitor_and_benchmark_clauses(self):
+        """Competitor stocks (AMD, Alibaba, 2318.HK) and benchmarks/macro (^HSI,
+        Hang Seng, S&P 500, FED, GDP, CPI) must NOT be falsely attributed to 0700.HK."""
+        analysis = (
+            "Price closed at HK$341.0, sitting below the 50-day SMA of HK$376.66.\n"
+            "0700.HK closed at HK$341.0; AMD trades at $150.00.\n"
+            "0700.HK held HK$341.0, while Alibaba trades at HK$85.00.\n"
+            "Peers like 2318.HK closed at HK$42.50.\n"
+            "Relative strength against the benchmark (^HSI) weakened to 1W: -0.8% for the week.\n"
+            "^HSI -0.8% and Hang Seng 1W: -1.2% weighed on regional flows.\n"
+            "S&P 500 1W: +1.5% while FED kept rates at 4.5%, CPI ran 3.1%, and GDP grew 2.4%.\n"
+        )
+        prices = [
+            {
+                "ticker": "0700.HK",
+                "price": 341.0,
+                "change_1w_pct": -1.79,
+                "currency": "HKD",
+            }
+        ]
+        technicals = [{"ticker": "0700.HK", "sma_50": 376.66}]
+
+        result = validate_numbers(analysis, prices, technicals)
+        assert result.status == "PASSED"
+        assert result.discrepancy_count == 0
+        claimed_vals = {round(c.claimed_value, 2) for c in result.checks if c.ticker == "0700.HK"}
+        assert {341.0, 376.66} <= claimed_vals
+        for forbidden in (150.0, 85.0, 42.5, -0.8, -1.2, 1.5, 4.5, 3.1, 2.4):
+            assert forbidden not in claimed_vals
+
+    def test_multi_ticker_does_not_guess_unattributed_line(self):
+        """Solo-ticker fallback must not fire when multiple tickers are in scope."""
+        analysis = "The stock closed at $196.40 with no ticker named anywhere."
+        prices = [
+            {"ticker": "NVDA", "price": 196.40},
+            {"ticker": "AMD", "price": 150.00},
+        ]
+        result = validate_numbers(analysis, prices, [])
+        assert all(c.ticker is None for c in result.checks)
+        assert result.verified_count == 0
+
+
+
 

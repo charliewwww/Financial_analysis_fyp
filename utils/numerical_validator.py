@@ -110,10 +110,10 @@ class ValidationResult:
             line = f"- {icon} **{check.status}**: "
             if check.ticker:
                 line += f"`{check.ticker}` "
-            line += f"{check.claim_type} = {_format_num(check.claimed_value, check.claim_type)}"
+            line += f"{check.claim_type} = {_format_num(check.claimed_value, check.claim_type, check.ticker)}"
 
             if check.actual_value is not None:
-                line += (f" → actual: {_format_num(check.actual_value, check.claim_type)}"
+                line += (f" → actual: {_format_num(check.actual_value, check.claim_type, check.ticker)}"
                          f" (off by {check.deviation_pct:+.1f}%)")
             if check.note:
                 line += f"  *{check.note}*"
@@ -267,6 +267,7 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
     """
     claims = []
     lines = text.split("\n")
+    solo_ticker = next(iter(known_tickers)) if len(known_tickers) == 1 else None
 
     for line_idx, line in enumerate(lines):
         if not line.strip():
@@ -283,6 +284,8 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
             continue
         if default_line_ticker is None:
             default_line_ticker = _find_ticker_in_context(context_window, known_tickers)
+        if default_line_ticker is None and solo_ticker is not None:
+            default_line_ticker = solo_ticker
 
         used_spans: list[tuple[int, int]] = []
 
@@ -302,14 +305,34 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
                 used_spans.append(span)
 
                 # Local sentence/clause ticker lookup so multi-ticker lines
-                # ("NVDA is at $130. TSM is trading at $175.") attach accurately
+                # ("NVDA is at $130. TSM is trading at $175.") attach accurately,
+                # while competitor/benchmark clauses are never attributed to solo_ticker.
+                clause = _local_clause(line, match.start(), match.end())
+                subclause = _clip_to_subclause(line, match.start(), match.end(), left_pad=65, right_pad=45)
                 local_ticker = _find_local_ticker(line, match.start(), match.end(), known_tickers)
                 if local_ticker is None:
-                    clause = _local_clause(line, match.start(), match.end())
                     if _mentions_untracked_company_or_ticker(clause, known_tickers):
+                        continue
+                    if _mentions_benchmark_or_macro(subclause, known_tickers):
+                        continue
+                    if (
+                        base_claim_type in ("change_1w_pct", "change_1m_pct", "percent")
+                        and _mentions_benchmark_or_macro(clause, known_tickers)
+                    ):
                         continue
                     claim_ticker = default_line_ticker
                 else:
+                    if _find_ticker_in_context(subclause, known_tickers) is None:
+                        if (
+                            _mentions_untracked_company_or_ticker(subclause, known_tickers)
+                            or _mentions_benchmark_or_macro(subclause, known_tickers)
+                        ):
+                            continue
+                    elif (
+                        base_claim_type in ("change_1w_pct", "change_1m_pct", "percent")
+                        and _mentions_benchmark_or_macro(clause, known_tickers)
+                    ):
+                        continue
                     claim_ticker = local_ticker
 
                 claim_type = base_claim_type
@@ -388,31 +411,73 @@ def _extract_numerical_claims(text: str, known_tickers: set[str]) -> list[ClaimC
     return unique
 
 
-def _local_clause(line: str, start: int, end: int) -> str:
-    """Return the sentence/clause immediately enclosing [start, end)."""
+def _local_clause_bounds(line: str, start: int, end: int) -> tuple[int, int]:
+    """Return (clause_start, clause_end) for the sentence/clause enclosing [start, end)."""
     left_break = max(line.rfind(". ", 0, start), line.rfind("; ", 0, start))
     clause_start = left_break + 2 if left_break != -1 else max(0, start - 70)
     right_candidates = [idx for idx in (line.find(". ", end), line.find("; ", end)) if idx != -1]
     clause_end = min(right_candidates) if right_candidates else min(len(line), end + 50)
+    return clause_start, clause_end
+
+
+def _local_clause(line: str, start: int, end: int) -> str:
+    """Return the sentence/clause immediately enclosing [start, end)."""
+    clause_start, clause_end = _local_clause_bounds(line, start, end)
     return line[clause_start:clause_end]
 
 
-def _find_local_ticker(line: str, start: int, end: int, known_tickers: set[str]) -> str | None:
-    """Find the closest known ticker mentioned in the same clause before or around the match."""
-    clause = _local_clause(line, start, end)
-    # Prefer the last ticker mentioned *before* the number in the clause
-    before_in_clause = line[max(0, start - 70):start]
+def _last_ticker_in(snippet: str, known_tickers: set[str]) -> str | None:
     best_pos = -1
     best_ticker = None
     for ticker in known_tickers:
         for pat in _ticker_patterns(ticker):
-            for m in re.finditer(pat, before_in_clause, re.IGNORECASE):
+            for m in re.finditer(pat, snippet, re.IGNORECASE):
                 if m.start() > best_pos:
                     best_pos = m.start()
                     best_ticker = ticker
-    if best_ticker is not None:
-        return best_ticker
-    return _find_ticker_in_context(clause, known_tickers)
+    return best_ticker
+
+
+def _find_local_ticker(line: str, start: int, end: int, known_tickers: set[str]) -> str | None:
+    """Find the closest known ticker mentioned in the same clause before or around the match."""
+    clause_start, clause_end = _local_clause_bounds(line, start, end)
+    clause = line[clause_start:clause_end]
+    # 1. Prefer the last known ticker mentioned *before* the number in the same clause
+    before_in_clause = line[max(clause_start, start - 70):start]
+    found = _last_ticker_in(before_in_clause, known_tickers)
+    if found is not None:
+        return found
+
+    # 2. If this clause introduces an untracked company or benchmark before the number
+    #    (e.g. "0700.HK at HK$341; AMD trades at $150"), do NOT reach back across '; '
+    if (
+        _mentions_untracked_company_or_ticker(before_in_clause, known_tickers)
+        or _mentions_benchmark_or_macro(before_in_clause, known_tickers)
+    ):
+        return None
+
+    # 3. Check immediately after the number within the same subclause (do not steal
+    #    a ticker from a following coordinate clause like "... at 54.6 and LLY ...")
+    after_sub = line[end:clause_end]
+    for sep in (", ", " and ", " while ", " whereas ", " but ", " vs ", " vs. ", " versus "):
+        pos = after_sub.lower().find(sep)
+        if pos != -1:
+            after_sub = after_sub[:pos]
+    found_after = _find_ticker_in_context(after_sub, known_tickers)
+    if found_after is not None:
+        return found_after
+
+    # 4. If the clause itself names an untracked company/benchmark, do not inherit prior ticker
+    if (
+        _mentions_untracked_company_or_ticker(clause, known_tickers)
+        or _mentions_benchmark_or_macro(clause, known_tickers)
+    ):
+        return None
+
+    # 5. Otherwise inherit the closest preceding known ticker within 70 chars
+    #    (e.g. "NVDA trades at $204.87 ...; RSI(14) is neutral at 54.6")
+    before_window = line[max(0, start - 70):start]
+    return _last_ticker_in(before_window, known_tickers)
 
 
 def _ticker_patterns(ticker: str) -> list[str]:
@@ -453,10 +518,44 @@ def _find_ticker_in_context(line: str, known_tickers: set[str]) -> str | None:
     return None
 
 
+_BENCHMARK_INDEX_SYMBOLS: tuple[str, ...] = (
+    "HSI", "HSCEI", "HSTECH", "SPX", "SPY", "QQQ", "IWM",
+    "SOX", "SOXX", "SMH", "XLK", "XLF", "XLE", "VIX", "DXY",
+)
+
+_BENCHMARK_MACRO_RE = re.compile(
+    r"(?:"
+    r"\bhang\s+seng\b|\bs&p\s*500\b|\bnasdaq(?:\s*100)?\b|\bdow\s+jones\b|"
+    r"\brussell\s*2000\b|\bnikkei(?:\s*225)?\b|\bkospi\b|\bcsi\s*300\b|\bftse\s*100\b|"
+    r"\bfed\b|\bfomc\b|\bfederal\s+reserve\b|\bfed\s+funds\b|"
+    r"\bgdp\b|\bcpi\b|\bpce\b|\bppi\b|\bdgs10\b|\bdgs2\b|\bunrate\b|"
+    r"\btreasury\s+yield\b|\b10-?(?:year|yr|y)\s+yield\b|\bnonfarm\s+payroll\b|"
+    r"\brelative\s+strength\b|\bexcess\s+return\b|"
+    r"\b(?:against|vs\.?|versus)\s+(?:the\s+)?benchmark\b|\bbenchmark\s*\("
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _mentions_benchmark_or_macro(text: str, known_tickers: set[str]) -> bool:
+    """True when text cites a broad index, benchmark relative return, or macro series."""
+    upper_known = {t.upper() for t in known_tickers}
+    for m in re.finditer(r'\^[A-Za-z0-9._-]+', text):
+        if m.group(0).upper() not in upper_known:
+            return True
+    for sym in _BENCHMARK_INDEX_SYMBOLS:
+        if sym in upper_known:
+            continue
+        if re.search(rf'(?<![A-Za-z0-9]){re.escape(sym)}(?![A-Za-z0-9])', text, re.IGNORECASE):
+            return True
+    return _BENCHMARK_MACRO_RE.search(text) is not None
+
+
 def _mentions_untracked_company_or_ticker(line: str, known_tickers: set[str]) -> bool:
     """Avoid assigning another company's numbers to the focus ticker."""
+    upper_known = {t.upper() for t in known_tickers}
     for ticker, names in _TICKER_COMPANY_NAMES.items():
-        if ticker in known_tickers:
+        if ticker.upper() in upper_known:
             continue
         for pat in _ticker_patterns(ticker):
             if re.search(pat, line, re.IGNORECASE):
@@ -464,6 +563,9 @@ def _mentions_untracked_company_or_ticker(line: str, known_tickers: set[str]) ->
         for name in names:
             if _name_matches(name, line):
                 return True
+    for m in re.finditer(r'(?<![A-Za-z0-9])\d{4,5}\.HK(?![A-Za-z0-9])', line, re.IGNORECASE):
+        if m.group(0).upper() not in upper_known:
+            return True
     return False
 
 
@@ -675,10 +777,10 @@ def _classify_price_claim(line: str, start: int, end: int) -> str:
         return best_before_type
 
     # Otherwise check immediately AFTER this price (e.g., "$192.53 support",
-    # "$1,102.40 SMA20 support", "$162.85 52-week low"), ignoring relative
-    # parenthetical distance clauses like "(+6.7% above SMA50)".
+    # "$1,102.40 SMA20 support", "HK$345.06 (20-day SMA)", "$162.85 52-week low"),
+    # ignoring relative parenthetical percentage distance clauses like "(+6.7% above SMA50)".
     after_mod = after[:30]
-    if not re.match(r'^\s*\(\s*[+-]?\d', after_mod):
+    if not re.match(r'^\s*\(\s*[+-]?\d+(?:\.\d+)?\s*%', after_mod):
         for cut in (" above ", " below ", " vs ", " vs. ", " versus ", " at ", " on ", " with ", " and ", " or ", " after ", " toward ", " towards "):
             pos = after_mod.find(cut)
             if pos != -1:
@@ -949,22 +1051,23 @@ def _build_ta_lookup(technicals: list[dict]) -> dict[str, dict]:
 
 # ── Display helpers ───────────────────────────────────────────────
 
-def _format_num(value: float, claim_type: str) -> str:
+def _format_num(value: float, claim_type: str, ticker: str | None = None) -> str:
     """Format a number for display based on its type."""
+    prefix = "HK$" if (ticker or "").upper().endswith(".HK") else "$"
     if claim_type in ("market_cap", "revenue", "money_delta", "money_historical", "money_unspecified"):
         if value >= 1e12:
-            return f"${value/1e12:.2f}T"
+            return f"{prefix}{value/1e12:.2f}T"
         elif value >= 1e9:
-            return f"${value/1e9:.1f}B"
+            return f"{prefix}{value/1e9:.1f}B"
         elif value >= 1e6:
-            return f"${value/1e6:.0f}M"
+            return f"{prefix}{value/1e6:.0f}M"
         else:
-            return f"${value:,.0f}"
+            return f"{prefix}{value:,.0f}"
     elif claim_type in (
         "price", "price_level", "week_52_high", "week_52_low",
         "sma_20", "sma_50", "sma_200", "support_level", "resistance_level", "atr_14",
     ):
-        return f"${value:.2f}"
+        return f"{prefix}{value:.2f}"
     elif "pct" in claim_type or claim_type in ("margin", "margin_historical", "percent_generic"):
         return f"{value:+.1f}%"
     elif claim_type == "pe_ratio":
@@ -972,6 +1075,6 @@ def _format_num(value: float, claim_type: str) -> str:
     elif claim_type in ("rsi", "macd"):
         return f"{value:.1f}"
     elif claim_type == "eps":
-        return f"${value:.2f}"
+        return f"{prefix}{value:.2f}"
     else:
         return f"{value:.2f}"

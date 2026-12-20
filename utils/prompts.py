@@ -10,7 +10,7 @@ SIGNAL_CARD_OUTPUT_CONTRACT = """## SIGNAL CARD
 Signal: [BULLISH / BEARISH / NEUTRAL]
 Conviction: [1-5]/5
 One-line thesis: [one investor-readable sentence on what changed and why it matters]
-Key catalyst: [the strongest cited catalyst, or "insufficient evidence"]
+Key catalyst: [name the concrete active catalyst, earnings/guidance inflection, or technical breakout/breakdown trigger present in the data (e.g., "Q3 earnings beat follow-through vs weak technical confirmation" or "Daily close reclaiming 20-day SMA at HK$345.06"); write "none verified" ONLY when literally zero price, technical, earnings, or news facts exist — never start a substantive catalyst with "None verified; ..."]
 Invalidation risk: [the clearest cited condition that would break the thesis]
 Supply-chain ripple: [ticker + direction + reason, e.g. "TSM ▲ advanced packaging demand", or "none verified"]
 Decision note: [one sentence on what a prudent investor should monitor next]
@@ -44,6 +44,7 @@ SHARED_OUTPUT_CONTRACT = f"""EVIDENCE & NUMBER RULES
 4. Reach YOUR OWN verdict from YOUR lens. Do not soften into a generic consensus — if your lens disagrees with the obvious narrative, say so and explain why. Two honest analysts looking at the same week should often disagree.
 5. Verify every invalidation trigger against today's snapshot BEFORE writing it. Never write an invalidation condition that is already breached by current data (e.g., do not write "10Y yield > 4.55%" when the 10Y yield is already 4.55%).
 6. HKEX / Hong Kong equity precision: when covering Hong Kong-listed (.HK) equities, quote all share prices and invalidation_price strictly in HK$ (never US$ or ambiguous bare $), and weigh Hong Kong/China catalysts (Hang Seng Tech regime, Southbound Stock Connect flows, regulatory/policy guidance) only when supported by provided evidence.
+7. Single-ticker auditability: in single-ticker runs, name the target ticker symbol explicitly in key price and technical bullets (spot price, 1W/1M changes, RSI, SMA, support/resistance) so programmatic verification attaches 100% deterministically.
 
 FORMATTING DISCIPLINE
 - Write in plain, direct prose with short paragraphs. Do not write a wall of text.
@@ -131,6 +132,10 @@ CRITICAL RULES:
    (never US$ or ambiguous bare $), and weigh Hong Kong/China catalysts
    (Hang Seng Tech regime, Southbound Stock Connect flows, regulatory/policy
    guidance) only when supported by provided evidence.
+10. SINGLE-TICKER AUDITABILITY: in single-ticker runs, name the target ticker
+    symbol explicitly in key price and technical bullets (spot price, 1W/1M
+    changes, RSI, SMA, support/resistance) so programmatic verification
+    attaches 100% deterministically.
 
 OUTPUT FORMAT (follow this EXACTLY):
 
@@ -392,6 +397,24 @@ def build_analysis_prompt(
                 regime_lines.append(" | ".join(parts))
     regime_text = "\n".join(regime_lines) + "\n" if len(regime_lines) > 1 else ""
 
+    resolved_tickers = list(dict.fromkeys(
+        str(t).strip().upper()
+        for t in (sector.get("tickers") or [])
+        if str(t or "").strip()
+    ))
+    if not resolved_tickers:
+        resolved_tickers = list(dict.fromkeys(
+            str(row.get("ticker")).strip().upper()
+            for row in list(prices or []) + list(technicals or [])
+            if isinstance(row, dict) and str(row.get("ticker") or "").strip()
+        ))
+    single_ticker_line = (
+        f"\n- SINGLE-TICKER AUDITABILITY: Name {resolved_tickers[0]} explicitly in key "
+        f"price and technical bullets (spot price, 1W/1M change, RSI, SMA20/SMA50, "
+        f"support/resistance) so programmatic verification attaches 100% deterministically."
+        if len(resolved_tickers) == 1
+        else ""
+    )
     hk_guardrail_line = f"\n- {HKEX_CURRENCY_GUARDRAIL}" if has_hk_tickers else ""
 
     # Assemble the full prompt
@@ -422,7 +445,7 @@ Remember:
 - When SEC filing text is available, reference management's own commentary (MD&A, Risk Factors)
   to support or challenge your thesis — cite as [SOURCE: SEC <ticker> 10-K] etc.
 - Verify every invalidation condition is NOT already breached by today's data
-- Be honest about what you DON'T know{hk_guardrail_line}
+- Be honest about what you DON'T know{single_ticker_line}{hk_guardrail_line}
 """
     return prompt
 

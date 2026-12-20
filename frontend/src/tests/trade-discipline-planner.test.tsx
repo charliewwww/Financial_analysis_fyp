@@ -909,4 +909,184 @@ describe("TickerBoard HKEX decision desk context, bilingual name & inline refres
       screen.queryByTestId("ticker-retrieval-engine-card"),
     ).not.toBeInTheDocument();
   });
+
+  it("prefers the newest card's live snapshot (HK$341.00) over an older seeded card (HK$388.40) across Market & news snapshot, PriceLevelRuler, and TradeDisciplinePlanner", async () => {
+    const api = await import("@/lib/api");
+
+    const THREE_AGENTS: AgentSummary[] = [
+      ...CORE_AGENTS,
+      {
+        id: 3,
+        name: "Value Analyst",
+        description: "Value lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ];
+
+    // Older seeded card (#13): higher conviction (5/5) AND more populated fields in
+    // price_snapshot / technical_snapshot, representing a stale HK$388.40 run.
+    const OLDER_SEEDED_HK: SignalCard = {
+      ...STALE_TENCENT_CARD,
+      id: 13,
+      agent_id: 1,
+      conviction: 5,
+      confidence: 0.92,
+      created_at: "2026-06-10T10:00:00Z",
+      price_snapshot: [
+        {
+          ticker: "0700.HK",
+          price: 388.4,
+          currency: "HKD",
+          change_1d_pct: 1.45,
+          change_1w_pct: 3.1,
+          volume: 18_500_000,
+          market_cap: 3_600_000_000_000,
+          pe_ratio: 17.8,
+        },
+      ],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          current_price: 388.4,
+          trend: "bullish",
+          rsi_14: 62,
+          macd_signal: "bullish",
+          sma_20: 382.0,
+          sma_50: 374.2,
+          support_level: 374.2,
+          resistance_level: 405.0,
+        },
+      ],
+    };
+
+    // Newer live run card (#30): carries today's fresh Yahoo Finance price HK$341.00
+    // with richer same-run fields (change_1w_pct, market_cap) than sibling #31.
+    const NEWER_LIVE_HK_LIST: SignalCard = {
+      ...STALE_TENCENT_CARD,
+      id: 30,
+      agent_id: 2,
+      conviction: 4,
+      confidence: 0.86,
+      created_at: "2026-06-15T10:00:00Z",
+      price_snapshot: [
+        {
+          ticker: "0700.HK",
+          price: 341.0,
+          currency: "HKD",
+          change_1d_pct: -0.65,
+          change_1w_pct: 1.85,
+          market_cap: 3_150_000_000_000,
+        },
+      ],
+      technical_snapshot: undefined,
+    };
+
+    // Sibling card (#31) from the SAME live run (30s later, same HK$341.00 price)
+    // with sparser price_snapshot so same-run tie-breaking prefers #30's richer row.
+    const NEWER_LIVE_HK_SIBLING_SPARSE: SignalCard = {
+      ...STALE_TENCENT_CARD,
+      id: 31,
+      agent_id: 3,
+      conviction: 4,
+      confidence: 0.84,
+      created_at: "2026-06-15T10:00:30Z",
+      price_snapshot: [
+        {
+          ticker: "0700.HK",
+          price: 341.0,
+          currency: "HKD",
+        },
+      ],
+      technical_snapshot: undefined,
+    };
+
+    const NEWER_LIVE_HK_DETAIL: SignalCard = {
+      ...NEWER_LIVE_HK_SIBLING_SPARSE,
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          current_price: 341.0,
+          trend: "neutral",
+          rsi_14: 44,
+          macd_signal: "neutral",
+          sma_50: 336.0,
+          support_level: 334.4,
+          resistance_level: 359.2,
+        },
+      ],
+    };
+
+    vi.mocked(api.fetchMe).mockResolvedValue({
+      id: 1,
+      email: "hk@desk.io",
+      username: "HKCommuter",
+      saved_sectors: [],
+      preferences: {},
+      role: "user",
+      status: "active",
+      picture: null,
+      last_login_at: null,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(THREE_AGENTS);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [OLDER_SEEDED_HK, NEWER_LIVE_HK_LIST, NEWER_LIVE_HK_SIBLING_SPARSE],
+      total: 3,
+      page: 1,
+      page_size: 50,
+    });
+    vi.mocked(api.fetchSignalCard).mockImplementation(async (id: number) => {
+      if (id === 31 || id === 30) return { ...NEWER_LIVE_HK_DETAIL, id };
+      return OLDER_SEEDED_HK;
+    });
+    vi.mocked(api.fetchRuns).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 8,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchMarkets).mockResolvedValue([]);
+    vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+      market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+      sectors: [],
+    });
+
+    const { TickerBoard } = await import("@/components/TickerBoard");
+    renderBoard(<TickerBoard initialTicker="0700.HK" />);
+
+    // Hydrates the newest live-run card (#31) rather than older seeded card #13
+    await waitFor(() => {
+      expect(api.fetchSignalCard).toHaveBeenCalledWith(31);
+    });
+
+    // 1. Market & news snapshot displays HK$341.00, keeps same-run richer fields (+1.85% 1w, mkt cap)
+    //    from sibling #30, and technicals HK$336.00 (50-day SMA) / RSI 44 (never stale HK$388.40)
+    const snapshotPanel = await screen.findByTestId("market-news-snapshot");
+    await waitFor(() => {
+      expect(snapshotPanel).toHaveTextContent("HK$341.00");
+      expect(snapshotPanel).toHaveTextContent("HK$336.00");
+    });
+    expect(snapshotPanel).toHaveTextContent("+1.85%");
+    expect(snapshotPanel).toHaveTextContent("HK$3.2T mkt cap");
+    expect(snapshotPanel).toHaveTextContent("44");
+    expect(snapshotPanel).not.toHaveTextContent("HK$388.40");
+    expect(snapshotPanel).not.toHaveTextContent("HK$374.20");
+
+    // 2. PriceLevelRuler stays coherent on HK$341.00 / HK$334.40 / HK$359.20
+    const ruler = document.getElementById("price-level-ruler");
+    expect(ruler).not.toBeNull();
+    expect(ruler).toHaveTextContent("HK$341.00");
+    expect(ruler).toHaveTextContent("HK$334.40");
+    expect(ruler).toHaveTextContent("HK$359.20");
+    expect(ruler).not.toHaveTextContent("HK$388.40");
+
+    // 3. TradeDisciplinePlanner stays coherent on HK$341.00
+    const planner = await screen.findByTestId("trade-discipline-planner");
+    expect(within(planner).getByTestId("order-leg-entry")).toHaveTextContent("HK$341.00");
+    expect(planner).not.toHaveTextContent("HK$388.40");
+  });
 });

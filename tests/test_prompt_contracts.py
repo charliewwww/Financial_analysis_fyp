@@ -49,6 +49,23 @@ class TestSignalCardOutputContract:
         assert SIGNAL_CARD_OUTPUT_CONTRACT in SHARED_OUTPUT_CONTRACT
         assert SIGNAL_CARD_OUTPUT_CONTRACT in SYSTEM_PROMPT_ANALYST
 
+    def test_key_catalyst_requires_concrete_trigger_and_forbids_none_verified_prefix(self) -> None:
+        catalyst_lines = [
+            line for line in SIGNAL_CARD_OUTPUT_CONTRACT.splitlines()
+            if line.startswith("Key catalyst:")
+        ]
+        assert len(catalyst_lines) == 1
+        line = catalyst_lines[0]
+        lower = line.lower()
+
+        assert "concrete active catalyst" in lower
+        assert "earnings/guidance inflection" in lower
+        assert "technical breakout/breakdown trigger" in lower
+        assert "Q3 earnings beat follow-through vs weak technical confirmation" in line
+        assert "Daily close reclaiming 20-day SMA at HK$345.06" in line
+        assert '"none verified" only when literally zero' in lower
+        assert 'never start a substantive catalyst with "none verified; ..."' in lower
+
 
 class TestDecisionJsonContract:
     """Verify DECISION_JSON_CONTRACT example JSON parses cleanly and enforces quantitative coherence."""
@@ -174,6 +191,16 @@ class TestSharedAndAnalystPromptContracts:
                 f"{name} missing evidence-grounding constraint for HK catalysts"
             )
 
+    def test_both_prompts_enforce_single_ticker_auditability(self) -> None:
+        for name, prompt in (
+            ("SHARED_OUTPUT_CONTRACT", SHARED_OUTPUT_CONTRACT),
+            ("SYSTEM_PROMPT_ANALYST", SYSTEM_PROMPT_ANALYST),
+        ):
+            lower = prompt.lower()
+            assert "single-ticker" in lower, f"{name} missing single-ticker auditability rule"
+            assert "name the target ticker" in lower, f"{name} missing explicit ticker naming rule"
+            assert "programmatic verification" in lower, f"{name} missing programmatic verification note"
+
 
 class TestBuildAnalysisPromptHkexGuardrail:
     """Verify build_analysis_prompt injects the HKEX currency guardrail only for .HK baskets."""
@@ -276,3 +303,28 @@ class TestBuildAnalysisPromptHkexGuardrail:
         assert "CURRENCY GUARDRAIL" not in prompt
         assert "HK$" not in prompt
         assert "- NVDA: $135.0" in prompt
+        assert "SINGLE-TICKER AUDITABILITY" not in prompt
+
+    def test_injects_single_ticker_auditability_reminder_with_symbol(self) -> None:
+        hk_sector = {
+            "name": "Tencent",
+            "description": "Single-stock HKEX coverage",
+            "tickers": ["0700.HK"],
+            "supply_chain_map": {},
+        }
+        hk_prompt = build_analysis_prompt(hk_sector, [], [], [], [])
+        assert "SINGLE-TICKER AUDITABILITY" in hk_prompt
+        assert "Name 0700.HK explicitly" in hk_prompt
+        assert HKEX_CURRENCY_GUARDRAIL in hk_prompt
+
+        us_sector = {
+            "name": "NVIDIA",
+            "description": "Single-stock US coverage",
+            "tickers": ["NVDA"],
+            "supply_chain_map": {},
+        }
+        us_prompt = build_analysis_prompt(us_sector, [], [], [], [])
+        assert "SINGLE-TICKER AUDITABILITY" in us_prompt
+        assert "Name NVDA explicitly" in us_prompt
+        assert "CURRENCY GUARDRAIL" not in us_prompt
+        assert "HK$" not in us_prompt

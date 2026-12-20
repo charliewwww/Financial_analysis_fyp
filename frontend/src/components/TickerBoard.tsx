@@ -620,14 +620,31 @@ function ChangePct({ value }: { value: unknown }) {
   );
 }
 
+const SAME_RUN_SNAPSHOT_WINDOW_MS = 10 * 60 * 1000;
+const SNAPSHOT_PRICE_COHERENCE_TOLERANCE = 0.02;
+
+function positiveSnapshotNumber(value: unknown): number | null {
+  const n = asNumber(value);
+  return n != null && n > 0 ? n : null;
+}
+
+function snapshotRowPrice(row: Record<string, unknown>): number | null {
+  return (
+    positiveSnapshotNumber(row.price) ??
+    positiveSnapshotNumber(row.current_price)
+  );
+}
+
 function snapshotRowCompleteness(row: Record<string, unknown>): number {
   let score = 0;
   for (const key of [
     "price",
     "current_price",
-    "pe_ratio",
     "market_cap",
-    "change_1w_pct",
+    "52w_low",
+    "week_52_low",
+    "52w_high",
+    "week_52_high",
     "sma_20",
     "sma20",
     "sma_50",
@@ -636,44 +653,152 @@ function snapshotRowCompleteness(row: Record<string, unknown>): number {
     "support",
     "resistance_level",
     "resistance",
+  ]) {
+    if (positiveSnapshotNumber(row[key]) != null) score += 1;
+  }
+  for (const key of [
+    "change_1d_pct",
+    "change_1w_pct",
+    "volume",
+    "pe_ratio",
     "rsi_14",
     "rsi",
     "rsi14",
   ]) {
     if (asNumber(row[key]) != null) score += 1;
   }
+  for (const key of ["trend", "macd_signal"]) {
+    if (asText(row[key]).length > 0) score += 1;
+  }
   return score;
+}
+
+interface SnapshotCandidate {
+  card: SignalCard;
+  cardMs: number;
+  row: Record<string, unknown>;
+  score: number;
+  price: number | null;
+}
+
+function pickNewestBestSnapshot(
+  candidates: SnapshotCandidate[],
+): Record<string, unknown> | null {
+  if (candidates.length === 0) return null;
+  const valid = candidates.filter((entry) => entry.score > 0);
+  const pool = valid.length > 0 ? valid : candidates;
+
+  // Prioritize the newest valid snapshot (created_at / id descending) so cross-run
+  // cards never let an older seeded run overwrite a fresh live price snapshot.
+  const newestFirst = [...pool].sort((a, b) =>
+    compareCardsNewestFirst(a.card, b.card),
+  );
+  const freshest = newestFirst[0];
+
+  const cohort = newestFirst.filter((entry) => {
+    if (entry.card.id === freshest.card.id) return true;
+    const withinRunWindow =
+      Number.isFinite(freshest.cardMs) && Number.isFinite(entry.cardMs)
+        ? Math.abs(freshest.cardMs - entry.cardMs) <= SAME_RUN_SNAPSHOT_WINDOW_MS
+        : entry.card.created_at === freshest.card.created_at;
+    if (!withinRunWindow) return false;
+    if (freshest.price != null && entry.price != null) {
+      if (
+        Math.abs(entry.price - freshest.price) / freshest.price >
+        SNAPSHOT_PRICE_COHERENCE_TOLERANCE
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  // Break ties within the same fresh run by snapshot completeness, then newest card/id.
+  cohort.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return compareCardsNewestFirst(a.card, b.card);
+  });
+
+  return cohort[0]?.row ?? null;
 }
 
 function snapshotRowForTicker(
   cards: SignalCard[],
   pick: (card: SignalCard) => Array<Record<string, unknown>> | undefined,
-  ticker: string
+  ticker: string,
 ): Record<string, unknown> | null {
   const target = normalizeTicker(ticker);
-  let bestExact: Record<string, unknown> | null = null;
-  let bestExactScore = -1;
-  let bestFallback: Record<string, unknown> | null = null;
-  let bestFallbackScore = -1;
+  const exactCandidates: SnapshotCandidate[] = [];
+  const fallbackCandidates: SnapshotCandidate[] = [];
 
   for (const card of cards) {
     const rows = pick(card) ?? [];
+    const cardMs = Date.parse(card.created_at);
     for (const row of rows) {
       if (!row || typeof row !== "object") continue;
       const rowTicker = normalizeTicker(asText(row.ticker) || asText(row.symbol));
-      const score = snapshotRowCompleteness(row);
+      const candidate: SnapshotCandidate = {
+        card,
+        cardMs,
+        row,
+        score: snapshotRowCompleteness(row),
+        price: snapshotRowPrice(row),
+      };
       if (rowTicker === target) {
-        if (score > bestExactScore) {
-          bestExact = row;
-          bestExactScore = score;
-        }
-      } else if (score > bestFallbackScore) {
-        bestFallback = row;
-        bestFallbackScore = score;
+        exactCandidates.push(candidate);
+      } else {
+        fallbackCandidates.push(candidate);
       }
     }
   }
-  return bestExact ?? bestFallback;
+
+  const exactValid = exactCandidates.filter((candidate) => candidate.score > 0);
+  if (exactValid.length > 0) {
+    return pickNewestBestSnapshot(exactValid);
+  }
+  const fallbackValid = fallbackCandidates.filter(
+    (candidate) => candidate.score > 0,
+  );
+  if (fallbackValid.length > 0) {
+    return pickNewestBestSnapshot(fallbackValid);
+  }
+  return (
+    pickNewestBestSnapshot(exactCandidates) ??
+    pickNewestBestSnapshot(fallbackCandidates)
+  );
+}
+
+function selectSnapshotLeadCard(cards: readonly SignalCard[]): SignalCard | null {
+  const leadCard = cards[0] ?? null;
+  if (!leadCard) return null;
+
+  let newestCard = leadCard;
+  let newestMs = Date.parse(leadCard.created_at);
+
+  for (const candidate of cards) {
+    const candidateMs = Date.parse(candidate.created_at);
+    const isNewer =
+      Number.isFinite(candidateMs) && Number.isFinite(newestMs)
+        ? candidateMs > newestMs ||
+          (candidateMs === newestMs && candidate.id > newestCard.id)
+        : compareCardsNewestFirst(candidate, newestCard) < 0;
+    if (isNewer) {
+      newestCard = candidate;
+      newestMs = candidateMs;
+    }
+  }
+
+  const leadMs = Date.parse(leadCard.created_at);
+  if (
+    newestCard.id !== leadCard.id &&
+    Number.isFinite(newestMs) &&
+    Number.isFinite(leadMs) &&
+    newestMs - leadMs > SAME_RUN_SNAPSHOT_WINDOW_MS
+  ) {
+    return newestCard;
+  }
+
+  return leadCard;
 }
 
 function aggregateNews(cards: SignalCard[]): SignalSource[] {
@@ -728,7 +853,7 @@ function MarketNewsPanel({ ticker, cards }: { ticker: string; cards: SignalCard[
     week52Low != null && week52High != null && week52High > week52Low;
 
   return (
-    <section className="al-glass p-5 space-y-5">
+    <section data-testid="market-news-snapshot" className="al-glass p-5 space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="al-eyebrow">Market &amp; news snapshot</div>
@@ -2726,7 +2851,11 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     () => prioritizeConsensusCards(liveCards, trust.posture),
     [liveCards, trust.posture]
   );
-  const leadCardId = scope === "ticker" ? (prioritizedCards[0]?.id ?? null) : null;
+  const snapshotLeadCard = useMemo(
+    () => selectSnapshotLeadCard(prioritizedCards),
+    [prioritizedCards]
+  );
+  const leadCardId = scope === "ticker" ? (snapshotLeadCard?.id ?? null) : null;
   const leadDetail = useQuery({
     queryKey: ["signal-detail-levels", leadCardId],
     queryFn: async () => (await fetchSignalCard(leadCardId!)) ?? null,
@@ -2734,18 +2863,35 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     retry: false,
     staleTime: 60_000,
   });
-  const priceLevels = useMemo(
-    () => extractPriceLevels(leadDetail.data ?? prioritizedCards[0] ?? null),
-    [leadDetail.data, prioritizedCards]
-  );
-  const hasPriceLevels = hasRenderablePriceLevels(priceLevels);
+  const hydratedSnapshotLead =
+    leadDetail.data && leadDetail.data.id === leadCardId
+      ? leadDetail.data
+      : snapshotLeadCard;
   const enrichedCards = useMemo(() => {
     if (!leadDetail.data) return prioritizedCards;
     if (!prioritizedCards.length) return [leadDetail.data];
-    return prioritizedCards.map((card, index) =>
-      index === 0 && card.id === leadDetail.data?.id ? leadDetail.data : card
-    );
+    let matched = false;
+    const merged = prioritizedCards.map((card) => {
+      if (card.id === leadDetail.data?.id) {
+        matched = true;
+        return leadDetail.data;
+      }
+      return card;
+    });
+    return matched ? merged : prioritizedCards;
   }, [leadDetail.data, prioritizedCards]);
+  const priceLevels = useMemo(() => {
+    const primary = extractPriceLevels(hydratedSnapshotLead ?? null);
+    if (primary.spotPrice != null) return primary;
+    const newestFirst = [...enrichedCards].sort(compareCardsNewestFirst);
+    for (const card of newestFirst) {
+      if (hydratedSnapshotLead && card.id === hydratedSnapshotLead.id) continue;
+      const candidate = extractPriceLevels(card);
+      if (candidate.spotPrice != null) return candidate;
+    }
+    return primary;
+  }, [enrichedCards, hydratedSnapshotLead]);
+  const hasPriceLevels = hasRenderablePriceLevels(priceLevels);
   const plannerPriceRow = useMemo(
     () =>
       snapshotRowForTicker(
@@ -3110,7 +3256,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       {scope === "ticker" && compareOpen ? (
         <TickerComparePanel
           primaryTicker={visibleTicker}
-          primaryCards={prioritizedCards}
+          primaryCards={enrichedCards}
           agents={agentItems}
           initialPeerTicker={comparePeer}
           onPeerChange={(nextPeer) => {

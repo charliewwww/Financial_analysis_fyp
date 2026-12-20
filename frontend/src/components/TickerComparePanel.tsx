@@ -140,6 +140,7 @@ export interface ColumnMetrics {
   resistance?: number | null;
   spotRr?: number | null;
   currencyPrefix?: "$" | "HK$";
+  anchorCardId?: number | null;
 }
 
 export interface HeadToHeadEdgeSummary {
@@ -292,6 +293,9 @@ function parseRawPipelineState(
 const NEWER_RUN_THRESHOLD_MS = 10 * 60 * 1000;
 const SESSION_COMPAT_WINDOW_MS = 6 * 60 * 60 * 1000;
 const SNAPSHOT_COMPAT_SPOT_DRIFT = 0.03;
+const PRICE_REGIME_TOLERANCE = 0.25;
+const QUOTED_PRICE_RE =
+  /(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|thousand|bn|mn)\b)|[KMBTkmbt])/gi;
 
 function normalizeCardTelemetry(card: SignalCard): SignalCard {
   const extended = card as SignalCardWithTelemetryAliases;
@@ -422,6 +426,9 @@ function mergeHydratedCard(
         technical_snapshot: card.technical_snapshot?.length
           ? card.technical_snapshot
           : normalizedHydrated.technical_snapshot,
+        key_risk: card.key_risk || normalizedHydrated.key_risk,
+        key_catalyst: card.key_catalyst || normalizedHydrated.key_catalyst,
+        horizons: card.horizons ?? normalizedHydrated.horizons,
       };
     }
     return card;
@@ -438,6 +445,7 @@ function extractLegPriceLevels(
   resistance: number | null;
   spotRr: number | null;
   currencyPrefix: "$" | "HK$";
+  anchorCard: SignalCard | null;
 } {
   const defaultPrefix: "$" | "HK$" = normalizedTicker.endsWith(".HK")
     ? "HK$"
@@ -449,6 +457,7 @@ function extractLegPriceLevels(
       resistance: null,
       spotRr: null,
       currencyPrefix: defaultPrefix,
+      anchorCard: null,
     };
   }
 
@@ -492,6 +501,7 @@ function extractLegPriceLevels(
       (entry) => entry.score > 0 && isPositiveFinite(entry.levels.spotPrice),
     ) ?? null;
 
+  let anchorCard: SignalCard | null = snapshotAnchor?.card ?? null;
   let anchorSpot: number | null = null;
   let anchorMs = Number.NaN;
   const hasSnapshotAnchor = snapshotAnchor != null;
@@ -538,6 +548,7 @@ function extractLegPriceLevels(
     if (levels.currency === "HKD") merged.currency = "HKD";
     if (merged.spotPrice == null && isPositiveFinite(levels.spotPrice)) {
       merged.spotPrice = levels.spotPrice;
+      anchorCard = entry.card;
       anchorSpot = levels.spotPrice;
       anchorMs = entry.createdAtMs;
     }
@@ -580,6 +591,7 @@ function extractLegPriceLevels(
       resistance: null,
       spotRr: null,
       currencyPrefix,
+      anchorCard: null,
     };
   }
 
@@ -623,6 +635,7 @@ function extractLegPriceLevels(
     resistance,
     spotRr,
     currencyPrefix,
+    anchorCard,
   };
 }
 
@@ -658,6 +671,216 @@ function resolveLegSpotRr(leg: ColumnMetrics): number | null {
     return Number.isFinite(ratio) && ratio > 0 ? ratio : null;
   }
   return null;
+}
+
+function extractQuotedPrices(text: string): number[] {
+  const cleaned = stripCitationTags(text);
+  if (!cleaned) return [];
+  const prices: number[] = [];
+  for (const match of cleaned.matchAll(QUOTED_PRICE_RE)) {
+    const raw = match[1]?.replaceAll(",", "");
+    if (!raw) continue;
+    const value = Number(raw);
+    if (Number.isFinite(value) && value > 0) {
+      prices.push(value);
+    }
+  }
+  return prices;
+}
+
+function isTextPriceRegimeCoherent(
+  text: string | null | undefined,
+  spot: number | null,
+): boolean {
+  if (!text || !isPositiveFinite(spot)) return true;
+  const quoted = extractQuotedPrices(text);
+  if (quoted.length === 0) return true;
+  return quoted.every(
+    (price) => Math.abs(price - spot) / spot <= PRICE_REGIME_TOLERANCE,
+  );
+}
+
+function buildAnchorRunCards(
+  prioritized: SignalCard[],
+  anchorCard: SignalCard | null,
+  spot: number | null,
+): SignalCard[] {
+  if (!anchorCard) return [];
+  const anchorMs = Date.parse(anchorCard.created_at);
+  const siblings: SignalCard[] = [];
+
+  for (const card of prioritized) {
+    if (card.id === anchorCard.id) continue;
+    const cardMs = Date.parse(card.created_at);
+    const sameRunTime =
+      Number.isFinite(anchorMs) && Number.isFinite(cardMs)
+        ? Math.abs(anchorMs - cardMs) <= NEWER_RUN_THRESHOLD_MS
+        : card.created_at === anchorCard.created_at;
+    if (!sameRunTime) continue;
+
+    if (isPositiveFinite(spot)) {
+      const levels = extractPriceLevels(normalizeCardTelemetry(card));
+      if (
+        isPositiveFinite(levels.spotPrice) &&
+        !isCompatibleSpot(spot, levels.spotPrice)
+      ) {
+        continue;
+      }
+    }
+    siblings.push(card);
+  }
+
+  return [anchorCard, ...siblings];
+}
+
+function pickCoherentTextFromCards(
+  cards: SignalCard[],
+  pickers: Array<(card: SignalCard) => string | null | undefined>,
+  spot: number | null,
+  requireMeaningful: boolean,
+): string | null {
+  for (const card of cards) {
+    for (const pick of pickers) {
+      const raw = pick(card);
+      if (requireMeaningful && !isMeaningfulText(raw)) continue;
+      const cleaned = stripCitationTags(raw);
+      if (!cleaned) continue;
+      if (isTextPriceRegimeCoherent(cleaned, spot)) {
+        return cleaned;
+      }
+    }
+  }
+  return null;
+}
+
+function pickCoherentInvalidationRisk(
+  prioritized: SignalCard[],
+  anchorCard: SignalCard | null,
+  spot: number | null,
+): string | null {
+  const riskPickers: Array<(card: SignalCard) => string | null | undefined> = [
+    (card) => card.key_risk,
+    (card) => card.horizons?.short?.invalidated_if,
+  ];
+
+  const anchorRun = buildAnchorRunCards(prioritized, anchorCard, spot);
+  const anchorRunIds = new Set(anchorRun.map((card) => card.id));
+  const otherCards = prioritized.filter((card) => !anchorRunIds.has(card.id));
+
+  if (anchorCard) {
+    const fromAnchor = pickCoherentTextFromCards(
+      [anchorCard],
+      riskPickers,
+      spot,
+      true,
+    );
+    if (fromAnchor) return fromAnchor;
+  }
+
+  const anchorSiblings = anchorRun.slice(1);
+  if (anchorSiblings.length > 0) {
+    const fromSiblings = pickCoherentTextFromCards(
+      anchorSiblings,
+      riskPickers,
+      spot,
+      true,
+    );
+    if (fromSiblings) return fromSiblings;
+  }
+
+  const fromCoherentOthers = pickCoherentTextFromCards(
+    otherCards,
+    riskPickers,
+    spot,
+    true,
+  );
+  if (fromCoherentOthers) return fromCoherentOthers;
+
+  const fromCoherentFallback =
+    pickCoherentTextFromCards(anchorRun, riskPickers, spot, false) ??
+    pickCoherentTextFromCards(otherCards, riskPickers, spot, false);
+  if (fromCoherentFallback) return fromCoherentFallback;
+
+  return (
+    pickFirstText(prioritized, (card) => card.key_risk) ??
+    pickFirstText(prioritized, (card) => card.horizons?.short?.invalidated_if)
+  );
+}
+
+function pickCoherentCatalyst(
+  prioritized: SignalCard[],
+  anchorCard: SignalCard | null,
+  spot: number | null,
+): string | null {
+  const catalystPicker: Array<(card: SignalCard) => string | null | undefined> =
+    [(card) => card.key_catalyst];
+
+  const anchorRun = buildAnchorRunCards(prioritized, anchorCard, spot);
+  if (anchorRun.length > 0) {
+    const anchorRunIds = new Set(anchorRun.map((card) => card.id));
+    const anchorRunPrioritized = prioritized.filter((card) =>
+      anchorRunIds.has(card.id),
+    );
+    const otherCards = prioritized.filter((card) => !anchorRunIds.has(card.id));
+
+    const fromAnchorRun = pickCoherentTextFromCards(
+      anchorRunPrioritized,
+      catalystPicker,
+      spot,
+      true,
+    );
+    if (fromAnchorRun) return fromAnchorRun;
+
+    const fromCoherentOthers = pickCoherentTextFromCards(
+      otherCards,
+      catalystPicker,
+      spot,
+      true,
+    );
+    if (fromCoherentOthers) return fromCoherentOthers;
+  } else {
+    const fromCoherent = pickCoherentTextFromCards(
+      prioritized,
+      catalystPicker,
+      spot,
+      true,
+    );
+    if (fromCoherent) return fromCoherent;
+  }
+
+  return pickFirstText(prioritized, (card) => card.key_catalyst);
+}
+
+function legNeedsHydration(
+  metrics: ColumnMetrics,
+  hydrationCardId: number | null,
+): boolean {
+  if (hydrationCardId == null) return false;
+  if (
+    !isPositiveFinite(metrics.spot) ||
+    !isPositiveFinite(metrics.support) ||
+    !isPositiveFinite(metrics.resistance)
+  ) {
+    return true;
+  }
+  const hydrationCard = metrics.cards.find(
+    (card) => card.id === hydrationCardId,
+  );
+  if (!hydrationCard || telemetryRichnessScore(hydrationCard) > 0) {
+    return false;
+  }
+  const anchorCard =
+    metrics.anchorCardId != null
+      ? metrics.cards.find((card) => card.id === metrics.anchorCardId) ?? null
+      : null;
+  if (!anchorCard) return true;
+  const hydrationMs = Date.parse(hydrationCard.created_at);
+  const anchorMs = Date.parse(anchorCard.created_at);
+  return (
+    Number.isFinite(hydrationMs) &&
+    Number.isFinite(anchorMs) &&
+    hydrationMs - anchorMs > NEWER_RUN_THRESHOLD_MS
+  );
 }
 
 function pickFirstText(
@@ -794,13 +1017,22 @@ function buildColumnMetrics(
     neutralCount,
     specialistVotes,
     leadHorizons,
-    topCatalyst: pickFirstText(prioritized, (card) => card.key_catalyst),
-    invalidationRisk: pickFirstText(prioritized, (card) => card.key_risk),
+    topCatalyst: pickCoherentCatalyst(
+      prioritized,
+      priceLevels.anchorCard,
+      priceLevels.spot,
+    ),
+    invalidationRisk: pickCoherentInvalidationRisk(
+      prioritized,
+      priceLevels.anchorCard,
+      priceLevels.spot,
+    ),
     spot: priceLevels.spot,
     support: priceLevels.support,
     resistance: priceLevels.resistance,
     spotRr: priceLevels.spotRr,
     currencyPrefix: priceLevels.currencyPrefix,
+    anchorCardId: priceLevels.anchorCard?.id ?? null,
   };
 }
 
@@ -1742,17 +1974,13 @@ export function TickerComparePanel({
     peerBaseMetrics.cards,
     peerBaseMetrics.leadCard,
   );
-  const primaryNeedsHydration =
-    primaryLeadId != null &&
-    (!isPositiveFinite(primaryBaseMetrics.spot) ||
-      !isPositiveFinite(primaryBaseMetrics.support) ||
-      !isPositiveFinite(primaryBaseMetrics.resistance));
+  const primaryNeedsHydration = legNeedsHydration(
+    primaryBaseMetrics,
+    primaryLeadId,
+  );
   const peerNeedsHydration =
-    peerLeadId != null &&
     !peerSignalsQuery.isLoading &&
-    (!isPositiveFinite(peerBaseMetrics.spot) ||
-      !isPositiveFinite(peerBaseMetrics.support) ||
-      !isPositiveFinite(peerBaseMetrics.resistance));
+    legNeedsHydration(peerBaseMetrics, peerLeadId);
 
   // Hydrate full price/technical snapshots when list payloads omitted raw_pipeline_state;
   // shares queryKey with TickerBoard's leadDetail for instant cache hits on the primary leg.
@@ -1928,14 +2156,20 @@ export function TickerComparePanel({
         }}
       />
 
-      {/* Header bar: Eyebrow + Title + Swap + Close */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="al-eyebrow inline-flex items-center gap-1.5" style={{ color: "var(--al-gold)" }}>
+      {/* Header bar: Eyebrow + Title + Copy Brief + Swap + Close */}
+      <div
+        data-testid="compare-panel-header"
+        className="flex min-w-0 flex-col items-stretch gap-2.5 sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div className="min-w-0 sm:flex-1">
+          <div
+            className="al-eyebrow inline-flex max-w-full flex-wrap items-center gap-1.5"
+            style={{ color: "var(--al-gold)" }}
+          >
             <Scale className="size-3.5 shrink-0" aria-hidden />
-            Head-to-Head Compare
+            <span>Head-to-Head Compare</span>
           </div>
-          <h2 className="mt-0.5 flex flex-wrap items-baseline gap-2 text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl">
+          <h2 className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-2 text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl">
             <span className="font-mono">{normalizedPrimary}</span>
             <span className="text-xs font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
               vs
@@ -1944,7 +2178,10 @@ export function TickerComparePanel({
           </h2>
         </div>
 
-        <div className="flex max-w-full flex-wrap items-center gap-2">
+        <div
+          data-testid="compare-header-actions"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:shrink-0 sm:justify-end"
+        >
           <button
             type="button"
             data-testid="compare-copy-brief-btn"
@@ -1995,7 +2232,7 @@ export function TickerComparePanel({
             onClick={onClose}
             aria-label="Close head-to-head compare"
             title="Close compare mode"
-            className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
           >
             <X className="size-4" aria-hidden />
           </button>

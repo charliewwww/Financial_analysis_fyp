@@ -231,8 +231,53 @@ def _extract_labeled_value(text: str, labels: tuple[str, ...]) -> str:
     return ""
 
 
+_PLACEHOLDER_CATALYSTS: frozenset[str] = frozenset({
+    "none",
+    "none verified",
+    "no catalyst",
+    "no verified catalyst",
+    "n/a",
+    "na",
+    "null",
+    "unknown",
+    "unverified",
+    "insufficient evidence",
+})
+
+_LEADING_CATALYST_HEDGE_RE = re.compile(
+    r"^(?:none\s+verified|no\s+verified\s+catalyst|unverified|n/a)\s*(?:[;:\-–—]|,\s+|\.\s+)\s*",
+    re.IGNORECASE,
+)
+
+
+def _is_placeholder_catalyst(text: str) -> bool:
+    normalized = re.sub(r"\s+", " ", (text or "").strip().rstrip(".;:-–—")).lower()
+    return not normalized or normalized in _PLACEHOLDER_CATALYSTS
+
+
+def _clean_catalyst_text(text: str) -> str:
+    """Strip a boilerplate 'None verified; ' hedge when real analysis follows."""
+    cleaned = _clean_line(text) if text else ""
+    if not cleaned:
+        return ""
+    match = _LEADING_CATALYST_HEDGE_RE.match(cleaned)
+    if match:
+        remainder = cleaned[match.end():].strip()
+        if (
+            len(remainder) >= 15
+            and re.search(r"[A-Za-z]{3,}", remainder)
+            and not _is_placeholder_catalyst(remainder)
+        ):
+            if remainder[0].islower():
+                remainder = remainder[0].upper() + remainder[1:]
+            return remainder[:280]
+        if not remainder or _is_placeholder_catalyst(remainder):
+            return "none verified"
+    return cleaned[:280]
+
+
 def extract_catalyst(text: str) -> str:
-    return _extract_labeled_value(text, (
+    raw = _extract_labeled_value(text, (
         "key catalyst",
         "primary catalyst",
         "catalyst",
@@ -251,6 +296,7 @@ def extract_catalyst(text: str) -> str:
         "**Primary Catalyst**",
         "**Catalyst**",
     ))
+    return _clean_catalyst_text(raw)
 
 
 def extract_risk(text: str) -> str:
@@ -405,11 +451,87 @@ def build_sources(articles: list[Any]) -> list[dict[str, Any]]:
     return out
 
 
-def build_enriched_sources(state: Any) -> list[dict[str, Any]]:
+_BARE_DOLLAR_NUM_RE = re.compile(r"(?<![A-Za-z])\$(?=\d)")
+_SNIPPET_TICKER_RE = re.compile(r"^\s*([A-Z0-9]{1,6}(?:\.[A-Z]{1,3})?)\s*:")
+_TITLE_PARENS_TICKER_RE = re.compile(r"\(([A-Z0-9.,\s+-]+)\)\s*$")
+
+
+def _currency_prefix_for_ticker(ticker: str | None, price_rows: list[Any] | None = None) -> str:
+    """Return 'HK$' for HKEX (.HK) or HKD-denominated tickers, else '$'."""
+    sym = str(ticker or "").strip().upper()
+    if sym.endswith(".HK"):
+        return "HK$"
+    for row in price_rows or []:
+        if not isinstance(row, dict):
+            row = getattr(row, "__dict__", {}) or {}
+        row_tk = str(row.get("ticker") or "").strip().upper()
+        currency = str(row.get("currency") or "").strip().upper()
+        if sym and row_tk == sym and currency == "HKD":
+            return "HK$"
+    return "$"
+
+
+def _hkd_tickers_from_prices(price_rows: list[Any] | None) -> set[str]:
+    hkd: set[str] = set()
+    for row in price_rows or []:
+        if not isinstance(row, dict):
+            row = getattr(row, "__dict__", {}) or {}
+        tk = str(row.get("ticker") or "").strip().upper()
+        if not tk:
+            continue
+        currency = str(row.get("currency") or "").strip().upper()
+        if tk.endswith(".HK") or currency == "HKD":
+            hkd.add(tk)
+    return hkd
+
+
+def _format_market_source_currency(
+    text: str,
+    *,
+    hkd_tickers: set[str],
+    title: str = "",
+    url: str = "",
+    fallback_ticker: str = "",
+) -> str:
+    """Ensure Yahoo Finance OHLCV/Technicals snippets use HK$ for .HK / HKD tickers."""
+    if not text or "$" not in text:
+        return text
+
+    inferred_single = ""
+    m_title = _TITLE_PARENS_TICKER_RE.search(title or "")
+    if m_title:
+        tokens = [tok.strip().upper() for tok in m_title.group(1).split(",") if tok.strip()]
+        if len(tokens) == 1:
+            inferred_single = tokens[0]
+    if not inferred_single and url:
+        m_url = re.search(r"/quote/([^/?#]+)", url, re.IGNORECASE)
+        if m_url:
+            inferred_single = m_url.group(1).strip().upper()
+    if not inferred_single and fallback_ticker:
+        inferred_single = fallback_ticker.strip().upper()
+
+    segments = text.split("; ")
+    updated: list[str] = []
+    for seg in segments:
+        m_tk = _SNIPPET_TICKER_RE.match(seg)
+        seg_tk = m_tk.group(1).upper() if m_tk else inferred_single
+        if seg_tk and (seg_tk.endswith(".HK") or seg_tk in hkd_tickers):
+            seg = _BARE_DOLLAR_NUM_RE.sub("HK$", seg)
+        updated.append(seg)
+    return "; ".join(updated)
+
+
+def build_enriched_sources(state: Any, ticker: str | None = None) -> list[dict[str, Any]]:
     """Prefer verified citation-grounded sources (with PageIndex & retrieval metadata),
     merging any remaining article sources for backward compatibility."""
     audit = getattr(state, "citation_audit", None)
     referenced = audit.get("referenced_sources") if isinstance(audit, dict) else None
+    prices = getattr(state, "prices", None) or []
+    hkd_tickers = _hkd_tickers_from_prices(prices)
+    fallback_ticker = str(ticker or "").strip().upper()
+    if fallback_ticker.endswith(".HK"):
+        hkd_tickers.add(fallback_ticker)
+
     out: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
 
@@ -424,16 +546,39 @@ def build_enriched_sources(state: Any) -> list[dict[str, Any]]:
             if key in seen_keys:
                 continue
             seen_keys.add(key)
+            source_type = item.get("source_type")
+            summary = str(item.get("summary") or item.get("quote") or "")
+            quote = item.get("quote")
+            is_market_source = (
+                str(source_type or "").lower() == "market_data"
+                or "yahoo finance ohlcv" in title.lower()
+            )
+            if is_market_source:
+                summary = _format_market_source_currency(
+                    summary,
+                    hkd_tickers=hkd_tickers,
+                    title=title,
+                    url=url,
+                    fallback_ticker=fallback_ticker,
+                )
+                if isinstance(quote, str):
+                    quote = _format_market_source_currency(
+                        quote,
+                        hkd_tickers=hkd_tickers,
+                        title=title,
+                        url=url,
+                        fallback_ticker=fallback_ticker,
+                    )
             out.append({
                 "id": item.get("id"),
                 "url": url,
                 "title": title,
                 "domain": _clean_domain(str(item.get("domain") or "")),
-                "summary": str(item.get("summary") or item.get("quote") or ""),
-                "source_type": item.get("source_type"),
+                "summary": summary,
+                "source_type": source_type,
                 "section_path": item.get("section_path"),
                 "page_number": item.get("page_number"),
-                "quote": item.get("quote"),
+                "quote": quote,
                 "retrieval_method": item.get("retrieval_method"),
                 "published": item.get("published"),
                 "verified": item.get("verified", True),
@@ -451,8 +596,115 @@ def build_enriched_sources(state: Any) -> list[dict[str, Any]]:
     return out
 
 
+_TECHNICAL_CLAIM_TYPES: frozenset[str] = frozenset({
+    "sma_20", "sma_50", "sma_200", "rsi", "macd",
+    "support_level", "resistance_level", "atr_14",
+    "week_52_high", "week_52_low",
+})
+_FUNDAMENTAL_CLAIM_TYPES: frozenset[str] = frozenset({
+    "market_cap", "revenue", "pe_ratio", "forward_pe", "margin", "eps",
+})
+_PRICE_CLAIM_TYPES: frozenset[str] = frozenset({
+    "price", "sma_20", "sma_50", "sma_200",
+    "support_level", "resistance_level", "atr_14",
+    "week_52_high", "week_52_low", "eps",
+})
+_CLAIM_TYPE_LABELS: dict[str, str] = {
+    "price": "spot price",
+    "sma_20": "20-day SMA",
+    "sma_50": "50-day SMA",
+    "sma_200": "200-day SMA",
+    "support_level": "support level",
+    "resistance_level": "resistance level",
+    "week_52_high": "52-week high",
+    "week_52_low": "52-week low",
+    "atr_14": "ATR(14)",
+    "rsi": "RSI(14)",
+    "macd": "MACD",
+    "change_1w_pct": "1W change",
+    "change_1m_pct": "1M change",
+    "pe_ratio": "P/E",
+    "forward_pe": "forward P/E",
+    "eps": "EPS",
+    "margin": "margin",
+    "market_cap": "market cap",
+    "revenue": "revenue",
+}
+
+
+def _format_claim_value(value: float, claim_type: str, prefix: str) -> str:
+    if claim_type in _PRICE_CLAIM_TYPES:
+        return f"{prefix}{value:,.2f}"
+    if claim_type in ("market_cap", "revenue"):
+        if value >= 1e12:
+            return f"{prefix}{value / 1e12:.2f}T"
+        if value >= 1e9:
+            return f"{prefix}{value / 1e9:.1f}B"
+        if value >= 1e6:
+            return f"{prefix}{value / 1e6:.0f}M"
+        return f"{prefix}{value:,.0f}"
+    if claim_type in ("change_1w_pct", "change_1m_pct"):
+        return f"{value:+.1f}%"
+    if claim_type == "margin":
+        return f"{value:.1f}%"
+    if claim_type in ("pe_ratio", "forward_pe"):
+        return f"{value:.1f}x"
+    if claim_type == "rsi":
+        return f"{value:.1f}"
+    if claim_type == "macd":
+        return f"{value:.2f}"
+    return f"{value:.2f}"
+
+
+def _format_validator_check(check: Any, price_rows: list[Any]) -> dict[str, Any]:
+    ticker = str(getattr(check, "ticker", "") or "").strip().upper()
+    claim_type = str(getattr(check, "claim_type", "") or "").strip()
+    claimed_value = float(getattr(check, "claimed_value", 0.0))
+    actual_value = getattr(check, "actual_value", None)
+    status = str(getattr(check, "status", "") or "").upper()
+
+    prefix = _currency_prefix_for_ticker(ticker, price_rows)
+    label = _CLAIM_TYPE_LABELS.get(claim_type, claim_type.replace("_", " "))
+    val_str = _format_claim_value(claimed_value, claim_type, prefix)
+    claim_str = f"{ticker} {label} {val_str}".strip()
+    if status == "DISCREPANCY" and isinstance(actual_value, (int, float)):
+        actual_str = _format_claim_value(float(actual_value), claim_type, prefix)
+        claim_str = f"{claim_str} (actual {actual_str})"
+
+    if claim_type in _TECHNICAL_CLAIM_TYPES:
+        source = "Yahoo Finance OHLCV/Technicals"
+    elif claim_type in _FUNDAMENTAL_CLAIM_TYPES:
+        source = "Yahoo Finance Fundamentals"
+    else:
+        source = "Yahoo Finance OHLCV"
+
+    return {
+        "claim": claim_str,
+        "verified": status == "VERIFIED",
+        "source": source,
+    }
+
+
+def _coerce_dict_rows(rows: Any) -> list[dict[str, Any]]:
+    coerced: list[dict[str, Any]] = []
+    for row in rows or []:
+        if isinstance(row, dict):
+            coerced.append(row)
+        else:
+            d = getattr(row, "__dict__", None)
+            if isinstance(d, dict):
+                coerced.append(d)
+    return coerced
+
+
 def build_numerical_claims(state: Any) -> list[dict[str, Any]]:
-    """Reshape validate-node issues into the canonical claim shape."""
+    """Reshape validate-node claims into the canonical claim shape.
+
+    Preserves structured dict entries from `validation_issues` when present,
+    and otherwise runs deterministic `validate_numbers` against the state's
+    `analysis_text`, `prices`, and `technicals` so verified checks land on
+    the signal card instead of staying empty.
+    """
     issues = getattr(state, "validation_issues", None) or []
     out: list[dict[str, Any]] = []
     for issue in issues[:20]:
@@ -462,8 +714,31 @@ def build_numerical_claims(state: Any) -> list[dict[str, Any]]:
                 "verified": issue.get("verified", False),
                 "source": issue.get("source", ""),
             })
-        # Non-dict items (e.g. plain strings) are intentionally ignored here.
-        # They lack the structured metadata needed for claim tracking.
+    if out:
+        return out
+
+    analysis_text = str(getattr(state, "analysis_text", "") or "")
+    prices = _coerce_dict_rows(getattr(state, "prices", None))
+    technicals = _coerce_dict_rows(getattr(state, "technicals", None))
+    if not analysis_text or (not prices and not technicals):
+        return []
+
+    try:
+        from utils.numerical_validator import validate_numbers
+    except Exception:
+        return []
+
+    result = validate_numbers(
+        analysis_text=analysis_text,
+        prices=prices,
+        technicals=technicals,
+    )
+    for check in result.checks:
+        if check.status not in ("VERIFIED", "DISCREPANCY"):
+            continue
+        out.append(_format_validator_check(check, prices))
+        if len(out) >= 20:
+            break
     return out
 
 
@@ -619,9 +894,16 @@ def from_pipeline_state(
 
     structured = extract_structured_call(text)
     one_line = extract_one_line(text)
-    key_catalyst = structured.get("catalyst") or extract_catalyst(text)
+    structured_catalyst = _clean_catalyst_text(structured.get("catalyst") or "")
+    prose_catalyst = extract_catalyst(text)
+    if structured_catalyst and not _is_placeholder_catalyst(structured_catalyst):
+        key_catalyst = structured_catalyst
+    elif prose_catalyst and not _is_placeholder_catalyst(prose_catalyst):
+        key_catalyst = prose_catalyst
+    else:
+        key_catalyst = structured_catalyst or prose_catalyst
     key_risk = structured.get("risk") or extract_risk(text)
-    sources = build_enriched_sources(state)
+    sources = build_enriched_sources(state, ticker=ticker)
     raw_confidence = float(getattr(state, "confidence_score", 0) or 0.0) / 10.0
     signal = structured.get("signal") or extract_signal(text)
     stated = "conviction" in structured or conviction_was_stated(text)

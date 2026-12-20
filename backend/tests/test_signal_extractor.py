@@ -8,6 +8,7 @@ import pytest
 
 from app.pipeline.signal_extractor import (
     SignalCardDraft,
+    build_enriched_sources,
     build_numerical_claims,
     build_raw_pipeline_state,
     build_sources,
@@ -471,3 +472,255 @@ def test_classify_signal_type_empty_falls_back() -> None:
         )
         == "TECHNICAL_ONLY"
     )
+
+
+# ── Cycle 34 regressions (HKEX source currency, catalyst hedge, numerical_claims) ──
+
+
+def test_build_enriched_sources_formats_hkd_currency_and_preserves_usd() -> None:
+    hk_state = SimpleNamespace(
+        prices=[{"ticker": "0700.HK", "price": 341.0, "currency": "HKD"}],
+        citation_audit={
+            "referenced_sources": [
+                {
+                    "id": "3",
+                    "url": "https://finance.yahoo.com/quote/0700.HK",
+                    "title": "Yahoo Finance OHLCV/Technicals (0700.HK)",
+                    "domain": "finance.yahoo.com",
+                    "summary": "0700.HK: $341.00, 1W -1.8%, RSI(14) 34.8, MACD bullish",
+                    "quote": "0700.HK: $341.00, 1W -1.8%, RSI(14) 34.8, MACD bullish",
+                    "source_type": "market_data",
+                    "verified": True,
+                },
+                {
+                    "id": "1",
+                    "url": "https://reuters.com/tech/tencent",
+                    "title": "Tencent cloud expansion",
+                    "domain": "reuters.com",
+                    "summary": "Global AI spend tops $200B this year.",
+                    "quote": "Global AI spend tops $200B this year.",
+                    "source_type": "web",
+                    "verified": True,
+                },
+            ]
+        },
+        articles=[],
+    )
+    hk_sources = build_enriched_sources(hk_state, ticker="0700.HK")
+    assert hk_sources[0]["summary"] == "0700.HK: HK$341.00, 1W -1.8%, RSI(14) 34.8, MACD bullish"
+    assert hk_sources[0]["quote"] == "0700.HK: HK$341.00, 1W -1.8%, RSI(14) 34.8, MACD bullish"
+    # Non-market web article keeps USD intact
+    assert hk_sources[1]["summary"] == "Global AI spend tops $200B this year."
+
+    # Idempotent if HK$ is already present
+    hk_state.citation_audit["referenced_sources"][0]["summary"] = (
+        "0700.HK: HK$341.00, 1W -1.8%, RSI(14) 34.8, MACD bullish"
+    )
+    assert build_enriched_sources(hk_state, ticker="0700.HK")[0]["summary"] == (
+        "0700.HK: HK$341.00, 1W -1.8%, RSI(14) 34.8, MACD bullish"
+    )
+
+    # US ticker keeps plain $
+    us_state = SimpleNamespace(
+        prices=[{"ticker": "NVDA", "price": 196.40, "currency": "USD"}],
+        citation_audit={
+            "referenced_sources": [
+                {
+                    "id": "1",
+                    "url": "https://finance.yahoo.com/quote/NVDA",
+                    "title": "Yahoo Finance OHLCV/Technicals (NVDA)",
+                    "domain": "finance.yahoo.com",
+                    "summary": "NVDA: $196.40, 1W +2.1%, RSI(14) 58.2, MACD bullish",
+                    "quote": "NVDA: $196.40, 1W +2.1%, RSI(14) 58.2, MACD bullish",
+                    "source_type": "market_data",
+                    "verified": True,
+                }
+            ]
+        },
+        articles=[],
+    )
+    us_sources = build_enriched_sources(us_state, ticker="NVDA")
+    assert us_sources[0]["summary"] == "NVDA: $196.40, 1W +2.1%, RSI(14) 58.2, MACD bullish"
+
+    # Multi-ticker market_data summary converts HKEX segment only and leaves US segment in $
+    mixed_state = SimpleNamespace(
+        prices=[
+            {"ticker": "0700.HK", "price": 341.0, "currency": "HKD"},
+            {"ticker": "NVDA", "price": 196.40, "currency": "USD"},
+        ],
+        citation_audit={
+            "referenced_sources": [
+                {
+                    "id": "1",
+                    "url": "https://finance.yahoo.com",
+                    "title": "Yahoo Finance OHLCV/Technicals (0700.HK, NVDA)",
+                    "domain": "finance.yahoo.com",
+                    "summary": "0700.HK: $341.00, 1W -1.8%; NVDA: $196.40, 1W +2.1%",
+                    "quote": "0700.HK: $341.00, 1W -1.8%; NVDA: $196.40, 1W +2.1%",
+                    "source_type": "market_data",
+                    "verified": True,
+                }
+            ]
+        },
+        articles=[],
+    )
+    mixed_sources = build_enriched_sources(mixed_state)
+    assert mixed_sources[0]["summary"] == "0700.HK: HK$341.00, 1W -1.8%; NVDA: $196.40, 1W +2.1%"
+
+
+@pytest.mark.parametrize(
+    "raw_line,expected",
+    [
+        (
+            "Key catalyst: None verified; recent earnings beat is priced in and lacks immediate technical follow-through.",
+            "Recent earnings beat is priced in and lacks immediate technical follow-through.",
+        ),
+        (
+            "Key catalyst: None verified — Q3 buyback acceleration supports downside floor.",
+            "Q3 buyback acceleration supports downside floor.",
+        ),
+        (
+            "Key catalyst: None verified: gaming revenue reaccelerated in recent quarter.",
+            "Gaming revenue reaccelerated in recent quarter.",
+        ),
+        (
+            "Key catalyst: None verified - domestic ad share gains offset macro drag.",
+            "Domestic ad share gains offset macro drag.",
+        ),
+        (
+            "Key catalyst: none verified",
+            "none verified",
+        ),
+        (
+            "Key catalyst: None verified; N/A",
+            "none verified",
+        ),
+    ],
+)
+def test_extract_catalyst_strips_leading_hedge_when_substantive(raw_line: str, expected: str) -> None:
+    assert extract_catalyst(f"## SIGNAL CARD\n{raw_line}\n") == expected
+
+
+def test_from_pipeline_state_card30_hkex_catalyst_currency_and_claims() -> None:
+    """End-to-end replay of live 0700.HK Card #30 structure:
+    1. Substantive prose Key catalyst survives JSON `"catalyst": "none verified"`.
+    2. Yahoo Finance OHLCV/Technicals summary renders HK$341.00.
+    3. Single-ticker verified numerical claims populate instead of [].
+    """
+    state = SimpleNamespace(
+        analysis_text=(
+            "## SIGNAL CARD\n"
+            "Signal: BEARISH\n"
+            "Conviction: 3/5\n"
+            "One-line thesis: Price action remains trapped below the 50-day SMA with oversold RSI.\n"
+            "Key catalyst: None verified; recent earnings beat is priced in and lacks immediate technical follow-through.\n"
+            "Invalidation risk: A daily close above HK$345.06 (20-day SMA).\n"
+            "Supply-chain ripple: none verified\n\n"
+            "## WHAT CHANGED THIS WEEK\n"
+            "* Price closed at HK$341.0 (1W: -1.8%), below the 50-day SMA of HK$376.66.\n"
+            "* Relative strength against the benchmark (^HSI) weakened to -0.8% for the week.\n"
+            "* The RSI at 34.8 signals oversold conditions.\n\n"
+            "## DECISION JSON\n"
+            "```json\n"
+            '{"signal": "BEARISH", "conviction": 3, "catalyst": "none verified", '
+            '"risk": "break above 20-day SMA at HK$345.06"}\n'
+            "```\n"
+        ),
+        confidence_score=6,
+        validation_status="PASSED WITH WARNINGS",
+        validation_issues=[
+            "⚠️ Citation grounding: 1/9 citation(s) could not be matched to retrieved sources.",
+        ],
+        prices=[
+            {
+                "ticker": "0700.HK",
+                "price": 341.0,
+                "change_1w_pct": -1.79,
+                "currency": "HKD",
+            }
+        ],
+        technicals=[
+            {
+                "ticker": "0700.HK",
+                "current_price": 341.0,
+                "sma_20": 345.06,
+                "sma_50": 376.66,
+                "rsi_14": 34.8,
+                "macd_bullish": True,
+            }
+        ],
+        citation_audit={
+            "referenced_sources": [
+                {
+                    "id": "3",
+                    "url": "https://finance.yahoo.com/quote/0700.HK",
+                    "title": "Yahoo Finance OHLCV/Technicals (0700.HK)",
+                    "domain": "finance.yahoo.com",
+                    "summary": "0700.HK: $341.00, 1W -1.8%, RSI(14) 34.8, MACD bullish",
+                    "quote": "0700.HK: $341.00, 1W -1.8%, RSI(14) 34.8, MACD bullish",
+                    "source_type": "market_data",
+                    "verified": True,
+                }
+            ]
+        },
+        articles=[],
+        sector_id="hk_china_tech",
+        sector_name="HK & China Tech",
+    )
+
+    draft = from_pipeline_state(
+        state=state,
+        run_id="r-30",
+        ticker="0700.HK",
+        user_email="dev@local",
+        agent_id=1,
+    )
+    assert draft.key_catalyst == (
+        "Recent earnings beat is priced in and lacks immediate technical follow-through."
+    )
+    assert draft.sources[0]["summary"] == "0700.HK: HK$341.00, 1W -1.8%, RSI(14) 34.8, MACD bullish"
+    assert len(draft.numerical_claims) >= 4
+    assert all(c["verified"] is True for c in draft.numerical_claims)
+    claim_texts = [c["claim"] for c in draft.numerical_claims]
+    assert any("HK$341.00" in text for text in claim_texts)
+    assert any("HK$376.66" in text for text in claim_texts)
+    assert any("HK$345.06" in text for text in claim_texts)
+    assert any("34.8" in text for text in claim_texts)
+
+
+def test_from_pipeline_state_keeps_bare_none_verified_when_no_substance() -> None:
+    state = SimpleNamespace(
+        analysis_text=(
+            "## SIGNAL CARD\n"
+            "Signal: NEUTRAL\n"
+            "One-line thesis: Range-bound action awaiting earnings.\n"
+            "Key catalyst: none verified\n"
+            "Invalidation risk: Break below support.\n"
+            "```json\n"
+            '{"signal": "NEUTRAL", "conviction": 2, "catalyst": "none verified", "risk": "Break below support."}\n'
+            "```\n"
+        ),
+        confidence_score=6,
+        validation_status="PASSED",
+        articles=[SimpleNamespace(link="https://x.com/a", title="t")],
+        validation_issues=[],
+    )
+    draft = from_pipeline_state(
+        state=state, run_id="r-31", ticker="0700.HK", user_email="dev@local"
+    )
+    assert draft.key_catalyst == "none verified"
+
+
+def test_build_numerical_claims_records_discrepancy_as_unverified() -> None:
+    state = SimpleNamespace(
+        analysis_text="Price closed at HK$520.0 today.",
+        prices=[{"ticker": "0700.HK", "price": 341.0, "currency": "HKD"}],
+        technicals=[],
+        validation_issues=["⚠️ 0700.HK: price claimed=520.0 actual=341.0"],
+    )
+    claims = build_numerical_claims(state)
+    assert len(claims) == 1
+    assert claims[0]["verified"] is False
+    assert "HK$520.00" in claims[0]["claim"]
+    assert "HK$341.00" in claims[0]["claim"]
+
