@@ -154,6 +154,33 @@ def _clean_line(line: str) -> str:
     return re.sub(r"\s+", " ", line.strip("# -*_`>\t ")).strip()
 
 
+_INLINE_SOURCE_TAG_RE = re.compile(r"\s*\[SOURCE:\s*[^\]]*(?:\]|$)", re.IGNORECASE)
+_BULLET_STAR_PREFIX_RE = re.compile(r"(?m)^\s*\*\s+")
+_BOLD_STAR_RE = re.compile(r"\*\*([^*]+?)\*\*")
+_BOLD_UNDERSCORE_RE = re.compile(r"(?<!\w)__([^_]+?)__(?!\w)")
+_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*(?!\s)([^*]+?)(?<!\s)\*(?!\*)")
+_ITALIC_UNDERSCORE_RE = re.compile(r"(?<!\w)_(?!\s)([^_]+?)(?<!\s)_(?!\w)")
+_ORPHAN_PUNCT_RE = re.compile(r"\s+([.,;:!?。，；：！？])")
+
+
+def _strip_inline_markup_and_source_tags(text: str) -> str:
+    """Strip inline `[SOURCE: ...]` tags and Markdown emphasis wrappers for plain text."""
+    if not text:
+        return ""
+    cleaned = _INLINE_SOURCE_TAG_RE.sub("", text)
+    cleaned = _BULLET_STAR_PREFIX_RE.sub("", cleaned)
+    cleaned = _BOLD_STAR_RE.sub(r"\1", cleaned)
+    cleaned = _BOLD_UNDERSCORE_RE.sub(r"\1", cleaned)
+    cleaned = _ITALIC_STAR_RE.sub(r"\1", cleaned)
+    cleaned = _ITALIC_UNDERSCORE_RE.sub(r"\1", cleaned)
+    cleaned = cleaned.replace("**", "")
+    cleaned = re.sub(r"(?:^\s*\*+\s+|\s+\*+$)", " ", cleaned)
+    cleaned = re.sub(r"\(\s*\)", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = _ORPHAN_PUNCT_RE.sub(r"\1", cleaned)
+    return cleaned.strip()
+
+
 def _clean_domain(hostname: str) -> str:
     hostname = hostname.lower().strip()
     return hostname[4:] if hostname.startswith("www.") else hostname
@@ -355,6 +382,43 @@ _SUPPLY_CHAIN_TICKER_RE = re.compile(
     r"(?<![A-Za-z0-9-])(?:\d{4,6}\.[A-Z]{1,3}|[A-Z]{1,5}(?:\.[A-Z]{1,3})?)(?![A-Za-z0-9])"
 )
 
+_MULTI_WORD_SUPPLY_CHAIN_ENTITIES: tuple[tuple[str, str], ...] = (
+    ("sk hynix", "SK Hynix"),
+    ("sk telecom", "SK Telecom"),
+    ("china mobile", "China Mobile"),
+    ("china telecom", "China Telecom"),
+    ("china unicom", "China Unicom"),
+    ("hong kong exchanges", "Hong Kong Exchanges"),
+    ("hong kong", "Hong Kong"),
+    ("taiwan semiconductor", "Taiwan Semiconductor"),
+    ("samsung electronics", "Samsung Electronics"),
+    ("tokyo electron", "Tokyo Electron"),
+    ("lg display", "LG Display"),
+    ("lg electronics", "LG Electronics"),
+    ("lg energy solution", "LG Energy Solution"),
+    ("hon hai", "Hon Hai"),
+    ("ase technology", "ASE Technology"),
+    ("applied materials", "Applied Materials"),
+    ("lam research", "Lam Research"),
+    ("texas instruments", "Texas Instruments"),
+    ("analog devices", "Analog Devices"),
+    ("western digital", "Western Digital"),
+    ("super micro", "Super Micro"),
+    ("jd logistics", "JD Logistics"),
+)
+_MULTI_WORD_ENTITY_CANONICAL: dict[str, str] = dict(_MULTI_WORD_SUPPLY_CHAIN_ENTITIES)
+_MULTI_WORD_SUPPLY_CHAIN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    + "|".join(
+        re.escape(name)
+        for name, _ in sorted(
+            _MULTI_WORD_SUPPLY_CHAIN_ENTITIES, key=lambda pair: -len(pair[0])
+        )
+    )
+    + r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
 
 def _is_non_ticker_entity(symbol: str) -> bool:
     cleaned = symbol.strip().upper()
@@ -367,6 +431,40 @@ def _is_non_ticker_entity(symbol: str) -> bool:
     return False
 
 
+def _find_supply_chain_entity(
+    chunk: str,
+    *,
+    primary_ticker: str,
+    allow_primary: bool,
+) -> tuple[str, int, int] | None:
+    """Return `(entity, start, end)` for the leading ticker or multi-word supply-chain name."""
+    candidates: list[tuple[int, int, str, int]] = []
+
+    for multi_match in _MULTI_WORD_SUPPLY_CHAIN_RE.finditer(chunk):
+        canonical = _MULTI_WORD_ENTITY_CANONICAL[multi_match.group(0).lower()]
+        if primary_ticker and not allow_primary and canonical.upper() == primary_ticker:
+            continue
+        candidates.append(
+            (multi_match.start(), -len(multi_match.group(0)), canonical, multi_match.end())
+        )
+
+    for ticker_match in _SUPPLY_CHAIN_TICKER_RE.finditer(chunk):
+        candidate = ticker_match.group(0).upper()
+        if _is_non_ticker_entity(candidate):
+            continue
+        if primary_ticker and not allow_primary and candidate == primary_ticker:
+            continue
+        candidates.append(
+            (ticker_match.start(), -len(ticker_match.group(0)), candidate, ticker_match.end())
+        )
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    start, _, label, end = candidates[0]
+    return label, start, end
+
+
 def extract_supply_chain_impact(text: str, ticker: str | None = None) -> list[dict[str, Any]]:
     raw = _extract_labeled_value(text, (
         "supply-chain ripple",
@@ -375,43 +473,54 @@ def extract_supply_chain_impact(text: str, ticker: str | None = None) -> list[di
         "supply chain impact",
         "ripple",
     ))
-    if not raw or raw.strip().lower() in {"none", "none verified", "n/a", "insufficient evidence"}:
+    cleaned_raw = _strip_inline_markup_and_source_tags(raw)
+    if not cleaned_raw or cleaned_raw.strip().lower() in {
+        "none",
+        "none verified",
+        "n/a",
+        "insufficient evidence",
+    }:
         return []
 
     primary_ticker = ticker.strip().upper() if ticker else ""
     impacts: list[dict[str, Any]] = []
     seen_tickers: set[str] = set()
-    chunks = [item.strip() for item in re.split(r"\s*[;|]\s*", raw) if item.strip()]
+    chunks = [item.strip() for item in re.split(r"\s*[;|]\s*", cleaned_raw) if item.strip()]
     for chunk in chunks:
-        impacted_ticker: str | None = None
-        for ticker_match in _SUPPLY_CHAIN_TICKER_RE.finditer(chunk):
-            candidate = ticker_match.group(0).upper()
-            if _is_non_ticker_entity(candidate):
-                continue
-            if primary_ticker and candidate == primary_ticker and len(chunks) > 1:
-                continue
-            impacted_ticker = candidate
-            break
-        if not impacted_ticker or impacted_ticker in seen_tickers:
+        cleaned_chunk = _strip_inline_markup_and_source_tags(chunk)
+        if not cleaned_chunk:
             continue
-        seen_tickers.add(impacted_ticker)
+        found = _find_supply_chain_entity(
+            cleaned_chunk,
+            primary_ticker=primary_ticker,
+            allow_primary=len(chunks) == 1,
+        )
+        if not found:
+            continue
+        impacted_ticker, match_start, match_end = found
+        ticker_key = impacted_ticker.upper()
+        if ticker_key in seen_tickers:
+            continue
+        seen_tickers.add(ticker_key)
 
         direction = "◆"
-        if "▲" in chunk:
+        if "▲" in cleaned_chunk:
             direction = "▲"
-        elif "▼" in chunk:
+        elif "▼" in cleaned_chunk:
             direction = "▼"
-        elif "◆" in chunk:
+        elif "◆" in cleaned_chunk:
             direction = "◆"
         else:
-            words = set(re.findall(r"[a-z]+", chunk.lower()))
+            words = set(re.findall(r"[a-z]+", cleaned_chunk.lower()))
             for marker, symbol in _DIRECTION_MARKERS.items():
                 if len(marker) > 1 and marker in words:
                     direction = symbol
                     break
 
-        reason = _clean_line(chunk.replace(impacted_ticker, "", 1))
-        reason = re.sub(r"^[▲▼◆+\-: ]+", "", reason).strip()
+        remainder = f"{cleaned_chunk[:match_start]} {cleaned_chunk[match_end:]}"
+        remainder = re.sub(r"\s*[▲▼◆]+\s*", " ", remainder)
+        reason = _strip_inline_markup_and_source_tags(_clean_line(remainder))
+        reason = re.sub(r"^[\s▲▼◆+\-:–—·•|]+", "", reason).strip()
         if not reason:
             reason = "Ripple identified in analyst signal card."
         impacts.append({"ticker": impacted_ticker, "direction": direction, "reason": reason[:240]})
@@ -438,15 +547,16 @@ def build_sources(articles: list[Any]) -> list[dict[str, Any]]:
             except Exception:
                 publisher_domain = ""
             domain = publisher_domain or source_label or domain
+        raw_summary = (
+            getattr(a, "condensed_summary", "")
+            or getattr(a, "raw_summary", "")
+            or ""
+        )
         out.append({
             "url": url,
             "title": getattr(a, "title", "") or "",
             "domain": _clean_domain(domain),
-            "summary": (
-                getattr(a, "condensed_summary", "")
-                or getattr(a, "raw_summary", "")
-                or ""
-            ),
+            "summary": _strip_inline_markup_and_source_tags(str(raw_summary)),
         })
     return out
 
@@ -569,6 +679,9 @@ def build_enriched_sources(state: Any, ticker: str | None = None) -> list[dict[s
                         url=url,
                         fallback_ticker=fallback_ticker,
                     )
+            summary = _strip_inline_markup_and_source_tags(summary)
+            if isinstance(quote, str):
+                quote = _strip_inline_markup_and_source_tags(quote)
             out.append({
                 "id": item.get("id"),
                 "url": url,

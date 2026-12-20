@@ -11,6 +11,8 @@ import {
 } from "react";
 import {
   AlertTriangle,
+  Bell,
+  BellRing,
   Calculator,
   Copy,
   LoaderCircle,
@@ -25,6 +27,13 @@ import {
   OVERNIGHT_HEAT_RISK_STORAGE_KEY,
 } from "@/components/WatchlistRiskGuard";
 import * as api from "@/lib/api";
+import {
+  LEVEL_ALERTS_CHANGE_EVENT,
+  LEVEL_ALERTS_STORAGE_KEY,
+  armTickerPlanAlerts,
+  useLevelAlerts,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
 import { extractPriceLevels } from "@/lib/price-levels";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
@@ -1499,6 +1508,94 @@ function stopDistanceLabel(row: AllocatedPositionRow): string {
   return `${sign}${row.stopDistancePct.toFixed(1)}%`;
 }
 
+function isRowStopArmed(
+  row: AllocatedPositionRow,
+  alerts: readonly LevelAlertRule[],
+): boolean {
+  if (row.stop == null) return false;
+  const sym = normalizeTicker(row.ticker);
+  const expectedPrice = round2(row.stop);
+  const expectedDirection =
+    row.side === "SHORT" || (row.spot != null && row.stop > row.spot)
+      ? "above"
+      : "below";
+  return alerts.some(
+    (rule) =>
+      normalizeTicker(rule.ticker) === sym &&
+      rule.kind === "stop" &&
+      rule.direction === expectedDirection &&
+      Math.abs(rule.price - expectedPrice) < 0.005,
+  );
+}
+
+/**
+ * Upserts a directional-above hard-stop alert for BEARISH / SHORT setups into
+ * the shared level-alerts store so short stops (stop > spot) never trigger a
+ * false "below" alarm while staying 100% synced with AppNav & MobileNav.
+ */
+function upsertShortStopAlert(params: {
+  ticker: string;
+  currencyPrefix: string;
+  stopPrice: number;
+  armedSpot: number;
+  stopBasis?: string | null;
+}): void {
+  if (typeof window === "undefined") return;
+  const sym = normalizeTicker(params.ticker);
+  if (!sym || !isPositiveFinite(params.stopPrice)) return;
+
+  const roundedStop = round2(params.stopPrice);
+  const roundedSpot = isPositiveFinite(params.armedSpot)
+    ? round2(params.armedSpot)
+    : undefined;
+  const prefix =
+    params.currencyPrefix.trim() || (sym.endsWith(".HK") ? "HK$" : "$");
+  const shortStopRule: LevelAlertRule = {
+    id: `${sym}:stop`,
+    ticker: sym,
+    kind: "stop",
+    label: params.stopBasis ? `Short Stop (${params.stopBasis})` : "Short Stop",
+    price: roundedStop,
+    direction: "above",
+    currencyPrefix: prefix,
+    createdAt: new Date().toISOString(),
+    ...(roundedSpot != null ? { armedSpot: roundedSpot } : {}),
+  };
+
+  let existing: LevelAlertRule[] = [];
+  try {
+    const raw = window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(parsed)) {
+      existing = parsed as LevelAlertRule[];
+    }
+  } catch {
+    existing = [];
+  }
+
+  const remaining = existing.filter(
+    (rule) =>
+      !(
+        rule &&
+        typeof rule === "object" &&
+        ((typeof rule.id === "string" && rule.id === `${sym}:stop`) ||
+          (typeof rule.ticker === "string" &&
+            normalizeTicker(rule.ticker) === sym &&
+            rule.kind === "stop"))
+      ),
+  );
+
+  try {
+    window.localStorage.setItem(
+      LEVEL_ALERTS_STORAGE_KEY,
+      JSON.stringify([shortStopRule, ...remaining]),
+    );
+    window.dispatchEvent(new Event(LEVEL_ALERTS_CHANGE_EVENT));
+  } catch {
+    /* ignore storage quota / private mode failures */
+  }
+}
+
 export function PortfolioRiskAllocator({
   rows,
   market,
@@ -1537,10 +1634,14 @@ export function PortfolioRiskAllocator({
   >({});
   const [copiedTicket, setCopiedTicket] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [armStopsStatus, setArmStopsStatus] = useState<string | null>(null);
+  const armStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const levelAlerts = useLevelAlerts();
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (armStatusTimerRef.current) clearTimeout(armStatusTimerRef.current);
     };
   }, []);
 
@@ -1720,6 +1821,30 @@ export function PortfolioRiskAllocator({
     [allocation, gapShockPct],
   );
 
+  const eligibleStopRows = useMemo(
+    () =>
+      allocation.rows.filter(
+        (row) =>
+          row.status === "sized" &&
+          row.shares > 0 &&
+          row.spot != null &&
+          row.stop != null,
+      ),
+    [allocation.rows],
+  );
+
+  const armedStopCount = useMemo(
+    () =>
+      eligibleStopRows.reduce(
+        (count, row) => count + (isRowStopArmed(row, levelAlerts) ? 1 : 0),
+        0,
+      ),
+    [eligibleStopRows, levelAlerts],
+  );
+  const allStopsArmed =
+    eligibleStopRows.length > 0 && armedStopCount === eligibleStopRows.length;
+  const showArmStopsStatus = armStopsStatus != null && allStopsArmed;
+
   const inputDisplayValue =
     customDraft && customDraft.market === market
       ? customDraft.value
@@ -1761,6 +1886,57 @@ export function PortfolioRiskAllocator({
     copyTimerRef.current = setTimeout(() => {
       setCopiedTicket(false);
     }, 2000);
+  }
+
+  function handleArmSizedStops() {
+    if (eligibleStopRows.length === 0) return;
+    let newlySyncedCount = 0;
+
+    for (const row of eligibleStopRows) {
+      if (row.spot == null || row.stop == null) continue;
+      const sym = normalizeTicker(row.ticker);
+      const rowPrefix = sym.endsWith(".HK") ? "HK$" : currencyPrefix;
+      const isShortStop = row.side === "SHORT" || row.stop > row.spot;
+
+      if (isShortStop) {
+        upsertShortStopAlert({
+          ticker: sym,
+          currencyPrefix: rowPrefix,
+          stopPrice: row.stop,
+          armedSpot: row.spot,
+          stopBasis: row.stopBasis,
+        });
+      } else {
+        const existingForTicker = levelAlerts.filter(
+          (rule) => normalizeTicker(rule.ticker) === sym,
+        );
+        const existingEntry = existingForTicker.find(
+          (rule) => rule.kind === "entry",
+        );
+        const existingTarget = existingForTicker.find(
+          (rule) => rule.kind === "target",
+        );
+        armTickerPlanAlerts({
+          ticker: sym,
+          currencyPrefix: rowPrefix,
+          entryPrice: existingEntry?.price ?? 0,
+          entryLabel: existingEntry?.label,
+          stopPrice: row.stop,
+          targetPrice: existingTarget?.price ?? 0,
+          armedSpot: row.spot,
+        });
+      }
+      newlySyncedCount += 1;
+    }
+
+    if (newlySyncedCount === 0) return;
+    setArmStopsStatus(
+      `Armed ${newlySyncedCount} ${newlySyncedCount === 1 ? "stop alert" : "stop alerts"} · synced to bell`,
+    );
+    if (armStatusTimerRef.current) clearTimeout(armStatusTimerRef.current);
+    armStatusTimerRef.current = setTimeout(() => {
+      setArmStopsStatus(null);
+    }, 2500);
   }
 
   const displayedHeatPct = stress.isStressed
@@ -1830,7 +2006,7 @@ export function PortfolioRiskAllocator({
           </h2>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {allocation.wasHeatScaled ? (
             <span
               data-testid="allocator-heat-scaled-badge"
@@ -2050,11 +2226,12 @@ export function PortfolioRiskAllocator({
           className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3"
         >
           <div className="al-eyebrow">Account</div>
-          <div className="mt-1 truncate font-mono text-base font-bold tabular-nums text-[var(--al-on-surface)]">
+          <div className="mt-1 whitespace-normal break-words font-mono text-base font-bold leading-tight tabular-nums text-[var(--al-on-surface)]">
             {fmtCash(allocation.accountSize, currencyPrefix)}
           </div>
           <div
-            className="mt-0.5 truncate text-[11px] tabular-nums"
+            data-testid="allocator-kpi-account-subtext"
+            className="mt-0.5 whitespace-normal break-words text-[11px] leading-snug tabular-nums"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             {isHk ? "HKD · Board-lot safe" : "USD · Cash-capped"}
@@ -2066,11 +2243,12 @@ export function PortfolioRiskAllocator({
           className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3"
         >
           <div className="al-eyebrow">Total Deployed</div>
-          <div className="mt-1 truncate font-mono text-base font-bold tabular-nums text-[var(--al-on-surface)]">
+          <div className="mt-1 whitespace-normal break-words font-mono text-base font-bold leading-tight tabular-nums text-[var(--al-on-surface)]">
             {fmtCash(allocation.totalDeployed, currencyPrefix)}
           </div>
           <div
-            className="mt-0.5 truncate font-mono text-[11px] tabular-nums"
+            data-testid="allocator-kpi-deployed-subtext"
+            className="mt-0.5 whitespace-normal break-words font-mono text-[11px] leading-snug tabular-nums"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             {allocation.deployedPct.toFixed(1)}% cash ·{" "}
@@ -2086,8 +2264,8 @@ export function PortfolioRiskAllocator({
           className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3 transition-colors"
           style={heatKpiHighlightStyle}
         >
-          <div className="flex min-w-0 items-center justify-between gap-1.5">
-            <span className="al-eyebrow truncate">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5">
+            <span className="al-eyebrow whitespace-normal leading-snug">
               {stress.isStressed ? "Stressed Heat" : "Combined Heat"}
             </span>
             {stress.breachesCeiling ? (
@@ -2112,7 +2290,7 @@ export function PortfolioRiskAllocator({
             ) : null}
           </div>
           <div
-            className="mt-1 truncate font-mono text-base font-bold tabular-nums"
+            className="mt-1 whitespace-normal break-words font-mono text-base font-bold leading-tight tabular-nums"
             style={{
               color:
                 stress.severity === "crimson"
@@ -2130,7 +2308,7 @@ export function PortfolioRiskAllocator({
               / {allocation.heatCapPct.toFixed(1)}% cap
             </span>
           </div>
-          <div className="mt-1 flex items-center gap-2">
+          <div className="mt-1 flex min-w-0 items-center gap-2">
             <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--al-bar-track)]">
               <span
                 className="block h-full rounded-full transition-all duration-200"
@@ -2150,7 +2328,7 @@ export function PortfolioRiskAllocator({
           {stress.isStressed ? (
             <div
               data-testid="allocator-heat-slippage-sublabel"
-              className="mt-1 truncate font-mono text-[10px] tabular-nums"
+              className="mt-1 whitespace-normal break-words font-mono text-[10px] leading-snug tabular-nums"
               style={{
                 color: stress.breachesCeiling
                   ? stress.severity === "crimson"
@@ -2169,7 +2347,7 @@ export function PortfolioRiskAllocator({
           className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3"
         >
           <div className="al-eyebrow">Sized Setups</div>
-          <div className="mt-1 truncate font-mono text-base font-bold tabular-nums text-[var(--al-on-surface)]">
+          <div className="mt-1 whitespace-normal break-words font-mono text-base font-bold leading-tight tabular-nums text-[var(--al-on-surface)]">
             {allocation.sizedCount}{" "}
             <span
               className="text-xs font-medium"
@@ -2179,7 +2357,8 @@ export function PortfolioRiskAllocator({
             </span>
           </div>
           <div
-            className="mt-0.5 truncate text-[11px] tabular-nums"
+            data-testid="allocator-kpi-sized-subtext"
+            className="mt-0.5 whitespace-normal break-words text-[11px] leading-snug tabular-nums"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             {allocation.belowOneLotCount > 0
@@ -2476,157 +2655,222 @@ export function PortfolioRiskAllocator({
             data-testid="allocator-mobile-cards"
             className="space-y-2.5 md:hidden"
           >
-            {allocation.rows.map((row) => (
-              <div
-                key={row.ticker}
-                data-testid={`allocator-mobile-row-${row.ticker}`}
-                className="min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3"
-              >
-                <div className="flex min-w-0 items-start justify-between gap-2">
-                  <Link
-                    href={`/tickers?ticker=${encodeURIComponent(row.ticker)}#trade-discipline-planner`}
-                    className="min-w-0 flex-1"
-                  >
-                    <span className="font-mono text-sm font-bold text-[var(--al-on-surface)]">
-                      {row.ticker}
-                    </span>
-                    <span
-                      className="block truncate text-[11px]"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      {row.name}
-                    </span>
-                  </Link>
-                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-                    <Pill variant={signalPillVariant(row.signal)}>
-                      {row.signal}
-                    </Pill>
-                    <span
-                      className="rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 text-[10px] font-semibold"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      {row.side === "SHORT" ? "Short / Hedge" : "Long"}
-                    </span>
-                  </div>
-                </div>
+            {allocation.rows.map((row) => {
+              const rowStress = stress.byTicker[row.ticker];
+              const mobileLossDollars =
+                stress.isStressed && rowStress
+                  ? rowStress.stressedLoss
+                  : row.maxRisk;
+              const mobileLossPct =
+                stress.isStressed && rowStress
+                  ? rowStress.stressedRiskPctOfAccount
+                  : row.riskPctOfAccount;
 
-                <div className="grid grid-cols-2 gap-2 border-t border-[var(--al-outline)]/65 pt-2 text-xs">
-                  <div className="min-w-0">
-                    <div className="al-eyebrow">Spot / Stop</div>
-                    <div className="mt-0.5 truncate font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
-                      {row.spot != null ? fmtPrice(row.spot, currencyPrefix) : "—"}
-                    </div>
-                    <div
-                      className="truncate font-mono text-[10px] tabular-nums"
-                      style={{ color: "var(--al-on-surface-muted)" }}
+              return (
+                <div
+                  key={row.ticker}
+                  data-testid={`allocator-mobile-row-${row.ticker}`}
+                  className="min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3"
+                >
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <Link
+                      href={`/tickers?ticker=${encodeURIComponent(row.ticker)}#trade-discipline-planner`}
+                      className="min-w-0 flex-1"
                     >
-                      {row.stop != null
-                        ? `Stop ${fmtPrice(row.stop, currencyPrefix)} (${stopDistanceLabel(row)})`
-                        : hydratingTickerSet.has(row.ticker)
-                          ? "Hydrating…"
-                          : "Run desk for stop"}
-                    </div>
-                  </div>
-
-                  <div className="min-w-0 text-right">
-                    <div className="al-eyebrow">Size / Risk</div>
-                    {row.status === "sized" ? (
-                      <>
-                        <div className="mt-0.5 truncate font-mono font-bold tabular-nums text-[var(--al-on-surface)]">
-                          {row.shares.toLocaleString("en-US")} sh
-                          {row.boardLotSize != null && row.lots != null
-                            ? ` (${formatLotsLabel(row.lots)})`
-                            : ""}
-                        </div>
-                        <div className="truncate font-mono text-[10px] tabular-nums">
-                          <span style={{ color: "var(--al-on-surface-muted)" }}>
-                            {fmtCash(row.notional, currencyPrefix)} ·{" "}
-                          </span>
-                          <span style={{ color: "var(--al-red-fg)" }}>
-                            -
-                            {fmtCash(
-                              stress.isStressed
-                                ? (stress.byTicker[row.ticker]?.stressedLoss ??
-                                    row.maxRisk)
-                                : row.maxRisk,
-                              currencyPrefix,
-                            )}{" "}
-                            (
-                            {(stress.isStressed
-                              ? (stress.byTicker[row.ticker]
-                                  ?.stressedRiskPctOfAccount ??
-                                row.riskPctOfAccount)
-                              : row.riskPctOfAccount
-                            ).toFixed(2)}
-                            %)
-                          </span>
-                        </div>
-                      </>
-                    ) : row.status === "below_one_lot" ? (
-                      <div
-                        className="mt-0.5 break-words font-mono text-[10px] font-semibold tabular-nums"
-                        style={{ color: "var(--al-amber-fg)" }}
-                      >
-                        Below 1 lot (min{" "}
-                        {row.oneLotCost != null
-                          ? fmtCash(row.oneLotCost, currencyPrefix)
-                          : "1 lot"}
-                        )
-                      </div>
-                    ) : (
-                      <div
-                        className="mt-0.5 font-mono text-[11px]"
+                      <span className="font-mono text-sm font-bold text-[var(--al-on-surface)]">
+                        {row.ticker}
+                      </span>
+                      <span
+                        className="block whitespace-normal break-words text-[11px] leading-snug"
                         style={{ color: "var(--al-on-surface-muted)" }}
                       >
-                        {row.status === "capital_exhausted" ? "Below 1 sh" : "—"}
+                        {row.name}
+                      </span>
+                    </Link>
+                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                      <Pill variant={signalPillVariant(row.signal)}>
+                        {row.signal}
+                      </Pill>
+                      <span
+                        className="rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 text-[10px] font-semibold"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {row.side === "SHORT" ? "Short / Hedge" : "Long"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 border-t border-[var(--al-outline)]/65 pt-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="al-eyebrow">Spot / Stop</div>
+                      <div className="mt-0.5 whitespace-normal break-words font-mono font-semibold leading-snug tabular-nums text-[var(--al-on-surface)]">
+                        {row.spot != null ? fmtPrice(row.spot, currencyPrefix) : "—"}
                       </div>
-                    )}
+                      <div
+                        className="mt-0.5 whitespace-normal break-words font-mono text-[10px] leading-snug tabular-nums"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {row.stop != null
+                          ? `Stop ${fmtPrice(row.stop, currencyPrefix)} (${stopDistanceLabel(row)})`
+                          : hydratingTickerSet.has(row.ticker)
+                            ? "Hydrating…"
+                            : "Run desk for stop"}
+                      </div>
+                    </div>
+
+                    <div className="min-w-0 text-right">
+                      <div className="al-eyebrow">Size / Risk</div>
+                      {row.status === "sized" ? (
+                        <>
+                          <div
+                            data-testid={`allocator-mobile-size-${row.ticker}`}
+                            className="mt-0.5 whitespace-normal break-words font-mono font-bold leading-snug tabular-nums text-[var(--al-on-surface)]"
+                          >
+                            {row.shares.toLocaleString("en-US")} sh
+                            {row.boardLotSize != null && row.lots != null
+                              ? ` (${formatLotsLabel(row.lots)})`
+                              : ""}
+                          </div>
+                          <div
+                            data-testid={`allocator-mobile-notional-${row.ticker}`}
+                            className="mt-0.5 whitespace-normal break-words font-mono text-[10px] leading-snug tabular-nums"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            Notional {fmtCash(row.notional, currencyPrefix)}
+                          </div>
+                          <div
+                            data-testid={`allocator-mobile-risk-${row.ticker}`}
+                            className="mt-0.5 whitespace-normal break-words font-mono text-[10px] font-semibold leading-snug tabular-nums"
+                            style={{ color: "var(--al-red-fg)" }}
+                          >
+                            {stress.isStressed
+                              ? `Stressed -${fmtCash(mobileLossDollars, currencyPrefix)}`
+                              : `Risk -${fmtCash(mobileLossDollars, currencyPrefix)}`}{" "}
+                            · {mobileLossPct.toFixed(2)}%
+                          </div>
+                        </>
+                      ) : row.status === "below_one_lot" ? (
+                        <div
+                          className="mt-0.5 whitespace-normal break-words font-mono text-[10px] font-semibold leading-snug tabular-nums"
+                          style={{ color: "var(--al-amber-fg)" }}
+                        >
+                          Below 1 lot (min{" "}
+                          {row.oneLotCost != null
+                            ? fmtCash(row.oneLotCost, currencyPrefix)
+                            : "1 lot"}
+                          )
+                        </div>
+                      ) : (
+                        <div
+                          className="mt-0.5 font-mono text-[11px]"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {row.status === "capital_exhausted" ? "Below 1 sh" : "—"}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </>
       )}
 
       {/* Footer Actions */}
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/75 pt-3">
-        <span
-          className="min-w-0 text-[11px] leading-snug"
-          style={{ color: "var(--al-on-surface-muted)" }}
-        >
-          Sized strictly from real desk technical stops · never invents levels · math-only helper, not financial advice.
-        </span>
+        <div className="min-w-0 flex-1 basis-52 space-y-1">
+          <span
+            className="block text-[11px] leading-snug"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Sized strictly from real desk technical stops · never invents levels · math-only helper, not financial advice.
+          </span>
+          {showArmStopsStatus ? (
+            <div
+              data-testid="allocator-arm-stops-status"
+              role="status"
+              aria-live="polite"
+              className="inline-flex max-w-full flex-wrap items-center gap-1.5 font-mono text-[11px] font-medium leading-snug"
+              style={{ color: "var(--al-gold)" }}
+            >
+              <BellRing className="size-3 shrink-0" aria-hidden />
+              <span className="whitespace-normal break-words">
+                {armStopsStatus}
+              </span>
+            </div>
+          ) : null}
+        </div>
 
-        <button
-          type="button"
-          data-testid="allocator-copy-ticket-btn"
-          onClick={() => void handleCopyOrderTicket()}
-          disabled={allocation.sizedCount === 0}
-          className={cn(
-            "al-chip-btn shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-            "disabled:cursor-not-allowed disabled:opacity-50",
-          )}
-          style={
-            copiedTicket
-              ? {
-                  borderColor:
-                    "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
-                  backgroundColor: "var(--al-green-bg)",
-                  color: "var(--al-green-fg)",
-                }
-              : undefined
-          }
-        >
-          {copiedTicket ? (
-            <span>✓ Copied ticket</span>
-          ) : (
-            <>
-              <Copy className="size-3.5 shrink-0" aria-hidden />
-              <span>Copy Order Ticket</span>
-            </>
-          )}
-        </button>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {eligibleStopRows.length > 0 ? (
+            <button
+              type="button"
+              data-testid="allocator-arm-stops-btn"
+              data-armed={allStopsArmed ? "true" : "false"}
+              aria-pressed={allStopsArmed}
+              onClick={handleArmSizedStops}
+              title={
+                allStopsArmed
+                  ? `All ${armedStopCount} sized hard stops are armed in your alerts bell`
+                  : `Arm hard-stop price alerts for all ${eligibleStopRows.length} sized setups`
+              }
+              className="al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                allStopsArmed
+                  ? {
+                      borderColor: "var(--al-gold)",
+                      backgroundColor:
+                        "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                      color: "var(--al-gold)",
+                    }
+                  : undefined
+              }
+            >
+              {allStopsArmed ? (
+                <>
+                  <BellRing className="size-3.5 shrink-0" aria-hidden />
+                  <span>{`Sized Stops Armed (${armedStopCount})`}</span>
+                </>
+              ) : (
+                <>
+                  <Bell className="size-3.5 shrink-0" aria-hidden />
+                  <span>{`Arm Sized Stops (${eligibleStopRows.length})`}</span>
+                </>
+              )}
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            data-testid="allocator-copy-ticket-btn"
+            onClick={() => void handleCopyOrderTicket()}
+            disabled={allocation.sizedCount === 0}
+            className={cn(
+              "al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              "disabled:cursor-not-allowed disabled:opacity-50",
+            )}
+            style={
+              copiedTicket
+                ? {
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                  }
+                : undefined
+            }
+          >
+            {copiedTicket ? (
+              <span>✓ Copied ticket</span>
+            ) : (
+              <>
+                <Copy className="size-3.5 shrink-0" aria-hidden />
+                <span>Copy Order Ticket</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
     </section>
   );

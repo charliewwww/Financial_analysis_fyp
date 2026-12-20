@@ -97,4 +97,4 @@ jobs:
         working-directory: frontend
         env:
           NEXT_PUBLIC_API_URL: "http://127.0.0.1:8000"
-        run: npm run build
+        run: npm run build || (echo "Retrying next build after transient font fetch error..." && sleep 4 && npm run build)

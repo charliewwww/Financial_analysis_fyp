@@ -29,6 +29,7 @@ import {
 } from "@/lib/tear-sheet";
 import { OPEN_EVIDENCE_CHAT_EVENT, type OpenEvidenceChatDetail } from "@/lib/chat-events";
 import { MarketProvider } from "@/lib/market-context";
+import { SignalCardItem } from "@/components/SignalCard";
 import SignalDetailPage from "@/app/signals/[id]/page";
 import SignalsPage from "@/app/signals/page";
 import type { AgentSummary, SignalCard } from "@/types/api";
@@ -555,5 +556,95 @@ describe("SignalsPage Quick-Inspect Split Drawer", () => {
         screen.queryByRole("dialog", { name: /signal quick inspect/i }),
       ).not.toBeInTheDocument();
     });
+  });
+});
+
+// ── 4. Card #32 Legacy Defensive Sanitization (Cycle 36A) ─────────────────────
+
+describe("Card #32 legacy defensive sanitization (Supply-Chain Ripple & Verified Source Pack)", () => {
+  const LEGACY_DIRTY_CARD_32: SignalCard = {
+    ...HK_CARD,
+    id: 32,
+    ticker: "0700.HK",
+    signal: "BEARISH",
+    conviction: 3,
+    one_line:
+      "**Momentum check:** 0700.HK stays below the 50-day SMA [SOURCE: Yahoo Finance].",
+    key_catalyst: "**Product Launch:** Super AI Office rollout [SOURCE: 香港文匯報].",
+    key_risk: "Daily close above **HK$376.66** invalidates caution [SOURCE: Technicals].",
+    supply_chain_impact: [
+      {
+        ticker: "SK",
+        direction: "▼",
+        reason: "Hynix ▼ order cuts [SOURCE: TIKR]",
+      },
+      {
+        ticker: "TSM",
+        direction: "▲",
+        reason: "**CoWoS** ▲ capacity allocation [SOURCE: Reuters]",
+      },
+    ],
+    sources: [
+      {
+        id: "src-wenweipo",
+        url: "https://www.wenweipo.com/a/202606/12/tencent-super-ai.html",
+        title: "Tencent launches Super AI Office",
+        domain: "wenweipo.com",
+        source_type: "web_news",
+        summary: "**Product Launch:** Super AI Office [SOURCE: 香港文匯報].",
+        quote: "**Product Launch:** Super AI Office [SOURCE: 香港文匯報].",
+        retrieval_method: "hybrid_rrf",
+        verified: true,
+      },
+    ],
+    article_evidence: [
+      {
+        link: "https://www.tikr.com/news/sk-hynix-memory-orders",
+        title: "Memory supplier channel check",
+        source: "TIKR",
+        condensed_summary: "* **Supply Check:** DRAM orders slowed __sharply__ [SOURCE: TIKR].",
+      },
+    ],
+  };
+
+  it("renders SignalCardItem and SignalDetailPage cleanly with SK Hynix, plain excerpts, and zero [SOURCE: or **", async () => {
+    // 1. SignalCardItem normalizes legacy SK + Hynix chip and strips raw markdown/tags
+    const { unmount } = render(<SignalCardItem card={LEGACY_DIRTY_CARD_32} />);
+    const skChip = screen.getByText("▼ SK Hynix");
+    expect(skChip).toBeInTheDocument();
+    expect(skChip).toHaveAttribute("title", "▼ SK Hynix — order cuts");
+    expect(screen.queryByText("▼ SK")).not.toBeInTheDocument();
+    expect(document.body.textContent ?? "").not.toContain("[SOURCE:");
+    expect(document.body.textContent ?? "").not.toContain("**");
+    unmount();
+
+    // 2. SignalDetailPage (/signals/32) cleans Supply-Chain Ripple & Verified Source Pack
+    mockFetchSignalCard.mockResolvedValue(LEGACY_DIRTY_CARD_32);
+    renderWithQuery(<SignalDetailPage />);
+
+    await screen.findByRole("heading", { name: "Supply-Chain Ripple" });
+
+    const supplyChainSection = document.getElementById("supply-chain") as HTMLElement;
+    expect(supplyChainSection).toBeTruthy();
+    expect(within(supplyChainSection).getByText("▼ SK Hynix")).toBeInTheDocument();
+    expect(within(supplyChainSection).getByText("order cuts")).toBeInTheDocument();
+    expect(within(supplyChainSection).getByText("▲ TSM")).toBeInTheDocument();
+    expect(within(supplyChainSection).getByText("CoWoS capacity allocation")).toBeInTheDocument();
+    expect(within(supplyChainSection).queryByText("▼ SK")).not.toBeInTheDocument();
+    expect(supplyChainSection.textContent ?? "").not.toContain("Hynix ▼");
+    expect(supplyChainSection.textContent ?? "").not.toContain("[SOURCE:");
+    expect(supplyChainSection.textContent ?? "").not.toContain("**");
+
+    const sourcePackSection = document.getElementById("source-pack") as HTMLElement;
+    expect(sourcePackSection).toBeTruthy();
+    expect(
+      within(sourcePackSection).getByText("Product Launch: Super AI Office."),
+    ).toBeInTheDocument();
+    expect(
+      within(sourcePackSection).getByText("Supply Check: DRAM orders slowed sharply."),
+    ).toBeInTheDocument();
+    expect(sourcePackSection.textContent ?? "").not.toContain("[SOURCE:");
+    expect(sourcePackSection.textContent ?? "").not.toContain("**");
+    expect(sourcePackSection.textContent ?? "").not.toContain("__");
   });
 });

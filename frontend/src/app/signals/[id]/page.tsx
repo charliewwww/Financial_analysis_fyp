@@ -41,6 +41,7 @@ import {
   linkifyCitations,
   parseInteractiveCitationHref,
   resolveCitationEntry,
+  stripCitationTags,
 } from "@/lib/citations";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import {
@@ -68,7 +69,9 @@ import type {
   Prediction,
   Signal,
   SignalCard,
+  SupplyChainImpact,
 } from "@/types/api";
+import { NOISY_SUPPLY_CHAIN_ENTITIES } from "@/components/SignalCard";
 import { HorizonBadges, hasHorizonCall, stanceLabel } from "@/components/HorizonCalls";
 import {
   ConvictionPips,
@@ -222,6 +225,61 @@ function signalDirectionStyle(signal: Signal): React.CSSProperties {
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+type SupplyChainImpactLike = SupplyChainImpact & { detail?: string | null };
+
+function stripInlineMarkupAndSourceTags(text: string | null | undefined): string {
+  const base = stripCitationTags(text);
+  if (!base) return "";
+  return base
+    .replace(/\s*\[SOURCE:\s*[^\]]*$/gi, "")
+    .replace(/^\s*\*\s+/gm, "")
+    .replace(/\*\*([^*]+?)\*\*/g, "$1")
+    .replace(/(?<!\w)__([^_]+?)__(?!\w)/g, "$1")
+    .replace(/(?<!\*)\*(?!\s)([^*]+?)(?<!\s)\*(?!\*)/g, "$1")
+    .replace(/(?<!\w)_(?!\s)([^_]+?)(?<!\s)_(?!\w)/g, "$1")
+    .replace(/\*\*/g, "")
+    .replace(/(?:^\s*\*+\s+|\s+\*+$)/g, " ")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function isNoisySupplyChainEntity(ticker: string | null | undefined): boolean {
+  const sym = ticker?.trim().toUpperCase() ?? "";
+  if (!sym) return true;
+  if (NOISY_SUPPLY_CHAIN_ENTITIES.has(sym)) return true;
+  if (sym.includes(".") && NOISY_SUPPLY_CHAIN_ENTITIES.has(sym.replace(/\./g, ""))) {
+    return true;
+  }
+  return false;
+}
+
+function normalizeSupplyChainItem(item: SupplyChainImpactLike): SupplyChainImpact {
+  let ticker = stripInlineMarkupAndSourceTags(item.ticker);
+  let reason = stripInlineMarkupAndSourceTags(item.reason || item.detail || "");
+  reason = reason
+    .replace(/\s*[▼▲◆]+\s*/g, " ")
+    .replace(/^[\s—–\-:·•|]+/, "")
+    .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  if (ticker.toUpperCase() === "SK" && /^Hynix\b/i.test(reason)) {
+    ticker = "SK Hynix";
+    reason = reason.replace(/^Hynix\b[\s—–\-:▼▲◆·•|]*/i, "").trim();
+  } else if (ticker.toUpperCase() === "SK" && /^Telecom\b/i.test(reason)) {
+    ticker = "SK Telecom";
+    reason = reason.replace(/^Telecom\b[\s—–\-:▼▲◆·•|]*/i, "").trim();
+  }
+
+  return {
+    ...item,
+    ticker,
+    reason,
+  };
 }
 
 function parseFiniteNumber(value: unknown): number | null {
@@ -397,16 +455,18 @@ function buildRichSources(card: SignalCard): RichSource[] {
     const key = `${s.id ?? ""}|${s.url ?? ""}|${s.title ?? ""}`.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
+    const cleanedSummary = stripInlineMarkupAndSourceTags(s.summary);
+    const cleanedQuote = s.quote != null ? stripInlineMarkupAndSourceTags(s.quote) : null;
     out.push({
       id: s.id ?? `src-${idx + 1}`,
       url: s.url ?? "",
       title: s.title ?? s.domain ?? `Source ${idx + 1}`,
       domain: s.domain ?? "",
-      summary: s.summary ?? "",
+      summary: cleanedSummary,
       source_type: s.source_type ?? null,
       section_path: s.section_path ?? null,
       page_number: s.page_number ?? null,
-      quote: s.quote ?? s.summary ?? null,
+      quote: cleanedQuote || cleanedSummary || null,
       retrieval_method: s.retrieval_method ?? null,
       published: s.published ?? null,
       verified: s.verified ?? true,
@@ -419,13 +479,16 @@ function buildRichSources(card: SignalCard): RichSource[] {
     const key = `|${url}|${title}`.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
+    const cleanedArticleSummary = stripInlineMarkupAndSourceTags(
+      asText(a.condensed_summary) || asText(a.raw_summary),
+    );
     out.push({
       id: `art-${idx + 1}`,
       url,
       title,
       domain: asText(a.source) || asText(a.domain),
-      summary: asText(a.condensed_summary) || asText(a.raw_summary),
-      quote: asText(a.condensed_summary) || asText(a.raw_summary),
+      summary: cleanedArticleSummary,
+      quote: cleanedArticleSummary || null,
       source_type: "web_news",
       retrieval_method: "hybrid_rrf",
       published: asText(a.published) || null,
@@ -836,7 +899,7 @@ function CitationPillWithPreview({
   const matchesLens = isLensActive && sourceCategory === activeLens;
   const dimmedByLens = isLensActive && !matchesLens;
   const breadcrumbs = useMemo(() => parseBreadcrumbSegments(src?.section_path), [src?.section_path]);
-  const excerpt = (src?.quote || src?.summary || "").trim();
+  const excerpt = stripInlineMarkupAndSourceTags(src?.quote || src?.summary);
 
   function openPopover() {
     const el = triggerRef.current;
@@ -1530,7 +1593,13 @@ function PriceTechnicalSnapshotStrip({
 }
 
 function SupplyChainRippleStrip({ card }: { card: SignalCard }) {
-  const items = card.supply_chain_impact ?? [];
+  const items = (card.supply_chain_impact ?? [])
+    .map((item) => normalizeSupplyChainItem(item as SupplyChainImpactLike))
+    .filter((item, idx, arr) => {
+      if (isNoisySupplyChainEntity(item.ticker)) return false;
+      const sym = item.ticker.trim().toUpperCase();
+      return arr.findIndex((other) => other.ticker.trim().toUpperCase() === sym) === idx;
+    });
   if (!items.length) return null;
 
   return (
@@ -1575,7 +1644,7 @@ function SupplyChainRippleStrip({ card }: { card: SignalCard }) {
                 className="min-w-0 flex-1 break-words text-xs leading-5"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                {item.reason}
+                {item.reason || "Ripple identified in analyst signal card."}
               </span>
               <ArrowUpRight
                 className="mt-0.5 size-3.5 shrink-0 opacity-45 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
@@ -2060,7 +2129,7 @@ function SourcePackGrid({
 
       <div className="grid min-w-0 gap-3 md:grid-cols-2">
         {visibleSources.map(({ source, originalIndex, category }) => {
-          const snippet = (source.quote || source.summary || "").trim();
+          const snippet = stripInlineMarkupAndSourceTags(source.quote || source.summary);
           const hasHttpUrl = Boolean(source.url && /^https?:\/\//i.test(source.url));
           return (
             <article

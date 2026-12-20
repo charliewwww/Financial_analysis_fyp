@@ -563,7 +563,7 @@ class TestHkexGoogleNewsQueries:
         zh_url, en_url = decoded
 
         assert "hl=zh-HK&gl=HK&ceid=HK:zh-Hant" in zh_url
-        assert 'q="騰訊" OR 0700.HK&' in zh_url
+        assert 'q="騰訊" (股價 OR 業績 OR 港股 OR 財報 OR 股份) OR 0700.HK&' in zh_url
 
         assert "hl=en-HK&gl=HK&ceid=HK:en" in en_url
         assert 'q="Tencent" (stock OR earnings OR HKEX OR shares)&' in en_url
@@ -582,3 +582,215 @@ class TestHkexGoogleNewsQueries:
 
         assert "hl=en-HK&gl=HK&ceid=HK:en" in en_url
         assert 'q="9999.HK" stock OR HKEX&' in en_url
+
+
+class TestOfftopicEntertainmentFilter:
+    def test_filters_drama_gossip_and_keeps_financial_or_business_stories(self):
+        from data_sources.rss_fetcher import _is_offtopic_entertainment
+
+        # Off-topic TV drama awards gossip (Cycle 35 regression) -> filtered OUT
+        drama_awards = {
+            "title": "譚松韻劉學義《蘭香如故》橫掃8獎奪「年度劇集」",
+            "summary": "古裝劇於頒獎典禮奪得年度劇集及最佳男主角、女主角等獎項。",
+        }
+        assert _is_offtopic_entertainment(drama_awards) is True
+        assert _is_offtopic_entertainment({"title": drama_awards["title"], "summary": ""}) is True
+
+        # English entertainment gossip without financial cues -> filtered OUT
+        en_gossip = {
+            "title": "Top stars hit red carpet at TV drama awards ceremony",
+            "summary": "Celebrity gossip dominates fan reactions.",
+        }
+        assert _is_offtopic_entertainment(en_gossip) is True
+
+        # Product/business announcement (kept even if summary mentions entertainment)
+        agent_day = {
+            "title": "騰訊「Tencent Agent Day」將於香港舉行「超級AI辦公室」開放體驗",
+            "summary": "展示企業AI工具與娛樂內容創作能力。",
+        }
+        assert _is_offtopic_entertainment(agent_day) is False
+
+        # HKEX earnings / analyst target price (kept even if summary mentions dramas)
+        earnings_note = {
+            "title": "騰訊(00700.HK)業績勝預期大行上調目標價",
+            "summary": "騰訊視頻熱門劇集帶動廣告及付費會員增長。",
+        }
+        assert _is_offtopic_entertainment(earnings_note) is False
+
+        # English streaming business impact -> KEPT
+        streaming_rev = {
+            "title": "Tencent Video drama boost drives Q3 streaming revenue growth",
+            "summary": "Hit TV drama slate lifted quarterly advertising revenue.",
+        }
+        assert _is_offtopic_entertainment(streaming_rev) is False
+
+    @patch("data_sources.rss_fetcher._fetch_feed_with_timeout")
+    def test_google_news_hk_filters_offtopic_entertainment(self, mock_fetch_feed):
+        from data_sources.rss_fetcher import _fetch_google_news_for_ticker
+
+        def _make_entry(title: str, summary: str, publisher: str):
+            e = MagicMock()
+            e.title = f"{title} - {publisher}"
+            e.summary = summary
+            e.published_parsed = _RECENT_DATE
+            e.link = f"https://news.google.com/rss/articles/{abs(hash(title))}"
+            e.source = {"title": publisher, "href": "https://example.com"}
+            return e
+
+        zh_feed = MagicMock()
+        zh_feed.entries = [
+            _make_entry(
+                "譚松韻劉學義《蘭香如故》橫掃8獎奪「年度劇集」",
+                "騰訊視頻古裝劇橫掃頒獎典禮獎項。",
+                "香港01",
+            ),
+            _make_entry(
+                "騰訊「Tencent Agent Day」將於香港舉行「超級AI辦公室」開放體驗",
+                "騰訊在香港展示AI辦公室方案。",
+                "信報",
+            ),
+            _make_entry(
+                "騰訊(00700.HK)業績勝預期大行上調目標價",
+                "多家大行上調騰訊目標價。",
+                "AASTOCKS",
+            ),
+        ]
+        en_feed = MagicMock()
+        en_feed.entries = [
+            _make_entry(
+                "Tencent Video drama boost drives Q3 streaming revenue growth",
+                "Hit TV drama boosted quarterly revenue.",
+                "Reuters",
+            ),
+        ]
+        mock_fetch_feed.side_effect = [zh_feed, en_feed]
+
+        articles = _fetch_google_news_for_ticker("0700.HK")
+        titles = [a["title"] for a in articles]
+
+        assert "譚松韻劉學義《蘭香如故》橫掃8獎奪「年度劇集」" not in titles
+        assert "騰訊「Tencent Agent Day」將於香港舉行「超級AI辦公室」開放體驗" in titles
+        assert "騰訊(00700.HK)業績勝預期大行上調目標價" in titles
+        assert "Tencent Video drama boost drives Q3 streaming revenue growth" in titles
+
+    def test_yfinance_hk_filters_offtopic_entertainment(self, monkeypatch):
+        from data_sources import rss_fetcher
+
+        recent_iso = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+        monkeypatch.setattr(
+            rss_fetcher,
+            "_load_yfinance_raw_news",
+            lambda _ticker: [
+                {
+                    "content": {
+                        "title": "譚松韻劉學義《蘭香如故》橫掃8獎奪「年度劇集」",
+                        "summary": "古裝劇於頒獎典禮橫掃八獎。",
+                        "pubDate": recent_iso,
+                        "provider": {"displayName": "HK01"},
+                    }
+                },
+                {
+                    "content": {
+                        "title": "騰訊(00700.HK)業績勝預期大行上調目標價",
+                        "summary": "大行唱好騰訊盈利表現。",
+                        "pubDate": recent_iso,
+                        "provider": {"displayName": "AASTOCKS"},
+                    }
+                },
+                {
+                    "content": {
+                        "title": "Tencent Video drama boost drives Q3 streaming revenue growth",
+                        "summary": "Streaming revenue beat consensus.",
+                        "pubDate": recent_iso,
+                        "provider": {"displayName": "Reuters"},
+                    }
+                },
+            ],
+        )
+
+        articles = rss_fetcher._fetch_yfinance_news_for_ticker("0700.HK", max_items=5)
+        titles = [a["title"] for a in articles]
+
+        assert "譚松韻劉學義《蘭香如故》橫掃8獎奪「年度劇集」" not in titles
+        assert "騰訊(00700.HK)業績勝預期大行上調目標價" in titles
+        assert "Tencent Video drama boost drives Q3 streaming revenue growth" in titles
+
+    @patch("data_sources.rss_fetcher._fetch_google_news_for_ticker")
+    @patch("data_sources.rss_fetcher._fetch_feed_with_timeout")
+    def test_fetch_news_for_sector_drops_offtopic_entertainment_in_cleanup(
+        self, mock_fetch_feed, mock_google, monkeypatch
+    ):
+        from data_sources import rss_fetcher
+
+        now_utc = datetime.now(timezone.utc)
+        rss_gossip = MagicMock()
+        rss_gossip.title = "Tencent Video TV drama awards red carpet celebrity gossip"
+        rss_gossip.summary = "Fans debate best drama awards winners."
+        rss_gossip.published_parsed = _RECENT_DATE
+        rss_gossip.link = "https://example.com/tencent-video-gossip"
+        rss_feed = MagicMock()
+        rss_feed.entries = [rss_gossip]
+        mock_fetch_feed.return_value = rss_feed
+
+        monkeypatch.setattr(rss_fetcher, "_load_yfinance_raw_news", lambda _ticker: [])
+        mock_google.return_value = [
+            {
+                "title": "譚松韻劉學義《蘭香如故》橫掃8獎奪「年度劇集」",
+                "summary": "年度劇集頒獎典禮成為娛樂焦點。",
+                "source": "香港01",
+                "aggregator": "Google News (0700.HK)",
+                "source_url": "https://www.hk01.com",
+                "published": (now_utc - timedelta(hours=1)).isoformat(),
+                "link": "https://www.hk01.com/drama-awards",
+                "relevance": "ticker-search:0700.HK",
+            },
+            {
+                "title": "騰訊「Tencent Agent Day」將於香港舉行「超級AI辦公室」開放體驗",
+                "summary": "展示騰訊超級AI辦公室最新功能。",
+                "source": "信報",
+                "aggregator": "Google News (0700.HK)",
+                "source_url": "https://www.hkej.com",
+                "published": (now_utc - timedelta(hours=2)).isoformat(),
+                "link": "https://www.hkej.com/tencent-agent-day",
+                "relevance": "ticker-search:0700.HK",
+            },
+            {
+                "title": "騰訊(00700.HK)業績勝預期大行上調目標價",
+                "summary": "騰訊季度業績超預期。",
+                "source": "AASTOCKS",
+                "aggregator": "Google News (0700.HK)",
+                "source_url": "https://www.aastocks.com",
+                "published": (now_utc - timedelta(hours=3)).isoformat(),
+                "link": "https://www.aastocks.com/00700-earnings",
+                "relevance": "ticker-search:0700.HK",
+            },
+            {
+                "title": "Tencent Video drama boost drives Q3 streaming revenue growth",
+                "summary": "Streaming revenue climbed on hit TV drama engagement.",
+                "source": "Reuters",
+                "aggregator": "Google News (0700.HK)",
+                "source_url": "https://www.reuters.com",
+                "published": (now_utc - timedelta(hours=4)).isoformat(),
+                "link": "https://www.reuters.com/tencent-streaming-rev",
+                "relevance": "ticker-search:0700.HK",
+            },
+        ]
+
+        articles = rss_fetcher.fetch_news_for_sector(
+            {
+                "name": "China & HK Internet",
+                "tickers": ["0700.HK"],
+                "keywords": ["tencent", "video", "騰訊"],
+                "news_max_age_days": 7,
+            }
+        )
+        titles = [a["title"] for a in articles]
+
+        assert "譚松韻劉學義《蘭香如故》橫掃8獎奪「年度劇集」" not in titles
+        assert "Tencent Video TV drama awards red carpet celebrity gossip" not in titles
+        assert titles == [
+            "騰訊「Tencent Agent Day」將於香港舉行「超級AI辦公室」開放體驗",
+            "騰訊(00700.HK)業績勝預期大行上調目標價",
+            "Tencent Video drama boost drives Q3 streaming revenue growth",
+        ]
+        assert rss_fetcher.fetch_news_for_sector.last_stats["dropped_stale"] == 0

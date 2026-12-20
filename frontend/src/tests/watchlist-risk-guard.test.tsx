@@ -30,8 +30,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getHktDateKey } from "@/lib/commute-review-store";
+import {
+  LEVEL_ALERTS_STORAGE_KEY,
+  armTickerPlanAlerts,
+  clearAllLevelAlerts,
+  evaluateLevelAlerts,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
 import { buildTickerTrustSummary } from "@/lib/trust";
+import { AppNav } from "@/components/AppNav";
+import { MobileNav } from "@/components/MobileNav";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import {
   WatchlistRiskGuard,
@@ -91,6 +100,7 @@ vi.mock("@/lib/api", () => ({
 
 beforeEach(() => {
   window.localStorage.clear();
+  clearAllLevelAlerts();
   window.history.replaceState({}, "", "/list");
   document.body.style.overflow = "";
   clearPortfolioAllocatorCache();
@@ -98,6 +108,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearAllLevelAlerts();
   vi.useRealTimers();
   vi.clearAllMocks();
   document.body.style.overflow = "";
@@ -3263,5 +3274,463 @@ describe("Track 33B — TickerBoard HKEX currency formatting & PortfolioRiskAllo
         configurable: true,
       });
     }
+  });
+});
+
+describe("Track 36C — PortfolioRiskAllocator mobile unclipped layout & 1-click Arm Sized Stops", () => {
+  it("renders HKEX KPI subtexts and stacked mobile Size / Notional / Risk rows without truncate clipping", () => {
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 25_000, accountHkd: 250_000, riskPct: 1 }),
+    );
+    window.localStorage.setItem("mp_watchlist_risk_per_trade_pct_v1", "1");
+
+    // 0700.HK: spot 341, stop 334.4 -> risk/sh 6.6 -> 3 lots (300 sh), Notional HK$102,300, Risk -HK$1,980 (0.79%)
+    // 9988.HK: spot 93.5, stop 86 -> risk/sh 7.5 -> 3 lots (300 sh), Notional HK$28,050, Risk -HK$2,250 (0.90%)
+    // Total Deployed: HK$130,350 (52.1% cash · HK$119,650 free)
+    const hkRows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "0700.HK",
+        name: "Tencent 騰訊",
+        signal: "BULLISH",
+        conviction: 5,
+        confidencePct: 90,
+        leadCardId: 3601,
+        cards: [
+          {
+            id: 3601,
+            ticker: "0700.HK",
+            run_id: "run-3601",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 5,
+            one_line: "Gaming & ads solid.",
+            key_catalyst: "Video accounts",
+            key_risk: "Support HK$334.40",
+            confidence: 0.9,
+            signal_type: "momentum",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+            technical_snapshot: [{ ticker: "0700.HK", support_level: 334.4 }],
+            created_at: "2026-06-15T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+      {
+        ticker: "9988.HK",
+        name: "Alibaba 阿里巴巴",
+        signal: "BULLISH",
+        conviction: 4,
+        confidencePct: 84,
+        leadCardId: 3602,
+        cards: [
+          {
+            id: 3602,
+            ticker: "9988.HK",
+            run_id: "run-3602",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 4,
+            one_line: "Cloud & buybacks.",
+            key_catalyst: "Cloud AI",
+            key_risk: "Support HK$86.00",
+            confidence: 0.84,
+            signal_type: "value",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "9988.HK", price: 93.5, currency: "HKD" }],
+            technical_snapshot: [{ ticker: "9988.HK", support_level: 86.0 }],
+            created_at: "2026-06-15T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+    ];
+
+    render(<PortfolioRiskAllocator rows={hkRows} market="hk" />);
+
+    // 1. All 4 KPI tiles allow natural wrapping with zero `truncate` clipping
+    const deployedKpi = screen.getByTestId("allocator-kpi-deployed");
+    const deployedSubtext = screen.getByTestId("allocator-kpi-deployed-subtext");
+    expect(deployedSubtext).toHaveTextContent("52.1% cash · HK$119,650 free");
+    expect(deployedSubtext.className).toContain("whitespace-normal");
+    expect(deployedSubtext.className).toContain("break-words");
+    expect(deployedSubtext.className).toContain("leading-snug");
+    expect(deployedSubtext.className).not.toContain("truncate");
+
+    for (const tileId of [
+      "allocator-kpi-account",
+      "allocator-kpi-deployed",
+      "allocator-kpi-heat",
+      "allocator-kpi-sized",
+    ]) {
+      const tile = screen.getByTestId(tileId);
+      expect(tile.querySelectorAll(".truncate")).toHaveLength(0);
+    }
+    expect(deployedKpi).toHaveTextContent("HK$130,350");
+
+    // 2. Mobile stacked card separates Shares/Lots, Notional, and Risk across 3 unclipped lines
+    const mobileCards = screen.getByTestId("allocator-mobile-cards");
+    const tencentMobile = within(mobileCards).getByTestId("allocator-mobile-row-0700.HK");
+    expect(tencentMobile.querySelectorAll(".truncate")).toHaveLength(0);
+
+    const sizeLine = within(tencentMobile).getByTestId("allocator-mobile-size-0700.HK");
+    const notionalLine = within(tencentMobile).getByTestId("allocator-mobile-notional-0700.HK");
+    const riskLine = within(tencentMobile).getByTestId("allocator-mobile-risk-0700.HK");
+
+    expect(sizeLine).toHaveTextContent("300 sh (3 lots)");
+    expect(sizeLine.className).not.toContain("truncate");
+    expect(sizeLine.className).toContain("whitespace-normal");
+
+    expect(notionalLine).toHaveTextContent("Notional HK$102,300");
+    expect(notionalLine.className).not.toContain("truncate");
+    expect(notionalLine.className).toContain("whitespace-normal");
+
+    expect(riskLine).toHaveTextContent("Risk -HK$1,980 · 0.79%");
+    expect(riskLine.className).not.toContain("truncate");
+    expect(riskLine.className).toContain("whitespace-normal");
+
+    // 3. Under -5% Tail Shock, slippage sublabel & stressed mobile risk line also wrap cleanly without truncate
+    fireEvent.click(screen.getByTestId("allocator-stress-5"));
+    const slippageSublabel = screen.getByTestId("allocator-heat-slippage-sublabel");
+    expect(slippageSublabel.className).not.toContain("truncate");
+    expect(slippageSublabel.className).toContain("whitespace-normal");
+    expect(riskLine).toHaveTextContent("Stressed -HK$7,095 · 2.84%");
+    expect(riskLine.className).not.toContain("truncate");
+  });
+
+  it("arms stops for all sized rows (LONG below + BEARISH SHORT above) with armedSpot coherence, syncs live to AppNav/MobileNav, and reacts when alerts are cleared", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      scanned_at: 1_700_000_000,
+      count: 2,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 200,
+          change_1d_pct: 1.0,
+          change_1w_pct: 2.0,
+          volume: 40_000_000,
+          error: null,
+        },
+        {
+          ticker: "LLY",
+          sectors: ["Healthcare"],
+          price: 780,
+          change_1d_pct: -1.0,
+          change_1w_pct: -2.0,
+          volume: 4_000_000,
+          error: null,
+        },
+      ],
+    });
+
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 100_000, accountHkd: 250_000, riskPct: 1 }),
+    );
+    window.localStorage.setItem("mp_watchlist_risk_per_trade_pct_v1", "1");
+
+    const rows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "NVDA",
+        name: "NVIDIA",
+        signal: "BULLISH",
+        conviction: 5,
+        confidencePct: 90,
+        leadCardId: 3611,
+        cards: [
+          {
+            id: 3611,
+            ticker: "NVDA",
+            run_id: "run-3611",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 5,
+            one_line: "AI demand.",
+            key_catalyst: "Blackwell",
+            key_risk: "Support $190",
+            confidence: 0.9,
+            signal_type: "momentum",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "NVDA", price: 200, currency: "USD" }],
+            technical_snapshot: [{ ticker: "NVDA", support_level: 190 }],
+            created_at: "2026-06-15T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+      {
+        ticker: "LLY",
+        name: "Eli Lilly",
+        signal: "BEARISH",
+        conviction: 4,
+        confidencePct: 86,
+        leadCardId: 3612,
+        cards: [
+          {
+            id: 3612,
+            ticker: "LLY",
+            run_id: "run-3612",
+            agent_id: 1,
+            signal: "BEARISH",
+            conviction: 4,
+            one_line: "Valuation resistance.",
+            key_catalyst: "Pricing pressure",
+            key_risk: "Resistance $830",
+            confidence: 0.86,
+            signal_type: "risk",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "LLY", price: 780, currency: "USD" }],
+            technical_snapshot: [{ ticker: "LLY", resistance_level: 830 }],
+            created_at: "2026-06-15T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+      {
+        ticker: "AAPL",
+        name: "Apple",
+        signal: "BULLISH",
+        conviction: 3,
+        confidencePct: 75,
+        leadCardId: null,
+        cards: [],
+        quotePrice: 220, // Missing stop -> not eligible
+      },
+    ];
+
+    render(
+      <div>
+        <AppNav />
+        <MobileNav />
+        <PortfolioRiskAllocator rows={rows} market="us" />
+      </div>,
+    );
+
+    const armBtn = screen.getByTestId("allocator-arm-stops-btn");
+    expect(armBtn.className).toContain("al-chip-btn");
+    expect(armBtn).toHaveTextContent("Arm Sized Stops (2)");
+    expect(armBtn).toHaveAttribute("data-armed", "false");
+    expect(armBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("allocator-arm-stops-status")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("nav-alerts-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mobile-nav-alerts-badge")).not.toBeInTheDocument();
+
+    // 1-click Arm Sized Stops (2)
+    fireEvent.click(armBtn);
+
+    expect(armBtn).toHaveTextContent("Sized Stops Armed (2)");
+    expect(armBtn).toHaveAttribute("data-armed", "true");
+    expect(armBtn).toHaveAttribute("aria-pressed", "true");
+    expect(armBtn.style.borderColor).toBe("var(--al-gold)");
+
+    const status = screen.getByTestId("allocator-arm-stops-status");
+    expect(status).toHaveTextContent("Armed 2 stop alerts · synced to bell");
+
+    // Verify localStorage payload & directional / armedSpot quote-coherence protection
+    const storedRaw = window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY);
+    expect(storedRaw).not.toBeNull();
+    const stored = JSON.parse(storedRaw ?? "[]") as LevelAlertRule[];
+    expect(stored).toHaveLength(2);
+
+    const nvdaStop = stored.find((rule) => rule.ticker === "NVDA");
+    const llyStop = stored.find((rule) => rule.ticker === "LLY");
+    expect(nvdaStop).toMatchObject({
+      id: "NVDA:stop",
+      ticker: "NVDA",
+      kind: "stop",
+      price: 190,
+      direction: "below",
+      currencyPrefix: "$",
+      armedSpot: 200,
+    });
+    expect(llyStop).toMatchObject({
+      id: "LLY:stop",
+      ticker: "LLY",
+      kind: "stop",
+      price: 830,
+      direction: "above",
+      currencyPrefix: "$",
+      armedSpot: 780,
+    });
+
+    // At live armed spots: ZERO false triggers (bearish short stop watches above $830)
+    const atArmedSpot = evaluateLevelAlerts(
+      stored,
+      new Map([
+        ["NVDA", 200],
+        ["LLY", 780],
+      ]),
+    );
+    expect(atArmedSpot.triggeredCount).toBe(0);
+    expect(atArmedSpot.items.every((item) => item.status === "watching")).toBe(true);
+
+    // Divergent >20% sandbox quotes stay calm watching with quoteDiverged=true
+    const diverged = evaluateLevelAlerts(
+      stored,
+      new Map([
+        ["NVDA", 140],
+        ["LLY", 990],
+      ]),
+    );
+    expect(diverged.triggeredCount).toBe(0);
+    expect(diverged.items.every((item) => item.quoteDiverged)).toBe(true);
+
+    // Genuine short stop breach within 20% ($835 >= $830) triggers accurately
+    const shortStopHit = evaluateLevelAlerts(stored, new Map([["LLY", 835]]));
+    expect(shortStopHit.items.find((item) => item.id === "LLY:stop")?.status).toBe(
+      "triggered",
+    );
+
+    // Syncs live into AppNav & MobileNav alert count badges
+    expect(screen.getByTestId("nav-alerts-badge")).toHaveTextContent("2");
+    expect(screen.getByTestId("mobile-nav-alerts-badge")).toHaveTextContent("2");
+
+    // Clearing via AppNav bell popover flips button cleanly back to Arm Sized Stops (2)
+    fireEvent.click(screen.getByTestId("nav-alerts-bell"));
+    const popover = screen.getByTestId("nav-alerts-popover");
+    await waitFor(() => {
+      expect(within(popover).getByText("≤ $190.00")).toBeInTheDocument();
+      expect(within(popover).getByText("≥ $830.00")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId("nav-alerts-clear-all"));
+
+    expect(armBtn).toHaveTextContent("Arm Sized Stops (2)");
+    expect(armBtn).toHaveAttribute("data-armed", "false");
+    expect(armBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("allocator-arm-stops-status")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("nav-alerts-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mobile-nav-alerts-badge")).not.toBeInTheDocument();
+  });
+
+  it("omits Arm Sized Stops when 0 rows are sized, preserves pre-existing entry/target alerts on HKEX arm, and clears confirmation after 2.5s", () => {
+    // 1. Omitted cleanly when eligibleCount === 0
+    const unsizedRows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "0005.HK",
+        name: "HSBC 滙豐",
+        signal: "BULLISH",
+        conviction: 3,
+        confidencePct: 76,
+        leadCardId: null,
+        cards: [],
+        quotePrice: 72,
+      },
+    ];
+    const { rerender } = render(
+      <PortfolioRiskAllocator rows={unsizedRows} market="hk" />,
+    );
+    expect(screen.queryByTestId("allocator-arm-stops-btn")).not.toBeInTheDocument();
+
+    // 2. Pre-existing entry/target alerts for 0700.HK are preserved when arming sized stop
+    act(() => {
+      armTickerPlanAlerts({
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        entryPrice: 338,
+        entryLabel: "Entry (20d SMA)",
+        stopPrice: 325,
+        targetPrice: 372,
+        armedSpot: 341,
+      });
+    });
+
+    vi.useFakeTimers();
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 25_000, accountHkd: 250_000, riskPct: 1 }),
+    );
+    window.localStorage.setItem("mp_watchlist_risk_per_trade_pct_v1", "1");
+
+    const hkSizedRows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "0700.HK",
+        name: "Tencent 騰訊",
+        signal: "BULLISH",
+        conviction: 5,
+        confidencePct: 90,
+        leadCardId: 3621,
+        cards: [
+          {
+            id: 3621,
+            ticker: "0700.HK",
+            run_id: "run-3621",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 5,
+            one_line: "Gaming momentum.",
+            key_catalyst: "New launches",
+            key_risk: "Support HK$334.40",
+            confidence: 0.9,
+            signal_type: "momentum",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+            technical_snapshot: [{ ticker: "0700.HK", support_level: 334.4 }],
+            created_at: "2026-06-15T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+    ];
+
+    rerender(<PortfolioRiskAllocator rows={hkSizedRows} market="hk" />);
+
+    const armBtn = screen.getByTestId("allocator-arm-stops-btn");
+    // Prior stop was HK$325 != HK$334.40 so button invites arming the updated sized stop
+    expect(armBtn).toHaveTextContent("Arm Sized Stops (1)");
+
+    fireEvent.click(armBtn);
+    expect(armBtn).toHaveTextContent("Sized Stops Armed (1)");
+    expect(screen.getByTestId("allocator-arm-stops-status")).toHaveTextContent(
+      "Armed 1 stop alert · synced to bell",
+    );
+
+    const stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored).toHaveLength(3);
+    expect(stored.find((r) => r.kind === "entry")?.price).toBe(338);
+    expect(stored.find((r) => r.kind === "stop")).toMatchObject({
+      price: 334.4,
+      direction: "below",
+      currencyPrefix: "HK$",
+      armedSpot: 341,
+    });
+    expect(stored.find((r) => r.kind === "target")?.price).toBe(372);
+
+    // Calm confirmation auto-clears after 2.5s while armed button state persists
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(screen.queryByTestId("allocator-arm-stops-status")).not.toBeInTheDocument();
+    expect(armBtn).toHaveTextContent("Sized Stops Armed (1)");
   });
 });

@@ -724,3 +724,85 @@ def test_build_numerical_claims_records_discrepancy_as_unverified() -> None:
     assert "HK$520.00" in claims[0]["claim"]
     assert "HK$341.00" in claims[0]["claim"]
 
+
+# ── Cycle 36A regressions (Card #32 supply-chain SK Hynix + source markup sanitization) ──
+
+
+def test_extract_supply_chain_impact_keeps_sk_hynix_intact_and_strips_source_tags() -> None:
+    text = (
+        "## SIGNAL CARD\n"
+        "Supply-chain ripple: SK Hynix ▼ order cuts expected [SOURCE: TIKR]\n"
+    )
+    impacts = extract_supply_chain_impact(text, ticker="0700.HK")
+    assert impacts == [
+        {
+            "ticker": "SK Hynix",
+            "direction": "▼",
+            "reason": "order cuts expected",
+        }
+    ]
+
+    # Also handles markdown bold, em-dash/colon separators, and other multi-word entities
+    rich_text = (
+        "## SIGNAL CARD\n"
+        "Supply-chain ripple: **SK Hynix** — ▼ **order cuts** in HBM [SOURCE: TIKR]; "
+        "China Mobile ▲ enterprise AI cloud contracts [SOURCE: SCMP]; "
+        "Hong Kong ▼ southbound tech outflows [SOURCE: HKEX]\n"
+    )
+    rich_impacts = extract_supply_chain_impact(rich_text, ticker="0700.HK")
+    assert rich_impacts == [
+        {"ticker": "SK Hynix", "direction": "▼", "reason": "order cuts in HBM"},
+        {"ticker": "China Mobile", "direction": "▲", "reason": "enterprise AI cloud contracts"},
+        {"ticker": "Hong Kong", "direction": "▼", "reason": "southbound tech outflows"},
+    ]
+    for item in rich_impacts:
+        assert "[SOURCE:" not in item["reason"]
+        assert "**" not in item["reason"]
+        assert "▼" not in item["reason"]
+        assert "▲" not in item["reason"]
+
+    # Real ticker at start still takes priority over trailing geographic phrase
+    hk_text = "## SIGNAL CARD\nSupply-chain ripple: 0700.HK ▲ WeChat AI ads in Hong Kong [SOURCE: Reuters]\n"
+    assert extract_supply_chain_impact(hk_text, ticker="NVDA") == [
+        {"ticker": "0700.HK", "direction": "▲", "reason": "WeChat AI ads in Hong Kong"}
+    ]
+
+
+def test_build_enriched_sources_strips_markdown_and_source_tags_from_excerpts() -> None:
+    state = SimpleNamespace(
+        prices=[{"ticker": "0700.HK", "price": 341.0, "currency": "HKD"}],
+        citation_audit={
+            "referenced_sources": [
+                {
+                    "id": "1",
+                    "url": "https://www.wenweipo.com/a/202606/12/tencent.html",
+                    "title": "Tencent debuts Super AI Office",
+                    "domain": "wenweipo.com",
+                    "summary": "**Product Launch:** Super AI Office rolls out to enterprise teams [SOURCE: 香港文匯報].",
+                    "quote": "* **Product Launch:** Super AI Office rolls out to __enterprise__ teams [SOURCE: 香港文匯報] .",
+                    "source_type": "web_news",
+                    "verified": True,
+                }
+            ]
+        },
+        articles=[
+            SimpleNamespace(
+                link="https://www.tikr.com/news/tencent-hynix",
+                title="Memory channel check",
+                source="TIKR",
+                condensed_summary="**Channel Check:** Order pacing softened in Q2 [SOURCE: TIKR].",
+            )
+        ],
+    )
+    sources = build_enriched_sources(state, ticker="0700.HK")
+    assert len(sources) == 2
+    assert sources[0]["summary"] == "Product Launch: Super AI Office rolls out to enterprise teams."
+    assert sources[0]["quote"] == "Product Launch: Super AI Office rolls out to enterprise teams."
+    assert sources[1]["summary"] == "Channel Check: Order pacing softened in Q2."
+    for src in sources:
+        for field in (src.get("summary") or "", src.get("quote") or ""):
+            assert "[SOURCE:" not in field
+            assert "**" not in field
+            assert "__" not in field
+
+

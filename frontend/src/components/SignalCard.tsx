@@ -1,7 +1,7 @@
 "use client";
 
 import type { CSSProperties } from "react";
-import type { SignalCard } from "@/types/api";
+import type { SignalCard, SupplyChainImpact } from "@/types/api";
 import { Badge } from "@/components/ui/badge";
 import { Pill } from "@/components/primitives";
 import {
@@ -84,6 +84,51 @@ function isNoisySupplyChainEntity(ticker: string | null | undefined): boolean {
     return true;
   }
   return false;
+}
+
+type SupplyChainImpactLike = SupplyChainImpact & { detail?: string | null };
+
+function stripInlineMarkupAndSourceTags(text: string | null | undefined): string {
+  const base = stripCitationTags(text);
+  if (!base) return "";
+  return base
+    .replace(/\s*\[SOURCE:\s*[^\]]*$/gi, "")
+    .replace(/^\s*\*\s+/gm, "")
+    .replace(/\*\*([^*]+?)\*\*/g, "$1")
+    .replace(/(?<!\w)__([^_]+?)__(?!\w)/g, "$1")
+    .replace(/(?<!\*)\*(?!\s)([^*]+?)(?<!\s)\*(?!\*)/g, "$1")
+    .replace(/(?<!\w)_(?!\s)([^_]+?)(?<!\s)_(?!\w)/g, "$1")
+    .replace(/\*\*/g, "")
+    .replace(/(?:^\s*\*+\s+|\s+\*+$)/g, " ")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function normalizeSupplyChainItem(item: SupplyChainImpactLike): SupplyChainImpact {
+  let ticker = stripInlineMarkupAndSourceTags(item.ticker);
+  let reason = stripInlineMarkupAndSourceTags(item.reason || item.detail || "");
+  reason = reason
+    .replace(/\s*[▼▲◆]+\s*/g, " ")
+    .replace(/^[\s—–\-:·•|]+/, "")
+    .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  if (ticker.toUpperCase() === "SK" && /^Hynix\b/i.test(reason)) {
+    ticker = "SK Hynix";
+    reason = reason.replace(/^Hynix\b[\s—–\-:▼▲◆·•|]*/i, "").trim();
+  } else if (ticker.toUpperCase() === "SK" && /^Telecom\b/i.test(reason)) {
+    ticker = "SK Telecom";
+    reason = reason.replace(/^Telecom\b[\s—–\-:▼▲◆·•|]*/i, "").trim();
+  }
+
+  return {
+    ...item,
+    ticker,
+    reason,
+  };
 }
 
 function supplyChainBadgeClass(direction: string): string {
@@ -333,11 +378,13 @@ export function SignalCardItem({
   const pageIndexSource = sources.find(
     (s) => typeof s.page_number === "number" && Number.isFinite(s.page_number),
   );
-  const supplyChainItems = (card.supply_chain_impact ?? []).filter((item, idx, arr) => {
-    if (isNoisySupplyChainEntity(item.ticker)) return false;
-    const sym = item.ticker.trim().toUpperCase();
-    return arr.findIndex((other) => other.ticker?.trim().toUpperCase() === sym) === idx;
-  });
+  const supplyChainItems = (card.supply_chain_impact ?? [])
+    .map((item) => normalizeSupplyChainItem(item as SupplyChainImpactLike))
+    .filter((item, idx, arr) => {
+      if (isNoisySupplyChainEntity(item.ticker)) return false;
+      const sym = item.ticker.trim().toUpperCase();
+      return arr.findIndex((other) => other.ticker.trim().toUpperCase() === sym) === idx;
+    });
   const showHorizons = hasHorizonCall(card.horizons);
   const showProvenance = verifiedSourceCount > 0 || pageIndexSource != null;
   const hasCatalystOrRisk = Boolean(card.key_catalyst || card.key_risk);
@@ -416,7 +463,7 @@ export function SignalCardItem({
         <CardContent className="min-w-0 flex-1 space-y-3">
           {card.one_line && (
             <p className="break-words text-sm leading-relaxed">
-              {stripCitationTags(card.one_line)}
+              {stripInlineMarkupAndSourceTags(card.one_line)}
             </p>
           )}
 
@@ -433,7 +480,7 @@ export function SignalCardItem({
                     Catalyst
                   </span>
                   <p className="mt-0.5 line-clamp-2 break-words">
-                    {stripCitationTags(card.key_catalyst)}
+                    {stripInlineMarkupAndSourceTags(card.key_catalyst)}
                   </p>
                 </div>
               )}
@@ -448,7 +495,7 @@ export function SignalCardItem({
                     Risk
                   </span>
                   <p className="mt-0.5 line-clamp-2 break-words">
-                    {stripCitationTags(card.key_risk)}
+                    {stripInlineMarkupAndSourceTags(card.key_risk)}
                   </p>
                 </div>
               )}
@@ -463,6 +510,11 @@ export function SignalCardItem({
                     <Badge
                       key={s.ticker}
                       variant="outline"
+                      title={
+                        s.reason
+                          ? `${s.direction} ${s.ticker} — ${s.reason}`
+                          : `${s.direction} ${s.ticker}`
+                      }
                       className={`font-mono text-[11px] font-semibold ${supplyChainBadgeClass(s.direction)}`}
                     >
                       {s.direction} {s.ticker}

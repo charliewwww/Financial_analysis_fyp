@@ -110,11 +110,14 @@ def fetch_news_for_sector(sector: dict) -> list[dict]:
         ticker, existing_count = item
         needed = MIN_PER_TICKER - existing_count
         limit = max(needed, 8)
+        is_hk = ticker.endswith(".HK")
         enriched: list[dict] = []
 
         # Yahoo Finance carries richer editorial summaries and canonical publisher URLs,
         # so append it ahead of Google News redirects before deduplication.
         yf_articles = _fetch_yfinance_news_for_ticker(ticker, max_items=limit)
+        if is_hk:
+            yf_articles = [a for a in yf_articles if not _is_offtopic_entertainment(a)]
         if yf_articles:
             chosen_yf = yf_articles[:limit]
             enriched.extend(chosen_yf)
@@ -126,6 +129,8 @@ def fetch_news_for_sector(sector: dict) -> list[dict]:
             )
 
         google_articles = _fetch_google_news_for_ticker(ticker)
+        if is_hk:
+            google_articles = [a for a in google_articles if not _is_offtopic_entertainment(a)]
         if google_articles:
             chosen_google = google_articles[:limit]
             enriched.extend(chosen_google)
@@ -149,9 +154,12 @@ def fetch_news_for_sector(sector: dict) -> list[dict]:
         logger.warning("Tickers with ZERO articles: %s", uncovered)
     logger.info("Per-ticker coverage: %s", {t: final_coverage.get(t, 0) for t in tickers})
 
-    # Filter out stale articles older than NEWS_MAX_AGE_DAYS
+    # Filter out off-topic entertainment gossip and stale articles older than NEWS_MAX_AGE_DAYS
     filtered = []
+    dropped_stale = 0
     for a in all_articles:
+        if _is_offtopic_entertainment(a):
+            continue
         pub = a.get("published", "unknown")
         if pub != "unknown":
             try:
@@ -160,13 +168,13 @@ def fetch_news_for_sector(sector: dict) -> list[dict]:
                 if pub_dt.tzinfo is None:
                     pub_dt = pub_dt.replace(tzinfo=timezone.utc)
                 if pub_dt < cutoff:
+                    dropped_stale += 1
                     continue  # too old
             except (ValueError, TypeError):
                 pass  # keep articles with unparseable dates
         filtered.append(a)
 
     # Sort by date (newest first), deduplicate by title
-    before_dedup = len(filtered)
     filtered = _deduplicate(filtered)
     filtered.sort(key=lambda a: a["published"], reverse=True)
     _expand_short_articles(filtered)
@@ -188,7 +196,7 @@ def fetch_news_for_sector(sector: dict) -> list[dict]:
         "google": google,
         "yfinance": yf_count,
         "rss": max(0, len(filtered) - google - yf_count),
-        "dropped_stale": max(0, len(all_articles) - before_dedup),
+        "dropped_stale": dropped_stale,
         "ticker_tagged": ticker_tagged,
         "keyword_tagged": max(0, len(filtered) - ticker_tagged),
         "widened": widen,
@@ -390,6 +398,74 @@ def _is_relevant(article: dict, keywords: list[str], tickers: list[str]) -> bool
     return False
 
 
+_ENTERTAINMENT_GOSSIP_CUES = (
+    "劇集",
+    "電視劇",
+    "綜藝",
+    "娛樂",
+    "明星",
+    "男主角",
+    "女主角",
+    "頒獎典禮",
+    "年度劇集",
+    "紅毯",
+    "演唱會",
+    "電影票房",
+    "追劇",
+    "八卦",
+    "戀情",
+    "偶像劇",
+    "古裝劇",
+    "tv drama",
+    "celebrity gossip",
+    "red carpet",
+    "drama awards",
+)
+
+_FINANCIAL_BUSINESS_CUES = (
+    "股價",
+    "港股",
+    "港交所",
+    "業績",
+    "財報",
+    "盈利",
+    "營收",
+    "市值",
+    "大行",
+    "目標價",
+    "回購",
+    "股息",
+    "券商",
+    "股份",
+    "ai辦公室",
+    "雲計算",
+    "晶片",
+    "0700",
+    "9988",
+    "hkex",
+    "earnings",
+    "revenue",
+    "stock",
+    "shares",
+    "guidance",
+    "dividend",
+    "buyback",
+    "ipo",
+)
+
+
+def _is_offtopic_entertainment(article: dict) -> bool:
+    """Return True for celebrity/TV drama gossip with no financial or business cue."""
+    if not isinstance(article, dict):
+        return False
+    title = str(article.get("title") or "")
+    summary = str(article.get("summary") or "")
+    text = f"{title} {summary}".lower()
+    if not any(cue in text for cue in _ENTERTAINMENT_GOSSIP_CUES):
+        return False
+    return not any(cue in text for cue in _FINANCIAL_BUSINESS_CUES)
+
+
 def _count_per_ticker(articles: list[dict], tickers: list[str]) -> dict[str, int]:
     """Count how many articles mention each ticker (in title, summary, or relevance tag)."""
     counts: dict[str, int] = {t: 0 for t in tickers}
@@ -452,7 +528,11 @@ def _google_news_queries(ticker: str) -> list[tuple[str, str]]:
         names = company_names_for(symbol)
         zh_names = [n for n in names if re.search(r"[\u4e00-\u9fff]", n)]
         en_names = [n for n in names if not re.search(r"[\u4e00-\u9fff]", n)]
-        zh_query = f'"{zh_names[0]}" OR {symbol}' if zh_names else f"{symbol} OR {bare} 股份"
+        zh_query = (
+            f'"{zh_names[0]}" (股價 OR 業績 OR 港股 OR 財報 OR 股份) OR {symbol}'
+            if zh_names
+            else f"{symbol} OR {bare} 股份"
+        )
         en_query = (
             f'"{en_names[0]}" (stock OR earnings OR HKEX OR shares)'
             if en_names
@@ -488,17 +568,25 @@ def _fetch_google_news_for_ticker(ticker: str) -> list[dict]:
     general financial feeds don't mention them. HK tickers are queried
     in the Hong Kong edition.
     """
+    is_hk = ticker.upper().endswith(".HK")
     articles = []
     try:
         for url, label in _google_news_queries(ticker):
             feed = _fetch_feed_with_timeout(url, label)
             if not feed:
                 continue
-            for entry in feed.entries[:5]:
+            added_for_query = 0
+            for entry in feed.entries[:MAX_ARTICLES_PER_FEED]:
                 article = _parse_entry(entry, label)
-                if article:
-                    article["relevance"] = f"ticker-search:{ticker}"
-                    articles.append(article)
+                if not article:
+                    continue
+                if is_hk and _is_offtopic_entertainment(article):
+                    continue
+                article["relevance"] = f"ticker-search:{ticker}"
+                articles.append(article)
+                added_for_query += 1
+                if added_for_query >= 5:
+                    break
             if len(articles) >= 10:
                 break
         return articles[:10]
@@ -645,6 +733,7 @@ def _fetch_yfinance_news_for_ticker(ticker: str, max_items: int = 8) -> list[dic
     """
     if max_items <= 0:
         return []
+    is_hk = ticker.upper().endswith(".HK")
     articles: list[dict] = []
     try:
         raw_items = _load_yfinance_raw_news(ticker)
@@ -652,7 +741,7 @@ def _fetch_yfinance_news_for_ticker(ticker: str, max_items: int = 8) -> list[dic
             return []
         for raw_item in raw_items:
             article = _parse_yfinance_news_item(raw_item, ticker)
-            if article:
+            if article and (not is_hk or not _is_offtopic_entertainment(article)):
                 articles.append(article)
                 if len(articles) >= max_items:
                     break
