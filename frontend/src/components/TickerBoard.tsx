@@ -71,7 +71,7 @@ import {
 import { useMarket, marketForTicker } from "@/lib/market-context";
 import { hasHorizonCall, HorizonBadges, HorizonCard } from "@/components/HorizonCalls";
 import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
-import { FactorAngleMatrix } from "@/components/FactorAngleMatrix";
+import { FactorAngleMatrix, getCuratedEcosystemPeers } from "@/components/FactorAngleMatrix";
 import { FullResearchDossierPanel } from "@/components/FullResearchDossierPanel";
 import { TickerComparePanel } from "@/components/TickerComparePanel";
 import { TradeDisciplinePlanner } from "@/components/TradeDisciplinePlanner";
@@ -1302,6 +1302,54 @@ function DeskRosterDriftStrip({
   );
 }
 
+const DESK_QUICK_JUMP_ITEMS = [
+  { id: "factor-angle-matrix", label: "6-Angle Matrix" },
+  { id: "trade-discipline-planner", label: "Trade Plan & Sizer" },
+  { id: "research-dossier-panel", label: "Full Tear-Sheet Dossier" },
+  { id: "specialist-debate-matrix", label: "4-Desk Debate" },
+] as const;
+
+export function DeskQuickJumpBar({ ticker }: { ticker: string }) {
+  const [activeTargetId, setActiveTargetId] = useState<string | null>(null);
+
+  function handleJump(targetId: string) {
+    setActiveTargetId(targetId);
+    if (typeof document === "undefined") return;
+    const target = document.getElementById(targetId);
+    if (target && typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  return (
+    <nav
+      data-testid="desk-quick-jump"
+      aria-label={`Quick jump sections for ${ticker}`}
+      className="al-glass al-print-hide al-no-scrollbar flex items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 print:hidden"
+    >
+      <span
+        className="al-eyebrow shrink-0 pr-1"
+        style={{ color: "var(--al-gold)" }}
+      >
+        Jump to
+      </span>
+      <div className="flex items-center gap-1.5">
+        {DESK_QUICK_JUMP_ITEMS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            data-active={activeTargetId === item.id}
+            onClick={() => handleJump(item.id)}
+            className="al-chip-btn shrink-0 whitespace-nowrap py-1 text-xs"
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
 function DecisionHero({
   ticker,
   mode,
@@ -1330,7 +1378,7 @@ function DecisionHero({
   const avgConviction = averageStatedConviction(liveCards);
 
   return (
-    <section className="al-glass overflow-hidden">
+    <section className="al-glass al-print-block overflow-hidden">
       {liveCards.length > 0 && exportInput ? (
         <div
           className="al-print-hide flex min-w-0 flex-wrap items-center justify-between gap-2 border-b px-5 py-2.5 md:px-6 print:hidden"
@@ -2338,6 +2386,20 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     coverageKnown &&
     activeTickerSymbol.length > 0 &&
     !coveredTickers.has(activeTickerSymbol);
+  const factorEcosystemPeers = useMemo(() => {
+    if (!activeTickerSymbol || getCuratedEcosystemPeers(activeTickerSymbol).length > 0) {
+      return undefined;
+    }
+    const matchingSector = activeTickerCatalogSectors.find((sector) =>
+      sector.constituents.some((symbol) => normalizeTicker(symbol) === activeTickerSymbol),
+    );
+    if (!matchingSector) return undefined;
+    const peers = matchingSector.constituents
+      .map(normalizeTicker)
+      .filter((symbol) => symbol && symbol !== activeTickerSymbol)
+      .slice(0, 4);
+    return peers.length > 0 ? peers : undefined;
+  }, [activeTickerCatalogSectors, activeTickerSymbol]);
 
   const signals = useQuery({
     queryKey: ["signals", "board", visibleTicker],
@@ -2741,7 +2803,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
 
   return (
     <div className="space-y-6 pb-14 sm:pb-0">
-      <header className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
+      <header className="al-print-hide flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between print:hidden">
         <div>
           <div className="al-eyebrow">Evidence-gated stock view</div>
           <h1 className="text-3xl md:text-4xl">Stocks</h1>
@@ -2854,7 +2916,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
         type="button"
         onClick={runBoard}
         disabled={boardRun.isPending || agents.isLoading || !agentItems.length || (scope === "sector" && !selectedSector?.constituents?.length)}
-        className="al-gold-gradient h-14 w-full rounded-2xl text-base font-semibold transition-[box-shadow,transform,filter]"
+        className="al-gold-gradient al-print-hide h-14 w-full rounded-2xl text-base font-semibold transition-[box-shadow,transform,filter] print:hidden"
       >
         <Activity data-icon="inline-start" className="size-5" aria-hidden />
         {boardRun.isPending
@@ -2927,7 +2989,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       ) : null}
 
       {scope === "ticker" && visibleFavouriteTickers.length ? (
-        <section className="al-glass flex flex-wrap items-center gap-2 p-3">
+        <section className="al-glass al-print-hide flex flex-wrap items-center gap-2 p-3 print:hidden">
           <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: "var(--al-gold)" }}>
             <Star className="size-3.5 fill-[var(--al-gold)]" aria-hidden /> My Favourites
           </div>
@@ -2979,7 +3041,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       {batch.data ? <BatchProgress batch={batch.data} /> : null}
 
       {scope === "ticker" ? (
-        <section className="al-glass flex flex-wrap items-center gap-3 p-3">
+        <section className="al-glass al-print-hide flex flex-wrap items-center gap-3 p-3 print:hidden">
           <div className="flex items-center gap-1.5 text-xs font-semibold">
             <Moon className="size-3.5" style={{ color: "var(--al-gold)" }} aria-hidden /> Overnight runs
           </div>
@@ -3054,7 +3116,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       ) : null}
 
       {scope === "ticker" ? (
-        <div className="flex flex-wrap gap-2">
+        <div className="al-print-hide flex flex-wrap gap-2 print:hidden">
           {quickPicks.map((item) => (
             <button
               key={item}
@@ -3147,6 +3209,11 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
               </div>
             )}
 
+            {/* 1-Click Decision Desk Quick-Jump Strip */}
+            {!boardLoading && liveCards.length > 0 ? (
+              <DeskQuickJumpBar ticker={visibleTicker} />
+            ) : null}
+
             {/* Spatial Price-Level Geometry directly beneath DecisionHero */}
             {!boardLoading && hasPriceLevels ? (
               <div id="price-level-ruler" className="scroll-mt-24">
@@ -3167,6 +3234,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                 priceLevels={priceLevels}
                 priceRow={plannerPriceRow}
                 technicalRow={plannerTechnicalRow}
+                ecosystemPeers={factorEcosystemPeers}
                 currencyPrefix={
                   priceLevels.currency === "HKD" ||
                   visibleTicker.toUpperCase().endsWith(".HK")

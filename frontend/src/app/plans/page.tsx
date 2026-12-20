@@ -51,10 +51,10 @@ const PLAN_PRICING: Record<
   },
 };
 
-/** Verified 32-cell US + HKEX zero-lookahead benchmark constants used as graceful fallback. */
+/** Verified 32-cell US + HKEX zero-lookahead benchmark constants (canonical eval baseline). */
 const VERIFIED_EVAL_BASELINE = {
   directionalHitPct: "80.0%",
-  directionalSub: "32-Cell US + HKEX Zero-Lookahead Eval · p = 0.0139",
+  directionalSub: "32-Cell US+HKEX Eval · p = 0.0139",
   citationGroundingPct: "98.8%",
   citationSub: "PageIndex SEC & HKEX filing trace",
   lookaheadLeaks: "0 / 32",
@@ -186,35 +186,24 @@ export default function PlansPage() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [proModalOpen]);
 
-  // Live performance tile with graceful fallback to verified 32-cell eval constants.
-  const directionalProof = useMemo(() => {
+  // Live workspace 5d directional ledger readout shown transparently beneath the canonical 32-cell eval benchmark.
+  const liveWorkspaceDirectional = useMemo(() => {
     const perf = perfQuery.data;
     const dirScored = perf?.counts?.directional_scored ?? 0;
     const dirCorrect = perf?.counts?.directional_correct ?? 0;
-    const dirRate = perf?.directional_hit_rate;
+    if (!perf || dirScored <= 0) return null;
 
-    if (
-      perf &&
-      dirScored >= 10 &&
-      typeof dirRate === "number" &&
-      Number.isFinite(dirRate)
-    ) {
-      const pVal = perf.directional_p_value ?? perf.p_value_vs_coin;
-      const pSuffix =
-        typeof pVal === "number" && Number.isFinite(pVal)
-          ? ` · p = ${pVal.toFixed(4)}`
-          : "";
-      return {
-        value: `${(dirRate * 100).toFixed(1)}%`,
-        sub: `${dirCorrect}/${dirScored} Live Scored Directional Calls · 5d Horizon${pSuffix}`,
-        isLive: true,
-      };
-    }
+    const rawRate =
+      typeof perf.directional_hit_rate === "number" &&
+      Number.isFinite(perf.directional_hit_rate)
+        ? perf.directional_hit_rate
+        : dirCorrect / dirScored;
+    if (!Number.isFinite(rawRate)) return null;
 
     return {
-      value: VERIFIED_EVAL_BASELINE.directionalHitPct,
-      sub: VERIFIED_EVAL_BASELINE.directionalSub,
-      isLive: false,
+      pct: (rawRate * 100).toFixed(1),
+      correct: dirCorrect,
+      scored: dirScored,
     };
   }, [perfQuery.data]);
 
@@ -273,8 +262,8 @@ export default function PlansPage() {
                 aria-hidden
               />
               <span>
-                {directionalProof.isLive
-                  ? "Live evaluation ledger connected"
+                {liveWorkspaceDirectional
+                  ? "Verified 32-cell eval benchmark · Live workspace ledger connected"
                   : "Verified 32-cell out-of-sample benchmark"}
               </span>
             </span>
@@ -293,17 +282,27 @@ export default function PlansPage() {
             className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
           >
             <div className="min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 p-4">
-              <div className="al-eyebrow">Active Directional Hit</div>
+              <div className="al-eyebrow">Zero-Lookahead Eval</div>
               <div
                 data-testid="proof-directional-hit"
                 className="mt-1.5 font-heading text-2xl font-extrabold tracking-tight tabular-nums"
                 style={{ color: "var(--al-green-fg)" }}
               >
-                {directionalProof.value}
+                {VERIFIED_EVAL_BASELINE.directionalHitPct}
               </div>
               <p className="mt-1 text-xs leading-4 text-[var(--al-on-surface-muted)]">
-                {directionalProof.sub}
+                {VERIFIED_EVAL_BASELINE.directionalSub}
               </p>
+              {liveWorkspaceDirectional ? (
+                <p
+                  data-testid="proof-live-workspace-5d"
+                  className="mt-1.5 border-t border-[var(--al-outline)]/65 pt-1.5 font-mono text-[11px] font-medium leading-4 tabular-nums text-[var(--al-on-surface-muted)]"
+                >
+                  Live workspace 5d: {liveWorkspaceDirectional.pct}% (
+                  {liveWorkspaceDirectional.correct}/
+                  {liveWorkspaceDirectional.scored})
+                </p>
+              ) : null}
             </div>
 
             <div className="min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 p-4">

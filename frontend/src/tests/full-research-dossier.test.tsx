@@ -732,4 +732,59 @@ describe("FullResearchDossierPanel", () => {
       document.body.removeChild(tradePlanAnchor);
     }
   });
+
+  it("renders the print-only institutional masthead, marks blocks with al-print-block, and hides interactive controls via print:hidden", async () => {
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(makeSampleDossier());
+
+    renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+
+    expect(
+      await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+    ).toBeInTheDocument();
+
+    // Print-only Goldman-style institutional masthead
+    const masthead = screen.getByTestId("dossier-print-masthead");
+    expect(masthead.className).toContain("hidden");
+    expect(masthead.className).toContain("print:flex");
+    expect(masthead.className).toContain("border-b-2");
+    expect(masthead.className).toContain("border-neutral-900");
+    expect(masthead).toHaveTextContent("MARKETPULSE INSTITUTIONAL TEAR-SHEET · NVDA");
+    expect(masthead).toHaveTextContent(
+      "Audited Evidence 92% · Consensus BULLISH · Generated 2026-06-15",
+    );
+
+    // Interactive action bar buttons carry print:hidden
+    for (const label of [/Regenerate/i, /Copy Dossier/i, /Download \.md/i, /Print \/ PDF/i]) {
+      const btn = screen.getByRole("button", { name: label });
+      expect(btn.className).toContain("print:hidden");
+    }
+
+    // Section jump pills & Jump to Trade Plan button carry print:hidden
+    const jumpNav = screen.getByRole("navigation", { name: /Dossier sections/i });
+    expect(jumpNav.className).toContain("print:hidden");
+    for (const pill of within(jumpNav).getAllByRole("button")) {
+      expect(pill.className).toContain("print:hidden");
+    }
+
+    const techSection = document.getElementById("dossier-section-technical-geometry");
+    expect(techSection).toBeTruthy();
+    expect(techSection?.className).toContain("al-print-block");
+    const jumpToTradeBtn = within(techSection as HTMLElement).getByRole("button", {
+      name: /Jump to Trade Plan/i,
+    });
+    expect(jumpToTradeBtn.className).toContain("print:hidden");
+
+    // Tear-sheet tables carry al-print-block so PDF pages never split mid-table awkwardly
+    const ledgerHeading = screen.getByText("Multi-Desk Verdict Ledger");
+    const ledgerContainer = ledgerHeading.parentElement?.parentElement;
+    expect(ledgerContainer?.className).toContain("al-print-block");
+
+    // Audit Proof Challenge buttons carry print:hidden
+    fireEvent.click(screen.getByRole("tab", { name: /Audit Proof & Raw Data/i }));
+    const challengeButtons = await screen.findAllByRole("button", { name: /Challenge/i });
+    expect(challengeButtons.length).toBe(3);
+    for (const btn of challengeButtons) {
+      expect(btn.className).toContain("print:hidden");
+    }
+  });
 });

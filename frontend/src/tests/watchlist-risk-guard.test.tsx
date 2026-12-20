@@ -1,10 +1,14 @@
 /**
- * Unit & integration tests for Track 16C:
+ * Unit & integration tests for Track 16C & Track 17C:
  * - WatchlistRiskGuard: concentration detection (>= 45% in one sector with >= 3 names),
  *   balanced spread across sectors, one-sided bullish crowding (>= 75% with >= 3 covered),
  *   avg evidence backing readout, clickable sector chips, supply-chain & top-bull-vs-hedge links,
- *   and graceful null render when < 2 rows.
+ *   Cycle 16 QA P2 fallback links (0 Bullish + Neutral + Bearish -> Top Quality vs Bearish,
+ *   and >= 2 covered fallback -> Top Two Covered), and graceful null render when < 2 rows.
  * - FloatingEvidenceChat: mobile 390x844 compact circular FAB footprint & accessibility.
+ * - ListBoard: 3-Mode Investor Lens Strip (All / Commuter / Swing (5d) / Compounder (12m)),
+ *   localStorage persistence under `marketpulse-investor-lens`, deterministic row re-ordering,
+ *   1-line active lens caption & Reset button.
  */
 
 import React from "react";
@@ -203,6 +207,49 @@ describe("WatchlistRiskGuard", () => {
       "/tickers?ticker=0700.HK&compare=1299.HK",
     );
   });
+
+  it("renders Compare Top Quality vs Bearish → when 0 BULLISH rows exist alongside NEUTRAL and BEARISH (Cycle 16 QA P2)", () => {
+    const rows: WatchlistRiskRow[] = [
+      { ticker: "MSFT", sector: "Cloud & Software", signal: "NEUTRAL", evidencePct: 76 },
+      { ticker: "NVDA", sector: "AI & Semiconductors", signal: "NEUTRAL", evidencePct: 88 },
+      { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 84 },
+      { ticker: "TSLA", sector: "EV & Autonomy", signal: "BEARISH", evidencePct: 70 },
+    ];
+
+    render(<WatchlistRiskGuard rows={rows} />);
+
+    // 0% Bullish · 50% Bearish
+    const crowdingTile = screen.getByTestId("risk-tile-crowding");
+    expect(crowdingTile).toHaveTextContent("0% Bullish");
+    expect(crowdingTile).toHaveTextContent("50% Bearish");
+
+    // Top quality NEUTRAL (NVDA 88% > MSFT 76%) vs top BEARISH (LLY 84% > TSLA 70%)
+    const compareLink = screen.getByTestId("risk-guard-compare-link");
+    expect(compareLink).toHaveTextContent("Compare Top Quality vs Bearish →");
+    expect(compareLink).toHaveAttribute("data-compare-kind", "quality-vs-bearish");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=LLY",
+    );
+  });
+
+  it("renders Compare Top Two Covered → whenever >= 2 covered stocks exist without an opposing side", () => {
+    const rows: WatchlistRiskRow[] = [
+      { ticker: "AAPL", sector: "Consumer Tech", signal: "NEUTRAL", evidencePct: 74 },
+      { ticker: "MSFT", sector: "Cloud & Software", signal: "NEUTRAL", evidencePct: 86 },
+      { ticker: "NVDA", sector: "AI & Semiconductors", signal: "NEUTRAL", evidencePct: 91 },
+    ];
+
+    render(<WatchlistRiskGuard rows={rows} />);
+
+    const compareLink = screen.getByTestId("risk-guard-compare-link");
+    expect(compareLink).toHaveTextContent("Compare Top Two Covered →");
+    expect(compareLink).toHaveAttribute("data-compare-kind", "top-two");
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=MSFT",
+    );
+  });
 });
 
 describe("FloatingEvidenceChat mobile 390x844 FAB polish", () => {
@@ -363,5 +410,236 @@ describe("ListBoard + WatchlistRiskGuard integration", () => {
         screen.queryByRole("button", { name: "Ask Evidence Chat about NVDA" }),
       ).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("ListBoard Investor Lens strip", () => {
+  it("switches across All / Commuter / Swing (5d) / Compounder (12m), persists to localStorage, re-orders rows cleanly, and resets to All", async () => {
+    const api = await import("@/lib/api");
+
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 5,
+      rows: [
+        // Uncovered big 1D gainer -> #1 under default All (1D sort), bottom under lenses
+        {
+          ticker: "PLTR",
+          sectors: ["Cloud & Software"],
+          price: 92.5,
+          change_1d_pct: 5.4,
+          change_1w_pct: 9.0,
+          volume: 55_000_000,
+          error: null,
+        },
+        // Active short-term swing mover (BULLISH, short=BUY, huge 1d/1w move, moderate 72% evidence)
+        {
+          ticker: "AMD",
+          sectors: ["AI & Semiconductors"],
+          price: 168.0,
+          change_1d_pct: 3.8,
+          change_1w_pct: 7.4,
+          volume: 38_000_000,
+          error: null,
+        },
+        // High-evidence Commuter directional standout (BULLISH, 92% evidence, modest 1d move)
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 0.9,
+          change_1w_pct: 2.1,
+          volume: 42_000_000,
+          error: null,
+        },
+        // Calm Compounder hold (NEUTRAL near-term, long=BUY, 86% evidence, low 0.3% volatility)
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 0.3,
+          change_1w_pct: 0.8,
+          volume: 19_000_000,
+          error: null,
+        },
+        // High-evidence Bearish directional call (BEARISH, 84% evidence, long=AVOID)
+        {
+          ticker: "LLY",
+          sectors: ["Healthcare"],
+          price: 785.0,
+          change_1d_pct: -1.6,
+          change_1w_pct: -2.9,
+          volume: 4_100_000,
+          error: null,
+        },
+      ],
+    };
+
+    const makeCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 1,
+      ticker: "NVDA",
+      run_id: "run-1",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      one_line: "Demand check.",
+      key_catalyst: "Upcoming product cycle",
+      key_risk: "Macro slowdown",
+      confidence: 0.86,
+      signal_type: "supply_chain",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-06-10T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({
+          id: 1,
+          ticker: "NVDA",
+          signal: "BULLISH",
+          confidence: 0.92,
+          conviction: 4,
+          horizons: {
+            short: { stance: "HOLD", conviction: 3, window: "5d" },
+            long: { stance: "HOLD", conviction: 4, window: "6–12m" },
+          },
+        }),
+        makeCard({
+          id: 2,
+          ticker: "LLY",
+          signal: "BEARISH",
+          confidence: 0.84,
+          conviction: 4,
+          horizons: {
+            short: { stance: "AVOID", conviction: 4, window: "5d" },
+            long: { stance: "AVOID", conviction: 4, window: "6–12m" },
+          },
+        }),
+        makeCard({
+          id: 3,
+          ticker: "MSFT",
+          signal: "NEUTRAL",
+          confidence: 0.86,
+          conviction: 4,
+          horizons: {
+            short: { stance: "HOLD", conviction: 3, window: "5d" },
+            long: { stance: "BUY", conviction: 5, window: "6–12m" },
+          },
+        }),
+        makeCard({
+          id: 4,
+          ticker: "AMD",
+          signal: "BULLISH",
+          confidence: 0.72,
+          conviction: 4,
+          horizons: {
+            short: { stance: "BUY", conviction: 5, window: "5d" },
+            long: { stance: "HOLD", conviction: 3, window: "6–12m" },
+          },
+        }),
+      ],
+      total: 4,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const strip = await screen.findByTestId("investor-lens-strip");
+    const getRowOrder = () =>
+      screen
+        .getAllByTestId("list-quote-row")
+        .map((row) => row.getAttribute("data-ticker"));
+
+    // Wait for rows to render in default All (1D desc) order: PLTR, AMD, NVDA, MSFT, LLY
+    await waitFor(() => {
+      expect(getRowOrder()).toEqual(["PLTR", "AMD", "NVDA", "MSFT", "LLY"]);
+    });
+
+    const allBtn = within(strip).getByRole("button", { name: "All" });
+    const commuterBtn = within(strip).getByRole("button", { name: "Commuter" });
+    const swingBtn = within(strip).getByRole("button", { name: "Swing (5d)" });
+    const compounderBtn = within(strip).getByRole("button", { name: "Compounder (12m)" });
+
+    expect(allBtn).toHaveAttribute("aria-pressed", "true");
+    expect(commuterBtn).toHaveAttribute(
+      "title",
+      "High-evidence (≥75%) setups ready for quick review",
+    );
+    expect(screen.queryByTestId("investor-lens-caption")).not.toBeInTheDocument();
+
+    // 1. Activate Commuter lens -> persists to localStorage, shows caption, prioritizes high-evidence (>=75%) directional rows first
+    fireEvent.click(commuterBtn);
+
+    expect(commuterBtn).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem("marketpulse-investor-lens")).toBe("commuter");
+    const commuterCaption = screen.getByTestId("investor-lens-caption");
+    expect(commuterCaption).toHaveTextContent(
+      "Commuter lens · sorted by evidence rigor & clear desk consensus",
+    );
+    // Expected Commuter order:
+    // Tier 4 (>=75% + directional): NVDA (92% BULLISH), LLY (84% BEARISH)
+    // Tier 3 (>=75% + neutral): MSFT (86% NEUTRAL)
+    // Tier 2 (<75% + directional): AMD (72% BULLISH)
+    // Tier 0 (uncovered): PLTR
+    expect(getRowOrder()).toEqual(["NVDA", "LLY", "MSFT", "AMD", "PLTR"]);
+
+    // 2. Switch to Swing (5d) -> prioritizes short-term directional movers with strongest 1d/1w momentum
+    fireEvent.click(swingBtn);
+    expect(swingBtn).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem("marketpulse-investor-lens")).toBe("swing");
+    expect(screen.getByTestId("investor-lens-caption")).toHaveTextContent(
+      /Swing \(5d\) lens/i,
+    );
+    expect(getRowOrder()[0]).toBe("AMD");
+    expect(getRowOrder()[4]).toBe("PLTR");
+
+    // 3. Switch to Compounder (12m) -> prioritizes long-term BUY/HOLD stance & strong evidence backing
+    fireEvent.click(compounderBtn);
+    expect(compounderBtn).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem("marketpulse-investor-lens")).toBe("compounder");
+    expect(screen.getByTestId("investor-lens-caption")).toHaveTextContent(
+      /Compounder \(12m\) lens/i,
+    );
+    // MSFT has long=BUY (Tier 5), NVDA has long=HOLD + 92% ev (Tier 4), AMD long=HOLD + 72% ev (Tier 4), LLY long=AVOID (Tier 1), PLTR uncovered (Tier 0)
+    expect(getRowOrder()).toEqual(["MSFT", "NVDA", "AMD", "LLY", "PLTR"]);
+
+    // 4. Clicking Reset returns to All, clears caption, persists "all", and restores default 1D order
+    fireEvent.click(screen.getByTestId("investor-lens-reset"));
+    expect(allBtn).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem("marketpulse-investor-lens")).toBe("all");
+    expect(screen.queryByTestId("investor-lens-caption")).not.toBeInTheDocument();
+    expect(getRowOrder()).toEqual(["PLTR", "AMD", "NVDA", "MSFT", "LLY"]);
   });
 });

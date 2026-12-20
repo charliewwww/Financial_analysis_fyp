@@ -1,11 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowUpDown,
+  Briefcase,
   Heart,
   LoaderCircle,
   MessageSquareText,
@@ -13,9 +22,12 @@ import {
   Scale,
   ScanSearch,
   Search,
+  ShieldCheck,
   Sparkles,
   TrendingUp,
   X,
+  Zap,
+  type LucideIcon,
 } from "lucide-react";
 
 import {
@@ -51,6 +63,7 @@ import { cn } from "@/lib/utils";
 import type { AgentSummary, HorizonMap, Signal, SignalCard } from "@/types/api";
 
 type SortKey = "1d" | "1w" | "ticker";
+type InvestorLens = "all" | "commuter" | "swing" | "compounder";
 type QuickFilter =
   | "all"
   | "covered"
@@ -62,6 +75,99 @@ type QuickFilter =
   | "setups";
 type DeskConsensus = Signal | "MIXED";
 type TacticalSetupKind = "pullback" | "breakout" | "bounce" | "split";
+
+interface InvestorLensOption {
+  id: InvestorLens;
+  label: string;
+  tooltip: string;
+  captionLead?: string;
+  captionDetail?: string;
+  icon?: LucideIcon;
+}
+
+const INVESTOR_LENS_KEY = "marketpulse-investor-lens";
+const INVESTOR_LENS_EVENT = "marketpulse-investor-lens-change";
+
+const INVESTOR_LENS_OPTIONS: readonly InvestorLensOption[] = [
+  {
+    id: "all",
+    label: "All",
+    tooltip: "Default universe order sorted by 1D, 1W, or ticker",
+  },
+  {
+    id: "commuter",
+    label: "Commuter",
+    tooltip: "High-evidence (≥75%) setups ready for quick review",
+    captionLead: "Commuter lens",
+    captionDetail: "sorted by evidence rigor & clear desk consensus",
+    icon: Briefcase,
+  },
+  {
+    id: "swing",
+    label: "Swing (5d)",
+    tooltip: "Active short-term directional movers & catalysts",
+    captionLead: "Swing (5d) lens",
+    captionDetail: "sorted by short-term directional signal & 1d/1w momentum",
+    icon: Zap,
+  },
+  {
+    id: "compounder",
+    label: "Compounder (12m)",
+    tooltip: "High-conviction quality & lower-volatility holds",
+    captionLead: "Compounder (12m) lens",
+    captionDetail: "sorted by long-term BUY/HOLD stance & evidence depth",
+    icon: ShieldCheck,
+  },
+] as const;
+
+function isInvestorLens(value: string | null): value is InvestorLens {
+  return (
+    value === "all" ||
+    value === "commuter" ||
+    value === "swing" ||
+    value === "compounder"
+  );
+}
+
+function subscribeInvestorLens(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === INVESTOR_LENS_KEY) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(INVESTOR_LENS_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(INVESTOR_LENS_EVENT, handleCustom);
+  };
+}
+
+function getInvestorLensSnapshot(): InvestorLens {
+  if (typeof window === "undefined") return "all";
+  try {
+    const raw = window.localStorage.getItem(INVESTOR_LENS_KEY);
+    return isInvestorLens(raw) ? raw : "all";
+  } catch {
+    return "all";
+  }
+}
+
+function getServerInvestorLensSnapshot(): InvestorLens {
+  return "all";
+}
+
+function writeInvestorLens(next: InvestorLens): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(INVESTOR_LENS_KEY, next);
+    window.dispatchEvent(new Event(INVESTOR_LENS_EVENT));
+  } catch {
+    /* ignore storage quota / private mode failures */
+  }
+}
 
 interface SpecialistVote {
   key: string;
@@ -442,6 +548,19 @@ export function ListBoard() {
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
   const [sector, setSector] = useState("all");
   const [sort, setSort] = useState<SortKey>("1d");
+  const investorLens = useSyncExternalStore(
+    subscribeInvestorLens,
+    getInvestorLensSnapshot,
+    getServerInvestorLensSnapshot,
+  );
+  const setInvestorLens = (next: InvestorLens) => writeInvestorLens(next);
+  const activeLensMeta = useMemo(
+    () =>
+      investorLens === "all"
+        ? null
+        : (INVESTOR_LENS_OPTIONS.find((opt) => opt.id === investorLens) ?? null),
+    [investorLens],
+  );
   const [confirmScanAll, setConfirmScanAll] = useState(false);
   const [skipRecent, setSkipRecent] = useState(true);
   const { batchId, batch, remember } = useActiveBatch();
@@ -647,9 +766,15 @@ export function ListBoard() {
       return true;
     });
     const copy = [...filtered];
-    copy.sort((a, b) => compareRows(a, b, sort));
+    if (investorLens === "all") {
+      copy.sort((a, b) => compareRows(a, b, sort));
+    } else {
+      copy.sort((a, b) =>
+        compareRowsByLens(a, b, investorLens, sort, deskByTicker, setupByTicker),
+      );
+    }
     return copy;
-  }, [baseFiltered, quickFilter, deskByTicker, favourites, setupByTicker, sort]);
+  }, [baseFiltered, quickFilter, deskByTicker, favourites, setupByTicker, sort, investorLens]);
 
   const maxAbs1d = useMemo(() => {
     let peak = 2;
@@ -751,7 +876,11 @@ export function ListBoard() {
 
   const currency = quotes.data?.market.currency ?? (market === "hk" ? "HKD" : "USD");
   const when = scannedLabel(quotes.data?.scanned_at);
-  const hasActiveFilters = Boolean(query.trim()) || effectiveSector !== "all" || quickFilter !== "all";
+  const hasActiveFilters =
+    Boolean(query.trim()) ||
+    effectiveSector !== "all" ||
+    quickFilter !== "all" ||
+    investorLens !== "all";
   const showCounts = !quotes.isLoading || rows.length > 0;
   const spectrumSegments = useMemo(
     () =>
@@ -1168,7 +1297,7 @@ export function ListBoard() {
       />
 
       {/* Filter & Sort toolbar */}
-      <section className="al-glass space-y-3 p-4">
+      <section className="al-glass min-w-0 max-w-full space-y-3 p-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative w-full sm:max-w-xs">
             <Search
@@ -1214,6 +1343,97 @@ export function ListBoard() {
               <SortChip active={sort === "ticker"} onClick={() => setSort("ticker")}>A–Z</SortChip>
             </span>
           </div>
+        </div>
+
+        {/* Investor Lens Strip */}
+        <div
+          data-testid="investor-lens-strip"
+          className="min-w-0 max-w-full space-y-2 border-t border-[var(--al-outline)]/70 pt-2.5"
+        >
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
+            <span className="al-eyebrow mr-0.5 shrink-0">Investor Lens</span>
+            <div
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              role="group"
+              aria-label="Investor lens"
+            >
+              {INVESTOR_LENS_OPTIONS.map((option) => {
+                const active = investorLens === option.id;
+                const Icon = option.icon;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => setInvestorLens(option.id)}
+                    aria-pressed={active}
+                    data-active={active ? "true" : "false"}
+                    data-lens={option.id}
+                    title={option.tooltip}
+                    className={cn(
+                      "inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150",
+                      "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      active
+                        ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/55 text-[var(--al-on-surface)]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    {Icon ? (
+                      <Icon
+                        className="size-3 shrink-0"
+                        style={{
+                          color: active ? "var(--al-gold)" : "var(--al-on-surface-muted)",
+                        }}
+                        aria-hidden
+                      />
+                    ) : null}
+                    <span className="truncate">{option.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {activeLensMeta ? (
+            <div
+              data-testid="investor-lens-caption"
+              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs"
+              style={{
+                borderColor: "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
+                backgroundColor:
+                  "color-mix(in srgb, var(--al-gold) 8%, var(--al-surface-elevated))",
+                color: "var(--al-on-surface)",
+              }}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                {activeLensMeta.icon ? (
+                  <activeLensMeta.icon
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                ) : null}
+                <span className="min-w-0 leading-snug">
+                  <span className="font-semibold">{activeLensMeta.captionLead}</span>
+                  <span style={{ color: "var(--al-on-surface-muted)" }}>
+                    {" "}
+                    · {activeLensMeta.captionDetail}
+                  </span>
+                </span>
+              </span>
+              <button
+                type="button"
+                data-testid="investor-lens-reset"
+                onClick={() => setInvestorLens("all")}
+                className={cn(
+                  "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)]",
+                  "transition-all duration-150 hover:border-[var(--al-gold)]/60 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                )}
+              >
+                <X className="size-3" aria-hidden />
+                Reset
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {/* Quick Intuition Filter Chips */}
@@ -1389,6 +1609,7 @@ export function ListBoard() {
                   setQuery("");
                   setSector("all");
                   setQuickFilter("all");
+                  setInvestorLens("all");
                 }}
               >
                 Reset filters
@@ -1438,6 +1659,135 @@ function compareRows(a: QuoteRow, b: QuoteRow, sort: SortKey): number {
   if (av == null) return 1;
   if (bv == null) return -1;
   return bv - av;
+}
+
+function safeFinite(value: number | null | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function compareTuplesDesc(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < a.length; i += 1) {
+    if (b[i] !== a[i]) return b[i] - a[i];
+  }
+  return 0;
+}
+
+function commuterRank(
+  desk: TickerDeskSummary | undefined,
+  setup: TacticalSetup | undefined,
+): [number, number, number, number] {
+  if (!desk) return [0, -1, -1, 0];
+  const evidence = safeFinite(desk.avgEvidencePct, -1);
+  const conv = safeFinite(desk.avgConviction, -1);
+  const isClearDirectional =
+    desk.consensus === "BULLISH" || desk.consensus === "BEARISH";
+  const isHighEvidence = evidence >= 75;
+
+  let tier = 1;
+  if (isHighEvidence && isClearDirectional) tier = 4;
+  else if (isHighEvidence) tier = 3;
+  else if (isClearDirectional) tier = 2;
+
+  return [tier, evidence, conv, setup ? 1 : 0];
+}
+
+function swingRank(
+  row: QuoteRow,
+  desk: TickerDeskSummary | undefined,
+  setup: TacticalSetup | undefined,
+): [number, number, number, number] {
+  const has1d = row.change_1d_pct != null && Number.isFinite(row.change_1d_pct);
+  const has1w = row.change_1w_pct != null && Number.isFinite(row.change_1w_pct);
+  const abs1d = has1d ? Math.abs(row.change_1d_pct as number) : 0;
+  const abs1w = has1w ? Math.abs(row.change_1w_pct as number) : 0;
+  const momentumMag = abs1d * 1.5 + abs1w;
+
+  if (!desk) {
+    return [has1d || has1w ? 1 : 0, momentumMag, -1, -1];
+  }
+
+  const shortStance = desk.horizons?.short?.stance?.toUpperCase();
+  const hasShortDirectional = shortStance === "BUY" || shortStance === "AVOID";
+  const hasDeskDirectional =
+    desk.consensus === "BULLISH" || desk.consensus === "BEARISH";
+  const isDirectional = hasShortDirectional || hasDeskDirectional;
+
+  const hasCatalyst = Boolean(desk.latestCard.key_catalyst?.trim());
+  const swingScore =
+    momentumMag +
+    (setup ? 2 : 0) +
+    (hasShortDirectional ? 1.5 : 0) +
+    (hasCatalyst ? 0.5 : 0);
+
+  return [
+    isDirectional ? 3 : 2,
+    swingScore,
+    safeFinite(desk.avgConviction, -1),
+    safeFinite(desk.avgEvidencePct, -1),
+  ];
+}
+
+function compounderRank(
+  row: QuoteRow,
+  desk: TickerDeskSummary | undefined,
+): [number, number, number, number] {
+  if (!desk) return [0, -100, -1, -1];
+
+  const longCall = desk.horizons?.long;
+  const longStance = longCall?.stance?.toUpperCase();
+  let tier = 2;
+  if (longStance === "BUY") tier = 5;
+  else if (longStance === "HOLD") tier = 4;
+  else if (longStance === "AVOID") tier = 1;
+  else if (desk.consensus === "BULLISH") tier = 3;
+  else if (desk.consensus === "BEARISH") tier = 1;
+
+  const evidence = safeFinite(desk.avgEvidencePct, 50);
+  const conv = safeFinite(desk.avgConviction, 3);
+  const longConv = safeFinite(longCall?.conviction, 0);
+  const abs1d = Math.abs(safeFinite(row.change_1d_pct, 0));
+  const volPenalty = Math.min(15, abs1d * 1.5);
+  const qualityScore = evidence + conv * 6 + longConv * 3 - volPenalty;
+
+  return [
+    tier,
+    qualityScore,
+    safeFinite(desk.avgEvidencePct, -1),
+    -abs1d,
+  ];
+}
+
+function compareRowsByLens(
+  a: QuoteRow,
+  b: QuoteRow,
+  lens: Exclude<InvestorLens, "all">,
+  fallbackSort: SortKey,
+  deskByTicker: Map<string, TickerDeskSummary>,
+  setupByTicker: Map<string, TacticalSetup>,
+): number {
+  const keyA = a.ticker.trim().toUpperCase();
+  const keyB = b.ticker.trim().toUpperCase();
+  const deskA = deskByTicker.get(keyA);
+  const deskB = deskByTicker.get(keyB);
+  const setupA = setupByTicker.get(keyA);
+  const setupB = setupByTicker.get(keyB);
+
+  const rankA =
+    lens === "commuter"
+      ? commuterRank(deskA, setupA)
+      : lens === "swing"
+        ? swingRank(a, deskA, setupA)
+        : compounderRank(a, deskA);
+  const rankB =
+    lens === "commuter"
+      ? commuterRank(deskB, setupB)
+      : lens === "swing"
+        ? swingRank(b, deskB, setupB)
+        : compounderRank(b, deskB);
+
+  const diff = compareTuplesDesc(rankA, rankB);
+  if (diff !== 0) return diff;
+  return compareRows(a, b, fallbackSort);
 }
 
 function FilterChip({
@@ -1780,7 +2130,11 @@ function QuoteLine({
   onScan: () => void;
 }) {
   return (
-    <li className="al-row-interactive flex min-w-0 items-center border-b border-[var(--al-outline)] pr-2 last:border-b-0 sm:pr-2.5">
+    <li
+      data-testid="list-quote-row"
+      data-ticker={row.ticker}
+      className="al-row-interactive flex min-w-0 items-center border-b border-[var(--al-outline)] pr-2 last:border-b-0 sm:pr-2.5"
+    >
       <Link
         href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
         className="group block min-w-0 flex-1 py-2.5 pl-3 pr-1 sm:pl-3.5 md:pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50"

@@ -1,0 +1,674 @@
+"use client";
+
+import * as React from "react";
+import { createPortal } from "react-dom";
+import Link from "next/link";
+import { FileText, MessageSquareText, X, Zap } from "lucide-react";
+
+import {
+  openEvidenceChat,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
+import { stripCitationTags } from "@/lib/citations";
+import { formatDateTime } from "@/lib/format";
+import { marketForTicker } from "@/lib/market-context";
+import { cn } from "@/lib/utils";
+import type { Signal, SignalCard } from "@/types/api";
+import { Pill, type PillVariant } from "@/components/primitives";
+import { buttonVariants } from "@/components/ui/button";
+
+export interface InstantThesisPulseModalProps {
+  ticker: string | null;
+  companyName?: string | null;
+  cards: SignalCard[];
+  agentNames?: Map<number, string>;
+  onClose: () => void;
+}
+
+const DEFAULT_DESK_LABELS: Record<number, string> = {
+  1: "Supply Chain",
+  2: "Value",
+  3: "Momentum",
+  4: "Risk",
+};
+
+const DESK_SORT_ORDER: Record<string, number> = {
+  "Supply Chain": 0,
+  Value: 1,
+  Momentum: 2,
+  Risk: 3,
+};
+
+const TICKER_COMPANY_FALLBACK: Record<string, string> = {
+  NVDA: "NVIDIA",
+  MSFT: "Microsoft",
+  LLY: "Eli Lilly",
+  TSLA: "Tesla",
+  TSM: "TSMC",
+  AMD: "AMD",
+  AAPL: "Apple",
+  AMZN: "Amazon",
+  GOOGL: "Alphabet",
+  GOOG: "Alphabet",
+  META: "Meta",
+  AVGO: "Broadcom",
+  NFLX: "Netflix",
+  JPM: "JPMorgan Chase",
+  "0700.HK": "Tencent 騰訊",
+  "9988.HK": "Alibaba 阿里巴巴",
+  "1299.HK": "AIA 友邦",
+  "0005.HK": "HSBC 滙豐",
+  "3690.HK": "Meituan 美團",
+  "9618.HK": "JD.com 京東",
+  "1810.HK": "Xiaomi 小米",
+  "1398.HK": "ICBC 工商銀行",
+  "0388.HK": "HKEX 香港交易所",
+  "0941.HK": "China Mobile 中國移動",
+  "9999.HK": "NetEase 網易",
+  "2318.HK": "Ping An 中國平安",
+  "1211.HK": "BYD 比亞迪",
+  "0981.HK": "SMIC 中芯國際",
+  "9888.HK": "Baidu 百度",
+};
+
+/**
+ * Calm editorial signal palette:
+ * Subtle emerald/crimson reserved strictly for BULLISH / BEARISH directional signals;
+ * NEUTRAL stays calm neutral slate.
+ */
+const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
+  BULLISH: "green",
+  BEARISH: "red",
+  NEUTRAL: "gray",
+};
+
+const emptySubscribe = () => () => {};
+
+function useIsClient(): boolean {
+  return React.useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
+}
+
+function normalizeSignal(raw: string | null | undefined): Signal {
+  const upper = (raw ?? "").trim().toUpperCase();
+  if (upper === "BULLISH" || upper === "BUY") return "BULLISH";
+  if (upper === "BEARISH" || upper === "SELL") return "BEARISH";
+  return "NEUTRAL";
+}
+
+function confidenceToPct(value: number | null | undefined): number | null {
+  if (value == null || Number.isNaN(value)) return null;
+  const normalized = value <= 1 ? value * 100 : value <= 10 ? value * 10 : value;
+  return Math.max(0, Math.min(Math.round(normalized), 100));
+}
+
+function statedConviction(card: SignalCard): number | null {
+  if (
+    card.conviction_stated === false ||
+    typeof card.conviction !== "number" ||
+    !Number.isFinite(card.conviction)
+  ) {
+    return null;
+  }
+  return card.conviction;
+}
+
+function resolveConsensusSignal(
+  bullish: number,
+  neutral: number,
+  bearish: number,
+): Signal {
+  if (bullish > bearish && bullish >= neutral) return "BULLISH";
+  if (bearish > bullish && bearish >= neutral) return "BEARISH";
+  return "NEUTRAL";
+}
+
+function compareLeadPriority(a: SignalCard, b: SignalCard): number {
+  const convA = statedConviction(a) ?? -1;
+  const convB = statedConviction(b) ?? -1;
+  if (convA !== convB) return convB - convA;
+
+  const confA = confidenceToPct(a.confidence) ?? -1;
+  const confB = confidenceToPct(b.confidence) ?? -1;
+  if (confA !== confB) return confB - confA;
+
+  const tA = Date.parse(a.created_at);
+  const tB = Date.parse(b.created_at);
+  if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+    return tB - tA;
+  }
+  return b.id - a.id;
+}
+
+function shortDeskLabel(
+  agentId: number | null,
+  agentNames: Map<number, string> | undefined,
+  fallbackIndex: number,
+): string {
+  const rawName = agentId != null ? agentNames?.get(agentId) : undefined;
+  if (rawName && rawName.trim()) {
+    const trimmed = rawName.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower.includes("supply")) return "Supply Chain";
+    if (lower.includes("value")) return "Value";
+    if (lower.includes("momentum")) return "Momentum";
+    if (lower.includes("risk")) return "Risk";
+    return trimmed.replace(/\s+analyst$/i, "");
+  }
+  if (agentId != null) {
+    return DEFAULT_DESK_LABELS[agentId] ?? `Desk #${agentId}`;
+  }
+  return `Desk ${fallbackIndex + 1}`;
+}
+
+export function InstantThesisPulseModal({
+  ticker,
+  companyName,
+  cards,
+  agentNames,
+  onClose,
+}: InstantThesisPulseModalProps) {
+  const isClient = useIsClient();
+  const normalizedTicker = ticker ? ticker.trim().toUpperCase() : "";
+  const open = normalizedTicker.length > 0;
+
+  // Lock body scroll and close on Escape while open.
+  React.useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    }
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open, onClose]);
+
+  const brief = React.useMemo(() => {
+    if (!normalizedTicker) return null;
+
+    const matching = (cards ?? []).filter((card) => {
+      const sym = card.ticker?.trim().toUpperCase();
+      return !sym || sym === normalizedTicker;
+    });
+
+    const sortedByRecency = [...matching].sort((a, b) => {
+      const tA = Date.parse(a.created_at);
+      const tB = Date.parse(b.created_at);
+      if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+        return tB - tA;
+      }
+      return b.id - a.id;
+    });
+
+    // Deduplicate to latest card per specialist desk.
+    const seenAgents = new Set<number>();
+    const deskCards: SignalCard[] = [];
+    for (const card of sortedByRecency) {
+      if (card.agent_id != null) {
+        if (seenAgents.has(card.agent_id)) continue;
+        seenAgents.add(card.agent_id);
+      }
+      deskCards.push(card);
+    }
+
+    let bullish = 0;
+    let neutral = 0;
+    let bearish = 0;
+    let convictionSum = 0;
+    let convictionCount = 0;
+    let evidenceSum = 0;
+    let evidenceCount = 0;
+
+    for (const card of deskCards) {
+      const sig = normalizeSignal(card.signal);
+      if (sig === "BULLISH") bullish += 1;
+      else if (sig === "BEARISH") bearish += 1;
+      else neutral += 1;
+
+      const conv = statedConviction(card);
+      if (conv != null) {
+        convictionSum += conv;
+        convictionCount += 1;
+      }
+
+      const pct = confidenceToPct(card.confidence);
+      if (pct != null) {
+        evidenceSum += pct;
+        evidenceCount += 1;
+      }
+    }
+
+    const consensusSignal = resolveConsensusSignal(bullish, neutral, bearish);
+    const consensusPool = deskCards.filter(
+      (c) => normalizeSignal(c.signal) === consensusSignal,
+    );
+    const rankedPool = [
+      ...(consensusPool.length > 0 ? consensusPool : deskCards),
+    ].sort(compareLeadPriority);
+    const leadCard = rankedPool[0] ?? deskCards[0] ?? null;
+
+    const rawThesis =
+      (leadCard?.one_line?.trim() ? leadCard.one_line : null) ??
+      rankedPool.find((c) => c.one_line?.trim())?.one_line ??
+      deskCards.find((c) => c.one_line?.trim())?.one_line ??
+      "";
+    const rawCatalyst =
+      (leadCard?.key_catalyst?.trim() ? leadCard.key_catalyst : null) ??
+      rankedPool.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
+      deskCards.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
+      "";
+    const rawRisk =
+      (leadCard?.key_risk?.trim() ? leadCard.key_risk : null) ??
+      rankedPool.find((c) => c.key_risk?.trim())?.key_risk ??
+      deskCards.find((c) => c.key_risk?.trim())?.key_risk ??
+      "";
+
+    const deskRows = deskCards
+      .map((card, index) => {
+        const deskLabel = shortDeskLabel(card.agent_id, agentNames, index);
+        const signal = normalizeSignal(card.signal);
+        const conv = statedConviction(card);
+        const evid = confidenceToPct(card.confidence);
+        return {
+          key: `${card.agent_id ?? "card"}-${card.id}`,
+          deskLabel,
+          sortOrder: DESK_SORT_ORDER[deskLabel] ?? 99,
+          agentId: card.agent_id ?? 999,
+          signal,
+          convictionLabel: conv != null ? `${Math.round(conv)}/5` : "—",
+          evidenceLabel: evid != null ? `${evid}%` : "—",
+          oneLine: stripCitationTags(card.one_line),
+        };
+      })
+      .sort(
+        (a, b) =>
+          a.sortOrder - b.sortOrder ||
+          a.agentId - b.agentId ||
+          a.deskLabel.localeCompare(b.deskLabel),
+      );
+
+    const meanConviction =
+      convictionCount > 0 ? (convictionSum / convictionCount).toFixed(1) : null;
+    const avgEvidencePct =
+      evidenceCount > 0 ? Math.round(evidenceSum / evidenceCount) : null;
+
+    const totalDesks = deskCards.length;
+    const alignmentLabel =
+      totalDesks <= 1
+        ? null
+        : bullish === totalDesks ||
+            bearish === totalDesks ||
+            neutral === totalDesks
+          ? "Unanimous"
+          : bullish > 0 && bearish > 0
+            ? "Dissent active"
+            : "Majority aligned";
+
+    return {
+      consensusSignal,
+      bullish,
+      neutral,
+      bearish,
+      deskSplit: `${bullish}B · ${neutral}H · ${bearish}S`,
+      meanConvictionLabel: meanConviction != null ? `${meanConviction}/5` : "—",
+      avgEvidenceLabel: avgEvidencePct != null ? `${avgEvidencePct}%` : "—",
+      coreThesis:
+        stripCitationTags(rawThesis) ||
+        "Specialist thesis ready to inspect on the Decision Desk.",
+      keyCatalyst:
+        stripCitationTags(rawCatalyst) ||
+        "No primary catalyst recorded for this pass.",
+      invalidationRisk:
+        stripCitationTags(rawRisk) ||
+        "No explicit invalidation trigger recorded for this pass.",
+      latestTimestamp: leadCard?.created_at
+        ? formatDateTime(leadCard.created_at)
+        : null,
+      deskRows,
+      alignmentLabel,
+    };
+  }, [normalizedTicker, cards, agentNames]);
+
+  if (!open || !isClient || !brief) return null;
+
+  const resolvedCompanyName =
+    companyName?.trim() || TICKER_COMPANY_FALLBACK[normalizedTicker] || null;
+  const marketLabel =
+    marketForTicker(normalizedTicker) === "hk" ? "HKEX" : "US";
+  const deskHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}`;
+  const dossierHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}#research-dossier-panel`;
+
+  function handleAskChat() {
+    if (!normalizedTicker) return;
+    const detail: OpenEvidenceChatDetail & { prompt: string } = {
+      ticker: normalizedTicker,
+      prompt: `Give me a 30-second bull vs bear sanity check on ${normalizedTicker}`,
+    };
+    openEvidenceChat(detail);
+    onClose();
+  }
+
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex justify-end">
+      {/* Separate backdrop button with blur so the solid drawer aside never gets backdrop-filter */}
+      <button
+        type="button"
+        aria-label="Close instant brief backdrop"
+        onClick={onClose}
+        className="fixed inset-0 cursor-default bg-black/40 backdrop-blur-sm dark:bg-black/60"
+      />
+
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="instant-brief-title"
+        data-testid="instant-brief-drawer"
+        className={cn(
+          "relative z-10 flex h-full w-full max-w-full flex-col overflow-x-hidden rounded-none border-l border-[var(--al-outline)]",
+          "bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)]",
+          "sm:max-w-xl sm:rounded-l-2xl",
+        )}
+      >
+        {/* Signature 2px warm-gold top hairline */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
+          style={{
+            background:
+              "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+          }}
+        />
+
+        {/* Header */}
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--al-outline)] px-4 pb-3.5 pt-4 sm:px-5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Zap
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span className="al-eyebrow">30-SECOND INSTANT BRIEF</span>
+            </div>
+            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">
+              <h2
+                id="instant-brief-title"
+                className="font-mono text-xl font-extrabold tracking-tight text-[var(--al-on-surface)]"
+              >
+                {normalizedTicker}
+              </h2>
+              {resolvedCompanyName ? (
+                <span className="truncate text-sm font-medium text-[var(--al-on-surface-muted)]">
+                  {resolvedCompanyName}
+                </span>
+              ) : null}
+              <span className="shrink-0 rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                {marketLabel}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close instant brief"
+            className={cn(
+              "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border",
+              "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+              "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+              "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            )}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Scrollable Solid Body */}
+        <div className="min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5">
+          {/* Headline Strip */}
+          <section
+            aria-label="Consensus headline summary"
+            data-testid="instant-brief-headline"
+            className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Pill
+                  variant={SIGNAL_VARIANT[brief.consensusSignal]}
+                  data-testid="instant-brief-consensus-pill"
+                  className="uppercase tracking-wider"
+                >
+                  {brief.consensusSignal}
+                </Pill>
+                {brief.alignmentLabel ? (
+                  <Pill variant="gray" className="normal-case">
+                    {brief.alignmentLabel}
+                  </Pill>
+                ) : null}
+              </div>
+
+              {brief.latestTimestamp ? (
+                <span className="font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+                  {brief.latestTimestamp}
+                </span>
+              ) : null}
+            </div>
+
+            <div className="mt-3 grid grid-cols-3 divide-x divide-[var(--al-outline)]/75 border-t border-[var(--al-outline)]/75 pt-3">
+              <div className="min-w-0 pr-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                  Desk Split
+                </div>
+                <div
+                  data-testid="instant-brief-desk-split"
+                  className="mt-0.5 font-mono text-sm font-bold tabular-nums text-[var(--al-on-surface)]"
+                >
+                  {brief.deskSplit}
+                </div>
+              </div>
+
+              <div className="min-w-0 px-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                  Mean Conv.
+                </div>
+                <div
+                  data-testid="instant-brief-mean-conviction"
+                  className="mt-0.5 font-mono text-sm font-bold tabular-nums text-[var(--al-on-surface)]"
+                >
+                  {brief.meanConvictionLabel}
+                </div>
+              </div>
+
+              <div className="min-w-0 pl-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                  Audited Evid.
+                </div>
+                <div
+                  data-testid="instant-brief-audited-evidence"
+                  className="mt-0.5 font-mono text-sm font-bold tabular-nums text-[var(--al-on-surface)]"
+                >
+                  {brief.avgEvidenceLabel}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 3-Row Structured Synthesis Grid */}
+          <section
+            aria-label="Structured thesis synthesis"
+            data-testid="instant-brief-synthesis"
+            className="min-w-0 overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+          >
+            <dl className="divide-y divide-[var(--al-outline)]/75">
+              <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:items-baseline sm:gap-3">
+                <dt className="text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
+                  Core Thesis
+                </dt>
+                <dd className="min-w-0 break-words text-xs font-semibold leading-5 text-[var(--al-on-surface)]">
+                  {brief.coreThesis}
+                </dd>
+              </div>
+
+              <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:items-baseline sm:gap-3">
+                <dt className="text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
+                  Key Catalyst
+                </dt>
+                <dd className="min-w-0 break-words text-xs leading-5 text-[var(--al-on-surface)]">
+                  {brief.keyCatalyst}
+                </dd>
+              </div>
+
+              <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:items-baseline sm:gap-3">
+                <dt className="text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
+                  Invalidation / Risk
+                </dt>
+                <dd className="min-w-0 break-words text-xs leading-5 text-[var(--al-on-surface)]">
+                  {brief.invalidationRisk}
+                </dd>
+              </div>
+            </dl>
+          </section>
+
+          {/* Compact 4-Desk Votes Table */}
+          <section
+            aria-label="Specialist desk votes"
+            data-testid="instant-brief-desk-table"
+            className="min-w-0 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="al-eyebrow">Specialist Desk Votes</span>
+              <span className="font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+                {brief.deskRows.length}{" "}
+                {brief.deskRows.length === 1 ? "desk" : "desks"}
+              </span>
+            </div>
+
+            {brief.deskRows.length > 0 ? (
+              <div className="overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]">
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/75 text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                        <th scope="col" className="whitespace-nowrap px-3 py-2">
+                          Desk
+                        </th>
+                        <th
+                          scope="col"
+                          className="whitespace-nowrap px-2.5 py-2"
+                        >
+                          Signal
+                        </th>
+                        <th
+                          scope="col"
+                          className="whitespace-nowrap px-2 py-2 text-right"
+                        >
+                          Conv.
+                        </th>
+                        <th
+                          scope="col"
+                          className="whitespace-nowrap px-2 py-2 text-right"
+                        >
+                          Evidence
+                        </th>
+                        <th scope="col" className="px-3 py-2">
+                          1-Line Read
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--al-outline)]/65">
+                      {brief.deskRows.map((row) => (
+                        <tr
+                          key={row.key}
+                          className="align-top transition-colors hover:bg-[var(--al-hover)]"
+                        >
+                          <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-[var(--al-on-surface)]">
+                            {row.deskLabel}
+                          </td>
+                          <td className="whitespace-nowrap px-2.5 py-2.5">
+                            <Pill
+                              variant={SIGNAL_VARIANT[row.signal]}
+                              className="uppercase tracking-wider"
+                            >
+                              {row.signal}
+                            </Pill>
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-2.5 text-right font-mono tabular-nums text-[var(--al-on-surface)]">
+                            {row.convictionLabel}
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-2.5 text-right font-mono tabular-nums text-[var(--al-on-surface-muted)]">
+                            {row.evidenceLabel}
+                          </td>
+                          <td className="min-w-[160px] px-3 py-2.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                            <span className="line-clamp-2 break-words">
+                              {row.oneLine || "No 1-line read recorded."}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-4 text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                No cached desk cards for {normalizedTicker} yet. Open the full
+                desk to run all 4 specialists.
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Solid Action Footer (3 clear paths) */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleAskChat}
+              className="al-chip-btn"
+            >
+              <MessageSquareText
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span>Ask Chat</span>
+            </button>
+
+            <Link
+              href={dossierHref}
+              onClick={onClose}
+              className={cn(
+                buttonVariants({ variant: "outline", size: "sm" }),
+                "rounded-full px-3 text-xs font-semibold",
+              )}
+            >
+              <FileText className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Jump to Dossier</span>
+            </Link>
+          </div>
+
+          <Link
+            href={deskHref}
+            onClick={onClose}
+            className="al-gold-gradient inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+          >
+            <span>Open Full Desk &amp; Trade Plan →</span>
+          </Link>
+        </div>
+      </aside>
+    </div>,
+    document.body,
+  );
+}

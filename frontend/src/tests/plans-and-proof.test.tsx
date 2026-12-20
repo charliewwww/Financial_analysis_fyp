@@ -149,8 +149,11 @@ describe("PlansPage (/plans)", () => {
         }),
       ).toBeInTheDocument();
 
-      // 4-Tile Live Proof Strip (verified 32-cell eval fallback constants)
+      // 4-Tile Live Proof Strip (canonical 32-cell eval benchmark constants)
       const proofStrip = screen.getByTestId("plans-proof-strip");
+      expect(
+        within(proofStrip).getByText("Zero-Lookahead Eval"),
+      ).toBeInTheDocument();
       expect(
         within(proofStrip).getByTestId("proof-directional-hit"),
       ).toHaveTextContent("80.0%");
@@ -164,10 +167,11 @@ describe("PlansPage (/plans)", () => {
         within(proofStrip).getByTestId("proof-research-compression"),
       ).toHaveTextContent("3 hrs → 60s");
       expect(
-        within(proofStrip).getByText(
-          /32-Cell US \+ HKEX Zero-Lookahead Eval · p = 0\.0139/i,
-        ),
+        within(proofStrip).getByText(/32-Cell US\+HKEX Eval · p = 0\.0139/i),
       ).toBeInTheDocument();
+      expect(
+        within(proofStrip).queryByTestId("proof-live-workspace-5d"),
+      ).not.toBeInTheDocument();
 
       // 4-Column Comparison Matrix
       const comparisonSection = screen.getByRole("region", {
@@ -249,20 +253,39 @@ describe("PlansPage (/plans)", () => {
     }
   });
 
-  it("displays live active directional hit rate when /evaluations/performance returns >= 10 directional calls", async () => {
+  it("keeps 80.0% Zero-Lookahead Eval on tile 1 and transparently renders live workspace 5d sub-readout when /evaluations/performance returns live scored calls", async () => {
     const api = await import("@/lib/api");
-    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchPerformance).mockResolvedValue(
+      makePerformance({
+        counts: {
+          calls: 32,
+          scored: 32,
+          pending: 0,
+          correct: 24,
+          directional_scored: 22,
+          directional_correct: 17,
+        },
+        directional_hit_rate: 17 / 22,
+      }),
+    );
 
     const { default: PlansPage } = await import("@/app/plans/page");
     renderWithProviders(<PlansPage />);
 
+    const proofStrip = screen.getByTestId("plans-proof-strip");
     await waitFor(() => {
-      expect(screen.getByTestId("proof-directional-hit")).toHaveTextContent(
-        "85.0%",
-      );
+      expect(
+        within(proofStrip).getByTestId("proof-live-workspace-5d"),
+      ).toHaveTextContent("Live workspace 5d: 77.3% (17/22)");
     });
     expect(
-      screen.getByText(/17\/20 Live Scored Directional Calls · 5d Horizon/i),
+      within(proofStrip).getByText("Zero-Lookahead Eval"),
+    ).toBeInTheDocument();
+    expect(
+      within(proofStrip).getByTestId("proof-directional-hit"),
+    ).toHaveTextContent("80.0%");
+    expect(
+      within(proofStrip).getByText(/32-Cell US\+HKEX Eval · p = 0\.0139/i),
     ).toBeInTheDocument();
   });
 
@@ -436,7 +459,7 @@ describe("HomePage Verified Rationale Strip", () => {
 
     const strip = screen.getByTestId("home-verified-rationale-strip");
     expect(strip).toHaveTextContent("3 hrs → 60s");
-    expect(strip).toHaveTextContent("80.0% Zero-Lookahead Hit");
+    expect(strip).toHaveTextContent("80.0% Zero-Lookahead Eval");
     expect(strip).toHaveTextContent("98.8% Cited Claims");
     expect(strip).toHaveTextContent("0/32 Leaks");
 

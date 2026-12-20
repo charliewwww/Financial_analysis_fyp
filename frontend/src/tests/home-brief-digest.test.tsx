@@ -21,6 +21,10 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  OPEN_EVIDENCE_CHAT_EVENT,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
 import { MarketProvider } from "@/lib/market-context";
 import type { PerformanceReport } from "@/lib/api";
 import type { Signal, SignalCard } from "@/types/api";
@@ -727,5 +731,183 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     const usOpen = computeMarketSessions(new Date("2026-06-15T14:30:00Z"));
     expect(usOpen.hkexLabel).toBe("After-Hours");
     expect(usOpen.usLabel).toBe("Open");
+  });
+
+  it("opens 30-Second Instant Brief drawer instantaneously from Live Market Insights and Commute Brief with 4 desks, synthesis rows, action links, Ask Chat dispatch, and Escape close", async () => {
+    const api = await import("@/lib/api");
+    const cards: SignalCard[] = [
+      // NVDA (US): 2B · 1H · 1S, mean conv 3.5/5, avg evidence 84%, citation tags included to confirm stripping
+      makeCard("NVDA", 1, "BULLISH", 4, {
+        confidence: 0.88,
+        one_line:
+          "Blackwell GB200 rack ramp drives hyperscaler upside [SOURCE: SEC 10-Q p.14].",
+        key_catalyst:
+          "Hyperscaler capex raise and sovereign AI cluster orders [SOURCE: Earnings Call].",
+        key_risk:
+          "CoWoS packaging bottleneck or close below $118 support [SOURCE: Risk Memo].",
+      }),
+      makeCard("NVDA", 2, "BULLISH", 4, {
+        confidence: 0.86,
+        one_line: "Forward PEG remains attractive on datacenter gross margin expansion.",
+      }),
+      makeCard("NVDA", 3, "NEUTRAL", 3, {
+        confidence: 0.82,
+        one_line: "Near-term RSI consolidating after multi-week breakout.",
+      }),
+      makeCard("NVDA", 4, "BEARISH", 3, {
+        confidence: 0.8,
+        one_line: "Customer concentration and export control headlines cap multiple.",
+      }),
+
+      // 0700.HK (HKEX): 3B · 1H · 0S, mean conv 3.8/5, avg evidence 87%
+      makeCard("0700.HK", 1, "BULLISH", 4, {
+        confidence: 0.9,
+        one_line:
+          "Tencent evergreen games and Video Accounts lift gross margin [SOURCE: HKEX 2026 Interim].",
+        key_catalyst: "HK$100B buyback pace plus AI ad targeting rollout.",
+        key_risk: "Domestic macro softness or gaming regulatory slowdown.",
+      }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("0700.HK", 3, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("0700.HK", 4, "NEUTRAL", 3, { confidence: 0.82 }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 80,
+    });
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+
+    const { default: HomePage } = await import("@/app/page");
+    renderHomePage(<HomePage />);
+
+    const usPulseSection = await screen.findByRole("region", {
+      name: /ready-to-read market insights for us/i,
+    });
+    const pulseQuickReadBtn = await within(usPulseSection).findByRole(
+      "button",
+      { name: "30s Read for NVDA" },
+    );
+
+    expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+
+    // Opens synchronously from already-fetched cards with ZERO extra signal fetches
+    const signalCallsBefore = vi.mocked(api.fetchSignals).mock.calls.length;
+    fireEvent.click(pulseQuickReadBtn);
+    expect(vi.mocked(api.fetchSignals).mock.calls.length).toBe(signalCallsBefore);
+
+    const drawer = screen.getByTestId("instant-brief-drawer");
+    expect(drawer).toHaveAttribute("role", "dialog");
+    expect(drawer).toHaveAttribute("aria-modal", "true");
+    // Solid elevated surface rule: never al-glass / backdrop-blur on the aside itself
+    expect(drawer.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(drawer.className).not.toContain("al-glass");
+    expect(drawer.className).not.toContain("backdrop-blur");
+
+    // Header + Headline Strip
+    expect(within(drawer).getByText("30-SECOND INSTANT BRIEF")).toBeInTheDocument();
+    expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+    expect(within(drawer).getByText("NVIDIA")).toBeInTheDocument();
+    expect(within(drawer).getByTestId("instant-brief-consensus-pill")).toHaveTextContent(
+      "BULLISH",
+    );
+    expect(within(drawer).getByTestId("instant-brief-desk-split")).toHaveTextContent(
+      "2B · 1H · 1S",
+    );
+    expect(within(drawer).getByTestId("instant-brief-mean-conviction")).toHaveTextContent(
+      "3.5/5",
+    );
+    expect(within(drawer).getByTestId("instant-brief-audited-evidence")).toHaveTextContent(
+      "84%",
+    );
+
+    // 3-Row Structured Synthesis (stripped of [SOURCE: ...] tags)
+    const synthesis = within(drawer).getByTestId("instant-brief-synthesis");
+    expect(within(synthesis).getByText("Core Thesis")).toBeInTheDocument();
+    expect(within(synthesis).getByText("Key Catalyst")).toBeInTheDocument();
+    expect(within(synthesis).getByText("Invalidation / Risk")).toBeInTheDocument();
+    expect(synthesis).toHaveTextContent(
+      "Blackwell GB200 rack ramp drives hyperscaler upside.",
+    );
+    expect(synthesis).toHaveTextContent(
+      "Hyperscaler capex raise and sovereign AI cluster orders.",
+    );
+    expect(synthesis).toHaveTextContent(
+      "CoWoS packaging bottleneck or close below $118 support.",
+    );
+    expect(synthesis).not.toHaveTextContent("[SOURCE:");
+
+    // Compact 4-Desk Votes Table
+    const deskTable = within(drawer).getByTestId("instant-brief-desk-table");
+    expect(within(deskTable).getByRole("columnheader", { name: "Desk" })).toBeInTheDocument();
+    expect(within(deskTable).getByRole("columnheader", { name: "Signal" })).toBeInTheDocument();
+    expect(within(deskTable).getByRole("columnheader", { name: "Conv." })).toBeInTheDocument();
+    expect(within(deskTable).getByRole("columnheader", { name: "Evidence" })).toBeInTheDocument();
+    expect(
+      within(deskTable).getByRole("columnheader", { name: "1-Line Read" }),
+    ).toBeInTheDocument();
+    expect(within(deskTable).getByText("Supply Chain")).toBeInTheDocument();
+    expect(within(deskTable).getByText("Value")).toBeInTheDocument();
+    expect(within(deskTable).getByText("Momentum")).toBeInTheDocument();
+    expect(within(deskTable).getByText("Risk")).toBeInTheDocument();
+    expect(deskTable).not.toHaveTextContent("[SOURCE:");
+
+    // Solid Action Footer links
+    expect(
+      within(drawer).getByRole("link", {
+        name: /Open Full Desk & Trade Plan/i,
+      }),
+    ).toHaveAttribute("href", "/tickers?ticker=NVDA");
+    expect(
+      within(drawer).getByRole("link", { name: /Jump to Dossier/i }),
+    ).toHaveAttribute("href", "/tickers?ticker=NVDA#research-dossier-panel");
+
+    // Escape key closes drawer
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+
+    // Open directly from Commute Brief row (HKEX stock 0700.HK)
+    const briefSection = screen.getByRole("region", {
+      name: /60-second commute brief/i,
+    });
+    const hkRow = within(briefSection).getByTestId("commute-row-0700.HK");
+    fireEvent.click(
+      within(hkRow).getByRole("button", {
+        name: "30s Read for 0700.HK from commute brief",
+      }),
+    );
+
+    const hkDrawer = screen.getByTestId("instant-brief-drawer");
+    expect(within(hkDrawer).getByRole("heading", { name: "0700.HK" })).toBeInTheDocument();
+    expect(within(hkDrawer).getByText("Tencent 騰訊")).toBeInTheDocument();
+    expect(within(hkDrawer).getByText("HKEX")).toBeInTheDocument();
+    expect(within(hkDrawer).getByTestId("instant-brief-desk-split")).toHaveTextContent(
+      "3B · 1H · 0S",
+    );
+    expect(within(hkDrawer).getByTestId("instant-brief-mean-conviction")).toHaveTextContent(
+      "3.8/5",
+    );
+
+    // Ask Chat dispatches OPEN_EVIDENCE_CHAT_EVENT with prompt and closes drawer
+    const chatListener = vi.fn();
+    window.addEventListener(OPEN_EVIDENCE_CHAT_EVENT, chatListener);
+    try {
+      fireEvent.click(within(hkDrawer).getByRole("button", { name: /Ask Chat/i }));
+      expect(chatListener).toHaveBeenCalledTimes(1);
+      const evt = chatListener.mock.calls[0]?.[0] as CustomEvent<
+        OpenEvidenceChatDetail & { prompt?: string }
+      >;
+      expect(evt.detail).toEqual({
+        ticker: "0700.HK",
+        prompt: "Give me a 30-second bull vs bear sanity check on 0700.HK",
+      });
+    } finally {
+      window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, chatListener);
+    }
+
+    expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
   });
 });

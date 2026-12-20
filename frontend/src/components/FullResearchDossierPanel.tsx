@@ -453,7 +453,7 @@ function TearSheetTable({
 
   return (
     <div
-      className="overflow-hidden rounded-xl border"
+      className="al-print-block overflow-hidden rounded-xl border"
       style={{
         borderColor: "var(--al-outline)",
         background: "var(--al-surface)",
@@ -618,7 +618,7 @@ function TearSheetSectionBody({
       {/* Bottom-Line Takeaway Banner */}
       {keyTakeaway ? (
         <div
-          className="rounded-r-xl border border-l-[3px] px-3.5 py-2.5 text-xs leading-5"
+          className="al-print-block rounded-r-xl border border-l-[3px] px-3.5 py-2.5 text-xs leading-5"
           style={{
             borderColor: "var(--al-outline)",
             borderLeftColor: "var(--al-gold)",
@@ -645,7 +645,7 @@ function TearSheetSectionBody({
       {metrics.length > 0 ? (
         <div
           className={cn(
-            "grid gap-2.5",
+            "al-print-block grid gap-2.5",
             metrics.length === 3 ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2 lg:grid-cols-4",
           )}
         >
@@ -695,7 +695,7 @@ function TearSheetSectionBody({
 
       {/* Optional 2-Column Side-by-Side Comparison Cards */}
       {columns.length > 0 ? (
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="al-print-block grid gap-3 md:grid-cols-2">
           {columns.map((col, idx) => {
             const accent = accentColorForTone(col.tone);
             return (
@@ -751,7 +751,7 @@ function TearSheetSectionBody({
             return (
               <li
                 key={`${bullet.lead}-${idx}`}
-                className="flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs leading-5"
+                className="al-print-block flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs leading-5"
                 style={{
                   borderColor: "var(--al-outline)",
                   background: "var(--al-surface)",
@@ -811,7 +811,7 @@ function ScenarioMatrixTable({
 
   return (
     <div
-      className="overflow-hidden rounded-2xl border"
+      className="al-print-block overflow-hidden rounded-2xl border"
       style={{
         borderColor: "var(--al-outline)",
         background: "var(--al-surface-elevated)",
@@ -844,7 +844,7 @@ function ScenarioMatrixTable({
       {/* Mobile Stacked Scenario Cards (< sm) */}
       <div
         data-testid="scenario-matrix-mobile-cards"
-        className="divide-y sm:hidden"
+        className="divide-y sm:hidden print:hidden"
         style={{ borderColor: "var(--al-outline)" }}
       >
         {scenarios.map((sc) => {
@@ -932,7 +932,7 @@ function ScenarioMatrixTable({
       {/* Desktop Scenario Table (>= sm) */}
       <div
         data-testid="scenario-matrix-desktop-table"
-        className="hidden overflow-x-auto sm:block"
+        className="hidden overflow-x-auto sm:block print:block"
       >
         <table className="w-full min-w-[640px] border-collapse text-left text-xs">
           <thead>
@@ -1008,7 +1008,7 @@ function EvidenceMathBlock({
 
   return (
     <div
-      className="space-y-4 rounded-2xl border p-4 md:p-5"
+      className="al-print-block space-y-4 rounded-2xl border p-4 md:p-5"
       style={{
         borderColor: "var(--al-outline)",
         background: "var(--al-surface-elevated)",
@@ -1100,7 +1100,7 @@ function ClaimVerificationTable({
 }) {
   return (
     <div
-      className="overflow-hidden rounded-2xl border"
+      className="al-print-block overflow-hidden rounded-2xl border"
       style={{
         borderColor: "var(--al-outline)",
         background: "var(--al-surface-elevated)",
@@ -1143,7 +1143,7 @@ function ClaimVerificationTable({
               <th className="px-3 py-2.5 font-semibold">Delta</th>
               <th className="px-3 py-2.5 font-semibold">Rule</th>
               <th className="px-3 py-2.5 font-semibold">Status</th>
-              <th className="px-4 py-2.5 text-right font-semibold">Verify</th>
+              <th className="px-4 py-2.5 text-right font-semibold print:hidden">Verify</th>
             </tr>
           </thead>
           <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
@@ -1193,11 +1193,11 @@ function ClaimVerificationTable({
                     {row.status}
                   </span>
                 </td>
-                <td className="px-4 py-2.5 text-right">
+                <td className="px-4 py-2.5 text-right print:hidden">
                   <button
                     type="button"
                     onClick={() => openEvidenceChat({ ticker })}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground"
+                    className="al-print-hide inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
                     style={{
                       borderColor: "var(--al-outline)",
                       color: "var(--al-on-surface-muted)",
@@ -1229,7 +1229,7 @@ function OutcomeReceiptCard({
   if (!receipt) {
     return (
       <div
-        className="rounded-2xl border p-4 text-xs leading-5"
+        className="al-print-block rounded-2xl border p-4 text-xs leading-5"
         style={{
           borderColor: "var(--al-outline)",
           background: "var(--al-surface-elevated)",
@@ -1247,7 +1247,7 @@ function OutcomeReceiptCard({
 
   return (
     <div
-      className="space-y-3 rounded-2xl border p-4 md:p-5"
+      className="al-print-block space-y-3 rounded-2xl border p-4 md:p-5"
       style={{
         borderColor: "var(--al-outline)",
         background: "var(--al-surface-elevated)",
@@ -1353,7 +1353,7 @@ function RawDataLockerView({
 
   return (
     <div
-      className="space-y-4 rounded-2xl border p-4 md:p-5"
+      className="al-print-block space-y-4 rounded-2xl border p-4 md:p-5"
       style={{
         borderColor: "var(--al-outline)",
         background: "var(--al-surface-elevated)",
@@ -1366,7 +1366,7 @@ function RawDataLockerView({
           </div>
           <h3 className="mt-0.5 text-base font-bold">Exact Stage-1 Telemetry &amp; Source Snapshots</h3>
         </div>
-        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Raw Data Locker categories">
+        <div className="al-print-hide flex flex-wrap gap-1.5 print:hidden" role="tablist" aria-label="Raw Data Locker categories">
           {LOCKER_TABS.map((tab) => (
             <button
               key={tab.id}
@@ -1662,7 +1662,7 @@ export function FullResearchDossierPanel({
   if (!hasStage1Cards) {
     return (
       <section
-        className="al-glass flex flex-col gap-3 p-5 opacity-60 sm:flex-row sm:items-center sm:justify-between"
+        className="al-glass al-print-hide flex flex-col gap-3 p-5 opacity-60 sm:flex-row sm:items-center sm:justify-between print:hidden"
         aria-label="Stage 2 Full Research Dossier"
       >
         <div className="space-y-1">
@@ -1695,7 +1695,7 @@ export function FullResearchDossierPanel({
   if (!dossier) {
     return (
       <section
-        className="al-glass p-5 md:p-6"
+        className="al-glass al-print-hide p-5 md:p-6 print:hidden"
         aria-label="Step 2 Full Research Dossier generator"
       >
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -1790,9 +1790,22 @@ export function FullResearchDossierPanel({
 
   return (
     <section
-      className="al-glass space-y-5 p-5 md:p-6"
+      className="al-glass al-print-flow space-y-5 p-5 md:p-6"
       aria-label={`${symbol} Full Research Dossier`}
     >
+      {/* Print-Only Institutional Masthead */}
+      <div
+        data-testid="dossier-print-masthead"
+        className="hidden print:flex items-baseline justify-between border-b-2 border-neutral-900 pb-2 mb-4"
+      >
+        <span className="font-heading text-xs font-extrabold uppercase tracking-[0.12em] text-neutral-900">
+          MARKETPULSE INSTITUTIONAL TEAR-SHEET · {dossier.ticker}
+        </span>
+        <span className="font-mono text-[10px] font-medium tabular-nums text-neutral-600">
+          Audited Evidence {dossier.evidence_score_pct}% · Consensus {dossier.consensus_signal} · Generated {formatDateShort(dossier.generated_at)}
+        </span>
+      </div>
+
       {/* Top Header & Action Bar */}
       <div className="flex flex-col gap-4 border-b pb-4 lg:flex-row lg:items-start lg:justify-between" style={{ borderColor: "var(--al-outline)" }}>
         <div className="space-y-2">
@@ -1831,14 +1844,14 @@ export function FullResearchDossierPanel({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="al-print-hide flex flex-wrap items-center gap-2 print:hidden">
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={() => generateMutation.mutate()}
             disabled={generateMutation.isPending}
-            className="rounded-full"
+            className="rounded-full print:hidden"
           >
             <RefreshCw
               className={cn("size-3.5", generateMutation.isPending && "animate-spin")}
@@ -1851,7 +1864,7 @@ export function FullResearchDossierPanel({
             variant="outline"
             size="sm"
             onClick={handleCopyMarkdown}
-            className="rounded-full"
+            className="rounded-full print:hidden"
           >
             {copied ? (
               <>
@@ -1870,7 +1883,7 @@ export function FullResearchDossierPanel({
             variant="outline"
             size="sm"
             onClick={handleDownloadMarkdown}
-            className="rounded-full"
+            className="rounded-full print:hidden"
           >
             <Download className="size-3.5" aria-hidden />
             Download .md
@@ -1880,7 +1893,7 @@ export function FullResearchDossierPanel({
             variant="outline"
             size="sm"
             onClick={handlePrint}
-            className="rounded-full"
+            className="rounded-full print:hidden"
           >
             <Printer className="size-3.5" aria-hidden />
             Print / PDF
@@ -1890,7 +1903,7 @@ export function FullResearchDossierPanel({
 
       {/* Crisp Executive Bottom Line Strip + 4 Compact Headline KPI Pills */}
       <div
-        className="space-y-3 rounded-2xl border p-4"
+        className="al-print-block space-y-3 rounded-2xl border p-4"
         style={{
           borderColor: "var(--al-outline)",
           background: "var(--al-surface-elevated)",
@@ -1983,7 +1996,7 @@ export function FullResearchDossierPanel({
 
       {/* Two Clean Sub-Tabs */}
       <div
-        className="flex flex-wrap items-center gap-2 border-b pb-3"
+        className="al-print-hide flex flex-wrap items-center gap-2 border-b pb-3 print:hidden"
         style={{ borderColor: "var(--al-outline)" }}
         role="tablist"
         aria-label="Research Dossier Views"
@@ -2022,7 +2035,7 @@ export function FullResearchDossierPanel({
           {dossier.sections.length > 0 ? (
             <nav
               aria-label="Dossier sections"
-              className="sticky top-2 z-10 flex flex-wrap gap-1.5 rounded-2xl border p-2 backdrop-blur-md"
+              className="al-print-hide sticky top-2 z-10 flex flex-wrap gap-1.5 rounded-2xl border p-2 backdrop-blur-md print:hidden"
               style={{
                 borderColor: "var(--al-outline)",
                 background: "var(--al-surface-card)",
@@ -2034,7 +2047,7 @@ export function FullResearchDossierPanel({
                   type="button"
                   data-active={activeSectionId === sec.id}
                   onClick={() => handleJumpSection(sec.id)}
-                  className="al-chip-btn text-[11px]"
+                  className="al-chip-btn text-[11px] print:hidden"
                 >
                   {shortJumpLabel(sec.title, idx)}
                 </button>
@@ -2060,7 +2073,7 @@ export function FullResearchDossierPanel({
                 <article
                   key={section.id}
                   id={`dossier-section-${section.id}`}
-                  className="scroll-mt-24 rounded-2xl border p-5 md:p-6"
+                  className="al-print-block scroll-mt-24 rounded-2xl border p-5 md:p-6"
                   style={{
                     borderColor: "var(--al-outline)",
                     background: "var(--al-surface-elevated)",
@@ -2081,7 +2094,7 @@ export function FullResearchDossierPanel({
                         <button
                           type="button"
                           onClick={handleJumpToTradePlan}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground"
+                          className="al-print-hide inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
                           style={{
                             borderColor: "var(--al-outline)",
                             background: "var(--al-surface)",

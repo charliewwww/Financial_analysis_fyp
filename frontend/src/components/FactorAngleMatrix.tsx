@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { Layers } from "lucide-react";
 
 import { openEvidenceChat } from "@/lib/chat-events";
@@ -49,6 +50,33 @@ export interface FactorAngleMatrixProps {
   priceRow?: Record<string, unknown> | null;
   technicalRow?: Record<string, unknown> | null;
   currencyPrefix?: string;
+  ecosystemPeers?: string[];
+}
+
+export const CURATED_ECOSYSTEM_PEERS: Readonly<Record<string, readonly string[]>> = {
+  NVDA: ["TSM", "AVGO", "MSFT", "AMZN"],
+  TSM: ["ASML", "NVDA", "AAPL", "AMD"],
+  MSFT: ["NVDA", "ANET", "VRT", "EQIX"],
+  AAPL: ["TSM", "AVGO", "QCOM"],
+  AMD: ["TSM", "NVDA", "AVGO", "MSFT"],
+  AVGO: ["TSM", "NVDA", "META", "GOOGL"],
+  ASML: ["TSM", "NVDA", "INTC", "MU"],
+  AMZN: ["NVDA", "AVGO", "MRVL", "EQIX"],
+  GOOGL: ["AVGO", "TSM", "NVDA", "ANET"],
+  META: ["NVDA", "AVGO", "ANET", "TSM"],
+  LLY: ["NVO", "TMO", "DHR"],
+  "0700.HK": ["9988.HK", "3690.HK", "9618.HK"],
+  "9988.HK": ["0700.HK", "9618.HK", "3690.HK"],
+  "3690.HK": ["0700.HK", "9988.HK", "9618.HK"],
+  "9618.HK": ["9988.HK", "0700.HK", "3690.HK"],
+  "1810.HK": ["0981.HK", "TSM", "QCOM"],
+  "0981.HK": ["1810.HK", "ASML", "TSM"],
+  "1299.HK": ["2318.HK", "0005.HK", "0388.HK"],
+};
+
+export function getCuratedEcosystemPeers(ticker: string): string[] {
+  const symbol = ticker.trim().toUpperCase();
+  return [...(CURATED_ECOSYSTEM_PEERS[symbol] ?? [])];
 }
 
 type DeskRole = "supply_chain" | "momentum" | "value" | "risk";
@@ -245,6 +273,7 @@ export function computeFactorAngleMatrix(input: {
   priceRow?: Record<string, unknown> | null;
   technicalRow?: Record<string, unknown> | null;
   currencyPrefix?: string;
+  ecosystemPeers?: string[];
 }): ComputedFactorMatrix | null {
   const { ticker, cards, agents, priceLevels, priceRow, technicalRow } = input;
   if (!cards.length) return null;
@@ -315,34 +344,55 @@ export function computeFactorAngleMatrix(input: {
   const ripples: Array<{ ticker: string; direction: string }> = [];
   for (const card of cards) {
     for (const imp of card.supply_chain_impact ?? []) {
-      const key = `${imp.ticker}|${imp.direction}`.toUpperCase();
-      if (!imp.ticker || seenRipples.has(key)) continue;
+      const cleanTicker = (imp.ticker ?? "").trim().toUpperCase();
+      if (!cleanTicker || cleanTicker === symbol) continue;
+      const key = `${cleanTicker}|${imp.direction}`.toUpperCase();
+      if (seenRipples.has(key)) continue;
       seenRipples.add(key);
-      ripples.push({ ticker: imp.ticker, direction: imp.direction });
+      ripples.push({ ticker: cleanTicker, direction: imp.direction });
     }
   }
+  const explicitPeerTickers = Array.from(new Set(ripples.map((r) => r.ticker)));
+  const propPeers = (input.ecosystemPeers ?? [])
+    .map((peer) => peer.trim().toUpperCase())
+    .filter((peer) => Boolean(peer) && peer !== symbol);
+  const fallbackPeers =
+    explicitPeerTickers.length === 0 && propPeers.length === 0
+      ? (CURATED_ECOSYSTEM_PEERS[symbol] ?? []).filter((peer) => peer !== symbol)
+      : [];
+  const mergedPeers = Array.from(
+    new Set<string>([...explicitPeerTickers, ...propPeers, ...fallbackPeers]),
+  );
+
   const tailwindCount = ripples.filter((r) => r.direction === "▲").length;
   const headwindCount = ripples.filter((r) => r.direction === "▼").length;
   const supplyConv = statedConviction(supplyCard);
   const supplyRaw = supplyCard
     ? signalBaseScore(supplyCard.signal, supplyConv) +
-      (ripples.length > 0 ? 5 : 0) +
+      (ripples.length > 0 ? 5 : mergedPeers.length > 0 ? 4 : 0) +
       (tailwindCount > headwindCount ? 3 : headwindCount > tailwindCount ? -3 : 0)
-    : 56 + Math.min(16, ripples.length * 5);
+    : 56 + Math.min(16, (ripples.length > 0 ? ripples.length : mergedPeers.length) * 4);
   const supplyScore = clampScore(supplyRaw);
   const ripplePreview = ripples
     .slice(0, 2)
     .map((r) => `${r.direction} ${r.ticker}`)
     .join(", ");
+  const peerPreview = mergedPeers.slice(0, 4).join(", ");
+  const showExplicitRipples =
+    ripples.length > 0 && propPeers.length === 0;
   const supplyRead = supplyCard
     ? `${supplyCard.signal} ${supplyConv}/5 · ${
-        ripples.length > 0
+        showExplicitRipples
           ? `${ripples.length} ripple${ripples.length === 1 ? "" : "s"} (${ripplePreview})`
-          : "No direct ripple nodes"
+          : mergedPeers.length > 0
+            ? `${mergedPeers.length} ecosystem peer${mergedPeers.length === 1 ? "" : "s"} (${peerPreview})`
+            : "Explore supply-chain map"
       }`
-    : ripples.length > 0
+    : showExplicitRipples
       ? `${ripples.length} supply-chain ripple${ripples.length === 1 ? "" : "s"} (${ripplePreview})`
-      : "Awaiting Supply Chain specialist card";
+      : mergedPeers.length > 0
+        ? `${mergedPeers.length} ecosystem peer${mergedPeers.length === 1 ? "" : "s"} (${peerPreview})`
+        : "Awaiting Supply Chain specialist card";
 
   // 2. Technical Momentum
   const momConv = statedConviction(momentumCard);
@@ -495,8 +545,9 @@ export function computeFactorAngleMatrix(input: {
     ? Math.round(confValues.reduce((sum, v) => sum + v, 0) / confValues.length)
     : null;
   let passedDesks = 0;
-  let totalClaims = 0;
-  let verifiedClaims = 0;
+  const dedupClaims = new Map<string, boolean>();
+  let fallbackTotalClaims = 0;
+  let fallbackVerifiedClaims = 0;
   for (const card of cards) {
     const val = validationSummary(card);
     const rawScore = (card.validation_score ?? "").toUpperCase();
@@ -505,9 +556,25 @@ export function computeFactorAngleMatrix(input: {
       (rawScore.includes("PASS") ||
         (val.total > 0 && val.verified >= Math.ceil(val.total * 0.5)));
     if (deskPassed) passedDesks += 1;
-    totalClaims += val.total;
-    verifiedClaims += val.verified;
+
+    const claims = card.numerical_claims ?? [];
+    if (claims.length > 0) {
+      for (const item of claims) {
+        const normalized = (item.claim ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+        if (!normalized) continue;
+        const prevVerified = dedupClaims.get(normalized) ?? false;
+        dedupClaims.set(normalized, prevVerified || Boolean(item.verified));
+      }
+    } else if (val.total > 0) {
+      fallbackTotalClaims = Math.max(fallbackTotalClaims, val.total);
+      fallbackVerifiedClaims = Math.max(fallbackVerifiedClaims, val.verified);
+    }
   }
+  const totalClaims = dedupClaims.size > 0 ? dedupClaims.size : fallbackTotalClaims;
+  const verifiedClaims =
+    dedupClaims.size > 0
+      ? Array.from(dedupClaims.values()).filter(Boolean).length
+      : Math.min(fallbackVerifiedClaims, fallbackTotalClaims);
   const passRatioPct = Math.round((passedDesks / cards.length) * 100);
   const auditRaw =
     avgEvidencePct != null
@@ -517,7 +584,7 @@ export function computeFactorAngleMatrix(input: {
   const auditParts: string[] = [];
   if (avgEvidencePct != null) auditParts.push(`${avgEvidencePct}% avg evidence`);
   auditParts.push(`${passedDesks}/${cards.length} desks passed`);
-  if (totalClaims > 0) auditParts.push(`${verifiedClaims}/${totalClaims} claims verified`);
+  if (totalClaims > 0) auditParts.push(`${verifiedClaims}/${totalClaims} claims audited`);
   const auditRead = auditParts.join(" · ");
 
   const rows: FactorAngleRow[] = [
@@ -597,6 +664,7 @@ export function FactorAngleMatrix({
   priceRow,
   technicalRow,
   currencyPrefix,
+  ecosystemPeers,
 }: FactorAngleMatrixProps) {
   const [activeAngleId, setActiveAngleId] = useState<FactorAngleId | null>(null);
 
@@ -610,8 +678,9 @@ export function FactorAngleMatrix({
         priceRow,
         technicalRow,
         currencyPrefix,
+        ecosystemPeers,
       }),
-    [ticker, cards, agents, priceLevels, priceRow, technicalRow, currencyPrefix],
+    [ticker, cards, agents, priceLevels, priceRow, technicalRow, currencyPrefix, ecosystemPeers],
   );
 
   if (!matrix) return null;
@@ -637,7 +706,7 @@ export function FactorAngleMatrix({
       id="factor-angle-matrix"
       data-testid="factor-angle-matrix"
       aria-label={`6-Angle Institutional Factor Matrix for ${symbol}`}
-      className="al-glass scroll-mt-24 max-w-full overflow-hidden p-4 md:p-5 space-y-3.5"
+      className="al-glass al-print-block scroll-mt-24 max-w-full overflow-hidden p-4 md:p-5 space-y-3.5"
     >
       {/* Header */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
@@ -693,7 +762,7 @@ export function FactorAngleMatrix({
           <span>Grade &amp; Score</span>
           <span>Strength</span>
           <span>Quantitative Read</span>
-          <span className="text-right">Chat</span>
+          <span className="text-right print:hidden">Action</span>
         </div>
 
         <div className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
@@ -758,31 +827,49 @@ export function FactorAngleMatrix({
                   />
                 </div>
 
-                {/* 1-Line Quantitative Read + Ask trigger */}
+                {/* 1-Line Quantitative Read + Action triggers */}
                 <div className="flex min-w-0 items-center justify-between gap-2 sm:contents">
                   <button
                     type="button"
                     onClick={() => handleInspectRow(row)}
-                    className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs leading-5 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:underline"
+                    className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs leading-5 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:underline print:whitespace-normal print:overflow-visible"
                     style={{ color: "var(--al-on-surface-muted)" }}
                     title={row.read}
                   >
                     {row.read}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => openEvidenceChat({ ticker: symbol, cardId: row.cardId })}
-                    aria-label={`Ask Evidence Chat about ${row.label} for ${symbol}`}
-                    className="inline-flex shrink-0 cursor-pointer items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground"
-                    style={{
-                      borderColor: "var(--al-outline)",
-                      background: "var(--al-surface)",
-                      color: "var(--al-on-surface-muted)",
-                    }}
-                  >
-                    Ask →
-                  </button>
+                  <div className="flex shrink-0 items-center justify-end gap-1.5 print:hidden">
+                    {row.id === "supply-chain" ? (
+                      <Link
+                        href="/supply-chain"
+                        data-testid="factor-supply-chain-map-link"
+                        title={`Simulate ${symbol} shock in Supply Chain Map`}
+                        className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
+                        style={{
+                          borderColor: "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
+                          background: "var(--al-surface)",
+                          color: "var(--al-gold)",
+                        }}
+                      >
+                        Map →
+                      </Link>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      onClick={() => openEvidenceChat({ ticker: symbol, cardId: row.cardId })}
+                      aria-label={`Ask Evidence Chat about ${row.label} for ${symbol}`}
+                      className="inline-flex shrink-0 cursor-pointer items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground print:hidden"
+                      style={{
+                        borderColor: "var(--al-outline)",
+                        background: "var(--al-surface)",
+                        color: "var(--al-on-surface-muted)",
+                      }}
+                    >
+                      Ask →
+                    </button>
+                  </div>
                 </div>
               </div>
             );

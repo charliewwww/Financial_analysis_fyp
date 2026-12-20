@@ -14,9 +14,10 @@ import {
   Search,
   ShieldCheck,
   X,
+  Zap,
 } from "lucide-react";
 
-import { fetchPerformance, fetchSignals, fetchWatchlist } from "@/lib/api";
+import * as api from "@/lib/api";
 import { stripCitationTags } from "@/lib/citations";
 import { formatDateTime } from "@/lib/format";
 import {
@@ -30,6 +31,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { CommuteBriefPanel } from "@/components/CommuteBriefPanel";
+import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 
 const STARTER_TICKERS: Record<MarketId, readonly string[]> = {
   us: ["NVDA", "MSFT", "LLY"],
@@ -338,11 +340,13 @@ function InsightPulseCard({
   comparePeer,
   previewing,
   onTogglePreview,
+  onQuickBrief,
 }: {
   summary: TickerPulseSummary;
   comparePeer: string;
   previewing: boolean;
   onTogglePreview: () => void;
+  onQuickBrief: () => void;
 }) {
   const displayName = displayNameForTicker(summary.ticker);
   const voteLabel = formatCompactVoteLabel(
@@ -410,7 +414,7 @@ function InsightPulseCard({
         </p>
       </button>
 
-      <div className="mt-3.5 flex min-w-0 items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
+      <div className="mt-3.5 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
         <Link
           href={`/tickers?ticker=${encodeURIComponent(summary.ticker)}`}
           aria-label={`Open insight for ${summary.ticker}`}
@@ -421,15 +425,32 @@ function InsightPulseCard({
           <ArrowRight className="size-3 shrink-0" aria-hidden />
         </Link>
 
-        <Link
-          href={`/tickers?ticker=${encodeURIComponent(summary.ticker)}&compare=${encodeURIComponent(comparePeer)}`}
-          aria-label={`Compare ${summary.ticker} with ${comparePeer}`}
-          title={`Compare ${summary.ticker} vs ${comparePeer}`}
-          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-background/60 px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-        >
-          <Scale className="size-3 shrink-0" aria-hidden />
-          <span>Compare</span>
-        </Link>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onQuickBrief}
+            aria-label={`30s Read for ${summary.ticker}`}
+            title={`Open 30-second instant brief for ${summary.ticker}`}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)]/35 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+          >
+            <Zap
+              className="size-3 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden
+            />
+            <span>30s Read</span>
+          </button>
+
+          <Link
+            href={`/tickers?ticker=${encodeURIComponent(summary.ticker)}&compare=${encodeURIComponent(comparePeer)}`}
+            aria-label={`Compare ${summary.ticker} with ${comparePeer}`}
+            title={`Compare ${summary.ticker} vs ${comparePeer}`}
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-background/60 px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+          >
+            <Scale className="size-3 shrink-0" aria-hidden />
+            <span>Compare</span>
+          </Link>
+        </div>
       </div>
     </article>
   );
@@ -556,6 +577,7 @@ export default function HomePage() {
   const queryClient = useQueryClient();
   const { market, setMarket } = useMarket();
   const [symbolInput, setSymbolInput] = useState("");
+  const [quickBriefTicker, setQuickBriefTicker] = useState<string | null>(null);
   const [previewSelection, setPreviewSelection] = useState<{
     market: MarketId;
     ticker: string;
@@ -567,14 +589,15 @@ export default function HomePage() {
 
   const perfQuery = useQuery({
     queryKey: ["landing", "performance", market],
-    queryFn: () => fetchPerformance({ market, source: "all", horizon: "5" }),
+    queryFn: () =>
+      api.fetchPerformance({ market, source: "all", horizon: "5" }),
     retry: false,
     staleTime: 60_000,
   });
 
   const signalsQuery = useQuery({
     queryKey: ["landing", "signals", "all"],
-    queryFn: () => fetchSignals({ page: 1, page_size: 80 }),
+    queryFn: () => api.fetchSignals({ page: 1, page_size: 80 }),
     retry: false,
     staleTime: 60_000,
   });
@@ -583,7 +606,7 @@ export default function HomePage() {
     queryKey: ["landing", "watchlist"],
     queryFn: async () => {
       try {
-        const items = await fetchWatchlist();
+        const items = await api.fetchWatchlist();
         return Array.isArray(items) ? items : [];
       } catch {
         return [];
@@ -592,6 +615,29 @@ export default function HomePage() {
     retry: false,
     staleTime: 60_000,
   });
+
+  const agentsQuery = useQuery({
+    queryKey: ["landing", "agents"],
+    queryFn: async () => {
+      if (typeof api.fetchAgents !== "function") return [];
+      try {
+        const items = await api.fetchAgents();
+        return Array.isArray(items) ? items : [];
+      } catch {
+        return [];
+      }
+    },
+    retry: false,
+    staleTime: 300_000,
+  });
+
+  const agentNames = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const agent of agentsQuery.data ?? []) {
+      map.set(agent.id, agent.name);
+    }
+    return map;
+  }, [agentsQuery.data]);
 
   const watchlistTickers = useMemo(
     () => (watchlistQuery.data ?? []).map((item) => item.ticker),
@@ -641,6 +687,11 @@ export default function HomePage() {
       null
     );
   }, [previewSelection, market, visiblePulseSummaries]);
+
+  const quickBriefSummary = useMemo(() => {
+    if (!quickBriefTicker) return null;
+    return allGroupedByTicker.get(quickBriefTicker) ?? null;
+  }, [quickBriefTicker, allGroupedByTicker]);
 
   const liveTrackRecordStat = useMemo(() => {
     const perf = perfQuery.data;
@@ -838,6 +889,7 @@ export default function HomePage() {
                 )}
                 previewing={previewSummary?.ticker === summary.ticker}
                 onTogglePreview={() => handleTogglePreview(summary.ticker)}
+                onQuickBrief={() => setQuickBriefTicker(summary.ticker)}
               />
             ))}
           </div>
@@ -883,6 +935,7 @@ export default function HomePage() {
         activeMarket={market}
         watchlistTickers={watchlistTickers}
         isLoading={signalsQuery.isLoading}
+        onQuickBrief={(sym) => setQuickBriefTicker(sym.trim().toUpperCase())}
         onBatchQueued={() => {
           void queryClient.invalidateQueries({ queryKey: ["runs"] });
         }}
@@ -1017,7 +1070,7 @@ export default function HomePage() {
               >
                 80.0%
               </strong>{" "}
-              Zero-Lookahead Hit
+              Zero-Lookahead Eval
             </span>
             <span aria-hidden className="opacity-55">
               ·
@@ -1048,6 +1101,17 @@ export default function HomePage() {
           </Link>
         </aside>
       </div>
+
+      {/* 30-Second Instant Brief Slide-Over Drawer (0ms cached specialist desk read) */}
+      <InstantThesisPulseModal
+        ticker={quickBriefTicker}
+        companyName={
+          quickBriefTicker ? displayNameForTicker(quickBriefTicker) : null
+        }
+        cards={quickBriefSummary?.deskCards ?? []}
+        agentNames={agentNames.size > 0 ? agentNames : undefined}
+        onClose={() => setQuickBriefTicker(null)}
+      />
     </div>
   );
 }

@@ -21,6 +21,7 @@ import {
   scoreToGrade,
   type FactorAngleMatrixProps,
 } from "@/components/FactorAngleMatrix";
+import { DeskQuickJumpBar } from "@/components/TickerBoard";
 import {
   OPEN_EVIDENCE_CHAT_EVENT,
   type OpenEvidenceChatDetail,
@@ -330,8 +331,13 @@ describe("FactorAngleMatrix", () => {
       /4 verified sources \(4 domains\) · 1 SEC PageIndex citation/,
     );
     expect(screen.getByTestId("factor-row-evidence-audit")).toHaveTextContent(
-      /92% avg evidence · 4\/4 desks passed · 4\/4 claims verified/,
+      /92% avg evidence · 4\/4 desks passed · 4\/4 claims audited/,
     );
+    const mapLink = within(screen.getByTestId("factor-row-supply-chain")).getByRole("link", {
+      name: /Map →/i,
+    });
+    expect(mapLink).toHaveAttribute("href", "/supply-chain");
+    expect(mapLink.className).toContain("print:hidden");
   });
 
   it("dispatches openEvidenceChat when clicking Ask -> on any angle row", () => {
@@ -442,5 +448,128 @@ describe("FactorAngleMatrix", () => {
     expect(screen.getByTestId("factor-row-filing-citations")).toHaveTextContent(
       /1 HKEX PageIndex citation/,
     );
+  });
+
+  it("displays curated ecosystem peers and /supply-chain Map link for NVDA and 0700.HK even when supply_chain_impact is empty", () => {
+    const emptyRippleCards = makeSampleCards().map((c) => ({
+      ...c,
+      supply_chain_impact: [],
+    }));
+
+    renderMatrix({ ticker: "NVDA", cards: emptyRippleCards });
+
+    const supplyRow = screen.getByTestId("factor-row-supply-chain");
+    expect(supplyRow).toHaveTextContent(
+      /BULLISH 5\/5 · 4 ecosystem peers \(TSM, AVGO, MSFT, AMZN\)/,
+    );
+    expect(supplyRow).not.toHaveTextContent(/No direct ripple nodes/i);
+
+    const mapLink = within(supplyRow).getByRole("link", { name: /Map →/i });
+    expect(mapLink).toHaveAttribute("href", "/supply-chain");
+
+    cleanup();
+
+    const emptyHkCards = makeSampleCards().map((c) => ({
+      ...c,
+      ticker: "0700.HK",
+      supply_chain_impact: [],
+    }));
+    renderMatrix({ ticker: "0700.HK", cards: emptyHkCards, currencyPrefix: "HK$" });
+
+    const hkSupplyRow = screen.getByTestId("factor-row-supply-chain");
+    expect(hkSupplyRow).toHaveTextContent(
+      /3 ecosystem peers \(9988\.HK, 3690\.HK, 9618\.HK\)/,
+    );
+    expect(within(hkSupplyRow).getByRole("link", { name: /Map →/i })).toHaveAttribute(
+      "href",
+      "/supply-chain",
+    );
+  });
+
+  it("merges explicit supply_chain_impact tickers with ecosystemPeers prop (deduplicated, excluding self)", () => {
+    renderMatrix({
+      ticker: "NVDA",
+      ecosystemPeers: ["nvda", "TSM", "MSFT", "amzn", "MSFT"],
+    });
+
+    const supplyRow = screen.getByTestId("factor-row-supply-chain");
+    expect(supplyRow).toHaveTextContent(
+      /BULLISH 5\/5 · 4 ecosystem peers \(TSM, AVGO, MSFT, AMZN\)/,
+    );
+  });
+
+  it("deduplicates numerical_claims across cards case-insensitively and reports claims audited consistently", () => {
+    const duplicatedClaimCards = makeSampleCards().map((card, idx) => ({
+      ...card,
+      numerical_claims: [
+        {
+          claim: idx % 2 === 0 ? "Spot $196.40 vs 50d SMA $192.10" : "  spot   $196.40 vs 50d sma $192.10 ",
+          verified: true,
+          source: "Yahoo Finance",
+        },
+        {
+          claim: idx === 0 ? "RSI(14) at 54.2" : "rsi(14) at 54.2",
+          verified: true,
+          source: "Technical Snapshot",
+        },
+        {
+          claim: "Trailing P/E 31.4x",
+          verified: idx === 2, // verified on one desk, false on others -> audited as verified
+          source: "SEC 10-Q",
+        },
+        {
+          claim: "Unverified consensus rumor",
+          verified: false,
+          source: "News",
+        },
+      ],
+    }));
+
+    renderMatrix({ cards: duplicatedClaimCards });
+
+    const auditRow = screen.getByTestId("factor-row-evidence-audit");
+    expect(auditRow).toHaveTextContent(/3\/4 claims audited/);
+    expect(auditRow).not.toHaveTextContent(/16/);
+  });
+});
+
+describe("DeskQuickJumpBar", () => {
+  it("renders all 4 Decision Desk quick-jump pills hidden in print and smoothly scrolls to each matching section", () => {
+    const targets = [
+      { id: "factor-angle-matrix", label: "6-Angle Matrix" },
+      { id: "trade-discipline-planner", label: "Trade Plan & Sizer" },
+      { id: "research-dossier-panel", label: "Full Tear-Sheet Dossier" },
+      { id: "specialist-debate-matrix", label: "4-Desk Debate" },
+    ] as const;
+
+    const spies = new Map<string, ReturnType<typeof vi.fn>>();
+    const nodes: HTMLElement[] = [];
+    for (const target of targets) {
+      const el = document.createElement("section");
+      el.id = target.id;
+      const spy = vi.fn();
+      el.scrollIntoView = spy;
+      document.body.appendChild(el);
+      spies.set(target.id, spy);
+      nodes.push(el);
+    }
+
+    try {
+      render(<DeskQuickJumpBar ticker="NVDA" />);
+      const bar = screen.getByTestId("desk-quick-jump");
+      expect(bar.className).toContain("print:hidden");
+
+      for (const target of targets) {
+        const btn = within(bar).getByRole("button", { name: target.label });
+        fireEvent.click(btn);
+        expect(spies.get(target.id)).toHaveBeenCalledWith({
+          behavior: "smooth",
+          block: "start",
+        });
+        expect(btn).toHaveAttribute("data-active", "true");
+      }
+    } finally {
+      for (const el of nodes) document.body.removeChild(el);
+    }
   });
 });

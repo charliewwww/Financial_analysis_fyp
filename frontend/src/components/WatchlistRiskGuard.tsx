@@ -56,6 +56,17 @@ interface NormalizedRow {
   order: number;
 }
 
+export type ComparePairKind = "bull-vs-hedge" | "quality-vs-bearish" | "top-two";
+
+export interface WatchlistComparePair {
+  primary: string;
+  secondary: string;
+  bull: string;
+  hedge: string;
+  kind: ComparePairKind;
+  label: string;
+}
+
 export interface WatchlistRiskSummary {
   totalStocks: number;
   sectorCount: number;
@@ -74,7 +85,7 @@ export interface WatchlistRiskSummary {
   isBullishCrowded: boolean;
   isBearishCrowded: boolean;
   avgEvidence: number | null;
-  comparePair: { bull: string; hedge: string } | null;
+  comparePair: WatchlistComparePair | null;
 }
 
 const FALLBACK_SECTOR = "Unclassified";
@@ -219,16 +230,64 @@ export function computeWatchlistRiskSummary(
   const avgEvidence =
     evidenceCount > 0 ? Math.round(evidenceSum / evidenceCount) : null;
 
-  const bulls = normalized.filter((r) => r.signal === "BULLISH").sort(rankByBacking);
-  const bears = normalized.filter((r) => r.signal === "BEARISH").sort(rankByBacking);
-  const neutrals = normalized.filter((r) => r.signal === "NEUTRAL").sort(rankByBacking);
+  const coveredRows = normalized
+    .filter((r) => r.signal != null || r.evidencePct != null)
+    .sort(rankByBacking);
 
-  const topBull = bulls[0] ?? null;
-  const topHedge = bears[0] ?? neutrals[0] ?? null;
-  const comparePair =
-    topBull && topHedge && topBull.ticker !== topHedge.ticker
-      ? { bull: topBull.ticker, hedge: topHedge.ticker }
-      : null;
+  const bulls = coveredRows.filter((r) => r.signal === "BULLISH");
+  const bears = coveredRows.filter((r) => r.signal === "BEARISH");
+  const neutrals = coveredRows.filter((r) => r.signal === "NEUTRAL");
+  const mixed = coveredRows.filter((r) => r.signal === "MIXED");
+
+  let comparePair: WatchlistComparePair | null = null;
+  if (coveredRows.length >= 2) {
+    const topBull = bulls[0] ?? null;
+    const topHedge = bears[0] ?? neutrals[0] ?? mixed[0] ?? null;
+
+    if (topBull && topHedge && topBull.ticker !== topHedge.ticker) {
+      comparePair = {
+        primary: topBull.ticker,
+        secondary: topHedge.ticker,
+        bull: topBull.ticker,
+        hedge: topHedge.ticker,
+        kind: "bull-vs-hedge",
+        label: "Compare Top Bull vs Top Hedge →",
+      };
+    } else {
+      const topQuality = neutrals[0] ?? mixed[0] ?? null;
+      const topBear = bears[0] ?? null;
+
+      if (
+        !topBull &&
+        topQuality &&
+        topBear &&
+        topQuality.ticker !== topBear.ticker
+      ) {
+        comparePair = {
+          primary: topQuality.ticker,
+          secondary: topBear.ticker,
+          bull: topQuality.ticker,
+          hedge: topBear.ticker,
+          kind: "quality-vs-bearish",
+          label: "Compare Top Quality vs Bearish →",
+        };
+      } else {
+        const first = topBull ?? topQuality ?? coveredRows[0];
+        const second =
+          coveredRows.find((r) => r.ticker !== first.ticker) ?? null;
+        if (first && second) {
+          comparePair = {
+            primary: first.ticker,
+            secondary: second.ticker,
+            bull: first.ticker,
+            hedge: second.ticker,
+            kind: "top-two",
+            label: "Compare Top Two Covered →",
+          };
+        }
+      }
+    }
+  }
 
   return {
     totalStocks,
@@ -564,8 +623,9 @@ export function WatchlistRiskGuard({
 
         {summary.comparePair ? (
           <Link
-            href={`/tickers?ticker=${encodeURIComponent(summary.comparePair.bull)}&compare=${encodeURIComponent(summary.comparePair.hedge)}`}
+            href={`/tickers?ticker=${encodeURIComponent(summary.comparePair.primary)}&compare=${encodeURIComponent(summary.comparePair.secondary)}`}
             data-testid="risk-guard-compare-link"
+            data-compare-kind={summary.comparePair.kind}
             className={cn(
               "inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150",
               "hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
@@ -583,12 +643,12 @@ export function WatchlistRiskGuard({
               style={{ color: "var(--al-gold)" }}
               aria-hidden
             />
-            <span className="truncate">Compare Top Bull vs Top Hedge →</span>
+            <span className="truncate">{summary.comparePair.label}</span>
             <span
               className="hidden shrink-0 font-mono text-[11px] sm:inline"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
-              {summary.comparePair.bull} / {summary.comparePair.hedge}
+              {summary.comparePair.primary} / {summary.comparePair.secondary}
             </span>
           </Link>
         ) : null}

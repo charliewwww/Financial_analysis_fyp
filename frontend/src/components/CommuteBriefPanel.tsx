@@ -17,6 +17,7 @@ import {
   Scale,
   SlidersHorizontal,
   Star,
+  Zap,
 } from "lucide-react";
 
 import { createBatch } from "@/lib/api";
@@ -105,6 +106,8 @@ export interface CommuteBriefPanelProps {
   isLoading?: boolean;
   /** Optional callback fired after a watchlist refresh batch is queued. */
   onBatchQueued?: () => void;
+  /** Optional callback to open the 30-second instant brief drawer for a ticker. */
+  onQuickBrief?: (ticker: string) => void;
   /** Optional fixed clock for deterministic rendering in tests. */
   now?: Date;
 }
@@ -647,6 +650,7 @@ export function CommuteBriefPanel({
   watchlistTickers,
   isLoading = false,
   onBatchQueued,
+  onQuickBrief,
   now,
 }: CommuteBriefPanelProps) {
   const [activeFilter, setActiveFilter] = useState<TriageFilter>("all");
@@ -943,7 +947,7 @@ export function CommuteBriefPanel({
             {/* Desktop institutional tear-sheet column header */}
             <div
               aria-hidden="true"
-              className="hidden border-b border-[var(--al-outline)]/80 pb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--al-on-surface-muted)] md:grid md:grid-cols-[minmax(124px,1.15fr)_94px_92px_68px_minmax(0,2fr)_148px] md:items-center md:gap-3"
+              className="hidden border-b border-[var(--al-outline)]/80 pb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--al-on-surface-muted)] md:grid md:grid-cols-[minmax(118px,1.1fr)_92px_90px_62px_minmax(0,1.9fr)_224px] md:items-center md:gap-3"
             >
               <span>Stock</span>
               <span>Signal</span>
@@ -964,7 +968,7 @@ export function CommuteBriefPanel({
                   <li
                     key={row.ticker}
                     data-testid={`commute-row-${row.ticker}`}
-                    className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3 transition-colors md:grid-cols-[minmax(124px,1.15fr)_94px_92px_68px_minmax(0,2fr)_148px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)]"
+                    className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3 transition-colors md:grid-cols-[minmax(118px,1.1fr)_92px_90px_62px_minmax(0,1.9fr)_224px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)]"
                   >
                     {/* Stock */}
                     <div className="min-w-0">
@@ -1031,7 +1035,23 @@ export function CommuteBriefPanel({
                     </div>
 
                     {/* Action */}
-                    <div className="col-span-2 flex items-center justify-between gap-2 border-t border-[var(--al-outline)]/60 pt-2 md:col-span-1 md:justify-end md:border-t-0 md:pt-0">
+                    <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/60 pt-2 md:col-span-1 md:flex-nowrap md:justify-end md:gap-1.5 md:border-t-0 md:pt-0">
+                      {onQuickBrief ? (
+                        <button
+                          type="button"
+                          onClick={() => onQuickBrief(row.ticker)}
+                          aria-label={`30s Read for ${row.ticker} from commute brief`}
+                          title={`Open 30-second instant brief for ${row.ticker}`}
+                          className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)]/35 px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                        >
+                          <Zap
+                            className="size-3 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden
+                          />
+                          <span>30s Read</span>
+                        </button>
+                      ) : null}
                       <Link
                         href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
                         aria-label={`Open ${row.ticker} from commute brief`}

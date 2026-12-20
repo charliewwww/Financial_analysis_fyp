@@ -497,11 +497,14 @@ html.al-theme-switching *::after {
   }
 }
 
-/* Print / PDF institutional tear-sheet styling: hides interactive shell chrome
-   and renders crisp ink-on-white typography without glass backdrop-blur artifacts. */
+/* Print / PDF Goldman-style institutional tear-sheet styling: hides interactive
+   shell chrome, enforces crisp ink-on-white surfaces & hairline table borders,
+   and keeps KPI strips, Scenario Matrix, Order Ticket, and Tear-Sheet tables
+   intact across PDF page boundaries. */
 @media print {
   @page {
-    margin: 14mm;
+    size: auto;
+    margin: 12mm 14mm;
   }
 
   html,
@@ -537,13 +540,23 @@ html.al-theme-switching *::after {
   body {
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+    font-size: 10pt;
+    line-height: 1.4;
   }
 
-  header.sticky,
+  /* Hide non-printable navigation, app header chrome, floating docks, and interactive buttons */
+  nav,
+  header,
   footer,
   button[aria-label="Open Evidence Chat"],
   aside[aria-label="MarketPulse evidence chat"],
-  .al-print-hide {
+  [data-testid="run-progress-dock"],
+  button[aria-label*="expand progress"],
+  [role="status"].fixed,
+  [data-testid="desk-quick-jump"],
+  .al-print-hide,
+  button.print\:hidden,
+  .print\:hidden {
     display: none !important;
   }
 
@@ -551,12 +564,15 @@ html.al-theme-switching *::after {
     max-width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
+    overflow: visible !important;
   }
 
   .al-glass,
   .al-thesis-banner,
-  .al-metric-chip {
+  .al-metric-chip,
+  .al-print-block {
     background: #ffffff !important;
+    color: #0f172a !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     box-shadow: none !important;
@@ -564,19 +580,69 @@ html.al-theme-switching *::after {
   }
 
   .al-thesis-banner {
-    border-left: 4px solid #8a6400 !important;
+    border-left: 3pt solid #8a6400 !important;
     background: #fffbeb !important;
   }
 
-  section,
+  .al-print-flow {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+
+  .al-print-block,
+  .al-metric-chip,
+  #factor-angle-matrix,
+  #trade-discipline-planner,
   article {
-    break-inside: avoid;
-    page-break-inside: avoid;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  /* Prevent clipping of wide institutional tables on letter/A4 PDF pages */
+  .overflow-x-auto {
+    overflow: visible !important;
+  }
+
+  table {
+    width: 100% !important;
+    min-width: 0 !important;
+    border-collapse: collapse !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-size: 8.5pt !important;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr,
+  th,
+  td {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  table thead th {
+    background: #f8fafc !important;
+    color: #334155 !important;
+    border-top: 0.75pt solid #cbd5e1 !important;
+    border-bottom: 1.25pt solid #0f172a !important;
+    padding: 4.5pt 6pt !important;
+    font-weight: 700 !important;
+  }
+
+  table tbody td {
+    border-bottom: 0.5pt solid #cbd5e1 !important;
+    padding: 4.5pt 6pt !important;
+    color: #0f172a;
+    background: transparent !important;
   }
 
   * {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
     text-shadow: none !important;
   }
 }
