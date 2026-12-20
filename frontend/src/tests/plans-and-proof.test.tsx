@@ -609,6 +609,9 @@ describe("PlansPage (/plans)", () => {
     expect(boardLotCard).toHaveTextContent("0700.HK (100 sh/lot)");
     expect(boardLotCard).toHaveTextContent("1299.HK (200)");
     expect(boardLotCard).toHaveTextContent("0005.HK (400)");
+    expect(boardLotCard).toHaveTextContent(
+      /Pre-Trade 4-Point Flight Check \(Stop · R:R · Earnings · Macro\)/i,
+    );
     expect(
       within(boardLotCard).getByRole("link", { name: /Try on 0700\.HK/i }),
     ).toHaveAttribute("href", "/tickers?ticker=0700.HK");
@@ -623,6 +626,9 @@ describe("PlansPage (/plans)", () => {
       }),
     ).toBeInTheDocument();
     expect(commuteCard).toHaveTextContent("J/K/I/R");
+    expect(commuteCard).toHaveTextContent(
+      /1ms startup pre-warmed Macro Regime & Catalysts/i,
+    );
     expect(
       within(commuteCard).getByRole("link", { name: /Open Commute Brief/i }),
     ).toHaveAttribute("href", "/");
@@ -637,6 +643,9 @@ describe("PlansPage (/plans)", () => {
       }),
     ).toBeInTheDocument();
     expect(heatCard).toHaveTextContent("5% Sleep-Well ceiling");
+    expect(heatCard).toHaveTextContent(
+      /Unified HK\$\/US\$ Cross-Border FX Exposure Lens/i,
+    );
     expect(
       within(heatCard).getByRole("link", { name: /Inspect Watchlist Risk/i }),
     ).toHaveAttribute("href", "/list");
@@ -653,6 +662,9 @@ describe("PlansPage (/plans)", () => {
     expect(ollamaCard).toHaveTextContent("qwen3.5:9b");
     expect(ollamaCard).toHaveTextContent("$0.00/board");
     expect(ollamaCard).toHaveTextContent(/bilingual HK \+ global publishers/i);
+    expect(ollamaCard).toHaveTextContent(
+      /91% Zero-API-Key Audited Evidence on 0700\.HK/i,
+    );
     expect(
       within(ollamaCard).getByRole("link", { name: /Verify Track Record/i }),
     ).toHaveAttribute("href", "/performance");
@@ -667,6 +679,7 @@ describe("PlansPage (/plans)", () => {
       }),
     ).toBeInTheDocument();
     expect(earningsCard).toHaveTextContent(/Halve Risk for Earnings/i);
+    expect(earningsCard).toHaveTextContent(/Ask Desk specialist challenges/i);
     expect(
       within(earningsCard).getByRole("link", { name: /Check Live Catalysts/i }),
     ).toHaveAttribute("href", "/tickers");
@@ -680,6 +693,9 @@ describe("PlansPage (/plans)", () => {
         name: /Personal Trade Journal & Live P&L Coach/i,
       }),
     ).toBeInTheDocument();
+    expect(journalCard).toHaveTextContent(
+      /Unified HK\$\/US\$ Cross-Border FX Exposure Lens/i,
+    );
     expect(journalCard).toHaveTextContent(/RFC-4180 CSV export/i);
     expect(
       within(journalCard).getByRole("link", { name: /Open Trade Journal/i }),
@@ -791,13 +807,24 @@ describe("PlansPage (/plans)", () => {
       expect(hkdMonthlyMd).toContain("+2.40%");
       expect(hkdMonthlyMd).toContain("+1.50%");
       expect(hkdMonthlyMd).toContain("60-Second Commute Brief");
+      expect(hkdMonthlyMd).toContain(
+        "1ms Startup Pre-Warmed Macro Regime & Catalysts",
+      );
+      expect(hkdMonthlyMd).toContain("Pre-Trade 4-Point Flight Check");
+      expect(hkdMonthlyMd).toContain("Stop · R:R · Earnings · Macro");
       expect(hkdMonthlyMd).toContain("Live Earnings & Dividend Event-Risk Guard");
       expect(hkdMonthlyMd).toContain("Halve Risk for Earnings");
       expect(hkdMonthlyMd).toContain("HKEX Board-Lot Sizer & 5% Heat Guard");
+      expect(hkdMonthlyMd).toContain(
+        "Unified HK$/US$ Cross-Border FX Exposure Lens",
+      );
       expect(hkdMonthlyMd).toContain("Overnight Gap Stress Test");
       expect(hkdMonthlyMd).toContain("Personal Trade Journal & Live Unrealized P&L Coach");
+      expect(hkdMonthlyMd).toContain("1-Click `Ask Desk` Specialist Challenges");
       expect(hkdMonthlyMd).toContain("Stage-2 Initiation Dossier");
       expect(hkdMonthlyMd).toContain("Local Ollama");
+      expect(hkdMonthlyMd).toContain("91% Zero-API-Key Audited Evidence");
+      expect(hkdMonthlyMd).toContain("0700.HK");
       expect(hkdMonthlyMd).toContain("Honest Methodology Disclosure");
 
       // Emerald confirmation displays for 2s then resets

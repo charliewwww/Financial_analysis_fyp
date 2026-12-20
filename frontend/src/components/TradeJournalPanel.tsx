@@ -42,6 +42,30 @@ import { cn } from "@/lib/utils";
 
 type JournalFilter = "all" | "active" | "closed" | "skipped";
 type JournalCurrencyFilter = "all" | "usd" | "hkd";
+type JournalUnifiedCurrency = "hkd" | "usd";
+
+const JOURNAL_FX_CACHE_TTL_MS = 10 * 60 * 1000;
+
+interface JournalFxCacheEntry {
+  rate: number;
+  fetchedAt: number;
+}
+
+let journalFxCache: JournalFxCacheEntry | null = null;
+
+/** Clear the in-memory USD/HKD FX rate cache (primarily for isolated tests). */
+export function clearTradeJournalFxCache(): void {
+  journalFxCache = null;
+}
+
+function readFreshJournalFxRate(): number | null {
+  if (!journalFxCache) return null;
+  if (Date.now() - journalFxCache.fetchedAt > JOURNAL_FX_CACHE_TTL_MS) {
+    journalFxCache = null;
+    return null;
+  }
+  return journalFxCache.rate;
+}
 
 function isHkdEntry(entry: TradeJournalEntry): boolean {
   return (
@@ -559,6 +583,11 @@ export function TradeJournalPanel() {
   const [filter, setFilter] = useState<JournalFilter>("all");
   const [currencyFilter, setCurrencyFilter] =
     useState<JournalCurrencyFilter>("all");
+  const [unifiedCurrency, setUnifiedCurrency] =
+    useState<JournalUnifiedCurrency>("hkd");
+  const [fxRate, setFxRate] = useState<number | null>(() =>
+    readFreshJournalFxRate(),
+  );
   const [livePricesByTicker, setLivePricesByTicker] = useState<
     ReadonlyMap<string, number>
   >(() => new Map());
@@ -652,6 +681,93 @@ export function TradeJournalPanel() {
     () => computeAggregatedOpenPnl(currencyScopedEntries, livePricesByTicker),
     [currencyScopedEntries, livePricesByTicker],
   );
+
+  const hasMixedOpenCurrencies =
+    currencyFilter === "all" &&
+    aggregatedOpenPnl.usdPnl != null &&
+    aggregatedOpenPnl.hkdPnl != null;
+
+  // Lazily fetch USD/HKD FX ONLY when Open entries exist in BOTH USD and HKD under "All".
+  useEffect(() => {
+    if (!hasMixedOpenCurrencies) return;
+    const cached = readFreshJournalFxRate();
+    if (cached != null) {
+      if (fxRate === cached) return;
+      let cancelled = false;
+      void Promise.resolve(cached).then((rate) => {
+        if (!cancelled) setFxRate(rate);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (
+      !("fetchMarketFx" in api) ||
+      typeof api.fetchMarketFx !== "function"
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let pending: unknown;
+    try {
+      pending = api.fetchMarketFx();
+    } catch {
+      return;
+    }
+    if (
+      !pending ||
+      typeof (pending as PromiseLike<api.MarketFxResponse>).then !== "function"
+    ) {
+      return;
+    }
+
+    void Promise.resolve(pending as PromiseLike<api.MarketFxResponse>)
+      .then((res) => {
+        if (
+          cancelled ||
+          !res ||
+          typeof res.rate !== "number" ||
+          !Number.isFinite(res.rate) ||
+          res.rate <= 0
+        ) {
+          return;
+        }
+        journalFxCache = { rate: res.rate, fetchedAt: Date.now() };
+        setFxRate(res.rate);
+      })
+      .catch(() => {
+        /* non-blocking enhancement: omit unified FX strip if endpoint is unavailable */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasMixedOpenCurrencies, fxRate]);
+
+  const unifiedCombinedPnl = useMemo(() => {
+    if (
+      !hasMixedOpenCurrencies ||
+      fxRate == null ||
+      !Number.isFinite(fxRate) ||
+      fxRate <= 0 ||
+      aggregatedOpenPnl.usdPnl == null ||
+      aggregatedOpenPnl.hkdPnl == null
+    ) {
+      return null;
+    }
+    const raw =
+      unifiedCurrency === "hkd"
+        ? aggregatedOpenPnl.usdPnl * fxRate + aggregatedOpenPnl.hkdPnl
+        : aggregatedOpenPnl.usdPnl + aggregatedOpenPnl.hkdPnl / fxRate;
+    return round2(raw);
+  }, [
+    hasMixedOpenCurrencies,
+    fxRate,
+    aggregatedOpenPnl.usdPnl,
+    aggregatedOpenPnl.hkdPnl,
+    unifiedCurrency,
+  ]);
 
   const counts = useMemo(() => {
     let active = 0;
@@ -904,57 +1020,118 @@ export function TradeJournalPanel() {
         {aggregatedOpenPnl.openWithQuoteCount > 0 ? (
           <div
             data-testid="journal-open-pnl-summary"
-            className="col-span-2 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-2 text-xs lg:col-span-4"
+            className="col-span-2 flex min-w-0 max-w-full flex-col gap-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-2 text-xs lg:col-span-4"
           >
-            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono tabular-nums">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono tabular-nums">
+                <span
+                  className="font-sans text-[11px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Open P&amp;L:
+                </span>{" "}
+                {aggregatedOpenPnl.usdPnl != null ? (
+                  <span
+                    data-testid="journal-open-pnl-usd"
+                    className="font-bold"
+                    style={{ color: pnlValueColor(aggregatedOpenPnl.usdPnl) }}
+                  >
+                    {fmtSignedMoney(aggregatedOpenPnl.usdPnl, "$")}
+                  </span>
+                ) : null}
+                {aggregatedOpenPnl.usdPnl != null &&
+                aggregatedOpenPnl.hkdPnl != null ? (
+                  <>
+                    {" "}
+                    <span
+                      aria-hidden="true"
+                      className="opacity-60"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      ·
+                    </span>{" "}
+                  </>
+                ) : null}
+                {aggregatedOpenPnl.hkdPnl != null ? (
+                  <span
+                    data-testid="journal-open-pnl-hkd"
+                    className="font-bold"
+                    style={{ color: pnlValueColor(aggregatedOpenPnl.hkdPnl) }}
+                  >
+                    {fmtSignedMoney(aggregatedOpenPnl.hkdPnl, "HK$")}
+                  </span>
+                ) : null}
+              </div>{" "}
               <span
-                className="font-sans text-[11px] font-semibold uppercase tracking-wider"
+                className="text-[11px] tabular-nums"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                Open P&amp;L:
-              </span>{" "}
-              {aggregatedOpenPnl.usdPnl != null ? (
-                <span
-                  data-testid="journal-open-pnl-usd"
-                  className="font-bold"
-                  style={{ color: pnlValueColor(aggregatedOpenPnl.usdPnl) }}
-                >
-                  {fmtSignedMoney(aggregatedOpenPnl.usdPnl, "$")}
-                </span>
-              ) : null}
-              {aggregatedOpenPnl.usdPnl != null &&
-              aggregatedOpenPnl.hkdPnl != null ? (
-                <>
-                  {" "}
+                {aggregatedOpenPnl.openWithQuoteCount}{" "}
+                {aggregatedOpenPnl.openWithQuoteCount === 1
+                  ? "open trade"
+                  : "open trades"}{" "}
+                · live quotes
+              </span>
+            </div>
+
+            {hasMixedOpenCurrencies &&
+            unifiedCombinedPnl != null &&
+            fxRate != null &&
+            fxRate > 0 ? (
+              <div
+                data-testid="journal-unified-pnl"
+                className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-[var(--al-outline)]/65 pt-1.5"
+              >
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono tabular-nums">
                   <span
-                    aria-hidden="true"
-                    className="opacity-60"
+                    className="font-sans text-[11px] font-semibold"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    ·
+                    Combined ≈
                   </span>{" "}
-                </>
-              ) : null}
-              {aggregatedOpenPnl.hkdPnl != null ? (
-                <span
-                  data-testid="journal-open-pnl-hkd"
-                  className="font-bold"
-                  style={{ color: pnlValueColor(aggregatedOpenPnl.hkdPnl) }}
+                  <span
+                    data-testid="journal-unified-pnl-value"
+                    className="font-bold"
+                    style={{ color: pnlValueColor(unifiedCombinedPnl) }}
+                  >
+                    {fmtSignedMoney(
+                      unifiedCombinedPnl,
+                      unifiedCurrency === "hkd" ? "HK$" : "$",
+                    )}
+                  </span>{" "}
+                  <span
+                    className="text-[11px]"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    @ {fxRate.toFixed(2)} USD/HKD
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="journal-unified-currency-toggle"
+                  aria-pressed={unifiedCurrency === "usd"}
+                  onClick={() =>
+                    setUnifiedCurrency((prev) =>
+                      prev === "hkd" ? "usd" : "hkd",
+                    )
+                  }
+                  title={
+                    unifiedCurrency === "hkd"
+                      ? "Switch combined open P&L equivalent to USD ($)"
+                      : "Switch combined open P&L equivalent to HKD (HK$)"
+                  }
+                  className="al-chip-btn h-6 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0 font-mono text-[10px] font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  style={{
+                    borderColor:
+                      "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
+                    color: "var(--al-on-surface)",
+                  }}
                 >
-                  {fmtSignedMoney(aggregatedOpenPnl.hkdPnl, "HK$")}
-                </span>
-              ) : null}
-            </div>{" "}
-            <span
-              className="text-[11px] tabular-nums"
-              style={{ color: "var(--al-on-surface-muted)" }}
-            >
-              {aggregatedOpenPnl.openWithQuoteCount}{" "}
-              {aggregatedOpenPnl.openWithQuoteCount === 1
-                ? "open trade"
-                : "open trades"}{" "}
-              · live quotes
-            </span>
+                  {unifiedCurrency === "hkd" ? "HK$ Equiv" : "US$ Equiv"}
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

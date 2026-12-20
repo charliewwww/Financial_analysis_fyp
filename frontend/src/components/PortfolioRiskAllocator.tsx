@@ -231,14 +231,30 @@ interface ParsedTradeSizerPrefs {
 
 const allocatorCardCache = new Map<string, SignalCard>();
 const allocatorCatalystCache = new Map<string, api.MarketCatalystItem>();
+const ALLOCATOR_FX_CACHE_TTL_MS = 10 * 60 * 1000;
+interface AllocatorFxCacheEntry {
+  rate: number;
+  fetchedAt: number;
+}
+let allocatorFxCache: AllocatorFxCacheEntry | null = null;
 const IMMINENT_EARNINGS_DAYS = 14;
 const IMMINENT_DIVIDEND_DAYS = 7;
 let memoryRiskPct: AllocatorRiskPct = DEFAULT_RISK_PCT;
 
-/** Clear the in-memory lead-card & catalyst hydration caches (primarily for isolated tests). */
+/** Clear the in-memory lead-card, catalyst & FX hydration caches (primarily for isolated tests). */
 export function clearPortfolioAllocatorCache(): void {
   allocatorCardCache.clear();
   allocatorCatalystCache.clear();
+  allocatorFxCache = null;
+}
+
+function readFreshAllocatorFxRate(): number | null {
+  if (!allocatorFxCache) return null;
+  if (Date.now() - allocatorFxCache.fetchedAt > ALLOCATOR_FX_CACHE_TTL_MS) {
+    allocatorFxCache = null;
+    return null;
+  }
+  return allocatorFxCache.rate;
 }
 
 interface ImminentEarningsInfo {
@@ -1575,11 +1591,40 @@ export function computePortfolioStressMetrics(
   };
 }
 
+function fmtWholeCurrency(value: number, prefix: "$" | "HK$"): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  return `${prefix}${Math.round(Math.abs(value)).toLocaleString("en-US")}`;
+}
+
+function formatAllocatorFxEquiv(
+  allocation: PortfolioAllocationSummary,
+  fxRate: number,
+  riskDollars: number = allocation.combinedRiskDollars,
+): string | null {
+  if (
+    !isPositiveFinite(fxRate) ||
+    !isPositiveFinite(allocation.totalDeployed)
+  ) {
+    return null;
+  }
+  const targetPrefix: "$" | "HK$" = allocation.market === "us" ? "HK$" : "$";
+  const convertedDeployed =
+    allocation.market === "us"
+      ? allocation.totalDeployed * fxRate
+      : allocation.totalDeployed / fxRate;
+  const convertedRisk =
+    allocation.market === "us"
+      ? riskDollars * fxRate
+      : riskDollars / fxRate;
+  return `≈ ${fmtWholeCurrency(convertedDeployed, targetPrefix)} deployed · ${fmtWholeCurrency(convertedRisk, targetPrefix)} max risk (@ ${fxRate.toFixed(2)})`;
+}
+
 /** Build a broker-ready (Futu / IBKR) multi-stock order sheet for clipboard export. */
 export function buildPortfolioOrderTicketText(
   allocation: PortfolioAllocationSummary,
   generatedAt: Date = new Date(),
   gapShockPct: AllocatorGapShockPct = 0,
+  fxRate?: number | null,
 ): string {
   const marketLabel = allocation.market === "hk" ? "HKEX" : "US";
   const p = allocation.currencyPrefix;
@@ -1656,6 +1701,23 @@ export function buildPortfolioOrderTicketText(
     lines.push("");
     lines.push(
       `Needs technical stop (run desk): ${missingRows.map((r) => r.ticker).join(", ")}`,
+    );
+  }
+
+  const fxEquivLine =
+    fxRate != null
+      ? formatAllocatorFxEquiv(
+          allocation,
+          fxRate,
+          stress.isStressed
+            ? stress.stressedLossDollars
+            : allocation.combinedRiskDollars,
+        )
+      : null;
+  if (fxEquivLine) {
+    lines.push("");
+    lines.push(
+      `FX Reference (${allocation.market === "us" ? "HKD Equiv" : "USD Equiv"}): ${fxEquivLine}`,
     );
   }
 
@@ -1807,6 +1869,9 @@ export function PortfolioRiskAllocator({
   const [catalystsByTicker, setCatalystsByTicker] = useState<
     Record<string, api.MarketCatalystItem>
   >(() => Object.fromEntries(allocatorCatalystCache.entries()));
+  const [fxRate, setFxRate] = useState<number | null>(() =>
+    readFreshAllocatorFxRate(),
+  );
   const [copiedTicket, setCopiedTicket] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [armStopsStatus, setArmStopsStatus] = useState<string | null>(null);
@@ -2099,6 +2164,65 @@ export function PortfolioRiskAllocator({
     [allocation, gapShockPct],
   );
 
+  // Lazily fetch live USD/HKD FX rate when deployed capital is positive (cached + silent omit).
+  const shouldFetchFx = allocation.totalDeployed > 0;
+  useEffect(() => {
+    if (!shouldFetchFx) return;
+    const cached = readFreshAllocatorFxRate();
+    if (cached != null) {
+      if (fxRate === cached) return;
+      let cancelled = false;
+      void Promise.resolve(cached).then((rate) => {
+        if (!cancelled) setFxRate(rate);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (
+      !("fetchMarketFx" in api) ||
+      typeof api.fetchMarketFx !== "function"
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let pending: unknown;
+    try {
+      pending = api.fetchMarketFx();
+    } catch {
+      return;
+    }
+    if (
+      !pending ||
+      typeof (pending as PromiseLike<api.MarketFxResponse>).then !== "function"
+    ) {
+      return;
+    }
+
+    void Promise.resolve(pending as PromiseLike<api.MarketFxResponse>)
+      .then((res) => {
+        if (
+          cancelled ||
+          !res ||
+          typeof res.rate !== "number" ||
+          !Number.isFinite(res.rate) ||
+          res.rate <= 0
+        ) {
+          return;
+        }
+        allocatorFxCache = { rate: res.rate, fetchedAt: Date.now() };
+        setFxRate(res.rate);
+      })
+      .catch(() => {
+        /* non-blocking enhancement: omit FX equivalent pill if endpoint is unavailable */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldFetchFx, fxRate]);
+
   const imminentDividendByTicker = useMemo(() => {
     const map = new Map<string, ImminentDividendInfo>();
     for (const row of allocation.rows) {
@@ -2171,6 +2295,7 @@ export function PortfolioRiskAllocator({
       allocation,
       new Date(),
       gapShockPct,
+      fxRate,
     );
     const ok = await copyTextToClipboard(text);
     if (!ok) return;
@@ -2288,6 +2413,13 @@ export function PortfolioRiskAllocator({
   const displayedLossDollars = stress.isStressed
     ? stress.stressedLossDollars
     : allocation.combinedRiskDollars;
+  const fxEquivSummary = useMemo(
+    () =>
+      fxRate != null && fxRate > 0 && allocation.totalDeployed > 0
+        ? formatAllocatorFxEquiv(allocation, fxRate, displayedLossDollars)
+        : null,
+    [allocation, fxRate, displayedLossDollars],
+  );
   const heatUtilizationPct = Math.min(
     100,
     Math.round((displayedHeatPct / allocation.heatCapPct) * 100),
@@ -2765,6 +2897,22 @@ export function PortfolioRiskAllocator({
           </div>
         </div>
       </div>
+
+      {/* Cross-Currency FX Equivalent Strip */}
+      {fxEquivSummary ? (
+        <div
+          data-testid="allocator-fx-equiv"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/70 px-3 py-1.5 font-mono text-[11px] leading-snug tabular-nums"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
+          <span className="al-eyebrow shrink-0">
+            {isHk ? "USD Equiv" : "HKD Equiv"}
+          </span>{" "}
+          <span className="min-w-0 whitespace-normal break-words text-[var(--al-on-surface)]">
+            {fxEquivSummary}
+          </span>
+        </div>
+      ) : null}
 
       {/* Lazy Hydration Progress Indicator */}
       {hydratingCount > 0 ? (

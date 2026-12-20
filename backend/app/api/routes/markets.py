@@ -11,6 +11,8 @@ Endpoints (under /api/v1):
                                 for up to 20 US/HKEX tickers (1-hour cache).
     GET /markets/regime         Live US & HKEX overnight macro pulse tape
                                 (S&P 500, Nasdaq 100, Hang Seng, VIX; 5-min cache).
+    GET /markets/fx             Live USD/HKD FX rate from Yahoo Finance (HKD=X;
+                                1-hour cache, 7.78 fallback).
 
 This is read-only market data (no LLM). Results are cached in-process for a
 short TTL because the underlying Yahoo Finance calls are slow.
@@ -50,6 +52,12 @@ _CATALYSTS_TTL_SECONDS = 3600  # 1 hour per-ticker cache
 _catalyst_cache: dict[str, tuple[float, dict]] = {}
 _REGIME_TTL_SECONDS = 300  # 5 minutes
 _regime_cache: tuple[float, dict] | None = None
+_FX_TTL_SECONDS = 3600  # 1 hour
+_fx_cache: tuple[float, dict] | None = None
+_FX_USDHKD_SYMBOL = "HKD=X"
+_FX_USDHKD_FALLBACK_RATE = 7.78
+_FX_USDHKD_MIN_RATE = 7.50
+_FX_USDHKD_MAX_RATE = 8.10
 _REGIME_SYMBOLS: tuple[tuple[str, str, str], ...] = (
     ("^GSPC", "S&P 500", "us"),
     ("^NDX", "Nasdaq 100", "us"),
@@ -92,6 +100,12 @@ def clear_regime_cache() -> None:
     """Clear the cached market regime snapshot (useful in tests)."""
     global _regime_cache
     _regime_cache = None
+
+
+def clear_fx_cache() -> None:
+    """Clear the cached USD/HKD FX rate (useful in tests)."""
+    global _fx_cache
+    _fx_cache = None
 
 
 def _market_universe(market_cfg: dict) -> list[dict]:
@@ -806,22 +820,107 @@ async def get_market_regime() -> dict:
     return payload
 
 
+def _is_valid_usdhkd_rate(value: Any) -> float | None:
+    """Return a finite USD/HKD float within sanity bounds [7.50, 8.10], else None."""
+    rate = _coerce_finite_float(value)
+    if rate is None:
+        return None
+    if not (_FX_USDHKD_MIN_RATE <= rate <= _FX_USDHKD_MAX_RATE):
+        return None
+    return rate
+
+
+def _fetch_usdhkd_rate() -> float | None:
+    """Lazily fetch latest USD/HKD close from Yahoo Finance (never raises)."""
+    try:
+        import yfinance as yf  # lazy import keeps app startup fast
+
+        hist = yf.Ticker(_FX_USDHKD_SYMBOL).history(period="5d")
+        if hist is None or getattr(hist, "empty", False):
+            return None
+        closes_raw = hist["Close"]
+        if closes_raw is None:
+            return None
+        if hasattr(closes_raw, "dropna"):
+            closes_raw = closes_raw.dropna()
+        closes: list[float] = []
+        for raw_val in closes_raw:
+            num = _coerce_finite_float(raw_val)
+            if num is not None and num > 0:
+                closes.append(num)
+        if not closes:
+            return None
+        return _is_valid_usdhkd_rate(closes[-1])
+    except Exception:
+        return None
+
+
+@router.get(
+    "/markets/fx",
+    summary="Live USD/HKD FX rate",
+    description=(
+        "Returns the live USD/HKD FX rate from Yahoo Finance (HKD=X) along "
+        "with its inverse rate. Valid live rates are cached in-process for "
+        "1 hour; upstream failures return a 7.78 fallback without polluting the cache."
+    ),
+)
+async def get_market_fx() -> dict:
+    global _fx_cache
+
+    now_ts = time.time()
+    cached = _fx_cache
+    if cached is not None and (now_ts - cached[0]) < _FX_TTL_SECONDS:
+        return {**cached[1], "cached": True}
+
+    try:
+        raw_rate = await asyncio.to_thread(_fetch_usdhkd_rate)
+    except Exception:
+        raw_rate = None
+
+    rate = _is_valid_usdhkd_rate(raw_rate)
+    as_of = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if rate is None:
+        fallback_rate = _FX_USDHKD_FALLBACK_RATE
+        return {
+            "pair": "USDHKD",
+            "rate": round(fallback_rate, 4),
+            "inverse_rate": round(1.0 / fallback_rate, 4),
+            "as_of": as_of,
+            "source": "fallback",
+            "cached": False,
+        }
+
+    payload = {
+        "pair": "USDHKD",
+        "rate": round(rate, 4),
+        "inverse_rate": round(1.0 / rate, 4),
+        "as_of": as_of,
+        "source": "yfinance",
+        "cached": False,
+    }
+    _fx_cache = (time.time(), dict(payload))
+    return payload
+
+
 async def warm_market_caches_async(
     tickers: tuple[str, ...] = FLAGSHIP_WARMUP_TICKERS,
     timeout_seconds: float = 20.0,
 ) -> dict[str, int]:
-    """Pre-warm regime and flagship catalyst caches concurrently without raising.
+    """Pre-warm regime, flagship catalyst, and FX caches concurrently without raising.
 
     Scheduled as a non-blocking background task on FastAPI startup so the first
-    visit to `/` serves macro regime and flagship catalysts from warm cache.
+    visit to `/` serves macro regime, flagship catalysts, and live USD/HKD FX
+    from warm cache.
     """
     started = time.perf_counter()
     tickers_csv = ",".join(tickers)
     try:
-        regime_res, catalysts_res = await asyncio.wait_for(
+        regime_res, catalysts_res, fx_res = await asyncio.wait_for(
             asyncio.gather(
                 get_market_regime(),
                 get_market_catalysts(tickers=tickers_csv),
+                get_market_fx(),
                 return_exceptions=True,
             ),
             timeout=timeout_seconds,
@@ -858,12 +957,19 @@ async def warm_market_caches_async(
         if isinstance(raw_items, list):
             catalyst_items = raw_items
 
+    fx_warmed = 0
+    if isinstance(fx_res, BaseException):
+        logger.warning("Market FX warmup failed: %s", fx_res)
+    elif isinstance(fx_res, dict) and fx_res.get("source") == "yfinance":
+        fx_warmed = 1
+
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     logger.debug(
-        "Market cache warmup complete in %.0fms (regime_indices=%d, catalysts=%d).",
+        "Market cache warmup complete in %.0fms (regime_indices=%d, catalysts=%d, fx_warmed=%d).",
         elapsed_ms,
         valid_index_count,
         len(catalyst_items),
+        fx_warmed,
     )
     return {
         "regime_indices": valid_index_count,

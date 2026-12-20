@@ -1,4 +1,4 @@
-"""Tests for GET /api/v1/markets/catalysts, /markets/regime, and pure helpers."""
+"""Tests for GET /api/v1/markets/catalysts, /markets/regime, /markets/fx, and pure helpers."""
 
 from __future__ import annotations
 
@@ -18,13 +18,24 @@ from app.api.routes.markets import (
     FLAGSHIP_WARMUP_TICKERS,
     _build_index_row,
     _classify_market_regime,
+    _fetch_usdhkd_rate,
     _load_yfinance_calendar,
     _load_yfinance_index_history,
     _normalize_calendar_payload,
     clear_catalyst_cache,
+    clear_fx_cache,
     clear_regime_cache,
     warm_market_caches_async,
 )
+
+EXPECTED_FX_KEYS = {
+    "pair",
+    "rate",
+    "inverse_rate",
+    "as_of",
+    "source",
+    "cached",
+}
 
 EXPECTED_REGIME_KEYS = {
     "as_of",
@@ -92,6 +103,13 @@ def _reset_regime_cache():
     clear_regime_cache()
     yield
     clear_regime_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_fx_cache():
+    clear_fx_cache()
+    yield
+    clear_fx_cache()
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -930,6 +948,200 @@ class TestMarketsRegimeEndpoint:
 
 
 # ══════════════════════════════════════════════════════════════════
+# Loader & route tests: _fetch_usdhkd_rate & GET /api/v1/markets/fx
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestFetchUsdHkdRate:
+    def test_extracts_latest_valid_usdhkd_close(self, monkeypatch):
+        class _FakeSeries:
+            def __init__(self, vals):
+                self._vals = vals
+                self.dropna_called = False
+
+            def dropna(self):
+                self.dropna_called = True
+                return [v for v in self._vals if v is not None and v == v]
+
+        series = _FakeSeries([None, 7.775, float("nan"), 7.81234])
+
+        class _FakeHist:
+            empty = False
+
+            def __getitem__(self, key):
+                assert key == "Close"
+                return series
+
+        class _FakeTicker:
+            def __init__(self, sym: str):
+                assert sym == "HKD=X"
+
+            def history(self, period: str):
+                assert period == "5d"
+                return _FakeHist()
+
+        monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=_FakeTicker))
+
+        rate = _fetch_usdhkd_rate()
+        assert series.dropna_called is True
+        assert rate == 7.81234
+
+    def test_rejects_out_of_bounds_and_empty_histories_but_accepts_bounds(self, monkeypatch):
+        def _run_with_closes(vals: list, empty: bool = False) -> float | None:
+            class _FakeHist:
+                def __init__(self):
+                    self.empty = empty
+
+                def __getitem__(self, key):
+                    assert key == "Close"
+                    return vals
+
+            class _FakeTicker:
+                def __init__(self, sym: str):
+                    assert sym == "HKD=X"
+
+                def history(self, period: str):
+                    assert period == "5d"
+                    return _FakeHist()
+
+            monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=_FakeTicker))
+            return _fetch_usdhkd_rate()
+
+        assert _run_with_closes([], empty=True) is None
+        assert _run_with_closes([7.4999]) is None
+        assert _run_with_closes([8.1001]) is None
+        assert _run_with_closes([float("nan"), float("inf")]) is None
+        assert _run_with_closes([7.50]) == 7.50
+        assert _run_with_closes([8.10]) == 8.10
+
+    def test_swallows_yfinance_errors(self, monkeypatch):
+        class _BrokenTicker:
+            def __init__(self, sym: str):
+                raise RuntimeError("Yahoo Finance FX unavailable")
+
+        monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=_BrokenTicker))
+
+        assert _fetch_usdhkd_rate() is None
+
+
+class TestMarketsFxEndpoint:
+    def test_live_fetch_returns_schema_and_caches_for_one_hour(self, client, monkeypatch):
+        calls = 0
+
+        def _fake_fetch() -> float | None:
+            nonlocal calls
+            calls += 1
+            return 7.81234
+
+        monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", _fake_fetch)
+
+        r1 = client.get("/api/v1/markets/fx")
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert set(b1.keys()) == EXPECTED_FX_KEYS
+        assert b1["pair"] == "USDHKD"
+        assert b1["rate"] == 7.8123
+        assert b1["inverse_rate"] == round(1.0 / 7.81234, 4)
+        assert isinstance(b1["as_of"], str) and b1["as_of"].endswith("Z")
+        assert b1["source"] == "yfinance"
+        assert b1["cached"] is False
+        assert calls == 1
+
+        # Second call within 1-hour TTL serves from cache with cached=True and 0 extra fetches
+        r2 = client.get("/api/v1/markets/fx")
+        assert r2.status_code == 200
+        b2 = r2.json()
+        assert b2 == {**b1, "cached": True}
+        assert calls == 1
+
+        # Verify cached dict is never mutated in place by returning cached=True
+        assert markets_routes._fx_cache is not None
+        assert markets_routes._fx_cache[1]["cached"] is False
+
+        # Expire cache past _FX_TTL_SECONDS => refetches live rate
+        cached_ts, cached_payload = markets_routes._fx_cache
+        markets_routes._fx_cache = (
+            cached_ts - markets_routes._FX_TTL_SECONDS - 1.0,
+            cached_payload,
+        )
+        r3 = client.get("/api/v1/markets/fx")
+        assert r3.status_code == 200
+        b3 = r3.json()
+        assert b3["source"] == "yfinance"
+        assert b3["cached"] is False
+        assert calls == 2
+
+    def test_fallback_when_fetch_raises_does_not_cache_and_recovers(self, client, monkeypatch):
+        state = {"should_fail": True, "calls": 0}
+
+        def _flaky_fetch() -> float | None:
+            state["calls"] += 1
+            if state["should_fail"]:
+                raise RuntimeError("Yahoo FX timeout")
+            return 7.7954
+
+        monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", _flaky_fetch)
+
+        r1 = client.get("/api/v1/markets/fx")
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert set(b1.keys()) == EXPECTED_FX_KEYS
+        assert b1["pair"] == "USDHKD"
+        assert b1["rate"] == 7.78
+        assert b1["inverse_rate"] == round(1.0 / 7.78, 4)
+        assert b1["source"] == "fallback"
+        assert b1["cached"] is False
+        assert markets_routes._fx_cache is None
+        assert state["calls"] == 1
+
+        # Recovery on next call populates cache cleanly
+        state["should_fail"] = False
+        r2 = client.get("/api/v1/markets/fx")
+        assert r2.status_code == 200
+        b2 = r2.json()
+        assert b2["pair"] == "USDHKD"
+        assert b2["rate"] == 7.7954
+        assert b2["inverse_rate"] == round(1.0 / 7.7954, 4)
+        assert b2["source"] == "yfinance"
+        assert b2["cached"] is False
+        assert markets_routes._fx_cache is not None
+        assert state["calls"] == 2
+
+        # Subsequent call hits warm cache
+        r3 = client.get("/api/v1/markets/fx")
+        assert r3.status_code == 200
+        assert r3.json()["cached"] is True
+        assert state["calls"] == 2
+
+    @pytest.mark.parametrize("bad_rate", [None, 7.49, 8.11, 0.0, -7.78, float("nan"), float("inf")])
+    def test_fallback_when_rate_out_of_bounds_or_invalid_and_recovers(
+        self, client, monkeypatch, bad_rate
+    ):
+        monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", lambda: bad_rate)
+
+        r_bad = client.get("/api/v1/markets/fx")
+        assert r_bad.status_code == 200
+        body = r_bad.json()
+        assert body["pair"] == "USDHKD"
+        assert body["rate"] == 7.78
+        assert body["inverse_rate"] == round(1.0 / 7.78, 4)
+        assert body["source"] == "fallback"
+        assert body["cached"] is False
+        assert markets_routes._fx_cache is None
+
+        # Next live call recovers without clearing cache manually
+        monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", lambda: 7.8012)
+        r_ok = client.get("/api/v1/markets/fx")
+        assert r_ok.status_code == 200
+        ok_body = r_ok.json()
+        assert ok_body["rate"] == 7.8012
+        assert ok_body["inverse_rate"] == round(1.0 / 7.8012, 4)
+        assert ok_body["source"] == "yfinance"
+        assert ok_body["cached"] is False
+        assert markets_routes._fx_cache is not None
+
+
+# ══════════════════════════════════════════════════════════════════
 # Startup cache pre-warm tests: warm_market_caches_async & lifespan
 # ══════════════════════════════════════════════════════════════════
 
@@ -965,6 +1177,7 @@ class TestWarmMarketCachesAsync:
 
         regime_calls: list[str] = []
         catalyst_calls: list[str] = []
+        fx_calls: list[str] = []
         regime_started = threading.Event()
         catalyst_started = threading.Event()
         saw_concurrent_catalyst = False
@@ -986,11 +1199,18 @@ class TestWarmMarketCachesAsync:
                 saw_concurrent_regime = True
             return calendar_fixtures.get(sym)
 
+        def _fake_fx_loader() -> float | None:
+            fx_calls.append("HKD=X")
+            return 7.8056
+
         monkeypatch.setattr(
             markets_routes, "_load_yfinance_index_history", _fake_index_loader
         )
         monkeypatch.setattr(
             markets_routes, "_load_yfinance_calendar", _fake_calendar_loader
+        )
+        monkeypatch.setattr(
+            markets_routes, "_fetch_usdhkd_rate", _fake_fx_loader
         )
 
         summary = asyncio.run(warm_market_caches_async())
@@ -1005,8 +1225,10 @@ class TestWarmMarketCachesAsync:
         assert set(markets_routes._catalyst_cache.keys()) == set(
             FLAGSHIP_WARMUP_TICKERS
         )
+        assert markets_routes._fx_cache is not None
         assert len(regime_calls) == 4
         assert len(catalyst_calls) == len(FLAGSHIP_WARMUP_TICKERS)
+        assert len(fx_calls) == 1
 
         # Subsequent HTTP requests must hit the warm caches with 0 extra upstream calls
         r_regime = client.get("/api/v1/markets/regime")
@@ -1022,6 +1244,15 @@ class TestWarmMarketCachesAsync:
         ]
         assert len(catalyst_calls) == len(FLAGSHIP_WARMUP_TICKERS)
 
+        r_fx = client.get("/api/v1/markets/fx")
+        assert r_fx.status_code == 200
+        fx_body = r_fx.json()
+        assert fx_body["pair"] == "USDHKD"
+        assert fx_body["rate"] == 7.8056
+        assert fx_body["source"] == "yfinance"
+        assert fx_body["cached"] is True
+        assert len(fx_calls) == 1
+
     def test_degrades_gracefully_when_loaders_or_handlers_raise(self, monkeypatch):
         def _broken_index(_sym: str) -> list[float]:
             raise RuntimeError("Yahoo index unavailable")
@@ -1029,11 +1260,17 @@ class TestWarmMarketCachesAsync:
         def _broken_calendar(_sym: str):
             raise RuntimeError("Yahoo calendar unavailable")
 
+        def _broken_fx() -> float | None:
+            raise RuntimeError("Yahoo FX unavailable")
+
         monkeypatch.setattr(
             markets_routes, "_load_yfinance_index_history", _broken_index
         )
         monkeypatch.setattr(
             markets_routes, "_load_yfinance_calendar", _broken_calendar
+        )
+        monkeypatch.setattr(
+            markets_routes, "_fetch_usdhkd_rate", _broken_fx
         )
 
         summary = asyncio.run(warm_market_caches_async())
@@ -1041,6 +1278,7 @@ class TestWarmMarketCachesAsync:
         assert summary["catalysts"] == len(FLAGSHIP_WARMUP_TICKERS)
         assert markets_routes._regime_cache is None
         assert markets_routes._catalyst_cache == {}
+        assert markets_routes._fx_cache is None
 
         # Also verify direct coroutine exceptions are swallowed via gather(return_exceptions=True)
         async def _boom_regime():
@@ -1049,11 +1287,16 @@ class TestWarmMarketCachesAsync:
         async def _boom_catalysts(tickers: str = ""):
             raise RuntimeError("catalysts handler boom")
 
+        async def _boom_fx():
+            raise RuntimeError("fx handler boom")
+
         monkeypatch.setattr(markets_routes, "get_market_regime", _boom_regime)
         monkeypatch.setattr(markets_routes, "get_market_catalysts", _boom_catalysts)
+        monkeypatch.setattr(markets_routes, "get_market_fx", _boom_fx)
 
         summary2 = asyncio.run(warm_market_caches_async())
         assert summary2 == {"regime_indices": 0, "catalysts": 0}
+        assert markets_routes._fx_cache is None
 
     def test_degrades_gracefully_on_partial_handler_failure(self, monkeypatch):
         today = datetime.now(timezone.utc).date()
@@ -1067,6 +1310,7 @@ class TestWarmMarketCachesAsync:
             "_load_yfinance_calendar",
             lambda _sym: {"Earnings Date": [today + timedelta(days=12)]},
         )
+        monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", lambda: 7.7921)
 
         summary = asyncio.run(
             warm_market_caches_async(tickers=("NVDA", "0700.HK"))
@@ -1074,6 +1318,71 @@ class TestWarmMarketCachesAsync:
         assert summary == {"regime_indices": 0, "catalysts": 2}
         assert markets_routes._regime_cache is None
         assert set(markets_routes._catalyst_cache.keys()) == {"NVDA", "0700.HK"}
+        assert markets_routes._fx_cache is not None
+        assert markets_routes._fx_cache[1]["rate"] == 7.7921
+
+    def test_warms_fx_concurrently_and_survives_fx_failure(self, client, monkeypatch):
+        today = datetime.now(timezone.utc).date()
+        index_fixtures = {
+            "^GSPC": [7000.0, 7070.0],
+            "^NDX": [25000.0, 25250.0],
+            "^HSI": [21000.0, 21105.0],
+            "^VIX": [16.5, 16.0],
+        }
+        fx_started = threading.Event()
+        regime_started = threading.Event()
+        saw_fx_concurrent_with_regime = False
+
+        def _fake_index_loader(sym: str) -> list[float]:
+            nonlocal saw_fx_concurrent_with_regime
+            regime_started.set()
+            if fx_started.wait(timeout=1.0):
+                saw_fx_concurrent_with_regime = True
+            return index_fixtures[sym]
+
+        def _failing_fx_loader() -> float | None:
+            fx_started.set()
+            regime_started.wait(timeout=1.0)
+            raise RuntimeError("HKD=X upstream 503")
+
+        monkeypatch.setattr(
+            markets_routes, "_load_yfinance_index_history", _fake_index_loader
+        )
+        monkeypatch.setattr(
+            markets_routes,
+            "_load_yfinance_calendar",
+            lambda _sym: {"Earnings Date": [today + timedelta(days=10)]},
+        )
+        monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", _failing_fx_loader)
+
+        summary = asyncio.run(warm_market_caches_async(tickers=("NVDA", "0700.HK")))
+        assert summary == {"regime_indices": 4, "catalysts": 2}
+        assert saw_fx_concurrent_with_regime is True
+        assert markets_routes._regime_cache is not None
+        assert set(markets_routes._catalyst_cache.keys()) == {"NVDA", "0700.HK"}
+        # Failed FX warmup must not poison the FX cache
+        assert markets_routes._fx_cache is None
+
+        # Also verify direct exception from get_market_fx never blocks/breaks warmup
+        clear_regime_cache()
+        clear_catalyst_cache()
+
+        async def _boom_fx():
+            raise RuntimeError("unexpected fx coroutine error")
+
+        monkeypatch.setattr(markets_routes, "get_market_fx", _boom_fx)
+        monkeypatch.setattr(
+            markets_routes,
+            "_load_yfinance_index_history",
+            lambda sym: index_fixtures[sym],
+        )
+        summary_after_boom = asyncio.run(
+            warm_market_caches_async(tickers=("NVDA", "0700.HK"))
+        )
+        assert summary_after_boom == {"regime_indices": 4, "catalysts": 2}
+        assert markets_routes._regime_cache is not None
+        assert set(markets_routes._catalyst_cache.keys()) == {"NVDA", "0700.HK"}
+        assert markets_routes._fx_cache is None
 
     async def test_degrades_gracefully_on_timeout(self, monkeypatch):
         release = threading.Event()
@@ -1086,12 +1395,17 @@ class TestWarmMarketCachesAsync:
             release.wait(timeout=2.0)
             return {"Earnings Date": [date(2027, 1, 15)]}
 
+        def _slow_fx() -> float | None:
+            release.wait(timeout=2.0)
+            return 7.79
+
         monkeypatch.setattr(
             markets_routes, "_load_yfinance_index_history", _slow_index
         )
         monkeypatch.setattr(
             markets_routes, "_load_yfinance_calendar", _slow_calendar
         )
+        monkeypatch.setattr(markets_routes, "_fetch_usdhkd_rate", _slow_fx)
 
         started = time.perf_counter()
         try:
@@ -1104,6 +1418,7 @@ class TestWarmMarketCachesAsync:
         assert elapsed < 0.5
         assert markets_routes._regime_cache is None
         assert markets_routes._catalyst_cache == {}
+        assert markets_routes._fx_cache is None
 
     async def test_lifespan_gating_and_shutdown_cancellation(self, monkeypatch):
         from contextlib import ExitStack

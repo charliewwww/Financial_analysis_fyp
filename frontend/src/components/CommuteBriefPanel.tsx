@@ -25,6 +25,7 @@ import {
   Clock,
   Copy,
   Download,
+  Printer,
   RefreshCw,
   Scale,
   SlidersHorizontal,
@@ -1980,6 +1981,12 @@ export function CommuteBriefPanel({
     return computeMarketSessions(new Date(liveTickMs));
   }, [now, liveTickMs]);
 
+  const printDateStamp = useMemo<string | null>(() => {
+    if (now) return formatHktDateStamp(now);
+    if (liveTickMs == null) return null;
+    return formatHktDateStamp(new Date(liveTickMs));
+  }, [now, liveTickMs]);
+
   const routineRaw = useSyncExternalStore(
     subscribeRoutine,
     getRoutineSnapshot,
@@ -2377,6 +2384,18 @@ export function CommuteBriefPanel({
   }, [activeMarket, watchlistTickers, allRows]);
 
   const marketLabel = activeMarket === "hk" ? "HKEX" : "US";
+  const printScopeLabel =
+    marketScope === "combined"
+      ? "US + HKEX Combined"
+      : activeMarket === "hk"
+        ? "Hong Kong (HKEX)"
+        : "US Equities";
+
+  function handlePrintSheet() {
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  }
 
   async function handleCopyBrief() {
     const text = formatCommuteDigestText(visibleRows, {
@@ -2551,8 +2570,61 @@ export function CommuteBriefPanel({
       data-testid="commute-brief-panel"
       className="al-glass min-w-0 overflow-hidden"
     >
+      {/* Print-Only Institutional Morning Sheet Masthead (uses <section> so @media print preserves it) */}
+      <section
+        data-testid="commute-print-masthead"
+        aria-label="Commute action sheet print masthead"
+        className="al-print-block hidden border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 print:block sm:px-5"
+      >
+        <div
+          aria-hidden="true"
+          className="mb-2 h-[2px] w-full"
+          style={{ backgroundColor: "var(--al-gold)" }}
+        />
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            MarketPulse · 60-Second Commute Action Sheet
+          </div>
+          <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+            {printDateStamp ?? "Live Snapshot"}
+            {sessions ? ` · ${sessions.hktTime} HKT` : ""}
+          </span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Scope:
+            </strong>{" "}
+            {printScopeLabel}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Triage:
+            </strong>{" "}
+            {`${counts.action} Action · ${counts.watch} Watch · ${counts.ignore} Ignore`}
+          </span>
+          {sessions ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                HKEX {sessions.hkexLabel} · US {sessions.usLabel}
+              </span>
+            </>
+          ) : null}
+        </div>
+        {regimeTape ? (
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+            <span className="font-semibold text-[var(--al-on-surface)]">
+              Macro Regime: {regimeTape.regimeLabel}
+            </span>
+            {regimeTape.note ? <span>— {regimeTape.note}</span> : null}
+          </div>
+        ) : null}
+      </section>
+
       {/* Header Strip with Live HK / US Session Clocks */}
-      <div className="flex flex-col gap-3 border-b border-[var(--al-outline)]/80 px-4 py-4 sm:px-5 lg:flex-row lg:items-start lg:justify-between">
+      <div className="flex flex-col gap-3 border-b border-[var(--al-outline)]/80 px-4 py-4 print:hidden sm:px-5 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0">
           <div className="al-eyebrow">HK / US Action Triage</div>
           <h2 className="mt-1 text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl">
@@ -2641,7 +2713,7 @@ export function CommuteBriefPanel({
       </div>
 
       {/* 3-Bucket Action Triage Bar */}
-      <div className="flex flex-col gap-2 border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)]/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+      <div className="flex flex-col gap-2 border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)]/40 px-4 py-3 print:hidden sm:flex-row sm:items-center sm:justify-between sm:px-5">
         <div
           role="group"
           aria-label="Action triage buckets"
@@ -2712,7 +2784,7 @@ export function CommuteBriefPanel({
         <div
           data-testid="commute-regime-tape"
           aria-label="Overnight cross-market macro regime"
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/20 px-4 py-2 sm:px-5"
+          className="al-print-block flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/20 px-4 py-2 sm:px-5"
         >
           <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
             <Activity className="size-3 shrink-0" aria-hidden="true" />
@@ -2766,7 +2838,7 @@ export function CommuteBriefPanel({
             href="/sectors"
             data-testid="commute-regime-sectors-link"
             title="Open Sector Rotation Leaderboard"
-            className="ml-auto inline-flex shrink-0 items-center whitespace-nowrap rounded text-[11px] font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            className="al-print-hide ml-auto inline-flex shrink-0 items-center whitespace-nowrap rounded text-[11px] font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
             style={{ color: "var(--al-gold)" }}
           >
             Sectors →
@@ -2779,7 +2851,7 @@ export function CommuteBriefPanel({
         <div
           data-testid="commute-catalyst-radar"
           aria-label="Upcoming earnings and dividend catalysts"
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/25 px-4 py-2 sm:px-5"
+          className="al-print-block flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/25 px-4 py-2 sm:px-5"
         >
           <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
             <Calendar className="size-3 shrink-0" aria-hidden="true" />
@@ -2868,7 +2940,7 @@ export function CommuteBriefPanel({
                   <li
                     key={row.ticker}
                     data-testid={`commute-row-${row.ticker}`}
-                    className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3 transition-colors md:grid-cols-[minmax(126px,1.15fr)_92px_90px_62px_minmax(0,1.9fr)_224px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)]"
+                    className="al-print-block grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3 transition-colors md:grid-cols-[minmax(126px,1.15fr)_92px_90px_62px_minmax(0,1.9fr)_224px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)]"
                   >
                     {/* Stock */}
                     <div className="min-w-0">
@@ -3007,7 +3079,7 @@ export function CommuteBriefPanel({
                     </div>
 
                     {/* Action */}
-                    <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/60 pt-2 md:col-span-1 md:flex-nowrap md:justify-end md:gap-1.5 md:border-t-0 md:pt-0">
+                    <div className="al-print-hide col-span-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/60 pt-2 print:hidden md:col-span-1 md:flex-nowrap md:justify-end md:gap-1.5 md:border-t-0 md:pt-0">
                       {onQuickBrief ? (
                         <button
                           type="button"
@@ -3061,8 +3133,8 @@ export function CommuteBriefPanel({
       </div>
 
       {/* Office-Worker "Zero-Sleep" Actions Bar */}
-      <div className="border-t border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/45 px-4 py-3 sm:px-5">
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+      <div className="al-print-hide border-t border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/45 px-4 py-3 print:hidden sm:px-5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             {onQuickBrief && !isLoading && blitzPlan ? (
               <button
@@ -3183,6 +3255,17 @@ export function CommuteBriefPanel({
                   <span>Morning Packet (.md)</span>
                 </>
               )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="commute-print-sheet-btn"
+              onClick={handlePrintSheet}
+              title="Print or save 60-Second Commute Action Sheet as PDF"
+              className="al-chip-btn al-print-hide max-w-full whitespace-nowrap px-3 py-1.5 text-xs text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+            >
+              <Printer className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Print Sheet</span>
             </button>
 
             {eligibleAlertTargets.length > 0 ? (

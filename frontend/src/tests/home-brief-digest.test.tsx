@@ -3453,4 +3453,118 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       screen.queryByTestId("commute-start-blitz-btn"),
     ).not.toBeInTheDocument();
   });
+
+  it("renders Print-Only Institutional Morning Sheet Masthead as a <section> with scope/triage/regime telemetry, al-print-block rows, and Print Sheet button calling window.print()", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketCatalysts).mockReset();
+    vi.mocked(api.fetchSignalCard).mockReset();
+
+    const { CommuteBriefPanel } = await import(
+      "@/components/CommuteBriefPanel"
+    );
+
+    const cards: SignalCard[] = [
+      // Action / Review (US): NVDA
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      // Action / Review (HKEX): 0700.HK
+      makeCard("0700.HK", 1, "BULLISH", 4, { confidence: 0.9 }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+      // Watch Levels (US): LLY (split)
+      makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("LLY", 2, "BEARISH", 4, { confidence: 0.84 }),
+      // Safe to Ignore (US): AAPL (neutral)
+      makeCard("AAPL", 1, "NEUTRAL", 2, { confidence: 0.8 }),
+      makeCard("AAPL", 2, "NEUTRAL", 2, { confidence: 0.8 }),
+    ];
+
+    const regimePayload: MarketRegimeResponse = {
+      as_of: "2026-12-21T02:15:00Z",
+      regime: "risk_on",
+      regime_label: "Risk-On",
+      regime_note: "Broad US & HKEX index strength with calm volatility.",
+      vix_level: 17.4,
+      indices: [
+        {
+          symbol: "^GSPC",
+          label: "S&P 500",
+          market: "us",
+          last: 7301.33,
+          change_1d_pct: 1.46,
+          change_5d_pct: 3.33,
+        },
+        {
+          symbol: "^HSI",
+          label: "Hang Seng",
+          market: "hk",
+          last: 23100.5,
+          change_1d_pct: 0.61,
+          change_5d_pct: 1.85,
+        },
+      ],
+    };
+    vi.mocked(api.fetchMarketRegime).mockResolvedValue(regimePayload);
+
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+    const fixedNow = new Date("2026-12-21T02:15:00Z"); // 2026-12-21 10:15 HKT
+
+    try {
+      const usView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" now={fixedNow} />,
+      );
+
+      // Print-only masthead renders as a <section> (never <header>) with hidden print:block
+      const masthead = screen.getByTestId("commute-print-masthead");
+      expect(masthead.tagName).toBe("SECTION");
+      expect(masthead).toHaveClass("hidden", "print:block", "al-print-block");
+      expect(masthead).toHaveTextContent(
+        "MarketPulse · 60-Second Commute Action Sheet",
+      );
+      expect(masthead).toHaveTextContent("2026-12-21 · 10:15 HKT");
+      expect(masthead).toHaveTextContent("US + HKEX Combined");
+      expect(masthead).toHaveTextContent("2 Action · 1 Watch · 1 Ignore");
+
+      // Live Macro Regime label & note hydrate cleanly into print masthead
+      await waitFor(() => {
+        expect(masthead).toHaveTextContent("Macro Regime: Risk-On");
+      });
+      expect(masthead).toHaveTextContent(
+        "Broad US & HKEX index strength with calm volatility.",
+      );
+
+      // Switching scope updates masthead scope label & triage counts
+      fireEvent.click(screen.getByTestId("commute-scope-active"));
+      expect(masthead).toHaveTextContent("US Equities");
+      expect(masthead).toHaveTextContent("1 Action · 1 Watch · 1 Ignore");
+
+      // Main triage rows include al-print-block for clean PDF pagination
+      expect(screen.getByTestId("commute-row-NVDA")).toHaveClass(
+        "al-print-block",
+      );
+      expect(screen.getByTestId("commute-row-LLY")).toHaveClass(
+        "al-print-block",
+      );
+
+      // Print Sheet button sits cleanly in toolbar with print:hidden and calls window.print()
+      const printBtn = screen.getByTestId("commute-print-sheet-btn");
+      expect(printBtn).toHaveClass("al-chip-btn", "print:hidden");
+      expect(printBtn).toHaveTextContent("Print Sheet");
+      fireEvent.click(printBtn);
+      expect(printSpy).toHaveBeenCalledTimes(1);
+
+      usView.unmount();
+
+      // Hong Kong (HKEX) active scope renders Hong Kong (HKEX) and HK-scoped counts
+      render(
+        <CommuteBriefPanel cards={cards} activeMarket="hk" now={fixedNow} />,
+      );
+      fireEvent.click(screen.getByTestId("commute-scope-active"));
+      const hkMasthead = screen.getByTestId("commute-print-masthead");
+      expect(hkMasthead.tagName).toBe("SECTION");
+      expect(hkMasthead).toHaveTextContent("Hong Kong (HKEX)");
+      expect(hkMasthead).toHaveTextContent("1 Action · 0 Watch · 0 Ignore");
+    } finally {
+      printSpy.mockRestore();
+    }
+  });
 });

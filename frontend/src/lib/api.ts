@@ -1173,3 +1173,18 @@ export interface MarketRegimeResponse {
 export function fetchMarketRegime(): Promise<MarketRegimeResponse> {
   return apiFetch<MarketRegimeResponse>("/markets/regime");
 }
+
+// ── Live USD/HKD FX Rate (Cross-Border Exposure Lens) ────────────────────────
+
+export interface MarketFxResponse {
+  pair: string;
+  rate: number;
+  inverse_rate: number;
+  as_of: string;
+  source: "yfinance" | "fallback" | string;
+  cached: boolean;
+}
+
+export async function fetchMarketFx(): Promise<MarketFxResponse> {
+  return apiFetch<MarketFxResponse>("/markets/fx");
+}

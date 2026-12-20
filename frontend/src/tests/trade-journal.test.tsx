@@ -35,7 +35,10 @@ import {
   TradeDisciplinePlanner,
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
-import { TradeJournalPanel } from "@/components/TradeJournalPanel";
+import {
+  clearTradeJournalFxCache,
+  TradeJournalPanel,
+} from "@/components/TradeJournalPanel";
 import * as api from "@/lib/api";
 import type { MarketCatalystItem } from "@/lib/api";
 import { MarketProvider } from "@/lib/market-context";
@@ -66,6 +69,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/api", () => ({
   fetchMarketCatalysts: vi.fn(),
+  fetchMarketFx: vi.fn(),
   fetchMarketQuotes: vi.fn(),
   fetchMe: vi.fn(),
   fetchAuthConfig: vi.fn(),
@@ -118,6 +122,7 @@ beforeEach(() => {
   clearTradeJournal();
   clearAllLevelAlerts();
   clearPlannerCatalystCache();
+  clearTradeJournalFxCache();
   vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
     as_of: "2026-12-20T00:00:00Z",
     items: [],
@@ -137,6 +142,7 @@ afterEach(() => {
   clearTradeJournal();
   clearAllLevelAlerts();
   clearPlannerCatalystCache();
+  clearTradeJournalFxCache();
   vi.clearAllMocks();
 });
 
@@ -1835,6 +1841,257 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
       URL.createObjectURL = originalCreate;
       URL.revokeObjectURL = originalRevoke;
     }
+  });
+
+  it("lazily renders unified HKD/USD combined Open P&L strip when both USD and HKD open trades exist, toggles HK$ <-> US$, hides on single-currency scope, and caches FX", async () => {
+    addTradeJournalEntry({
+      id: "fx-nvda-open",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 140,
+      stopPrice: 130,
+      targetPrice: 160,
+      plannedRr: 2,
+      shares: 40,
+      lots: null,
+      lotSize: null,
+      notional: 5600,
+      riskAmount: 400,
+      riskPct: 1,
+      note: "Open USD NVDA",
+      status: "open",
+    });
+
+    addTradeJournalEntry({
+      id: "fx-hk-open",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 500,
+      stopPrice: 490,
+      targetPrice: 530,
+      plannedRr: 3,
+      shares: 200,
+      lots: 2,
+      lotSize: 100,
+      notional: 100000,
+      riskAmount: 2000,
+      riskPct: 1,
+      note: "Open HKEX 0700.HK",
+      status: "open",
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+      if (market === "hk") {
+        return {
+          market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+          scanned_at: 1766200000,
+          count: 1,
+          rows: [
+            {
+              ticker: "0700.HK",
+              sectors: ["hk_tech"],
+              price: 503.13, // (503.13 - 500) * 200 = +HK$626.00
+              change_1d_pct: 0.6,
+              change_1w_pct: 1.4,
+              volume: 12000000,
+              error: null,
+            },
+          ],
+        };
+      }
+      return {
+        market: { id: "us", name: "US Equities", currency: "USD" },
+        scanned_at: 1766200000,
+        count: 1,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["ai_semiconductors"],
+            price: 148, // (148 - 140) * 40 = +$320.00
+            change_1d_pct: 2.1,
+            change_1w_pct: 5.4,
+            volume: 45000000,
+            error: null,
+          },
+        ],
+      };
+    });
+
+    vi.mocked(api.fetchMarketFx).mockResolvedValue({
+      pair: "USDHKD",
+      rate: 7.78,
+      inverse_rate: 0.1285,
+      as_of: "2026-12-20T09:00:00Z",
+      source: "yfinance",
+      cached: false,
+    });
+
+    render(<TradeJournalPanel />);
+
+    // Combined HKD default: 320 * 7.78 + 626 = +HK$3,115.60
+    const unifiedStrip = await screen.findByTestId("journal-unified-pnl");
+    expect(unifiedStrip).toHaveTextContent(
+      "Combined ≈ +HK$3,115.60 @ 7.78 USD/HKD",
+    );
+    expect(screen.getByTestId("journal-unified-pnl-value")).toHaveStyle({
+      color: "var(--al-green-fg)",
+    });
+
+    const toggleBtn = screen.getByTestId("journal-unified-currency-toggle");
+    expect(toggleBtn).toHaveTextContent("HK$ Equiv");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Flip to US$ Equiv: 320 + 626 / 7.78 = +$400.46
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveTextContent("US$ Equiv");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+    expect(unifiedStrip).toHaveTextContent(
+      "Combined ≈ +$400.46 @ 7.78 USD/HKD",
+    );
+
+    // Flip back to HK$ Equiv
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveTextContent("HK$ Equiv");
+    expect(unifiedStrip).toHaveTextContent(
+      "Combined ≈ +HK$3,115.60 @ 7.78 USD/HKD",
+    );
+
+    // Scoping to USD ($) or HKD (HK$) alone hides the unified strip cleanly
+    fireEvent.click(screen.getByTestId("journal-currency-usd"));
+    expect(screen.queryByTestId("journal-unified-pnl")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("journal-currency-hkd"));
+    expect(screen.queryByTestId("journal-unified-pnl")).not.toBeInTheDocument();
+
+    // Switching back to All restores unified strip without a duplicate FX fetch
+    fireEvent.click(screen.getByTestId("journal-currency-all"));
+    expect(screen.getByTestId("journal-unified-pnl")).toHaveTextContent(
+      "Combined ≈ +HK$3,115.60 @ 7.78 USD/HKD",
+    );
+    expect(api.fetchMarketFx).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips FX fetch for single-currency open journals and omits unified strip silently when fetchMarketFx rejects", async () => {
+    // 1. Only USD open trade -> fetchMarketFx is never invoked
+    addTradeJournalEntry({
+      id: "fx-only-usd",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 140,
+      stopPrice: 130,
+      targetPrice: 160,
+      plannedRr: 2,
+      shares: 40,
+      lots: null,
+      lotSize: null,
+      notional: 5600,
+      riskAmount: 400,
+      riskPct: 1,
+      note: "USD only",
+      status: "open",
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+      if (market === "hk") {
+        return {
+          market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+          scanned_at: 1766200000,
+          count: 1,
+          rows: [
+            {
+              ticker: "0700.HK",
+              sectors: ["hk_tech"],
+              price: 497, // -HK$600.00
+              change_1d_pct: -0.6,
+              change_1w_pct: -1.1,
+              volume: 10000000,
+              error: null,
+            },
+          ],
+        };
+      }
+      return {
+        market: { id: "us", name: "US Equities", currency: "USD" },
+        scanned_at: 1766200000,
+        count: 1,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["ai_semiconductors"],
+            price: 135, // -$200.00
+            change_1d_pct: -2.0,
+            change_1w_pct: -3.5,
+            volume: 45000000,
+            error: null,
+          },
+        ],
+      };
+    });
+
+    vi.mocked(api.fetchMarketFx).mockRejectedValueOnce(new Error("FX unavailable"));
+
+    render(<TradeJournalPanel />);
+
+    await screen.findByTestId("journal-open-pnl-usd");
+    expect(api.fetchMarketFx).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("journal-unified-pnl")).not.toBeInTheDocument();
+
+    // 2. Add open HKD trade while fetchMarketFx rejects -> omits unified strip silently with zero error banner
+    act(() => {
+      addTradeJournalEntry({
+        id: "fx-add-hk",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 500,
+        stopPrice: 495,
+        targetPrice: 525,
+        plannedRr: 5,
+        shares: 200,
+        lots: 2,
+        lotSize: 100,
+        notional: 100000,
+        riskAmount: 1000,
+        riskPct: 0.5,
+        note: "Open HKD",
+        status: "open",
+      });
+    });
+
+    await screen.findByTestId("journal-open-pnl-hkd");
+    await waitFor(() => {
+      expect(api.fetchMarketFx).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByTestId("journal-open-pnl-summary")).toHaveTextContent(
+      "Open P&L: -$200.00 · -HK$600.00",
+    );
+    expect(screen.queryByTestId("journal-unified-pnl")).not.toBeInTheDocument();
+
+    // 3. When FX resolves with negative combined P&L (-200 * 7.78 - 600 = -HK$2,156.00), renders crimson styling
+    cleanup();
+    clearTradeJournalFxCache();
+    vi.mocked(api.fetchMarketFx).mockResolvedValueOnce({
+      pair: "USDHKD",
+      rate: 7.78,
+      inverse_rate: 0.1285,
+      as_of: "2026-12-20T09:05:00Z",
+      source: "fallback",
+      cached: true,
+    });
+
+    render(<TradeJournalPanel />);
+    const negStrip = await screen.findByTestId("journal-unified-pnl");
+    expect(negStrip).toHaveTextContent("Combined ≈ -HK$2,156.00 @ 7.78 USD/HKD");
+    expect(screen.getByTestId("journal-unified-pnl-value")).toHaveStyle({
+      color: "var(--al-red-fg)",
+    });
   });
 });
 
