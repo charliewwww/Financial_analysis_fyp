@@ -7,11 +7,14 @@ import {
   ArrowUpRight,
   Bookmark,
   Check,
+  Clock,
   Compass,
   Cpu,
   Globe,
   Moon,
   Pencil,
+  RotateCcw,
+  Scale,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
@@ -29,6 +32,7 @@ import {
   fetchWatchlist,
   updateMe,
 } from "@/lib/api";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import {
   EMPTY_LLM_CREDS,
   LLM_CREDS_STORAGE_KEY,
@@ -78,6 +82,285 @@ const TICKER_SHORT_LABELS: Record<string, string> = {
   "9999.HK": "NetEase 網易",
   "2020.HK": "ANTA 安踏",
 };
+
+const TRADE_SIZER_STORAGE_KEY = "marketpulse-trade-sizer";
+const TRADE_SIZER_EVENT = "marketpulse-trade-sizer-change";
+const OVERNIGHT_HEAT_RISK_STORAGE_KEY = "mp_watchlist_risk_per_trade_pct_v1";
+const OVERNIGHT_HEAT_RISK_EVENT = "mp-watchlist-heat-risk-change";
+const SLEEP_WELL_CEILING_PCT = 5;
+
+type TradeRiskPct = 0.5 | 1 | 2;
+
+interface TradeSizerPrefs {
+  accountUsd: number;
+  accountHkd: number;
+  riskPct: TradeRiskPct;
+}
+
+const DEFAULT_TRADE_SIZER: TradeSizerPrefs = {
+  accountUsd: 25_000,
+  accountHkd: 250_000,
+  riskPct: 1,
+};
+
+const DEFAULT_TRADE_SIZER_JSON = JSON.stringify(DEFAULT_TRADE_SIZER);
+const DEFAULT_TRADE_SIZER_BY_RISK: Record<TradeRiskPct, string> = {
+  0.5: JSON.stringify({ ...DEFAULT_TRADE_SIZER, riskPct: 0.5 }),
+  1: DEFAULT_TRADE_SIZER_JSON,
+  2: JSON.stringify({ ...DEFAULT_TRADE_SIZER, riskPct: 2 }),
+};
+let memoryTradeSizerJson: string = DEFAULT_TRADE_SIZER_JSON;
+
+const US_ACCOUNT_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
+  { label: "$10k", value: 10_000 },
+  { label: "$25k", value: 25_000 },
+  { label: "$50k", value: 50_000 },
+  { label: "$100k", value: 100_000 },
+];
+
+const HK_ACCOUNT_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
+  { label: "HK$100k", value: 100_000 },
+  { label: "HK$250k", value: 250_000 },
+  { label: "HK$500k", value: 500_000 },
+  { label: "HK$1M", value: 1_000_000 },
+];
+
+const RISK_PCT_OPTIONS: ReadonlyArray<{
+  value: TradeRiskPct;
+  label: string;
+  tag: string;
+}> = [
+  { value: 0.5, label: "0.5%", tag: "Conservative" },
+  { value: 1, label: "1.0%", tag: "Standard" },
+  { value: 2, label: "2.0%", tag: "Active" },
+];
+
+const COMMUTE_ROUTINE_STORAGE_KEY = "marketpulse-commute-routine";
+const COMMUTE_ROUTINE_EVENT = "marketpulse-commute-routine-change";
+
+interface CommuteRoutineState {
+  post_us_close: boolean;
+  hkex_lunch: boolean;
+  pre_us_open: boolean;
+}
+
+const DEFAULT_COMMUTE_ROUTINE: CommuteRoutineState = {
+  post_us_close: true,
+  hkex_lunch: true,
+  pre_us_open: false,
+};
+
+const DEFAULT_COMMUTE_ROUTINE_JSON = JSON.stringify(DEFAULT_COMMUTE_ROUTINE);
+let memoryRoutineJson: string = DEFAULT_COMMUTE_ROUTINE_JSON;
+
+interface CommuteRoutinePreset {
+  key: keyof CommuteRoutineState;
+  label: string;
+  description: string;
+}
+
+const COMMUTE_ROUTINE_PRESETS: readonly CommuteRoutinePreset[] = [
+  {
+    key: "post_us_close",
+    label: "08:15 HKT · Post-US Close Brief",
+    description: "Catch overnight US moves on your morning commute.",
+  },
+  {
+    key: "hkex_lunch",
+    label: "12:15 HKT · HKEX Lunch Check",
+    description: "Review morning HKEX setups during midday break.",
+  },
+  {
+    key: "pre_us_open",
+    label: "21:00 HKT · Pre-US Open Plan",
+    description: "Set alerts or limit orders before US cash open.",
+  },
+] as const;
+
+function isPositiveFinite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function isValidRiskPct(value: unknown): value is TradeRiskPct {
+  return value === 0.5 || value === 1 || value === 2;
+}
+
+function fmtCash(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  const abs = Math.round((Math.abs(value) + Number.EPSILON) * 100) / 100;
+  const hasCents = Math.abs(abs - Math.round(abs)) >= 0.005;
+  return `${prefix}${abs.toLocaleString("en-US", {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function subscribeTradeSizer(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (
+      event.key === null ||
+      event.key === TRADE_SIZER_STORAGE_KEY ||
+      event.key === OVERNIGHT_HEAT_RISK_STORAGE_KEY
+    ) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(TRADE_SIZER_EVENT, handleCustom);
+  window.addEventListener(OVERNIGHT_HEAT_RISK_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(TRADE_SIZER_EVENT, handleCustom);
+    window.removeEventListener(OVERNIGHT_HEAT_RISK_EVENT, handleCustom);
+  };
+}
+
+function getTradeSizerSnapshot(): string {
+  if (typeof window === "undefined") return DEFAULT_TRADE_SIZER_JSON;
+  try {
+    const raw = window.localStorage.getItem(TRADE_SIZER_STORAGE_KEY);
+    if (raw != null) return raw;
+    const heatRaw = window.localStorage.getItem(OVERNIGHT_HEAT_RISK_STORAGE_KEY);
+    if (heatRaw != null) {
+      const parsedHeat = Number(heatRaw.trim());
+      if (isValidRiskPct(parsedHeat)) {
+        return DEFAULT_TRADE_SIZER_BY_RISK[parsedHeat];
+      }
+    }
+    return DEFAULT_TRADE_SIZER_JSON;
+  } catch {
+    return memoryTradeSizerJson;
+  }
+}
+
+function getServerTradeSizerSnapshot(): string {
+  return DEFAULT_TRADE_SIZER_JSON;
+}
+
+function parseTradeSizer(raw: string): TradeSizerPrefs {
+  try {
+    const parsed = JSON.parse(raw) as Partial<TradeSizerPrefs> & {
+      accountSize?: number;
+    };
+    return {
+      accountUsd: isPositiveFinite(parsed.accountUsd)
+        ? parsed.accountUsd
+        : isPositiveFinite(parsed.accountSize)
+          ? parsed.accountSize
+          : DEFAULT_TRADE_SIZER.accountUsd,
+      accountHkd: isPositiveFinite(parsed.accountHkd)
+        ? parsed.accountHkd
+        : DEFAULT_TRADE_SIZER.accountHkd,
+      riskPct: isValidRiskPct(parsed.riskPct)
+        ? parsed.riskPct
+        : DEFAULT_TRADE_SIZER.riskPct,
+    };
+  } catch {
+    return { ...DEFAULT_TRADE_SIZER };
+  }
+}
+
+function writeTradeSizerPrefs(
+  patch: Partial<TradeSizerPrefs>,
+  syncOvernightHeatRisk: boolean,
+): void {
+  const current = parseTradeSizer(getTradeSizerSnapshot());
+  const next: TradeSizerPrefs = {
+    accountUsd: isPositiveFinite(patch.accountUsd)
+      ? patch.accountUsd
+      : current.accountUsd,
+    accountHkd: isPositiveFinite(patch.accountHkd)
+      ? patch.accountHkd
+      : current.accountHkd,
+    riskPct: isValidRiskPct(patch.riskPct) ? patch.riskPct : current.riskPct,
+  };
+  const serialized = JSON.stringify(next);
+  memoryTradeSizerJson = serialized;
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(TRADE_SIZER_STORAGE_KEY, serialized);
+    if (syncOvernightHeatRisk) {
+      window.localStorage.setItem(
+        OVERNIGHT_HEAT_RISK_STORAGE_KEY,
+        String(next.riskPct),
+      );
+    }
+  } catch {
+    /* ignore storage quota / private browsing failures */
+  }
+  window.dispatchEvent(new Event(TRADE_SIZER_EVENT));
+  if (syncOvernightHeatRisk) {
+    window.dispatchEvent(new Event(OVERNIGHT_HEAT_RISK_EVENT));
+  }
+}
+
+function subscribeCommuteRoutine(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === COMMUTE_ROUTINE_STORAGE_KEY) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(COMMUTE_ROUTINE_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(COMMUTE_ROUTINE_EVENT, handleCustom);
+  };
+}
+
+function getCommuteRoutineSnapshot(): string {
+  if (typeof window === "undefined") return DEFAULT_COMMUTE_ROUTINE_JSON;
+  try {
+    return (
+      window.localStorage.getItem(COMMUTE_ROUTINE_STORAGE_KEY) ??
+      DEFAULT_COMMUTE_ROUTINE_JSON
+    );
+  } catch {
+    return memoryRoutineJson;
+  }
+}
+
+function getServerCommuteRoutineSnapshot(): string {
+  return DEFAULT_COMMUTE_ROUTINE_JSON;
+}
+
+function parseCommuteRoutine(raw: string): CommuteRoutineState {
+  try {
+    const parsed = JSON.parse(raw) as Partial<CommuteRoutineState>;
+    return {
+      post_us_close:
+        typeof parsed.post_us_close === "boolean"
+          ? parsed.post_us_close
+          : DEFAULT_COMMUTE_ROUTINE.post_us_close,
+      hkex_lunch:
+        typeof parsed.hkex_lunch === "boolean"
+          ? parsed.hkex_lunch
+          : DEFAULT_COMMUTE_ROUTINE.hkex_lunch,
+      pre_us_open:
+        typeof parsed.pre_us_open === "boolean"
+          ? parsed.pre_us_open
+          : DEFAULT_COMMUTE_ROUTINE.pre_us_open,
+    };
+  } catch {
+    return { ...DEFAULT_COMMUTE_ROUTINE };
+  }
+}
+
+function writeCommuteRoutine(next: CommuteRoutineState): void {
+  const serialized = JSON.stringify(next);
+  memoryRoutineJson = serialized;
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(COMMUTE_ROUTINE_STORAGE_KEY, serialized);
+  } catch {
+    /* ignore storage quota / private browsing failures */
+  }
+  window.dispatchEvent(new Event(COMMUTE_ROUTINE_EVENT));
+}
 
 function subscribeLlmCreds(listener: () => void): () => void {
   if (typeof window === "undefined") return () => {};
@@ -183,6 +466,36 @@ export default function ProfilePage() {
     getLlmCredsSnapshot,
     getServerLlmCredsSnapshot,
   );
+
+  const rawTradeSizer = useSyncExternalStore(
+    subscribeTradeSizer,
+    getTradeSizerSnapshot,
+    getServerTradeSizerSnapshot,
+  );
+
+  const tradeSizer = useMemo<TradeSizerPrefs>(
+    () => parseTradeSizer(rawTradeSizer),
+    [rawTradeSizer],
+  );
+
+  const rawRoutine = useSyncExternalStore(
+    subscribeCommuteRoutine,
+    getCommuteRoutineSnapshot,
+    getServerCommuteRoutineSnapshot,
+  );
+
+  const commuteRoutine = useMemo<CommuteRoutineState>(
+    () => parseCommuteRoutine(rawRoutine),
+    [rawRoutine],
+  );
+
+  const { reviewedTickers, clearReviewed } = useCommuteReviewed();
+  const reviewedCount = reviewedTickers.size;
+  const reviewedPreviewList = useMemo(() => {
+    const items = Array.from(reviewedTickers);
+    if (items.length <= 4) return items.join(", ");
+    return `${items.slice(0, 4).join(", ")} +${items.length - 4} more`;
+  }, [reviewedTickers]);
 
   const savedCreds = useMemo<LlmCreds>(() => {
     if (!rawCreds) return EMPTY_LLM_CREDS;
@@ -329,6 +642,32 @@ export default function ProfilePage() {
     authConfigQuery.data?.dev_login_available,
   );
   const memberSince = formatMemberSince(profile.created_at);
+  const hasUsername = Boolean(profile.username?.trim());
+
+  const usMaxRisk = tradeSizer.accountUsd * (tradeSizer.riskPct / 100);
+  const hkMaxRisk = tradeSizer.accountHkd * (tradeSizer.riskPct / 100);
+  const maxConcurrentTrades = Math.max(
+    1,
+    Math.floor(SLEEP_WELL_CEILING_PCT / tradeSizer.riskPct),
+  );
+  const isCustomUsAccount = !US_ACCOUNT_PRESETS.some(
+    (preset) => preset.value === tradeSizer.accountUsd,
+  );
+  const isCustomHkAccount = !HK_ACCOUNT_PRESETS.some(
+    (preset) => preset.value === tradeSizer.accountHkd,
+  );
+  const enabledRoutineCount = COMMUTE_ROUTINE_PRESETS.reduce(
+    (count, preset) => count + (commuteRoutine[preset.key] ? 1 : 0),
+    0,
+  );
+
+  function handleToggleRoutineWindow(key: keyof CommuteRoutineState) {
+    const current = parseCommuteRoutine(getCommuteRoutineSnapshot());
+    writeCommuteRoutine({
+      ...current,
+      [key]: !current[key],
+    });
+  }
 
   function startEditingName() {
     setUsername(profile?.username ?? "");
@@ -358,7 +697,8 @@ export default function ProfilePage() {
         <div className="al-eyebrow">Researcher workspace</div>
         <h1 className="text-2xl sm:text-3xl">Profile &amp; Workspace Hub</h1>
         <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-          Identity, live desk snapshot, pinned watchlist tickers, and environment preferences.
+          Identity, live desk snapshot, commuter routine &amp; trade-plan defaults, and
+          environment preferences.
         </p>
       </header>
 
@@ -455,7 +795,7 @@ export default function ProfilePage() {
               ) : (
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h2 className="min-w-0 truncate text-xl font-bold tracking-tight text-[var(--al-on-surface)]">
-                    {profile.username?.trim() ? (
+                    {hasUsername ? (
                       profile.username
                     ) : (
                       <span
@@ -466,16 +806,35 @@ export default function ProfilePage() {
                       </span>
                     )}
                   </h2>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={startEditingName}
-                    className="h-7 rounded-full px-3 text-xs"
-                  >
-                    <Pencil data-icon="inline-start" className="size-3" aria-hidden />
-                    Edit
-                  </Button>
+                  {hasUsername ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={startEditingName}
+                      className="h-7 rounded-full px-3 text-xs"
+                    >
+                      <Pencil data-icon="inline-start" className="size-3" aria-hidden />
+                      Edit
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={startEditingName}
+                      aria-label="Add display name (edit)"
+                      className="h-7 rounded-full border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-3 text-xs font-medium text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/55"
+                    >
+                      <Pencil
+                        data-icon="inline-start"
+                        className="size-3"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden
+                      />
+                      Add display name
+                    </Button>
+                  )}
                 </div>
               )}
 
@@ -597,7 +956,328 @@ export default function ProfilePage() {
         </Link>
       </section>
 
-      {/* 3. Saved Watchlist Quick-Jump Strip */}
+      {/* 3. Unified Commuter & Trade-Plan Defaults Control Center */}
+      <section
+        data-testid="profile-commuter-defaults"
+        aria-label="Commuter and trade-plan defaults"
+        className="al-glass min-w-0 max-w-full overflow-hidden p-5 sm:p-6"
+      >
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <Scale
+              className="mt-0.5 size-4 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden
+            />
+            <div className="min-w-0">
+              <div className="al-eyebrow">Commuter routine &amp; trade discipline</div>
+              <h2 className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]">
+                Commuter &amp; Trade-Plan Defaults
+              </h2>
+              <p className="mt-0.5 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                Synced live across Commute Brief (/), Watchlist Risk Guard (/list), and
+                Sleep-Well Position Sizer (/tickers).
+              </p>
+            </div>
+          </div>
+          <Pill variant="gold" className="shrink-0 normal-case">
+            Live Synced
+          </Pill>
+        </div>
+
+        <div className="divide-y divide-[var(--al-outline)]/75">
+          {/* A. Trade-Sizer & Overnight Risk Budget Sync */}
+          <div className="min-w-0 space-y-4 py-4 first:pt-1">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
+                <ShieldCheck
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden
+                />
+                Trade-Sizer &amp; Overnight Risk Budget
+              </div>
+              <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                Set default US &amp; HKEX account sizes and per-trade stop-loss risk cap.
+              </p>
+            </div>
+
+            <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+              {/* US Account Size */}
+              <div className="min-w-0 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="al-eyebrow">US Account Size</span>
+                  <span
+                    className="font-mono text-[11px] font-semibold tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {fmtCash(tradeSizer.accountUsd, "$")}
+                    {isCustomUsAccount ? " · Custom" : ""}
+                  </span>
+                </div>
+                <div
+                  role="group"
+                  aria-label="US account size"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {US_ACCOUNT_PRESETS.map((preset) => {
+                    const active = tradeSizer.accountUsd === preset.value;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        data-testid={`profile-us-account-${preset.value}`}
+                        aria-pressed={active}
+                        data-active={active ? "true" : "false"}
+                        onClick={() =>
+                          writeTradeSizerPrefs({ accountUsd: preset.value }, false)
+                        }
+                        className="al-chip-btn px-3 py-1 font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* HK Account Size */}
+              <div className="min-w-0 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="al-eyebrow">HK Account Size</span>
+                  <span
+                    className="font-mono text-[11px] font-semibold tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {fmtCash(tradeSizer.accountHkd, "HK$")}
+                    {isCustomHkAccount ? " · Custom" : ""}
+                  </span>
+                </div>
+                <div
+                  role="group"
+                  aria-label="HK account size"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {HK_ACCOUNT_PRESETS.map((preset) => {
+                    const active = tradeSizer.accountHkd === preset.value;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        data-testid={`profile-hk-account-${preset.value}`}
+                        aria-pressed={active}
+                        data-active={active ? "true" : "false"}
+                        onClick={() =>
+                          writeTradeSizerPrefs({ accountHkd: preset.value }, false)
+                        }
+                        className="al-chip-btn px-3 py-1 font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Default Risk per Trade */}
+            <div className="min-w-0 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="al-eyebrow">Default Risk per Trade</span>
+                <span
+                  className="text-[11px]"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Updates Position Sizer &amp; Overnight Heat Budget together
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="Default risk per trade"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+              >
+                {RISK_PCT_OPTIONS.map((opt) => {
+                  const active = tradeSizer.riskPct === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      data-testid={`profile-risk-pct-${opt.value}`}
+                      aria-pressed={active}
+                      data-active={active ? "true" : "false"}
+                      onClick={() =>
+                        writeTradeSizerPrefs({ riskPct: opt.value }, true)
+                      }
+                      className="al-chip-btn px-3 py-1.5 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    >
+                      <span className="font-mono font-bold">{opt.label}</span>
+                      <span className="font-medium opacity-85">{opt.tag}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Live Risk & Sleep-Well Preview Line */}
+            <div
+              data-testid="profile-risk-preview"
+              className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 px-3.5 py-2.5 text-xs leading-5 tabular-nums text-[var(--al-on-surface-muted)]"
+            >
+              Max risk per trade:{" "}
+              <strong className="font-mono font-semibold text-[var(--al-on-surface)]">
+                {fmtCash(usMaxRisk, "$")} (US)
+              </strong>{" "}
+              ·{" "}
+              <strong className="font-mono font-semibold text-[var(--al-on-surface)]">
+                {fmtCash(hkMaxRisk, "HK$")} (HKEX)
+              </strong>{" "}
+              · 5% Sleep-Well cap ={" "}
+              <strong className="font-semibold text-[var(--al-on-surface)]">
+                {maxConcurrentTrades}{" "}
+                {maxConcurrentTrades === 1 ? "concurrent trade" : "concurrent trades"}
+              </strong>
+            </div>
+          </div>
+
+          {/* B. HKT Auto-Brief Routine Sync */}
+          <div className="min-w-0 space-y-3 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
+                  <Clock
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  HKT Auto-Brief Routine
+                </div>
+                <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                  Choose your preferred check-in windows synced directly with the Commute Brief
+                  on /.
+                </p>
+              </div>
+              <Pill variant="gray" className="shrink-0 normal-case tabular-nums">
+                {enabledRoutineCount}/3 active
+              </Pill>
+            </div>
+
+            <div className="grid min-w-0 max-w-full grid-cols-1 gap-2">
+              {COMMUTE_ROUTINE_PRESETS.map((preset) => {
+                const enabled = commuteRoutine[preset.key];
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    role="switch"
+                    aria-checked={enabled}
+                    data-testid={`profile-routine-${preset.key}`}
+                    data-active={enabled ? "true" : "false"}
+                    onClick={() => handleToggleRoutineWindow(preset.key)}
+                    className={cn(
+                      "flex w-full min-w-0 max-w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all duration-150",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      enabled
+                        ? "border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/25"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/55 hover:border-[var(--al-gold)]/40",
+                    )}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-semibold text-[var(--al-on-surface)] sm:text-sm">
+                        {preset.label}
+                      </div>
+                      <p
+                        className="text-xs leading-4"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {preset.description}
+                      </p>
+                    </div>
+
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-150",
+                        enabled
+                          ? "border-transparent bg-[var(--al-gold)]"
+                          : "border-[var(--al-outline)] bg-[var(--al-bar-track)]",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "inline-block size-3.5 rounded-full bg-white shadow-xs transition-transform duration-150",
+                          enabled ? "translate-x-4.5" : "translate-x-0.5",
+                        )}
+                      />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* C. Today's Commute Triage Progress Strip */}
+          <div
+            data-testid="profile-triage-progress"
+            className="flex min-w-0 max-w-full flex-col gap-3 pt-4 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
+                  <Check
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  Today&apos;s Commute Triage
+                </span>
+                <Pill
+                  variant={reviewedCount > 0 ? "gold" : "gray"}
+                  data-testid="profile-reviewed-count"
+                  className="normal-case tabular-nums"
+                >
+                  {reviewedCount} reviewed today
+                </Pill>
+              </div>
+              <p
+                className="min-w-0 break-words text-xs"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {reviewedCount > 0
+                  ? `Synced live with your HKT commute session: ${reviewedPreviewList}.`
+                  : "Checkmarks from 30s Read triage sync live here and reset daily in HKT."}
+              </p>
+            </div>
+
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                data-testid="profile-reset-reviewed-btn"
+                onClick={clearReviewed}
+                disabled={reviewedCount === 0}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  reviewedCount === 0
+                    ? "cursor-not-allowed opacity-45"
+                    : "cursor-pointer hover:border-[var(--al-gold)]/55",
+                )}
+              >
+                <RotateCcw className="size-3 shrink-0" aria-hidden />
+                Reset today&apos;s checkmarks
+              </button>
+              <Link
+                href="/"
+                className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                style={{ color: "var(--al-gold)" }}
+              >
+                Open Commute Brief →
+              </Link>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 4. Saved Watchlist Quick-Jump Strip */}
       <section aria-label="Saved watchlist quick jump" className="al-glass space-y-3.5 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">

@@ -665,14 +665,30 @@ export function SpendBoard() {
                 </div>
 
                 <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3.5">
-                  <div
-                    className="text-[11px] font-semibold uppercase tracking-wider"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    Local Zero-Cost Routing
+                  <div className="flex items-center justify-between gap-2">
+                    <div
+                      className="text-[11px] font-semibold uppercase tracking-wider"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Local Zero-Cost Routing
+                    </div>
+                    <span
+                      className="shrink-0 font-mono text-[10px] font-medium uppercase tracking-wider"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      by tokens
+                    </span>
                   </div>
-                  <div className="mt-1.5 font-mono text-lg font-bold tracking-tight tabular-nums text-[var(--al-on-surface)]">
-                    {formatTokenSharePct(localZeroCostTokenSharePct, localZeroCostTokens)}
+                  <div className="mt-1.5 flex flex-wrap items-baseline gap-x-1.5">
+                    <span className="font-mono text-lg font-bold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+                      {formatTokenSharePct(localZeroCostTokenSharePct, localZeroCostTokens)}
+                    </span>
+                    <span
+                      className="text-xs font-medium"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      of tokens at $0.00
+                    </span>
                   </div>
                   <div className="mt-1.5 space-y-1">
                     <div className="bar-track h-1.5">
@@ -725,7 +741,7 @@ export function SpendBoard() {
                       title={`${zeroCostRunCount.toLocaleString("en-US")} of ${recordedLines.length.toLocaleString("en-US")} recorded runs executed on zero-cost local models`}
                     >
                       <Sparkles className="size-3 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
-                      {localZeroCostPct}% zero-cost local
+                      {localZeroCostPct}% zero-cost local runs
                     </Pill>
                   ) : null}
                   <Pill variant="gray" className="normal-case tabular-nums">

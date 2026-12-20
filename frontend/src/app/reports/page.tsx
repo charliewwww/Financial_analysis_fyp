@@ -11,20 +11,569 @@ import {
   ShieldCheck,
   Sparkles,
   X,
+  Zap,
 } from "lucide-react";
 
-import { fetchReports } from "@/lib/api";
-import type { ReportSummary } from "@/types/api";
+import * as api from "@/lib/api";
+import type { MarketSectorCatalogItem } from "@/lib/api";
+import type { ReportSummary, Signal, SignalCard } from "@/types/api";
+import { stripCitationTags } from "@/lib/citations";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
+import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/StateMessage";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
-import { useMarket, MARKET_LABELS, type MarketId } from "@/lib/market-context";
+import {
+  useMarket,
+  MARKET_LABELS,
+  marketForTicker,
+  type MarketId,
+} from "@/lib/market-context";
 
 const PAGE_SIZE = 15;
 
+type ArchiveScope = "all" | MarketId;
 type ValidationFilter = "all" | "passed" | "warnings" | "failed";
+
+const SCOPE_OPTIONS: ReadonlyArray<{
+  key: ArchiveScope;
+  label: string;
+  testId: string;
+}> = [
+  { key: "all", label: "All", testId: "reports-scope-all" },
+  { key: "us", label: "US", testId: "reports-scope-us" },
+  { key: "hk", label: "HKEX", testId: "reports-scope-hk" },
+];
+
+const STANCE_DOT_COLOR: Record<Signal, string> = {
+  BULLISH: "var(--al-bullish)",
+  BEARISH: "var(--al-bearish)",
+  NEUTRAL: "var(--al-neutral)",
+};
+
+interface SectorTickerRule {
+  market: MarketId;
+  ids: readonly string[];
+  keywords: readonly string[];
+  tickers: readonly string[];
+}
+
+const SECTOR_TICKER_RULES: readonly SectorTickerRule[] = [
+  {
+    market: "us",
+    ids: ["ai_semiconductors", "us_semiconductors", "semiconductors", "ai_compute"],
+    keywords: ["semiconductor", "chip", "gpu", "foundry", "ai & semi"],
+    tickers: [
+      "NVDA",
+      "TSM",
+      "AVGO",
+      "AMD",
+      "ASML",
+      "SMCI",
+      "ARM",
+      "MU",
+      "QCOM",
+      "INTC",
+      "TXN",
+      "MRVL",
+      "CEG",
+    ],
+  },
+  {
+    market: "us",
+    ids: ["cloud_enterprise", "cloud_software", "software", "cloud"],
+    keywords: ["cloud", "software", "enterprise", "saas", "cybersecurity"],
+    tickers: [
+      "MSFT",
+      "ORCL",
+      "CRM",
+      "ADBE",
+      "AMZN",
+      "GOOGL",
+      "PLTR",
+      "CRWD",
+      "PANW",
+      "NET",
+      "IBM",
+      "SAP",
+      "TEAM",
+      "NOW",
+      "SNOW",
+      "DDOG",
+    ],
+  },
+  {
+    market: "us",
+    ids: ["us_technology", "technology"],
+    keywords: ["technology", "big tech"],
+    tickers: [
+      "AAPL",
+      "MSFT",
+      "NVDA",
+      "AVGO",
+      "ORCL",
+      "CRM",
+      "AMD",
+      "ADBE",
+      "CSCO",
+      "DELL",
+      "IBM",
+      "PLTR",
+      "CRWD",
+      "PANW",
+    ],
+  },
+  {
+    market: "us",
+    ids: ["us_health_care", "healthcare_biotech", "healthcare", "biotech", "pharma"],
+    keywords: ["health", "biotech", "pharma", "glp", "medical", "life science"],
+    tickers: [
+      "LLY",
+      "UNH",
+      "JNJ",
+      "MRK",
+      "ABBV",
+      "PFE",
+      "TMO",
+      "NVO",
+      "MRNA",
+      "BSX",
+      "HIMS",
+      "TEM",
+      "RXRX",
+    ],
+  },
+  {
+    market: "us",
+    ids: ["us_communication", "communication", "media"],
+    keywords: ["communication", "telecom", "media", "social", "streaming"],
+    tickers: ["META", "GOOGL", "GOOG", "NFLX", "DIS", "TMUS", "VZ", "T", "RDDT", "ASTS"],
+  },
+  {
+    market: "us",
+    ids: [
+      "us_consumer_discretionary",
+      "consumer_discretionary",
+      "ev_autonomy",
+      "consumer",
+    ],
+    keywords: ["consumer", "discretionary", "retail", "ev", "autonomy", "auto"],
+    tickers: ["AMZN", "TSLA", "HD", "MCD", "NKE", "LOW", "SBUX", "COST", "WMT"],
+  },
+  {
+    market: "us",
+    ids: ["us_financials", "financials", "banks"],
+    keywords: ["financial", "bank", "fintech", "insurance", "capital market"],
+    tickers: ["JPM", "BAC", "GS", "MS", "WFC", "BLK", "C", "V", "MA", "COIN", "CB"],
+  },
+  {
+    market: "us",
+    ids: ["us_energy", "energy", "utilities"],
+    keywords: ["energy", "oil", "gas", "nuclear", "power", "utilit"],
+    tickers: [
+      "XOM",
+      "CVX",
+      "COP",
+      "SLB",
+      "EOG",
+      "MPC",
+      "PSX",
+      "CEG",
+      "VST",
+      "NEE",
+      "CCJ",
+      "OKLO",
+      "SMR",
+    ],
+  },
+  {
+    market: "us",
+    ids: ["us_industrials", "industrials", "space_rockets", "aerospace"],
+    keywords: ["industrial", "space", "rocket", "aerospace", "defense"],
+    tickers: [
+      "RKLB",
+      "LMT",
+      "BA",
+      "NOC",
+      "GE",
+      "CAT",
+      "RTX",
+      "HON",
+      "UNP",
+      "DE",
+      "ASTS",
+      "GSAT",
+      "SPCE",
+    ],
+  },
+  {
+    market: "us",
+    ids: ["optical_communications", "optical"],
+    keywords: ["optical", "photonics", "fiber", "transceiver", "light comm"],
+    tickers: ["LITE", "COHR", "CIEN", "ANET", "KEYS", "VIAV"],
+  },
+  {
+    market: "hk",
+    ids: ["hk_tech", "hk_internet", "hstech"],
+    keywords: [
+      "internet",
+      "tech",
+      "hang seng tech",
+      "hstech",
+      "platform",
+      "gaming",
+      "semiconductor",
+    ],
+    tickers: [
+      "0700.HK",
+      "9988.HK",
+      "3690.HK",
+      "9618.HK",
+      "1810.HK",
+      "9999.HK",
+      "9888.HK",
+      "0981.HK",
+      "1211.HK",
+    ],
+  },
+  {
+    market: "hk",
+    ids: ["hk_financials", "hk_banks", "hk_insurance"],
+    keywords: ["financial", "bank", "insurance", "exchange", "hsce"],
+    tickers: [
+      "1299.HK",
+      "0005.HK",
+      "0388.HK",
+      "2318.HK",
+      "1398.HK",
+      "0939.HK",
+      "3988.HK",
+      "1288.HK",
+    ],
+  },
+  {
+    market: "hk",
+    ids: ["hk_consumer", "hk_ev", "hk_auto"],
+    keywords: ["consumer", "retail", "ev", "auto", "beverage", "sport"],
+    tickers: ["1211.HK", "2020.HK", "1876.HK", "0288.HK", "6862.HK", "1929.HK"],
+  },
+  {
+    market: "hk",
+    ids: ["hk_property", "hk_real_estate"],
+    keywords: ["property", "real estate", "reit", "developer"],
+    tickers: ["0016.HK", "0001.HK", "0688.HK", "0823.HK", "0012.HK"],
+  },
+  {
+    market: "hk",
+    ids: ["hk_energy", "hk_utilities", "hk_telecom"],
+    keywords: ["energy", "utilit", "telecom", "oil", "mobile"],
+    tickers: ["0883.HK", "0386.HK", "0857.HK", "0941.HK", "0002.HK", "0003.HK"],
+  },
+];
+
+interface TickerDeskCoverage {
+  ticker: string;
+  signal: Signal;
+  desks: number;
+  maxConviction: number | null;
+  avgConfidence: number | null;
+  deskCards: SignalCard[];
+  sectorContexts: string[];
+}
+
+interface ReportRowCoverage {
+  market: MarketId;
+  covered: TickerDeskCoverage[];
+  excerpt: {
+    ticker: string;
+    text: string;
+  } | null;
+}
+
+function normalizeSignal(raw: string | null | undefined): Signal {
+  const upper = (raw ?? "").trim().toUpperCase();
+  if (upper === "BULLISH" || upper === "BUY") return "BULLISH";
+  if (upper === "BEARISH" || upper === "SELL") return "BEARISH";
+  return "NEUTRAL";
+}
+
+function statedConviction(card: SignalCard): number | null {
+  if (
+    card.conviction_stated === false ||
+    typeof card.conviction !== "number" ||
+    !Number.isFinite(card.conviction)
+  ) {
+    return null;
+  }
+  return card.conviction;
+}
+
+function confidenceToPct(value: number | null | undefined): number | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  const normalized = value <= 1 ? value * 100 : value <= 10 ? value * 10 : value;
+  return Math.max(0, Math.min(Math.round(normalized), 100));
+}
+
+function compareCardPriority(a: SignalCard, b: SignalCard): number {
+  const convA = statedConviction(a) ?? -1;
+  const convB = statedConviction(b) ?? -1;
+  if (convA !== convB) return convB - convA;
+
+  const confA = confidenceToPct(a.confidence) ?? -1;
+  const confB = confidenceToPct(b.confidence) ?? -1;
+  if (confA !== confB) return confB - confA;
+
+  const tA = Date.parse(a.created_at);
+  const tB = Date.parse(b.created_at);
+  if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+    return tB - tA;
+  }
+  return b.id - a.id;
+}
+
+function inferReportMarket(report: ReportSummary): MarketId {
+  const id = (report.sector_id ?? "").trim().toLowerCase();
+  const name = (report.sector_name ?? "").trim().toLowerCase();
+  if (
+    id.startsWith("hk_") ||
+    id.startsWith("hk-") ||
+    id === "hstech" ||
+    id === "hsi" ||
+    /^hk(\b|_|-)/.test(name) ||
+    name.includes("hkex") ||
+    name.includes("hang seng") ||
+    name.includes("hong kong")
+  ) {
+    return "hk";
+  }
+  return "us";
+}
+
+function scopeDisplayLabel(scope: ArchiveScope): string {
+  if (scope === "all") return "All Markets";
+  if (scope === "hk") return "HKEX";
+  return MARKET_LABELS[scope].short;
+}
+
+function buildCoverageByTicker(
+  items: SignalCard[] | undefined,
+): {
+  coverageByTicker: Map<string, TickerDeskCoverage>;
+  cardsByTicker: Map<string, SignalCard[]>;
+} {
+  const cardsByTicker = new Map<string, SignalCard[]>();
+  for (const card of items ?? []) {
+    const sym = card.ticker?.trim().toUpperCase();
+    if (!sym) continue;
+    const bucket = cardsByTicker.get(sym);
+    if (bucket) bucket.push(card);
+    else cardsByTicker.set(sym, [card]);
+  }
+
+  const coverageByTicker = new Map<string, TickerDeskCoverage>();
+  for (const [ticker, cards] of cardsByTicker.entries()) {
+    const sorted = [...cards].sort((a, b) => {
+      const tA = Date.parse(a.created_at);
+      const tB = Date.parse(b.created_at);
+      if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+        return tB - tA;
+      }
+      return b.id - a.id;
+    });
+
+    const seenAgents = new Set<number>();
+    const deskCards: SignalCard[] = [];
+    for (const card of sorted) {
+      if (card.agent_id != null) {
+        if (seenAgents.has(card.agent_id)) continue;
+        seenAgents.add(card.agent_id);
+      }
+      deskCards.push(card);
+    }
+
+    let bullish = 0;
+    let neutral = 0;
+    let bearish = 0;
+    let maxConviction: number | null = null;
+    let confSum = 0;
+    let confCount = 0;
+    const sectorContexts = new Set<string>();
+
+    for (const card of deskCards) {
+      const sig = normalizeSignal(card.signal);
+      if (sig === "BULLISH") bullish += 1;
+      else if (sig === "BEARISH") bearish += 1;
+      else neutral += 1;
+
+      const conv = statedConviction(card);
+      if (conv != null && (maxConviction == null || conv > maxConviction)) {
+        maxConviction = conv;
+      }
+
+      const conf = confidenceToPct(card.confidence);
+      if (conf != null) {
+        confSum += conf;
+        confCount += 1;
+      }
+    }
+
+    for (const card of cards) {
+      const ctx = card.sector_context?.trim().toLowerCase();
+      if (ctx) sectorContexts.add(ctx);
+    }
+
+    const signal: Signal =
+      bullish > bearish && bullish >= neutral
+        ? "BULLISH"
+        : bearish > bullish && bearish >= neutral
+          ? "BEARISH"
+          : "NEUTRAL";
+
+    coverageByTicker.set(ticker, {
+      ticker,
+      signal,
+      desks: deskCards.length,
+      maxConviction,
+      avgConfidence: confCount > 0 ? Math.round(confSum / confCount) : null,
+      deskCards,
+      sectorContexts: [...sectorContexts],
+    });
+  }
+
+  return { coverageByTicker, cardsByTicker };
+}
+
+function resolveReportCoverage(
+  report: ReportSummary,
+  coverageByTicker: Map<string, TickerDeskCoverage>,
+  catalogByMarket: Record<MarketId, MarketSectorCatalogItem[]>,
+): ReportRowCoverage {
+  const reportMarket = inferReportMarket(report);
+  if (coverageByTicker.size === 0) {
+    return { market: reportMarket, covered: [], excerpt: null };
+  }
+
+  const sectorIdLower = (report.sector_id ?? "").trim().toLowerCase();
+  const sectorNameLower = (report.sector_name ?? "").trim().toLowerCase();
+  const sectorIdWords = sectorIdLower.replace(/[_-]+/g, " ");
+  const haystack = `${sectorIdWords} ${sectorNameLower}`.trim();
+
+  const candidateTickers: string[] = [];
+  const seen = new Set<string>();
+  const pushCandidate = (raw: string | null | undefined) => {
+    const sym = (raw ?? "").trim().toUpperCase();
+    if (!sym || seen.has(sym)) return;
+    seen.add(sym);
+    candidateTickers.push(sym);
+  };
+
+  // 1. Live sector catalog match (exact id, exact name, or clean name overlap)
+  const catalogItems = catalogByMarket[reportMarket] ?? [];
+  for (const item of catalogItems) {
+    const catId = item.id.trim().toLowerCase();
+    const catName = item.name.trim().toLowerCase();
+    const exactMatch = catId === sectorIdLower || catName === sectorNameLower;
+    const overlapMatch =
+      !exactMatch &&
+      catName.length >= 4 &&
+      (sectorNameLower.includes(catName) || catName.includes(sectorNameLower));
+    if (exactMatch || overlapMatch) {
+      for (const sym of item.constituents ?? []) {
+        pushCandidate(sym);
+      }
+    }
+  }
+
+  // 2. Curated sector ID match (exact)
+  for (const rule of SECTOR_TICKER_RULES) {
+    if (rule.market !== reportMarket) continue;
+    if (rule.ids.includes(sectorIdLower)) {
+      for (const sym of rule.tickers) pushCandidate(sym);
+    }
+  }
+
+  // 3. Curated keyword match across sector_id and sector_name
+  for (const rule of SECTOR_TICKER_RULES) {
+    if (rule.market !== reportMarket) continue;
+    if (rule.keywords.some((kw) => haystack.includes(kw))) {
+      for (const sym of rule.tickers) pushCandidate(sym);
+    }
+  }
+
+  // 4. Signal card sector_context or direct symbol mention match
+  for (const [ticker, cov] of coverageByTicker.entries()) {
+    if (marketForTicker(ticker) !== reportMarket) continue;
+    const lowerTicker = ticker.toLowerCase();
+    if (
+      (sectorNameLower.includes(lowerTicker) ||
+        sectorIdLower.includes(lowerTicker)) &&
+      lowerTicker.length >= 3
+    ) {
+      pushCandidate(ticker);
+      continue;
+    }
+    const ctxMatch = cov.sectorContexts.some((ctx) => {
+      if (
+        (sectorIdLower && ctx.includes(sectorIdLower)) ||
+        (sectorIdWords.length >= 4 && ctx.includes(sectorIdWords)) ||
+        (sectorNameLower.length >= 4 && ctx.includes(sectorNameLower))
+      ) {
+        return true;
+      }
+      return ctx.length >= 4 && haystack.includes(ctx);
+    });
+    if (ctxMatch) pushCandidate(ticker);
+  }
+
+  // Keep only covered tickers matching this report's market, ranked by desk depth & conviction
+  const ranked = candidateTickers
+    .map((ticker, discoveryIndex) => {
+      if (marketForTicker(ticker) !== reportMarket) return null;
+      const cov = coverageByTicker.get(ticker);
+      return cov ? { cov, discoveryIndex } : null;
+    })
+    .filter(
+      (
+        item,
+      ): item is { cov: TickerDeskCoverage; discoveryIndex: number } =>
+        item !== null,
+    )
+    .sort(
+      (a, b) =>
+        b.cov.desks - a.cov.desks ||
+        (b.cov.maxConviction ?? -1) - (a.cov.maxConviction ?? -1) ||
+        (b.cov.avgConfidence ?? -1) - (a.cov.avgConfidence ?? -1) ||
+        a.discoveryIndex - b.discoveryIndex,
+    )
+    .map(({ cov }) => cov);
+
+  const covered = ranked.slice(0, 3);
+
+  // Pick the highest-conviction covered card for the 1-line desk thesis excerpt
+  const excerptPool = (covered.length > 0 ? covered : ranked)
+    .flatMap((cov) => cov.deskCards)
+    .sort(compareCardPriority);
+
+  let excerpt: ReportRowCoverage["excerpt"] = null;
+  for (const card of excerptPool) {
+    const cleaned = stripCitationTags(card.one_line);
+    if (cleaned) {
+      excerpt = {
+        ticker: card.ticker.trim().toUpperCase(),
+        text: cleaned,
+      };
+      break;
+    }
+  }
+
+  return {
+    market: reportMarket,
+    covered,
+    excerpt,
+  };
+}
 
 function fmtDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -97,83 +646,324 @@ function ConfidenceMicroBar({ score }: { score: number | null }) {
   );
 }
 
-function ReportRow({ report }: { report: ReportSummary }) {
+function ArchiveScopeToggle({
+  activeScope,
+  onChange,
+}: {
+  activeScope: ArchiveScope;
+  onChange: (next: ArchiveScope) => void;
+}) {
   return (
-    <Link
-      href={`/reports/${report.id}`}
-      className="al-row-interactive group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl border px-4 py-3 sm:grid-cols-[minmax(0,1fr)_148px_124px_auto]"
+    <div
+      data-testid="reports-market-scope"
+      role="group"
+      aria-label="Filter reports by market scope"
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-0.5"
+    >
+      {SCOPE_OPTIONS.map((option) => {
+        const active = activeScope === option.key;
+        return (
+          <button
+            key={option.key}
+            type="button"
+            data-testid={option.testId}
+            aria-pressed={active}
+            data-active={active ? "true" : "false"}
+            onClick={() => onChange(option.key)}
+            className={
+              active
+                ? "cursor-pointer rounded-full border px-2.5 py-1 font-mono text-[11px] font-bold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                : "cursor-pointer rounded-full border border-transparent px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            }
+            style={
+              active
+                ? {
+                    color: "var(--al-gold)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                    background:
+                      "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))",
+                  }
+                : undefined
+            }
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ReportRow({
+  report,
+  coverage,
+  showMarketBadge,
+  reviewedTickers,
+  onOpenBrief,
+}: {
+  report: ReportSummary;
+  coverage: ReportRowCoverage;
+  showMarketBadge: boolean;
+  reviewedTickers: ReadonlySet<string>;
+  onOpenBrief: (ticker: string) => void;
+}) {
+  const { covered, excerpt, market: rowMarket } = coverage;
+
+  return (
+    <div
+      data-testid="report-archive-row"
+      data-report-id={report.id}
+      className="min-w-0 overflow-hidden rounded-xl border transition-colors duration-150 hover:border-[color-mix(in_srgb,var(--al-gold)_40%,var(--al-outline))]"
       style={{
         borderColor: "var(--al-outline)",
         background: "var(--al-surface-card)",
       }}
     >
-      <div className="min-w-0">
-        <div className="truncate text-sm font-semibold group-hover:text-[var(--al-gold)] transition-colors">
-          {report.sector_name}
+      <Link
+        href={`/reports/${report.id}`}
+        className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-[var(--al-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/55 sm:grid-cols-[minmax(0,1fr)_148px_124px_auto]"
+      >
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-sm font-semibold transition-colors group-hover:text-[var(--al-gold)]">
+              {report.sector_name}
+            </span>
+            {showMarketBadge ? (
+              <span className="shrink-0 rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                {rowMarket === "hk" ? "HKEX" : "US"}
+              </span>
+            ) : null}
+          </div>
+          <div
+            className="mt-0.5 text-xs"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {fmtDateTime(report.created_at)}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2 sm:hidden">
+            <ConfidenceMicroBar score={report.confidence_score} />
+            <Pill variant={validationVariant(report.validation_status)}>
+              {report.validation_status ?? "unvalidated"}
+            </Pill>
+            <span
+              className="tabular-nums text-xs"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {report.news_used} news
+            </span>
+          </div>
         </div>
-        <div
-          className="mt-0.5 text-xs"
-          style={{ color: "var(--al-on-surface-muted)" }}
-        >
-          {fmtDateTime(report.created_at)}
-        </div>
-        <div className="mt-2 flex flex-wrap items-center gap-2 sm:hidden">
+
+        <div className="hidden sm:flex sm:items-center">
           <ConfidenceMicroBar score={report.confidence_score} />
+        </div>
+
+        <div className="hidden sm:flex sm:items-center">
           <Pill variant={validationVariant(report.validation_status)}>
             {report.validation_status ?? "unvalidated"}
           </Pill>
-          <span
-            className="tabular-nums text-xs"
-            style={{ color: "var(--al-on-surface-muted)" }}
-          >
+        </div>
+
+        <div
+          className="flex items-center justify-end gap-2 text-xs"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
+          <span className="hidden tabular-nums sm:inline">
             {report.news_used} news
           </span>
+          <Pill variant="gray">{report.status}</Pill>
+          <ChevronRight
+            className="size-4 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)]"
+            aria-hidden
+          />
         </div>
-      </div>
+      </Link>
 
-      <div className="hidden sm:flex sm:items-center">
-        <ConfidenceMicroBar score={report.confidence_score} />
-      </div>
+      {covered.length > 0 ? (
+        <div
+          className="flex min-w-0 flex-col gap-2 border-t px-4 py-2.5 sm:flex-row sm:items-center sm:gap-3"
+          style={{
+            borderColor:
+              "color-mix(in srgb, var(--al-outline) 70%, transparent)",
+            background:
+              "color-mix(in srgb, var(--al-surface-elevated) 45%, transparent)",
+          }}
+        >
+          <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1.5">
+            {covered.map((item) => {
+              const reviewed = reviewedTickers.has(item.ticker);
+              const dotColor = STANCE_DOT_COLOR[item.signal];
+              return (
+                <button
+                  key={item.ticker}
+                  type="button"
+                  data-testid={`report-row-brief-${report.id}-${item.ticker}`}
+                  data-signal={item.signal}
+                  data-reviewed={reviewed ? "true" : "false"}
+                  onClick={() => onOpenBrief(item.ticker)}
+                  aria-label={`Open 30-second instant brief for ${item.ticker} (${item.signal} consensus${reviewed ? ", reviewed today" : ""})`}
+                  title={`Open 30s brief for ${item.ticker} · ${item.signal} (${item.desks} ${item.desks === 1 ? "desk" : "desks"})${reviewed ? " · Reviewed today" : ""}`}
+                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-0.5 text-[11px] transition-all duration-150 hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                >
+                  <span
+                    aria-hidden="true"
+                    data-stance-dot={item.signal}
+                    className="inline-block size-2 shrink-0 rounded-full"
+                    style={{
+                      background: dotColor,
+                      boxShadow: `0 0 0 2px color-mix(in srgb, ${dotColor} 20%, transparent)`,
+                    }}
+                  />
+                  <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                    {item.ticker}
+                  </span>
+                  {reviewed ? (
+                    <span
+                      data-testid={`report-row-reviewed-${report.id}-${item.ticker}`}
+                      aria-hidden="true"
+                      className="text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                    >
+                      ✓
+                    </span>
+                  ) : null}
+                  <span
+                    className="inline-flex items-center gap-0.5 font-mono text-[10px] font-semibold"
+                    style={{ color: "var(--al-gold)" }}
+                  >
+                    <Zap className="size-2.5 shrink-0" aria-hidden="true" />
+                    30s
+                  </span>
+                </button>
+              );
+            })}
+          </div>
 
-      <div className="hidden sm:flex sm:items-center">
-        <Pill variant={validationVariant(report.validation_status)}>
-          {report.validation_status ?? "unvalidated"}
-        </Pill>
-      </div>
-
-      <div
-        className="flex items-center justify-end gap-2 text-xs"
-        style={{ color: "var(--al-on-surface-muted)" }}
-      >
-        <span className="hidden tabular-nums sm:inline">
-          {report.news_used} news
-        </span>
-        <Pill variant="gray">{report.status}</Pill>
-        <ChevronRight
-          className="size-4 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)]"
-          aria-hidden
-        />
-      </div>
-    </Link>
+          {excerpt ? (
+            <p
+              data-testid={`report-row-excerpt-${report.id}`}
+              className="min-w-0 flex-1 truncate text-xs leading-5"
+              style={{ color: "var(--al-on-surface-muted)" }}
+              title={`${excerpt.ticker}: ${excerpt.text}`}
+            >
+              <span className="font-mono font-semibold text-[var(--al-on-surface)]">
+                {excerpt.ticker}:
+              </span>{" "}
+              {excerpt.text}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
 export default function ReportsPage() {
   const { market } = useMarket();
+  const [scopeOverride, setScopeOverride] = useState<{
+    baseMarket: MarketId;
+    scope: ArchiveScope;
+  } | null>(null);
+  const activeScope: ArchiveScope =
+    scopeOverride && scopeOverride.baseMarket === market
+      ? scopeOverride.scope
+      : market;
+
+  const currentScopeKey = `${market}:${activeScope}`;
   const [pagination, setPagination] = useState<{
-    market: MarketId;
+    scopeKey: string;
     page: number;
-  }>({ market, page: 1 });
+  }>({ scopeKey: currentScopeKey, page: 1 });
   const [validationFilter, setValidationFilter] =
     useState<ValidationFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [activeBriefTicker, setActiveBriefTicker] = useState<string | null>(
+    null,
+  );
+  const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
 
-  const page = pagination.market === market ? pagination.page : 1;
+  const page = pagination.scopeKey === currentScopeKey ? pagination.page : 1;
+  const queryMarket: MarketId | undefined =
+    activeScope === "all" ? undefined : activeScope;
 
   const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ["reports", { page, market }],
-    queryFn: () => fetchReports({ page, page_size: PAGE_SIZE, market }),
+    queryKey: ["reports", { page, market: queryMarket ?? "all" }],
+    queryFn: () =>
+      api.fetchReports({
+        page,
+        page_size: PAGE_SIZE,
+        market: queryMarket,
+      }),
   });
+
+  const canFetchSignals = typeof api.fetchSignals === "function";
+  const { data: liveSignals } = useQuery({
+    queryKey: ["reports", "live-signals"],
+    queryFn: () => api.fetchSignals({ page: 1, page_size: 100 }),
+    enabled: canFetchSignals,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const canFetchCatalog = typeof api.fetchMarketSectorCatalog === "function";
+  const { data: usCatalog } = useQuery({
+    queryKey: ["market-sector-catalog", "us"],
+    queryFn: () => api.fetchMarketSectorCatalog("us"),
+    enabled: canFetchCatalog && (activeScope === "us" || activeScope === "all"),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+
+  const { data: hkCatalog } = useQuery({
+    queryKey: ["market-sector-catalog", "hk"],
+    queryFn: () => api.fetchMarketSectorCatalog("hk"),
+    enabled: canFetchCatalog && (activeScope === "hk" || activeScope === "all"),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+
+  const canFetchAgents = typeof api.fetchAgents === "function";
+  const { data: agentsData } = useQuery({
+    queryKey: ["agents"],
+    queryFn: () => api.fetchAgents(),
+    enabled: canFetchAgents,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const { coverageByTicker, cardsByTicker } = useMemo(
+    () => buildCoverageByTicker(liveSignals?.items),
+    [liveSignals?.items],
+  );
+
+  const agentNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const agent of agentsData ?? []) {
+      if (agent.id != null && agent.name) {
+        map.set(agent.id, agent.name);
+      }
+    }
+    return map;
+  }, [agentsData]);
+
+  const catalogByMarket = useMemo<Record<MarketId, MarketSectorCatalogItem[]>>(
+    () => ({
+      us: usCatalog?.sectors ?? [],
+      hk: hkCatalog?.sectors ?? [],
+    }),
+    [usCatalog?.sectors, hkCatalog?.sectors],
+  );
+
+  const reportCoverageById = useMemo(() => {
+    const map = new Map<number, ReportRowCoverage>();
+    for (const report of data?.items ?? []) {
+      map.set(
+        report.id,
+        resolveReportCoverage(report, coverageByTicker, catalogByMarket),
+      );
+    }
+    return map;
+  }, [data?.items, coverageByTicker, catalogByMarket]);
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
 
@@ -224,17 +1014,36 @@ export default function ReportsPage() {
         return false;
       }
       if (!normalizedQuery) return true;
+      const coveredTickers =
+        reportCoverageById
+          .get(report.id)
+          ?.covered.map((item) => item.ticker) ?? [];
       const haystack = [
         report.sector_name,
         report.sector_id.replaceAll("_", " "),
         report.validation_status ?? "",
         report.status ?? "",
+        ...coveredTickers,
       ]
         .join(" ")
         .toLowerCase();
       return haystack.includes(normalizedQuery);
     });
-  }, [data, validationFilter, normalizedQuery]);
+  }, [data, validationFilter, normalizedQuery, reportCoverageById]);
+
+  const visibleTickerQueue = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const report of filteredItems) {
+      const meta = reportCoverageById.get(report.id);
+      for (const item of meta?.covered ?? []) {
+        if (seen.has(item.ticker)) continue;
+        seen.add(item.ticker);
+        out.push(item.ticker);
+      }
+    }
+    return out;
+  }, [filteredItems, reportCoverageById]);
 
   const filterChips: ReadonlyArray<{
     key: ValidationFilter;
@@ -247,11 +1056,26 @@ export default function ReportsPage() {
     { key: "failed", label: "Failed", count: health.failed },
   ];
 
-  const defaultTicker = market === "hk" ? "0700.HK" : "NVDA";
+  const defaultTicker =
+    (activeScope === "all" ? market : activeScope) === "hk"
+      ? "0700.HK"
+      : "NVDA";
 
-  function setPageForMarket(nextPage: number) {
-    setPagination({ market, page: nextPage });
+  function handleScopeChange(nextScope: ArchiveScope) {
+    setScopeOverride({ baseMarket: market, scope: nextScope });
+    setPagination({ scopeKey: `${market}:${nextScope}`, page: 1 });
   }
+
+  function setPageForScope(nextPage: number) {
+    setPagination({ scopeKey: currentScopeKey, page: nextPage });
+  }
+
+  function handleOpenBrief(ticker: string) {
+    const sym = ticker.trim().toUpperCase();
+    if (sym) setActiveBriefTicker(sym);
+  }
+
+  const activeScopeLabel = scopeDisplayLabel(activeScope);
 
   return (
     <div className="min-w-0 space-y-6">
@@ -270,8 +1094,8 @@ export default function ReportsPage() {
           </p>
         </div>
         <Pill variant="gold" className="shrink-0 self-start md:self-auto">
-          <FileText className="size-3.5" aria-hidden />{" "}
-          {MARKET_LABELS[market].short} · {data?.total ?? "—"} archived
+          <FileText className="size-3.5" aria-hidden /> {activeScopeLabel} ·{" "}
+          {data?.total ?? "—"} archived
         </Pill>
       </header>
 
@@ -305,7 +1129,9 @@ export default function ReportsPage() {
                 <div className="al-metric-chip-sub">
                   {totalPages > 1
                     ? `Showing ${data.items.length} on page ${page}`
-                    : `${MARKET_LABELS[market].short} pipeline runs`}
+                    : activeScope === "all"
+                      ? "US & HKEX pipeline runs"
+                      : `${activeScopeLabel} pipeline runs`}
                 </div>
               </div>
               <FileText
@@ -360,32 +1186,41 @@ export default function ReportsPage() {
             </div>
           </section>
 
-          {/* Archive Search & Quick Validation Filter Chips */}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="relative w-full min-w-0 sm:max-w-xs">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2"
-                style={{ color: "var(--al-on-surface-muted)" }}
-                aria-hidden
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search archived memos by sector..."
-                aria-label="Search archived memos by sector"
-                className="w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-2 pl-9 pr-8 text-xs text-[var(--al-on-surface)] outline-none transition-colors placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25 sm:text-sm"
-              />
-              {searchQuery ? (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery("")}
-                  aria-label="Clear archive search"
-                  className="absolute right-2 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                >
-                  <X className="size-3.5" aria-hidden />
-                </button>
-              ) : null}
+          {/* Archive Search, Market Scope Toggle & Quick Validation Filter Chips */}
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex min-w-0 flex-col gap-2.5 sm:flex-row sm:items-center">
+              <div className="relative w-full min-w-0 sm:max-w-xs">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                  aria-hidden
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search archived memos by sector..."
+                  aria-label="Search archived memos by sector"
+                  className="w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-2 pl-9 pr-8 text-xs text-[var(--al-on-surface)] outline-none transition-colors placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25 sm:text-sm"
+                />
+                {searchQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    aria-label="Clear archive search"
+                    className="absolute right-2 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  >
+                    <X className="size-3.5" aria-hidden />
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="flex shrink-0 items-center">
+                <ArchiveScopeToggle
+                  activeScope={activeScope}
+                  onChange={handleScopeChange}
+                />
+              </div>
             </div>
 
             <div
@@ -419,9 +1254,22 @@ export default function ReportsPage() {
 
           {/* Report List */}
           {filteredItems.length > 0 ? (
-            <section className="space-y-2">
+            <section className="space-y-2.5">
               {filteredItems.map((report) => (
-                <ReportRow key={report.id} report={report} />
+                <ReportRow
+                  key={report.id}
+                  report={report}
+                  coverage={
+                    reportCoverageById.get(report.id) ?? {
+                      market: inferReportMarket(report),
+                      covered: [],
+                      excerpt: null,
+                    }
+                  }
+                  showMarketBadge={activeScope === "all"}
+                  reviewedTickers={reviewedTickers}
+                  onOpenBrief={handleOpenBrief}
+                />
               ))}
             </section>
           ) : (
@@ -474,108 +1322,118 @@ export default function ReportsPage() {
           )}
         </div>
       ) : !isError ? (
-        <section
-          role="status"
-          aria-label="Empty report archive"
-          className="al-glass al-signal-glow-gold flex flex-col items-center gap-5 px-6 py-10 text-center sm:px-10 sm:py-12"
-        >
-          <div
-            className="flex size-12 items-center justify-center rounded-2xl border"
-            style={{
-              borderColor:
-                "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
-              background: "color-mix(in srgb, var(--al-gold) 12%, transparent)",
-            }}
-          >
-            <FileText
-              className="size-5"
-              style={{ color: "var(--al-gold)" }}
-              aria-hidden
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <ArchiveScopeToggle
+              activeScope={activeScope}
+              onChange={handleScopeChange}
             />
           </div>
 
-          <div className="max-w-md space-y-1.5">
-            <div className="al-eyebrow">
-              {MARKET_LABELS[market].short} Archive Ready
-            </div>
-            <h2 className="text-xl font-extrabold tracking-tight sm:text-2xl">
-              No reports yet
-            </h2>
-            <p
-              className="text-sm leading-relaxed"
-              style={{ color: "var(--al-on-surface-muted)" }}
-            >
-              Run an analysis from the Decision Desk; finished pipeline runs are
-              archived here automatically with full provenance.
-            </p>
-          </div>
-
-          <div
-            className="grid w-full max-w-xl grid-cols-1 gap-2.5 sm:grid-cols-3"
-            aria-label="What gets archived in each report"
+          <section
+            role="status"
+            aria-label="Empty report archive"
+            className="al-glass al-signal-glow-gold flex flex-col items-center gap-5 px-6 py-10 text-center sm:px-10 sm:py-12"
           >
             <div
-              className="flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold"
+              className="flex size-12 items-center justify-center rounded-2xl border"
               style={{
-                borderColor: "var(--al-outline)",
-                background: "var(--al-surface-card)",
-                color: "var(--al-on-surface)",
-              }}
-            >
-              <Gauge
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-gold)" }}
-                aria-hidden
-              />
-              <span>Confidence Score</span>
-            </div>
-            <div
-              className="flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold"
-              style={{
-                borderColor: "var(--al-outline)",
-                background: "var(--al-surface-card)",
-                color: "var(--al-on-surface)",
-              }}
-            >
-              <ShieldCheck
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-green-bold)" }}
-                aria-hidden
-              />
-              <span>Validation Status</span>
-            </div>
-            <div
-              className="flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold"
-              style={{
-                borderColor: "var(--al-outline)",
-                background: "var(--al-surface-card)",
-                color: "var(--al-on-surface)",
+                borderColor:
+                  "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
+                background:
+                  "color-mix(in srgb, var(--al-gold) 12%, transparent)",
               }}
             >
               <FileText
-                className="size-3.5 shrink-0"
+                className="size-5"
                 style={{ color: "var(--al-gold)" }}
                 aria-hidden
               />
-              <span>Evidence Count</span>
             </div>
-          </div>
 
-          <Link
-            href={`/tickers?ticker=${encodeURIComponent(defaultTicker)}`}
-            className="al-gold-gradient inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-          >
-            <Sparkles className="size-4 shrink-0" aria-hidden />
-            <span>Launch {defaultTicker} Analysis →</span>
-          </Link>
-        </section>
+            <div className="max-w-md space-y-1.5">
+              <div className="al-eyebrow">
+                {activeScopeLabel} Archive Ready
+              </div>
+              <h2 className="text-xl font-extrabold tracking-tight sm:text-2xl">
+                No reports yet
+              </h2>
+              <p
+                className="text-sm leading-relaxed"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Run an analysis from the Decision Desk; finished pipeline runs
+                are archived here automatically with full provenance.
+              </p>
+            </div>
+
+            <div
+              className="grid w-full max-w-xl grid-cols-1 gap-2.5 sm:grid-cols-3"
+              aria-label="What gets archived in each report"
+            >
+              <div
+                className="flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  background: "var(--al-surface-card)",
+                  color: "var(--al-on-surface)",
+                }}
+              >
+                <Gauge
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden
+                />
+                <span>Confidence Score</span>
+              </div>
+              <div
+                className="flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  background: "var(--al-surface-card)",
+                  color: "var(--al-on-surface)",
+                }}
+              >
+                <ShieldCheck
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-green-bold)" }}
+                  aria-hidden
+                />
+                <span>Validation Status</span>
+              </div>
+              <div
+                className="flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  background: "var(--al-surface-card)",
+                  color: "var(--al-on-surface)",
+                }}
+              >
+                <FileText
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden
+                />
+                <span>Evidence Count</span>
+              </div>
+            </div>
+
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(defaultTicker)}`}
+              className="al-gold-gradient inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              <Sparkles className="size-4 shrink-0" aria-hidden />
+              <span>Launch {defaultTicker} Analysis →</span>
+            </Link>
+          </section>
+        </div>
       ) : null}
 
       {totalPages > 1 ? (
         <div className="flex items-center justify-center gap-4 pt-2">
           <button
             type="button"
-            onClick={() => setPageForMarket(Math.max(1, page - 1))}
+            onClick={() => setPageForScope(Math.max(1, page - 1))}
             disabled={page === 1}
             className="text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
           >
@@ -586,7 +1444,7 @@ export default function ReportsPage() {
           </span>
           <button
             type="button"
-            onClick={() => setPageForMarket(Math.min(totalPages, page + 1))}
+            onClick={() => setPageForScope(Math.min(totalPages, page + 1))}
             disabled={page === totalPages}
             className="text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
           >
@@ -594,6 +1452,23 @@ export default function ReportsPage() {
           </button>
         </div>
       ) : null}
+
+      <InstantThesisPulseModal
+        ticker={activeBriefTicker}
+        cards={
+          activeBriefTicker
+            ? (cardsByTicker.get(activeBriefTicker) ?? [])
+            : []
+        }
+        agentNames={agentNameById.size > 0 ? agentNameById : undefined}
+        tickerQueue={visibleTickerQueue}
+        reviewedTickers={reviewedTickers}
+        onToggleReviewed={toggleReviewed}
+        onNavigateTicker={(next) =>
+          setActiveBriefTicker(next.trim().toUpperCase())
+        }
+        onClose={() => setActiveBriefTicker(null)}
+      />
     </div>
   );
 }

@@ -23,9 +23,33 @@ vi.mock("next/navigation", () => ({
   usePathname: () => mockedPathname,
 }));
 
-vi.mock("@/lib/api", () => ({
-  fetchReports: vi.fn(),
-}));
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    fetchAgents: vi.fn().mockResolvedValue([]),
+    fetchLocalLlmRuntime: vi.fn().mockResolvedValue({
+      reachable: false,
+      base_url: "http://127.0.0.1:11434/v1",
+      server_provider: "openrouter",
+      server_model: "google/gemma-4-31b-it",
+      llm_max_concurrency: 2,
+      deepseek_disabled: false,
+      models: [],
+    }),
+    fetchMarketSectorCatalog: vi.fn().mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      sectors: [],
+    }),
+    fetchReports: vi.fn(),
+    fetchSignals: vi.fn().mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    }),
+  };
+});
 
 function renderWithProviders(ui: React.ReactElement) {
   const qc = new QueryClient({
@@ -170,6 +194,100 @@ describe("SettingsPage (4-Desk Cost Estimator & Configuration Readiness Check)",
 
     // Zero outbound network calls during local verification (zero secret leaks)
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("renders live detected local Ollama models, 1-click populates Base URL + Model to $0.00 estimate, and links to observability/spend", async () => {
+    mockedPathname = "/settings";
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchLocalLlmRuntime).mockResolvedValue({
+      reachable: true,
+      base_url: "http://127.0.0.1:11434/v1",
+      server_provider: "ollama",
+      server_model: "qwen3.5:9b",
+      llm_max_concurrency: 2,
+      deepseek_disabled: true,
+      models: [
+        { name: "qwen3.5:9b", size_gb: 6.1, family: "qwen3" },
+        { name: "llama3.2:8b", size_gb: 4.7, family: "llama" },
+      ],
+    });
+
+    const { default: SettingsPage } = await import("@/app/settings/page");
+    renderWithProviders(<SettingsPage />);
+
+    const probeCard = screen.getByTestId("settings-local-ollama-probe");
+    const qwenChip = await within(probeCard).findByTestId("settings-ollama-model-qwen3.5:9b");
+
+    expect(probeCard).toHaveTextContent("Server: ollama · qwen3.5:9b");
+    expect(probeCard).toHaveTextContent("Concurrency: 2 slots");
+    expect(probeCard).toHaveTextContent("Ollama live · 2 local models");
+    expect(qwenChip).toHaveTextContent("qwen3.5:9b · 6.1 GB · $0.00");
+
+    // 1-click model chip populates Base URL + Model and flips estimator to $0.00
+    fireEvent.click(qwenChip);
+
+    const baseUrlInput = screen.getByPlaceholderText(
+      "https://openrouter.ai/api/v1",
+    ) as HTMLInputElement;
+    const modelInput = screen.getByPlaceholderText(
+      "e.g. google/gemini-2.5-flash",
+    ) as HTMLInputElement;
+
+    expect(baseUrlInput.value).toBe("http://127.0.0.1:11434/v1");
+    expect(modelInput.value).toBe("qwen3.5:9b");
+    expect(qwenChip).toHaveAttribute("data-active", "true");
+
+    const liveCost = screen.getByTestId("live-board-cost-estimate");
+    expect(liveCost).toHaveTextContent("$0.00");
+
+    // Queue Latency & Concurrency Note links back to /observability and /spend
+    const obsLink = within(probeCard).getByRole("link", { name: /inspect queue latency/i });
+    const spendLink = within(probeCard).getByRole("link", { name: /inspect spend/i });
+    expect(obsLink).toHaveAttribute("href", "/observability");
+    expect(spendLink).toHaveAttribute("href", "/spend");
+
+    // Refresh probe button triggers a fresh backend probe
+    const callsBeforeRefresh = vi.mocked(api.fetchLocalLlmRuntime).mock.calls.length;
+    fireEvent.click(within(probeCard).getByRole("button", { name: /refresh probe/i }));
+    expect(vi.mocked(api.fetchLocalLlmRuntime).mock.calls.length).toBeGreaterThan(
+      callsBeforeRefresh,
+    );
+  });
+
+  it("renders a calm offline state when local Ollama is unreachable and preserves qwen2.5:14b preset fallback", async () => {
+    mockedPathname = "/settings";
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchLocalLlmRuntime).mockResolvedValue({
+      reachable: false,
+      base_url: "http://127.0.0.1:11434/v1",
+      server_provider: "openrouter",
+      server_model: "google/gemma-4-31b-it",
+      llm_max_concurrency: 2,
+      deepseek_disabled: false,
+      models: [],
+    });
+
+    const { default: SettingsPage } = await import("@/app/settings/page");
+    renderWithProviders(<SettingsPage />);
+
+    const probeCard = screen.getByTestId("settings-local-ollama-probe");
+    expect(
+      await within(probeCard).findByText(
+        /local ollama not detected on this host — start ollama or choose a cloud preset below/i,
+      ),
+    ).toBeInTheDocument();
+    expect(probeCard).toHaveTextContent("Server: openrouter · google/gemma-4-31b-it");
+    expect(probeCard).toHaveTextContent("Concurrency: 2 slots");
+    expect(within(probeCard).queryByTestId("settings-ollama-model-qwen3.5:9b")).not.toBeInTheDocument();
+
+    const presetGroup = screen.getByRole("group", { name: /provider quick presets/i });
+    const ollamaBtn = within(presetGroup).getByRole("button", { name: /local ollama/i });
+    fireEvent.click(ollamaBtn);
+
+    const modelInput = screen.getByPlaceholderText(
+      "e.g. google/gemini-2.5-flash",
+    ) as HTMLInputElement;
+    expect(modelInput.value).toBe("qwen2.5:14b");
   });
 });
 

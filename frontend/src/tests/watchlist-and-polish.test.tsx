@@ -244,7 +244,7 @@ describe("SpendBoard (Cost-vs-Quality Frontier Metrics)", () => {
     expect(screen.getByText("80% avg evidence · 50% pass")).toBeInTheDocument();
 
     // Token share & cost efficiency pills
-    expect(screen.getByText("50% zero-cost local")).toBeInTheDocument();
+    expect(screen.getByText("50% zero-cost local runs")).toBeInTheDocument();
     expect(screen.getByText(/Avg \$0\.0030 \/ run/i)).toBeInTheDocument();
 
     // Cost-vs-Quality Frontier callout note for local Ollama matching cloud quality at $0.00
@@ -327,7 +327,9 @@ describe("SpendBoard (Cost-vs-Quality Frontier Metrics)", () => {
     expect(unitEconomics).toHaveTextContent("~$0.0060 / board");
     expect(unitEconomics).toHaveTextContent("$24k/yr terminal");
     expect(unitEconomics).toHaveTextContent("Local Zero-Cost Routing");
+    expect(unitEconomics).toHaveTextContent(/by tokens/i);
     expect(unitEconomics).toHaveTextContent("50.0%");
+    expect(unitEconomics).toHaveTextContent("of tokens at $0.00");
     expect(unitEconomics).toHaveTextContent("25,000 of 50,000 tokens at $0.00");
 
     const plansLink = within(unitEconomics).getByRole("link", { name: /plans & roi/i });
@@ -336,7 +338,7 @@ describe("SpendBoard (Cost-vs-Quality Frontier Metrics)", () => {
     expect(settingsLink).toHaveAttribute("href", "/settings");
 
     // qwen3.5:9b rolls into zero-cost local ($0.00 / Local), never Unpriced
-    expect(screen.getByText("50% zero-cost local")).toBeInTheDocument();
+    expect(screen.getByText("50% zero-cost local runs")).toBeInTheDocument();
     expect(screen.queryByText("Unpriced")).not.toBeInTheDocument();
     expect(screen.queryByText(/without a price entry/i)).not.toBeInTheDocument();
     expect(screen.getAllByText("$0.00").length).toBeGreaterThanOrEqual(1);

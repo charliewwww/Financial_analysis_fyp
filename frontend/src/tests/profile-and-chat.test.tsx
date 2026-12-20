@@ -13,6 +13,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
 import { MarketProvider } from "@/lib/market-context";
 import { LLM_CREDS_STORAGE_KEY } from "@/lib/llm-creds";
 import { THEME_STORAGE_KEY } from "@/lib/theme";
@@ -334,6 +335,190 @@ describe("ProfilePage (Researcher Profile & Workspace Hub)", () => {
     fireEvent.keyDown(editInput, { key: "Escape" });
     expect(screen.queryByLabelText("Display name")).not.toBeInTheDocument();
     expect(screen.getByText("Not set")).toBeInTheDocument();
+  });
+
+  it("syncs US/HK account sizes and risk preset to both trade-sizer and overnight heat budget with live preview", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMe).mockResolvedValue(makeProfile());
+    vi.mocked(api.fetchAuthConfig).mockResolvedValue({
+      google_configured: true,
+      dev_login_available: false,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: ProfilePage } = await import("@/app/profile/page");
+    renderWithProviders(<ProfilePage />);
+
+    const defaultsCard = await screen.findByTestId("profile-commuter-defaults");
+    expect(defaultsCard).toBeInTheDocument();
+
+    // Default live preview ($25k US, HK$250k HK, 1% risk -> $250 / HK$2,500 / 5 trades)
+    const preview = screen.getByTestId("profile-risk-preview");
+    expect(preview).toHaveTextContent(
+      "Max risk per trade: $250 (US) · HK$2,500 (HKEX) · 5% Sleep-Well cap = 5 concurrent trades",
+    );
+    expect(screen.getByTestId("profile-us-account-25000")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("profile-hk-account-250000")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("profile-risk-pct-1")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Click US $100k, HK$1M, and 2.0% Active risk preset
+    fireEvent.click(screen.getByTestId("profile-us-account-100000"));
+    fireEvent.click(screen.getByTestId("profile-hk-account-1000000"));
+    fireEvent.click(screen.getByTestId("profile-risk-pct-2"));
+
+    // Verify BOTH localStorage keys synced cleanly
+    const storedSizer = JSON.parse(
+      window.localStorage.getItem("marketpulse-trade-sizer") ?? "{}",
+    );
+    expect(storedSizer).toEqual({
+      accountUsd: 100_000,
+      accountHkd: 1_000_000,
+      riskPct: 2,
+    });
+    expect(
+      window.localStorage.getItem("mp_watchlist_risk_per_trade_pct_v1"),
+    ).toBe("2");
+
+    // Verify live max-risk preview updated
+    expect(preview).toHaveTextContent(
+      "Max risk per trade: $2,000 (US) · HK$20,000 (HKEX) · 5% Sleep-Well cap = 2 concurrent trades",
+    );
+    expect(screen.getByTestId("profile-us-account-100000")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("profile-hk-account-1000000")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("profile-risk-pct-2")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("toggles HKT Auto-Brief Routine pre_us_open and dispatches sync event", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMe).mockResolvedValue(makeProfile());
+    vi.mocked(api.fetchAuthConfig).mockResolvedValue({
+      google_configured: true,
+      dev_login_available: false,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const onRoutineEvent = vi.fn();
+    window.addEventListener("marketpulse-commute-routine-change", onRoutineEvent);
+
+    try {
+      const { default: ProfilePage } = await import("@/app/profile/page");
+      renderWithProviders(<ProfilePage />);
+
+      await screen.findByTestId("profile-commuter-defaults");
+
+      const postUsClose = screen.getByTestId("profile-routine-post_us_close");
+      const hkexLunch = screen.getByTestId("profile-routine-hkex_lunch");
+      const preUsOpen = screen.getByTestId("profile-routine-pre_us_open");
+
+      expect(postUsClose).toHaveAttribute("aria-checked", "true");
+      expect(hkexLunch).toHaveAttribute("aria-checked", "true");
+      expect(preUsOpen).toHaveAttribute("aria-checked", "false");
+
+      fireEvent.click(preUsOpen);
+
+      expect(preUsOpen).toHaveAttribute("aria-checked", "true");
+      const storedRoutine = JSON.parse(
+        window.localStorage.getItem("marketpulse-commute-routine") ?? "{}",
+      );
+      expect(storedRoutine).toEqual({
+        post_us_close: true,
+        hkex_lunch: true,
+        pre_us_open: true,
+      });
+      expect(onRoutineEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(
+        "marketpulse-commute-routine-change",
+        onRoutineEvent,
+      );
+    }
+  });
+
+  it("reads today's commute reviewed count from commute-review-store and resets cleanly", async () => {
+    const reviewedKey = getCommuteReviewedStorageKey();
+    window.localStorage.setItem(reviewedKey, JSON.stringify(["NVDA", "0700.HK"]));
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMe).mockResolvedValue(
+      makeProfile({ username: null }),
+    );
+    vi.mocked(api.fetchAuthConfig).mockResolvedValue({
+      google_configured: true,
+      dev_login_available: false,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: ProfilePage } = await import("@/app/profile/page");
+    renderWithProviders(<ProfilePage />);
+
+    await screen.findByTestId("profile-commuter-defaults");
+
+    // Unset username displays calm inline "Add display name" cue alongside "Not set"
+    expect(screen.getByText("Not set")).toBeInTheDocument();
+    expect(screen.getByText("Add display name")).toBeInTheDocument();
+
+    // Commute Brief link points to /
+    expect(
+      screen.getByRole("link", { name: /open commute brief/i }),
+    ).toHaveAttribute("href", "/");
+
+    // Today's reviewed count reflects commute-review-store
+    expect(screen.getByTestId("profile-reviewed-count")).toHaveTextContent(
+      "2 reviewed today",
+    );
+    const resetBtn = screen.getByTestId("profile-reset-reviewed-btn");
+    expect(resetBtn).not.toBeDisabled();
+
+    // Clicking reset clears today's reviewed tickers in store & UI
+    fireEvent.click(resetBtn);
+
+    expect(window.localStorage.getItem(reviewedKey)).toBeNull();
+    expect(screen.getByTestId("profile-reviewed-count")).toHaveTextContent(
+      "0 reviewed today",
+    );
+    expect(resetBtn).toBeDisabled();
   });
 });
 

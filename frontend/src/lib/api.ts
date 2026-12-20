@@ -753,6 +753,26 @@ export function fetchModelCatalog(): Promise<ModelCatalog> {
   return apiFetch("/system/models");
 }
 
+export interface LocalOllamaModel {
+  name: string;
+  size_gb: number | null;
+  family: string | null;
+}
+
+export interface LocalLlmRuntimeSnapshot {
+  reachable: boolean;
+  base_url: string;
+  server_provider: string;
+  server_model: string;
+  llm_max_concurrency: number;
+  deepseek_disabled: boolean;
+  models: LocalOllamaModel[];
+}
+
+export function fetchLocalLlmRuntime(): Promise<LocalLlmRuntimeSnapshot> {
+  return apiFetch<LocalLlmRuntimeSnapshot>("/llm/local-models");
+}
+
 // ── Admin (operator console) ──────────────────────────────────────────────────
 
 export interface AllowlistEntry {

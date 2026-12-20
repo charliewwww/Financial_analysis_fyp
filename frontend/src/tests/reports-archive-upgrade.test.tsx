@@ -1,0 +1,508 @@
+/**
+ * Unit tests for Track 25C (/reports Institutional Memo Library upgrade):
+ * - Local Archive Scope Toggle (`All / US / HKEX`): switches query `market`
+ *   parameter cleanly ("us" -> undefined -> "hk") and resets pagination to page 1.
+ * - Valid non-nested sibling covered-ticker stance pills (`report-row-brief-{id}-{ticker}`)
+ *   with directional stance dots (BULLISH / BEARISH / NEUTRAL), up to 3 per row,
+ *   plus 1-line desk thesis excerpt stripped of `[SOURCE: ...]` tags.
+ * - Clicking any covered-ticker pill opens `InstantThesisPulseModal` in-place,
+ *   pressing `R` marks reviewed via `commute-review-store` and displays `✓` live
+ *   on the archived memo row.
+ */
+
+import React from "react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { MarketProvider } from "@/lib/market-context";
+import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
+import type { MarketSectorCatalogResponse } from "@/lib/api";
+import type { ReportSummary, Signal, SignalCard } from "@/types/api";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/reports",
+}));
+
+vi.mock("next/link", () => ({
+  default: ({
+    href,
+    onClick,
+    children,
+    ...rest
+  }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => (
+    <a
+      href={href}
+      onClick={(event) => {
+        event.preventDefault();
+        onClick?.(event);
+      }}
+      {...rest}
+    >
+      {children}
+    </a>
+  ),
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchAgents: vi.fn(),
+  fetchMarketSectorCatalog: vi.fn(),
+  fetchReports: vi.fn(),
+  fetchSignalCard: vi.fn(),
+  fetchSignals: vi.fn(),
+}));
+
+function renderReportsPage(ui: React.ReactElement) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MarketProvider>{ui}</MarketProvider>
+    </QueryClientProvider>,
+  );
+}
+
+let nextCardId = 500;
+
+function makeSignalCard(
+  ticker: string,
+  agentId: number,
+  signal: Signal,
+  overrides: Partial<SignalCard> = {},
+): SignalCard {
+  const id = overrides.id ?? nextCardId++;
+  return {
+    id,
+    ticker,
+    run_id: `run-${ticker}-${agentId}`,
+    agent_id: agentId,
+    signal,
+    conviction: 4,
+    one_line: `${ticker} desk ${agentId} ${signal.toLowerCase()} call.`,
+    key_catalyst: `${ticker} quarterly beat catalyst.`,
+    key_risk: `${ticker} margin compression risk.`,
+    confidence: 0.85,
+    signal_type: "fundamental",
+    conviction_stated: true,
+    validation_score: "PASSED",
+    supply_chain_impact: [],
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    created_at: `2026-06-18T09:${String(id % 60).padStart(2, "0")}:00Z`,
+    status: "active",
+    ...overrides,
+  };
+}
+
+function makeReport(overrides: Partial<ReportSummary> = {}): ReportSummary {
+  return {
+    id: 101,
+    sector_id: "ai_semiconductors",
+    sector_name: "AI & Semiconductors",
+    created_at: "2026-06-18T08:00:00Z",
+    confidence_score: 9,
+    validation_status: "PASSED",
+    news_used: 14,
+    status: "active",
+    ...overrides,
+  };
+}
+
+const US_REPORTS: ReportSummary[] = [
+  makeReport({
+    id: 101,
+    sector_id: "ai_semiconductors",
+    sector_name: "AI & Semiconductors",
+    confidence_score: 9,
+    validation_status: "PASSED",
+  }),
+  makeReport({
+    id: 102,
+    sector_id: "cloud_software",
+    sector_name: "Cloud & Software",
+    confidence_score: 8,
+    validation_status: "PASSED",
+  }),
+];
+
+const HK_REPORTS: ReportSummary[] = [
+  makeReport({
+    id: 201,
+    sector_id: "hk_tech",
+    sector_name: "HK Internet & Hang Seng TECH",
+    confidence_score: 8,
+    validation_status: "PASSED",
+  }),
+];
+
+const ALL_REPORTS: ReportSummary[] = [...US_REPORTS, ...HK_REPORTS];
+
+const US_CATALOG: MarketSectorCatalogResponse = {
+  market: { id: "us", name: "United States", currency: "USD" },
+  sectors: [
+    {
+      id: "us_semiconductors",
+      name: "Semiconductors",
+      instrument: "SOXX",
+      instrument_name: "iShares Semiconductor ETF",
+      constituents: ["NVDA", "TSM", "AMD", "INTC"],
+    },
+    {
+      id: "us_technology",
+      name: "Technology",
+      instrument: "XLK",
+      instrument_name: "Technology Select Sector SPDR",
+      constituents: ["MSFT", "ORCL"],
+    },
+  ],
+};
+
+const HK_CATALOG: MarketSectorCatalogResponse = {
+  market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+  sectors: [
+    {
+      id: "hk_tech",
+      name: "Hang Seng TECH",
+      instrument: "^HSTECH",
+      instrument_name: "Hang Seng TECH Index",
+      constituents: ["0700.HK", "9988.HK"],
+    },
+  ],
+};
+
+const SEEDED_SIGNALS: SignalCard[] = [
+  // AI & Semiconductors (4 covered tickers -> top 3 shown: NVDA (3 desks, conv 5), TSM (2 desks, NEUTRAL), INTC (2 desks, BEARISH); AMD (1 desk) omitted from row pills)
+  makeSignalCard("NVDA", 1, "BULLISH", {
+    conviction: 5,
+    confidence: 0.92,
+    one_line:
+      "Blackwell rack shipments accelerate on CoWoS expansion [SOURCE: SEC 10-Q p.14].",
+  }),
+  makeSignalCard("NVDA", 2, "BULLISH", {
+    conviction: 4,
+    confidence: 0.86,
+    one_line: "Hyperscaler capex trajectory remains intact.",
+  }),
+  makeSignalCard("NVDA", 3, "BULLISH", {
+    conviction: 4,
+    confidence: 0.84,
+  }),
+  makeSignalCard("TSM", 1, "NEUTRAL", {
+    conviction: 3,
+    confidence: 0.8,
+    one_line: "2nm yield ramp steady while FX headwinds cap upside [SOURCE: Reuters].",
+  }),
+  makeSignalCard("TSM", 2, "NEUTRAL", { conviction: 3, confidence: 0.78 }),
+  makeSignalCard("INTC", 1, "BEARISH", {
+    conviction: 4,
+    confidence: 0.82,
+    one_line: "Foundry margin pressure lingers into H2.",
+  }),
+  makeSignalCard("INTC", 2, "BEARISH", { conviction: 3, confidence: 0.79 }),
+  makeSignalCard("AMD", 1, "BULLISH", { conviction: 3, confidence: 0.75 }),
+
+  // Cloud & Software
+  makeSignalCard("MSFT", 1, "BULLISH", {
+    conviction: 4,
+    confidence: 0.88,
+    one_line: "Azure AI workloads drive commercial bookings acceleration [SOURCE: Q3 10-Q].",
+  }),
+
+  // HK Internet
+  makeSignalCard("0700.HK", 1, "BULLISH", {
+    conviction: 5,
+    confidence: 0.89,
+    one_line: "WeChat ad load expansion lifts gross margin [SOURCE: HKEX Filing].",
+  }),
+  makeSignalCard("9988.HK", 1, "NEUTRAL", {
+    conviction: 3,
+    confidence: 0.76,
+    one_line: "Cloud margin recovery offsets competitive e-commerce spend.",
+  }),
+];
+
+beforeEach(async () => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  nextCardId = 500;
+
+  const api = await import("@/lib/api");
+  vi.mocked(api.fetchReports).mockImplementation(async (params) => {
+    if (params?.market === "us") {
+      return {
+        items: US_REPORTS,
+        total: 30, // 2 pages to verify page reset on scope change
+        page: params.page ?? 1,
+        page_size: params.page_size ?? 15,
+      };
+    }
+    if (params?.market === "hk") {
+      return {
+        items: HK_REPORTS,
+        total: HK_REPORTS.length,
+        page: params.page ?? 1,
+        page_size: params.page_size ?? 15,
+      };
+    }
+    return {
+      items: ALL_REPORTS,
+      total: ALL_REPORTS.length,
+      page: params?.page ?? 1,
+      page_size: params?.page_size ?? 15,
+    };
+  });
+
+  vi.mocked(api.fetchSignals).mockResolvedValue({
+    items: SEEDED_SIGNALS,
+    total: SEEDED_SIGNALS.length,
+    page: 1,
+    page_size: 100,
+  });
+
+  vi.mocked(api.fetchMarketSectorCatalog).mockImplementation(async (mkt) =>
+    mkt === "hk" ? HK_CATALOG : US_CATALOG,
+  );
+
+  vi.mocked(api.fetchAgents).mockResolvedValue([
+    {
+      id: 1,
+      name: "Supply Chain Analyst",
+      description: "Supply chain",
+      is_builtin: true,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: null,
+    },
+    {
+      id: 2,
+      name: "Value Analyst",
+      description: "Valuation",
+      is_builtin: true,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: null,
+    },
+  ]);
+
+  vi.mocked(api.fetchSignalCard).mockResolvedValue(SEEDED_SIGNALS[0]);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("ReportsPage Institutional Memo Library Upgrade", () => {
+  it("switches archive market scope (US -> All -> HKEX), passes exact market params, and resets page to 1", async () => {
+    const api = await import("@/lib/api");
+    const { default: ReportsPage } = await import("@/app/reports/page");
+    renderReportsPage(<ReportsPage />);
+
+    // Initialized from global market ("us")
+    const scopeGroup = await screen.findByTestId("reports-market-scope");
+    const allBtn = within(scopeGroup).getByTestId("reports-scope-all");
+    const usBtn = within(scopeGroup).getByTestId("reports-scope-us");
+    const hkBtn = within(scopeGroup).getByTestId("reports-scope-hk");
+
+    expect(usBtn).toHaveAttribute("aria-pressed", "true");
+    expect(allBtn).toHaveAttribute("aria-pressed", "false");
+    expect(hkBtn).toHaveAttribute("aria-pressed", "false");
+
+    expect(api.fetchReports).toHaveBeenCalledWith({
+      page: 1,
+      page_size: 15,
+      market: "us",
+    });
+
+    // Advance to page 2 in US scope
+    const nextPageBtn = screen.getByRole("button", { name: /next/i });
+    fireEvent.click(nextPageBtn);
+    await waitFor(() => {
+      expect(api.fetchReports).toHaveBeenCalledWith({
+        page: 2,
+        page_size: 15,
+        market: "us",
+      });
+    });
+    expect(await screen.findByText("Page 2 of 2")).toBeInTheDocument();
+
+    // Switch to All -> resets page to 1 and passes market: undefined
+    fireEvent.click(screen.getByTestId("reports-scope-all"));
+    await waitFor(() => {
+      expect(api.fetchReports).toHaveBeenCalledWith({
+        page: 1,
+        page_size: 15,
+        market: undefined,
+      });
+    });
+    expect(
+      await screen.findByRole("link", { name: /HK Internet & Hang Seng TECH/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("reports-scope-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.getByRole("link", { name: /AI & Semiconductors/i }),
+    ).toBeInTheDocument();
+
+    // Switch to HKEX -> passes market: "hk" and resets page to 1
+    fireEvent.click(screen.getByTestId("reports-scope-hk"));
+    await waitFor(() => {
+      expect(api.fetchReports).toHaveBeenCalledWith({
+        page: 1,
+        page_size: 15,
+        market: "hk",
+      });
+    });
+    expect(
+      await screen.findByRole("link", { name: /HK Internet & Hang Seng TECH/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("reports-scope-hk")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.queryByRole("link", { name: /AI & Semiconductors/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders valid non-nested sibling covered-ticker stance pills (up to 3) and cleaned 1-line desk thesis excerpts", async () => {
+    const { default: ReportsPage } = await import("@/app/reports/page");
+    renderReportsPage(<ReportsPage />);
+
+    // Wait for covered pills on report 101 (AI & Semiconductors)
+    const nvdaPill = await screen.findByTestId("report-row-brief-101-NVDA");
+    const tsmPill = screen.getByTestId("report-row-brief-101-TSM");
+    const intcPill = screen.getByTestId("report-row-brief-101-INTC");
+
+    // HTML validity: buttons must NEVER be nested inside an <a>
+    expect(nvdaPill.tagName).toBe("BUTTON");
+    expect(nvdaPill.closest("a")).toBeNull();
+    expect(tsmPill.closest("a")).toBeNull();
+    expect(intcPill.closest("a")).toBeNull();
+
+    const aiRow = nvdaPill.closest(
+      '[data-testid="report-archive-row"]',
+    ) as HTMLElement;
+    expect(aiRow).toBeTruthy();
+
+    const primaryLink = aiRow.querySelector(
+      'a[href="/reports/101"]',
+    ) as HTMLAnchorElement;
+    expect(primaryLink).toBeTruthy();
+    expect(primaryLink.querySelector("button")).toBeNull();
+
+    // Capped at top 3 covered tickers per report (AMD 4th ticker excluded)
+    expect(
+      within(aiRow).queryByTestId("report-row-brief-101-AMD"),
+    ).not.toBeInTheDocument();
+
+    // Directional stance markers: BULLISH / NEUTRAL / BEARISH
+    expect(nvdaPill).toHaveAttribute("data-signal", "BULLISH");
+    expect(tsmPill).toHaveAttribute("data-signal", "NEUTRAL");
+    expect(intcPill).toHaveAttribute("data-signal", "BEARISH");
+    expect(nvdaPill).toHaveTextContent("30s");
+
+    // 1-line desk thesis excerpt comes from highest-conviction card and strips [SOURCE: ...]
+    const excerpt101 = screen.getByTestId("report-row-excerpt-101");
+    expect(excerpt101).toHaveTextContent(
+      "NVDA: Blackwell rack shipments accelerate on CoWoS expansion.",
+    );
+    expect(excerpt101.textContent).not.toContain("[SOURCE:");
+
+    const excerpt102 = screen.getByTestId("report-row-excerpt-102");
+    expect(excerpt102).toHaveTextContent(
+      "MSFT: Azure AI workloads drive commercial bookings acceleration.",
+    );
+    expect(excerpt102.textContent).not.toContain("[SOURCE:");
+
+    // Switch to All scope and verify HK report isolates .HK tickers cleanly
+    fireEvent.click(screen.getByTestId("reports-scope-all"));
+    const tencentPill = await screen.findByTestId("report-row-brief-201-0700.HK");
+    expect(tencentPill.closest("a")).toBeNull();
+    expect(screen.getByTestId("report-row-excerpt-201")).toHaveTextContent(
+      "0700.HK: WeChat ad load expansion lifts gross margin.",
+    );
+  });
+
+  it("opens InstantThesisPulseModal in-place on pill click and syncs R review checkmark live via commute-review-store", async () => {
+    const { default: ReportsPage } = await import("@/app/reports/page");
+    renderReportsPage(<ReportsPage />);
+
+    const nvdaPill = await screen.findByTestId("report-row-brief-101-NVDA");
+    expect(nvdaPill).toHaveAttribute("data-reviewed", "false");
+    expect(
+      screen.queryByTestId("report-row-reviewed-101-NVDA"),
+    ).not.toBeInTheDocument();
+
+    // Clicking covered-ticker pill opens InstantThesisPulseModal in-place
+    fireEvent.click(nvdaPill);
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(drawer).toBeInTheDocument();
+    expect(
+      within(drawer).getByRole("heading", { name: "NVDA" }),
+    ).toBeInTheDocument();
+    expect(
+      within(within(drawer).getByTestId("instant-brief-synthesis")).getByText(
+        /Blackwell rack shipments accelerate on CoWoS expansion/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByTestId("instant-brief-stepper-position"),
+    ).toHaveTextContent(/^1 \//);
+
+    // Press R -> marks NVDA reviewed via commute-review-store and shows ✓ on the archive row
+    fireEvent.keyDown(document, { key: "r" });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("report-row-brief-101-NVDA"),
+      ).toHaveAttribute("data-reviewed", "true");
+    });
+    expect(
+      screen.getByTestId("report-row-reviewed-101-NVDA"),
+    ).toHaveTextContent("✓");
+
+    // Verify persistence in shared commute-review-store localStorage key
+    const storedRaw = window.localStorage.getItem(
+      getCommuteReviewedStorageKey(),
+    );
+    expect(storedRaw).toBeTruthy();
+    expect(JSON.parse(storedRaw as string)).toContain("NVDA");
+
+    // Blitz mode advanced to next unreviewed ticker (INTC: 2 desks, conv 4 > TSM: 2 desks, conv 3)
+    await waitFor(() => {
+      expect(
+        within(drawer).getByRole("heading", { name: "INTC" }),
+      ).toBeInTheDocument();
+    });
+
+    // Stepping back via ArrowLeft confirms NVDA is marked Reviewed
+    fireEvent.keyDown(document, { key: "ArrowLeft" });
+    await waitFor(() => {
+      expect(
+        within(drawer).getByRole("heading", { name: "NVDA" }),
+      ).toBeInTheDocument();
+    });
+    expect(
+      within(drawer).getByTestId("instant-brief-mark-reviewed"),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // Escape closes the drawer cleanly
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("instant-brief-drawer"),
+      ).not.toBeInTheDocument();
+    });
+  });
+});

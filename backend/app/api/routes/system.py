@@ -6,15 +6,19 @@ from __future__ import annotations
 
 import os
 
+import httpx
 from fastapi import APIRouter, Depends
 
-from app.core.auth import require_admin
+from app.core.auth import get_current_user, require_admin
 from app.core.config import settings
 from app.core.models_catalog import list_model_options
 from app.pipeline import runner as _runner  # noqa: F401 — sys.path patch
 
 # Operator/system info is admin-only — enforced server-side, not just in the UI.
 router = APIRouter(tags=["system"], dependencies=[Depends(require_admin)])
+
+# Authenticated (non-admin) LLM runtime & local Ollama auto-probe routes.
+llm_router = APIRouter(tags=["llm"], dependencies=[Depends(get_current_user)])
 
 
 def _chromadb_doc_count() -> int:
@@ -95,5 +99,113 @@ async def system_models() -> dict:
         "provider": settings.llm_provider,
         "default": settings.reasoning_model,
         "options": options,
+    }
+
+
+def _ollama_base_and_tags_url() -> tuple[str, str]:
+    """Resolve the configured Ollama OpenAI-compat base URL and its `/api/tags` URL."""
+    base_url = (
+        (os.environ.get("OLLAMA_BASE_URL") or "").strip()
+        or (getattr(settings, "ollama_base_url", None) or "").strip()
+        or "http://127.0.0.1:11434/v1"
+    )
+    root = base_url.rstrip("/")
+    if root.endswith("/v1"):
+        root = root[:-3].rstrip("/")
+    return base_url, f"{root}/api/tags"
+
+
+def _parse_llm_max_concurrency() -> int:
+    """Safely parse LLM_MAX_CONCURRENCY from the environment (default 2)."""
+    raw = os.environ.get("LLM_MAX_CONCURRENCY")
+    if raw is None or not raw.strip():
+        return 2
+    try:
+        parsed = int(raw.strip())
+        return parsed if parsed > 0 else 2
+    except ValueError:
+        return 2
+
+
+def _parse_ollama_models(payload: object) -> list[dict]:
+    """Normalise and sort Ollama `/api/tags` model entries."""
+    raw_models = payload.get("models", []) if isinstance(payload, dict) else []
+    if not isinstance(raw_models, list):
+        return []
+
+    models: list[dict] = []
+    for entry in raw_models:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or entry.get("model") or "").strip()
+        if not name:
+            continue
+        size_raw = entry.get("size")
+        size_bytes = (
+            size_raw
+            if isinstance(size_raw, (int, float))
+            and not isinstance(size_raw, bool)
+            and size_raw > 0
+            else 0
+        )
+        size_gb = round(size_bytes / (1024**3), 1) if size_bytes else None
+        details = entry.get("details")
+        family_raw = (
+            details.get("family")
+            if isinstance(details, dict) and details.get("family")
+            else entry.get("family")
+        )
+        family = str(family_raw).strip() if family_raw else None
+        models.append(
+            {
+                "name": name,
+                "size_gb": size_gb,
+                "family": family,
+            }
+        )
+
+    return sorted(models, key=lambda item: item["name"].lower())
+
+
+@llm_router.get(
+    "/llm/local-models",
+    summary="Probe local Ollama models and active LLM runtime snapshot",
+)
+async def llm_local_models() -> dict:
+    """Non-admin probe of the local Ollama daemon and active server LLM runtime.
+
+    Gracefully returns ``reachable: False`` with an empty ``models`` list when
+    Ollama is offline, slow, or unreachable (e.g., cloud/CI environments).
+    """
+    base_url, tags_url = _ollama_base_and_tags_url()
+    reachable = False
+    models: list[dict] = []
+
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            resp = await client.get(tags_url)
+            if resp.status_code == 200:
+                payload = resp.json()
+                reachable = True
+                models = _parse_ollama_models(payload)
+    except Exception:
+        reachable = False
+        models = []
+
+    llm_max_concurrency = _parse_llm_max_concurrency()
+    deepseek_disabled = os.environ.get("DISABLE_DEEPSEEK", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+    return {
+        "reachable": reachable,
+        "base_url": base_url,
+        "server_provider": settings.llm_provider,
+        "server_model": settings.reasoning_model,
+        "llm_max_concurrency": llm_max_concurrency,
+        "deepseek_disabled": deepseek_disabled,
+        "models": models,
     }
 

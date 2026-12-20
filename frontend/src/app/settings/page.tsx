@@ -1,6 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState, useSyncExternalStore } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Calculator,
@@ -10,15 +12,20 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Radio,
+  RefreshCw,
   Save,
   Server,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from "lucide-react";
 
 import { HubSubNav } from "@/components/HubSubNav";
 import { Pill } from "@/components/primitives";
+import * as api from "@/lib/api";
+import type { LocalLlmRuntimeSnapshot, LocalOllamaModel } from "@/lib/api";
 import { SYSTEM_SUB_NAV } from "@/lib/hub-nav";
 import {
   EMPTY_LLM_CREDS,
@@ -399,6 +406,15 @@ function evaluateConfiguration(creds: LlmCreds): ReadinessReport {
   };
 }
 
+function resolveLocalLlmProbe(): (() => Promise<LocalLlmRuntimeSnapshot>) | null {
+  try {
+    const fn = api.fetchLocalLlmRuntime;
+    return typeof fn === "function" ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
 const INPUT_CLASS =
   "w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-background/50 px-3.5 py-2.5 text-sm outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25";
 
@@ -420,6 +436,49 @@ export default function SettingsPage() {
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<ReadinessReport | null>(null);
 
+  const localLlmProbeFn = resolveLocalLlmProbe();
+  const canProbeLocalLlm = localLlmProbeFn !== null;
+  const localRuntimeQuery = useQuery<LocalLlmRuntimeSnapshot | null>({
+    queryKey: ["llm-local-models"],
+    queryFn: async () => {
+      const probe = resolveLocalLlmProbe();
+      if (!probe) return null;
+      try {
+        const snapshot = await probe();
+        return snapshot ?? null;
+      } catch {
+        return null;
+      }
+    },
+    enabled: canProbeLocalLlm,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const localRuntime = localRuntimeQuery.data ?? null;
+
+  const providerPresets = useMemo<readonly ProviderPreset[]>(() => {
+    const detectedModel =
+      localRuntime?.reachable && localRuntime.models.length > 0
+        ? (localRuntime.models.find((m) => m.name === localRuntime.server_model)?.name ??
+            localRuntime.models[0].name)
+        : null;
+    const detectedBaseUrl =
+      localRuntime?.reachable && localRuntime.base_url.trim()
+        ? localRuntime.base_url.trim()
+        : null;
+
+    if (!detectedModel) return PROVIDER_PRESETS;
+    return PROVIDER_PRESETS.map((preset) =>
+      preset.id === "ollama"
+        ? {
+            ...preset,
+            baseUrl: detectedBaseUrl ?? preset.baseUrl,
+            model: detectedModel,
+          }
+        : preset,
+    );
+  }, [localRuntime]);
+
   const creds = draft ?? savedCreds;
   const customActive = hasCustomConfig(savedCreds);
   const hasUnsavedChanges =
@@ -431,7 +490,7 @@ export default function SettingsPage() {
   const liveCostEstimate = useMemo(() => estimateBoardCost(creds), [creds]);
 
   const pendingKeyPreset =
-    PROVIDER_PRESETS.find(
+    providerPresets.find(
       (preset) =>
         preset.id === selectedPresetId &&
         preset.requiresApiKey &&
@@ -464,6 +523,18 @@ export default function SettingsPage() {
     setReadiness(null);
   }
 
+  function applyLocalOllamaModel(model: LocalOllamaModel) {
+    const targetBaseUrl = localRuntime?.base_url?.trim() || "http://127.0.0.1:11434/v1";
+    setDraft((prev) => ({
+      ...(prev ?? savedCreds),
+      baseUrl: targetBaseUrl,
+      model: model.name,
+    }));
+    setSelectedPresetId(null);
+    setSavedNotice(false);
+    setReadiness(null);
+  }
+
   function handleVerifyConfiguration() {
     setReadiness(evaluateConfiguration(creds));
   }
@@ -486,7 +557,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-2xl min-w-0 space-y-6">
+    <div className="mx-auto w-full max-w-2xl min-w-0 space-y-6 overflow-x-clip">
       <HubSubNav items={SYSTEM_SUB_NAV} ariaLabel="System navigation" />
 
       <header className="flex items-start gap-3">
@@ -584,6 +655,193 @@ export default function SettingsPage() {
         )}
       </section>
 
+      {/* Active Server Runtime & Local Ollama Probe */}
+      <section
+        data-testid="settings-local-ollama-probe"
+        aria-label="Active Server Runtime & Local Ollama Probe"
+        className="al-glass min-w-0 max-w-full space-y-3.5 overflow-hidden p-4 sm:p-5"
+        style={{
+          borderColor: localRuntime?.reachable
+            ? "color-mix(in srgb, var(--al-green-bold) 35%, var(--al-outline))"
+            : "var(--al-outline)",
+        }}
+      >
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Radio
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden
+            />
+            <span className="al-eyebrow">Active Server Runtime &amp; Local Ollama Probe</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void localRuntimeQuery.refetch()}
+            disabled={!canProbeLocalLlm || localRuntimeQuery.isFetching}
+            className="al-chip-btn shrink-0 rounded-xl px-2.5 py-1 text-xs"
+          >
+            <RefreshCw
+              className={`size-3 shrink-0 ${localRuntimeQuery.isFetching ? "animate-spin" : ""}`}
+              aria-hidden
+            />
+            Refresh probe
+          </button>
+        </div>
+
+        {localRuntime ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Pill variant="gold" className="max-w-full min-w-0 normal-case">
+              <span className="truncate">
+                Server: {localRuntime.server_provider} · {localRuntime.server_model}
+              </span>
+            </Pill>
+            <Pill variant="gray" className="normal-case tabular-nums">
+              Concurrency: {localRuntime.llm_max_concurrency}{" "}
+              {localRuntime.llm_max_concurrency === 1 ? "slot" : "slots"}
+            </Pill>
+            {localRuntime.reachable ? (
+              <Pill variant="green" className="normal-case tabular-nums">
+                <span
+                  className="inline-block size-2 shrink-0 rounded-full bg-emerald-500"
+                  aria-hidden
+                />
+                Ollama live · {localRuntime.models.length}{" "}
+                {localRuntime.models.length === 1 ? "local model" : "local models"}
+              </Pill>
+            ) : (
+              <Pill variant="gray" className="normal-case">
+                Ollama offline
+              </Pill>
+            )}
+            {localRuntime.deepseek_disabled ? (
+              <Pill variant="gray" className="normal-case">
+                DeepSeek disabled
+              </Pill>
+            ) : null}
+          </div>
+        ) : null}
+
+        {localRuntime?.reachable && localRuntime.models.length > 0 ? (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-foreground">
+                Detected local models
+              </span>
+              <span
+                className="text-[11px]"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Click a model to populate Base URL &amp; Model
+              </span>
+            </div>
+            <div
+              className="flex min-w-0 flex-wrap gap-2"
+              role="group"
+              aria-label="Detected local Ollama models"
+            >
+              {localRuntime.models.map((model) => {
+                const targetBaseUrl =
+                  localRuntime.base_url.trim() || "http://127.0.0.1:11434/v1";
+                const isSelected =
+                  creds.model.trim() === model.name &&
+                  creds.baseUrl.trim() === targetBaseUrl;
+                return (
+                  <button
+                    key={model.name}
+                    type="button"
+                    data-testid={`settings-ollama-model-${model.name}`}
+                    data-active={isSelected ? "true" : undefined}
+                    aria-pressed={isSelected}
+                    onClick={() => applyLocalOllamaModel(model)}
+                    className="al-chip-btn max-w-full min-w-0 flex-wrap whitespace-normal rounded-xl px-3 py-1.5 text-left"
+                  >
+                    <span className="break-all font-mono font-semibold">{model.name}</span>
+                    <span className="tabular-nums opacity-85">
+                      {" "}
+                      {model.size_gb != null
+                        ? `· ${model.size_gb.toFixed(1)} GB · $0.00`
+                        : "· $0.00"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : localRuntime?.reachable ? (
+          <p
+            className="break-words text-xs leading-relaxed"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Ollama is live at <span className="font-mono">{localRuntime.base_url}</span>,
+            but no local models are pulled yet — run{" "}
+            <span className="font-mono">ollama pull</span> or choose a cloud preset below.
+          </p>
+        ) : localRuntime ? (
+          <p
+            className="break-words text-xs leading-relaxed"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Local Ollama not detected on this host — start Ollama or choose a cloud preset
+            below.
+          </p>
+        ) : canProbeLocalLlm && localRuntimeQuery.isPending ? (
+          <p
+            className="text-xs leading-relaxed"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Probing active server runtime and local Ollama models…
+          </p>
+        ) : (
+          <p
+            className="break-words text-xs leading-relaxed"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Local Ollama not detected on this host — start Ollama or choose a cloud preset
+            below.
+          </p>
+        )}
+
+        {/* Queue Latency & Concurrency Note */}
+        <div
+          className="flex min-w-0 flex-col gap-2.5 border-t pt-3 sm:flex-row sm:items-center sm:justify-between"
+          style={{ borderColor: "var(--al-outline)" }}
+        >
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              <SlidersHorizontal
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              Queue Latency &amp; Concurrency
+            </div>
+            <p
+              className="break-words text-xs leading-relaxed"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {localRuntime
+                ? `4-analyst boards share ${localRuntime.llm_max_concurrency} concurrent LLM ${localRuntime.llm_max_concurrency === 1 ? "slot" : "slots"}. If queue wait rises during sweeps, tune LLM_MAX_CONCURRENCY or pick a faster model.`
+                : "4-analyst boards share the server's LLM concurrency slots. If queue wait rises during sweeps, tune LLM_MAX_CONCURRENCY or pick a faster model."}
+            </p>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:shrink-0">
+            <Link
+              href="/observability"
+              className="al-chip-btn max-w-full whitespace-normal text-left no-underline"
+            >
+              Inspect Queue Latency →
+            </Link>
+            <Link
+              href="/spend"
+              className="al-chip-btn max-w-full whitespace-normal text-left no-underline"
+            >
+              Inspect Spend →
+            </Link>
+          </div>
+        </div>
+      </section>
+
       {/* Provider & Model Command Form */}
       <section className="al-glass p-4 sm:p-6">
         <div
@@ -616,7 +874,7 @@ export default function SettingsPage() {
             role="group"
             aria-label="Provider quick presets"
           >
-            {PROVIDER_PRESETS.map((preset) => {
+            {providerPresets.map((preset) => {
               const isActive = preset.clearsAll
                 ? !hasCustomConfig(creds)
                 : creds.baseUrl.trim() === preset.baseUrl &&
