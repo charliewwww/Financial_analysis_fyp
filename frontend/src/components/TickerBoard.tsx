@@ -2085,6 +2085,7 @@ function BoardControlPanel({
   defaultModelLabel,
   selectedModel,
   onSelectModel,
+  isAdmin = false,
   newsCount,
   totalDocs,
   enabledCount,
@@ -2095,12 +2096,15 @@ function BoardControlPanel({
   defaultModelLabel: string | null;
   selectedModel: string;
   onSelectModel: (model: string) => void;
+  isAdmin?: boolean;
   newsCount: number | null;
   totalDocs: number | null;
   enabledCount: number;
   totalAgents: number;
   agentsLoading?: boolean;
 }) {
+  const showLiveVectorStats = isAdmin && newsCount != null;
+
   return (
     <div className="grid gap-4 rounded-xl border border-border bg-background/70 p-3 md:grid-cols-3">
       <div className="space-y-2 rounded-xl border-2 p-2" style={{ borderColor: "var(--al-gold)", background: "color-mix(in srgb, var(--al-gold) 6%, transparent)" }}>
@@ -2127,20 +2131,36 @@ function BoardControlPanel({
         </p>
       </div>
 
-      <div className="space-y-2">
-        <div className="flex items-center gap-1.5 al-eyebrow">
-          <Database className="size-3.5" aria-hidden /> Vector store
-        </div>
-        <div className="rounded-lg border border-border p-2.5">
-          <div className="text-2xl font-semibold tabular-nums">
-            {newsCount == null ? "—" : newsCount.toLocaleString()}
+      {showLiveVectorStats ? (
+        <div className="min-w-0 space-y-2">
+          <div className="flex items-center gap-1.5 al-eyebrow">
+            <Database className="size-3.5 shrink-0" aria-hidden /> Vector store
           </div>
-          <div className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
-            news articles indexed
-            {totalDocs != null ? ` · ${totalDocs.toLocaleString()} total docs` : ""}
+          <div className="rounded-lg border border-border p-2.5">
+            <div className="text-2xl font-semibold tabular-nums">
+              {newsCount.toLocaleString()}
+            </div>
+            <div className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+              news articles indexed
+              {totalDocs != null ? ` · ${totalDocs.toLocaleString()} total docs` : ""}
+            </div>
           </div>
         </div>
-      </div>
+      ) : (
+        <div className="min-w-0 space-y-2" data-testid="ticker-retrieval-engine-card">
+          <div className="flex items-center gap-1.5 al-eyebrow">
+            <Database className="size-3.5 shrink-0" aria-hidden /> Retrieval Engine
+          </div>
+          <div className="rounded-lg border border-border p-2.5">
+            <div className="text-base font-semibold leading-snug tracking-tight text-foreground">
+              Hybrid BM25 + PageIndex
+            </div>
+            <div className="mt-0.5 text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+              Grounded filings &amp; live news
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="space-y-2">
         <div className="flex items-center gap-1.5 al-eyebrow">
@@ -2886,6 +2906,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
             defaultModelLabel={modelCatalog.data?.default ?? null}
             selectedModel={selectedModel}
             onSelectModel={setSelectedModel}
+            isAdmin={isAdmin}
             newsCount={vectorStats.data?.news_articles ?? null}
             totalDocs={vectorStats.data?.total_docs ?? null}
             enabledCount={agentItems.filter((agent) => !disabledAgentIds.has(agent.id)).length}

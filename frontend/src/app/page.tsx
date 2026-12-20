@@ -56,6 +56,7 @@ const TICKER_DISPLAY_NAMES: Record<string, string> = {
   GOOG: "Alphabet",
   META: "Meta",
   AVGO: "Broadcom",
+  ASML: "ASML",
   NFLX: "Netflix",
   JPM: "JPMorgan Chase",
   "0700.HK": "Tencent 騰訊",
@@ -66,17 +67,32 @@ const TICKER_DISPLAY_NAMES: Record<string, string> = {
   "9618.HK": "JD.com 京東",
   "1810.HK": "Xiaomi 小米",
   "1398.HK": "ICBC 工商銀行",
-  "0388.HK": "HKEX 香港交易所",
-  "0941.HK": "China Mobile 中國移動",
+  "0388.HK": "HKEX 港交所",
+  "0941.HK": "China Mobile 中移動",
   "9999.HK": "NetEase 網易",
   "2318.HK": "Ping An 中國平安",
   "1211.HK": "BYD 比亞迪",
   "0981.HK": "SMIC 中芯國際",
   "9888.HK": "Baidu 百度",
+  "2020.HK": "ANTA 安踏",
+  "0883.HK": "CNOOC 中海油",
+  "0939.HK": "CCB 建設銀行",
+  "3988.HK": "Bank of China 中國銀行",
+  "0016.HK": "SHK Properties 新鴻基地產",
+  "0001.HK": "CK Hutchison 長和",
 };
 
 function displayNameForTicker(ticker: string): string | null {
-  return TICKER_DISPLAY_NAMES[ticker.trim().toUpperCase()] ?? null;
+  const upper = ticker.trim().toUpperCase();
+  if (TICKER_DISPLAY_NAMES[upper]) {
+    return TICKER_DISPLAY_NAMES[upper];
+  }
+  const hkMatch = upper.match(/^(\d{1,4})\.HK$/);
+  if (hkMatch) {
+    const padded = `${hkMatch[1].padStart(4, "0")}.HK`;
+    return TICKER_DISPLAY_NAMES[padded] ?? null;
+  }
+  return null;
 }
 
 /**
@@ -362,8 +378,9 @@ function InsightPulseCard({
 
   return (
     <article
+      data-testid={`pulse-card-${summary.ticker}`}
       className={cn(
-        "flex min-w-0 flex-col justify-between rounded-2xl border p-4 transition-all duration-150",
+        "flex h-full min-w-0 flex-col justify-between rounded-2xl border p-4 transition-all duration-150",
         previewing
           ? "border-[var(--al-gold)] bg-[var(--al-surface-elevated)] ring-1 ring-[var(--al-gold)]/35 shadow-[var(--al-shadow-premium)]"
           : "border-[var(--al-outline)] bg-[var(--al-surface-card)] hover:border-[var(--al-gold)]/50 hover:shadow-[var(--al-shadow-premium)]",
@@ -374,9 +391,9 @@ function InsightPulseCard({
         onClick={onTogglePreview}
         aria-pressed={previewing}
         aria-label={`Preview ${summary.ticker} insight`}
-        className="w-full min-w-0 flex-1 cursor-pointer rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+        className="flex w-full min-w-0 flex-1 cursor-pointer flex-col items-stretch justify-start rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
       >
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex w-full items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="truncate font-mono text-base font-extrabold leading-tight tracking-tight text-[var(--al-on-surface)]">
               {summary.ticker}
@@ -398,7 +415,7 @@ function InsightPulseCard({
           </Pill>
         </div>
 
-        <div className="mt-3 space-y-1.5">
+        <div className="mt-3 w-full space-y-1.5">
           <VoteSplitBar
             bullish={summary.bullish}
             neutral={summary.neutral}
@@ -414,7 +431,11 @@ function InsightPulseCard({
           </div>
         </div>
 
-        <p className="mt-2.5 line-clamp-2 text-xs leading-5 text-[var(--al-on-surface-muted)]">
+        <p
+          data-testid={`pulse-thesis-${summary.ticker}`}
+          title={summary.thesisPreview || undefined}
+          className="mt-2.5 w-full line-clamp-2 max-h-[2.5rem] overflow-hidden text-xs leading-5 text-[var(--al-on-surface-muted)] sm:min-h-[2.5rem]"
+        >
           {summary.thesisPreview || "4-analyst consensus read ready to inspect."}
         </p>
       </button>
@@ -922,7 +943,7 @@ export default function HomePage() {
             ))}
           </div>
         ) : visiblePulseSummaries.length > 0 ? (
-          <div className="grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid min-w-0 grid-cols-1 items-stretch gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
             {visiblePulseSummaries.map((summary) => (
               <InsightPulseCard
                 key={summary.ticker}

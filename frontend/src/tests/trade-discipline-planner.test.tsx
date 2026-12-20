@@ -569,6 +569,88 @@ describe("TradeDisciplinePlanner", () => {
       "HKEX Board Lot",
     );
   });
+
+  it("offers 1-click mathematically verified HKEX min-lot recovery chips on 0700.HK near-miss (HK$2,543 > HK$2,500) and each clears the warning", () => {
+    const nearMissProps: Partial<TradeDisciplinePlannerProps> = {
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520.43,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+      rsi14: 58,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 90,
+    };
+
+    // 1. Pullback recovery: hkex-recover-sma20
+    renderPlanner(nearMissProps);
+    const warning1 = screen.getByTestId("trade-planner-hkex-min-lot-warning");
+    expect(warning1).toHaveTextContent("1-lot minimum (100 sh) risks HK$2,543");
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent("0 sh (0 lots) · 0.0%");
+
+    const smaBtn = within(warning1).getByTestId("hkex-recover-sma20");
+    const risk2Btn = within(warning1).getByTestId("hkex-recover-risk2");
+    const capitalBtn = within(warning1).getByTestId("hkex-recover-capital");
+    expect(smaBtn).toHaveTextContent("Use 20d SMA (1 lot)");
+    expect(risk2Btn).toHaveTextContent("Use 2.0% Risk (1 lot)");
+    expect(capitalBtn).toHaveTextContent("Switch to HK$500k (1 lot)");
+
+    fireEvent.click(smaBtn);
+    expect(
+      screen.queryByTestId("trade-planner-hkex-min-lot-warning"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent("HK$510.00");
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent("100 sh (1 lot)");
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent("Selected anchor (20d SMA)");
+
+    // 2. Risk-step recovery: hkex-recover-risk2 (persists riskPct = 2)
+    cleanup();
+    window.localStorage.clear();
+    renderPlanner(nearMissProps);
+    const warning2 = screen.getByTestId("trade-planner-hkex-min-lot-warning");
+    fireEvent.click(within(warning2).getByTestId("hkex-recover-risk2"));
+    expect(
+      screen.queryByTestId("trade-planner-hkex-min-lot-warning"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent("HK$520.43");
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent("100 sh (1 lot)");
+    const storedAfterRisk = JSON.parse(
+      window.localStorage.getItem("marketpulse-trade-sizer") ?? "{}",
+    ) as { riskPct?: number };
+    expect(storedAfterRisk.riskPct).toBe(2);
+
+    // 3. Capital-tier recovery: hkex-recover-capital (persists accountHkd = 500_000)
+    cleanup();
+    window.localStorage.clear();
+    renderPlanner(nearMissProps);
+    const warning3 = screen.getByTestId("trade-planner-hkex-min-lot-warning");
+    fireEvent.click(within(warning3).getByTestId("hkex-recover-capital"));
+    expect(
+      screen.queryByTestId("trade-planner-hkex-min-lot-warning"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent("HK$520.43");
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent("100 sh (1 lot)");
+    const storedAfterCap = JSON.parse(
+      window.localStorage.getItem("marketpulse-trade-sizer") ?? "{}",
+    ) as { accountHkd?: number };
+    expect(storedAfterCap.accountHkd).toBe(500_000);
+
+    // 4. Mathematical filter: on HK$100k, neither 20d SMA nor 2.0% Risk yields >= 1 lot,
+    //    and capital recovery skips HK$250k directly to HK$500k
+    cleanup();
+    window.localStorage.clear();
+    renderPlanner(nearMissProps);
+    const presetGroup = screen.getByRole("group", { name: /account size presets/i });
+    fireEvent.click(within(presetGroup).getByRole("button", { name: "HK$100k" }));
+    const warning100k = screen.getByTestId("trade-planner-hkex-min-lot-warning");
+    expect(within(warning100k).queryByTestId("hkex-recover-sma20")).not.toBeInTheDocument();
+    expect(within(warning100k).queryByTestId("hkex-recover-risk2")).not.toBeInTheDocument();
+    expect(within(warning100k).getByTestId("hkex-recover-capital")).toHaveTextContent(
+      "Switch to HK$500k (1 lot)",
+    );
+  });
 });
 
 // ── TickerBoard HKEX Decision Desk Context, Bilingual Name & Inline Refresh ──
@@ -720,5 +802,111 @@ describe("TickerBoard HKEX decision desk context, bilingual name & inline refres
     await waitFor(() => {
       expect(api.triggerBoardRun).toHaveBeenCalledWith({ ticker: "0700.HK" });
     });
+  });
+
+  it("renders Retrieval Engine (Hybrid BM25 + PageIndex) for non-admin users instead of a bare dash, and preserves live Vector store counts for admins", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchAgents).mockResolvedValue(CORE_AGENTS);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [STALE_TENCENT_CARD],
+      total: 1,
+      page: 1,
+      page_size: 50,
+    });
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(STALE_TENCENT_CARD);
+    vi.mocked(api.fetchRuns).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 8,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchMarkets).mockResolvedValue([]);
+    vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+      market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+      sectors: [],
+    });
+
+    // Non-admin user: no vectorDbStats query -> crisp Retrieval Engine card, zero bare "—"
+    vi.mocked(api.fetchMe).mockResolvedValue({
+      id: 2,
+      email: "reader@desk.io",
+      username: "DeskReader",
+      saved_sectors: [],
+      preferences: {},
+      role: "user",
+      status: "active",
+      picture: null,
+      last_login_at: null,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    });
+
+    const { TickerBoard } = await import("@/components/TickerBoard");
+    renderBoard(<TickerBoard initialTicker="0700.HK" />);
+
+    const retrievalCard = await screen.findByTestId("ticker-retrieval-engine-card");
+    expect(retrievalCard).toHaveTextContent("Retrieval Engine");
+    expect(retrievalCard).toHaveTextContent("Hybrid BM25 + PageIndex");
+    expect(retrievalCard).toHaveTextContent("Grounded filings & live news");
+    expect(retrievalCard).not.toHaveTextContent("—");
+    expect(api.fetchVectorDbStats).not.toHaveBeenCalled();
+
+    // Admin user with real vectorDbStats: preserves live indexed count in Vector store
+    cleanup();
+    vi.clearAllMocks();
+    vi.mocked(api.fetchAgents).mockResolvedValue(CORE_AGENTS);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [STALE_TENCENT_CARD],
+      total: 1,
+      page: 1,
+      page_size: 50,
+    });
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(STALE_TENCENT_CARD);
+    vi.mocked(api.fetchRuns).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 8,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchMarkets).mockResolvedValue([]);
+    vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+      market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+      sectors: [],
+    });
+    vi.mocked(api.fetchMe).mockResolvedValue({
+      id: 1,
+      email: "admin@desk.io",
+      username: "DeskAdmin",
+      saved_sectors: [],
+      preferences: {},
+      role: "admin",
+      status: "active",
+      picture: null,
+      last_login_at: null,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    });
+    vi.mocked(api.fetchModelCatalog).mockResolvedValue({
+      provider: "openai",
+      default: "gpt-5",
+      options: [],
+    });
+    vi.mocked(api.fetchVectorDbStats).mockResolvedValue({
+      total_docs: 3480,
+      news_articles: 1240,
+      collections: [],
+    });
+
+    renderBoard(<TickerBoard initialTicker="0700.HK" />);
+
+    expect(await screen.findByText("1,240")).toBeInTheDocument();
+    expect(screen.getByText(/news articles indexed/i)).toHaveTextContent(
+      "news articles indexed · 3,480 total docs",
+    );
+    expect(
+      screen.queryByTestId("ticker-retrieval-engine-card"),
+    ).not.toBeInTheDocument();
   });
 });

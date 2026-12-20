@@ -89,6 +89,24 @@ interface PersistedSizerPrefs {
   riskPct: TradeRiskPct;
 }
 
+type HkexRecoveryAction =
+  | {
+      kind: "sma20";
+      testId: "hkex-recover-sma20";
+      label: string;
+    }
+  | {
+      kind: "risk2";
+      testId: "hkex-recover-risk2";
+      label: string;
+    }
+  | {
+      kind: "capital";
+      testId: "hkex-recover-capital";
+      label: string;
+      amount: number;
+    };
+
 const STORAGE_KEY = "marketpulse-trade-sizer";
 
 const DEFAULT_USD_ACCOUNT = 25_000;
@@ -690,6 +708,106 @@ export function TradeDisciplinePlanner({
     activeAnchor,
   ]);
 
+  const hkexRecoveryActions = useMemo<HkexRecoveryAction[]>(() => {
+    if (!plan || !plan.isBelowOneLot || !isPositiveFinite(spot)) {
+      return [];
+    }
+
+    const baseInput = {
+      ticker,
+      currencyPrefix: effectivePrefix,
+      spot,
+      sma20,
+      sma50,
+      support,
+      resistance,
+      rsi14,
+      consensusSignal,
+      evidenceScorePct,
+      bullTarget,
+      accountSize: activeAccountSize,
+      riskPct: prefs.riskPct,
+      entryAnchor: activeAnchor,
+    };
+
+    const actions: HkexRecoveryAction[] = [];
+
+    if (plan.entryAnchor !== "sma20" && isPositiveFinite(sma20)) {
+      const smaPlan = computeTradePlan({
+        ...baseInput,
+        entryAnchor: "sma20",
+      });
+      if (
+        !smaPlan.isEntryInvalid &&
+        smaPlan.boardLots != null &&
+        smaPlan.boardLots >= 1
+      ) {
+        actions.push({
+          kind: "sma20",
+          testId: "hkex-recover-sma20",
+          label: `Use 20d SMA (${formatLotsLabel(smaPlan.boardLots)})`,
+        });
+      }
+    }
+
+    if (plan.riskPct < 2) {
+      const risk2Plan = computeTradePlan({
+        ...baseInput,
+        riskPct: 2,
+      });
+      if (
+        !risk2Plan.isEntryInvalid &&
+        risk2Plan.boardLots != null &&
+        risk2Plan.boardLots >= 1
+      ) {
+        actions.push({
+          kind: "risk2",
+          testId: "hkex-recover-risk2",
+          label: `Use 2.0% Risk (${formatLotsLabel(risk2Plan.boardLots)})`,
+        });
+      }
+    }
+
+    for (const preset of HK_PRESETS) {
+      if (preset.value <= plan.accountSize) continue;
+      const tierPlan = computeTradePlan({
+        ...baseInput,
+        accountSize: preset.value,
+      });
+      if (
+        !tierPlan.isEntryInvalid &&
+        tierPlan.boardLots != null &&
+        tierPlan.boardLots >= 1
+      ) {
+        actions.push({
+          kind: "capital",
+          testId: "hkex-recover-capital",
+          label: `Switch to ${preset.label} (${formatLotsLabel(tierPlan.boardLots)})`,
+          amount: preset.value,
+        });
+        break;
+      }
+    }
+
+    return actions;
+  }, [
+    plan,
+    ticker,
+    effectivePrefix,
+    spot,
+    sma20,
+    sma50,
+    support,
+    resistance,
+    rsi14,
+    consensusSignal,
+    evidenceScorePct,
+    bullTarget,
+    activeAccountSize,
+    prefs.riskPct,
+    activeAnchor,
+  ]);
+
   if (!plan) return null;
 
   const hasSma20 = isPositiveFinite(sma20);
@@ -1016,15 +1134,44 @@ export function TradeDisciplinePlanner({
             <div
               role="status"
               data-testid="trade-planner-hkex-min-lot-warning"
-              className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium leading-5"
+              className="flex min-w-0 items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium leading-5"
               style={statusPillStyle("caution")}
             >
               <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <span className="min-w-0">
-                {plan.oneLotRisk > plan.maxRiskDollars
-                  ? `1-lot minimum (${plan.boardLotSize.toLocaleString("en-US")} sh) risks ${fmtCash(plan.oneLotRisk, plan.currencyPrefix)} — exceeds ${plan.riskPct}% budget on this account; increase capital or wait for a tighter entry.`
-                  : `1-lot minimum (${plan.boardLotSize.toLocaleString("en-US")} sh, ${fmtCash(plan.lotCost ?? 0, plan.currencyPrefix)}) exceeds available capital on this account — increase capital or wait for a tighter entry.`}
-              </span>
+              <div className="min-w-0 flex-1 space-y-2">
+                <p className="min-w-0">
+                  {plan.oneLotRisk > plan.maxRiskDollars
+                    ? `1-lot minimum (${plan.boardLotSize.toLocaleString("en-US")} sh) risks ${fmtCash(plan.oneLotRisk, plan.currencyPrefix)} — exceeds ${plan.riskPct}% budget on this account; increase capital or wait for a tighter entry.`
+                    : `1-lot minimum (${plan.boardLotSize.toLocaleString("en-US")} sh, ${fmtCash(plan.lotCost ?? 0, plan.currencyPrefix)}) exceeds available capital on this account — increase capital or wait for a tighter entry.`}
+                </p>
+                {hkexRecoveryActions.length > 0 ? (
+                  <div
+                    role="group"
+                    aria-label="1-click HKEX board-lot recovery"
+                    className="flex min-w-0 flex-wrap items-center gap-1.5"
+                  >
+                    {hkexRecoveryActions.map((action) => (
+                      <button
+                        key={action.testId}
+                        type="button"
+                        data-testid={action.testId}
+                        onClick={() => {
+                          if (action.kind === "sma20") {
+                            handleAnchorSelect("sma20");
+                          } else if (action.kind === "risk2") {
+                            handleRiskChange(2);
+                          } else {
+                            handlePresetSelect(action.amount);
+                          }
+                        }}
+                        className="al-chip-btn max-w-full min-w-0 px-2.5 py-1 text-[11px]"
+                      >
+                        <span className="truncate">{action.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             </div>
           ) : null}
 

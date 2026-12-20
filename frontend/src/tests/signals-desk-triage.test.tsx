@@ -27,6 +27,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MarketProvider } from "@/lib/market-context";
 import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
+import { SignalCardItem } from "@/components/SignalCard";
 import SignalsPage from "@/app/signals/page";
 import type { AgentSummary, SignalCard } from "@/types/api";
 
@@ -442,5 +443,108 @@ describe("SignalsPage specialist desk attribution & multi-market triage (Track 2
     await waitFor(() => {
       expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
     });
+  });
+
+  it("hides noisy non-ticker supply-chain chips (◆ NY, ◆ AI) on SignalCardItem while keeping real equity tickers", () => {
+    const historicalMsft = makeCard({
+      id: 610,
+      ticker: "MSFT",
+      supply_chain_impact: [
+        { ticker: "NY", direction: "◆", reason: "Datacenter permitting constraints" },
+        { ticker: "AI", direction: "◆", reason: "Enterprise AI capex cycle" },
+        { ticker: "GPU", direction: "◆", reason: "Accelerator allocation" },
+        { ticker: "SEC", direction: "◆", reason: "Filing disclosure" },
+        { ticker: "USD", direction: "◆", reason: "FX headwind" },
+        { ticker: "TSM", direction: "▲", reason: "CoWoS advanced packaging ramp" },
+        { ticker: "NVDA", direction: "◆", reason: "Blackwell rack deliveries" },
+        { ticker: "AVGO", direction: "◆", reason: "Custom silicon networking" },
+      ],
+    });
+
+    const { rerender } = render(<SignalCardItem card={historicalMsft} />);
+
+    expect(screen.queryByText("◆ NY")).not.toBeInTheDocument();
+    expect(screen.queryByText("◆ AI")).not.toBeInTheDocument();
+    expect(screen.queryByText("◆ GPU")).not.toBeInTheDocument();
+    expect(screen.queryByText("◆ SEC")).not.toBeInTheDocument();
+    expect(screen.queryByText("◆ USD")).not.toBeInTheDocument();
+
+    expect(screen.getByText("▲ TSM")).toBeInTheDocument();
+    expect(screen.getByText("◆ NVDA")).toBeInTheDocument();
+    expect(screen.getByText("◆ AVGO")).toBeInTheDocument();
+
+    // Short real tickers (MU) and HKEX tickers (0700.HK) are preserved as well
+    rerender(
+      <SignalCardItem
+        card={makeCard({
+          id: 611,
+          ticker: "NVDA",
+          supply_chain_impact: [
+            { ticker: "NY", direction: "◆", reason: "Noise" },
+            { ticker: "MU", direction: "▲", reason: "HBM3E memory orders" },
+            { ticker: "0700.HK", direction: "▲", reason: "Cloud AI inference demand" },
+          ],
+        })}
+      />,
+    );
+
+    expect(screen.queryByText("◆ NY")).not.toBeInTheDocument();
+    expect(screen.getByText("▲ MU")).toBeInTheDocument();
+    expect(screen.getByText("▲ 0700.HK")).toBeInTheDocument();
+  });
+
+  it("displays accurate 'latest tickers' (and singular '1 latest ticker') summary count when 'Latest per ticker' is enabled", async () => {
+    mockFetchSignals.mockImplementation(
+      (params?: { market?: string; ticker?: string; page?: number; page_size?: number }) => {
+        if (params?.market === "hk") {
+          return Promise.resolve({
+            items: [HK_TENCENT],
+            total: 1,
+            page: params.page ?? 1,
+            page_size: params.page_size ?? 12,
+          });
+        }
+        return Promise.resolve({
+          items: [MSFT_MOMENTUM, MSFT_RISK, MSFT_VALUE, NVDA_SUPPLY_CHAIN],
+          total: 4,
+          page: params?.page ?? 1,
+          page_size: params?.page_size ?? 12,
+        });
+      },
+    );
+
+    renderSignalsPage();
+
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    const summary = screen.getByTestId("signals-summary-caption");
+    expect(summary).toHaveTextContent("US · 4 cards");
+    expect(summary).not.toHaveTextContent("latest ticker");
+
+    // Enable Latest per ticker -> 3 MSFT + 1 NVDA collapses to 2 latest tickers
+    const dedupeBtn = screen.getByTestId("signals-dedupe-toggle");
+    fireEvent.click(dedupeBtn);
+
+    expect(summary).toHaveTextContent("US · 2 latest tickers");
+    expect(summary).not.toHaveTextContent("4 cards");
+
+    // Switch to HKEX (1 unique ticker) -> singular "HK · 1 latest ticker"
+    const hkBtn = screen.getByTestId("signals-scope-hk");
+    fireEvent.click(hkBtn);
+
+    await waitFor(() => {
+      expect(summary).toHaveTextContent("HK · 1 latest ticker");
+    });
+    expect(summary).not.toHaveTextContent("1 latest tickers");
+    expect(summary).not.toHaveTextContent("1 card");
+
+    // Switch back to US and disable Latest per ticker -> restores "US · 4 cards"
+    fireEvent.click(screen.getByTestId("signals-scope-us"));
+    await waitFor(() => {
+      expect(summary).toHaveTextContent("US · 2 latest tickers");
+    });
+
+    fireEvent.click(dedupeBtn);
+    expect(summary).toHaveTextContent("US · 4 cards");
   });
 });

@@ -54,6 +54,38 @@ const SIGNAL_TYPE_LABELS: Record<string, string> = {
   TECHNICAL_ONLY: "Technical only",
 };
 
+/** Non-ticker acronyms, geo/FX codes, and financial metrics suppressed from supply-chain chips. */
+export const NOISY_SUPPLY_CHAIN_ENTITIES: ReadonlySet<string> = new Set([
+  // Geographic & market/regulator abbreviations
+  "NY", "NYC", "CA", "TX", "DC", "US", "USA", "UK", "EU", "HK", "CN", "JP", "KR", "TW",
+  "FED", "FOMC", "SEC", "SFC", "HKEX", "NYSE", "NASDAQ",
+  // Tech, semiconductor, and corporate acronyms
+  "AI", "IT", "EV", "CEO", "CFO", "CTO", "COO",
+  "GPU", "CPU", "TPU", "NPU", "HBM", "LLM", "RAG", "API", "SDK",
+  "DRAM", "NAND", "ASIC", "SAAS", "IAAS", "PAAS",
+  "PC", "VR", "AR", "XR", "IR", "PR", "HR", "QA", "RD", "ESG",
+  // Financial metrics, ratios, technicals, and currencies
+  "PE", "PB", "PS", "EPS", "EBIT", "EBITDA", "GDP", "CPI", "PPI", "PCE", "PMI",
+  "IPO", "ETF", "YOY", "QOQ", "MOM", "SMA", "EMA", "RSI", "MACD",
+  "ROI", "ROE", "ROIC", "FCF", "DCF", "WACC",
+  "FX", "USD", "HKD", "CNY", "RMB", "JPY", "EUR", "GBP",
+  "MNA", "ADR", "REIT", "ARR", "NRR", "GMV", "DAU", "MAU", "ARPU", "ASP",
+  "BOM", "CAPEX", "OPEX", "COGS", "CAGR", "BPS",
+  // Calendar, session, and timezone codes
+  "YTD", "MTD", "WTD", "EOD", "AH", "PM", "AM", "ET", "EST", "EDT", "HKT", "UTC", "GMT",
+  "Q1", "Q2", "Q3", "Q4", "FY", "CY", "H1", "H2",
+]);
+
+function isNoisySupplyChainEntity(ticker: string | null | undefined): boolean {
+  const sym = ticker?.trim().toUpperCase() ?? "";
+  if (!sym) return true;
+  if (NOISY_SUPPLY_CHAIN_ENTITIES.has(sym)) return true;
+  if (sym.includes(".") && NOISY_SUPPLY_CHAIN_ENTITIES.has(sym.replace(/\./g, ""))) {
+    return true;
+  }
+  return false;
+}
+
 function supplyChainBadgeClass(direction: string): string {
   if (direction === "▲") {
     return "border-[color-mix(in_srgb,var(--al-bullish)_22%,var(--al-outline))] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)]";
@@ -301,6 +333,11 @@ export function SignalCardItem({
   const pageIndexSource = sources.find(
     (s) => typeof s.page_number === "number" && Number.isFinite(s.page_number),
   );
+  const supplyChainItems = (card.supply_chain_impact ?? []).filter((item, idx, arr) => {
+    if (isNoisySupplyChainEntity(item.ticker)) return false;
+    const sym = item.ticker.trim().toUpperCase();
+    return arr.findIndex((other) => other.ticker?.trim().toUpperCase() === sym) === idx;
+  });
   const showHorizons = hasHorizonCall(card.horizons);
   const showProvenance = verifiedSourceCount > 0 || pageIndexSource != null;
   const hasCatalystOrRisk = Boolean(card.key_catalyst || card.key_risk);
@@ -418,11 +455,11 @@ export function SignalCardItem({
             </div>
           )}
 
-          {(card.supply_chain_impact && card.supply_chain_impact.length > 0) || showProvenance ? (
+          {supplyChainItems.length > 0 || showProvenance ? (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              {card.supply_chain_impact && card.supply_chain_impact.length > 0 ? (
+              {supplyChainItems.length > 0 ? (
                 <div className="flex flex-wrap gap-1">
-                  {card.supply_chain_impact.slice(0, 3).map((s) => (
+                  {supplyChainItems.slice(0, 3).map((s) => (
                     <Badge
                       key={s.ticker}
                       variant="outline"

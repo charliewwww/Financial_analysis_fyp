@@ -1242,6 +1242,13 @@ export default function SignalsPage() {
   }, [displayedItems]);
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
+  const activeResultsSummary = latestPerTicker
+    ? isLoading
+      ? "— latest tickers"
+      : `${displayedItems.length} ${displayedItems.length === 1 ? "latest ticker" : "latest tickers"}`
+    : data?.total == null
+      ? "— cards"
+      : `${data.total} ${data.total === 1 ? "card" : "cards"}`;
   const activeFilter =
     [
       ticker || null,
@@ -1427,7 +1434,10 @@ export default function SignalsPage() {
                   />
                   <span className="al-eyebrow">Live Signal Pulse</span>
                   <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
-                    · {activeScopeLabel} · {pulseStats.loaded} loaded
+                    · {activeScopeLabel} ·{" "}
+                    {latestPerTicker
+                      ? `${pulseStats.loaded} ${pulseStats.loaded === 1 ? "latest ticker" : "latest tickers"}`
+                      : `${pulseStats.loaded} loaded`}
                   </span>
                 </div>
 
@@ -1750,8 +1760,8 @@ export default function SignalsPage() {
               <kbd className="font-mono text-[10px] font-bold text-[var(--al-gold)]">I</kbd>{" "}
               <span>inspect</span>
             </span>
-            <span>
-              {activeScopeLabel} · {data?.total ?? "—"} cards · {activeFilter} · page{" "}
+            <span data-testid="signals-summary-caption">
+              {activeScopeLabel} · {activeResultsSummary} · {activeFilter} · page{" "}
               {page}/{totalPages}
               {dataUpdatedAt ? (
                 <span aria-live="polite"> · updated {formatClock(dataUpdatedAt)}</span>

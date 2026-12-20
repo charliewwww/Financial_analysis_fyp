@@ -21,6 +21,7 @@ import {
   PieChart,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   Star,
   Sun,
@@ -99,26 +100,265 @@ interface ActionCommandItem extends BaseCommandItem {
 
 type CommandItem = LinkCommandItem | ActionCommandItem;
 
-interface QuickTickerDef {
+export interface BilingualTickerAlias {
   symbol: string;
   name: string;
   exchange: "US" | "HKEX";
+  aliases: string[];
   keywords: string[];
 }
 
-const QUICK_TICKERS: QuickTickerDef[] = [
-  { symbol: "NVDA", name: "NVIDIA", exchange: "US", keywords: ["gpu", "ai", "semiconductor", "chips"] },
-  { symbol: "MSFT", name: "Microsoft", exchange: "US", keywords: ["cloud", "azure", "ai", "software"] },
-  { symbol: "LLY", name: "Eli Lilly", exchange: "US", keywords: ["pharma", "glp-1", "healthcare", "biotech"] },
-  { symbol: "TSLA", name: "Tesla", exchange: "US", keywords: ["ev", "auto", "robotics", "energy"] },
-  { symbol: "AAPL", name: "Apple", exchange: "US", keywords: ["iphone", "consumer", "hardware", "tech"] },
-  { symbol: "TSM", name: "TSMC", exchange: "US", keywords: ["foundry", "chips", "taiwan", "semiconductor"] },
-  { symbol: "0700.HK", name: "Tencent 騰訊", exchange: "HKEX", keywords: ["tencent", "gaming", "wechat", "hk", "china", "騰訊"] },
-  { symbol: "9988.HK", name: "Alibaba 阿里巴巴", exchange: "HKEX", keywords: ["alibaba", "ecommerce", "cloud", "hk", "china", "阿里巴巴"] },
-  { symbol: "1299.HK", name: "AIA 友邦", exchange: "HKEX", keywords: ["aia", "insurance", "hk", "友邦"] },
-  { symbol: "0005.HK", name: "HSBC 滙豐", exchange: "HKEX", keywords: ["hsbc", "bank", "finance", "hk", "滙豐"] },
-  { symbol: "3690.HK", name: "Meituan 美團", exchange: "HKEX", keywords: ["meituan", "delivery", "consumer", "hk", "china", "美團"] },
+const QUICK_TICKERS: BilingualTickerAlias[] = [
+  {
+    symbol: "NVDA",
+    name: "NVIDIA",
+    exchange: "US",
+    aliases: ["nvidia", "英偉達", "輝達", "英伟达"],
+    keywords: ["gpu", "ai", "semiconductor", "chips"],
+  },
+  {
+    symbol: "MSFT",
+    name: "Microsoft",
+    exchange: "US",
+    aliases: ["microsoft", "微軟", "微软"],
+    keywords: ["cloud", "azure", "ai", "software"],
+  },
+  {
+    symbol: "LLY",
+    name: "Eli Lilly",
+    exchange: "US",
+    aliases: ["eli lilly", "lilly", "禮來", "礼来"],
+    keywords: ["pharma", "glp-1", "healthcare", "biotech"],
+  },
+  {
+    symbol: "TSLA",
+    name: "Tesla",
+    exchange: "US",
+    aliases: ["tesla", "特斯拉"],
+    keywords: ["ev", "auto", "robotics", "energy"],
+  },
+  {
+    symbol: "AAPL",
+    name: "Apple",
+    exchange: "US",
+    aliases: ["apple", "蘋果", "苹果"],
+    keywords: ["iphone", "consumer", "hardware", "tech"],
+  },
+  {
+    symbol: "TSM",
+    name: "TSMC",
+    exchange: "US",
+    aliases: ["tsmc", "台積電", "台积电", "taiwan semiconductor"],
+    keywords: ["foundry", "chips", "taiwan", "semiconductor"],
+  },
+  {
+    symbol: "0700.HK",
+    name: "Tencent 騰訊",
+    exchange: "HKEX",
+    aliases: ["tencent", "騰訊", "腾讯", "騰訊控股", "0700", "700"],
+    keywords: ["gaming", "wechat", "微信", "hk", "china"],
+  },
+  {
+    symbol: "9988.HK",
+    name: "Alibaba 阿里巴巴",
+    exchange: "HKEX",
+    aliases: ["alibaba", "阿里", "阿里巴巴", "baba", "9988"],
+    keywords: ["ecommerce", "cloud", "taobao", "淘寶", "hk", "china"],
+  },
+  {
+    symbol: "1299.HK",
+    name: "AIA 友邦",
+    exchange: "HKEX",
+    aliases: ["aia", "友邦", "友邦保險", "1299"],
+    keywords: ["insurance", "保險", "hk"],
+  },
+  {
+    symbol: "0005.HK",
+    name: "HSBC 滙豐",
+    exchange: "HKEX",
+    aliases: ["hsbc", "滙豐", "匯豐", "汇丰", "滙豐控股", "0005", "5.hk"],
+    keywords: ["bank", "銀行", "finance", "hk"],
+  },
+  {
+    symbol: "3690.HK",
+    name: "Meituan 美團",
+    exchange: "HKEX",
+    aliases: ["meituan", "美團", "美团", "3690"],
+    keywords: ["delivery", "外賣", "consumer", "hk", "china"],
+  },
 ];
+
+const EXTENDED_TICKER_ALIASES: BilingualTickerAlias[] = [
+  {
+    symbol: "1810.HK",
+    name: "Xiaomi 小米",
+    exchange: "HKEX",
+    aliases: ["xiaomi", "小米", "小米集團", "1810"],
+    keywords: ["smartphone", "手機", "ev"],
+  },
+  {
+    symbol: "0981.HK",
+    name: "SMIC 中芯國際",
+    exchange: "HKEX",
+    aliases: ["smic", "中芯", "中芯國際", "中芯国际", "0981", "981"],
+    keywords: ["foundry", "chips", "半導體", "semiconductor"],
+  },
+  {
+    symbol: "1211.HK",
+    name: "BYD 比亞迪",
+    exchange: "HKEX",
+    aliases: ["byd", "比亞迪", "比亚迪", "1211"],
+    keywords: ["ev", "電動車", "auto"],
+  },
+  {
+    symbol: "0388.HK",
+    name: "HKEX 港交所",
+    exchange: "HKEX",
+    aliases: ["hkex", "港交所", "香港交易所", "0388", "388"],
+    keywords: ["exchange", "交易所"],
+  },
+  {
+    symbol: "0941.HK",
+    name: "China Mobile 中移動",
+    exchange: "HKEX",
+    aliases: ["china mobile", "中移動", "中國移動", "中移动", "中国移动", "cmcc", "0941", "941"],
+    keywords: ["telecom", "電訊"],
+  },
+  {
+    symbol: "9618.HK",
+    name: "JD.com 京東",
+    exchange: "HKEX",
+    aliases: ["jd", "jd.com", "京東", "京东", "9618"],
+    keywords: ["ecommerce", "retail"],
+  },
+  {
+    symbol: "9888.HK",
+    name: "Baidu 百度",
+    exchange: "HKEX",
+    aliases: ["baidu", "bidu", "百度", "9888"],
+    keywords: ["search", "ai"],
+  },
+  {
+    symbol: "9999.HK",
+    name: "NetEase 網易",
+    exchange: "HKEX",
+    aliases: ["netease", "ntes", "網易", "网易", "9999"],
+    keywords: ["gaming"],
+  },
+  {
+    symbol: "2318.HK",
+    name: "Ping An 中國平安",
+    exchange: "HKEX",
+    aliases: ["ping an", "pingan", "平安", "中國平安", "中国平安", "2318"],
+    keywords: ["insurance", "保險"],
+  },
+  {
+    symbol: "1398.HK",
+    name: "ICBC 工商銀行",
+    exchange: "HKEX",
+    aliases: ["icbc", "工行", "工商銀行", "工商银行", "1398"],
+    keywords: ["bank", "銀行"],
+  },
+  {
+    symbol: "2020.HK",
+    name: "ANTA 安踏",
+    exchange: "HKEX",
+    aliases: ["anta", "安踏", "2020"],
+    keywords: ["sportswear", "consumer"],
+  },
+  {
+    symbol: "AVGO",
+    name: "Broadcom",
+    exchange: "US",
+    aliases: ["broadcom", "博通"],
+    keywords: ["asic", "networking", "chips", "semiconductor"],
+  },
+  {
+    symbol: "AMD",
+    name: "AMD",
+    exchange: "US",
+    aliases: ["advanced micro devices", "超微"],
+    keywords: ["gpu", "cpu", "chips", "semiconductor"],
+  },
+  {
+    symbol: "AMZN",
+    name: "Amazon",
+    exchange: "US",
+    aliases: ["amazon", "亞馬遜", "亚马逊"],
+    keywords: ["aws", "cloud", "ecommerce"],
+  },
+  {
+    symbol: "GOOGL",
+    name: "Alphabet",
+    exchange: "US",
+    aliases: ["alphabet", "google", "谷歌"],
+    keywords: ["search", "cloud", "ai"],
+  },
+  {
+    symbol: "META",
+    name: "Meta",
+    exchange: "US",
+    aliases: ["meta platforms", "facebook", "臉書"],
+    keywords: ["social", "ads", "ai"],
+  },
+];
+
+export const BILINGUAL_TICKER_ALIASES: readonly BilingualTickerAlias[] = [
+  ...QUICK_TICKERS,
+  ...EXTENDED_TICKER_ALIASES,
+];
+
+const TICKER_NAME_BY_SYMBOL: ReadonlyMap<string, string> = new Map(
+  BILINGUAL_TICKER_ALIASES.map((def) => [def.symbol.toUpperCase(), def.name]),
+);
+
+const EXACT_ALIAS_LOOKUP: ReadonlyMap<string, BilingualTickerAlias> = (() => {
+  const map = new Map<string, BilingualTickerAlias>();
+  for (const def of QUICK_TICKERS) {
+    map.set(def.symbol.toLowerCase(), def);
+    map.set(def.name.toLowerCase(), def);
+    for (const alias of def.aliases) {
+      const key = alias.trim().toLowerCase();
+      if (key && !map.has(key)) map.set(key, def);
+    }
+  }
+  for (const def of EXTENDED_TICKER_ALIASES) {
+    if (def.exchange === "HKEX") {
+      map.set(def.symbol.toLowerCase(), def);
+    }
+    const lowerName = def.name.toLowerCase();
+    if (lowerName !== def.symbol.toLowerCase() && !map.has(lowerName)) {
+      map.set(lowerName, def);
+    }
+    for (const alias of def.aliases) {
+      const key = alias.trim().toLowerCase();
+      if (key && !map.has(key)) map.set(key, def);
+    }
+  }
+  return map;
+})();
+
+export function resolveBilingualTickerAlias(raw: string): BilingualTickerAlias | null {
+  const key = raw.trim().toLowerCase();
+  if (!key) return null;
+  return EXACT_ALIAS_LOOKUP.get(key) ?? null;
+}
+
+function tickerDefToCommandItem(t: BilingualTickerAlias): LinkCommandItem {
+  return {
+    id: `ticker-${t.symbol}`,
+    kind: "link",
+    group: "tickers",
+    label: t.symbol,
+    subtitle: t.name,
+    badge: t.exchange,
+    tickerSymbol: t.symbol.toUpperCase(),
+    href: `/tickers?ticker=${encodeURIComponent(t.symbol)}`,
+    keywords: [t.symbol, t.name, t.exchange, ...t.aliases, ...t.keywords],
+    icon: TrendingUp,
+    targetMarket: marketForTicker(t.symbol),
+  };
+}
 
 const WORKSPACE_ITEMS: Omit<LinkCommandItem, "kind">[] = [
   {
@@ -180,6 +420,16 @@ const WORKSPACE_ITEMS: Omit<LinkCommandItem, "kind">[] = [
     href: "/observability",
     keywords: ["system", "console", "observability", "telemetry", "rag", "logs", "pipeline"],
     icon: Activity,
+  },
+  {
+    id: "hub-plans",
+    group: "workspaces",
+    label: "Plans & Proof",
+    subtitle: "Zero-lookahead proof, $0 local stack & workspace plans",
+    badge: "Proof",
+    href: "/plans",
+    keywords: ["plans", "proof", "pricing", "benchmark", "eval", "tiers", "free", "pro", "why", "audit", "rationale"],
+    icon: ShieldCheck,
   },
 ];
 
@@ -295,6 +545,15 @@ function normalizeCustomTicker(raw: string): string | null {
   return cleaned;
 }
 
+function resolvePairLeg(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const alias = resolveBilingualTickerAlias(trimmed);
+  if (alias) return alias.symbol;
+  const upper = trimmed.toUpperCase();
+  return TICKER_PATTERN.test(upper) ? upper : null;
+}
+
 export function parsePairCompareQuery(raw: string): PairCompareQuery | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -310,7 +569,7 @@ export function parsePairCompareQuery(raw: string): PairCompareQuery | null {
 
   // Explicit separators: "vs", "vs.", "v", "v.", or "/"
   const separatorMatch = body.match(
-    /^([^\s/]+)(?:\s+vs?\.?\s+|\s*\/\s*)([^\s/]+)$/i,
+    /^(.+?)(?:\s+vs?\.?\s+|\s*\/\s*)(.+)$/i,
   );
   if (separatorMatch) {
     leftRaw = separatorMatch[1];
@@ -332,9 +591,9 @@ export function parsePairCompareQuery(raw: string): PairCompareQuery | null {
 
   if (!leftRaw || !rightRaw) return null;
 
-  const left = leftRaw.trim().toUpperCase();
-  const right = rightRaw.trim().toUpperCase();
-  if (!TICKER_PATTERN.test(left) || !TICKER_PATTERN.test(right)) return null;
+  const left = resolvePairLeg(leftRaw);
+  const right = resolvePairLeg(rightRaw);
+  if (!left || !right) return null;
   if (left === right) return null;
 
   return { left, right };
@@ -486,6 +745,42 @@ function matchesQuery(item: CommandItem, normalizedQuery: string): boolean {
   return tokens.every((token) => haystack.includes(token));
 }
 
+function matchesExtendedTickerAlias(
+  def: BilingualTickerAlias,
+  normalizedQuery: string,
+): boolean {
+  if (!normalizedQuery) return false;
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  const parts = [
+    def.name,
+    ...def.aliases,
+    ...def.keywords,
+    ...(def.exchange === "HKEX" ? [def.symbol] : []),
+  ];
+  const haystack = parts.join(" ").toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
+
+function hasExactNonTickerKeywordMatch(
+  items: CommandItem[],
+  normalizedQuery: string,
+): boolean {
+  return items.some((item) => {
+    if (item.group === "tickers") return false;
+    if (item.label.toLowerCase() === normalizedQuery) return true;
+    return item.keywords.some((kw) => kw.toLowerCase() === normalizedQuery);
+  });
+}
+
+function matchPriorityScore(item: CommandItem, normalizedQuery: string): number {
+  const label = item.label.toLowerCase();
+  const subtitle = (item.subtitle ?? "").toLowerCase();
+  if (label === normalizedQuery) return 0;
+  if (label.includes(normalizedQuery)) return 1;
+  if (subtitle.includes(normalizedQuery)) return 2;
+  return 3;
+}
+
 export function CommandPalette({ className }: CommandPaletteProps) {
   const isClient = useIsClient();
   const { market, setMarket } = useMarket();
@@ -621,19 +916,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       kind: "link",
     }));
 
-    const tickerEntries: LinkCommandItem[] = QUICK_TICKERS.map((t) => ({
-      id: `ticker-${t.symbol}`,
-      kind: "link",
-      group: "tickers",
-      label: t.symbol,
-      subtitle: t.name,
-      badge: t.exchange,
-      tickerSymbol: t.symbol.toUpperCase(),
-      href: `/tickers?ticker=${encodeURIComponent(t.symbol)}`,
-      keywords: [t.symbol, t.name, t.exchange, ...t.keywords],
-      icon: TrendingUp,
-      targetMarket: marketForTicker(t.symbol),
-    }));
+    const tickerEntries: LinkCommandItem[] = QUICK_TICKERS.map(tickerDefToCommandItem);
 
     const nextMarketLabel = market === "us" ? "HK (HKEX)" : "US";
     const actionEntries: CommandItem[] = [
@@ -753,11 +1036,25 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         id: "action-model-settings",
         kind: "link",
         group: "actions",
-        label: "Model Settings",
-        subtitle: "Browser-local LLM provider keys, base URL & default model",
+        label: "Local Ollama & Model Settings",
+        subtitle: "Local Ollama probe, Qwen3.5 zero-cost setup, API keys & default model",
         badge: "Settings",
         href: "/settings",
-        keywords: ["model", "settings", "config", "api key", "provider", "llm", "ollama", "openai", "gemini", "system"],
+        keywords: [
+          "local",
+          "ollama",
+          "qwen",
+          "qwen3.5",
+          "model",
+          "settings",
+          "config",
+          "api key",
+          "provider",
+          "llm",
+          "openai",
+          "gemini",
+          "system",
+        ],
         icon: Settings,
       },
     ];
@@ -789,10 +1086,26 @@ export function CommandPalette({ className }: CommandPaletteProps) {
 
   const filteredItems = React.useMemo<CommandItem[]>(() => {
     const normalized = query.trim().toLowerCase();
-    const matched = allItems.filter((item) => matchesQuery(item, normalized));
+    const baseMatched = allItems.filter((item) => matchesQuery(item, normalized));
     if (!normalized) {
-      return [...recentCommandItems, ...matched];
+      return [...recentCommandItems, ...baseMatched];
     }
+
+    const existingTickers = new Set(
+      baseMatched
+        .map((item) => item.tickerSymbol)
+        .filter((sym): sym is string => Boolean(sym)),
+    );
+    const extendedTickerMatches = EXTENDED_TICKER_ALIASES.filter(
+      (def) =>
+        !existingTickers.has(def.symbol.toUpperCase()) &&
+        matchesExtendedTickerAlias(def, normalized),
+    ).map(tickerDefToCommandItem);
+
+    const matched = [...baseMatched, ...extendedTickerMatches].sort((a, b) => {
+      if (a.group !== b.group) return 0;
+      return matchPriorityScore(a, normalized) - matchPriorityScore(b, normalized);
+    });
 
     const pairQuery = parsePairCompareQuery(query);
     if (pairQuery) {
@@ -818,8 +1131,51 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       return [pairEntry, ...dedupedMatched];
     }
 
+    const exactAliasDef = resolveBilingualTickerAlias(normalized);
+    if (exactAliasDef) {
+      const sym = exactAliasDef.symbol.toUpperCase();
+      const inferredMarket = marketForTicker(sym);
+      const peer = defaultComparePeer(sym);
+      const quickCompareEntry: LinkCommandItem = {
+        id: `quick-compare-${sym}-${peer}`,
+        kind: "link",
+        group: "tickers",
+        label: `Compare ${sym} vs ${peer} →`,
+        subtitle: "Side-by-side 4-desk consensus, compass & catalysts",
+        badge: "Compare",
+        comparePair: [sym, peer],
+        href: buildCompareHref(sym, peer),
+        keywords: [sym, peer, "compare", "vs"],
+        icon: ArrowLeftRight,
+        highlight: true,
+        targetMarket: inferredMarket,
+      };
+
+      const aliasTickerIdx = matched.findIndex(
+        (item) => item.group === "tickers" && item.tickerSymbol === sym,
+      );
+      const primaryItem =
+        aliasTickerIdx >= 0
+          ? matched[aliasTickerIdx]
+          : tickerDefToCommandItem(exactAliasDef);
+      const remaining =
+        aliasTickerIdx >= 0
+          ? matched.filter((_, idx) => idx !== aliasTickerIdx)
+          : matched;
+      const firstTickerIdx = remaining.findIndex((i) => i.group === "tickers");
+      if (firstTickerIdx >= 0) {
+        return [
+          ...remaining.slice(0, firstTickerIdx),
+          primaryItem,
+          quickCompareEntry,
+          ...remaining.slice(firstTickerIdx),
+        ];
+      }
+      return [primaryItem, quickCompareEntry, ...remaining];
+    }
+
     const customTicker = normalizeCustomTicker(query);
-    if (customTicker) {
+    if (customTicker && !hasExactNonTickerKeywordMatch(matched, normalized)) {
       const inferredMarket = marketForTicker(customTicker);
       const peer = defaultComparePeer(customTicker);
       const quickCompareEntry: LinkCommandItem = {
@@ -849,12 +1205,15 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         ];
       }
 
+      const knownCompanyName = TICKER_NAME_BY_SYMBOL.get(customTicker);
       const customEntry: LinkCommandItem = {
         id: `custom-ticker-${customTicker}`,
         kind: "link",
         group: "tickers",
         label: `Analyze ${customTicker} on Decision Desk →`,
-        subtitle: `Run or inspect multi-analyst coverage (${inferredMarket === "hk" ? "HKEX" : "US"})`,
+        subtitle: knownCompanyName
+          ? `${knownCompanyName} · Run or inspect multi-analyst coverage (${inferredMarket === "hk" ? "HKEX" : "US"})`
+          : `Run or inspect multi-analyst coverage (${inferredMarket === "hk" ? "HKEX" : "US"})`,
         badge: inferredMarket === "hk" ? "HKEX" : "US",
         tickerSymbol: customTicker,
         href: `/tickers?ticker=${encodeURIComponent(customTicker)}`,
@@ -1092,7 +1451,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                       No matching commands or tickers
                     </p>
                     <p className="text-xs text-[var(--al-on-surface-muted)]">
-                      Try a hub name like &ldquo;Performance&rdquo;, a symbol like{" "}
+                      Try a hub like &ldquo;Plans &amp; Proof&rdquo;, a stock like{" "}
+                      <span className="font-mono font-semibold text-[var(--al-gold)]">騰訊</span> or{" "}
                       <span className="font-mono font-semibold text-[var(--al-gold)]">AMD</span>, or a pair like{" "}
                       <span className="font-mono font-semibold text-[var(--al-gold)]">NVDA vs MSFT</span>.
                     </p>
@@ -1143,7 +1503,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                               : [];
 
                             const rowClasses = cn(
-                              "group flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left",
+                              "group flex w-full min-w-0 items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left",
                               "cursor-pointer transition-all duration-150 active:scale-[0.985]",
                               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                               selected
@@ -1155,7 +1515,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
 
                             const innerContent = (
                               <>
-                                <div className="flex min-w-0 items-center gap-3">
+                                <div className="flex min-w-0 flex-1 items-center gap-3">
                                   <span
                                     className={cn(
                                       "flex size-8 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150",
@@ -1167,7 +1527,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                     <Icon className="size-4" aria-hidden />
                                   </span>
 
-                                  <div className="min-w-0">
+                                  <div className="min-w-0 flex-1">
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <span
                                         className={cn(
@@ -1192,6 +1552,11 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                       )}
                                       {liveSnapshot && liveBadgeMeta && LiveSignalIcon && (
                                         <span
+                                          data-testid={
+                                            item.tickerSymbol
+                                              ? `cmd-ticker-signal-${item.tickerSymbol}`
+                                              : undefined
+                                          }
                                           title={
                                             liveSnapshot.confidence != null
                                               ? `Latest signal: ${liveSnapshot.signal}${liveSnapshot.conviction != null ? ` · Conviction ${Math.round(liveSnapshot.conviction)}/5` : ""} · ${Math.round(liveSnapshot.confidence <= 1 ? liveSnapshot.confidence * 100 : liveSnapshot.confidence)}% evidence`

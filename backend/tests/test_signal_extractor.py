@@ -126,6 +126,45 @@ def test_extract_supply_chain_impact_from_signal_card_contract() -> None:
     ]
 
 
+def test_extract_supply_chain_impact_strips_non_ticker_acronyms_and_keeps_real_tickers() -> None:
+    text = (
+        "## SIGNAL CARD\n"
+        "Supply-chain ripple: NY ◆ grid permits; AI ◆ capex cycle; GPU ◆ tight allocation; "
+        "SEC ◆ filing review; USD ◆ FX drag; TSM ▲ CoWoS ramp; NVDA ◆ rack supply; "
+        "MU ▲ HBM3E demand; 0700.HK ▲ WeChat AI ads"
+    )
+    impacts = extract_supply_chain_impact(text, ticker="MSFT")
+    tickers = [item["ticker"] for item in impacts]
+    assert tickers == ["TSM", "NVDA", "MU", "0700.HK"]
+    for noisy in ("NY", "AI", "GPU", "SEC", "USD", "HK"):
+        assert noisy not in tickers
+    assert impacts[0] == {
+        "ticker": "TSM",
+        "direction": "▲",
+        "reason": "CoWoS ramp",
+    }
+    assert impacts[3] == {
+        "ticker": "0700.HK",
+        "direction": "▲",
+        "reason": "WeChat AI ads",
+    }
+
+
+def test_extract_supply_chain_impact_skips_leading_acronyms_and_drops_pure_noise() -> None:
+    mixed = (
+        "## SIGNAL CARD\n"
+        "Supply-chain ripple: US AI cloud spend lifts NVDA ▲ orders; "
+        "NYSE: BA ▼ delivery delays; NY ◆ power limits; FED ◆ rates"
+    )
+    impacts = extract_supply_chain_impact(mixed, ticker="MSFT")
+    assert [item["ticker"] for item in impacts] == ["NVDA", "BA"]
+    assert impacts[0]["direction"] == "▲"
+    assert impacts[1]["direction"] == "▼"
+
+    noise_only = "## SIGNAL CARD\nSupply-chain ripple: NY ◆ power; AI ◆ demand; GPU ◆ supply; SEC ◆ rule; USD ◆ FX"
+    assert extract_supply_chain_impact(noise_only, ticker="MSFT") == []
+
+
 # ── sources & numerical_claims ─────────────────────────────────────
 
 

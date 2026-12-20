@@ -44,6 +44,7 @@ import {
   CommandPalette,
   defaultComparePeer,
   parsePairCompareQuery,
+  resolveBilingualTickerAlias,
 } from "@/components/CommandPalette";
 import { AgentGallery } from "@/components/AgentGallery";
 
@@ -324,6 +325,106 @@ describe("CommandPalette instant head-to-head pair compare", () => {
       "9988.HK NEUTRAL",
     );
 
+    expect(screen.getByTestId("active-market")).toHaveTextContent("us");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByTestId("active-market")).toHaveTextContent("hk");
+    expect(screen.queryByRole("dialog", { name: /command palette/i })).not.toBeInTheDocument();
+  });
+
+  it("matches bilingual HKEX/US company aliases (騰訊, tencent, 阿里, hsbc, 滙豐, smic, nvidia, broadcom), switches market to hk, and surfaces Plans & Proof + Local Ollama & Model Settings", async () => {
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({ id: 301, ticker: "NVDA", signal: "BULLISH", conviction: 4, confidence: 0.88 }),
+        makeSignalCard({ id: 302, ticker: "0700.HK", signal: "BULLISH", conviction: 4, confidence: 0.85 }),
+        makeSignalCard({ id: 303, ticker: "9988.HK", signal: "NEUTRAL", conviction: 3, confidence: 0.74 }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 40,
+    });
+
+    // Bilingual helper resolves Chinese & English aliases + bilingual pair queries
+    expect(resolveBilingualTickerAlias("騰訊")?.symbol).toBe("0700.HK");
+    expect(resolveBilingualTickerAlias("tencent")?.symbol).toBe("0700.HK");
+    expect(resolveBilingualTickerAlias("阿里")?.symbol).toBe("9988.HK");
+    expect(resolveBilingualTickerAlias("滙豐")?.symbol).toBe("0005.HK");
+    expect(resolveBilingualTickerAlias("smic")?.symbol).toBe("0981.HK");
+    expect(resolveBilingualTickerAlias("broadcom")?.symbol).toBe("AVGO");
+    expect(parsePairCompareQuery("騰訊 vs 阿里")).toEqual({
+      left: "0700.HK",
+      right: "9988.HK",
+    });
+
+    renderWithProviders(<CommandPalette />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // Solid-surface opaque panel rule (no backdrop-blur or al-glass on dialog itself)
+    expect(dialog.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(dialog.className).not.toContain("backdrop-blur");
+    expect(dialog.className).not.toContain("al-glass");
+
+    // 1. Typing "騰訊" matches 0700.HK (Tencent 騰訊) with live signal pill and /tickers?ticker=0700.HK
+    fireEvent.change(input, { target: { value: "騰訊" } });
+    const tencentByZh = within(dialog).getAllByRole("option")[0];
+    expect(tencentByZh).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+    expect(tencentByZh).toHaveTextContent("0700.HK");
+    expect(tencentByZh).toHaveTextContent("Tencent 騰訊");
+    await waitFor(() => {
+      expect(within(tencentByZh).getByTestId("cmd-ticker-signal-0700.HK")).toHaveTextContent(
+        /BULLISH/i,
+      );
+    });
+
+    // 2. Typing "阿里" surfaces 9988.HK · Alibaba 阿里巴巴
+    fireEvent.change(input, { target: { value: "阿里" } });
+    const aliOpt = within(dialog).getAllByRole("option")[0];
+    expect(aliOpt).toHaveAttribute("href", "/tickers?ticker=9988.HK");
+    expect(aliOpt).toHaveTextContent("Alibaba 阿里巴巴");
+
+    // 3. Typing "hsbc" / "滙豐" / "smic" / "中芯" / "港交所" / "小米" / "比亞迪" / "中移動" / "nvidia" / "broadcom"
+    const bilingualChecks: Array<[string, string, string]> = [
+      ["hsbc", "/tickers?ticker=0005.HK", "HSBC 滙豐"],
+      ["滙豐", "/tickers?ticker=0005.HK", "HSBC 滙豐"],
+      ["smic", "/tickers?ticker=0981.HK", "SMIC 中芯國際"],
+      ["中芯", "/tickers?ticker=0981.HK", "SMIC 中芯國際"],
+      ["港交所", "/tickers?ticker=0388.HK", "HKEX 港交所"],
+      ["小米", "/tickers?ticker=1810.HK", "Xiaomi 小米"],
+      ["比亞迪", "/tickers?ticker=1211.HK", "BYD 比亞迪"],
+      ["中移動", "/tickers?ticker=0941.HK", "China Mobile 中移動"],
+      ["nvidia", "/tickers?ticker=NVDA", "NVIDIA"],
+      ["broadcom", "/tickers?ticker=AVGO", "Broadcom"],
+    ];
+    for (const [term, expectedHref, expectedName] of bilingualChecks) {
+      fireEvent.change(input, { target: { value: term } });
+      const topOpt = within(dialog).getAllByRole("option")[0];
+      expect(topOpt).toHaveAttribute("href", expectedHref);
+      expect(topOpt).toHaveTextContent(expectedName);
+    }
+
+    // 4. Typing "plans" surfaces Plans & Proof (/plans) as top selected option
+    fireEvent.change(input, { target: { value: "plans" } });
+    const plansOpt = within(dialog).getByRole("option", { name: /Plans & Proof/i });
+    expect(plansOpt).toHaveAttribute("href", "/plans");
+    expect(plansOpt).toHaveAttribute("aria-selected", "true");
+    expect(within(dialog).queryByText(/Analyze PLANS/i)).not.toBeInTheDocument();
+
+    // 5. Typing "ollama" surfaces Local Ollama & Model Settings (/settings) cleanly
+    fireEvent.change(input, { target: { value: "ollama" } });
+    const ollamaOpt = within(dialog).getByRole("option", {
+      name: /Local Ollama & Model Settings/i,
+    });
+    expect(ollamaOpt).toHaveAttribute("href", "/settings");
+    expect(within(dialog).getAllByRole("option")[0]).toBe(ollamaOpt);
+    expect(within(dialog).queryByText(/Analyze OLLAMA/i)).not.toBeInTheDocument();
+
+    // 6. Typing "tencent" selects 0700.HK and pressing Enter switches market to hk
+    fireEvent.change(input, { target: { value: "tencent" } });
+    const tencentByEn = within(dialog).getAllByRole("option")[0];
+    expect(tencentByEn).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+    expect(tencentByEn).toHaveTextContent("Tencent 騰訊");
     expect(screen.getByTestId("active-market")).toHaveTextContent("us");
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.getByTestId("active-market")).toHaveTextContent("hk");

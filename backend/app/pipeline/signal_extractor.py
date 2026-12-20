@@ -284,6 +284,43 @@ def extract_risk(text: str) -> str:
     ))
 
 
+_NON_TICKER_WORDS: frozenset[str] = frozenset({
+    # Geographic & market/regulator abbreviations
+    "NY", "NYC", "CA", "TX", "DC", "US", "USA", "UK", "EU", "HK", "CN", "JP", "KR", "TW",
+    "FED", "FOMC", "SEC", "SFC", "HKEX", "NYSE", "NASDAQ",
+    # Tech, semiconductor, and corporate acronyms
+    "AI", "IT", "EV", "CEO", "CFO", "CTO", "COO",
+    "GPU", "CPU", "TPU", "NPU", "HBM", "LLM", "RAG", "API", "SDK",
+    "DRAM", "NAND", "ASIC", "SAAS", "IAAS", "PAAS",
+    "PC", "VR", "AR", "XR", "IR", "PR", "HR", "QA", "RD", "ESG",
+    # Financial metrics, ratios, technicals, and currencies
+    "PE", "PB", "PS", "EPS", "EBIT", "EBITDA", "GDP", "CPI", "PPI", "PCE", "PMI",
+    "IPO", "ETF", "YOY", "QOQ", "MOM", "SMA", "EMA", "RSI", "MACD",
+    "ROI", "ROE", "ROIC", "FCF", "DCF", "WACC",
+    "FX", "USD", "HKD", "CNY", "RMB", "JPY", "EUR", "GBP",
+    "MNA", "ADR", "REIT", "ARR", "NRR", "GMV", "DAU", "MAU", "ARPU", "ASP",
+    "BOM", "CAPEX", "OPEX", "COGS", "CAGR", "BPS",
+    # Calendar, session, and timezone codes
+    "YTD", "MTD", "WTD", "EOD", "AH", "PM", "AM", "ET", "EST", "EDT", "HKT", "UTC", "GMT",
+    "Q1", "Q2", "Q3", "Q4", "FY", "CY", "H1", "H2",
+})
+
+_SUPPLY_CHAIN_TICKER_RE = re.compile(
+    r"(?<![A-Za-z0-9-])(?:\d{4,6}\.[A-Z]{1,3}|[A-Z]{1,5}(?:\.[A-Z]{1,3})?)(?![A-Za-z0-9])"
+)
+
+
+def _is_non_ticker_entity(symbol: str) -> bool:
+    cleaned = symbol.strip().upper()
+    if not cleaned:
+        return True
+    if cleaned in _NON_TICKER_WORDS:
+        return True
+    if "." in cleaned and cleaned.replace(".", "") in _NON_TICKER_WORDS:
+        return True
+    return False
+
+
 def extract_supply_chain_impact(text: str, ticker: str | None = None) -> list[dict[str, Any]]:
     raw = _extract_labeled_value(text, (
         "supply-chain ripple",
@@ -295,15 +332,23 @@ def extract_supply_chain_impact(text: str, ticker: str | None = None) -> list[di
     if not raw or raw.strip().lower() in {"none", "none verified", "n/a", "insufficient evidence"}:
         return []
 
+    primary_ticker = ticker.strip().upper() if ticker else ""
     impacts: list[dict[str, Any]] = []
+    seen_tickers: set[str] = set()
     chunks = [item.strip() for item in re.split(r"\s*[;|]\s*", raw) if item.strip()]
-    for chunk in chunks[:5]:
-        ticker_match = re.search(r"\b[A-Z]{1,5}(?:\.[A-Z]{1,3})?\b", chunk)
-        if not ticker_match:
+    for chunk in chunks:
+        impacted_ticker: str | None = None
+        for ticker_match in _SUPPLY_CHAIN_TICKER_RE.finditer(chunk):
+            candidate = ticker_match.group(0).upper()
+            if _is_non_ticker_entity(candidate):
+                continue
+            if primary_ticker and candidate == primary_ticker and len(chunks) > 1:
+                continue
+            impacted_ticker = candidate
+            break
+        if not impacted_ticker or impacted_ticker in seen_tickers:
             continue
-        impacted_ticker = ticker_match.group(0).upper()
-        if ticker and impacted_ticker == ticker.upper() and len(chunks) > 1:
-            continue
+        seen_tickers.add(impacted_ticker)
 
         direction = "◆"
         if "▲" in chunk:
@@ -324,6 +369,8 @@ def extract_supply_chain_impact(text: str, ticker: str | None = None) -> list[di
         if not reason:
             reason = "Ripple identified in analyst signal card."
         impacts.append({"ticker": impacted_ticker, "direction": direction, "reason": reason[:240]})
+        if len(impacts) >= 5:
+            break
 
     return impacts
 
