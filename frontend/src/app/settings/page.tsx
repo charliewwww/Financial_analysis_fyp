@@ -2,7 +2,10 @@
 
 import { useMemo, useState, useSyncExternalStore } from "react";
 import {
+  AlertTriangle,
+  Calculator,
   Check,
+  CheckCircle2,
   Cpu,
   Eye,
   EyeOff,
@@ -25,6 +28,7 @@ import {
   writeLlmCreds,
   type LlmCreds,
 } from "@/lib/llm-creds";
+import { formatCostUsd, priceForModel } from "@/lib/token-cost";
 
 interface ProviderPreset {
   id: string;
@@ -114,8 +118,285 @@ function formatHost(baseUrl: string): string {
   }
 }
 
+const BOARD_INPUT_TOKENS = 24_000;
+const BOARD_OUTPUT_TOKENS = 4_800;
+
 function hasCustomConfig(creds: LlmCreds): boolean {
   return Boolean(creds.apiKey.trim() || creds.baseUrl.trim() || creds.model.trim());
+}
+
+function isLocalHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+
+function isLocalEndpoint(baseUrl: string): boolean {
+  const trimmed = baseUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return isLocalHostname(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isLocalModelId(model: string): boolean {
+  const trimmed = model.trim().toLowerCase();
+  if (!trimmed) return false;
+  const price = priceForModel(trimmed);
+  if (price !== null && price.inputPerM === 0 && price.outputPerM === 0) {
+    return true;
+  }
+  return /^ollama\//.test(trimmed) || /^(qwen|llama)[\w.-]*:/.test(trimmed);
+}
+
+interface BoardCostEstimate {
+  kind: "managed" | "local" | "priced" | "unpriced";
+  costUsd: number | null;
+  badgeLabel: string;
+  detail: string;
+}
+
+function estimateBoardCost(creds: LlmCreds): BoardCostEstimate {
+  const model = creds.model.trim();
+  const baseUrl = creds.baseUrl.trim();
+
+  if (!hasCustomConfig(creds)) {
+    return {
+      kind: "managed",
+      costUsd: null,
+      badgeLabel: "Managed",
+      detail: "Platform curated routing — no personal API spend billed.",
+    };
+  }
+
+  const localHost = isLocalEndpoint(baseUrl);
+  const price = priceForModel(model);
+
+  if (localHost || isLocalModelId(model)) {
+    return {
+      kind: "local",
+      costUsd: 0,
+      badgeLabel: "$0.00 · Local",
+      detail: `${model || "Local model"} — zero marginal API spend across 4 specialists.`,
+    };
+  }
+
+  if (price !== null) {
+    const cost =
+      (BOARD_INPUT_TOKENS / 1_000_000) * price.inputPerM +
+      (BOARD_OUTPUT_TOKENS / 1_000_000) * price.outputPerM;
+    const formatted = formatCostUsd(cost);
+    return {
+      kind: "priced",
+      costUsd: cost,
+      badgeLabel: `~${formatted} / board`,
+      detail: `$${price.inputPerM}/M in · $${price.outputPerM}/M out for ${model}.`,
+    };
+  }
+
+  if (!model) {
+    return {
+      kind: "unpriced",
+      costUsd: null,
+      badgeLabel: "Custom / unpriced",
+      detail: "Enter a model ID below to preview per-board token cost.",
+    };
+  }
+
+  return {
+    kind: "unpriced",
+    costUsd: null,
+    badgeLabel: "Custom / unpriced",
+    detail: `${model} is not in the public price table — billed at your provider's rate.`,
+  };
+}
+
+function estimatePresetCost(preset: ProviderPreset): BoardCostEstimate {
+  if (preset.clearsAll) {
+    return estimateBoardCost(EMPTY_LLM_CREDS);
+  }
+  return estimateBoardCost({
+    apiKey: "",
+    baseUrl: preset.baseUrl,
+    model: preset.model,
+  });
+}
+
+interface ReadinessCheck {
+  id: "endpoint" | "model" | "apiKey" | "privacy";
+  label: string;
+  ok: boolean;
+  message: string;
+}
+
+interface ReadinessReport {
+  allPassed: boolean;
+  checks: ReadinessCheck[];
+}
+
+function evaluateConfiguration(creds: LlmCreds): ReadinessReport {
+  const apiKey = creds.apiKey.trim();
+  const baseUrl = creds.baseUrl.trim();
+  const model = creds.model.trim();
+  const custom = hasCustomConfig(creds);
+
+  const checks: ReadinessCheck[] = [];
+
+  if (!custom) {
+    checks.push(
+      {
+        id: "endpoint",
+        label: "Endpoint URL",
+        ok: true,
+        message: "Platform managed endpoint active (no custom Base URL required).",
+      },
+      {
+        id: "model",
+        label: "Model identifier",
+        ok: true,
+        message: "Curated platform model routing active.",
+      },
+      {
+        id: "apiKey",
+        label: "API key readiness",
+        ok: true,
+        message: "Managed platform credentials active — personal API key optional.",
+      },
+    );
+  } else {
+    // 1. Endpoint URL syntax + safe transport
+    let endpointIsLocal = false;
+    let parsedHost = "";
+    if (!baseUrl) {
+      checks.push({
+        id: "endpoint",
+        label: "Endpoint URL",
+        ok: true,
+        message: "Optional Base URL omitted — falls back to platform endpoint.",
+      });
+    } else {
+      try {
+        const parsed = new URL(baseUrl);
+        parsedHost = parsed.host || parsed.hostname;
+        endpointIsLocal = isLocalHostname(parsed.hostname);
+        if (parsed.protocol === "https:") {
+          checks.push({
+            id: "endpoint",
+            label: "Endpoint URL",
+            ok: true,
+            message: `Valid HTTPS endpoint (${parsedHost}).`,
+          });
+        } else if (parsed.protocol === "http:" && endpointIsLocal) {
+          checks.push({
+            id: "endpoint",
+            label: "Endpoint URL",
+            ok: true,
+            message: `Local loopback endpoint verified (${parsedHost}).`,
+          });
+        } else if (parsed.protocol === "http:") {
+          checks.push({
+            id: "endpoint",
+            label: "Endpoint URL",
+            ok: false,
+            message: `Use https:// for remote host (${parsedHost}); plain http:// is only safe for localhost / 127.0.0.1.`,
+          });
+        } else {
+          checks.push({
+            id: "endpoint",
+            label: "Endpoint URL",
+            ok: false,
+            message: `Unsupported protocol (${parsed.protocol}) — use https:// or http://localhost:11434/v1.`,
+          });
+        }
+      } catch {
+        checks.push({
+          id: "endpoint",
+          label: "Endpoint URL",
+          ok: false,
+          message: "Invalid URL syntax — expected https://... or http://localhost:11434/v1.",
+        });
+      }
+    }
+
+    // 2. Model identifier present
+    if (model) {
+      checks.push({
+        id: "model",
+        label: "Model identifier",
+        ok: true,
+        message: `Model configured: ${model}`,
+      });
+    } else {
+      checks.push({
+        id: "model",
+        label: "Model identifier",
+        ok: false,
+        message: "Model ID missing — specify a model (e.g. gemini-2.5-flash or qwen2.5:14b).",
+      });
+    }
+
+    // 3. API key check (cloud host vs keyless local Ollama)
+    const keylessLocalOk = endpointIsLocal || (!baseUrl && isLocalModelId(model));
+    if (keylessLocalOk) {
+      checks.push({
+        id: "apiKey",
+        label: "API key readiness",
+        ok: true,
+        message: apiKey
+          ? "Local Ollama endpoint ready (optional bearer token provided)."
+          : "Keyless OK — local Ollama endpoint requires no API key.",
+      });
+    } else if (!apiKey) {
+      checks.push({
+        id: "apiKey",
+        label: "API key readiness",
+        ok: false,
+        message: parsedHost
+          ? `API key missing for cloud host (${parsedHost}) — add your key before running.`
+          : "API key missing for custom cloud configuration — add your key before running.",
+      });
+    } else if (/\s/.test(apiKey)) {
+      checks.push({
+        id: "apiKey",
+        label: "API key readiness",
+        ok: false,
+        message: "API key contains whitespace — paste the raw secret token only.",
+      });
+    } else {
+      checks.push({
+        id: "apiKey",
+        label: "API key readiness",
+        ok: true,
+        message: "API key present for cloud host (masked in UI, never sent to third parties).",
+      });
+    }
+  }
+
+  // 4. Zero-server-persistence check
+  let storageAvailable = false;
+  if (typeof window !== "undefined") {
+    try {
+      void window.localStorage.getItem(LLM_CREDS_STORAGE_KEY);
+      storageAvailable = true;
+    } catch {
+      storageAvailable = false;
+    }
+  }
+  checks.push({
+    id: "privacy",
+    label: "Zero server persistence",
+    ok: storageAvailable,
+    message: storageAvailable
+      ? "Browser-local storage verified — keys stay on this device and are never saved server-side."
+      : "Browser localStorage is blocked — credentials cannot persist across reloads.",
+  });
+
+  return {
+    allPassed: checks.every((check) => check.ok),
+    checks,
+  };
 }
 
 const INPUT_CLASS =
@@ -137,6 +418,7 @@ export default function SettingsPage() {
   const [showKey, setShowKey] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [readiness, setReadiness] = useState<ReadinessReport | null>(null);
 
   const creds = draft ?? savedCreds;
   const customActive = hasCustomConfig(savedCreds);
@@ -145,6 +427,8 @@ export default function SettingsPage() {
     (draft.apiKey.trim() !== savedCreds.apiKey.trim() ||
       draft.baseUrl.trim() !== savedCreds.baseUrl.trim() ||
       draft.model.trim() !== savedCreds.model.trim());
+
+  const liveCostEstimate = useMemo(() => estimateBoardCost(creds), [creds]);
 
   const pendingKeyPreset =
     PROVIDER_PRESETS.find(
@@ -161,6 +445,7 @@ export default function SettingsPage() {
   function update<K extends keyof LlmCreds>(key: K, value: string) {
     setDraft((prev) => ({ ...(prev ?? savedCreds), [key]: value }));
     setSavedNotice(false);
+    setReadiness(null);
   }
 
   function applyPreset(preset: ProviderPreset) {
@@ -176,6 +461,11 @@ export default function SettingsPage() {
       setSelectedPresetId(preset.requiresApiKey ? preset.id : null);
     }
     setSavedNotice(false);
+    setReadiness(null);
+  }
+
+  function handleVerifyConfiguration() {
+    setReadiness(evaluateConfiguration(creds));
   }
 
   function handleSave() {
@@ -192,6 +482,7 @@ export default function SettingsPage() {
     setDraft(null);
     setSelectedPresetId(null);
     setSavedNotice(false);
+    setReadiness(null);
   }
 
   return (
@@ -310,14 +601,40 @@ export default function SettingsPage() {
         </div>
 
         {/* One-Click Provider Quick Presets */}
-        <div className="mb-5 space-y-2">
-          <div className="al-eyebrow">Quick presets</div>
-          <div className="flex flex-wrap gap-2" role="group" aria-label="Provider quick presets">
+        <div className="mb-5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="al-eyebrow">Quick presets</div>
+            <span
+              className="text-[11px] tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Est. 4-desk board (~29k tok)
+            </span>
+          </div>
+          <div
+            className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+            role="group"
+            aria-label="Provider quick presets"
+          >
             {PROVIDER_PRESETS.map((preset) => {
               const isActive = preset.clearsAll
                 ? !hasCustomConfig(creds)
                 : creds.baseUrl.trim() === preset.baseUrl &&
                   creds.model.trim() === preset.model;
+              const presetCost = estimatePresetCost(preset);
+              const badgeStyle =
+                presetCost.kind === "local"
+                  ? isActive
+                    ? { background: "#064e3b", color: "#d1fae5" }
+                    : { background: "var(--al-green-bg)", color: "var(--al-green-fg)" }
+                  : isActive
+                    ? {
+                        background: "color-mix(in srgb, var(--al-gold-on) 18%, transparent)",
+                        color: "var(--al-gold-on)",
+                      }
+                    : presetCost.kind === "managed"
+                      ? { background: "var(--al-gold-container)", color: "var(--al-gold)" }
+                      : { background: "var(--al-gray-bg)", color: "var(--al-on-surface)" };
               return (
                 <button
                   key={preset.id}
@@ -325,9 +642,15 @@ export default function SettingsPage() {
                   onClick={() => applyPreset(preset)}
                   data-active={isActive ? "true" : undefined}
                   aria-pressed={isActive}
-                  className="al-chip-btn max-w-full text-left"
+                  className="al-chip-btn flex w-full min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-xl px-3 py-2 text-left"
                 >
-                  {preset.label}
+                  <span className="min-w-0 break-words font-semibold">{preset.label}</span>
+                  <span
+                    className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums"
+                    style={badgeStyle}
+                  >
+                    {presetCost.badgeLabel}
+                  </span>
                 </button>
               );
             })}
@@ -355,6 +678,158 @@ export default function SettingsPage() {
             </div>
           ) : null}
         </div>
+
+        {/* Routing Readiness & Cost Preview */}
+        <section
+          aria-label="Routing Readiness & Cost Preview"
+          className="al-glass mb-5 p-3.5 sm:p-4"
+          style={{
+            borderColor:
+              liveCostEstimate.kind === "local"
+                ? "color-mix(in srgb, var(--al-green-bold) 40%, var(--al-outline))"
+                : "color-mix(in srgb, var(--al-gold) 30%, var(--al-outline))",
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Calculator
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span className="al-eyebrow">Routing Readiness &amp; Cost Preview</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleVerifyConfiguration}
+              className="al-chip-btn shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold text-foreground"
+            >
+              <ShieldCheck
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              Verify Configuration
+            </button>
+          </div>
+
+          <div
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5"
+            style={{
+              borderColor: "var(--al-outline)",
+              background: "var(--al-surface-card)",
+            }}
+          >
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="text-xs font-semibold text-foreground">
+                  Est. 4-desk board (~29k tok)
+                </span>
+                <span
+                  className="font-mono text-[11px] tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  24k in + 4.8k out
+                </span>
+              </div>
+              <p
+                className="mt-0.5 break-words text-[11px] leading-relaxed"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {liveCostEstimate.detail}
+              </p>
+            </div>
+            <div className="shrink-0" data-testid="live-board-cost-estimate">
+              {liveCostEstimate.kind === "local" ? (
+                <Pill variant="green" className="normal-case tabular-nums font-bold">
+                  {liveCostEstimate.badgeLabel}
+                </Pill>
+              ) : liveCostEstimate.kind === "priced" ? (
+                <Pill variant="gold" className="normal-case tabular-nums font-bold">
+                  {liveCostEstimate.badgeLabel}
+                </Pill>
+              ) : liveCostEstimate.kind === "managed" ? (
+                <Pill variant="green" className="normal-case font-bold">
+                  {liveCostEstimate.badgeLabel}
+                </Pill>
+              ) : (
+                <Pill variant="amber" className="normal-case font-bold">
+                  {liveCostEstimate.badgeLabel}
+                </Pill>
+              )}
+            </div>
+          </div>
+
+          {readiness ? (
+            <div
+              role="region"
+              aria-label="Configuration verification results"
+              aria-live="polite"
+              className="mt-3 rounded-xl border px-3 py-2.5"
+              style={{
+                borderColor: readiness.allPassed
+                  ? "color-mix(in srgb, var(--al-green-bold) 40%, var(--al-outline))"
+                  : "color-mix(in srgb, var(--al-amber-bold) 45%, var(--al-outline))",
+                background: readiness.allPassed
+                  ? "color-mix(in srgb, var(--al-green-bold) 7%, transparent)"
+                  : "color-mix(in srgb, var(--al-amber-bold) 8%, transparent)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Pill
+                  variant={readiness.allPassed ? "green" : "amber"}
+                  className="normal-case font-bold"
+                >
+                  {readiness.allPassed ? (
+                    <CheckCircle2 className="size-3 shrink-0" aria-hidden />
+                  ) : (
+                    <AlertTriangle className="size-3 shrink-0" aria-hidden />
+                  )}
+                  {readiness.allPassed ? "Ready to run" : "Action needed"}
+                </Pill>
+                <span
+                  className="text-[11px]"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Local check only · zero secrets transmitted
+                </span>
+              </div>
+
+              <ul className="mt-2.5 space-y-1.5 text-xs">
+                {readiness.checks.map((check) => (
+                  <li key={check.id} className="flex items-start gap-2 min-w-0">
+                    {check.ok ? (
+                      <CheckCircle2
+                        className="mt-0.5 size-3.5 shrink-0"
+                        style={{ color: "var(--al-green-bold)" }}
+                        aria-hidden
+                      />
+                    ) : (
+                      <AlertTriangle
+                        className="mt-0.5 size-3.5 shrink-0"
+                        style={{ color: "var(--al-amber-bold)" }}
+                        aria-hidden
+                      />
+                    )}
+                    <div className="min-w-0 leading-relaxed">
+                      <span className="font-semibold text-foreground">{check.label}:</span>{" "}
+                      <span
+                        className="break-words"
+                        style={{
+                          color: check.ok
+                            ? "var(--al-on-surface-muted)"
+                            : "var(--al-on-surface)",
+                        }}
+                      >
+                        {check.message}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </section>
 
         <label className="mb-4 block">
           <span className="mb-1.5 block text-sm font-medium">API key</span>

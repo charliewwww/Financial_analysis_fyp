@@ -8,7 +8,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Eye, Filter, Globe2, LineChart, RotateCcw, X } from "lucide-react";
+import { Eye, Filter, Gavel, Globe2, LineChart, RotateCcw, X } from "lucide-react";
 
 import {
   fetchPerformance,
@@ -33,6 +33,10 @@ import {
   SignalQuickInspectDrawer,
   type SignalQuickInspectOutcomeContext,
 } from "@/components/SignalQuickInspectDrawer";
+import {
+  HouseVerdictInspectDrawer,
+  type HouseVerdictOutcomeContext,
+} from "@/components/HouseVerdictInspectDrawer";
 import { Skeleton } from "@/components/ui/skeleton";
 
 type PerformanceReportWithHorizon = PerformanceReport & {
@@ -1051,6 +1055,18 @@ function buildCallOutcomeContext(
   };
 }
 
+function buildHouseCallOutcomeContext(
+  call: PerformanceCall,
+): HouseVerdictOutcomeContext {
+  const base = buildCallOutcomeContext(call);
+  return {
+    ...base,
+    action: call.direction,
+    conviction: call.conviction,
+    createdAt: call.created_at,
+  };
+}
+
 export default function PerformancePage() {
   const { market } = useMarket();
   const queryClient = useQueryClient();
@@ -1066,6 +1082,10 @@ export default function PerformancePage() {
   const [inspectedCall, setInspectedCall] = useState<{
     cardId: number;
     outcomeContext: SignalQuickInspectOutcomeContext;
+  } | null>(null);
+  const [inspectedHouseCall, setInspectedHouseCall] = useState<{
+    ticker: string;
+    outcomeContext: HouseVerdictOutcomeContext;
   } | null>(null);
 
   const selectedTicker =
@@ -1642,12 +1662,13 @@ export default function PerformancePage() {
                     {signalCardId != null ? (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setInspectedHouseCall(null);
                           setInspectedCall({
                             cardId: signalCardId,
                             outcomeContext: buildCallOutcomeContext(call),
-                          })
-                        }
+                          });
+                        }}
                         aria-label={`Inspect ${call.ticker} call`}
                         title={`Quick inspect ${call.ticker} thesis & citations`}
                         className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
@@ -1658,6 +1679,34 @@ export default function PerformancePage() {
                         }}
                       >
                         <Eye className="size-3 shrink-0" aria-hidden="true" />
+                        <span>Inspect</span>
+                      </button>
+                    ) : call.source === "house" ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInspectedCall(null);
+                          setInspectedHouseCall({
+                            ticker: call.ticker,
+                            outcomeContext: buildHouseCallOutcomeContext(call),
+                          });
+                        }}
+                        aria-label={`Inspect ${call.ticker} house verdict`}
+                        title={`Inspect ${call.ticker} Chief Strategist house verdict`}
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        style={{
+                          borderColor:
+                            "color-mix(in srgb, var(--al-gold) 48%, var(--al-outline))",
+                          backgroundColor:
+                            "color-mix(in srgb, var(--al-gold) 13%, var(--al-surface-elevated))",
+                          color: "var(--al-on-surface)",
+                        }}
+                      >
+                        <Gavel
+                          className="size-3 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
                         <span>Inspect</span>
                       </button>
                     ) : null}
@@ -1673,6 +1722,12 @@ export default function PerformancePage() {
         cardId={inspectedCall?.cardId ?? null}
         outcomeContext={inspectedCall?.outcomeContext ?? null}
         onClose={() => setInspectedCall(null)}
+      />
+
+      <HouseVerdictInspectDrawer
+        ticker={inspectedHouseCall?.ticker ?? null}
+        outcomeContext={inspectedHouseCall?.outcomeContext ?? null}
+        onClose={() => setInspectedHouseCall(null)}
       />
     </div>
   );

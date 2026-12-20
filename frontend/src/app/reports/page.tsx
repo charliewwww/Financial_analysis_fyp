@@ -7,8 +7,10 @@ import {
   ChevronRight,
   FileText,
   Gauge,
+  Search,
   ShieldCheck,
   Sparkles,
+  X,
 } from "lucide-react";
 
 import { fetchReports } from "@/lib/api";
@@ -40,9 +42,9 @@ function validationBucket(
 ): "passed" | "warnings" | "failed" | "other" {
   if (!status) return "other";
   const s = status.toLowerCase();
-  if (s.includes("pass")) return "passed";
-  if (s.includes("warn")) return "warnings";
   if (s.includes("fail")) return "failed";
+  if (s.includes("warn")) return "warnings";
+  if (s.includes("pass")) return "passed";
   return "other";
 }
 
@@ -164,6 +166,7 @@ export default function ReportsPage() {
   }>({ market, page: 1 });
   const [validationFilter, setValidationFilter] =
     useState<ValidationFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
 
   const page = pagination.market === market ? pagination.page : 1;
 
@@ -209,13 +212,29 @@ export default function ReportsPage() {
     };
   }, [data]);
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
   const filteredItems = useMemo(() => {
     const items = data?.items ?? [];
-    if (validationFilter === "all") return items;
-    return items.filter(
-      (report) => validationBucket(report.validation_status) === validationFilter,
-    );
-  }, [data, validationFilter]);
+    return items.filter((report) => {
+      if (
+        validationFilter !== "all" &&
+        validationBucket(report.validation_status) !== validationFilter
+      ) {
+        return false;
+      }
+      if (!normalizedQuery) return true;
+      const haystack = [
+        report.sector_name,
+        report.sector_id.replaceAll("_", " "),
+        report.validation_status ?? "",
+        report.status ?? "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(normalizedQuery);
+    });
+  }, [data, validationFilter, normalizedQuery]);
 
   const filterChips: ReadonlyArray<{
     key: ValidationFilter;
@@ -235,10 +254,10 @@ export default function ReportsPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
       <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-        <div>
+        <div className="min-w-0">
           <div className="al-eyebrow">Report archive</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Recent Reports</h1>
           <p
@@ -250,7 +269,7 @@ export default function ReportsPage() {
             predictions, and the raw data it was built on.
           </p>
         </div>
-        <Pill variant="gold">
+        <Pill variant="gold" className="shrink-0 self-start md:self-auto">
           <FileText className="size-3.5" aria-hidden />{" "}
           {MARKET_LABELS[market].short} · {data?.total ?? "—"} archived
         </Pill>
@@ -341,33 +360,61 @@ export default function ReportsPage() {
             </div>
           </section>
 
-          {/* Quick Validation Filter Chips */}
-          <div
-            className="flex flex-wrap items-center gap-2"
-            role="group"
-            aria-label="Filter reports by validation status"
-          >
-            {filterChips.map((chip) => {
-              const active = validationFilter === chip.key;
-              return (
+          {/* Archive Search & Quick Validation Filter Chips */}
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative w-full min-w-0 sm:max-w-xs">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2"
+                style={{ color: "var(--al-on-surface-muted)" }}
+                aria-hidden
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search archived memos by sector..."
+                aria-label="Search archived memos by sector"
+                className="w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] py-2 pl-9 pr-8 text-xs text-[var(--al-on-surface)] outline-none transition-colors placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25 sm:text-sm"
+              />
+              {searchQuery ? (
                 <button
-                  key={chip.key}
                   type="button"
-                  onClick={() => setValidationFilter(chip.key)}
-                  data-active={active ? "true" : undefined}
-                  aria-pressed={active}
-                  className="al-chip-btn"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Clear archive search"
+                  className="absolute right-2 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                 >
-                  <span>{chip.label}</span>
-                  <span
-                    className="tabular-nums opacity-80"
-                    aria-label={`${chip.count} reports`}
-                  >
-                    {chip.count}
-                  </span>
+                  <X className="size-3.5" aria-hidden />
                 </button>
-              );
-            })}
+              ) : null}
+            </div>
+
+            <div
+              className="flex flex-wrap items-center gap-2"
+              role="group"
+              aria-label="Filter reports by validation status"
+            >
+              {filterChips.map((chip) => {
+                const active = validationFilter === chip.key;
+                return (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    onClick={() => setValidationFilter(chip.key)}
+                    data-active={active ? "true" : undefined}
+                    aria-pressed={active}
+                    className="al-chip-btn"
+                  >
+                    <span>{chip.label}</span>
+                    <span
+                      className="tabular-nums opacity-80"
+                      aria-label={`${chip.count} reports`}
+                    >
+                      {chip.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Report List */}
@@ -383,13 +430,42 @@ export default function ReportsPage() {
                 className="text-sm"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                No reports match the{" "}
-                <strong className="text-foreground">{validationFilter}</strong>{" "}
-                filter on this page.
+                {searchQuery.trim() && validationFilter !== "all" ? (
+                  <>
+                    No reports match{" "}
+                    <strong className="text-foreground">
+                      &ldquo;{searchQuery.trim()}&rdquo;
+                    </strong>{" "}
+                    with the{" "}
+                    <strong className="text-foreground">
+                      {validationFilter}
+                    </strong>{" "}
+                    filter on this page.
+                  </>
+                ) : searchQuery.trim() ? (
+                  <>
+                    No reports match{" "}
+                    <strong className="text-foreground">
+                      &ldquo;{searchQuery.trim()}&rdquo;
+                    </strong>{" "}
+                    on this page.
+                  </>
+                ) : (
+                  <>
+                    No reports match the{" "}
+                    <strong className="text-foreground">
+                      {validationFilter}
+                    </strong>{" "}
+                    filter on this page.
+                  </>
+                )}
               </p>
               <button
                 type="button"
-                onClick={() => setValidationFilter("all")}
+                onClick={() => {
+                  setValidationFilter("all");
+                  setSearchQuery("");
+                }}
                 className="al-chip-btn"
               >
                 Show all reports

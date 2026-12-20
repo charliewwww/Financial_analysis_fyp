@@ -1,0 +1,816 @@
+"use client";
+
+import * as React from "react";
+import { createPortal } from "react-dom";
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import {
+  Gavel,
+  Layers,
+  MessageSquareText,
+  RefreshCw,
+  Scale,
+  ShieldAlert,
+  X,
+} from "lucide-react";
+
+import * as api from "@/lib/api";
+import { openEvidenceChat } from "@/lib/chat-events";
+import { stripCitationTags } from "@/lib/citations";
+import {
+  hasHorizonCall,
+  HorizonBadges,
+  stanceLabel,
+} from "@/components/HorizonCalls";
+import { ConvictionPips } from "@/components/IntuitionSignals";
+import { Pill, ThesisBanner, type PillVariant } from "@/components/primitives";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
+import type { ChiefVerdict, HorizonMap } from "@/types/api";
+
+export interface HouseVerdictOutcomeContext {
+  label: string;
+  variant: "green" | "red" | "gray";
+  action?: string | null;
+  conviction?: number | null;
+  returnPct?: number | null;
+  benchmarkTicker?: string | null;
+  excessPct?: number | null;
+  createdAt?: string | null;
+}
+
+export interface HouseVerdictInspectDrawerProps {
+  ticker: string | null;
+  onClose: () => void;
+  outcomeContext?: HouseVerdictOutcomeContext | null;
+}
+
+interface AnalystSnapshotItem {
+  agent_id?: number | null;
+  agent_name?: string | null;
+  name?: string | null;
+  signal?: string | null;
+  stance?: string | null;
+  conviction?: number | null;
+  one_line?: string | null;
+}
+
+type ChiefVerdictWithSnapshot = ChiefVerdict & {
+  analyst_snapshot?: AnalystSnapshotItem[] | null;
+};
+
+const TICKER_COMPANY_LABELS: Record<string, string> = {
+  // US core equities
+  NVDA: "NVIDIA",
+  MSFT: "Microsoft",
+  LLY: "Eli Lilly",
+  AAPL: "Apple",
+  TSLA: "Tesla",
+  AMZN: "Amazon",
+  GOOGL: "Alphabet",
+  META: "Meta",
+  AMD: "AMD",
+  TSM: "TSMC",
+  AVGO: "Broadcom",
+  SMCI: "Super Micro",
+  CEG: "Constellation Energy",
+  VST: "Vistra",
+  ANET: "Arista Networks",
+  COHR: "Coherent",
+  LITE: "Lumentum",
+  CIEN: "Ciena",
+  RKLB: "Rocket Lab",
+  ASTS: "AST SpaceMobile",
+  LMT: "Lockheed Martin",
+  NOC: "Northrop Grumman",
+  BA: "Boeing",
+  // HKEX bilingual labels
+  "0700.HK": "Tencent 騰訊",
+  "9988.HK": "Alibaba 阿里巴巴",
+  "1299.HK": "AIA 友邦",
+  "0005.HK": "HSBC 滙豐",
+  "3690.HK": "Meituan 美團",
+  "1810.HK": "Xiaomi 小米",
+  "9618.HK": "JD.com 京東",
+  "0981.HK": "SMIC 中芯國際",
+  "1211.HK": "BYD 比亞迪",
+  "9888.HK": "Baidu 百度",
+  "0388.HK": "HKEX 港交所",
+  "0941.HK": "China Mobile 中移動",
+  "2318.HK": "Ping An 中國平安",
+  "9999.HK": "NetEase 網易",
+  "2020.HK": "ANTA 安踏",
+};
+
+const HORIZON_ORDER: Array<{
+  key: keyof HorizonMap;
+  code: string;
+  windowLabel: string;
+}> = [
+  { key: "short", code: "S", windowLabel: "5d" },
+  { key: "medium", code: "M", windowLabel: "1–3m" },
+  { key: "long", code: "L", windowLabel: "6–12m" },
+];
+
+const emptySubscribe = () => () => {};
+
+function useIsClient(): boolean {
+  return React.useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
+}
+
+function asText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function actionVariant(action: string | null | undefined): PillVariant {
+  const upper = (action ?? "").trim().toUpperCase();
+  if (upper === "BUY" || upper === "BULLISH") return "green";
+  if (upper === "SELL" || upper === "BEARISH" || upper === "AVOID") return "red";
+  if (upper === "HOLD") return "amber";
+  return "gray";
+}
+
+function agreementVariant(agreement: string | null | undefined): PillVariant {
+  const lower = (agreement ?? "").trim().toLowerCase();
+  if (lower === "aligned" || lower === "strong" || lower === "unanimous") return "green";
+  if (lower === "mixed") return "amber";
+  if (lower === "split" || lower === "divergent") return "red";
+  return "gray";
+}
+
+function deskStanceVariant(stance: string | null | undefined): PillVariant {
+  const upper = (stance ?? "").trim().toUpperCase();
+  if (upper === "BULLISH" || upper === "BUY") return "green";
+  if (upper === "BEARISH" || upper === "SELL" || upper === "AVOID") return "red";
+  if (upper === "HOLD") return "amber";
+  return "gray";
+}
+
+function horizonStanceVariant(stance: string | undefined): PillVariant {
+  if (stance === "BUY") return "green";
+  if (stance === "AVOID" || stance === "SELL") return "red";
+  if (stance === "HOLD") return "amber";
+  return "gray";
+}
+
+function formatSignedPct(value: number, digits = 2): string {
+  const rounded = Number(value.toFixed(digits));
+  const sign = rounded > 0 ? "+" : "";
+  return `${sign}${rounded.toFixed(digits)}%`;
+}
+
+function formatOutcomeBadge(ctx: HouseVerdictOutcomeContext): string {
+  const base = ctx.label.trim().toUpperCase() || "PENDING";
+  if (typeof ctx.returnPct === "number" && Number.isFinite(ctx.returnPct)) {
+    return `${base} ${formatSignedPct(ctx.returnPct, 2)}`;
+  }
+  return base;
+}
+
+function formatVerdictDate(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function defaultBenchmarkForTicker(ticker: string): string {
+  return ticker.toUpperCase().endsWith(".HK") ? "^HSI" : "SPY";
+}
+
+export function HouseVerdictInspectDrawer({
+  ticker,
+  onClose,
+  outcomeContext = null,
+}: HouseVerdictInspectDrawerProps) {
+  const isClient = useIsClient();
+  const normalizedTicker = ticker ? ticker.trim().toUpperCase() : "";
+  const open = normalizedTicker.length > 0;
+
+  const query = useQuery({
+    queryKey: ["chief-verdict", normalizedTicker],
+    queryFn: () => {
+      if (typeof api.fetchChiefVerdict !== "function") {
+        return Promise.reject(new Error("House verdict lookup is unavailable."));
+      }
+      return api.fetchChiefVerdict(normalizedTicker);
+    },
+    enabled: open,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  // Lock body scroll and listen for Escape while open.
+  React.useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open, onClose]);
+
+  const verdict = (query.data ?? null) as ChiefVerdictWithSnapshot | null;
+
+  const analystVotes = React.useMemo(() => {
+    if (!verdict) return [];
+    const list: AnalystSnapshotItem[] =
+      Array.isArray(verdict.analyst_snapshot) && verdict.analyst_snapshot.length > 0
+        ? verdict.analyst_snapshot
+        : Array.isArray(verdict.analysts)
+          ? verdict.analysts
+          : [];
+
+    return list.map((item, idx) => {
+      const name = asText(item.agent_name) || asText(item.name) || `Desk ${idx + 1}`;
+      const stance = (asText(item.signal) || asText(item.stance) || "NEUTRAL").toUpperCase();
+      const conviction =
+        typeof item.conviction === "number" && Number.isFinite(item.conviction)
+          ? Math.max(0, Math.min(5, Math.round(item.conviction)))
+          : null;
+      const oneLine = stripCitationTags(asText(item.one_line));
+      return {
+        key: `${item.agent_id ?? idx}-${name}`,
+        name,
+        stance,
+        conviction,
+        oneLine,
+      };
+    });
+  }, [verdict]);
+
+  const horizonRows = React.useMemo(() => {
+    if (!verdict || !hasHorizonCall(verdict.horizons)) return [];
+    return HORIZON_ORDER.flatMap((entry) => {
+      const call = verdict.horizons?.[entry.key];
+      if (!call?.stance) return [];
+      const why = stripCitationTags(call.why);
+      const invalidation = stripCitationTags(call.invalidated_if);
+      return [
+        {
+          ...entry,
+          call,
+          summary: why || (invalidation ? `Invalidated if ${invalidation}` : ""),
+        },
+      ];
+    });
+  }, [verdict]);
+
+  if (!open || !isClient) return null;
+
+  const companyLabel = TICKER_COMPANY_LABELS[normalizedTicker] ?? null;
+  const outcomeBadgeText = outcomeContext ? formatOutcomeBadge(outcomeContext) : null;
+  const hasExcessPct =
+    outcomeContext != null &&
+    typeof outcomeContext.excessPct === "number" &&
+    Number.isFinite(outcomeContext.excessPct);
+  const benchmarkSymbol =
+    outcomeContext?.benchmarkTicker || defaultBenchmarkForTicker(normalizedTicker);
+  const verdictDate = formatVerdictDate(
+    verdict?.generated_at || outcomeContext?.createdAt,
+  );
+  const cleanDecidingReason = verdict ? stripCitationTags(verdict.deciding_reason) : "";
+  const cleanSummary = verdict ? stripCitationTags(verdict.summary) : "";
+  const cleanDissent = verdict ? stripCitationTags(verdict.dissent) : "";
+  const cleanRiskAssessment = verdict ? stripCitationTags(verdict.risk_assessment) : "";
+  const decisionDeskHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}`;
+
+  function handleAskChat() {
+    if (!normalizedTicker) return;
+    openEvidenceChat({ ticker: normalizedTicker });
+  }
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-sm dark:bg-black/65"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label="House verdict inspect"
+        data-testid="house-verdict-inspect-drawer"
+        className={cn(
+          "al-glass relative flex h-full w-full max-w-full flex-col overflow-x-hidden rounded-none border-y-0 border-r-0 border-l",
+          "bg-[var(--al-surface-elevated)]/95 text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)]",
+          "sm:max-w-lg sm:rounded-l-2xl",
+        )}
+      >
+        {/* Top warm-gold hairline */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
+          style={{
+            background:
+              "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+          }}
+        />
+
+        {/* Header */}
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--al-outline)] px-4 pb-3.5 pt-4 sm:px-5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Gavel
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span className="al-eyebrow">HOUSE VERDICT</span>
+            </div>
+            <h2 className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+              <span className="shrink-0 font-mono">{normalizedTicker}</span>
+              {companyLabel ? (
+                <span
+                  className="truncate text-sm font-semibold"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {companyLabel}
+                </span>
+              ) : null}
+            </h2>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close house verdict inspect"
+            className={cn(
+              "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border",
+              "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+              "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+              "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            )}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5">
+          {query.isLoading ? (
+            <div
+              className="space-y-4"
+              aria-busy="true"
+              data-testid="house-verdict-skeleton"
+            >
+              <div className="space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <Skeleton className="h-7 w-24 rounded-full" />
+                  <Skeleton className="h-6 w-28 rounded-full" />
+                </div>
+                <div className="flex items-center gap-3">
+                  <Skeleton className="h-4 w-32 rounded-full" />
+                  <Skeleton className="h-4 w-20 rounded-full" />
+                </div>
+              </div>
+              <Skeleton className="h-24 w-full rounded-xl" />
+              <Skeleton className="h-20 w-full rounded-xl" />
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <Skeleton className="h-20 w-full rounded-xl" />
+                <Skeleton className="h-20 w-full rounded-xl" />
+                <Skeleton className="h-20 w-full rounded-xl" />
+                <Skeleton className="h-20 w-full rounded-xl" />
+              </div>
+            </div>
+          ) : query.isError || !verdict ? (
+            <div className="space-y-4" data-testid="house-verdict-fallback">
+              {outcomeContext ? (
+                <section
+                  aria-label="Recorded house call outcome"
+                  className="min-w-0 space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 sm:p-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      {outcomeContext.action ? (
+                        <Pill
+                          variant={actionVariant(outcomeContext.action)}
+                          className="uppercase"
+                        >
+                          {outcomeContext.action}
+                        </Pill>
+                      ) : (
+                        <Pill variant="gold" className="uppercase">
+                          HOUSE
+                        </Pill>
+                      )}
+                    </div>
+
+                    {outcomeBadgeText ? (
+                      <div
+                        data-testid="house-verdict-outcome-ribbon"
+                        className="flex flex-wrap items-center gap-1.5"
+                      >
+                        <Pill
+                          variant={outcomeContext.variant}
+                          className="normal-case font-mono tracking-wide"
+                        >
+                          {outcomeBadgeText}
+                        </Pill>
+                        {hasExcessPct ? (
+                          <span
+                            className="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums"
+                            style={{
+                              borderColor: "var(--al-outline)",
+                              backgroundColor: "var(--al-surface-elevated)",
+                              color: "var(--al-on-surface-muted)",
+                            }}
+                          >
+                            vs {benchmarkSymbol}{" "}
+                            {formatSignedPct(outcomeContext.excessPct as number, 2)}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {outcomeContext.conviction != null || verdictDate ? (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t pt-2.5"
+                      style={{ borderColor: "var(--al-outline)" }}
+                    >
+                      {outcomeContext.conviction != null ? (
+                        <ConvictionPips
+                          conviction={outcomeContext.conviction}
+                          signal={outcomeContext.action ?? undefined}
+                          size="sm"
+                        />
+                      ) : (
+                        <span />
+                      )}
+                      {verdictDate ? (
+                        <span
+                          className="text-[11px] tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {verdictDate}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
+              <div
+                role="status"
+                className="space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4"
+              >
+                <div className="text-sm font-semibold text-[var(--al-on-surface)]">
+                  No latest House Verdict available for {normalizedTicker}
+                </div>
+                <p
+                  className="text-xs leading-relaxed"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {query.error instanceof Error && query.error.message
+                    ? query.error.message
+                    : "The Chief Strategist synthesis is not available right now. Open the Decision Desk to inspect specialist memos or generate a fresh verdict."}
+                </p>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void query.refetch()}
+                    className="al-chip-btn"
+                  >
+                    <RefreshCw className="size-3" aria-hidden="true" />
+                    Retry
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Action Pill, Realized Outcome, Conviction & Agreement */}
+              <section
+                aria-label="House verdict summary and outcome"
+                className="min-w-0 space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 sm:p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <Pill
+                      variant={actionVariant(verdict.action)}
+                      data-testid="house-verdict-action-pill"
+                      className="uppercase tracking-wide"
+                    >
+                      {verdict.action}
+                    </Pill>
+                    {verdict.agreement ? (
+                      <Pill
+                        variant={agreementVariant(verdict.agreement)}
+                        data-testid="house-verdict-agreement-pill"
+                        className="normal-case"
+                      >
+                        {verdict.agreement}
+                      </Pill>
+                    ) : null}
+                  </div>
+
+                  {outcomeContext && outcomeBadgeText ? (
+                    <div
+                      data-testid="house-verdict-outcome-ribbon"
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      <Pill
+                        variant={outcomeContext.variant}
+                        className="normal-case font-mono tracking-wide"
+                      >
+                        {outcomeBadgeText}
+                      </Pill>
+                      {hasExcessPct ? (
+                        <span
+                          className="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums"
+                          style={{
+                            borderColor: "var(--al-outline)",
+                            backgroundColor: "var(--al-surface-elevated)",
+                            color: "var(--al-on-surface-muted)",
+                          }}
+                        >
+                          vs {benchmarkSymbol}{" "}
+                          {formatSignedPct(outcomeContext.excessPct as number, 2)}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div
+                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t pt-2.5"
+                  style={{ borderColor: "var(--al-outline)" }}
+                >
+                  <ConvictionPips
+                    conviction={verdict.conviction}
+                    signal={verdict.action}
+                    size="sm"
+                  />
+
+                  {verdictDate ? (
+                    <span
+                      className="text-[11px] tabular-nums"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {verdictDate}
+                    </span>
+                  ) : null}
+                </div>
+              </section>
+
+              {/* Deciding Factor Banner */}
+              <ThesisBanner
+                label="Deciding Factor"
+                className="min-w-0 max-w-full px-4 py-3.5"
+              >
+                <p className="break-words text-sm font-semibold leading-6 text-[var(--al-on-surface)] sm:text-[15px]">
+                  {cleanDecidingReason ||
+                    "No deciding factor recorded on this house verdict."}
+                </p>
+              </ThesisBanner>
+
+              {/* Weighted Synthesis Summary */}
+              {cleanSummary ? (
+                <section
+                  aria-label="Weighted synthesis"
+                  className="min-w-0 space-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5"
+                >
+                  <div className="al-eyebrow">Weighted Synthesis</div>
+                  <p className="break-words text-xs leading-relaxed text-[var(--al-on-surface)] sm:text-sm sm:leading-6">
+                    {cleanSummary}
+                  </p>
+                </section>
+              ) : null}
+
+              {/* 4-Desk Vote Snapshot Grid */}
+              <section
+                aria-label="4-Desk vote snapshot"
+                data-testid="house-verdict-analyst-snapshot"
+                className="min-w-0 space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Layers
+                      className="size-3.5 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span className="al-eyebrow">4-Desk Vote Snapshot</span>
+                  </div>
+                  <span
+                    className="font-mono text-[11px] tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {analystVotes.length}{" "}
+                    {analystVotes.length === 1 ? "desk" : "desks"}
+                  </span>
+                </div>
+
+                {analystVotes.length === 0 ? (
+                  <p
+                    className="text-xs italic leading-relaxed"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    No individual desk votes captured on this house verdict.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {analystVotes.map((vote) => (
+                      <div
+                        key={vote.key}
+                        className="min-w-0 space-y-1.5 rounded-lg border border-[var(--al-outline)]/85 bg-[var(--al-surface-elevated)]/85 p-3"
+                      >
+                        <div className="truncate text-xs font-semibold text-[var(--al-on-surface)]">
+                          {vote.name}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <Pill
+                            variant={deskStanceVariant(vote.stance)}
+                            className="uppercase"
+                          >
+                            {vote.stance}
+                          </Pill>
+                          {vote.conviction != null ? (
+                            <span
+                              className="font-mono text-[11px] font-bold tabular-nums"
+                              style={{ color: "var(--al-on-surface-muted)" }}
+                            >
+                              {vote.conviction}/5
+                            </span>
+                          ) : null}
+                        </div>
+                        {vote.oneLine ? (
+                          <p
+                            className="line-clamp-2 break-words text-[11px] leading-relaxed"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            {vote.oneLine}
+                          </p>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Dissent & Risk Assessment Card */}
+              {cleanDissent || cleanRiskAssessment ? (
+                <section
+                  aria-label="Dissent and risk assessment"
+                  data-testid="house-verdict-dissent-risk"
+                  className="min-w-0 space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5"
+                >
+                  <div className="al-eyebrow">Dissent &amp; Risk Assessment</div>
+
+                  {cleanDissent ? (
+                    <div
+                      className="min-w-0 space-y-1 rounded-lg border px-3 py-2.5"
+                      style={{
+                        borderColor:
+                          "color-mix(in srgb, var(--al-amber-bold) 30%, var(--al-outline))",
+                        backgroundColor:
+                          "color-mix(in srgb, var(--al-amber-bg) 42%, var(--al-surface-elevated))",
+                      }}
+                    >
+                      <div
+                        className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider"
+                        style={{ color: "var(--al-amber-fg)" }}
+                      >
+                        <Scale className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>Strongest Dissent</span>
+                      </div>
+                      <p className="break-words text-xs leading-relaxed text-[var(--al-on-surface)]">
+                        {cleanDissent}
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {cleanRiskAssessment ? (
+                    <div
+                      className="min-w-0 space-y-1 rounded-lg border px-3 py-2.5"
+                      style={{
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bearish) 28%, var(--al-outline))",
+                        backgroundColor:
+                          "color-mix(in srgb, var(--al-red-bg) 38%, var(--al-surface-elevated))",
+                      }}
+                    >
+                      <div
+                        className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider"
+                        style={{ color: "var(--al-red-fg)" }}
+                      >
+                        <ShieldAlert className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>Risk Assessment</span>
+                      </div>
+                      <p className="break-words text-xs leading-relaxed text-[var(--al-on-surface)]">
+                        {cleanRiskAssessment}
+                      </p>
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {/* 3-Horizon (S / M / L) House Stances */}
+              {horizonRows.length > 0 ? (
+                <section
+                  aria-label="3-Horizon house stances"
+                  data-testid="house-verdict-horizons"
+                  className="min-w-0 space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="al-eyebrow">3-Horizon House Stances</span>
+                    <HorizonBadges horizons={verdict.horizons} />
+                  </div>
+                  <div className="space-y-2">
+                    {horizonRows.map((entry) => (
+                      <div
+                        key={entry.key}
+                        className="min-w-0 rounded-lg border border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/80 px-3 py-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs">
+                            <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                              {entry.code}
+                            </span>
+                            <span style={{ color: "var(--al-on-surface-muted)" }}>
+                              {entry.call.window || entry.windowLabel}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Pill
+                              variant={horizonStanceVariant(entry.call.stance)}
+                              className="normal-case"
+                            >
+                              {stanceLabel(entry.call.stance)}
+                            </Pill>
+                            {typeof entry.call.conviction === "number" &&
+                            Number.isFinite(entry.call.conviction) ? (
+                              <span
+                                className="font-mono text-[11px] font-semibold tabular-nums"
+                                style={{ color: "var(--al-on-surface-muted)" }}
+                              >
+                                {Math.round(entry.call.conviction)}/5
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                        {entry.summary ? (
+                          <p
+                            className="mt-1 line-clamp-2 break-words text-xs leading-relaxed"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            {entry.summary}
+                          </p>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+            </>
+          )}
+        </div>
+
+        {/* Sticky Action Footer */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/95 px-4 py-3 sm:px-5">
+          <button
+            type="button"
+            onClick={handleAskChat}
+            className="al-chip-btn"
+          >
+            <MessageSquareText
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span>Ask Chat</span>
+          </button>
+
+          <Link
+            href={decisionDeskHref}
+            onClick={onClose}
+            className="al-gold-gradient inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold"
+          >
+            Open Decision Desk →
+          </Link>
+        </div>
+      </aside>
+    </div>,
+    document.body,
+  );
+}

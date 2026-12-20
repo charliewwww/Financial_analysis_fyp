@@ -18,6 +18,10 @@ import {
   SignalQuickInspectDrawer,
   type SignalQuickInspectOutcomeContext,
 } from "@/components/SignalQuickInspectDrawer";
+import {
+  HouseVerdictInspectDrawer,
+  type HouseVerdictOutcomeContext,
+} from "@/components/HouseVerdictInspectDrawer";
 import { stripCitationTags } from "@/lib/citations";
 import { useMarket, marketForTicker, MARKET_LABELS } from "@/lib/market-context";
 
@@ -511,10 +515,45 @@ function ScoringMethodology() {
 const VERDICT_ACTION_VARIANT: Record<string, PillVariant> = {
   BUY: "green",
   SELL: "red",
-  HOLD: "gray",
+  HOLD: "amber",
+  NO_EDGE: "gray",
 };
 
-function HouseCallRow({ record }: { record: ChiefVerdictRecord }) {
+function buildHouseRecordOutcomeContext(
+  record: ChiefVerdictRecord,
+): HouseVerdictOutcomeContext {
+  const benchmarkTicker = marketForTicker(record.ticker) === "hk" ? "^HSI" : "SPY";
+  const label =
+    record.verdict_correct == null
+      ? "PENDING"
+      : record.verdict_correct
+        ? "HIT"
+        : "MISS";
+  const variant: "green" | "red" | "gray" =
+    record.verdict_correct == null
+      ? "gray"
+      : record.verdict_correct
+        ? "green"
+        : "red";
+  return {
+    label,
+    variant,
+    action: record.action,
+    conviction: record.conviction,
+    returnPct: record.actual_change_1w,
+    benchmarkTicker,
+    excessPct: null,
+    createdAt: record.created_at,
+  };
+}
+
+function HouseCallRow({
+  record,
+  onInspect,
+}: {
+  record: ChiefVerdictRecord;
+  onInspect: (ticker: string, outcomeContext: HouseVerdictOutcomeContext) => void;
+}) {
   const result =
     record.verdict_correct == null
       ? { label: "pending", variant: "gray" as PillVariant, Icon: Clock }
@@ -540,7 +579,7 @@ function HouseCallRow({ record }: { record: ChiefVerdictRecord }) {
           <ConvictionPips conviction={record.conviction} signal={record.action} size="sm" />
         </div>
       </div>
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {change != null ? (
           <span className="text-sm font-semibold tabular-nums" style={{ color: change >= 0 ? "var(--al-bullish)" : "var(--al-bearish)" }}>
             {change >= 0 ? "+" : ""}{change.toFixed(1)}%
@@ -550,12 +589,38 @@ function HouseCallRow({ record }: { record: ChiefVerdictRecord }) {
           <ResultIcon className="size-3" aria-hidden />
           {result.label}
         </Pill>
+        <button
+          type="button"
+          onClick={() =>
+            onInspect(record.ticker, buildHouseRecordOutcomeContext(record))
+          }
+          aria-label={`Inspect ${record.ticker} house verdict`}
+          title={`Inspect ${record.ticker} Chief Strategist house verdict`}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          style={{
+            borderColor: "color-mix(in srgb, var(--al-gold) 48%, var(--al-outline))",
+            backgroundColor:
+              "color-mix(in srgb, var(--al-gold) 13%, var(--al-surface-elevated))",
+            color: "var(--al-on-surface)",
+          }}
+        >
+          <Gavel
+            className="size-3 shrink-0"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden="true"
+          />
+          <span>Inspect</span>
+        </button>
       </div>
     </div>
   );
 }
 
-function HouseCallSection() {
+function HouseCallSection({
+  onInspectHouse,
+}: {
+  onInspectHouse: (ticker: string, outcomeContext: HouseVerdictOutcomeContext) => void;
+}) {
   const { market } = useMarket();
   const { data, isLoading, isError } = useQuery({
     queryKey: ["chief-verdict-accuracy", market],
@@ -618,7 +683,13 @@ function HouseCallSection() {
 
       {data.recent.length ? (
         <div className="space-y-2">
-          {data.recent.map((record) => <HouseCallRow key={record.id} record={record} />)}
+          {data.recent.map((record) => (
+            <HouseCallRow
+              key={record.id}
+              record={record}
+              onInspect={onInspectHouse}
+            />
+          ))}
         </div>
       ) : (
         <p className="text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -635,6 +706,10 @@ export default function AccuracyPage() {
   const [inspectedSignal, setInspectedSignal] = useState<{
     cardId: number;
     outcomeContext: SignalQuickInspectOutcomeContext;
+  } | null>(null);
+  const [inspectedHouseVerdict, setInspectedHouseVerdict] = useState<{
+    ticker: string;
+    outcomeContext: HouseVerdictOutcomeContext;
   } | null>(null);
 
   const stats = useQuery({ queryKey: ["accuracy"], queryFn: fetchAccuracyStats });
@@ -719,7 +794,12 @@ export default function AccuracyPage() {
         <SignalTypeBreakdownSection byType={stats.data.by_signal_type} />
       ) : null}
 
-      <HouseCallSection />
+      <HouseCallSection
+        onInspectHouse={(ticker, outcomeContext) => {
+          setInspectedSignal(null);
+          setInspectedHouseVerdict({ ticker, outcomeContext });
+        }}
+      />
 
       {loading ? (
         <div className="space-y-4">
@@ -750,9 +830,10 @@ export default function AccuracyPage() {
                   <PredictionCard
                     key={prediction.id}
                     prediction={prediction}
-                    onInspect={(cardId, outcomeContext) =>
-                      setInspectedSignal({ cardId, outcomeContext })
-                    }
+                    onInspect={(cardId, outcomeContext) => {
+                      setInspectedHouseVerdict(null);
+                      setInspectedSignal({ cardId, outcomeContext });
+                    }}
                   />
                 ))}
               </div>
@@ -853,7 +934,8 @@ export default function AccuracyPage() {
                     </Link>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setInspectedHouseVerdict(null);
                         setInspectedSignal({
                           cardId: signal.id,
                           outcomeContext: {
@@ -861,8 +943,8 @@ export default function AccuracyPage() {
                             variant: "gray",
                             benchmarkTicker,
                           },
-                        })
-                      }
+                        });
+                      }}
                       aria-label={`Inspect ${signal.ticker} signal`}
                       title={`Quick inspect ${signal.ticker} thesis & citations`}
                       className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
@@ -891,6 +973,12 @@ export default function AccuracyPage() {
         cardId={inspectedSignal?.cardId ?? null}
         outcomeContext={inspectedSignal?.outcomeContext ?? null}
         onClose={() => setInspectedSignal(null)}
+      />
+
+      <HouseVerdictInspectDrawer
+        ticker={inspectedHouseVerdict?.ticker ?? null}
+        outcomeContext={inspectedHouseVerdict?.outcomeContext ?? null}
+        onClose={() => setInspectedHouseVerdict(null)}
       />
     </div>
   );

@@ -44,6 +44,7 @@ from app.db.tables import (  # noqa: E402
     create_all_tables,
     pipeline_runs,
     predictions,
+    reports,
     run_stage_metrics,
     run_stats,
     signal_cards,
@@ -53,6 +54,7 @@ from app.services.horizon import combine_horizon_stances, is_correct  # noqa: E4
 from app.services.performance import build_performance  # noqa: E402
 
 DEMO_PREFIX = "demo-seed-"
+DEMO_REPORT_MARKER = f"{DEMO_PREFIX}report"
 
 # Cost-optimized multi-model specialist routing (zero paid DeepSeek models):
 # - Supply Chain & Risk run on Gemini 2.5 Flash for deep filing & risk synthesis.
@@ -734,6 +736,497 @@ def _make_horizons(
     }
 
 
+# Four archived multi-market sector synthesis memos (2 US + 2 HKEX) using
+# Gemini Flash + local Ollama Qwen 2.5 routing across the six demo tickers.
+DEMO_SECTOR_REPORTS: list[dict[str, Any]] = [
+    {
+        "sector_id": "ai_semiconductors",
+        "sector_name": "AI & Semiconductors",
+        "market": "us",
+        "confidence_score": 9.0,
+        "validation_status": "PASSED",
+        "data_sufficiency": "sufficient",
+        "news_used": 14,
+        "hours_ago": 18,
+        "tickers": ["NVDA"],
+        "analysis": (
+            "## THESIS\n"
+            "AI accelerator demand remains supply-constrained through the next two quarters as TSMC CoWoS-L packaging expansions confirm durable hyperscaler GPU rack orders for NVDA [1].\n\n"
+            "## KEY DEVELOPMENTS\n"
+            "- Hyperscaler cloud capex revisions rose 14% YoY across the top four US data-center operators, keeping Blackwell rack lead times extended [2].\n"
+            "- NVDA gross margins held above 70% in the latest Form 10-Q while networking attach rates (InfiniBand and Spectrum-X) expanded sequentially [1].\n"
+            "- Sovereign AI cluster procurements added incremental non-hyperscaler order diversification without softening average selling prices [2].\n\n"
+            "## SUPPLY CHAIN ANALYSIS\n"
+            "Upstream wafer allocation checks at TSMC CoWoS-L and HBM3E memory packaging partners show high utilization into year-end [1]. "
+            "Technicals remain constructive with NVDA holding above its 50-day SMA ($192.10) at neutral RSI (54.2), leaving room for institutional re-accumulation without stretched positioning [2].\n\n"
+            "## RISK ASSESSMENT\n"
+            "- Top-four hyperscaler customer concentration leaves revenue cadence sensitive to any pause in cloud AI capex guidance [1].\n"
+            "- Tighter semiconductor export-licensing curbs or higher 10-year Treasury yields could compress the 31.4x trailing earnings multiple [3].\n\n"
+            "## PRICE PREDICTIONS\n"
+            "NVDA: BULLISH | Expected move: +3% to +6%\n"
+            "- Reasoning: TSMC CoWoS wafer allocation checks and 70%+ data-center gross margins support upward near-term revisions.\n"
+            "- Key risk: Break below the 50-day SMA ($192.10) on distribution volume or broader export-control restrictions.\n"
+        ),
+        "validation": (
+            "All numerical price, RSI, SMA50, and Form 10-Q margin claims verified against primary SEC filings, "
+            "Yahoo Finance OHLCV telemetry, and FRED DGS10 benchmarks. Zero ungrounded assertions flagged."
+        ),
+        "news_summary": (
+            "Fourteen sector articles synthesized across hyperscaler capex disclosures, TSMC advanced-packaging capacity checks, "
+            "and institutional flow updates [1][2]. Consensus points to sustained AI compute demand with manageable rate sensitivity [3]."
+        ),
+        "prices_snapshot": [
+            {
+                "ticker": "NVDA",
+                "price": 196.40,
+                "change_1w_pct": -2.4,
+                "pe_ratio": 31.4,
+                "currency": "USD",
+            }
+        ],
+        "technicals_snapshot": [
+            {
+                "ticker": "NVDA",
+                "price": 196.40,
+                "rsi": 54.2,
+                "macd_signal": "bullish_turn",
+                "trend": "uptrend",
+                "change_1w_pct": -2.4,
+                "sma_20": 194.83,
+                "sma_50": 192.10,
+            }
+        ],
+        "filings_snapshot": [
+            {
+                "id": "rep-nvda-10q",
+                "ticker": "NVDA",
+                "form_type": "10-Q",
+                "title": "NVDA Form 10-Q — Data Center Revenue & Gross Margin Disclosure",
+                "url": "https://www.sec.gov/edgar/browse/?ticker=NVDA",
+                "domain": "sec.gov",
+                "source_type": "sec_filing",
+                "section_path": "Part I > Item 2 — MD&A > Data Center Segment",
+                "page_number": 14,
+                "quote": "Data Center revenue expanded on Blackwell rack ramp while consolidated gross margins remained resilient above 70%.",
+                "summary": "Primary SEC filing confirming data-center margin durability and hyperscaler compute demand.",
+                "retrieval_method": "page_index",
+                "published": "2026-06-05",
+                "verified": True,
+            }
+        ],
+        "news_snapshot": [
+            {
+                "id": "rep-nvda-supply",
+                "title": "Hyperscaler AI Capex Revisions Lift TSMC CoWoS-L Allocation Visibility",
+                "source": "Yahoo Finance",
+                "domain": "finance.yahoo.com",
+                "url": "https://finance.yahoo.com/quote/NVDA",
+                "link": "https://finance.yahoo.com/quote/NVDA",
+                "published": "2026-06-11",
+                "summary": "Top cloud operators raised full-year AI server budgets by 14% YoY, keeping CoWoS wafer starts tightly booked.",
+                "condensed_summary": "Hyperscaler capex revisions up 14% YoY confirm sustained GPU rack demand.",
+                "quote": "Hyperscaler capex revisions up 14% YoY alongside expanding CoWoS-L packaging capacity.",
+                "source_type": "web_news",
+                "retrieval_method": "hybrid_rrf",
+                "relevance": "high",
+                "used_in_analysis": True,
+                "verified": True,
+            },
+            {
+                "id": "rep-nvda-macro",
+                "title": "FRED 10-Year Treasury Yield (DGS10) Growth Multiple Check",
+                "source": "FRED",
+                "domain": "fred.stlouisfed.org",
+                "url": "https://fred.stlouisfed.org/series/DGS10",
+                "link": "https://fred.stlouisfed.org/series/DGS10",
+                "published": "2026-06-11",
+                "summary": "Benchmark SPY gained +1.15% over 5 trading days while 10Y yields kept semiconductor valuation multiples disciplined.",
+                "condensed_summary": "Macro discount-rate anchor for high-growth semiconductor valuations.",
+                "quote": "Elevated 10Y Treasury yields tighten growth multiples across high-beta semiconductor leaders.",
+                "source_type": "fred_macro",
+                "retrieval_method": "live_snapshot",
+                "relevance": "medium",
+                "used_in_analysis": True,
+                "verified": True,
+            },
+        ],
+        "timing_snapshot": {
+            "total_seconds": 36.2,
+            "steps": [
+                {"name": "fetch", "seconds": 4.4},
+                {"name": "summarize", "seconds": 5.8},
+                {"name": "analyze", "seconds": 18.4},
+                {"name": "validate", "seconds": 7.6},
+            ],
+        },
+    },
+    {
+        "sector_id": "cloud_enterprise",
+        "sector_name": "Cloud & Enterprise",
+        "market": "us",
+        "confidence_score": 8.0,
+        "validation_status": "PASSED",
+        "data_sufficiency": "sufficient",
+        "news_used": 11,
+        "hours_ago": 42,
+        "tickers": ["MSFT"],
+        "analysis": (
+            "## THESIS\n"
+            "Enterprise cloud demand and Microsoft 365 Copilot seat monetization continue compounding recurring cash flows for MSFT, offsetting stepped-up AI data-center depreciation [1].\n\n"
+            "## KEY DEVELOPMENTS\n"
+            "- Commercial remaining performance obligations (RPO) climbed double digits as multi-year Azure AI inference contracts expanded across regional clusters [1].\n"
+            "- Free cash flow conversion remained above 30% with durable 40%+ operating margins defending MSFT's quality multiple [2].\n"
+            "- Price trend stays constructive above the 50-day SMA ($431.80) with balanced RSI (58.6) and low realized volatility [2].\n\n"
+            "## EVIDENCE\n"
+            "SEC Form 10-Q segment disclosures show Azure AI workload utilization expanding sequentially as enterprise customers move from pilot deployments to production Copilot rollouts [1]. "
+            "Relative strength against SPY remained positive over the trailing month with steady institutional sponsorship [2].\n\n"
+            "## RISK ASSESSMENT\n"
+            "- Accelerated server and data-center capex raises depreciation expense, risking 100+ bps of near-term operating-margin friction if Azure growth dips below 28% YoY [1].\n"
+            "- Enterprise IT software seat optimization could slow incremental M365 ARPU expansion if macro growth softens [2].\n\n"
+            "## PRICE PREDICTIONS\n"
+            "MSFT: BULLISH | Expected move: +1.5% to +3.5%\n"
+            "- Reasoning: Expanding Azure AI inference utilization, double-digit commercial backlog, and 30%+ FCF conversion underpin quality compounding.\n"
+            "- Key risk: Constant-currency Azure growth decelerating below 28% YoY or loss of $432 SMA50 support.\n"
+        ),
+        "validation": (
+            "All Azure backlog, FCF conversion, and technical support checks verified against SEC MSFT 10-Q/10-K filings "
+            "and Yahoo Finance market telemetry. Validation passed with zero warnings."
+        ),
+        "news_summary": (
+            "Eleven enterprise cloud reports reviewed covering Azure AI cluster bring-up, Copilot seat renewal surveys, "
+            "and hyperscaler capex-to-revenue trajectories [1][2]."
+        ),
+        "prices_snapshot": [
+            {
+                "ticker": "MSFT",
+                "price": 442.10,
+                "change_1w_pct": 1.2,
+                "pe_ratio": 33.8,
+                "currency": "USD",
+            }
+        ],
+        "technicals_snapshot": [
+            {
+                "ticker": "MSFT",
+                "price": 442.10,
+                "rsi": 58.6,
+                "macd_signal": "positive",
+                "trend": "uptrend",
+                "change_1w_pct": 1.2,
+                "sma_20": 438.56,
+                "sma_50": 431.80,
+            }
+        ],
+        "filings_snapshot": [
+            {
+                "id": "rep-msft-10q",
+                "ticker": "MSFT",
+                "form_type": "10-Q",
+                "title": "MSFT Form 10-Q — Intelligent Cloud & Commercial RPO Backlog",
+                "url": "https://www.sec.gov/edgar/browse/?ticker=MSFT",
+                "domain": "sec.gov",
+                "source_type": "sec_filing",
+                "section_path": "Part I > Item 2 — MD&A > Intelligent Cloud",
+                "page_number": 16,
+                "quote": "Enterprise cloud backlog rose double digits as Azure AI inference workloads expanded regional cluster utilization.",
+                "summary": "Primary SEC disclosure detailing Azure growth drivers, Copilot monetization, and server capex cadence.",
+                "retrieval_method": "page_index",
+                "published": "2026-06-03",
+                "verified": True,
+            }
+        ],
+        "news_snapshot": [
+            {
+                "id": "rep-msft-copilot",
+                "title": "Enterprise Copilot Monetization Supports MSFT Free Cash Flow Durability",
+                "source": "Yahoo Finance",
+                "domain": "finance.yahoo.com",
+                "url": "https://finance.yahoo.com/quote/MSFT",
+                "link": "https://finance.yahoo.com/quote/MSFT",
+                "published": "2026-06-10",
+                "summary": "Enterprise renewals point to expanding Copilot seat attach rates while free cash flow conversion stays above 30%.",
+                "condensed_summary": "Steady enterprise cloud renewals and 30%+ FCF conversion offset AI infrastructure depreciation.",
+                "quote": "Free cash flow conversion stays above 30% with positive 1-month relative strength vs SPY.",
+                "source_type": "web_news",
+                "retrieval_method": "hybrid_rrf",
+                "relevance": "high",
+                "used_in_analysis": True,
+                "verified": True,
+            }
+        ],
+        "timing_snapshot": {
+            "total_seconds": 33.8,
+            "steps": [
+                {"name": "fetch", "seconds": 3.9},
+                {"name": "summarize", "seconds": 5.4},
+                {"name": "analyze", "seconds": 17.3},
+                {"name": "validate", "seconds": 7.2},
+            ],
+        },
+    },
+    {
+        "sector_id": "hk_china_tech",
+        "sector_name": "HK China Tech",
+        "market": "hk",
+        "confidence_score": 8.0,
+        "validation_status": "PASSED",
+        "data_sufficiency": "sufficient",
+        "news_used": 12,
+        "hours_ago": 24,
+        "tickers": ["0700.HK", "9988.HK"],
+        "analysis": (
+            "## THESIS\n"
+            "Hong Kong internet leaders show widening fundamental dispersion: 0700.HK (Tencent 騰訊) pairs expanding high-margin gaming and WeChat Video Account ad mix with HK$100B+ buybacks, while 9988.HK (Alibaba 阿里巴巴) balances improving Cloud AI demand against persistent domestic e-commerce subsidy competition [1][2].\n\n"
+            "## KEY DEVELOPMENTS\n"
+            "- 0700.HK (Tencent 騰訊) outperformed ^HSI above its HK$374.20 50-day SMA backed by Southbound Stock Connect inflows and active daily share repurchases [1].\n"
+            "- WeChat AI-targeted advertising inventory and evergreen mobile title billings lifted gross-margin mix ahead of interim results [1].\n"
+            "- 9988.HK (Alibaba 阿里巴巴) saw steady enterprise adoption in Alibaba Cloud AI inference, though shares remained below their HK$95.10 SMA50 (RSI 44.5) amid intense peer marketplace promotions [2].\n\n"
+            "## EVIDENCE\n"
+            "HKEX filings verify sustained capital-return execution across both names: Tencent trades at 17.6x P/E with shrinking share count, while Alibaba's 13.4x P/E and deep net-cash cushion establish a medium-term valuation floor [1][2]. "
+            "Second-hop bilingual retrieval confirmed resilient Mainland mini-game engagement alongside elevated promotional intensity across core retail marketplaces [3].\n\n"
+            "## RISK ASSESSMENT\n"
+            "- Mainland consumer softness and CNH FX volatility can cap Hang Seng Tech multiple expansion even when company-level cash flows beat expectations [3].\n"
+            "- Renewed e-commerce subsidy escalation would delay 9988.HK core EBITA stabilization [2].\n\n"
+            "## PRICE PREDICTIONS\n"
+            "0700.HK: BULLISH | Expected move: +3% to +5%\n"
+            "- Reasoning: High-margin WeChat Video Account ads, evergreen gaming billings, and HK$100B+ buybacks drive EPS compounding.\n"
+            "- Key risk: Weekly close below HK$372.00 support or sudden pause in daily share repurchases.\n"
+            "9988.HK: NEUTRAL | Expected move: -2% to +2%\n"
+            "- Reasoning: Deep 13.4x valuation floor and Cloud AI momentum offset near-term e-commerce take-rate pressure below SMA50.\n"
+            "- Key risk: Two consecutive quarters of core EBITA contraction from domestic promotional subsidies.\n"
+        ),
+        "validation": (
+            "Bilingual HKEX filing quotes, Southbound Connect flow checks, and HKD technical levels verified across 0700.HK "
+            "and 9988.HK. Validation passed cleanly with full source attribution."
+        ),
+        "news_summary": (
+            "Twelve bilingual Hong Kong & Mainland internet articles synthesized covering Tencent (騰訊) gaming/WeChat monetization, "
+            "Alibaba (阿里巴巴) Cloud AI adoption, and Southbound Stock Connect institutional positioning [1][2][3]."
+        ),
+        "prices_snapshot": [
+            {
+                "ticker": "0700.HK",
+                "price": 388.40,
+                "change_1w_pct": 0.9,
+                "pe_ratio": 17.6,
+                "currency": "HKD",
+            },
+            {
+                "ticker": "9988.HK",
+                "price": 92.50,
+                "change_1w_pct": -1.6,
+                "pe_ratio": 13.4,
+                "currency": "HKD",
+            },
+        ],
+        "technicals_snapshot": [
+            {
+                "ticker": "0700.HK",
+                "price": 388.40,
+                "rsi": 56.8,
+                "macd_signal": "positive",
+                "trend": "uptrend",
+                "change_1w_pct": 0.9,
+                "sma_20": 385.29,
+                "sma_50": 374.20,
+            },
+            {
+                "ticker": "9988.HK",
+                "price": 92.50,
+                "rsi": 44.5,
+                "macd_signal": "bearish_drift",
+                "trend": "consolidation",
+                "change_1w_pct": -1.6,
+                "sma_20": 91.76,
+                "sma_50": 95.10,
+            },
+        ],
+        "filings_snapshot": [
+            {
+                "id": "rep-0700-hkex",
+                "ticker": "0700.HK",
+                "form_type": "HKEX Interim",
+                "title": "0700.HK Tencent (騰訊) HKEX Filing — Share Repurchase & Segment Margin Mix",
+                "url": "https://www1.hkexnews.hk/search/titlesearch.xhtml?stock=0700",
+                "domain": "hkexnews.hk",
+                "source_type": "sec_filing",
+                "section_path": "Management Discussion & Analysis > Value-Added Services & Online Advertising",
+                "page_number": 8,
+                "quote": "Ongoing HK$100B+ share repurchase program shrinks diluted share count as WeChat Video Accounts lift gross margins.",
+                "summary": "HKEX filing verifying Tencent buyback pace and higher-margin advertising mix.",
+                "retrieval_method": "page_index",
+                "published": "2026-06-04",
+                "verified": True,
+            },
+            {
+                "id": "rep-9988-hkex",
+                "ticker": "9988.HK",
+                "form_type": "HKEX Interim",
+                "title": "9988.HK Alibaba (阿里巴巴) HKEX Filing — Cloud Intelligence & Capital Return",
+                "url": "https://www1.hkexnews.hk/search/titlesearch.xhtml?stock=9988",
+                "domain": "hkexnews.hk",
+                "source_type": "sec_filing",
+                "section_path": "Management Discussion & Analysis > Cloud Intelligence Group",
+                "page_number": 11,
+                "quote": "Alibaba Cloud AI inference adoption expanded steadily alongside disciplined quarterly buybacks and dividends.",
+                "summary": "HKEX disclosure detailing Cloud AI growth and marketplace reinvestment balance.",
+                "retrieval_method": "page_index",
+                "published": "2026-06-04",
+                "verified": True,
+            },
+        ],
+        "news_snapshot": [
+            {
+                "id": "rep-hk-tech-connect",
+                "title": "Southbound Connect Flows Favor Tencent While HK E-Commerce Peers Defend Share",
+                "source": "South China Morning Post",
+                "domain": "scmp.com",
+                "url": "https://finance.yahoo.com/quote/0700.HK",
+                "link": "https://finance.yahoo.com/quote/0700.HK",
+                "published": "2026-06-11",
+                "summary": "Institutional Southbound allocations favored high-margin gaming and buyback visibility in 0700.HK over promotional retail competition.",
+                "condensed_summary": "Steady Southbound Connect inflows back 0700.HK outperformance vs ^HSI.",
+                "quote": "Steady Southbound Connect inflows support Tencent above HK$374.20 SMA50 while e-commerce subsidies linger.",
+                "source_type": "web_news",
+                "retrieval_method": "hybrid_rrf",
+                "relevance": "high",
+                "used_in_analysis": True,
+                "verified": True,
+            }
+        ],
+        "timing_snapshot": {
+            "total_seconds": 41.5,
+            "steps": [
+                {"name": "fetch", "seconds": 5.2},
+                {"name": "summarize", "seconds": 6.8},
+                {"name": "analyze", "seconds": 21.1},
+                {"name": "validate", "seconds": 8.4},
+            ],
+        },
+    },
+    {
+        "sector_id": "hk_financials",
+        "sector_name": "HK Financials",
+        "market": "hk",
+        "confidence_score": 7.0,
+        "validation_status": "PASSED (1 warning)",
+        "data_sufficiency": "sufficient",
+        "news_used": 9,
+        "hours_ago": 54,
+        "tickers": ["1299.HK"],
+        "analysis": (
+            "## THESIS\n"
+            "Pan-Asian life insurance fundamentals for 1299.HK (AIA 友邦) remain underpinned by steady Mainland-visitor policy demand and discounted embedded-value pricing, though US/HK yield-curve swings cap near-term directional momentum [1][2].\n\n"
+            "## KEY DEVELOPMENTS\n"
+            "- Value of New Business (VONB) maintained healthy double-digit growth across Hong Kong cross-border and ASEAN agency channels [1].\n"
+            "- 1299.HK trades near its HK$60.90 50-day SMA with neutral RSI (51.0) and narrow 5-day volatility, reflecting range-bound institutional positioning [2].\n"
+            "- Ongoing share buybacks and a discounted price-to-embedded-value multiple support 6-12m compounding [1].\n\n"
+            "## MACROECONOMIC CONTEXT\n"
+            "Higher US and Hong Kong benchmark yields create quarterly mark-to-market noise across fixed-income investment books while supporting long-run reinvestment spreads [2]. "
+            "Until regional rate curves stabilize or interim solvency updates clarify bond-book unrealized moves, short-horizon technical edge remains muted [2].\n\n"
+            "## RISK ASSESSMENT\n"
+            "- A slowdown in Mainland visitor arrivals to Hong Kong would directly weigh on high-margin cross-border VONB [1].\n"
+            "- Credit-spread widening across regional sovereign or corporate bond holdings could pressure near-term surplus generation [2].\n\n"
+            "## PRICE PREDICTIONS\n"
+            "1299.HK: NEUTRAL | Expected move: -1.5% to +2.0%\n"
+            "- Reasoning: Resilient cross-border VONB and buyback support offset muted technical momentum and regional yield-curve mark-to-market noise.\n"
+            "- Key risk: Breakdown below HK$59.00 support or sharp drop in Mainland visitor policy sales.\n"
+        ),
+        "validation": (
+            "PASSED (1 warning): Core HKEX VONB growth, P/E (14.2x), and HK$60.90 SMA50 verified against primary filings "
+            "and market telemetry. Warning: regional fixed-income mark-to-market sensitivity relies on prior-quarter portfolio "
+            "duration disclosure pending upcoming interim release."
+        ),
+        "news_summary": (
+            "Nine regional insurance and rate-regime articles reviewed covering AIA Group (友邦) Hong Kong Mainland-visitor "
+            "policy volume, ASEAN agency margins, and US/HK sovereign yield curves [1][2]."
+        ),
+        "prices_snapshot": [
+            {
+                "ticker": "1299.HK",
+                "price": 61.80,
+                "change_1w_pct": 0.4,
+                "pe_ratio": 14.2,
+                "currency": "HKD",
+            }
+        ],
+        "technicals_snapshot": [
+            {
+                "ticker": "1299.HK",
+                "price": 61.80,
+                "rsi": 51.0,
+                "macd_signal": "neutral",
+                "trend": "range_bound",
+                "change_1w_pct": 0.4,
+                "sma_20": 61.31,
+                "sma_50": 60.90,
+            }
+        ],
+        "filings_snapshot": [
+            {
+                "id": "rep-1299-hkex",
+                "ticker": "1299.HK",
+                "form_type": "HKEX Operational Update",
+                "title": "1299.HK AIA Group (友邦) HKEX Filing — VONB & Capital Return Update",
+                "url": "https://www1.hkexnews.hk/search/titlesearch.xhtml?stock=1299",
+                "domain": "hkexnews.hk",
+                "source_type": "sec_filing",
+                "section_path": "Business Highlights > Value of New Business (VONB)",
+                "page_number": 6,
+                "quote": "Cross-border Hong Kong Mainland-visitor demand and ASEAN agency productivity delivered steady VONB expansion.",
+                "summary": "HKEX operational release confirming VONB trajectory and share buyback execution.",
+                "retrieval_method": "page_index",
+                "published": "2026-06-02",
+                "verified": True,
+            }
+        ],
+        "news_snapshot": [
+            {
+                "id": "rep-1299-rates",
+                "title": "US & HK Yield Curves Keep Asian Life Insurer Multiples Range-Bound",
+                "source": "FRED / Yahoo Finance",
+                "domain": "fred.stlouisfed.org",
+                "url": "https://fred.stlouisfed.org/series/DGS10",
+                "link": "https://fred.stlouisfed.org/series/DGS10",
+                "published": "2026-06-11",
+                "summary": "Rate-curve volatility weighs on short-term insurer mark-to-market sentiment despite healthy underwriting spreads.",
+                "condensed_summary": "Regional yield volatility keeps 1299.HK range-bound near HK$60.90 SMA50.",
+                "quote": "Higher US and Hong Kong yields create near-term investment portfolio mark-to-market sensitivity.",
+                "source_type": "fred_macro",
+                "retrieval_method": "live_snapshot",
+                "relevance": "high",
+                "used_in_analysis": True,
+                "verified": True,
+            }
+        ],
+        "timing_snapshot": {
+            "total_seconds": 31.4,
+            "steps": [
+                {"name": "fetch", "seconds": 3.8},
+                {"name": "summarize", "seconds": 4.9},
+                {"name": "analyze", "seconds": 15.8},
+                {"name": "validate", "seconds": 6.9},
+            ],
+        },
+    },
+]
+
+DEMO_REPORT_SECTOR_IDS: tuple[str, ...] = tuple(
+    spec["sector_id"] for spec in DEMO_SECTOR_REPORTS
+)
+
+
+def _is_seeded_demo_report(pipeline_state_val: Any) -> bool:
+    """Return True if a reports.pipeline_state payload carries the demo seed marker."""
+    parsed = pipeline_state_val
+    if isinstance(parsed, str):
+        try:
+            parsed = json.loads(parsed)
+        except (json.JSONDecodeError, ValueError):
+            return False
+    return isinstance(parsed, dict) and parsed.get("seed_marker") == DEMO_REPORT_MARKER
+
+
 async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[str, int]:
     """Seed realistic multi-market demo data. Idempotent unless ``reset=True``."""
     engine = init_engine()
@@ -752,7 +1245,7 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
             ).first()
 
             if existing_demo and not reset:
-                return {"skipped": 1, "tickers": 0, "cards": 0, "verdicts": 0}
+                return {"skipped": 1, "tickers": 0, "cards": 0, "verdicts": 0, "reports": 0}
 
             if reset:
                 demo_card_ids = [
@@ -768,6 +1261,24 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                 if demo_card_ids:
                     await conn.execute(
                         delete(predictions).where(predictions.c.signal_card_id.in_(demo_card_ids))
+                    )
+                demo_report_ids = [
+                    row[0]
+                    for row in (
+                        await conn.execute(
+                            select(reports.c.id, reports.c.pipeline_state)
+                            .where(reports.c.user_email == user_email)
+                            .where(reports.c.sector_id.in_(DEMO_REPORT_SECTOR_IDS))
+                        )
+                    ).all()
+                    if _is_seeded_demo_report(row[1])
+                ]
+                if demo_report_ids:
+                    await conn.execute(
+                        delete(predictions).where(predictions.c.report_id.in_(demo_report_ids))
+                    )
+                    await conn.execute(
+                        delete(reports).where(reports.c.id.in_(demo_report_ids))
                     )
                 await conn.execute(
                     delete(signal_cards)
@@ -1101,6 +1612,40 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                 )
                 verdicts_created += 1
 
+            # Seed 4 archived multi-market sector synthesis memos (2 US + 2 HKEX)
+            reports_created = 0
+            for spec in DEMO_SECTOR_REPORTS:
+                report_created_at = now - timedelta(hours=spec["hours_ago"])
+                await conn.execute(
+                    insert(reports).values(
+                        sector_id=spec["sector_id"],
+                        sector_name=spec["sector_name"],
+                        created_at=report_created_at,
+                        status="active",
+                        analysis=spec["analysis"],
+                        validation=spec["validation"],
+                        news_summary=spec["news_summary"],
+                        confidence_score=spec["confidence_score"],
+                        validation_status=spec["validation_status"],
+                        data_sufficiency=spec["data_sufficiency"],
+                        news_used=spec["news_used"],
+                        prices_snapshot=spec["prices_snapshot"],
+                        technicals_snapshot=spec["technicals_snapshot"],
+                        news_snapshot=spec["news_snapshot"],
+                        filings_snapshot=spec["filings_snapshot"],
+                        timing_snapshot=spec["timing_snapshot"],
+                        pipeline_state={
+                            "seed_marker": DEMO_REPORT_MARKER,
+                            "demo_run_id": f"{DEMO_PREFIX}report-{spec['sector_id']}",
+                            "market": spec["market"],
+                            "tickers": spec["tickers"],
+                            "model_routing": "gemini-2.5-flash + ollama/qwen2.5:14b",
+                        },
+                        user_email=user_email,
+                    )
+                )
+                reports_created += 1
+
             # Populate deterministic metrics-driven Chief Strategist calibration lessons
             perf_summary = await build_performance(conn, user_email=user_email)
             lessons = build_metrics_lessons(perf_summary)
@@ -1118,6 +1663,7 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
             "tickers": len(DEMO_TICKERS),
             "cards": cards_created,
             "verdicts": verdicts_created,
+            "reports": reports_created,
         }
     finally:
         await dispose_engine()
@@ -1140,7 +1686,8 @@ def main() -> None:
         print(
             f"Seeded MarketPulse demo for {args.user_email}: "
             f"{result['tickers']} US/HK tickers, {result['cards']} specialist signal cards, "
-            f"{result['verdicts']} weighted house verdicts."
+            f"{result['verdicts']} weighted house verdicts, "
+            f"{result['reports']} archived sector reports."
         )
 
 

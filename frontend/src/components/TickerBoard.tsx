@@ -286,6 +286,52 @@ function pickFocusTicker(sector: MarketSectorCatalogItem | undefined): string {
   return normalizeTicker(sector.constituents[0]);
 }
 
+type StanceDriftState = "upgraded" | "downgraded" | "steady" | "initial" | "none";
+
+interface DeskRosterEntry {
+  agentId: number;
+  label: string;
+  agentName: string;
+  signal: Signal | null;
+  conviction: number | null;
+  drift: StanceDriftState;
+  previousSignal: Signal | null;
+}
+
+const SIGNAL_STANCE_RANK: Record<Signal, number> = {
+  BEARISH: -1,
+  NEUTRAL: 0,
+  BULLISH: 1,
+};
+
+const ROSTER_DESK_ORDER: Record<string, number> = {
+  "Supply Chain": 0,
+  Momentum: 1,
+  Value: 2,
+  Risk: 3,
+};
+
+function shortDeskName(agentName: string): string {
+  const lower = agentName.toLowerCase();
+  if (lower.includes("supply")) return "Supply Chain";
+  if (lower.includes("momentum")) return "Momentum";
+  if (lower.includes("value")) return "Value";
+  if (lower.includes("risk")) return "Risk";
+  return agentName.replace(/\s+analyst$/i, "").trim() || agentName;
+}
+
+function compareCardsNewestFirst(a: SignalCard, b: SignalCard): number {
+  const tA = Date.parse(a.created_at);
+  const tB = Date.parse(b.created_at);
+  if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+    return tB - tA;
+  }
+  if (a.created_at !== b.created_at) {
+    return a.created_at < b.created_at ? 1 : -1;
+  }
+  return b.id - a.id;
+}
+
 function latestCardsByAgent(cards: SignalCard[], agents: AgentSummary[]): Map<number, SignalCard> {
   const byAgent = new Map<number, SignalCard>();
   const knownAgents = new Set(agents.map((agent) => agent.id));
@@ -293,11 +339,125 @@ function latestCardsByAgent(cards: SignalCard[], agents: AgentSummary[]): Map<nu
   for (const card of cards) {
     const agentId = card.agent_id;
     if (agentId == null || !knownAgents.has(agentId)) continue;
-    if (byAgent.has(agentId)) continue;
-    byAgent.set(agentId, card);
+    const existing = byAgent.get(agentId);
+    if (!existing || compareCardsNewestFirst(card, existing) < 0) {
+      byAgent.set(agentId, card);
+    }
   }
 
   return byAgent;
+}
+
+function buildDeskRoster(
+  allCards: SignalCard[],
+  agents: AgentSummary[],
+  ticker: string,
+): DeskRosterEntry[] {
+  const normalizedTarget = normalizeTicker(ticker);
+  const cardsByAgent = new Map<number, SignalCard[]>();
+  const knownAgents = new Set(agents.map((agent) => agent.id));
+
+  for (const card of allCards) {
+    const agentId = card.agent_id;
+    if (agentId == null || !knownAgents.has(agentId)) continue;
+    const cardTicker = card.ticker ? normalizeTicker(card.ticker) : "";
+    if (normalizedTarget && cardTicker && cardTicker !== normalizedTarget) continue;
+    const list = cardsByAgent.get(agentId);
+    if (list) list.push(card);
+    else cardsByAgent.set(agentId, [card]);
+  }
+
+  const entries: DeskRosterEntry[] = agents.map((agent) => {
+    const history = cardsByAgent.get(agent.id);
+    const label = shortDeskName(agent.name);
+    if (!history || history.length === 0) {
+      return {
+        agentId: agent.id,
+        label,
+        agentName: agent.name,
+        signal: null,
+        conviction: null,
+        drift: "none",
+        previousSignal: null,
+      };
+    }
+
+    const sorted = [...history].sort(compareCardsNewestFirst);
+    const latest = sorted[0];
+    const previous = sorted.find((candidate) => candidate.id !== latest.id) ?? null;
+
+    let drift: StanceDriftState = "initial";
+    if (previous) {
+      const delta = SIGNAL_STANCE_RANK[latest.signal] - SIGNAL_STANCE_RANK[previous.signal];
+      if (delta > 0) drift = "upgraded";
+      else if (delta < 0) drift = "downgraded";
+      else drift = "steady";
+    }
+
+    const conviction =
+      latest.conviction_stated !== false &&
+      typeof latest.conviction === "number" &&
+      Number.isFinite(latest.conviction)
+        ? Math.max(1, Math.min(5, Math.round(latest.conviction)))
+        : null;
+
+    return {
+      agentId: agent.id,
+      label,
+      agentName: agent.name,
+      signal: latest.signal,
+      conviction,
+      drift,
+      previousSignal: previous?.signal ?? null,
+    };
+  });
+
+  return entries.sort((a, b) => {
+    const orderA = ROSTER_DESK_ORDER[a.label] ?? 99;
+    const orderB = ROSTER_DESK_ORDER[b.label] ?? 99;
+    if (orderA !== orderB) return orderA - orderB;
+    return a.label.localeCompare(b.label);
+  });
+}
+
+function rosterStanceDotColor(signal: Signal | null): string {
+  if (signal === "BULLISH") return "var(--al-bullish)";
+  if (signal === "BEARISH") return "var(--al-bearish)";
+  if (signal === "NEUTRAL") return "var(--al-amber-bold)";
+  return "var(--al-on-surface-muted)";
+}
+
+function rosterStanceTextColor(signal: Signal | null): string {
+  if (signal === "BULLISH") return "var(--al-green-fg)";
+  if (signal === "BEARISH") return "var(--al-red-fg)";
+  if (signal === "NEUTRAL") return "var(--al-amber-fg)";
+  return "var(--al-on-surface-muted)";
+}
+
+function formatDeskTooltip(entry: DeskRosterEntry): string {
+  if (!entry.signal) {
+    return `${entry.label} · Awaiting run — Jump to specialist debate`;
+  }
+  const convictionText = entry.conviction != null ? ` ${entry.conviction}/5` : "";
+  if (entry.drift === "upgraded" && entry.previousSignal) {
+    return `${entry.label} · ${entry.signal}${convictionText} · Upgraded (${entry.previousSignal} → ${entry.signal}) — Jump to specialist debate`;
+  }
+  if (entry.drift === "downgraded" && entry.previousSignal) {
+    return `${entry.label} · ${entry.signal}${convictionText} · Downgraded (${entry.previousSignal} → ${entry.signal}) — Jump to specialist debate`;
+  }
+  if (entry.drift === "steady") {
+    return `${entry.label} · ${entry.signal}${convictionText} · Steady (unchanged from prior run) — Jump to specialist debate`;
+  }
+  return `${entry.label} · ${entry.signal}${convictionText} — Jump to specialist debate`;
+}
+
+function scrollToDebateMatrix() {
+  if (typeof document === "undefined") return;
+  const target = document.getElementById("specialist-debate-matrix");
+  if (!target) return;
+  if (typeof target.scrollIntoView === "function") {
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 }
 
 function latestRunsByAgent(runs: RunSummary[], agents: AgentSummary[]): Map<number, RunSummary> {
@@ -991,6 +1151,118 @@ function DeskExportToolbar({ input }: { input: DeskTearSheetInput }) {
   );
 }
 
+function DeskRosterDriftStrip({
+  items,
+  onJumpToDebate,
+}: {
+  items: DeskRosterEntry[];
+  onJumpToDebate: () => void;
+}) {
+  if (items.length === 0) return null;
+  const shiftedCount = items.filter(
+    (item) => item.drift === "upgraded" || item.drift === "downgraded",
+  ).length;
+
+  return (
+    <div
+      data-testid="desk-roster-strip"
+      className="min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3"
+    >
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="al-eyebrow">Desk roster</span>
+          {shiftedCount > 0 ? (
+            <span
+              className="inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none"
+              style={{
+                backgroundColor: "var(--al-gold-container)",
+                color: "var(--al-gold)",
+              }}
+            >
+              {shiftedCount} {shiftedCount === 1 ? "stance shift" : "stance shifts"}
+            </span>
+          ) : null}
+        </div>
+        <span className="text-[11px] text-[var(--al-on-surface-muted)]">
+          Jump to debate
+        </span>
+      </div>
+
+      <div
+        role="group"
+        aria-label="Specialist desk roster and stance drift"
+        className="flex min-w-0 flex-wrap items-center gap-1.5"
+      >
+        {items.map((item) => {
+          const dotColor = rosterStanceDotColor(item.signal);
+          const textColor = rosterStanceTextColor(item.signal);
+          const tooltip = formatDeskTooltip(item);
+
+          return (
+            <button
+              key={item.agentId}
+              type="button"
+              onClick={onJumpToDebate}
+              data-desk={item.label}
+              data-signal={item.signal ?? "PENDING"}
+              data-drift={item.drift}
+              title={tooltip}
+              aria-label={tooltip}
+              className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)]/55 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              <span
+                aria-hidden
+                className="size-2 shrink-0 rounded-full"
+                style={{
+                  backgroundColor: dotColor,
+                  opacity: item.signal ? 1 : 0.45,
+                  boxShadow: item.signal
+                    ? `0 0 0 2px color-mix(in srgb, ${dotColor} 22%, transparent)`
+                    : undefined,
+                }}
+              />
+              <span className="truncate font-semibold text-[var(--al-on-surface)]">
+                {item.label}
+              </span>
+              <span
+                className="shrink-0 font-mono text-[11px] font-bold tabular-nums"
+                style={{ color: textColor }}
+              >
+                {item.signal
+                  ? item.conviction != null
+                    ? `${item.conviction}/5`
+                    : "—/5"
+                  : "—"}
+              </span>
+              {item.drift === "upgraded" ? (
+                <span
+                  className="inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none"
+                  style={{
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                  }}
+                >
+                  ↑ Upgraded
+                </span>
+              ) : item.drift === "downgraded" ? (
+                <span
+                  className="inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none"
+                  style={{
+                    backgroundColor: "var(--al-red-bg)",
+                    color: "var(--al-red-fg)",
+                  }}
+                >
+                  ↓ Downgraded
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function DecisionHero({
   ticker,
   mode,
@@ -998,6 +1270,7 @@ function DecisionHero({
   trust,
   liveCards,
   totalAgents,
+  deskRoster,
   exportInput,
 }: {
   ticker: string;
@@ -1006,6 +1279,7 @@ function DecisionHero({
   trust: ReturnType<typeof buildTickerTrustSummary>;
   liveCards: SignalCard[];
   totalAgents: number;
+  deskRoster?: DeskRosterEntry[];
   exportInput?: DeskTearSheetInput | null;
 }) {
   const recommendationOpen = trust.recommendationAllowed;
@@ -1105,6 +1379,10 @@ function DecisionHero({
             catalystFallback="No catalyst is strong enough to use as decision evidence yet."
             riskFallback="No clear invalidation risk is attached yet."
           />
+
+          {liveCards.length > 0 && deskRoster && deskRoster.length > 0 ? (
+            <DeskRosterDriftStrip items={deskRoster} onJumpToDebate={scrollToDebateMatrix} />
+          ) : null}
 
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <MetricChip label="Analyst agreement" value={`${trust.analystAgreement.agreeing}/${totalAgents}`} sub={trust.analystAgreement.detail} />
@@ -1747,18 +2025,78 @@ function BoardControlPanel({
   );
 }
 
-export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) {
+export interface TickerBoardProps {
+  initialTicker?: string;
+  initialCompare?: string;
+}
+
+export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps = {}) {
   const queryClient = useQueryClient();
   const { market } = useMarket();
   const overnight = useOvernight();
   const [scope, setScope] = useState<"ticker" | "sector">("ticker");
   const [decisionMode, setDecisionMode] = useState<DecisionMode>("support");
-  const seedTicker = initialTicker ? normalizeTicker(initialTicker) : "";
-  const [draftTicker, setDraftTicker] = useState(seedTicker || "NVDA");
-  const [ticker, setTicker] = useState(seedTicker || "NVDA");
-  const [compareOpen, setCompareOpen] = useState(false);
-  const [comparePeer, setComparePeer] = useState<string | undefined>(undefined);
-  const lastSyncedCompareRef = useRef<string | null>(null);
+  const normalizedInitialTicker = initialTicker ? normalizeTicker(initialTicker) : "";
+  const normalizedInitialCompare = initialCompare ? normalizeTicker(initialCompare) : "";
+  const initialActiveTicker = normalizedInitialTicker || "NVDA";
+  const initialCompareActive =
+    normalizedInitialCompare.length > 0 && normalizedInitialCompare !== initialActiveTicker;
+
+  const [draftTicker, setDraftTicker] = useState(initialActiveTicker);
+  const [ticker, setTicker] = useState(initialActiveTicker);
+  const [compareOpen, setCompareOpen] = useState(initialCompareActive);
+  const [comparePeer, setComparePeer] = useState<string | undefined>(
+    initialCompareActive ? normalizedInitialCompare : undefined,
+  );
+  const [prevNavProps, setPrevNavProps] = useState({
+    ticker: normalizedInitialTicker,
+    compare: normalizedInitialCompare,
+  });
+  const lastSyncedCompareRef = useRef<string | null>(
+    initialCompareActive ? normalizedInitialCompare : null,
+  );
+  const activeTickerRef = useRef(initialActiveTicker);
+
+  // Sync incoming Server Component searchParams (?ticker=...&compare=...) across
+  // Next.js client-side navigations (e.g. ⌘K pair compare while already on /tickers)
+  // without re-opening compare mode after the user manually closes it.
+  if (
+    prevNavProps.ticker !== normalizedInitialTicker ||
+    prevNavProps.compare !== normalizedInitialCompare
+  ) {
+    const tickerChanged = prevNavProps.ticker !== normalizedInitialTicker;
+    const compareChanged = prevNavProps.compare !== normalizedInitialCompare;
+    setPrevNavProps({
+      ticker: normalizedInitialTicker,
+      compare: normalizedInitialCompare,
+    });
+
+    const shouldSyncTicker =
+      (tickerChanged && normalizedInitialTicker.length > 0) ||
+      (compareChanged &&
+        normalizedInitialCompare.length > 0 &&
+        normalizedInitialTicker.length > 0 &&
+        ticker !== normalizedInitialTicker);
+
+    const nextActiveTicker = shouldSyncTicker ? normalizedInitialTicker : ticker;
+
+    if (shouldSyncTicker) {
+      setScope("ticker");
+      setDraftTicker(normalizedInitialTicker);
+      setTicker(normalizedInitialTicker);
+    }
+
+    if (
+      normalizedInitialCompare.length > 0 &&
+      normalizedInitialCompare !== nextActiveTicker
+    ) {
+      setScope("ticker");
+      setComparePeer(normalizedInitialCompare);
+      setCompareOpen(true);
+    } else if (tickerChanged && compareOpen && comparePeer === nextActiveTicker) {
+      setComparePeer(resolveComparePeer(nextActiveTicker, ticker));
+    }
+  }
   const [selectedSectorId, setSelectedSectorId] = useState(DEFAULT_SECTOR_ID);
   const [sectorFocusTicker, setSectorFocusTicker] = useState("NVDA");
   const [activeRunsState, setActiveRunsState] = useState<{
@@ -1839,12 +2177,21 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     [sectorCatalog.data]
   );
 
+  useEffect(() => {
+    activeTickerRef.current = ticker;
+  }, [ticker]);
+
+  useEffect(() => {
+    lastSyncedCompareRef.current = compareOpen ? (comparePeer ?? null) : null;
+  }, [compareOpen, comparePeer]);
+
   // When the market switches (US ↔ HK), reset the active instrument so US
   // tickers never bleed into the HK view (and vice versa).
   const prevMarketRef = useRef(market);
   useEffect(() => {
     if (prevMarketRef.current === market) return;
     prevMarketRef.current = market;
+    if (marketForTicker(activeTickerRef.current) === market) return;
     const next = DEFAULT_TICKER_BY_MARKET[market];
     setDraftTicker(next);
     setTicker(next);
@@ -1858,7 +2205,11 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     const syncCompareFromUrl = () => {
       if (cancelled) return;
       const urlCompare = readCompareFromLocation();
-      if (urlCompare && urlCompare !== lastSyncedCompareRef.current) {
+      if (
+        urlCompare &&
+        urlCompare !== lastSyncedCompareRef.current &&
+        urlCompare !== activeTickerRef.current
+      ) {
         lastSyncedCompareRef.current = urlCompare;
         setScope("ticker");
         setComparePeer(urlCompare);
@@ -2080,6 +2431,10 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
   const byAgent = useMemo(
     () => latestCardsByAgent(signals.data?.items ?? [], agentItems),
     [agentItems, signals.data]
+  );
+  const deskRoster = useMemo(
+    () => buildDeskRoster(signals.data?.items ?? [], agentItems, visibleTicker),
+    [agentItems, signals.data, visibleTicker]
   );
   const runsByAgent = useMemo(
     () => latestRunsByAgent(recentRuns, agentItems),
@@ -2720,6 +3075,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
                   trust={trust}
                   liveCards={prioritizedCards}
                   totalAgents={agentItems.length}
+                  deskRoster={deskRoster}
                   exportInput={deskExportInput}
                 />
               </div>
@@ -2735,36 +3091,38 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
             ) : null}
 
             {liveCards.length > 0 ? (
-              <AnalystDebateStrip
-                ticker={visibleTicker}
-                agreement={
-                  trust.posture === "MIXED"
-                    ? "mixed"
-                    : trust.analystAgreement.total > 0 &&
-                        trust.analystAgreement.agreeing === trust.analystAgreement.total
-                      ? "aligned"
+              <div id="specialist-debate-matrix" className="scroll-mt-24">
+                <AnalystDebateStrip
+                  ticker={visibleTicker}
+                  agreement={
+                    trust.posture === "MIXED"
+                      ? "mixed"
+                      : trust.analystAgreement.total > 0 &&
+                          trust.analystAgreement.agreeing === trust.analystAgreement.total
+                        ? "aligned"
+                        : undefined
+                  }
+                  dissent={
+                    trust.posture === "MIXED"
+                      ? `${stripTrailingSentencePunctuation(trust.analystAgreement.detail)} — inspect each specialist card below to weigh catalyst vs risk.`
                       : undefined
-                }
-                dissent={
-                  trust.posture === "MIXED"
-                    ? `${stripTrailingSentencePunctuation(trust.analystAgreement.detail)} — inspect each specialist card below to weigh catalyst vs risk.`
-                    : undefined
-                }
-                analysts={agentItems
-                  .map((agent) => {
-                    const card = byAgent.get(agent.id);
-                    if (!card) return null;
-                    return {
-                      agent_id: agent.id,
-                      agent_name: agent.name,
-                      signal: card.signal,
-                      conviction: card.conviction_stated === false ? null : card.conviction,
-                      one_line: card.one_line,
-                      card_id: card.id,
-                    };
-                  })
-                  .filter((item): item is NonNullable<typeof item> => item !== null)}
-              />
+                  }
+                  analysts={agentItems
+                    .map((agent) => {
+                      const card = byAgent.get(agent.id);
+                      if (!card) return null;
+                      return {
+                        agent_id: agent.id,
+                        agent_name: agent.name,
+                        signal: card.signal,
+                        conviction: card.conviction_stated === false ? null : card.conviction,
+                        one_line: card.one_line,
+                        card_id: card.id,
+                      };
+                    })
+                    .filter((item): item is NonNullable<typeof item> => item !== null)}
+                />
+              </div>
             ) : null}
             {hasDeskHorizons ? (
               <HorizonCard
