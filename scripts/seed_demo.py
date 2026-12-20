@@ -1227,6 +1227,51 @@ def _is_seeded_demo_report(pipeline_state_val: Any) -> bool:
     return isinstance(parsed, dict) and parsed.get("seed_marker") == DEMO_REPORT_MARKER
 
 
+# Per-ticker base data-quality inputs (aligned with workflows/nodes.py score_node caps:
+# news_coverage<=2.5, price_data<=2.0, technicals<=1.0, filings<=0.5,
+# macro_data<=1.0, source_diversity<=1.0, validation<=2.0).
+_TICKER_EVIDENCE_BASE: dict[str, dict[str, float]] = {
+    "NVDA":    {"news_coverage": 2.3, "price_data": 2.0, "technicals": 1.0, "filings": 0.5, "macro_data": 0.85, "source_diversity": 0.85},
+    "MSFT":    {"news_coverage": 2.1, "price_data": 2.0, "technicals": 1.0, "filings": 0.5, "macro_data": 0.85, "source_diversity": 0.80},
+    "LLY":     {"news_coverage": 1.9, "price_data": 2.0, "technicals": 0.9, "filings": 0.5, "macro_data": 0.75, "source_diversity": 0.75},
+    "0700.HK": {"news_coverage": 2.0, "price_data": 2.0, "technicals": 1.0, "filings": 0.5, "macro_data": 0.75, "source_diversity": 0.80},
+    "9988.HK": {"news_coverage": 1.8, "price_data": 2.0, "technicals": 0.9, "filings": 0.4, "macro_data": 0.70, "source_diversity": 0.70},
+    "1299.HK": {"news_coverage": 1.6, "price_data": 2.0, "technicals": 0.8, "filings": 0.4, "macro_data": 0.75, "source_diversity": 0.65},
+}
+
+# Per-specialist lens adjustments reflecting each desk's evidence mix & validation score.
+_AGENT_EVIDENCE_DELTA: dict[str, dict[str, float]] = {
+    "Supply Chain Analyst": {"news_coverage": 0.0,  "source_diversity": 0.00,  "validation": 1.80},
+    "Value Analyst":        {"news_coverage": -0.15, "source_diversity": -0.05, "validation": 1.85},
+    "Momentum Analyst":     {"news_coverage": -0.35, "source_diversity": -0.15, "validation": 1.55},
+    "Risk Analyst":         {"news_coverage": -0.45, "source_diversity": -0.10, "validation": 1.40},
+}
+
+
+def _demo_evidence_profile(ticker: str, agent_name: str) -> tuple[float, dict[str, float]]:
+    """Compute math-consistent confidence (0..1) and 7-dimension breakdown matching score_node."""
+    base = _TICKER_EVIDENCE_BASE.get(
+        ticker.upper(),
+        {"news_coverage": 1.8, "price_data": 2.0, "technicals": 0.9, "filings": 0.5, "macro_data": 0.8, "source_diversity": 0.75},
+    )
+    delta = _AGENT_EVIDENCE_DELTA.get(
+        agent_name,
+        {"news_coverage": 0.0, "source_diversity": 0.0, "validation": 1.7},
+    )
+    breakdown = {
+        "news_coverage": round(max(0.5, min(2.5, base["news_coverage"] + delta["news_coverage"])), 2),
+        "price_data": round(base["price_data"], 2),
+        "technicals": round(base["technicals"], 2),
+        "filings": round(base["filings"], 2),
+        "macro_data": round(base["macro_data"], 2),
+        "source_diversity": round(max(0.25, min(1.0, base["source_diversity"] + delta["source_diversity"])), 2),
+        "validation": round(max(0.0, min(2.0, delta["validation"])), 2),
+    }
+    total_pts = min(round(sum(breakdown.values()), 1), 10.0)
+    confidence = round(total_pts / 10.0, 2)
+    return confidence, breakdown
+
+
 async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[str, int]:
     """Seed realistic multi-market demo data. Idempotent unless ``reset=True``."""
     engine = init_engine()
@@ -1370,6 +1415,9 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                     specialist_model, prompt_tokens, completion_tokens, run_cost_usd = (
                         _demo_run_telemetry(t_idx, agent_name)
                     )
+                    demo_confidence, demo_confidence_breakdown = _demo_evidence_profile(
+                        ticker, agent_name
+                    )
                     demo_sources = _make_demo_sources(ticker, item, catalyst, agent_name)
                     demo_claims = _make_demo_numerical_claims(ticker, item)
                     is_hk = ticker.endswith(".HK")
@@ -1418,15 +1466,7 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                             "rsi_14": item["rsi"],
                         }],
                         "horizons": horizons,
-                        "confidence_breakdown": {
-                            "news_coverage": 2.0,
-                            "price_data": 2.0,
-                            "technicals": 1.0,
-                            "filings": 0.5,
-                            "macro_data": 1.0,
-                            "source_diversity": 0.75,
-                            "validation": 2.0,
-                        },
+                        "confidence_breakdown": demo_confidence_breakdown,
                         "total_llm_prompt_tokens": prompt_tokens,
                         "total_llm_completion_tokens": completion_tokens,
                         "llm_model": specialist_model,
@@ -1444,7 +1484,7 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                             one_line=one_line,
                             key_catalyst=catalyst,
                             key_risk=risk,
-                            confidence=0.84,
+                            confidence=demo_confidence,
                             signal_type="FUNDAMENTAL_SHIFT" if agent_name == "Value Analyst" else "MEDIA_NARRATIVE",
                             validation_score="PASSED",
                             supply_chain_impact=[],
