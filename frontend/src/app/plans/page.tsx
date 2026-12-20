@@ -5,12 +5,15 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
+  Briefcase,
   Check,
   Clock,
+  FileSearch,
   Lock,
   Minus,
   Scale,
   ShieldCheck,
+  TrendingUp,
   X,
 } from "lucide-react";
 
@@ -146,6 +149,57 @@ const DESK_FEATURES: readonly string[] = [
   "Team Watchlist & Batch Nightly Scans (up to 100 tickers)",
   "Programmatic JSON/CSV Audit Ledger Export",
   "Dedicated On-Prem / Private Ollama Deployment Guide",
+];
+
+interface PersonaWorkflow {
+  id: string;
+  tag: string;
+  title: string;
+  pain: string;
+  workflow: string;
+  proofNote: string;
+  ctaText: string;
+  href: string;
+  icon: typeof Briefcase;
+}
+
+const PERSONA_WORKFLOWS: readonly PersonaWorkflow[] = [
+  {
+    id: "salaried-professional",
+    tag: "01 · Commute Triage",
+    title: 'HK / US Salaried Professional ("上班族")',
+    pain: "US opens 21:30 HKT; HKEX runs during daytime meetings.",
+    workflow:
+      "08:15 HKT Commute Brief (R blitz triage across US + HKEX) + Sleep-Well Limit Order Sizer before bed.",
+    proofNote: "US + HKEX · 60s brief",
+    ctaText: "Open Commute Brief",
+    href: "/",
+    icon: Briefcase,
+  },
+  {
+    id: "active-swing-trader",
+    tag: "02 · Entry Discipline",
+    title: "Active Swing Trader",
+    pain: "FOMO chasing extended rallies & arbitrary stop-losses.",
+    workflow:
+      "/list Setups scanner (Pullback entry / Bounce into risk) + 4-point Anti-FOMO Guardrail + 20d/50d SMA R:R simulator.",
+    proofNote: "4-point guardrail · R:R",
+    ctaText: "Open Setup Scanner",
+    href: "/list",
+    icon: TrendingUp,
+  },
+  {
+    id: "fundamental-analyst",
+    tag: "03 · Filing Audit",
+    title: "Fundamental Research Analyst",
+    pain: "3+ hours cross-checking SEC/HKEX filings & peer comps.",
+    workflow:
+      "On-Demand Stage-2 6-Section Tear-Sheet Dossier + PageIndex click-through citations + Goldman-grade Print/PDF export.",
+    proofNote: "98.8% grounded · PDF",
+    ctaText: "Inspect Sample Dossier",
+    href: "/tickers?ticker=NVDA",
+    icon: FileSearch,
+  },
 ];
 
 function formatMoney(amount: number, currency: CurrencyCode): string {
@@ -642,6 +696,99 @@ export default function PlansPage() {
               </tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      {/* Section 3B — 3-Persona Workflow Showcase */}
+      <section
+        aria-label="How different investors use MarketPulse"
+        className="min-w-0 space-y-4"
+      >
+        <div className="min-w-0">
+          <div className="al-eyebrow">BUILT FOR REAL WORKFLOWS</div>
+          <h2 className="mt-1 text-xl text-[var(--al-on-surface)]">
+            How different investors use MarketPulse
+          </h2>
+        </div>
+
+        <div
+          data-testid="plans-persona-workflows"
+          className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3"
+        >
+          {PERSONA_WORKFLOWS.map((persona) => {
+            const Icon = persona.icon;
+            return (
+              <article
+                key={persona.id}
+                data-testid={`persona-card-${persona.id}`}
+                className="al-glass flex min-w-0 flex-col justify-between p-5"
+              >
+                <div className="min-w-0 space-y-3.5">
+                  <div className="flex items-start gap-3">
+                    <span
+                      aria-hidden="true"
+                      className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]"
+                    >
+                      <Icon
+                        className="size-4"
+                        style={{ color: "var(--al-gold)" }}
+                      />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="al-eyebrow">{persona.tag}</div>
+                      <h3 className="mt-0.5 text-base font-extrabold leading-snug text-[var(--al-on-surface)]">
+                        {persona.title}
+                      </h3>
+                    </div>
+                  </div>
+
+                  <dl className="space-y-2.5 text-xs leading-5">
+                    <div className="min-w-0 rounded-xl border border-[var(--al-outline)]/75 bg-[var(--al-surface-elevated)]/60 px-3 py-2.5">
+                      <dt className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                        Pain
+                      </dt>
+                      <dd className="mt-0.5 break-words text-[var(--al-on-surface-muted)]">
+                        {persona.pain}
+                      </dd>
+                    </div>
+
+                    <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 px-3 py-2.5">
+                      <dt
+                        className="text-[10px] font-bold uppercase tracking-[0.08em]"
+                        style={{ color: "var(--al-gold)" }}
+                      >
+                        60s Workflow
+                      </dt>
+                      <dd className="mt-0.5 break-words text-[var(--al-on-surface)]">
+                        {persona.workflow}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+
+                <div className="mt-4 border-t border-[var(--al-outline)]/70 pt-3.5">
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+                    <span>Try it</span>
+                    <span className="truncate font-mono font-medium normal-case tracking-normal">
+                      {persona.proofNote}
+                    </span>
+                  </div>
+                  <Link
+                    href={persona.href}
+                    className="inline-flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                  >
+                    <span>{persona.ctaText}</span>{" "}
+                    <span
+                      className="shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                    >
+                      →
+                    </span>
+                  </Link>
+                </div>
+              </article>
+            );
+          })}
         </div>
       </section>
 

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -16,6 +17,7 @@ import {
   ArrowUpDown,
   Briefcase,
   Heart,
+  Info,
   LoaderCircle,
   MessageSquareText,
   RefreshCw,
@@ -51,6 +53,7 @@ import {
 import { useMarket } from "@/lib/market-context";
 import { BatchProgress, batchStatusFor, useActiveBatch } from "@/components/BatchProgress";
 import { hasHorizonCall, HorizonBadges } from "@/components/HorizonCalls";
+import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { WatchlistRiskGuard, type WatchlistRiskRow } from "@/components/WatchlistRiskGuard";
 import { KpiCard, Pill, type PillVariant } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
@@ -187,6 +190,7 @@ interface SpecialistVote {
 interface TickerDeskSummary {
   ticker: string;
   votes: SpecialistVote[];
+  cards: SignalCard[];
   bullish: number;
   bearish: number;
   neutral: number;
@@ -208,6 +212,83 @@ interface WeeklySetupCue {
   kind: WeeklySetupCueKind;
   label: string;
   title: string;
+}
+
+const TICKER_COMPANY_NAMES: Record<string, string> = {
+  NVDA: "NVIDIA",
+  MSFT: "Microsoft",
+  LLY: "Eli Lilly",
+  TSLA: "Tesla",
+  TSM: "TSMC",
+  AMD: "AMD",
+  AAPL: "Apple",
+  AMZN: "Amazon",
+  GOOGL: "Alphabet",
+  GOOG: "Alphabet",
+  META: "Meta",
+  AVGO: "Broadcom",
+  NFLX: "Netflix",
+  JPM: "JPMorgan Chase",
+  "0700.HK": "Tencent 騰訊",
+  "9988.HK": "Alibaba 阿里巴巴",
+  "1299.HK": "AIA 友邦",
+  "0005.HK": "HSBC 滙豐",
+  "3690.HK": "Meituan 美團",
+  "9618.HK": "JD.com 京東",
+  "1810.HK": "Xiaomi 小米",
+  "1398.HK": "ICBC 工商銀行",
+  "0388.HK": "HKEX 香港交易所",
+  "0941.HK": "China Mobile 中國移動",
+  "9999.HK": "NetEase 網易",
+  "2318.HK": "Ping An 中國平安",
+  "1211.HK": "BYD 比亞迪",
+  "0981.HK": "SMIC 中芯國際",
+  "9888.HK": "Baidu 百度",
+};
+
+const SETUP_CUE_LEGEND_ITEMS: readonly {
+  kind: WeeklySetupCueKind;
+  label: string;
+  rule: string;
+}[] = [
+  {
+    kind: "pullback-entry",
+    label: "Pullback entry",
+    rule: "Bullish consensus + 1W dip ≤ -1.5%",
+  },
+  {
+    kind: "high-evid-trend",
+    label: "High-evid trend",
+    rule: "Bullish consensus + ≥ 80% audited evidence",
+  },
+  {
+    kind: "extended-1w",
+    label: "Extended +1w",
+    rule: "Bullish consensus + 1W rally ≥ +6.0%",
+  },
+  {
+    kind: "bounce-into-risk",
+    label: "Bounce into risk",
+    rule: "Bearish consensus + 1W bounce ≥ +2.0%",
+  },
+  {
+    kind: "downtrend-intact",
+    label: "Downtrend intact",
+    rule: "Bearish consensus + 1W slide ≤ -3.0%",
+  },
+  {
+    kind: "high-conv-split",
+    label: "High-conv split",
+    rule: "Active 2B vs 2S specialist desk clash",
+  },
+];
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return Boolean(target.closest('[contenteditable="true"], [contenteditable=""]'));
 }
 
 const DISABLED_AGENTS_KEY = "marketpulse-disabled-agents";
@@ -460,6 +541,7 @@ function buildDeskByTicker(
     result.set(tickerKey, {
       ticker: tickerKey,
       votes,
+      cards: dedupedCards,
       bullish,
       bearish,
       neutral,
@@ -644,6 +726,10 @@ export function ListBoard() {
   const { batchId, batch, remember } = useActiveBatch();
   const [scanning, setScanning] = useState<Record<string, string[]>>({});
   const [scanError, setScanError] = useState<string | null>(null);
+  const [quickBriefTicker, setQuickBriefTicker] = useState<string | null>(null);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const [legendOpen, setLegendOpen] = useState(false);
+  const rowNodeRefs = useRef<Map<string, HTMLLIElement>>(new Map());
 
   const quotes = useQuery({
     queryKey: ["market-quotes", market],
@@ -690,6 +776,22 @@ export function ListBoard() {
     () => buildDeskByTicker(signals.data ?? [], agents.data ?? []),
     [signals.data, agents.data],
   );
+
+  const cardsByTicker = useMemo(() => {
+    const map = new Map<string, SignalCard[]>();
+    for (const [tickerKey, summary] of deskByTicker.entries()) {
+      map.set(tickerKey, summary.cards);
+    }
+    return map;
+  }, [deskByTicker]);
+
+  const agentNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const agent of agents.data ?? []) {
+      map.set(agent.id, agent.name);
+    }
+    return map;
+  }, [agents.data]);
 
   const watchlist = useQuery({
     queryKey: ["watchlist"],
@@ -871,6 +973,116 @@ export function ListBoard() {
     setupByTicker,
     sort,
     investorLens,
+  ]);
+
+  const coveredVisibleTickers = useMemo(() => {
+    const out: string[] = [];
+    for (const row of visible) {
+      const key = row.ticker.trim().toUpperCase();
+      if (cardsByTicker.has(key)) {
+        out.push(key);
+      }
+    }
+    return out;
+  }, [visible, cardsByTicker]);
+
+  const clampedFocusedIndex =
+    focusedIndex == null || visible.length === 0
+      ? null
+      : Math.min(Math.max(focusedIndex, 0), visible.length - 1);
+
+  const setRowNodeRef = useCallback((tickerKey: string, el: HTMLLIElement | null) => {
+    if (el) {
+      rowNodeRefs.current.set(tickerKey, el);
+    } else {
+      rowNodeRefs.current.delete(tickerKey);
+    }
+  }, []);
+
+  const scrollRowIntoView = useCallback((tickerKey: string | undefined) => {
+    if (!tickerKey) return;
+    const el = rowNodeRefs.current.get(tickerKey);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, []);
+
+  const handleNavigateBriefTicker = useCallback(
+    (next: string) => {
+      const normalized = next.trim().toUpperCase();
+      setQuickBriefTicker(normalized);
+      setFocusedIndex((prev) => {
+        if (prev == null) return prev;
+        const nextIdx = visible.findIndex(
+          (row) => row.ticker.trim().toUpperCase() === normalized,
+        );
+        return nextIdx >= 0 ? nextIdx : prev;
+      });
+    },
+    [visible],
+  );
+
+  // Hands-free desktop keyboard triage: J/K move rows, I opens 30s brief on covered rows, Esc clears focus.
+  useEffect(() => {
+    if (quickBriefTicker != null || confirmScanAll) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+      if (isEditableElement(event.target) || isEditableElement(document.activeElement)) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) {
+        return;
+      }
+
+      if (event.key === "Escape") {
+        if (clampedFocusedIndex != null || legendOpen) {
+          event.preventDefault();
+          setFocusedIndex(null);
+          setLegendOpen(false);
+        }
+        return;
+      }
+
+      if (visible.length === 0) return;
+
+      const key = event.key.toLowerCase();
+      if (key === "j") {
+        event.preventDefault();
+        const nextIndex =
+          clampedFocusedIndex == null
+            ? 0
+            : Math.min(clampedFocusedIndex + 1, visible.length - 1);
+        setFocusedIndex(nextIndex);
+        scrollRowIntoView(visible[nextIndex]?.ticker.trim().toUpperCase());
+      } else if (key === "k") {
+        event.preventDefault();
+        const prevIndex =
+          clampedFocusedIndex == null
+            ? 0
+            : Math.max(clampedFocusedIndex - 1, 0);
+        setFocusedIndex(prevIndex);
+        scrollRowIntoView(visible[prevIndex]?.ticker.trim().toUpperCase());
+      } else if (key === "i") {
+        if (clampedFocusedIndex == null) return;
+        const targetKey = visible[clampedFocusedIndex]?.ticker.trim().toUpperCase();
+        if (targetKey && cardsByTicker.has(targetKey)) {
+          event.preventDefault();
+          setQuickBriefTicker(targetKey);
+        }
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    quickBriefTicker,
+    confirmScanAll,
+    clampedFocusedIndex,
+    legendOpen,
+    visible,
+    cardsByTicker,
+    scrollRowIntoView,
   ]);
 
   const maxAbs1d = useMemo(() => {
@@ -1434,6 +1646,17 @@ export function ListBoard() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+            <span
+              data-testid="list-keyboard-hint"
+              title="Keyboard triage: J/K to move rows, I to open 30s brief, Esc to clear"
+              className="hidden items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] lg:inline-flex"
+            >
+              <kbd className="font-mono text-[10px] font-bold text-[var(--al-on-surface)]">J/K</kbd>{" "}
+              <span>move</span>{" "}
+              <span aria-hidden="true">·</span>{" "}
+              <kbd className="font-mono text-[10px] font-bold text-[var(--al-on-surface)]">I</kbd>{" "}
+              <span>30s brief</span>
+            </span>
             <span className="tabular-nums font-medium">
               {visible.length} of {rows.length || "—"} · {currency}
               {when ? ` · ${when}` : ""}
@@ -1593,23 +1816,94 @@ export function ListBoard() {
             Favourites
             {showCounts ? <span className="tabular-nums opacity-80">({quickCounts.favourites})</span> : null}
           </FilterChip>
-          <FilterChip
-            active={quickFilter === "setups"}
-            onClick={() => setQuickFilter((prev) => (prev === "setups" ? "all" : "setups"))}
-            testId="list-setups-only-toggle"
-            title="Show only stocks with an active setup cue"
-          >
-            <Sparkles
-              className="size-3"
-              style={{
-                color: quickFilter === "setups" ? "currentColor" : "var(--al-gold)",
-              }}
-              aria-hidden
-            />
-            Setups
-            {showCounts ? <span className="tabular-nums opacity-80">({quickCounts.setups})</span> : null}
-          </FilterChip>
+          <span className="inline-flex items-center gap-1">
+            <FilterChip
+              active={quickFilter === "setups"}
+              onClick={() => setQuickFilter((prev) => (prev === "setups" ? "all" : "setups"))}
+              testId="list-setups-only-toggle"
+              title="Show only stocks with an active setup cue"
+            >
+              <Sparkles
+                className="size-3"
+                style={{
+                  color: quickFilter === "setups" ? "currentColor" : "var(--al-gold)",
+                }}
+                aria-hidden
+              />
+              Setups
+              {showCounts ? <span className="tabular-nums opacity-80">({quickCounts.setups})</span> : null}
+            </FilterChip>
+            <button
+              type="button"
+              data-testid="list-setup-legend-btn"
+              aria-label="Setup cue definitions"
+              aria-expanded={legendOpen}
+              aria-controls="list-setup-legend-panel"
+              title="Setup cue definitions"
+              onClick={() => setLegendOpen((prev) => !prev)}
+              className={cn(
+                "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-all duration-150 active:scale-[0.96]",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                legendOpen
+                  ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/45 text-[var(--al-on-surface)]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              <Info className="size-3.5" aria-hidden />
+            </button>
+          </span>
         </div>
+
+        {legendOpen ? (
+          <div
+            id="list-setup-legend-panel"
+            data-testid="list-setup-legend"
+            role="region"
+            aria-label="Setup cue definitions"
+            className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3 text-xs shadow-[var(--al-shadow-sm)]"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="al-eyebrow">Setup cue definitions</span>
+              <button
+                type="button"
+                onClick={() => setLegendOpen(false)}
+                aria-label="Close setup cue definitions"
+                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                <X className="size-3.5" aria-hidden />
+              </button>
+            </div>
+            <table className="w-full table-fixed border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[var(--al-outline)]/75 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                  <th scope="col" className="w-[7.75rem] pb-1.5 pr-3 sm:w-[9rem]">
+                    Cue
+                  </th>
+                  <th scope="col" className="pb-1.5">
+                    Rule
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--al-outline)]/55">
+                {SETUP_CUE_LEGEND_ITEMS.map((item) => (
+                  <tr key={item.kind}>
+                    <td className="py-1.5 pr-3 align-middle">
+                      <span
+                        className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight whitespace-nowrap"
+                        style={setupCueToneStyle(item.kind)}
+                      >
+                        {item.label}
+                      </span>
+                    </td>
+                    <td className="min-w-0 break-words py-1.5 align-middle leading-snug tabular-nums text-[var(--al-on-surface-muted)]">
+                      {item.rule}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
 
         {sectors.length > 0 ? (
           <div
@@ -1653,14 +1947,14 @@ export function ListBoard() {
           className="hidden items-center gap-3 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 py-2.5 pl-3.5 pr-2.5 text-[11px] font-bold uppercase tracking-wider md:flex"
           style={{ color: "var(--al-on-surface-muted)" }}
         >
-          <span className="w-32 lg:w-36">Ticker</span>
+          <span className="w-28 lg:w-36">Ticker</span>
           <span className="min-w-0 flex-1">Sectors · Setup</span>
           <span className="w-20 text-right">Price</span>
           <span className="w-16 text-right">1D</span>
           <span className="hidden w-16 text-right lg:block">1W</span>
           <span className="hidden w-14 text-right xl:block">Vol</span>
-          <span className="w-[12.5rem] text-right lg:w-[15rem]">Desk Signal</span>
-          <span className="w-[6.5rem] text-right">Actions</span>
+          <span className="w-[11.5rem] text-right lg:w-[14.5rem]">Desk Signal</span>
+          <span className="w-[9rem] text-right lg:w-[10rem]">Actions</span>
         </div>
         {quotes.isLoading ? (
           <div className="divide-y divide-[var(--al-outline)] p-3" aria-busy="true">
@@ -1725,7 +2019,7 @@ export function ListBoard() {
           </div>
         ) : (
           <ul>
-            {visible.map((row) => {
+            {visible.map((row, idx) => {
               const tickerKey = row.ticker.trim().toUpperCase();
               const desk = deskByTicker.get(tickerKey);
               const setup = setupByTicker.get(tickerKey);
@@ -1749,12 +2043,28 @@ export function ListBoard() {
                     (scanOne.isPending && scanOne.variables === row.ticker)
                   }
                   onScan={() => scanOne.mutate(row.ticker)}
+                  onOpenQuickBrief={() => setQuickBriefTicker(tickerKey)}
+                  keyboardFocused={clampedFocusedIndex === idx}
+                  rowRef={(el) => setRowNodeRef(tickerKey, el)}
                 />
               );
             })}
           </ul>
         )}
       </div>
+
+      {/* 30-Second Instant Brief Slide-Over Drawer (0ms cached specialist desk read) */}
+      <InstantThesisPulseModal
+        ticker={quickBriefTicker}
+        companyName={
+          quickBriefTicker ? (TICKER_COMPANY_NAMES[quickBriefTicker] ?? null) : null
+        }
+        cards={quickBriefTicker ? (cardsByTicker.get(quickBriefTicker) ?? []) : []}
+        agentNames={agentNameById.size > 0 ? agentNameById : undefined}
+        tickerQueue={coveredVisibleTickers}
+        onNavigateTicker={handleNavigateBriefTicker}
+        onClose={() => setQuickBriefTicker(null)}
+      />
     </div>
   );
 }
@@ -2071,40 +2381,45 @@ function ConsensusMark({ desk }: { desk?: TickerDeskSummary }) {
   return <Pill variant={CONSENSUS_VARIANT[desk.consensus]}>{desk.consensus}</Pill>;
 }
 
+function setupCueToneStyle(kind: WeeklySetupCueKind): CSSProperties {
+  if (kind === "pullback-entry") {
+    return {
+      backgroundColor: "var(--al-green-bg)",
+      borderColor: "color-mix(in srgb, var(--al-bullish) 26%, var(--al-outline))",
+      color: "var(--al-green-fg)",
+    };
+  }
+  if (kind === "high-evid-trend") {
+    return {
+      backgroundColor:
+        "color-mix(in srgb, var(--al-green-bg) 55%, var(--al-surface-elevated))",
+      borderColor: "color-mix(in srgb, var(--al-bullish) 20%, var(--al-outline))",
+      color: "var(--al-green-fg)",
+    };
+  }
+  if (kind === "extended-1w") {
+    return {
+      backgroundColor: "var(--al-amber-bg)",
+      borderColor: "color-mix(in srgb, var(--al-amber-bold) 28%, var(--al-outline))",
+      color: "var(--al-amber-fg)",
+    };
+  }
+  if (kind === "bounce-into-risk") {
+    return {
+      backgroundColor: "var(--al-red-bg)",
+      borderColor: "color-mix(in srgb, var(--al-bearish) 24%, var(--al-outline))",
+      color: "var(--al-red-fg)",
+    };
+  }
+  return {
+    backgroundColor: "var(--al-surface-elevated)",
+    borderColor: "var(--al-outline)",
+    color: "var(--al-on-surface-muted)",
+  };
+}
+
 function SetupMicroCue({ cue }: { cue: WeeklySetupCue | null }) {
   if (!cue) return null;
-
-  const toneStyle: CSSProperties =
-    cue.kind === "pullback-entry"
-      ? {
-          backgroundColor: "var(--al-green-bg)",
-          borderColor: "color-mix(in srgb, var(--al-bullish) 26%, var(--al-outline))",
-          color: "var(--al-green-fg)",
-        }
-      : cue.kind === "high-evid-trend"
-        ? {
-            backgroundColor:
-              "color-mix(in srgb, var(--al-green-bg) 55%, var(--al-surface-elevated))",
-            borderColor: "color-mix(in srgb, var(--al-bullish) 20%, var(--al-outline))",
-            color: "var(--al-green-fg)",
-          }
-        : cue.kind === "extended-1w"
-          ? {
-              backgroundColor: "var(--al-amber-bg)",
-              borderColor: "color-mix(in srgb, var(--al-amber-bold) 28%, var(--al-outline))",
-              color: "var(--al-amber-fg)",
-            }
-          : cue.kind === "bounce-into-risk"
-            ? {
-                backgroundColor: "var(--al-red-bg)",
-                borderColor: "color-mix(in srgb, var(--al-bearish) 24%, var(--al-outline))",
-                color: "var(--al-red-fg)",
-              }
-            : {
-                backgroundColor: "var(--al-surface-elevated)",
-                borderColor: "var(--al-outline)",
-                color: "var(--al-on-surface-muted)",
-              };
 
   return (
     <span
@@ -2112,7 +2427,7 @@ function SetupMicroCue({ cue }: { cue: WeeklySetupCue | null }) {
       data-cue-kind={cue.kind}
       title={cue.title}
       className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight whitespace-nowrap"
-      style={toneStyle}
+      style={setupCueToneStyle(cue.kind)}
     >
       {cue.label}
     </span>
@@ -2229,6 +2544,7 @@ function WeeklyMomentumBar({ value }: { value: number | null }) {
 function RowActions({
   ticker,
   covered,
+  onOpenQuickBrief,
   favourite,
   onToggleFavourite,
   scanning,
@@ -2236,13 +2552,39 @@ function RowActions({
 }: {
   ticker: string;
   covered: boolean;
+  onOpenQuickBrief?: () => void;
   favourite: boolean;
   onToggleFavourite: () => void;
   scanning: boolean;
   onScan: () => void;
 }) {
   return (
-    <span className="flex w-[5.5rem] shrink-0 items-center justify-end gap-0.5 sm:w-[6.5rem] sm:gap-1">
+    <span className="flex w-[5.5rem] shrink-0 flex-wrap items-center justify-end gap-0.5 sm:w-[9rem] sm:flex-nowrap lg:w-[10rem] lg:gap-1">
+      {covered && onOpenQuickBrief ? (
+        <button
+          type="button"
+          data-testid="list-row-30s-btn"
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenQuickBrief();
+          }}
+          aria-label={`Open 30s brief for ${ticker}`}
+          title={`Open 30-second instant brief for ${ticker} (I)`}
+          className={cn(
+            "inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border px-1.5 font-mono text-[10px] font-bold sm:h-7 sm:gap-1 sm:px-2 sm:text-[11px]",
+            "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 text-[var(--al-on-surface)]",
+            "transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98]",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          )}
+        >
+          <Zap
+            className="size-2.5 shrink-0 sm:size-3"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden
+          />
+          <span>30s</span>
+        </button>
+      ) : null}
       {covered ? (
         <button
           type="button"
@@ -2257,13 +2599,13 @@ function RowActions({
           aria-label={`Ask Evidence Chat about ${ticker}`}
           title={`Ask Evidence Chat about ${ticker}`}
           className={cn(
-            "flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent sm:size-8",
+            "flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent lg:size-8",
             "text-[var(--al-on-surface-muted)] transition-all duration-150 active:scale-[0.985]",
             "hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-gold-container)]/60 hover:text-[var(--al-gold)]",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
           )}
         >
-          <MessageSquareText className="size-3.5 sm:size-4" aria-hidden />
+          <MessageSquareText className="size-3.5 lg:size-4" aria-hidden />
         </button>
       ) : null}
       <button
@@ -2273,14 +2615,14 @@ function RowActions({
         aria-label={favourite ? `Remove ${ticker} from favourites` : `Add ${ticker} to favourites`}
         title={favourite ? "Remove from favourites" : "Add to favourites"}
         className={cn(
-          "flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent sm:size-8",
+          "flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent lg:size-8",
           "transition-all duration-150 active:scale-[0.985]",
           "hover:border-[var(--al-outline)] hover:bg-[var(--al-surface-elevated)]",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
         )}
       >
         <Heart
-          className="size-3.5 transition-transform duration-150 sm:size-4"
+          className="size-3.5 transition-transform duration-150 lg:size-4"
           style={{ color: favourite ? "#e11d48" : "var(--al-on-surface-muted)" }}
           fill={favourite ? "#e11d48" : "none"}
           aria-hidden
@@ -2293,7 +2635,7 @@ function RowActions({
         aria-label={scanning ? `Scanning ${ticker}` : `Scan ${ticker}`}
         title={scanning ? "Scanning…" : "Scan this stock"}
         className={cn(
-          "flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent sm:size-8",
+          "flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent lg:size-8",
           "transition-all duration-150 active:scale-[0.985] disabled:cursor-default disabled:opacity-60",
           "hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-gold-container)]/60",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
@@ -2301,9 +2643,9 @@ function RowActions({
         style={{ color: "var(--al-gold)" }}
       >
         {scanning ? (
-          <LoaderCircle className="size-3.5 animate-spin sm:size-4" aria-hidden />
+          <LoaderCircle className="size-3.5 animate-spin lg:size-4" aria-hidden />
         ) : (
-          <ScanSearch className="size-3.5 sm:size-4" aria-hidden />
+          <ScanSearch className="size-3.5 lg:size-4" aria-hidden />
         )}
       </button>
     </span>
@@ -2322,6 +2664,9 @@ function QuoteLine({
   onToggleFavourite,
   scanning,
   onScan,
+  onOpenQuickBrief,
+  keyboardFocused = false,
+  rowRef,
 }: {
   row: QuoteRow;
   maxAbs1d: number;
@@ -2334,22 +2679,31 @@ function QuoteLine({
   onToggleFavourite: () => void;
   scanning: boolean;
   onScan: () => void;
+  onOpenQuickBrief?: () => void;
+  keyboardFocused?: boolean;
+  rowRef?: (el: HTMLLIElement | null) => void;
 }) {
   const resolvedSetupCue =
     setupCue !== undefined ? setupCue : deriveWeeklySetupCue(row.change_1w_pct, desk);
 
   return (
     <li
+      ref={rowRef}
       data-testid="list-quote-row"
       data-ticker={row.ticker}
-      className="al-row-interactive flex min-w-0 items-center border-b border-[var(--al-outline)] pr-2 last:border-b-0 sm:pr-2.5"
+      data-keyboard-focused={keyboardFocused ? "true" : undefined}
+      className={cn(
+        "al-row-interactive flex min-w-0 items-center border-b border-[var(--al-outline)] pr-2 last:border-b-0 sm:pr-2.5",
+        keyboardFocused &&
+          "relative z-10 ring-2 ring-[var(--al-gold)]/70 ring-inset bg-[var(--al-gold-container)]/15",
+      )}
     >
       <Link
         href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
         className="group block min-w-0 flex-1 py-2.5 pl-3 pr-1 sm:pl-3.5 md:pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50"
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 md:flex-nowrap md:gap-3">
-          <span className="order-1 flex min-w-0 flex-1 items-center gap-2 md:order-1 md:w-32 md:flex-none md:shrink-0 md:gap-2.5 lg:w-36">
+          <span className="order-1 flex min-w-0 flex-1 items-center gap-2 md:order-1 md:w-28 md:flex-none md:shrink-0 md:gap-2.5 lg:w-36">
             <CompanyLogo ticker={row.ticker} />
             <span className="truncate font-mono text-sm font-bold tracking-tight text-[var(--al-on-surface)] transition-colors duration-150 group-hover:text-[var(--al-gold)]">
               {row.ticker}
@@ -2405,7 +2759,7 @@ function QuoteLine({
           </span>
           <span
             className={cn(
-              "order-5 min-w-0 max-w-full basis-full flex-wrap items-center justify-start gap-1.5 pl-8 md:order-7 md:w-[12.5rem] md:basis-auto md:shrink-0 md:justify-end md:pl-0 lg:w-[15rem]",
+              "order-5 min-w-0 max-w-full basis-full flex-wrap items-center justify-start gap-1.5 pl-8 md:order-7 md:w-[11.5rem] md:basis-auto md:shrink-0 md:justify-end md:pl-0 lg:w-[14.5rem]",
               desk || outcome ? "flex" : "hidden md:flex",
             )}
           >
@@ -2422,6 +2776,7 @@ function QuoteLine({
       <RowActions
         ticker={row.ticker}
         covered={Boolean(desk)}
+        onOpenQuickBrief={onOpenQuickBrief}
         favourite={favourite}
         onToggleFavourite={onToggleFavourite}
         scanning={scanning}

@@ -25,7 +25,7 @@ interface ShortcutEntry {
   separator?: "/";
   title: string;
   detail: string;
-  scope: "Global" | "/signals";
+  scope: "Global" | "/signals · /list" | "Drawers" | "30s Brief";
   accent?: boolean;
 }
 
@@ -43,30 +43,37 @@ const SHORTCUT_ENTRIES: readonly ShortcutEntry[] = [
     id: "signals-step",
     keys: ["J", "K"],
     separator: "/",
-    title: "Signal Library Step",
-    detail: "Step down / up cards in Signal Evidence Library (/signals)",
-    scope: "/signals",
+    title: "Row Navigation",
+    detail: "Step down / up rows in Library (/signals) & Watchlist (/list)",
+    scope: "/signals · /list",
   },
   {
     id: "signals-inspect",
     keys: ["I"],
-    title: "Quick-Inspect Drawer",
-    detail: "Open Quick-Inspect Drawer on focused card (/signals)",
-    scope: "/signals",
+    title: "Quick-Inspect & 30s Brief",
+    detail: "Open Quick-Inspect (/signals) or 30s Instant Brief (/list) on focused row",
+    scope: "/signals · /list",
   },
   {
     id: "drawer-step",
     keys: ["←", "→"],
     separator: "/",
-    title: "Drawer Navigation",
-    detail: "Previous / Next card inside Quick-Inspect Drawer",
-    scope: "/signals",
+    title: "Blitz & Drawer Stepper",
+    detail: "Step Prev / Next stock inside 30s Instant Brief & Quick-Inspect Drawers",
+    scope: "Drawers",
+  },
+  {
+    id: "commute-blitz-review",
+    keys: ["R"],
+    title: "Mark Reviewed & Advance",
+    detail: "Mark stock reviewed & auto-advance inside 30s Instant Brief (Commute Blitz)",
+    scope: "30s Brief",
   },
   {
     id: "escape-dismiss",
     keys: ["Esc"],
     title: "Dismiss Active Surface",
-    detail: "Close any open drawer, dialog, or focus ring",
+    detail: "Close any open drawer, modal, or clear keyboard focus",
     scope: "Global",
   },
   {
@@ -295,11 +302,16 @@ export function KeyboardShortcutsModal({
             aria-label="Available keyboard shortcuts"
             className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
           >
-            {SHORTCUT_ENTRIES.map((entry) => (
+            {SHORTCUT_ENTRIES.map((entry, entryIdx) => (
               <div
                 key={entry.id}
                 role="listitem"
-                className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] px-3.5 py-3"
+                className={cn(
+                  "flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] px-3.5 py-3",
+                  SHORTCUT_ENTRIES.length % 2 === 1 && entryIdx === SHORTCUT_ENTRIES.length - 1
+                    ? "sm:col-span-2"
+                    : "",
+                )}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">

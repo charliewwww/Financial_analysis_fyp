@@ -13,6 +13,9 @@
  *   (`list-1w-momentum-bar`), and `/performance` Zero-Lookahead Proof -> `/plans` cross-link.
  * - Track 20C: Broadened deterministic Setup Cues (`High-evid trend`, `High-conv split`)
  *   and 1-click `Setups` quick-filter toggle (`list-setups-only-toggle`).
+ * - Track 21B: Instant `30s Read` Blitz Drawer integration (`list-row-30s-btn` ->
+ *   `instant-brief-drawer`), Hands-Free Keyboard Triage (`J / K / I / Esc`), and
+ *   Setup Cue Legend Popover (`list-setup-legend-btn` -> `list-setup-legend`).
  */
 
 import React from "react";
@@ -61,11 +64,13 @@ vi.mock("@/lib/api", () => ({
 beforeEach(() => {
   window.localStorage.clear();
   window.history.replaceState({}, "", "/list");
+  document.body.style.overflow = "";
 });
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  document.body.style.overflow = "";
 });
 
 describe("WatchlistRiskGuard", () => {
@@ -1258,5 +1263,363 @@ describe("PerformancePage ZeroLookaheadBenchmarkProof -> /plans cross-link (Trac
     expect(plansLink).toHaveAttribute("href", "/plans");
     expect(plansLink.className).toContain("al-chip-btn");
     expect(plansLink.parentElement).toBe(protocolBtn.parentElement);
+  });
+});
+
+describe("ListBoard 30s Blitz Drawer, Keyboard Triage (J/K/I/Esc) & Setup Cue Legend (Track 21B)", () => {
+  async function setupTrack21BBoard() {
+    const api = await import("@/lib/api");
+
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 4,
+      rows: [
+        // Row 0 (1D desc): NVDA (covered, BULLISH)
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 3.2,
+          change_1w_pct: -2.1,
+          volume: 42_000_000,
+          error: null,
+        },
+        // Row 1 (1D desc): AMD (covered, BULLISH)
+        {
+          ticker: "AMD",
+          sectors: ["AI & Semiconductors"],
+          price: 168.5,
+          change_1d_pct: 1.8,
+          change_1w_pct: 7.2,
+          volume: 31_000_000,
+          error: null,
+        },
+        // Row 2 (1D desc): PLTR (uncovered)
+        {
+          ticker: "PLTR",
+          sectors: ["Cloud & Software"],
+          price: 94.0,
+          change_1d_pct: 0.5,
+          change_1w_pct: 1.4,
+          volume: 52_000_000,
+          error: null,
+        },
+        // Row 3 (1D desc): LLY (covered, BEARISH)
+        {
+          ticker: "LLY",
+          sectors: ["Healthcare"],
+          price: 780.0,
+          change_1d_pct: -1.4,
+          change_1w_pct: 2.5,
+          volume: 4_100_000,
+          error: null,
+        },
+      ],
+    };
+
+    const makeCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 1,
+      ticker: "NVDA",
+      run_id: "run-1",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      one_line: "Hyperscaler GB200 rack orders accelerate CoWoS utilization.",
+      key_catalyst: "CoWoS packaging ramp exceeds guidance.",
+      key_risk: "Export licensing delays.",
+      confidence: 0.88,
+      signal_type: "supply_chain",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-06-10T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+      {
+        id: 2,
+        name: "Momentum Analyst",
+        description: "Momentum lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(null as unknown as SignalCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        // Stale older NVDA agent 1 card (should be deduplicated by newer card id=11)
+        makeCard({
+          id: 10,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "NEUTRAL",
+          conviction: 2,
+          one_line: "Stale older NVDA thesis.",
+          created_at: "2026-06-08T08:00:00Z",
+        }),
+        makeCard({
+          id: 11,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 5,
+          confidence: 0.91,
+          one_line: "Blackwell rack demand keeps CoWoS booked through year-end.",
+          created_at: "2026-06-10T10:00:00Z",
+        }),
+        makeCard({
+          id: 12,
+          ticker: "NVDA",
+          agent_id: 2,
+          signal: "BULLISH",
+          conviction: 4,
+          confidence: 0.85,
+          one_line: "Relative strength holds above 20d support.",
+          created_at: "2026-06-10T10:05:00Z",
+        }),
+        makeCard({
+          id: 21,
+          ticker: "AMD",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          confidence: 0.84,
+          one_line: "MI350 cloud traction lifts data center GPU mix.",
+          created_at: "2026-06-10T10:00:00Z",
+        }),
+        makeCard({
+          id: 31,
+          ticker: "LLY",
+          agent_id: 1,
+          signal: "BEARISH",
+          conviction: 4,
+          confidence: 0.82,
+          one_line: "Pricing pressure weighs on incremental GLP-1 margin.",
+          created_at: "2026-06-10T10:00:00Z",
+        }),
+      ],
+      total: 5,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const rowByTicker = (ticker: string) => {
+      const match = screen
+        .getAllByTestId("list-quote-row")
+        .find((el) => el.getAttribute("data-ticker") === ticker);
+      if (!match) throw new Error(`Row for ${ticker} not found`);
+      return match;
+    };
+
+    await waitFor(() => {
+      expect(within(rowByTicker("NVDA")).getByTestId("list-row-30s-btn")).toBeInTheDocument();
+    });
+
+    return { rowByTicker };
+  }
+
+  it("opens InstantThesisPulseModal from list-row-30s-btn, steps cleanly across filtered covered rows, and closes on Escape without resetting filters", async () => {
+    const { rowByTicker } = await setupTrack21BBoard();
+
+    // Covered rows show 30s button; uncovered row (PLTR) does not
+    const nvda30s = within(rowByTicker("NVDA")).getByTestId("list-row-30s-btn");
+    expect(nvda30s).toHaveAttribute("aria-label", "Open 30s brief for NVDA");
+    expect(within(rowByTicker("PLTR")).queryByTestId("list-row-30s-btn")).not.toBeInTheDocument();
+
+    // Activate Bullish quick filter so only covered Bullish names (NVDA, AMD) are visible
+    const quickBar = screen.getByRole("group", { name: /quick desk intuition filters/i });
+    const bullishFilterBtn = within(quickBar).getByRole("button", { name: /^Bullish\s*\(2\)$/i });
+    fireEvent.click(bullishFilterBtn);
+    expect(bullishFilterBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByTestId("list-quote-row").map((el) => el.getAttribute("data-ticker"))).toEqual([
+      "NVDA",
+      "AMD",
+    ]);
+
+    // Click 30s on NVDA -> opens InstantThesisPulseModal with filtered tickerQueue [NVDA, AMD]
+    fireEvent.click(within(rowByTicker("NVDA")).getByTestId("list-row-30s-btn"));
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+    expect(within(drawer).getByText("NVIDIA")).toBeInTheDocument();
+    expect(within(drawer).getByTestId("instant-brief-synthesis")).toHaveTextContent(
+      "Blackwell rack demand keeps CoWoS booked through year-end.",
+    );
+    expect(within(drawer).queryByText("Stale older NVDA thesis.")).not.toBeInTheDocument();
+    expect(within(drawer).getByTestId("instant-brief-stepper-position")).toHaveTextContent("1 / 2");
+
+    // Step forward with ArrowRight -> moves to AMD (2 / 2)
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    await waitFor(() => {
+      expect(within(drawer).getByRole("heading", { name: "AMD" })).toBeInTheDocument();
+    });
+    expect(within(drawer).getByTestId("instant-brief-stepper-position")).toHaveTextContent("2 / 2");
+    expect(within(drawer).getByTestId("instant-brief-synthesis")).toHaveTextContent(
+      "MI350 cloud traction lifts data center GPU mix.",
+    );
+
+    // Press Escape -> closes drawer while keeping Bullish filter & rows intact
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+    });
+    expect(bullishFilterBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByTestId("list-quote-row").map((el) => el.getAttribute("data-ticker"))).toEqual([
+      "NVDA",
+      "AMD",
+    ]);
+  });
+
+  it("supports hands-free J / K / I / Esc keyboard triage on /list and ignores events in inputs or uncovered rows", async () => {
+    await setupTrack21BBoard();
+
+    // Quiet desktop-only hint badge is present
+    const hintBadge = screen.getByTestId("list-keyboard-hint");
+    expect(hintBadge).toHaveTextContent("J/K move · I 30s brief");
+    expect(hintBadge.className).toContain("hidden");
+    expect(hintBadge.className).toContain("lg:inline-flex");
+
+    const rows = screen.getAllByTestId("list-quote-row");
+    expect(rows.map((el) => el.getAttribute("data-ticker"))).toEqual([
+      "NVDA",
+      "AMD",
+      "PLTR",
+      "LLY",
+    ]);
+
+    const scrollSpy = vi.fn();
+    for (const row of rows) {
+      row.scrollIntoView = scrollSpy;
+    }
+
+    // Typing J while ticker filter input is focused must be ignored
+    const searchInput = screen.getByLabelText("Filter by ticker");
+    searchInput.focus();
+    fireEvent.keyDown(searchInput, { key: "j" });
+    expect(rows[0]).not.toHaveAttribute("data-keyboard-focused", "true");
+    searchInput.blur();
+
+    // Press J -> focuses row 0 (NVDA) with warm-gold ring and scrolls into view
+    fireEvent.keyDown(window, { key: "j" });
+    expect(rows[0]).toHaveAttribute("data-keyboard-focused", "true");
+    expect(rows[0].className).toContain("ring-2");
+    expect(rows[0].className).toContain("ring-[var(--al-gold)]/70");
+    expect(rows[1]).not.toHaveAttribute("data-keyboard-focused");
+    expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest", behavior: "smooth" });
+
+    // Press J -> moves focus to row 1 (AMD); Press J -> row 2 (PLTR uncovered)
+    fireEvent.keyDown(window, { key: "j" });
+    expect(rows[1]).toHaveAttribute("data-keyboard-focused", "true");
+    fireEvent.keyDown(window, { key: "j" });
+    expect(rows[2]).toHaveAttribute("data-keyboard-focused", "true");
+
+    // Pressing I on uncovered row (PLTR) does not open the drawer
+    fireEvent.keyDown(window, { key: "i" });
+    expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+
+    // Press K twice -> returns to row 0 (NVDA)
+    fireEvent.keyDown(window, { key: "k" });
+    expect(rows[1]).toHaveAttribute("data-keyboard-focused", "true");
+    fireEvent.keyDown(window, { key: "k" });
+    expect(rows[0]).toHaveAttribute("data-keyboard-focused", "true");
+
+    // Press I on covered row 0 (NVDA) -> opens InstantThesisPulseModal for NVDA
+    fireEvent.keyDown(window, { key: "i" });
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+
+    // Pressing J while drawer is open is ignored by ListBoard triage
+    fireEvent.keyDown(window, { key: "j" });
+    expect(rows[0]).toHaveAttribute("data-keyboard-focused", "true");
+
+    // Press Escape once -> closes drawer, keeping focus on row 0
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+    });
+    expect(rows[0]).toHaveAttribute("data-keyboard-focused", "true");
+
+    // Press Escape again -> clears keyboard focus ring
+    fireEvent.keyDown(window, { key: "Escape" });
+    for (const row of rows) {
+      expect(row).not.toHaveAttribute("data-keyboard-focused");
+    }
+  });
+
+  it("toggles Setup Cue Legend popover open and closed showing all 6 deterministic setup cue definitions", async () => {
+    await setupTrack21BBoard();
+
+    const legendBtn = screen.getByTestId("list-setup-legend-btn");
+    expect(legendBtn).toHaveAttribute("aria-label", "Setup cue definitions");
+    expect(legendBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("list-setup-legend")).not.toBeInTheDocument();
+
+    // Open legend
+    fireEvent.click(legendBtn);
+    expect(legendBtn).toHaveAttribute("aria-expanded", "true");
+
+    const legend = screen.getByTestId("list-setup-legend");
+    expect(legend.className).toContain("bg-[var(--al-surface-elevated)]");
+
+    // All 6 deterministic setup cues and their rules are visible
+    expect(within(legend).getByText("Pullback entry")).toBeInTheDocument();
+    expect(within(legend).getByText("Bullish consensus + 1W dip ≤ -1.5%")).toBeInTheDocument();
+    expect(within(legend).getByText("High-evid trend")).toBeInTheDocument();
+    expect(
+      within(legend).getByText("Bullish consensus + ≥ 80% audited evidence"),
+    ).toBeInTheDocument();
+    expect(within(legend).getByText("Extended +1w")).toBeInTheDocument();
+    expect(within(legend).getByText("Bullish consensus + 1W rally ≥ +6.0%")).toBeInTheDocument();
+    expect(within(legend).getByText("Bounce into risk")).toBeInTheDocument();
+    expect(
+      within(legend).getByText("Bearish consensus + 1W bounce ≥ +2.0%"),
+    ).toBeInTheDocument();
+    expect(within(legend).getByText("Downtrend intact")).toBeInTheDocument();
+    expect(
+      within(legend).getByText("Bearish consensus + 1W slide ≤ -3.0%"),
+    ).toBeInTheDocument();
+    expect(within(legend).getByText("High-conv split")).toBeInTheDocument();
+    expect(
+      within(legend).getByText("Active 2B vs 2S specialist desk clash"),
+    ).toBeInTheDocument();
+
+    // Legend pills must not duplicate row list-setup-cue testids
+    expect(within(legend).queryAllByTestId("list-setup-cue")).toHaveLength(0);
+
+    // Close legend by clicking toggle button again
+    fireEvent.click(legendBtn);
+    expect(legendBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("list-setup-legend")).not.toBeInTheDocument();
   });
 });

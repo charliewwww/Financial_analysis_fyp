@@ -3,6 +3,7 @@
 import Link from "next/link";
 import {
   Children,
+  cloneElement,
   Fragment,
   isValidElement,
   memo,
@@ -42,7 +43,7 @@ import {
   Workflow,
 } from "lucide-react";
 
-import { fetchReport } from "@/lib/api";
+import * as api from "@/lib/api";
 import {
   extractSignals,
   extractThesis,
@@ -64,7 +65,7 @@ import {
   downloadMarkdownFile,
   reportTearSheetFilename,
 } from "@/lib/tear-sheet";
-import type { Prediction, Signal } from "@/types/api";
+import type { Prediction, Signal, SignalCard } from "@/types/api";
 import { HubSubNav } from "@/components/HubSubNav";
 import {
   CitationDrawer,
@@ -598,17 +599,42 @@ function parseSectionIntoStructuredBlocks(content: string): {
   return { blocks, bulletCount, tableCount };
 }
 
+function trimCitationChildren(children: React.ReactNode): React.ReactNode {
+  if (typeof children === "string") return children.trim();
+  if (!Array.isArray(children)) return children;
+  const trimmed = [...children];
+  while (trimmed.length > 0 && typeof trimmed[0] === "string" && trimmed[0].trim() === "") {
+    trimmed.shift();
+  }
+  while (
+    trimmed.length > 0 &&
+    typeof trimmed[trimmed.length - 1] === "string" &&
+    trimmed[trimmed.length - 1].trim() === ""
+  ) {
+    trimmed.pop();
+  }
+  if (trimmed.length > 0 && typeof trimmed[0] === "string") {
+    trimmed[0] = trimmed[0].trimStart();
+  }
+  if (trimmed.length > 0 && typeof trimmed[trimmed.length - 1] === "string") {
+    trimmed[trimmed.length - 1] = trimmed[trimmed.length - 1].trimEnd();
+  }
+  return trimmed;
+}
+
 function CitationPillWithPreview({
   citeLabel,
   richSources,
   onCitationClick,
   activeLens = "all",
+  followedByPunctuation = false,
   children,
 }: {
   citeLabel: string;
   richSources: RichSource[];
   onCitationClick: (citeLabel: string) => void;
   activeLens?: ProvenanceCategory;
+  followedByPunctuation?: boolean;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -653,7 +679,11 @@ function CitationPillWithPreview({
   return (
     <span
       ref={triggerRef}
-      className="relative inline-flex max-w-full align-baseline"
+      className={cn(
+        "relative inline-flex max-w-full align-baseline",
+        followedByPunctuation ? "mr-0" : "",
+      )}
+      style={followedByPunctuation ? { marginRight: 0 } : undefined}
       onMouseEnter={openPopover}
       onMouseLeave={() => setOpen(false)}
       onFocus={openPopover}
@@ -671,9 +701,11 @@ function CitationPillWithPreview({
         }}
         data-lens-state={matchesLens ? "match" : dimmedByLens ? "dimmed" : "idle"}
         data-source-category={sourceCategory ?? "unknown"}
+        data-followed-by-punctuation={followedByPunctuation ? "true" : undefined}
         style={{ margin: 0 }}
         className={cn(
           "al-cite-pill mx-0 max-w-full font-sans tracking-normal transition-all duration-150",
+          followedByPunctuation ? "mr-0 pr-1" : "",
           matchesLens
             ? "ring-2 ring-[var(--al-gold)]/70 shadow-sm -translate-y-[0.5px]"
             : dimmedByLens
@@ -687,7 +719,7 @@ function CitationPillWithPreview({
             : `Inspect verified source: ${citeLabel}`
         }
       >
-        {typeof children === "string" ? children.trim() : children}
+        {trimCitationChildren(children)}
       </button>
 
       {open ? (
@@ -782,6 +814,11 @@ function CitationPillWithPreview({
   );
 }
 
+const CITATION_PUNCT_START_RE = /^[.,;:!?)\]]/;
+const CITATION_WS_ONLY_RE = /^[ \t\r\n\u00a0\u2000-\u200b\u202f]+$/;
+const CITATION_LEADING_WS_BEFORE_PUNCT_RE =
+  /^[ \t\r\n\u00a0\u2000-\u200b\u202f]+(?=[.,;:!?)\]])/;
+
 function isInteractiveCitationNode(node: React.ReactNode): boolean {
   if (!isValidElement(node)) return false;
   const props = node.props as { href?: unknown; children?: React.ReactNode } | null;
@@ -799,30 +836,94 @@ function isInteractiveCitationNode(node: React.ReactNode): boolean {
   return false;
 }
 
+function startsWithPunctuationNode(node: React.ReactNode): boolean {
+  if (typeof node === "string") {
+    return CITATION_PUNCT_START_RE.test(
+      node.replace(/^[ \t\r\n\u00a0\u2000-\u200b\u202f]+/, ""),
+    );
+  }
+  if (isValidElement(node)) {
+    const props = node.props as { children?: React.ReactNode } | null;
+    if (props?.children != null) {
+      const kids = Children.toArray(props.children).filter(
+        (child) =>
+          !(typeof child === "string" && (child.length === 0 || CITATION_WS_ONLY_RE.test(child))),
+      );
+      if (kids.length > 0) {
+        return startsWithPunctuationNode(kids[0]);
+      }
+    }
+  }
+  return false;
+}
+
+function markCitationFollowedByPunctuation(node: React.ReactNode): React.ReactNode {
+  if (!isValidElement(node)) return node;
+  const props = node.props as { href?: unknown; children?: React.ReactNode } | null;
+  if (typeof props?.href === "string" && parseInteractiveCitationHref(props.href) !== null) {
+    return cloneElement(node as React.ReactElement<Record<string, unknown>>, {
+      "data-followed-by-punctuation": true,
+    });
+  }
+  if (props?.children != null) {
+    const kids = Children.toArray(props.children);
+    for (let idx = kids.length - 1; idx >= 0; idx -= 1) {
+      const child = kids[idx];
+      if (typeof child === "string" && child.length === 0) continue;
+      if (isInteractiveCitationNode(child)) {
+        const nextKids: React.ReactNode[] = [...kids];
+        nextKids[idx] = markCitationFollowedByPunctuation(child);
+        return cloneElement(
+          node as React.ReactElement<Record<string, unknown>>,
+          undefined,
+          ...nextKids,
+        );
+      }
+      break;
+    }
+  }
+  return node;
+}
+
 function trimPostCitationPunctuationSpace(children: React.ReactNode): React.ReactNode {
   const nodes = Children.toArray(children);
   if (nodes.length < 2) return children;
-  let prevWasCite = false;
+  const out: React.ReactNode[] = [];
   let changed = false;
-  const normalized = nodes.map((node) => {
-    if (typeof node === "string") {
-      if (prevWasCite) {
-        prevWasCite = false;
-        const cleaned = node.replace(
-          /^[ \t\r\n\u00a0\u2000-\u200b\u202f]+(?=[.,;:!?)\]])/,
-          "",
-        );
-        if (cleaned !== node) {
-          changed = true;
-          return cleaned;
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (isInteractiveCitationNode(node)) {
+      let nextIdx = i + 1;
+      while (nextIdx < nodes.length) {
+        const candidate = nodes[nextIdx];
+        if (
+          typeof candidate === "string" &&
+          (candidate.length === 0 || CITATION_WS_ONLY_RE.test(candidate))
+        ) {
+          nextIdx += 1;
+        } else {
+          break;
         }
       }
-      return node;
+
+      if (nextIdx < nodes.length && startsWithPunctuationNode(nodes[nextIdx])) {
+        changed = true;
+        out.push(markCitationFollowedByPunctuation(node));
+        const punctNode = nodes[nextIdx];
+        if (typeof punctNode === "string") {
+          out.push(punctNode.replace(CITATION_LEADING_WS_BEFORE_PUNCT_RE, ""));
+        } else {
+          out.push(punctNode);
+        }
+        i = nextIdx;
+        continue;
+      }
     }
-    prevWasCite = isInteractiveCitationNode(node);
-    return node;
-  });
-  return changed ? normalized : children;
+    out.push(node);
+  }
+
+  return changed ? out : children;
 }
 
 const MarkdownBlock = memo(function MarkdownBlock({
@@ -864,6 +965,8 @@ const MarkdownBlock = memo(function MarkdownBlock({
             <blockquote {...rest}>{trimPostCitationPunctuationSpace(bqChildren)}</blockquote>
           ),
           a: ({ href, children: linkChildren, ...rest }) => {
+            const restRecord = rest as Record<string, unknown>;
+            const followedByPunctuation = Boolean(restRecord["data-followed-by-punctuation"]);
             const url = typeof href === "string" ? href : "";
             const citeLabel = parseInteractiveCitationHref(url);
             if (citeLabel !== null) {
@@ -873,11 +976,14 @@ const MarkdownBlock = memo(function MarkdownBlock({
                   richSources={richSources}
                   onCitationClick={onCitationClick}
                   activeLens={activeLens}
+                  followedByPunctuation={followedByPunctuation}
                 >
                   {linkChildren}
                 </CitationPillWithPreview>
               );
             }
+            const cleanRest = { ...restRecord };
+            delete cleanRest["data-followed-by-punctuation"];
             const external = /^https?:\/\//i.test(url);
             return (
               <a
@@ -885,7 +991,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
                 {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
                 className="break-words [overflow-wrap:anywhere] font-medium no-underline hover:underline"
                 style={{ color: "var(--al-gold)" }}
-                {...rest}
+                {...(cleanRest as React.ComponentPropsWithoutRef<"a">)}
               >
                 {linkChildren}
               </a>
@@ -1107,6 +1213,7 @@ function DirectionalCallsTable({
   predictions,
   parsedSignals,
   pricesByTicker,
+  latestCardIdByTicker,
   isHkReport,
   richSources,
   activeLens,
@@ -1115,6 +1222,7 @@ function DirectionalCallsTable({
   predictions: Prediction[];
   parsedSignals: ReturnType<typeof extractSignals>;
   pricesByTicker: Map<string, number>;
+  latestCardIdByTicker: Map<string, number>;
   isHkReport: boolean;
   richSources: RichSource[];
   activeLens: ProvenanceCategory;
@@ -1178,14 +1286,18 @@ function DirectionalCallsTable({
                       ? { label: "correct", variant: "green" as PillVariant }
                       : { label: "missed", variant: "red" as PillVariant };
                 const actualChange = prediction.actual_change_1w;
+                const normalizedTicker = prediction.ticker.trim().toUpperCase();
                 const encodedTicker = encodeURIComponent(prediction.ticker);
                 const deskHref = `/tickers?ticker=${encodedTicker}`;
+                const resolvedCardId =
+                  prediction.signal_card_id ??
+                  latestCardIdByTicker.get(normalizedTicker) ??
+                  null;
                 const cardHref =
-                  prediction.signal_card_id != null
-                    ? `/signals/${prediction.signal_card_id}`
+                  resolvedCardId != null
+                    ? `/signals/${resolvedCardId}`
                     : `/signals?ticker=${encodedTicker}`;
-                const targetHref =
-                  prediction.signal_card_id != null ? cardHref : deskHref;
+                const targetHref = resolvedCardId != null ? cardHref : deskHref;
 
                 return (
                   <tr
@@ -1219,8 +1331,8 @@ function DirectionalCallsTable({
                           <Link
                             href={cardHref}
                             title={
-                              prediction.signal_card_id != null
-                                ? `Open ${prediction.ticker} Signal Card #${prediction.signal_card_id}`
+                              resolvedCardId != null
+                                ? `Open ${prediction.ticker} Signal Card #${resolvedCardId}`
                                 : `Browse ${prediction.ticker} Signal Cards`
                             }
                             className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
@@ -1329,10 +1441,16 @@ function DirectionalCallsTable({
             <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
               {parsedSignals.map((signal) => {
                 const isHkd = isHkReport || signal.ticker.toUpperCase().endsWith(".HK");
-                const spot = pricesByTicker.get(signal.ticker.toUpperCase()) ?? null;
+                const normalizedTicker = signal.ticker.trim().toUpperCase();
+                const spot = pricesByTicker.get(normalizedTicker) ?? null;
                 const encodedTicker = encodeURIComponent(signal.ticker);
                 const deskHref = `/tickers?ticker=${encodedTicker}`;
-                const cardHref = `/signals?ticker=${encodedTicker}`;
+                const resolvedCardId = latestCardIdByTicker.get(normalizedTicker) ?? null;
+                const cardHref =
+                  resolvedCardId != null
+                    ? `/signals/${resolvedCardId}`
+                    : `/signals?ticker=${encodedTicker}`;
+                const targetHref = resolvedCardId != null ? cardHref : deskHref;
                 return (
                   <tr
                     key={signal.ticker}
@@ -1342,7 +1460,7 @@ function DirectionalCallsTable({
                     <td className="whitespace-nowrap px-4 py-3">
                       <div className="flex flex-col items-start gap-1.5">
                         <Link
-                          href={deskHref}
+                          href={targetHref}
                           className="group inline-flex items-center gap-1 font-mono text-sm font-bold text-[var(--al-on-surface)] no-underline transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                         >
                           <span>{signal.ticker}</span>
@@ -1364,7 +1482,11 @@ function DirectionalCallsTable({
                           </Link>
                           <Link
                             href={cardHref}
-                            title={`Browse ${signal.ticker} Signal Cards`}
+                            title={
+                              resolvedCardId != null
+                                ? `Open ${signal.ticker} Signal Card #${resolvedCardId}`
+                                : `Browse ${signal.ticker} Signal Cards`
+                            }
                             className="inline-flex items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--al-on-surface-muted)] no-underline transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                           >
                             Card ↗
@@ -1773,9 +1895,48 @@ export default function ReportDetailPage() {
 
   const { data: report, isLoading, isError } = useQuery({
     queryKey: ["report", reportId],
-    queryFn: () => fetchReport(reportId),
+    queryFn: () => api.fetchReport(reportId),
     enabled: !Number.isNaN(reportId),
   });
+
+  const { data: recentSignals } = useQuery<{ items: SignalCard[] }>({
+    queryKey: ["report-ticker-cards", reportId],
+    queryFn: async () => {
+      try {
+        const res = await api.fetchSignals?.({ page: 1, page_size: 40 });
+        return res && Array.isArray(res.items) ? res : { items: [] };
+      } catch {
+        return { items: [] };
+      }
+    },
+    enabled: !Number.isNaN(reportId),
+    staleTime: 60_000,
+  });
+
+  const latestCardIdByTicker = useMemo(() => {
+    const bestByTicker = new Map<string, { id: number; time: number }>();
+    for (const card of recentSignals?.items ?? []) {
+      const ticker = (card.ticker ?? "").trim().toUpperCase();
+      if (!ticker || typeof card.id !== "number" || !Number.isFinite(card.id)) {
+        continue;
+      }
+      const parsedTs = card.created_at ? Date.parse(card.created_at) : Number.NaN;
+      const time = Number.isFinite(parsedTs) ? parsedTs : Number.NEGATIVE_INFINITY;
+      const prev = bestByTicker.get(ticker);
+      if (
+        !prev ||
+        time > prev.time ||
+        (time === prev.time && card.id > prev.id)
+      ) {
+        bestByTicker.set(ticker, { id: card.id, time });
+      }
+    }
+    const map = new Map<string, number>();
+    for (const [ticker, entry] of bestByTicker.entries()) {
+      map.set(ticker, entry.id);
+    }
+    return map;
+  }, [recentSignals?.items]);
 
   const parsed = useMemo(() => {
     const analysis = report?.analysis?.trim() ?? "";
@@ -2288,6 +2449,7 @@ export default function ReportDetailPage() {
         predictions={predictions}
         parsedSignals={parsed.parsedSignals}
         pricesByTicker={pricesByTicker}
+        latestCardIdByTicker={latestCardIdByTicker}
         isHkReport={isHkReport}
         richSources={richSources}
         activeLens={effectiveLens}

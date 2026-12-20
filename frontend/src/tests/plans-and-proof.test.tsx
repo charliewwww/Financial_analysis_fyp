@@ -4,11 +4,14 @@
  * 2. Monthly / Annual (Save 20%) & HKD / USD price toggles (HK$198 -> HK$158, $25 -> $20, HK$688 -> HK$550, $88 -> $70).
  * 3. Interactive "Time Reclaimed & ROI" calculator (5 / 15 / 30 stocks + hourly rate + currency).
  * 4. Honest Pro Access Preview modal open/close (button + Escape, zero fake card inputs).
- * 5. Home `/` Verified Rationale Strip linking cleanly to `/plans`.
+ * 5. 3-Persona Workflow Showcase on `/plans` with direct workflow links.
+ * 6. Home `/` Verified Rationale Strip linking cleanly to `/plans`.
+ * 7. Verifiable `Export Audit (.json)` download & confirmation on `/performance`.
  */
 
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -51,6 +54,7 @@ vi.mock("next/link", () => ({
 
 vi.mock("@/lib/api", () => ({
   fetchPerformance: vi.fn(),
+  resolveOutcomes: vi.fn(),
   fetchSignals: vi.fn(),
   fetchWatchlist: vi.fn(),
   createBatch: vi.fn(),
@@ -440,6 +444,68 @@ describe("PlansPage (/plans)", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
+
+  it("renders the 3-Persona Workflow Showcase with all 3 investor personas and direct workflow links", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const { default: PlansPage } = await import("@/app/plans/page");
+    renderWithProviders(<PlansPage />);
+
+    expect(screen.getByText("BUILT FOR REAL WORKFLOWS")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", {
+        name: "How different investors use MarketPulse",
+      }),
+    ).toBeInTheDocument();
+
+    const grid = screen.getByTestId("plans-persona-workflows");
+    expect(grid).toBeInTheDocument();
+
+    // Persona 1: HK / US Salaried Professional ("上班族")
+    const salariedCard = within(grid).getByTestId(
+      "persona-card-salaried-professional",
+    );
+    expect(
+      within(salariedCard).getByRole("heading", {
+        name: /Salaried Professional/i,
+      }),
+    ).toBeInTheDocument();
+    expect(salariedCard).toHaveTextContent("上班族");
+    expect(salariedCard).toHaveTextContent("21:30 HKT");
+    expect(salariedCard).toHaveTextContent("08:15 HKT Commute Brief");
+    expect(
+      within(salariedCard).getByRole("link", { name: /Open Commute Brief/i }),
+    ).toHaveAttribute("href", "/");
+
+    // Persona 2: Active Swing Trader
+    const swingCard = within(grid).getByTestId(
+      "persona-card-active-swing-trader",
+    );
+    expect(
+      within(swingCard).getByRole("heading", { name: /Active Swing Trader/i }),
+    ).toBeInTheDocument();
+    expect(swingCard).toHaveTextContent("4-point Anti-FOMO Guardrail");
+    expect(
+      within(swingCard).getByRole("link", { name: /Open Setup Scanner/i }),
+    ).toHaveAttribute("href", "/list");
+
+    // Persona 3: Fundamental Research Analyst
+    const analystCard = within(grid).getByTestId(
+      "persona-card-fundamental-analyst",
+    );
+    expect(
+      within(analystCard).getByRole("heading", {
+        name: /Fundamental Research Analyst/i,
+      }),
+    ).toBeInTheDocument();
+    expect(analystCard).toHaveTextContent("PageIndex click-through citations");
+    expect(
+      within(analystCard).getByRole("link", {
+        name: /Inspect Sample Dossier/i,
+      }),
+    ).toHaveAttribute("href", "/tickers?ticker=NVDA");
+  });
 });
 
 describe("HomePage Verified Rationale Strip", () => {
@@ -467,5 +533,179 @@ describe("HomePage Verified Rationale Strip", () => {
       name: /Why MarketPulse & Plans/i,
     });
     expect(plansLink).toHaveAttribute("href", "/plans");
+  });
+});
+
+async function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === "function") {
+    return blob.text();
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(reader.error ?? new Error("FileReader failed"));
+    reader.readAsText(blob);
+  });
+}
+
+describe("PerformancePage Export Audit Ledger (.json)", () => {
+  it("exports a verifiable JSON Blob containing benchmark_eval_32cell, live_summary, and resolved_calls and flips to Exported", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockResolvedValue(
+      makePerformance({
+        counts: {
+          calls: 3,
+          scored: 2,
+          pending: 1,
+          correct: 2,
+          directional_scored: 2,
+          directional_correct: 2,
+        },
+        hit_rate: 1.0,
+        avg_followed_return_pct: 4.15,
+        avg_excess_followed_pct: 2.35,
+        calls: [
+          {
+            id: 101,
+            source: "analyst",
+            ticker: "NVDA",
+            agent_name: "Supply Chain Analyst",
+            direction: "BULLISH",
+            conviction: 4,
+            change_pct: 5.4,
+            excess_return_pct: 3.1,
+            correct: true,
+            created_at: "2026-12-10",
+            signal_card_id: 501,
+            market: "us",
+          },
+          {
+            id: 102,
+            source: "house",
+            ticker: "MSFT",
+            agent_name: null,
+            direction: "BUY",
+            conviction: 4,
+            change_pct: 2.9,
+            excess_return_pct: 1.6,
+            correct: true,
+            created_at: "2026-12-11",
+            signal_card_id: null,
+            verdict_id: 88,
+            market: "us",
+          },
+          {
+            id: 103,
+            source: "analyst",
+            ticker: "LLY",
+            agent_name: "Value Analyst",
+            direction: "BULLISH",
+            conviction: 3,
+            change_pct: null,
+            excess_return_pct: null,
+            correct: null,
+            created_at: "2026-12-19",
+            signal_card_id: 502,
+            market: "us",
+          },
+        ],
+      }),
+    );
+
+    let capturedBlob: Blob | null = null;
+    let capturedDownloadFilename = "";
+
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        capturedBlob = obj as Blob;
+        return "blob:mock-audit-ledger";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        capturedDownloadFilename = this.download;
+      });
+
+    try {
+      const { default: PerformancePage } = await import(
+        "@/app/performance/page"
+      );
+      renderWithProviders(<PerformancePage />);
+
+      const exportBtn = await screen.findByTestId(
+        "performance-export-audit-btn",
+      );
+      expect(exportBtn).toHaveTextContent("Export Audit (.json)");
+
+      vi.useFakeTimers();
+      fireEvent.click(exportBtn);
+
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-audit-ledger");
+      expect(capturedDownloadFilename).toMatch(
+        /^marketpulse-audit-ledger-us-\d{4}-\d{2}-\d{2}\.json$/,
+      );
+      expect(exportBtn).toHaveTextContent("Exported");
+
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      const rawJson = await readBlobText(capturedBlob!);
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+
+      expect(typeof parsed.exported_at).toBe("string");
+      expect(parsed.market).toBe("us");
+      expect(parsed.benchmark_eval_32cell).toEqual({
+        active_hit_rate_pct: 80.0,
+        wilson_95_ci: "58.4%-91.9%",
+        binomial_p_value: 0.0139,
+        excess_return_5d_pct: 2.08,
+        citation_grounding_pct: 98.8,
+        lookahead_leaks: "0/32",
+      });
+      expect(parsed.live_summary).toEqual({
+        hit_rate: 1.0,
+        avg_followed_return_pct: 4.15,
+        avg_excess_return_pct: 2.35,
+        n_total: 3,
+        n_scored: 2,
+      });
+      expect(parsed.resolved_calls).toEqual([
+        {
+          ticker: "NVDA",
+          signal: "BULLISH",
+          price_at_report: null,
+          price_1w_later: null,
+          actual_change_1w: 5.4,
+          excess_return_5d: 3.1,
+          correct: true,
+          source: "analyst",
+        },
+        {
+          ticker: "MSFT",
+          signal: "BUY",
+          price_at_report: null,
+          price_1w_later: null,
+          actual_change_1w: 2.9,
+          excess_return_5d: 1.6,
+          correct: true,
+          source: "house",
+        },
+      ]);
+
+      // Confirmation resets cleanly after 2 seconds
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(exportBtn).toHaveTextContent("Export Audit (.json)");
+    } finally {
+      vi.useRealTimers();
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
   });
 });

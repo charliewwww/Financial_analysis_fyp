@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   keepPreviousData,
   useMutation,
@@ -9,7 +9,9 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  Check,
   ChevronDown,
+  Download,
   Eye,
   Filter,
   Gavel,
@@ -1110,7 +1112,93 @@ const BENCHMARK_PROOF_METRICS = [
   },
 ] as const;
 
-function ZeroLookaheadBenchmarkProof() {
+const BENCHMARK_EVAL_32CELL = {
+  active_hit_rate_pct: 80.0,
+  wilson_95_ci: "58.4%-91.9%",
+  binomial_p_value: 0.0139,
+  excess_return_5d_pct: 2.08,
+  citation_grounding_pct: 98.8,
+  lookahead_leaks: "0/32",
+} as const;
+
+type AuditablePerformanceCall = PerformanceCall & {
+  signal?: string | null;
+  price_at_report?: number | null;
+  price_1w_later?: number | null;
+  actual_change_1w?: number | null;
+  excess_return_5d?: number | null;
+};
+
+interface AuditLedgerResolvedCall {
+  ticker: string;
+  signal: string | null;
+  price_at_report: number | null;
+  price_1w_later: number | null;
+  actual_change_1w: number | null;
+  excess_return_5d: number | null;
+  correct: boolean;
+  source: string;
+}
+
+interface PerformanceAuditLedger {
+  exported_at: string;
+  market: MarketId;
+  benchmark_eval_32cell: typeof BENCHMARK_EVAL_32CELL;
+  live_summary: {
+    hit_rate: number | null;
+    avg_followed_return_pct: number | null;
+    avg_excess_return_pct: number | null;
+    n_total: number;
+    n_scored: number;
+  };
+  resolved_calls: AuditLedgerResolvedCall[];
+}
+
+function buildPerformanceAuditLedger(
+  data: PerformanceReportWithHorizon,
+  market: MarketId,
+  now: Date = new Date(),
+): PerformanceAuditLedger {
+  const resolvedCalls: AuditLedgerResolvedCall[] = (
+    data.calls as AuditablePerformanceCall[]
+  )
+    .filter(
+      (call): call is AuditablePerformanceCall & { correct: boolean } =>
+        typeof call.correct === "boolean",
+    )
+    .map((call) => ({
+      ticker: call.ticker,
+      signal: call.signal ?? call.direction ?? null,
+      price_at_report: call.price_at_report ?? null,
+      price_1w_later: call.price_1w_later ?? null,
+      actual_change_1w: call.actual_change_1w ?? call.change_pct ?? null,
+      excess_return_5d: call.excess_return_5d ?? call.excess_return_pct ?? null,
+      correct: call.correct,
+      source: call.source,
+    }));
+
+  return {
+    exported_at: now.toISOString(),
+    market,
+    benchmark_eval_32cell: { ...BENCHMARK_EVAL_32CELL },
+    live_summary: {
+      hit_rate: data.hit_rate ?? null,
+      avg_followed_return_pct: data.avg_followed_return_pct ?? null,
+      avg_excess_return_pct: data.avg_excess_followed_pct ?? null,
+      n_total: data.counts?.calls ?? data.calls.length,
+      n_scored: data.counts?.scored ?? resolvedCalls.length,
+    },
+    resolved_calls: resolvedCalls,
+  };
+}
+
+function ZeroLookaheadBenchmarkProof({
+  onExportAudit,
+  auditExported,
+}: {
+  onExportAudit: () => void;
+  auditExported: boolean;
+}) {
   const [detailsOpen, setDetailsOpen] = useState(false);
 
   return (
@@ -1167,6 +1255,28 @@ function ZeroLookaheadBenchmarkProof() {
               }`}
               aria-hidden="true"
             />
+          </button>
+          <button
+            type="button"
+            data-testid="performance-export-audit-btn"
+            onClick={onExportAudit}
+            className="al-chip-btn shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          >
+            {auditExported ? (
+              <>
+                <Check
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-green-fg)" }}
+                  aria-hidden="true"
+                />
+                <span>Exported</span>
+              </>
+            ) : (
+              <>
+                <Download className="size-3 shrink-0" aria-hidden="true" />
+                <span>Export Audit (.json)</span>
+              </>
+            )}
           </button>
           <Link
             href="/plans"
@@ -1239,6 +1349,16 @@ export default function PerformancePage() {
     verdictId: number | null;
     outcomeContext: HouseVerdictOutcomeContext;
   } | null>(null);
+  const [auditExported, setAuditExported] = useState(false);
+  const auditExportTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (auditExportTimerRef.current !== null) {
+        window.clearTimeout(auditExportTimerRef.current);
+      }
+    };
+  }, []);
 
   const selectedTicker =
     tickerSelection && tickerSelection.market === market
@@ -1328,6 +1448,35 @@ export default function PerformancePage() {
     setTickerSelection(null);
     setDateFrom("");
     setDateTo("");
+  };
+
+  const handleExportAuditLedger = () => {
+    const now = new Date();
+    const payload = buildPerformanceAuditLedger(data, market, now);
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const dateStamp = now.toISOString().slice(0, 10);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `marketpulse-audit-ledger-${market}-${dateStamp}.json`;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    if (typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+
+    setAuditExported(true);
+    if (auditExportTimerRef.current !== null) {
+      window.clearTimeout(auditExportTimerRef.current);
+    }
+    auditExportTimerRef.current = window.setTimeout(() => {
+      setAuditExported(false);
+      auditExportTimerRef.current = null;
+    }, 2000);
   };
 
   const activeFilterChips: ActiveFilterChip[] = [];
@@ -1423,7 +1572,10 @@ export default function PerformancePage() {
         </p>
       ) : null}
 
-      <ZeroLookaheadBenchmarkProof />
+      <ZeroLookaheadBenchmarkProof
+        onExportAudit={handleExportAuditLedger}
+        auditExported={auditExported}
+      />
 
       <section
         aria-label="Performance filters"

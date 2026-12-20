@@ -200,7 +200,7 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
 // ── KeyboardShortcutsModal (? Cheatsheet) ────────────────────────────────────
 
 describe("KeyboardShortcutsModal (? cheatsheet & AppNav Tools wiring)", () => {
-  it("opens on pressing ?, uses a solid-surface dialog, lists all 6 shortcuts, and closes on Escape or backdrop", () => {
+  it("opens on pressing ?, uses a solid-surface dialog, lists all 7 shortcuts, and closes on Escape or backdrop", () => {
     render(<AppNav />);
     expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
 
@@ -217,16 +217,45 @@ describe("KeyboardShortcutsModal (? cheatsheet & AppNav Tools wiring)", () => {
     expect(modal.className).not.toContain("al-glass");
     expect(modal.className).not.toContain("backdrop-blur");
 
-    // Verify all 6 real working shortcuts are rendered
-    expect(within(modal).getByText("⌘K")).toBeInTheDocument();
-    expect(within(modal).getByText("Ctrl+K")).toBeInTheDocument();
-    expect(within(modal).getByText(/NVDA vs MSFT/i)).toBeInTheDocument();
-    expect(within(modal).getByText("J")).toBeInTheDocument();
-    expect(within(modal).getByText("K")).toBeInTheDocument();
-    expect(within(modal).getByText("I")).toBeInTheDocument();
-    expect(within(modal).getByText("←")).toBeInTheDocument();
-    expect(within(modal).getByText("→")).toBeInTheDocument();
-    expect(within(modal).getByText("Esc")).toBeInTheDocument();
+    // Verify all 7 live Superhuman shortcuts are rendered cleanly
+    const list = within(modal).getByRole("list", { name: /available keyboard shortcuts/i });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(7);
+
+    expect(within(list).getByText("⌘K")).toBeInTheDocument();
+    expect(within(list).getByText("Ctrl+K")).toBeInTheDocument();
+    expect(within(list).getByText(/NVDA vs MSFT/i)).toBeInTheDocument();
+
+    expect(within(list).getByText("J")).toBeInTheDocument();
+    expect(within(list).getByText("K")).toBeInTheDocument();
+    expect(
+      within(list).getByText(/Step down \/ up rows in Library \(\/signals\) & Watchlist \(\/list\)/i),
+    ).toBeInTheDocument();
+
+    expect(within(list).getByText("I")).toBeInTheDocument();
+    expect(
+      within(list).getByText(/Open Quick-Inspect \(\/signals\) or 30s Instant Brief \(\/list\)/i),
+    ).toBeInTheDocument();
+
+    expect(within(list).getByText("←")).toBeInTheDocument();
+    expect(within(list).getByText("→")).toBeInTheDocument();
+    expect(
+      within(list).getByText(/Step Prev \/ Next stock inside 30s Instant Brief & Quick-Inspect Drawers/i),
+    ).toBeInTheDocument();
+
+    expect(within(list).getByText("R")).toBeInTheDocument();
+    expect(
+      within(list).getByText(
+        /Mark stock reviewed & auto-advance inside 30s Instant Brief \(Commute Blitz\)/i,
+      ),
+    ).toBeInTheDocument();
+
+    expect(within(list).getByText("Esc")).toBeInTheDocument();
+    expect(
+      within(list).getByText(/Close any open drawer, modal, or clear keyboard focus/i),
+    ).toBeInTheDocument();
+
+    expect(within(list).getByText("?")).toBeInTheDocument();
+    expect(within(list).getByText(/Toggle this Keyboard Shortcuts guide/i)).toBeInTheDocument();
 
     // Press Escape to close
     fireEvent.keyDown(document, { key: "Escape" });

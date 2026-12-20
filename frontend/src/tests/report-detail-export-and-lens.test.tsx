@@ -39,6 +39,7 @@ import SettingsPage from "@/app/settings/page";
 import type { ReportDetail } from "@/types/api";
 
 const mockFetchReport = vi.fn();
+const mockFetchSignals = vi.fn();
 
 let mockedParamsId = "1";
 let mockedPathname = "/reports/1";
@@ -50,6 +51,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/api", () => ({
   fetchReport: (...args: unknown[]) => mockFetchReport(...args),
+  fetchSignals: (...args: unknown[]) => mockFetchSignals(...args),
 }));
 
 const US_SECTOR_REPORT: ReportDetail = {
@@ -259,6 +261,7 @@ beforeEach(() => {
   mockedParamsId = "1";
   mockedPathname = "/reports/1";
   mockFetchReport.mockResolvedValue(US_SECTOR_REPORT);
+  mockFetchSignals.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 40 });
 });
 
 afterEach(() => {
@@ -737,7 +740,11 @@ describe("ReportDetailPage (/reports/[id]) export cluster, Evidence Lens & HK$ f
 
     const thesisCite1 = within(thesisBanner).getByRole("button", { name: /\[1\]/ });
     expect(thesisCite1.className).toContain("mx-0");
+    expect(thesisCite1.className).toContain("mr-0");
+    expect(thesisCite1.className).toContain("pr-1");
+    expect(thesisCite1).toHaveAttribute("data-followed-by-punctuation", "true");
     expect(thesisCite1.style.margin).toBe("0px");
+    expect(thesisCite1.parentElement?.style.marginRight).toBe("0px");
     expect(thesisCite1.parentElement?.nextSibling?.textContent?.startsWith(".")).toBe(true);
 
     // Structured Section Checkpoints bullets: zero stray space before '.' or ','
@@ -762,6 +769,105 @@ describe("ReportDetailPage (/reports/[id]) export cluster, Evidence Lens & HK$ f
     expect(sourcePack.textContent).not.toContain("↗ [2] .");
     expect(sourcePack.textContent).toContain("rate sensitivity ↗ [3].");
     expect(sourcePack.textContent).not.toContain("↗ [3] .");
+    const sourceCite1 = within(sourcePack).getByRole("button", { name: /\[1\]/ });
+    const sourceCite2 = within(sourcePack).getByRole("button", { name: /\[2\]/ });
+    expect(sourceCite1).not.toHaveAttribute("data-followed-by-punctuation");
+    expect(sourceCite1.className).not.toContain("pr-1");
+    expect(sourceCite2).toHaveAttribute("data-followed-by-punctuation", "true");
+    expect(sourceCite2.className).toContain("pr-1");
+  });
+
+  it("resolves Card ↗ directly to /signals/{id} from latest fetched cards when prediction.signal_card_id is absent", async () => {
+    const ABSENT_CARD_ID_REPORT: ReportDetail = {
+      ...US_SECTOR_REPORT,
+      predictions: [
+        {
+          ...US_SECTOR_REPORT.predictions[0],
+          id: 910,
+          signal_card_id: null,
+          ticker: "NVDA",
+        },
+        {
+          ...US_SECTOR_REPORT.predictions[0],
+          id: 911,
+          signal_card_id: 121,
+          ticker: "MSFT",
+        },
+        {
+          ...US_SECTOR_REPORT.predictions[0],
+          id: 912,
+          signal_card_id: null,
+          ticker: "AMD",
+        },
+      ],
+    };
+    mockFetchReport.mockResolvedValue(ABSENT_CARD_ID_REPORT);
+    mockFetchSignals.mockResolvedValue({
+      items: [
+        {
+          id: 11,
+          ticker: "NVDA",
+          created_at: "2026-06-10T08:00:00Z",
+        },
+        {
+          id: 42,
+          ticker: "NVDA",
+          created_at: "2026-06-12T09:30:00Z",
+        },
+        {
+          id: 77,
+          ticker: "MSFT",
+          created_at: "2026-06-12T09:30:00Z",
+        },
+      ],
+      total: 3,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<ReportDetailPage />);
+
+    const callsSection = await screen.findByTestId("report-directional-calls");
+
+    // NVDA has no signal_card_id -> resolves to newest fetched NVDA card (/signals/42)
+    await waitFor(() => {
+      const nvdaActions = within(callsSection).getByTestId("directional-call-actions-NVDA");
+      expect(within(nvdaActions).getByRole("link", { name: "Card ↗" })).toHaveAttribute(
+        "href",
+        "/signals/42",
+      );
+    });
+    const nvdaCardLink = within(
+      within(callsSection).getByTestId("directional-call-actions-NVDA"),
+    ).getByRole("link", { name: "Card ↗" });
+    expect(nvdaCardLink).toHaveAttribute("title", "Open NVDA Signal Card #42");
+
+    // MSFT has explicit signal_card_id = 121 -> prioritizes 121 over fetched card 77
+    const msftActions = within(callsSection).getByTestId("directional-call-actions-MSFT");
+    expect(within(msftActions).getByRole("link", { name: "Card ↗" })).toHaveAttribute(
+      "href",
+      "/signals/121",
+    );
+
+    // AMD has neither signal_card_id nor fetched card -> falls back to /signals?ticker=AMD
+    const amdActions = within(callsSection).getByTestId("directional-call-actions-AMD");
+    expect(within(amdActions).getByRole("link", { name: "Card ↗" })).toHaveAttribute(
+      "href",
+      "/signals?ticker=AMD",
+    );
+
+    // Parsed-signal fallback path (predictions: []) also resolves NVDA Card ↗ to /signals/42
+    cleanup();
+    mockFetchReport.mockResolvedValue({ ...US_SECTOR_REPORT, predictions: [] });
+    renderWithProviders(<ReportDetailPage />);
+    const parsedCalls = await screen.findByTestId("report-directional-calls");
+    await waitFor(() => {
+      const parsedNvdaActions = within(parsedCalls).getByTestId("directional-call-actions-NVDA");
+      expect(within(parsedNvdaActions).getByRole("link", { name: "Card ↗" })).toHaveAttribute(
+        "href",
+        "/signals/42",
+      );
+    });
   });
 
   it("renders bidirectional Desk → and Card ↗ action links in One-Week Directional Calls for persisted predictions and parsed-signal fallback", async () => {
