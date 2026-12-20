@@ -46,6 +46,7 @@ vi.mock("@/lib/api", () => ({
   fetchRun: vi.fn(),
   fetchMe: vi.fn(),
   fetchMarkets: vi.fn(),
+  fetchMarketCatalysts: vi.fn(),
   fetchMarketSectorCatalog: vi.fn(),
   fetchModelCatalog: vi.fn(),
   fetchVectorDbStats: vi.fn(),
@@ -240,15 +241,23 @@ const MSFT_CARDS: SignalCard[] = [
   }),
 ];
 
-beforeEach(() => {
+beforeEach(async () => {
   window.localStorage.clear();
   window.history.replaceState({}, "", "/tickers");
   mockedPathname = "/tickers";
+  const { clearCompareCatalystCache } = await import(
+    "@/components/TickerComparePanel"
+  );
+  clearCompareCatalystCache();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   vi.clearAllMocks();
+  const { clearCompareCatalystCache } = await import(
+    "@/components/TickerComparePanel"
+  );
+  clearCompareCatalystCache();
 });
 
 // ── 1. TickerComparePanel ─────────────────────────────────────────────────────
@@ -1833,5 +1842,545 @@ describe("TickerComparePanel Live Price Levels & Trade Plan Bridges", () => {
       within(screen.getByTestId("compare-col-primary")).getByText("4.3/5"),
     ).toBeInTheDocument();
     expect(screen.getByTestId("compare-copy-brief-btn")).not.toBeDisabled();
+  });
+});
+
+// ── 7. Live Event-Risk Countdowns & HKEX Board-Lot Affordability (Cycle 49A) ─
+
+describe("TickerComparePanel Live Event-Risk Countdowns & Board-Lot Affordability", () => {
+  const NVDA_CROSS_MARKET_CARDS: SignalCard[] = [
+    makeCard({
+      id: 9101,
+      ticker: "NVDA",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      confidence: 0.9,
+      price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+      technical_snapshot: [
+        {
+          ticker: "NVDA",
+          support_level: 190.0,
+          resistance_level: 212.4,
+        },
+      ],
+    }),
+    makeCard({
+      id: 9102,
+      ticker: "NVDA",
+      agent_id: 2,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.86,
+    }),
+  ];
+
+  const TENCENT_CROSS_MARKET_CARDS: SignalCard[] = [
+    makeCard({
+      id: 9201,
+      ticker: "0700.HK",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.82,
+      key_catalyst: "WeChat Video Accounts ad load expanding.",
+      key_risk: "Domestic gaming policy cadence.",
+      price_snapshot: [{ ticker: "0700.HK", price: 485.6, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          support_level: 465.0,
+          resistance_level: 515.0,
+        },
+      ],
+    }),
+    makeCard({
+      id: 9202,
+      ticker: "0700.HK",
+      agent_id: 2,
+      signal: "NEUTRAL",
+      conviction: 3,
+      confidence: 0.76,
+    }),
+  ];
+
+  it("renders cross-market NVDA vs 0700.HK catalyst pills, min ticket / HKEX board-lot readouts, and appends both to copied Compare Brief Markdown", async () => {
+    const api = await import("@/lib/api");
+
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: TENCENT_CROSS_MARKET_CARDS,
+          total: TENCENT_CROSS_MARKET_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValueOnce({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2027-02-25",
+          days_to_earnings: 67,
+          is_earnings_estimate: true,
+          eps_estimate_avg: 0.92,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: "2026-12-04", // strictly past — must be ignored
+          dividend_date: "2026-12-23",
+          days_to_dividend: 3,
+          event_risk_level: "dividend_soon",
+        },
+        {
+          ticker: "0700.HK",
+          earnings_date: "2026-12-25",
+          days_to_earnings: 5,
+          is_earnings_estimate: false,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: "2026-05-18", // strictly past — must be ignored
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+      ],
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      const {
+        TickerComparePanel,
+        buildCompareCatalystPill,
+        formatCompareMinTicket,
+      } = await import("@/components/TickerComparePanel");
+
+      renderWithProviders(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CROSS_MARKET_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.fetchMarketCatalysts).toHaveBeenCalledWith([
+          "NVDA",
+          "0700.HK",
+        ]);
+      });
+
+      // NVDA: calm neutral-gold upcoming dividend pill (past ex_dividend_date ignored) + 1 share readout
+      const nvdaCatalyst = await screen.findByTestId("compare-catalyst-NVDA");
+      expect(nvdaCatalyst).toHaveTextContent("Div Dec 23 · 3d");
+      expect(nvdaCatalyst).not.toHaveTextContent("Dec 4");
+      expect(nvdaCatalyst).toHaveAttribute("data-catalyst-kind", "dividend");
+      expect(nvdaCatalyst).toHaveAttribute("data-catalyst-tone", "dividend");
+
+      const nvdaMinTicket = screen.getByTestId("compare-min-ticket-NVDA");
+      expect(nvdaMinTicket).toHaveTextContent("1 share: $196.40");
+
+      // 0700.HK: amber imminent earnings pill + authentic HKEX 1-lot (100 sh) readout
+      const hkCatalyst = await screen.findByTestId("compare-catalyst-0700.HK");
+      expect(hkCatalyst).toHaveTextContent("Earnings in 5d · Dec 25");
+      expect(hkCatalyst).toHaveAttribute("data-catalyst-kind", "earnings");
+      expect(hkCatalyst).toHaveAttribute("data-catalyst-tone", "imminent");
+      expect(hkCatalyst.className).toContain("bg-amber-500/12");
+      expect(hkCatalyst.className).toContain("border-amber-500/35");
+      expect(hkCatalyst.className).toContain("text-amber-700");
+
+      const hkMinTicket = screen.getByTestId("compare-min-ticket-0700.HK");
+      expect(hkMinTicket).toHaveTextContent("Min 1 lot (100 sh): HK$48,560");
+
+      // Overflow-safe flex-wrap container checks for Desktop & 390px Mobile
+      const nvdaSignalsRow = screen.getByTestId(
+        "compare-decision-signals-NVDA",
+      );
+      expect(nvdaSignalsRow.className).toContain("flex-wrap");
+      expect(nvdaSignalsRow.className).toContain("min-w-0");
+      expect(nvdaSignalsRow.className).toContain("max-w-full");
+
+      // Copied Compare Brief Markdown appends Min Ticket and Event Risk cleanly
+      fireEvent.click(screen.getByTestId("compare-copy-brief-btn"));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+      const copiedMarkdown = writeText.mock.calls[0][0] as string;
+      expect(copiedMarkdown).toContain(
+        "| Price & Spot R:R | Spot $196.40 · Support $190.00 · Resistance $212.40 · R:R 2.50:1 | Spot HK$485.60 · Support HK$465.00 · Resistance HK$515.00 · R:R 1.43:1 |",
+      );
+      expect(copiedMarkdown).toContain(
+        "| Min Ticket | 1 share: $196.40 | Min 1 lot (100 sh): HK$48,560 |",
+      );
+      expect(copiedMarkdown).toContain(
+        "| Event Risk | Div Dec 23 · 3d | Earnings in 5d · Dec 25 |",
+      );
+
+      // Pure helper edge cases: Earnings Today, Ex-Div label, 15..90d muted earnings, past-date rejection, HKEX 200-sh lot
+      const refNow = new Date("2026-12-20T12:00:00Z");
+      expect(
+        buildCompareCatalystPill(
+          {
+            ticker: "NVDA",
+            earnings_date: "2026-12-20",
+            days_to_earnings: 0,
+            is_earnings_estimate: false,
+            eps_estimate_avg: null,
+            eps_estimate_low: null,
+            eps_estimate_high: null,
+            revenue_estimate_avg: null,
+            ex_dividend_date: null,
+            dividend_date: null,
+            days_to_dividend: null,
+            event_risk_level: "imminent",
+          },
+          refNow,
+        ),
+      ).toMatchObject({
+        kind: "earnings",
+        tone: "imminent",
+        label: "Earnings Today",
+      });
+
+      expect(
+        buildCompareCatalystPill(
+          {
+            ticker: "0005.HK",
+            earnings_date: "2027-02-20",
+            days_to_earnings: 62,
+            is_earnings_estimate: true,
+            eps_estimate_avg: null,
+            eps_estimate_low: null,
+            eps_estimate_high: null,
+            revenue_estimate_avg: null,
+            ex_dividend_date: "2026-12-23",
+            dividend_date: "2027-01-08",
+            days_to_dividend: 3,
+            upcoming_dividend_date: "2026-12-23",
+            upcoming_dividend_label: "Ex-Dividend",
+            event_risk_level: "dividend_soon",
+          },
+          refNow,
+        ),
+      ).toMatchObject({
+        kind: "dividend",
+        tone: "dividend",
+        label: "Ex-Div Dec 23 · 3d",
+      });
+
+      expect(
+        buildCompareCatalystPill(
+          {
+            ticker: "MSFT",
+            earnings_date: "2027-01-27",
+            days_to_earnings: 38,
+            is_earnings_estimate: true,
+            eps_estimate_avg: null,
+            eps_estimate_low: null,
+            eps_estimate_high: null,
+            revenue_estimate_avg: null,
+            ex_dividend_date: "2026-12-04",
+            dividend_date: null,
+            days_to_dividend: null,
+            event_risk_level: "clear",
+          },
+          refNow,
+        ),
+      ).toMatchObject({
+        kind: "earnings",
+        tone: "upcoming",
+        label: "Earnings Jan 27 · 38d",
+      });
+
+      // Strictly ignore past earnings_date & past ex_dividend_date and >90d earnings
+      expect(
+        buildCompareCatalystPill(
+          {
+            ticker: "MSFT",
+            earnings_date: "2026-12-10",
+            days_to_earnings: 2,
+            is_earnings_estimate: false,
+            eps_estimate_avg: null,
+            eps_estimate_low: null,
+            eps_estimate_high: null,
+            revenue_estimate_avg: null,
+            ex_dividend_date: "2026-12-04",
+            dividend_date: null,
+            days_to_dividend: 3,
+            event_risk_level: "clear",
+          },
+          refNow,
+        ),
+      ).toBeNull();
+
+      expect(
+        buildCompareCatalystPill(
+          {
+            ticker: "MSFT",
+            earnings_date: "2027-05-01",
+            days_to_earnings: 132,
+            is_earnings_estimate: true,
+            eps_estimate_avg: null,
+            eps_estimate_low: null,
+            eps_estimate_high: null,
+            revenue_estimate_avg: null,
+            ex_dividend_date: null,
+            dividend_date: null,
+            days_to_dividend: null,
+            event_risk_level: "clear",
+          },
+          refNow,
+        ),
+      ).toBeNull();
+
+      expect(formatCompareMinTicket("1299.HK", 62.5, "HK$")).toBe(
+        "Min 1 lot (200 sh): HK$12,500",
+      );
+      expect(formatCompareMinTicket("NVDA", null, "$")).toBeNull();
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+  });
+
+  it("reuses 10-minute per-ticker catalyst cache and omits pills silently when fetchMarketCatalysts rejects or is absent", async () => {
+    const api = await import("@/lib/api");
+
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: TENCENT_CROSS_MARKET_CARDS,
+          total: TENCENT_CROSS_MARKET_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "MSFT") {
+        return {
+          items: MSFT_CARDS,
+          total: MSFT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    vi.mocked(api.fetchMarketCatalysts)
+      .mockResolvedValueOnce({
+        as_of: "2026-12-20T12:00:00Z",
+        items: [
+          {
+            ticker: "NVDA",
+            earnings_date: "2027-02-25",
+            days_to_earnings: 67,
+            is_earnings_estimate: true,
+            eps_estimate_avg: null,
+            eps_estimate_low: null,
+            eps_estimate_high: null,
+            revenue_estimate_avg: null,
+            ex_dividend_date: "2026-12-04",
+            dividend_date: "2026-12-23",
+            days_to_dividend: 3,
+            event_risk_level: "dividend_soon",
+          },
+          {
+            ticker: "0700.HK",
+            earnings_date: "2026-12-25",
+            days_to_earnings: 5,
+            is_earnings_estimate: false,
+            eps_estimate_avg: null,
+            eps_estimate_low: null,
+            eps_estimate_high: null,
+            revenue_estimate_avg: null,
+            ex_dividend_date: null,
+            dividend_date: null,
+            days_to_dividend: null,
+            event_risk_level: "imminent",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        as_of: "2026-12-20T12:00:00Z",
+        items: [
+          {
+            ticker: "MSFT",
+            earnings_date: "2027-01-27",
+            days_to_earnings: 38,
+            is_earnings_estimate: true,
+            eps_estimate_avg: null,
+            eps_estimate_low: null,
+            eps_estimate_high: null,
+            revenue_estimate_avg: null,
+            ex_dividend_date: null,
+            dividend_date: null,
+            days_to_dividend: null,
+            event_risk_level: "clear",
+          },
+        ],
+      });
+
+    const { TickerComparePanel, clearCompareCatalystCache } = await import(
+      "@/components/TickerComparePanel"
+    );
+
+    renderWithProviders(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CROSS_MARKET_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByTestId("compare-catalyst-NVDA")).toHaveTextContent(
+      "Div Dec 23 · 3d",
+    );
+    expect(
+      await screen.findByTestId("compare-catalyst-0700.HK"),
+    ).toHaveTextContent("Earnings in 5d · Dec 25");
+    expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(1);
+    expect(api.fetchMarketCatalysts).toHaveBeenNthCalledWith(1, [
+      "NVDA",
+      "0700.HK",
+    ]);
+
+    // Switch peer to MSFT -> only fetches missing ["MSFT"] while reusing cached NVDA
+    fireEvent.click(screen.getByRole("button", { name: "MSFT" }));
+    const msftCatalyst = await screen.findByTestId("compare-catalyst-MSFT");
+    expect(msftCatalyst).toHaveTextContent("Earnings Jan 27 · 38d");
+    expect(msftCatalyst).toHaveAttribute("data-catalyst-tone", "upcoming");
+    expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(2);
+    expect(api.fetchMarketCatalysts).toHaveBeenNthCalledWith(2, ["MSFT"]);
+
+    // Switch back to 0700.HK -> both NVDA and 0700.HK hit the 10-minute cache (no new call)
+    fireEvent.click(screen.getByRole("button", { name: "0700.HK" }));
+    expect(
+      await screen.findByTestId("compare-catalyst-0700.HK"),
+    ).toHaveTextContent("Earnings in 5d · Dec 25");
+    expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(2);
+
+    // Remounting NVDA vs 0700.HK reuses the module cache without calling fetchMarketCatalysts again
+    cleanup();
+    renderWithProviders(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CROSS_MARKET_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId("compare-catalyst-NVDA")).toHaveTextContent(
+      "Div Dec 23 · 3d",
+    );
+    expect(
+      await screen.findByTestId("compare-catalyst-0700.HK"),
+    ).toHaveTextContent("Earnings in 5d · Dec 25");
+    expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(2);
+
+    // Rejected fetchMarketCatalysts fails silently with zero console errors
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      cleanup();
+      clearCompareCatalystCache();
+      vi.mocked(api.fetchMarketCatalysts).mockRejectedValueOnce(
+        new Error("Catalysts endpoint unavailable"),
+      );
+
+      renderWithProviders(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CROSS_MARKET_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(3);
+      });
+      // Min Ticket still renders cleanly while catalyst pills are silently omitted
+      expect(await screen.findByTestId("compare-min-ticket-0700.HK")).toHaveTextContent(
+        "Min 1 lot (100 sh): HK$48,560",
+      );
+      expect(
+        screen.queryByTestId("compare-catalyst-NVDA"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("compare-catalyst-0700.HK"),
+      ).not.toBeInTheDocument();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+      // Absent fetchMarketCatalysts on a partial @/lib/api mock never throws or logs errors
+      cleanup();
+      vi.resetModules();
+      vi.doMock("@/lib/api", () => ({
+        fetchSignals: vi.fn().mockResolvedValue({
+          items: TENCENT_CROSS_MARKET_CARDS,
+          total: TENCENT_CROSS_MARKET_CARDS.length,
+          page: 1,
+          page_size: 20,
+        }),
+        fetchSignalCard: vi.fn(),
+      }));
+
+      const { TickerComparePanel: IsolatedPanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+
+      renderWithProviders(
+        <IsolatedPanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CROSS_MARKET_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      expect(
+        await screen.findByTestId("compare-min-ticket-0700.HK"),
+      ).toHaveTextContent("Min 1 lot (100 sh): HK$48,560");
+      expect(screen.getByTestId("compare-min-ticket-NVDA")).toHaveTextContent(
+        "1 share: $196.40",
+      );
+      expect(
+        screen.queryByTestId("compare-catalyst-NVDA"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("compare-catalyst-0700.HK"),
+      ).not.toBeInTheDocument();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock("@/lib/api");
+      vi.resetModules();
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

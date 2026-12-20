@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   ArrowLeftRight,
+  Calendar,
   Check,
   Copy,
   MessageSquareText,
@@ -40,6 +41,7 @@ import {
 import { HorizonBadges, hasHorizonCall } from "@/components/HorizonCalls";
 import { SignalCompassGauge } from "@/components/IntuitionSignals";
 import { Pill, type PillVariant } from "@/components/primitives";
+import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -148,6 +150,325 @@ export interface HeadToHeadEdgeSummary {
   winnerTicker: string | null;
   headline: string;
   edgeTag: string;
+}
+
+const COMPARE_CATALYST_CACHE_TTL_MS = 10 * 60 * 1000;
+const COMPARE_IMMINENT_EARNINGS_DAYS = 14;
+const COMPARE_IMMINENT_DIVIDEND_DAYS = 14;
+const COMPARE_UPCOMING_EARNINGS_DAYS = 90;
+
+const COMPARE_SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+type CompareCatalystItem = api.MarketCatalystItem & {
+  upcoming_dividend_date?: string | null;
+  upcoming_dividend_label?: string | null;
+};
+
+interface CompareCatalystCacheEntry {
+  item: CompareCatalystItem | null;
+  asOf: Date | null;
+  fetchedAt: number;
+}
+
+const compareCatalystCache = new Map<string, CompareCatalystCacheEntry>();
+
+export function clearCompareCatalystCache(): void {
+  compareCatalystCache.clear();
+}
+
+function getFreshCompareCatalystEntry(
+  ticker: string,
+  nowMs: number = Date.now(),
+): CompareCatalystCacheEntry | undefined {
+  const key = normalizeTicker(ticker);
+  if (!key) return undefined;
+  const entry = compareCatalystCache.get(key);
+  if (!entry) return undefined;
+  if (nowMs - entry.fetchedAt > COMPARE_CATALYST_CACHE_TTL_MS) {
+    compareCatalystCache.delete(key);
+    return undefined;
+  }
+  return entry;
+}
+
+function readFreshCompareCatalystsSnapshot(
+  nowMs: number = Date.now(),
+): Record<string, CompareCatalystCacheEntry> {
+  const snapshot: Record<string, CompareCatalystCacheEntry> = {};
+  for (const [ticker, entry] of compareCatalystCache.entries()) {
+    if (nowMs - entry.fetchedAt > COMPARE_CATALYST_CACHE_TTL_MS) {
+      compareCatalystCache.delete(ticker);
+    } else {
+      snapshot[ticker] = entry;
+    }
+  }
+  return snapshot;
+}
+
+function parseCompareCatalystAsOf(raw: string | null | undefined): Date | null {
+  if (!raw || typeof raw !== "string") return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function extractIsoDateKey(isoDate: string | null | undefined): string | null {
+  if (!isoDate || typeof isoDate !== "string") return null;
+  const match = isoDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+function formatCompareShortDate(isoDate: string | null | undefined): string | null {
+  const key = extractIsoDateKey(isoDate);
+  if (!key) return null;
+  const monthIdx = Number(key.slice(5, 7)) - 1;
+  const day = Number(key.slice(8, 10));
+  if (
+    monthIdx < 0 ||
+    monthIdx > 11 ||
+    !Number.isFinite(day) ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+  return `${COMPARE_SHORT_MONTHS[monthIdx]} ${day}`;
+}
+
+function diffIsoDays(targetIso: string, todayIso: string): number | null {
+  const targetMs = Date.parse(`${targetIso}T00:00:00Z`);
+  const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+  if (!Number.isFinite(targetMs) || !Number.isFinite(todayMs)) return null;
+  return Math.round((targetMs - todayMs) / (24 * 60 * 60 * 1000));
+}
+
+function isExDividendLabel(label: string | null | undefined): boolean {
+  const normalized = label?.trim().toLowerCase() ?? "";
+  return (
+    normalized === "ex-dividend" ||
+    normalized === "ex-div" ||
+    normalized.includes("ex-div")
+  );
+}
+
+export type CompareCatalystTone = "imminent" | "dividend" | "upcoming";
+
+export interface CompareCatalystPill {
+  kind: "earnings" | "dividend";
+  tone: CompareCatalystTone;
+  days: number;
+  dateIso: string;
+  label: string;
+  title: string;
+}
+
+function resolveCompareUpcomingEarnings(
+  item: CompareCatalystItem,
+  todayIso: string,
+): { days: number; dateIso: string } | null {
+  const earningsIso = extractIsoDateKey(item.earnings_date);
+  if (!earningsIso || earningsIso < todayIso) return null;
+
+  if (
+    typeof item.days_to_earnings === "number" &&
+    Number.isFinite(item.days_to_earnings)
+  ) {
+    if (item.days_to_earnings < 0) return null;
+    return { days: Math.round(item.days_to_earnings), dateIso: earningsIso };
+  }
+
+  const computedDays = diffIsoDays(earningsIso, todayIso);
+  if (computedDays == null || computedDays < 0) return null;
+  return { days: computedDays, dateIso: earningsIso };
+}
+
+function resolveCompareUpcomingDividend(
+  item: CompareCatalystItem,
+  todayIso: string,
+): { prefix: "Ex-Div" | "Div"; days: number; dateIso: string } | null {
+  const explicitUpcomingIso = extractIsoDateKey(item.upcoming_dividend_date);
+  const exDivIso = extractIsoDateKey(item.ex_dividend_date);
+  const divIso = extractIsoDateKey(item.dividend_date);
+
+  let chosenDateIso: string | null = null;
+  let chosenPrefix: "Ex-Div" | "Div" = "Div";
+
+  if (explicitUpcomingIso && explicitUpcomingIso >= todayIso) {
+    chosenDateIso = explicitUpcomingIso;
+    const rawLabel = item.upcoming_dividend_label?.trim().toLowerCase() ?? "";
+    if (isExDividendLabel(rawLabel)) {
+      chosenPrefix = "Ex-Div";
+    } else if (rawLabel === "dividend" || rawLabel === "div") {
+      chosenPrefix = "Div";
+    } else if (exDivIso != null && explicitUpcomingIso === exDivIso) {
+      chosenPrefix = "Ex-Div";
+    } else {
+      chosenPrefix = "Div";
+    }
+  } else {
+    const exDivUpcoming = exDivIso != null && exDivIso >= todayIso;
+    const divUpcoming = divIso != null && divIso >= todayIso;
+
+    if (exDivUpcoming && divUpcoming) {
+      if (exDivIso <= divIso) {
+        chosenDateIso = exDivIso;
+        chosenPrefix = "Ex-Div";
+      } else {
+        chosenDateIso = divIso;
+        chosenPrefix = isExDividendLabel(item.upcoming_dividend_label)
+          ? "Ex-Div"
+          : "Div";
+      }
+    } else if (divUpcoming) {
+      chosenDateIso = divIso;
+      chosenPrefix = isExDividendLabel(item.upcoming_dividend_label)
+        ? "Ex-Div"
+        : "Div";
+    } else if (exDivUpcoming) {
+      chosenDateIso = exDivIso;
+      chosenPrefix = "Ex-Div";
+    }
+  }
+
+  if (!chosenDateIso) return null;
+
+  if (
+    typeof item.days_to_dividend === "number" &&
+    Number.isFinite(item.days_to_dividend)
+  ) {
+    if (item.days_to_dividend < 0) return null;
+    return {
+      prefix: chosenPrefix,
+      days: Math.round(item.days_to_dividend),
+      dateIso: chosenDateIso,
+    };
+  }
+
+  const computedDays = diffIsoDays(chosenDateIso, todayIso);
+  if (computedDays == null || computedDays < 0) return null;
+  return {
+    prefix: chosenPrefix,
+    days: computedDays,
+    dateIso: chosenDateIso,
+  };
+}
+
+export function buildCompareCatalystPill(
+  item: CompareCatalystItem | null | undefined,
+  now?: Date,
+): CompareCatalystPill | null {
+  if (!item) return null;
+  const refDate = now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const todayIso = refDate.toISOString().slice(0, 10);
+
+  const earnings = resolveCompareUpcomingEarnings(item, todayIso);
+  const dividend = resolveCompareUpcomingDividend(item, todayIso);
+
+  // Priority 1: Imminent Earnings (0 <= days <= 14)
+  if (
+    earnings &&
+    earnings.days >= 0 &&
+    earnings.days <= COMPARE_IMMINENT_EARNINGS_DAYS
+  ) {
+    const shortDate = formatCompareShortDate(earnings.dateIso);
+    const label =
+      earnings.days === 0
+        ? "Earnings Today"
+        : shortDate
+          ? `Earnings in ${earnings.days}d · ${shortDate}`
+          : `Earnings in ${earnings.days}d`;
+    const title =
+      earnings.days === 0
+        ? `Earnings scheduled today (${earnings.dateIso})`
+        : `Earnings on ${earnings.dateIso} (in ${earnings.days}d)`;
+    return {
+      kind: "earnings",
+      tone: "imminent",
+      days: earnings.days,
+      dateIso: earnings.dateIso,
+      label,
+      title,
+    };
+  }
+
+  // Priority 2: Upcoming Dividend (0 <= days <= 14)
+  if (
+    dividend &&
+    dividend.days >= 0 &&
+    dividend.days <= COMPARE_IMMINENT_DIVIDEND_DAYS
+  ) {
+    const shortDate = formatCompareShortDate(dividend.dateIso);
+    const label =
+      dividend.days === 0
+        ? shortDate
+          ? `${dividend.prefix} ${shortDate} · Today`
+          : `${dividend.prefix} Today`
+        : shortDate
+          ? `${dividend.prefix} ${shortDate} · ${dividend.days}d`
+          : `${dividend.prefix} in ${dividend.days}d`;
+    const eventName = dividend.prefix === "Ex-Div" ? "Ex-Dividend" : "Dividend";
+    const title =
+      dividend.days === 0
+        ? `${eventName} today (${dividend.dateIso})`
+        : `${eventName} on ${dividend.dateIso} (in ${dividend.days}d)`;
+    return {
+      kind: "dividend",
+      tone: "dividend",
+      days: dividend.days,
+      dateIso: dividend.dateIso,
+      label,
+      title,
+    };
+  }
+
+  // Priority 3: Upcoming Earnings (15 <= days <= 90)
+  if (
+    earnings &&
+    earnings.days > COMPARE_IMMINENT_EARNINGS_DAYS &&
+    earnings.days <= COMPARE_UPCOMING_EARNINGS_DAYS
+  ) {
+    const shortDate = formatCompareShortDate(earnings.dateIso);
+    const label = shortDate
+      ? `Earnings ${shortDate} · ${earnings.days}d`
+      : `Earnings in ${earnings.days}d`;
+    return {
+      kind: "earnings",
+      tone: "upcoming",
+      days: earnings.days,
+      dateIso: earnings.dateIso,
+      label,
+      title: `Upcoming earnings on ${earnings.dateIso} (in ${earnings.days}d)`,
+    };
+  }
+
+  return null;
+}
+
+export function formatCompareMinTicket(
+  ticker: string,
+  spot: number | null | undefined,
+  currencyPrefix: "$" | "HK$",
+): string | null {
+  if (!isPositiveFinite(spot)) return null;
+  if (currencyPrefix === "HK$") {
+    const lotSize = getHkexBoardLotSize(ticker) ?? 100;
+    const minLotCost = Math.round(spot * lotSize);
+    return `Min 1 lot (${lotSize} sh): HK$${minLotCost.toLocaleString("en-US")}`;
+  }
+  return `1 share: $${spot.toFixed(2)}`;
 }
 
 function normalizeTicker(value: string): string {
@@ -1341,6 +1662,11 @@ function formatBriefPriceLevelsCell(leg: ColumnMetrics): string {
   return parts.join(" · ");
 }
 
+export interface CompareBriefOptions {
+  primaryCatalyst?: CompareCatalystPill | string | null;
+  peerCatalyst?: CompareCatalystPill | string | null;
+}
+
 /**
  * Build a crisp, zero-prose Markdown side-by-side comparison brief for clipboard sharing.
  */
@@ -1348,6 +1674,7 @@ export function buildCompareBriefMarkdown(
   primary: ColumnMetrics,
   peer: ColumnMetrics,
   edgeSummary?: HeadToHeadEdgeSummary | null,
+  options?: CompareBriefOptions,
 ): string {
   const resolvedEdge =
     edgeSummary === undefined
@@ -1391,6 +1718,36 @@ export function buildCompareBriefMarkdown(
   lines.push(
     `| Primary Risk | ${cleanBriefTableCell(primary.invalidationRisk)} | ${cleanBriefTableCell(peer.invalidationRisk)} |`,
   );
+
+  const primaryMinTicket = formatCompareMinTicket(
+    primary.ticker,
+    primary.spot,
+    resolveCurrencyPrefix(primary),
+  );
+  const peerMinTicket = formatCompareMinTicket(
+    peer.ticker,
+    peer.spot,
+    resolveCurrencyPrefix(peer),
+  );
+  if (primaryMinTicket || peerMinTicket) {
+    lines.push(
+      `| Min Ticket | ${primaryMinTicket ?? "—"} | ${peerMinTicket ?? "—"} |`,
+    );
+  }
+
+  const primaryEventRisk =
+    typeof options?.primaryCatalyst === "string"
+      ? options.primaryCatalyst
+      : options?.primaryCatalyst?.label ?? null;
+  const peerEventRisk =
+    typeof options?.peerCatalyst === "string"
+      ? options.peerCatalyst
+      : options?.peerCatalyst?.label ?? null;
+  if (primaryEventRisk || peerEventRisk) {
+    lines.push(
+      `| Event Risk | ${cleanBriefTableCell(primaryEventRisk)} | ${cleanBriefTableCell(peerEventRisk)} |`,
+    );
+  }
 
   return lines.join("\n");
 }
@@ -1454,12 +1811,14 @@ function voteSlotVisuals(signal: Signal | null): {
 function CompareColumnCard({
   role,
   metrics,
+  catalystPill = null,
   loading = false,
   onSelectPrimary,
   onOpenTradePlan,
 }: {
   role: "primary" | "peer";
   metrics: ColumnMetrics;
+  catalystPill?: CompareCatalystPill | null;
   loading?: boolean;
   onSelectPrimary?: (ticker: string) => void;
   onOpenTradePlan: (
@@ -1471,6 +1830,11 @@ function CompareColumnCard({
   const hasCards = metrics.cards.length > 0;
   const currencyPrefix = resolveCurrencyPrefix(metrics);
   const spotRr = resolveLegSpotRr(metrics);
+  const minTicketLabel = formatCompareMinTicket(
+    metrics.ticker,
+    metrics.spot,
+    currencyPrefix,
+  );
   const tradePlanHref = `/tickers?ticker=${encodeURIComponent(metrics.ticker)}#trade-discipline-planner`;
 
   return (
@@ -1704,6 +2068,56 @@ function CompareColumnCard({
                   {spotRr != null ? `${spotRr.toFixed(2)}:1` : "—"}
                 </div>
               </div>
+            </div>
+          ) : null}
+
+          {/* Live Event-Risk Countdown & Min Ticket / HKEX Board-Lot Readout */}
+          {catalystPill || minTicketLabel ? (
+            <div
+              data-testid={`compare-decision-signals-${metrics.ticker}`}
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              {catalystPill ? (
+                <span
+                  data-testid={`compare-catalyst-${metrics.ticker}`}
+                  data-catalyst-kind={catalystPill.kind}
+                  data-catalyst-tone={catalystPill.tone}
+                  title={catalystPill.title}
+                  className={cn(
+                    "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums",
+                    catalystPill.tone === "imminent"
+                      ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                      : catalystPill.tone === "dividend"
+                        ? "border-[var(--al-gold)]/35 bg-[var(--al-surface-card)] text-[var(--al-on-surface)]"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                  )}
+                >
+                  <Calendar
+                    className="size-3 shrink-0"
+                    style={
+                      catalystPill.tone === "dividend"
+                        ? { color: "var(--al-gold)" }
+                        : undefined
+                    }
+                    aria-hidden
+                  />
+                  <span className="truncate">{catalystPill.label}</span>
+                </span>
+              ) : null}
+
+              {minTicketLabel ? (
+                <span
+                  data-testid={`compare-min-ticket-${metrics.ticker}`}
+                  title={
+                    currencyPrefix === "HK$"
+                      ? "HKEX minimum 1 board lot entry cost at current spot"
+                      : "US single-share entry cost at current spot"
+                  }
+                  className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-[var(--al-on-surface-muted)]"
+                >
+                  <span className="truncate">{minTicketLabel}</span>
+                </span>
+              ) : null}
             </div>
           ) : null}
 
@@ -2063,6 +2477,146 @@ export function TickerComparePanel({
     agents,
   ]);
 
+  const [catalystsByTicker, setCatalystsByTicker] = useState<
+    Record<string, CompareCatalystCacheEntry>
+  >(() => readFreshCompareCatalystsSnapshot());
+
+  const catalystTargetKey = useMemo(() => {
+    const targets = Array.from(
+      new Set([normalizedPrimary, peerTicker].filter((t) => t.length > 0)),
+    );
+    return targets.join(",");
+  }, [normalizedPrimary, peerTicker]);
+
+  useEffect(() => {
+    if (!catalystTargetKey) return;
+    const targets = catalystTargetKey.split(",").filter(Boolean);
+    const nowMs = Date.now();
+    const cachedUpdates: Record<string, CompareCatalystCacheEntry> = {};
+    const missing: string[] = [];
+
+    for (const sym of targets) {
+      const cached = getFreshCompareCatalystEntry(sym, nowMs);
+      if (cached !== undefined) {
+        cachedUpdates[sym] = cached;
+      } else {
+        missing.push(sym);
+      }
+    }
+
+    let cancelled = false;
+
+    if (Object.keys(cachedUpdates).length > 0) {
+      void Promise.resolve(cachedUpdates).then((entries) => {
+        if (cancelled) return;
+        setCatalystsByTicker((prev) => {
+          let changed = false;
+          for (const [key, entry] of Object.entries(entries)) {
+            if (prev[key] !== entry) {
+              changed = true;
+              break;
+            }
+          }
+          return changed ? { ...prev, ...entries } : prev;
+        });
+      });
+    }
+
+    if (missing.length === 0) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let fetcher: typeof api.fetchMarketCatalysts | undefined;
+    try {
+      if (
+        "fetchMarketCatalysts" in api &&
+        typeof api.fetchMarketCatalysts === "function"
+      ) {
+        fetcher = api.fetchMarketCatalysts;
+      }
+    } catch {
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (!fetcher) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let request: Promise<api.MarketCatalystsResponse> | undefined;
+    try {
+      request = fetcher(missing);
+    } catch {
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (!request || typeof request.then !== "function") {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void Promise.resolve(request)
+      .then((res) => {
+        if (cancelled || !res || !Array.isArray(res.items)) return;
+        const asOf = parseCompareCatalystAsOf(res.as_of);
+        const fetchedAt = Date.now();
+        const returnedSet = new Set<string>();
+        const updates: Record<string, CompareCatalystCacheEntry> = {};
+
+        for (const item of res.items) {
+          const sym = normalizeTicker(item?.ticker ?? "");
+          if (!sym) continue;
+          returnedSet.add(sym);
+          const entry: CompareCatalystCacheEntry = {
+            item: item as CompareCatalystItem,
+            asOf,
+            fetchedAt,
+          };
+          compareCatalystCache.set(sym, entry);
+          updates[sym] = entry;
+        }
+        for (const sym of missing) {
+          if (!returnedSet.has(sym)) {
+            const emptyEntry: CompareCatalystCacheEntry = {
+              item: null,
+              asOf,
+              fetchedAt,
+            };
+            compareCatalystCache.set(sym, emptyEntry);
+            updates[sym] = emptyEntry;
+          }
+        }
+        if (Object.keys(updates).length > 0) {
+          setCatalystsByTicker((prev) => ({ ...prev, ...updates }));
+        }
+      })
+      .catch(() => {
+        /* fail silently — omit catalyst pill cleanly when unavailable */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [catalystTargetKey]);
+
+  const primaryCatalystPill = useMemo(() => {
+    const entry = catalystsByTicker[normalizedPrimary];
+    if (!entry?.item) return null;
+    return buildCompareCatalystPill(entry.item, entry.asOf ?? undefined);
+  }, [catalystsByTicker, normalizedPrimary]);
+
+  const peerCatalystPill = useMemo(() => {
+    const entry = catalystsByTicker[peerTicker];
+    if (!entry?.item) return null;
+    return buildCompareCatalystPill(entry.item, entry.asOf ?? undefined);
+  }, [catalystsByTicker, peerTicker]);
+
   function handleOpenTradePlan(
     targetTicker: string,
     event: MouseEvent<HTMLAnchorElement>,
@@ -2126,6 +2680,10 @@ export function TickerComparePanel({
       primaryMetrics,
       peerMetrics,
       edgeSummary,
+      {
+        primaryCatalyst: primaryCatalystPill,
+        peerCatalyst: peerCatalystPill,
+      },
     );
     const ok = await copyTextToClipboard(markdown);
     if (!ok || !isMountedRef.current) return;
@@ -2356,6 +2914,7 @@ export function TickerComparePanel({
         <CompareColumnCard
           role="primary"
           metrics={primaryMetrics}
+          catalystPill={primaryCatalystPill}
           loading={primaryLoading}
           onSelectPrimary={onSelectPrimary}
           onOpenTradePlan={handleOpenTradePlan}
@@ -2363,6 +2922,7 @@ export function TickerComparePanel({
         <CompareColumnCard
           role="peer"
           metrics={peerMetrics}
+          catalystPill={peerCatalystPill}
           loading={peerSignalsQuery.isLoading}
           onSelectPrimary={onSelectPrimary}
           onOpenTradePlan={handleOpenTradePlan}

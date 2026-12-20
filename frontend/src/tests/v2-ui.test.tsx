@@ -8,11 +8,14 @@
  */
 
 import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as api from "@/lib/api";
 import { MarketProvider } from "@/lib/market-context";
 import { AppNav } from "@/components/AppNav";
+import { UserMenu } from "@/components/UserMenu";
 import {
   KeyboardShortcuts,
   triggerKeyboardShortcutsModal,
@@ -586,5 +589,79 @@ describe("citations helpers", () => {
       stripCitationTags("Hyperscaler capex revisions up 14% YoY [SOURCE: Yahoo Finance]."),
     ).toBe("Hyperscaler capex revisions up 14% YoY.");
     expect(stripCitationTags(null)).toBe("");
+  });
+});
+
+// ── UserMenu Solid-Opaque Dark Mode Dropdown ──────────────────────────────────
+
+describe("UserMenu (solid-opaque dropdown & Escape focus restoration)", () => {
+  it("opens with 100% solid opaque Light/Dark classes (zero al-glass/backdrop-blur), closes on Escape, and restores focus to trigger", async () => {
+    const fetchMeSpy = vi.spyOn(api, "fetchMe").mockResolvedValue({
+      id: 1,
+      email: "alice@fund.io",
+      username: "Alice Chen",
+      saved_sectors: [],
+      preferences: {},
+      role: "admin",
+      status: "active",
+      picture: null,
+      last_login_at: "2026-06-09T12:00:00Z",
+      created_at: "2026-01-15T08:00:00Z",
+      updated_at: "2026-06-09T12:00:00Z",
+    });
+
+    try {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <UserMenu />
+        </QueryClientProvider>,
+      );
+
+      const trigger = screen.getByTestId("user-menu-trigger");
+      expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+      // Open dropdown
+      fireEvent.click(trigger);
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+      const menu = screen.getByRole("menu", { name: /account menu/i });
+      expect(menu.className).toContain("rounded-2xl");
+      expect(menu.className).toContain("bg-white");
+      expect(menu.className).toContain("dark:bg-[#161e2e]");
+      expect(menu.className).toContain("dark:border-slate-700");
+      expect(menu.className).toContain("shadow-2xl");
+      expect(menu.className).not.toContain("al-glass");
+      expect(menu.className).not.toContain("backdrop-blur");
+      expect(menu.innerHTML).not.toContain("al-glass");
+      expect(menu.innerHTML).not.toContain("backdrop-blur");
+      expect(menu.style.opacity).toBe("1");
+      expect(menu.style.isolation).toBe("isolate");
+
+      // Crisp solid Dark Mode item hover surfaces
+      const profileItem = within(menu).getByRole("menuitem", { name: "Profile" });
+      expect(profileItem.className).toContain("dark:hover:bg-[#1e293b]");
+      expect(within(menu).getByRole("menuitem", { name: /Analysts/i })).toBeInTheDocument();
+      expect(within(menu).getByRole("menuitem", { name: /Model Settings/i })).toBeInTheDocument();
+      expect(within(menu).getByRole("menuitem", { name: "Sign out" })).toBeInTheDocument();
+
+      // Escape closes menu and restores focus to trigger
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("menu", { name: /account menu/i })).not.toBeInTheDocument();
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(document.activeElement).toBe(trigger);
+
+      // Re-open and close on outside click
+      fireEvent.click(trigger);
+      expect(screen.getByRole("menu", { name: /account menu/i })).toBeInTheDocument();
+      fireEvent.mouseDown(document.body);
+      expect(screen.queryByRole("menu", { name: /account menu/i })).not.toBeInTheDocument();
+    } finally {
+      fetchMeSpy.mockRestore();
+    }
   });
 });

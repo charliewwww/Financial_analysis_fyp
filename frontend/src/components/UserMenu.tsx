@@ -73,8 +73,10 @@ export function UserMenu() {
         <button
           type="button"
           ref={triggerRef}
+          data-testid="user-menu-trigger"
           aria-haspopup="menu"
           aria-expanded={open}
+          aria-controls="user-account-menu"
           title={email ?? "guest"}
           onClick={() => setOpen((v) => !v)}
           className="flex items-center gap-2 rounded-full border border-border bg-background/60 hover:bg-muted/40 transition-colors px-1.5 py-1 xl:px-2"
@@ -98,14 +100,17 @@ export function UserMenu() {
 
         {open && (
           <div
+            id="user-account-menu"
             role="menu"
-            className="al-glass absolute right-0 mt-2 w-56 p-1 text-sm z-50"
-            style={{ background: "var(--al-surface-elevated)" }}
+            aria-label="Account menu"
+            data-testid="user-menu-dropdown"
+            className="absolute right-0 z-50 mt-2 w-56 rounded-2xl border border-[var(--al-outline)] bg-white p-1.5 text-sm text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e]"
+            style={{ opacity: 1, isolation: "isolate" }}
           >
             <Link
               href="/profile"
               role="menuitem"
-              className="block rounded-md px-3 py-2 hover:bg-muted/40"
+              className="block rounded-xl px-3 py-2 text-[var(--al-on-surface)] transition-colors hover:bg-slate-100 dark:hover:bg-[#1e293b]"
               onClick={() => setOpen(false)}
             >
               Profile
@@ -114,7 +119,7 @@ export function UserMenu() {
               <Link
                 href="/admin"
                 role="menuitem"
-                className="block rounded-md px-3 py-2 hover:bg-muted/40"
+                className="block rounded-xl px-3 py-2 text-[var(--al-on-surface)] transition-colors hover:bg-slate-100 dark:hover:bg-[#1e293b]"
                 onClick={() => setOpen(false)}
               >
                 <span className="al-eyebrow mr-2">admin</span>
@@ -123,13 +128,12 @@ export function UserMenu() {
             )}
             <div
               role="separator"
-              className="my-1 border-t"
-              style={{ borderColor: "var(--al-outline)" }}
+              className="my-1.5 border-t border-slate-200 dark:border-slate-700"
             />
             <Link
               href="/agents"
               role="menuitem"
-              className="flex items-center gap-2 rounded-md px-3 py-2 text-muted-foreground hover:bg-muted/40 hover:text-foreground"
+              className="flex items-center gap-2 rounded-xl px-3 py-2 text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground dark:hover:bg-[#1e293b]"
               onClick={() => setOpen(false)}
             >
               <Users className="size-3.5 shrink-0" aria-hidden />
@@ -138,7 +142,7 @@ export function UserMenu() {
             <Link
               href="/settings"
               role="menuitem"
-              className="flex items-center gap-2 rounded-md px-3 py-2 text-muted-foreground hover:bg-muted/40 hover:text-foreground"
+              className="flex items-center gap-2 rounded-xl px-3 py-2 text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground dark:hover:bg-[#1e293b]"
               onClick={() => setOpen(false)}
             >
               <Settings className="size-3.5 shrink-0" aria-hidden />
@@ -146,14 +150,13 @@ export function UserMenu() {
             </Link>
             <div
               role="separator"
-              className="my-1 border-t"
-              style={{ borderColor: "var(--al-outline)" }}
+              className="my-1.5 border-t border-slate-200 dark:border-slate-700"
             />
             <button
               type="button"
               role="menuitem"
               onClick={handleSignOut}
-              className="block w-full text-left rounded-md px-3 py-2 hover:bg-muted/40"
+              className="block w-full cursor-pointer rounded-xl px-3 py-2 text-left text-[var(--al-on-surface)] transition-colors hover:bg-slate-100 dark:hover:bg-[#1e293b]"
             >
               Sign out
             </button>

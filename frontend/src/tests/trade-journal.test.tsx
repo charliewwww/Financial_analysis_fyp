@@ -2399,6 +2399,9 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
     const nvdaLivePill = await screen.findByTestId("journal-live-pnl-NVDA");
     expect(nvdaLivePill.textContent).toBe("Live +$350.00 (+7.0%) · +1.4R");
     expect(nvdaLivePill.textContent).not.toContain("+$350.00+1.4R");
+    expect(within(nvdaLivePill).getByText("+1.4R").className).toContain(
+      "whitespace-nowrap",
+    );
     expect(
       screen.getByTestId("journal-mobile-live-pnl-NVDA").textContent,
     ).toBe("Live +$350.00 (+7.0%) · +1.4R");
@@ -2409,26 +2412,46 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
       screen.getByTestId("journal-mobile-live-pnl-0700.HK"),
     ).toHaveTextContent("Live -HK$500.00 (-0.5%) · -0.5R");
 
-    // 2. Closed rows render realized R-Multiple badges (emerald win / crimson stop); open rows omit them
+    // 2. Closed rows render single-line realized R-Multiple badges (emerald win / crimson stop); open rows omit them
     const winBadge = screen.getByTestId("journal-realized-r-r-win-1");
-    expect(winBadge).toHaveTextContent("Realized +2.5R");
+    expect(winBadge.textContent).toBe("+2.5R");
+    expect(winBadge).toHaveAttribute("aria-label", "Realized +2.5R");
+    expect(winBadge).toHaveAttribute(
+      "title",
+      "Realized outcome: +2.5R (target reached)",
+    );
+    expect(winBadge.className).toContain("whitespace-nowrap");
+    expect(winBadge.className).toContain("shrink-0");
     expect(winBadge).toHaveStyle({
       backgroundColor: "var(--al-green-bg)",
       color: "var(--al-green-fg)",
     });
-    expect(
-      screen.getByTestId("journal-mobile-realized-r-r-win-1"),
-    ).toHaveTextContent("Realized +2.5R");
+    const mobileWinBadge = screen.getByTestId(
+      "journal-mobile-realized-r-r-win-1",
+    );
+    expect(mobileWinBadge.textContent).toBe("+2.5R");
+    expect(mobileWinBadge).toHaveAttribute("aria-label", "Realized +2.5R");
+    expect(mobileWinBadge.className).toContain("whitespace-nowrap");
 
     const stopBadge = screen.getByTestId("journal-realized-r-r-stop-usd");
-    expect(stopBadge).toHaveTextContent("Realized -1.0R");
+    expect(stopBadge.textContent).toBe("-1.0R");
+    expect(stopBadge).toHaveAttribute("aria-label", "Realized -1.0R");
+    expect(stopBadge).toHaveAttribute(
+      "title",
+      "Realized outcome: -1.0R (hard stop honored)",
+    );
+    expect(stopBadge.className).toContain("whitespace-nowrap");
+    expect(stopBadge.className).toContain("shrink-0");
     expect(stopBadge).toHaveStyle({
       backgroundColor: "var(--al-red-bg)",
       color: "var(--al-red-fg)",
     });
-    expect(
-      screen.getByTestId("journal-mobile-realized-r-r-stop-usd"),
-    ).toHaveTextContent("Realized -1.0R");
+    const mobileStopBadge = screen.getByTestId(
+      "journal-mobile-realized-r-r-stop-usd",
+    );
+    expect(mobileStopBadge.textContent).toBe("-1.0R");
+    expect(mobileStopBadge).toHaveAttribute("aria-label", "Realized -1.0R");
+    expect(mobileStopBadge.className).toContain("whitespace-nowrap");
 
     expect(
       screen.queryByTestId("journal-realized-r-r-open-usd"),
@@ -2439,19 +2462,25 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
 
     // 3. Realized Expectancy KPI under All, USD ($), HKD (HK$), and live breakeven transition
     const expectancyAll = screen.getByTestId("journal-kpi-expectancy");
-    expect(expectancyAll).toHaveTextContent("Expectancy +0.75R · +3.0R net");
+    expect(expectancyAll).toHaveTextContent("Exp +0.75R · +3.0R net");
+    expect(expectancyAll).toHaveAttribute(
+      "title",
+      "Realized Expectancy: +0.75R avg per closed trade (+3.0R net)",
+    );
+    expect(expectancyAll.className).not.toContain("truncate");
+    expect(expectancyAll.className).toContain("flex-wrap");
     expect(expectancyAll).toHaveStyle({ color: "var(--al-green-fg)" });
 
     // Switch to USD ($): 2 wins (+2.5R) + 1 stop (-1.0R) -> +1.33R expectancy · +4.0R net
     fireEvent.click(screen.getByTestId("journal-currency-usd"));
     const expectancyUsd = screen.getByTestId("journal-kpi-expectancy");
-    expect(expectancyUsd).toHaveTextContent("Expectancy +1.33R · +4.0R net");
+    expect(expectancyUsd).toHaveTextContent("Exp +1.33R · +4.0R net");
     expect(expectancyUsd).toHaveStyle({ color: "var(--al-green-fg)" });
 
     // Switch to HKD (HK$): 1 stop (-1.0R) -> -1.0R expectancy · -1.0R net (crimson)
     fireEvent.click(screen.getByTestId("journal-currency-hkd"));
     const expectancyHkd = screen.getByTestId("journal-kpi-expectancy");
-    expect(expectancyHkd).toHaveTextContent("Expectancy -1.0R · -1.0R net");
+    expect(expectancyHkd).toHaveTextContent("Exp -1.0R · -1.0R net");
     expect(expectancyHkd).toHaveStyle({ color: "var(--al-red-fg)" });
 
     // Flip 0700.HK (plannedRr: 1) from open -> hit_target -> HKD expectancy becomes 0.0R (muted)
@@ -2462,11 +2491,12 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
       expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(3);
     });
     const expectancyEven = screen.getByTestId("journal-kpi-expectancy");
-    expect(expectancyEven).toHaveTextContent("Expectancy 0.0R · 0.0R net");
+    expect(expectancyEven).toHaveTextContent("Exp 0.0R · 0.0R net");
     expect(expectancyEven).toHaveStyle({ color: "var(--al-on-surface-muted)" });
-    expect(screen.getByTestId("journal-realized-r-r-open-hk")).toHaveTextContent(
-      "Realized +1.0R",
-    );
+    const openHkRealized = screen.getByTestId("journal-realized-r-r-open-hk");
+    expect(openHkRealized.textContent).toBe("+1.0R");
+    expect(openHkRealized).toHaveAttribute("aria-label", "Realized +1.0R");
+    expect(openHkRealized.className).toContain("whitespace-nowrap");
   });
 });
 

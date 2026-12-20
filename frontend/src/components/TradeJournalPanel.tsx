@@ -415,7 +415,7 @@ function LivePnlBadge({
       className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
       style={livePnlPillStyle(livePnl.pnlAmount)}
     >
-      <span>
+      <span className="whitespace-nowrap">
         Live {fmtSignedMoney(livePnl.pnlAmount, entry.currencyPrefix)} (
         {fmtSignedPct(livePnl.pnlPct)})
       </span>
@@ -425,7 +425,9 @@ function LivePnlBadge({
           <span aria-hidden="true" className="opacity-60">
             ·
           </span>{" "}
-          <span>{fmtSignedR(livePnl.rMultiple)}</span>
+          <span className="whitespace-nowrap">
+            {fmtSignedR(livePnl.rMultiple)}
+          </span>
         </>
       ) : null}
       {livePnl.nearStop ? (
@@ -435,7 +437,7 @@ function LivePnlBadge({
             ·
           </span>{" "}
           <span
-            className="rounded-full border px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide"
+            className="whitespace-nowrap rounded-full border px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide"
             style={{
               backgroundColor:
                 "color-mix(in srgb, var(--al-bearish) 16%, var(--al-surface-card))",
@@ -454,7 +456,7 @@ function LivePnlBadge({
             ·
           </span>{" "}
           <span
-            className="rounded-full border px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide"
+            className="whitespace-nowrap rounded-full border px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide"
             style={{
               backgroundColor:
                 "color-mix(in srgb, var(--al-bullish) 14%, var(--al-surface-card))",
@@ -483,17 +485,18 @@ function RealizedRBadge({
   const formatted = fmtSignedR(realizedR);
   const tooltip =
     status === "stopped"
-      ? `Realized ${formatted} (hard stop honored)`
-      : `Realized ${formatted} (target reached)`;
+      ? `Realized outcome: ${formatted} (hard stop honored)`
+      : `Realized outcome: ${formatted} (target reached)`;
 
   return (
     <span
       data-testid={testId}
       title={tooltip}
-      className="inline-flex max-w-full flex-wrap items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
+      aria-label={`Realized ${formatted}`}
+      className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
       style={livePnlPillStyle(realizedR)}
     >
-      Realized {formatted}
+      {formatted}
     </span>
   );
 }
@@ -1068,12 +1071,19 @@ export function TradeJournalPanel() {
           {stats.expectancyR != null && stats.totalRealizedR != null ? (
             <div
               data-testid="journal-kpi-expectancy"
-              title={`Realized expectancy across ${stats.closedCount} closed ${stats.closedCount === 1 ? "trade" : "trades"}`}
-              className="mt-0.5 truncate font-mono text-[11px] font-semibold tabular-nums"
+              title={`Realized Expectancy: ${fmtSignedR(stats.expectancyR)} avg per closed trade (${fmtSignedR(stats.totalRealizedR)} net)`}
+              className="mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] font-semibold leading-snug tabular-nums"
               style={{ color: pnlValueColor(stats.expectancyR) }}
             >
-              Expectancy {fmtSignedR(stats.expectancyR)} ·{" "}
-              {fmtSignedR(stats.totalRealizedR)} net
+              <span className="whitespace-nowrap">
+                Exp {fmtSignedR(stats.expectancyR)}
+              </span>{" "}
+              <span aria-hidden="true" className="opacity-60">
+                ·
+              </span>{" "}
+              <span className="whitespace-nowrap">
+                {fmtSignedR(stats.totalRealizedR)} net
+              </span>
             </div>
           ) : null}
         </div>
