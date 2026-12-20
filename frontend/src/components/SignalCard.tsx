@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   TrendingDown,
   TrendingUp,
+  Zap,
 } from "lucide-react";
 import { stripCitationTags } from "@/lib/citations";
 import { formatDateTime } from "@/lib/format";
@@ -256,16 +257,27 @@ export function DeskConsensusStrip({
   );
 }
 
-interface SignalCardProps {
+export interface SignalCardItemProps {
   card: SignalCard;
   deskSplit?: DeskSplit;
+  deskLabel?: string | null;
+  reviewedToday?: boolean;
   onQuickInspect?: (card: SignalCard) => void;
+  onQuickBrief?: (ticker: string) => void;
 }
 
-export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardProps) {
+export function SignalCardItem({
+  card,
+  deskSplit,
+  deskLabel,
+  reviewedToday = false,
+  onQuickInspect,
+  onQuickBrief,
+}: SignalCardItemProps) {
   const colorClass = SIGNAL_COLORS[card.signal] ?? SIGNAL_COLORS["NEUTRAL"];
   const accentClass = SIGNAL_ACCENT[card.signal] ?? SIGNAL_ACCENT["NEUTRAL"];
   const SignalIcon = SIGNAL_ICON[card.signal] ?? Minus;
+  const cleanedDeskLabel = deskLabel?.trim() || "";
 
   const evidencePct =
     card.confidence != null && Number.isFinite(card.confidence)
@@ -300,35 +312,60 @@ export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardPr
       2;
 
   return (
-    <Link href={`/signals/${card.id}`} className="block group focus-visible:outline-none">
-      <Card className="al-card-interactive relative flex h-full flex-col overflow-hidden border border-border/80 bg-card/90 pt-0 group-focus-visible:ring-2 group-focus-visible:ring-[var(--al-gold)]/50">
-        <div className={`h-[2px] w-full ${accentClass} transition-opacity group-hover:opacity-100`} aria-hidden />
+    <Card className="al-card-interactive group relative flex h-full min-w-0 flex-col gap-0 overflow-hidden border border-border/80 bg-card/90 py-0 has-[>a:focus-visible]:ring-2 has-[>a:focus-visible]:ring-[var(--al-gold)]/50">
+      <Link
+        href={`/signals/${card.id}`}
+        className="flex min-w-0 flex-1 flex-col gap-4 focus-visible:outline-none"
+      >
+        <div
+          className={`h-[2px] w-full ${accentClass} transition-opacity group-hover:opacity-100`}
+          aria-hidden
+        />
         <CardHeader className="pb-2 pt-3">
           <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <CardTitle className="font-mono text-lg font-extrabold tracking-tight">
                 {card.ticker}
               </CardTitle>
+              {reviewedToday ? (
+                <span
+                  data-testid="signal-card-reviewed-badge"
+                  aria-label="Reviewed today"
+                  title="Reviewed today"
+                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                >
+                  ✓
+                </span>
+              ) : null}
               <ArrowUpRight
                 className="size-3.5 -translate-x-0.5 opacity-0 transition-all duration-150 group-hover:translate-x-0 group-hover:opacity-100"
                 style={{ color: "var(--al-gold)" }}
                 aria-hidden
               />
             </div>
-            <Badge variant="outline" className={`transition-colors ${colorClass}`}>
+            <Badge variant="outline" className={`shrink-0 transition-colors ${colorClass}`}>
               <SignalIcon className="mr-1 size-3" aria-hidden />
               {card.signal}
             </Badge>
           </div>
-          {(card.signal_type || showHorizons) && (
+          {(cleanedDeskLabel || card.signal_type || showHorizons) && (
             <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
-              {card.signal_type ? (
-                <span className="text-xs text-muted-foreground">
-                  {SIGNAL_TYPE_LABELS[card.signal_type] ?? card.signal_type}
-                </span>
-              ) : (
-                <span />
-              )}
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                {cleanedDeskLabel ? (
+                  <span
+                    data-testid="signal-card-desk-badge"
+                    title={`Specialist desk: ${cleanedDeskLabel}`}
+                    className="inline-flex shrink-0 items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[11px] font-semibold leading-none text-[var(--al-on-surface)]"
+                  >
+                    {cleanedDeskLabel}
+                  </span>
+                ) : null}
+                {card.signal_type ? (
+                  <span className="text-xs text-muted-foreground">
+                    {SIGNAL_TYPE_LABELS[card.signal_type] ?? card.signal_type}
+                  </span>
+                ) : null}
+              </div>
               {showHorizons ? <HorizonBadges horizons={card.horizons} /> : null}
             </div>
           )}
@@ -339,15 +376,17 @@ export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardPr
           ) : null}
         </CardHeader>
 
-        <CardContent className="flex-1 space-y-3">
+        <CardContent className="min-w-0 flex-1 space-y-3">
           {card.one_line && (
-            <p className="text-sm leading-relaxed">{stripCitationTags(card.one_line)}</p>
+            <p className="break-words text-sm leading-relaxed">
+              {stripCitationTags(card.one_line)}
+            </p>
           )}
 
           {hasCatalystOrRisk && (
             <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
               {card.key_catalyst && (
-                <div className="rounded-lg border border-border/60 bg-muted/25 px-2.5 py-2">
+                <div className="min-w-0 rounded-lg border border-border/60 bg-muted/25 px-2.5 py-2">
                   <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
                     <span
                       className="inline-block size-1.5 rounded-full"
@@ -356,11 +395,13 @@ export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardPr
                     />
                     Catalyst
                   </span>
-                  <p className="mt-0.5 line-clamp-2">{stripCitationTags(card.key_catalyst)}</p>
+                  <p className="mt-0.5 line-clamp-2 break-words">
+                    {stripCitationTags(card.key_catalyst)}
+                  </p>
                 </div>
               )}
               {card.key_risk && (
-                <div className="rounded-lg border border-border/60 bg-muted/25 px-2.5 py-2">
+                <div className="min-w-0 rounded-lg border border-border/60 bg-muted/25 px-2.5 py-2">
                   <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
                     <span
                       className="inline-block size-1.5 rounded-full"
@@ -369,7 +410,9 @@ export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardPr
                     />
                     Risk
                   </span>
-                  <p className="mt-0.5 line-clamp-2">{stripCitationTags(card.key_risk)}</p>
+                  <p className="mt-0.5 line-clamp-2 break-words">
+                    {stripCitationTags(card.key_risk)}
+                  </p>
                 </div>
               )}
             </div>
@@ -429,7 +472,11 @@ export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardPr
           ) : null}
         </CardContent>
 
-        <CardFooter className="mt-auto flex flex-col items-stretch gap-2 pt-0 text-xs text-muted-foreground">
+        <CardFooter
+          className={`mt-auto flex flex-col items-stretch gap-2 pt-0 text-xs text-muted-foreground ${
+            onQuickBrief && !onQuickInspect ? "rounded-b-none" : ""
+          }`}
+        >
           {/* Sleek 3px Evidence Strength Micro-Bar */}
           {evidencePct != null ? (
             <div
@@ -452,7 +499,7 @@ export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardPr
             <div className="h-px w-full bg-border/60" aria-hidden />
           )}
 
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               {card.conviction_stated ? (
                 <ConvictionPips
@@ -477,7 +524,11 @@ export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardPr
           </div>
 
           {onQuickInspect ? (
-            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+            <div
+              className={`flex items-center justify-between gap-2 border-t border-border/60 pt-2 ${
+                onQuickBrief ? "pr-[70px]" : ""
+              }`}
+            >
               <span className="font-mono text-[11px] text-muted-foreground">
                 #{card.id}
               </span>
@@ -490,7 +541,7 @@ export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardPr
                 }}
                 aria-label={`Quick inspect ${card.ticker} signal #${card.id}`}
                 title={`Quick inspect ${card.ticker} signal #${card.id}`}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                className="inline-flex h-[26px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
               >
                 <Eye className="size-3 shrink-0" aria-hidden="true" />
                 <span>Quick Inspect</span>
@@ -498,7 +549,48 @@ export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardPr
             </div>
           ) : null}
         </CardFooter>
-      </Card>
-    </Link>
+      </Link>
+
+      {onQuickBrief ? (
+        onQuickInspect ? (
+          <button
+            type="button"
+            data-testid="signal-card-30s-btn"
+            onClick={() => onQuickBrief(card.ticker)}
+            aria-label={`Open 30-second instant brief for ${card.ticker}`}
+            title={`Open 30s Commuter Blitz brief for ${card.ticker}`}
+            className="absolute bottom-4 right-4 z-10 inline-flex h-[26px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2.5 font-mono text-[11px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          >
+            <Zap
+              className="size-3 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span>30s</span>
+          </button>
+        ) : (
+          <div className="flex items-center justify-between gap-2 rounded-b-xl border-t border-border/60 bg-muted/50 px-4 py-2.5 text-xs text-muted-foreground">
+            <span className="font-mono text-[11px] text-muted-foreground">
+              #{card.id}
+            </span>
+            <button
+              type="button"
+              data-testid="signal-card-30s-btn"
+              onClick={() => onQuickBrief(card.ticker)}
+              aria-label={`Open 30-second instant brief for ${card.ticker}`}
+              title={`Open 30s Commuter Blitz brief for ${card.ticker}`}
+              className="inline-flex h-[26px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2.5 font-mono text-[11px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              <Zap
+                className="size-3 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span>30s</span>
+            </button>
+          </div>
+        )
+      ) : null}
+    </Card>
   );
 }

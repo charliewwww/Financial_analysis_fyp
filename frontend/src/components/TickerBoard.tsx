@@ -24,6 +24,7 @@ import {
   Moon,
   Newspaper,
   Printer,
+  RefreshCw,
   Scale,
   Search,
   ShieldCheck,
@@ -199,19 +200,7 @@ const DEFAULT_COMPARE_PEERS = [
   "1299.HK",
 ] as const;
 
-const DESK_COMPANY_NAMES: Record<string, string> = {
-  NVDA: "NVIDIA",
-  MSFT: "Microsoft",
-  LLY: "Eli Lilly",
-  AAPL: "Apple",
-  AMZN: "Amazon",
-  GOOGL: "Alphabet",
-  META: "Meta Platforms",
-  TSLA: "Tesla",
-  AMD: "AMD",
-  TSM: "TSMC",
-  AVGO: "Broadcom",
-  ASML: "ASML",
+export const HKEX_BILINGUAL_NAMES: Record<string, string> = {
   "0700.HK": "Tencent 騰訊",
   "9988.HK": "Alibaba 阿里巴巴",
   "1299.HK": "AIA 友邦",
@@ -226,8 +215,24 @@ const DESK_COMPANY_NAMES: Record<string, string> = {
   "0941.HK": "China Mobile 中移動",
   "2318.HK": "Ping An 中國平安",
   "9999.HK": "NetEase 網易",
-  "2020.HK": "ANTA 安踏",
   "1398.HK": "ICBC 工商銀行",
+  "2020.HK": "ANTA 安踏",
+};
+
+const DESK_COMPANY_NAMES: Record<string, string> = {
+  NVDA: "NVIDIA",
+  MSFT: "Microsoft",
+  LLY: "Eli Lilly",
+  AAPL: "Apple",
+  AMZN: "Amazon",
+  GOOGL: "Alphabet",
+  META: "Meta Platforms",
+  TSLA: "Tesla",
+  AMD: "AMD",
+  TSM: "TSMC",
+  AVGO: "Broadcom",
+  ASML: "ASML",
+  ...HKEX_BILINGUAL_NAMES,
 };
 
 function deskPostureLabel(posture: ConsensusSignal): string {
@@ -1359,6 +1364,9 @@ function DecisionHero({
   totalAgents,
   deskRoster,
   exportInput,
+  onRefreshNow,
+  isLaunching = false,
+  canRefresh = true,
 }: {
   ticker: string;
   mode: DecisionMode;
@@ -1368,8 +1376,18 @@ function DecisionHero({
   totalAgents: number;
   deskRoster?: DeskRosterEntry[];
   exportInput?: DeskTearSheetInput | null;
+  onRefreshNow?: () => void;
+  isLaunching?: boolean;
+  canRefresh?: boolean;
 }) {
   const recommendationOpen = trust.recommendationAllowed;
+  const bilingualName = HKEX_BILINGUAL_NAMES[normalizeTicker(ticker)] ?? null;
+  const freshnessStale = trust.checks.some(
+    (check) => check.label === "Freshness" && !check.passed,
+  );
+  const showInlineRefresh =
+    Boolean(onRefreshNow) &&
+    (trust.state !== "actionable" || !recommendationOpen || freshnessStale);
   const summary = stripCitationTags(firstMeaningful(liveCards, (card) => card.one_line)) || null;
   const catalyst = stripCitationTags(firstMeaningful(liveCards, (card) => card.key_catalyst)) || null;
   const risk = stripCitationTags(firstMeaningful(liveCards, (card) => card.key_risk)) || null;
@@ -1406,12 +1424,21 @@ function DecisionHero({
         </div>
       ) : null}
       <div className="grid gap-0 lg:grid-cols-[1.15fr_0.85fr]">
-        <div className="space-y-5 p-5 md:p-6">
+        <div className="min-w-0 space-y-5 p-5 md:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 flex-1">
               <div className="al-eyebrow">Decision read</div>
               <div className="mt-1 flex flex-wrap items-center gap-2.5">
                 <h1 className="text-3xl md:text-4xl">{ticker}</h1>
+                {bilingualName ? (
+                  <span
+                    data-testid="decision-hero-bilingual-name"
+                    className="min-w-0 truncate text-sm font-medium md:text-base"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {bilingualName}
+                  </span>
+                ) : null}
                 <Pill variant={TRUST_VARIANT[trust.state]}>{trust.stateLabel}</Pill>
                 <Pill variant={POSTURE_VARIANT[trust.posture]}>
                   <PostureGlyph signal={trust.posture} className="size-3" />
@@ -1481,7 +1508,7 @@ function DecisionHero({
           </div>
         </div>
 
-        <div className="border-t p-5 md:p-6 lg:border-l lg:border-t-0" style={{ borderColor: "var(--al-outline)" }}>
+        <div className="min-w-0 border-t p-5 md:p-6 lg:border-l lg:border-t-0" style={{ borderColor: "var(--al-outline)" }}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="al-eyebrow">Next action</div>
@@ -1514,6 +1541,31 @@ function DecisionHero({
                 ? `Suggested posture: ${recommendationLabel(trust.posture)}. The decision remains evidence-led and should be reviewed when new data lands.`
                 : "MarketPulse will keep this in decision-support mode until the board is aligned, fresh, sourced, complete, and claim-checked."}
             </p>
+            {showInlineRefresh ? (
+              <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="decision-hero-inline-refresh"
+                  onClick={onRefreshNow}
+                  disabled={isLaunching || !canRefresh}
+                  className="al-chip-btn al-print-hide max-w-full px-3 py-1.5 text-xs font-semibold print:hidden disabled:cursor-not-allowed disabled:opacity-55"
+                  style={{
+                    borderColor: "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
+                    backgroundColor: "var(--al-surface-card)",
+                    color: "var(--al-on-surface)",
+                  }}
+                >
+                  <RefreshCw
+                    className={cn("size-3.5 shrink-0", isLaunching && "animate-spin")}
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  <span className="truncate">
+                    {isLaunching ? `Refreshing ${ticker}…` : `Refresh ${ticker} Now →`}
+                  </span>
+                </button>
+              </div>
+            ) : null}
           </div>
 
           <div className="mt-4 space-y-2">
@@ -2319,10 +2371,12 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     retry: false,
     staleTime: 5 * 60_000,
   });
+  const normalizedActiveTicker = normalizeTicker(ticker);
+  const effectiveMarket = normalizedActiveTicker ? marketForTicker(normalizedActiveTicker) : market;
   const quickPicks = useMemo(() => {
-    const fromApi = markets.data?.find((m) => m.id === market)?.quick_picks;
-    return (fromApi && fromApi.length ? fromApi : QUICK_TICKERS_FALLBACK[market]).slice(0, 8);
-  }, [markets.data, market]);
+    const fromApi = markets.data?.find((m) => m.id === effectiveMarket)?.quick_picks;
+    return (fromApi && fromApi.length ? fromApi : QUICK_TICKERS_FALLBACK[effectiveMarket]).slice(0, 8);
+  }, [markets.data, effectiveMarket]);
   const selectedSector = useMemo(
     () =>
       catalogSectors.find((item) => item.id === selectedSectorId) ?? catalogSectors[0],
@@ -2475,7 +2529,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     onMutate: () => {
       setActiveRunsState({ key: activeRunsKey, runs: [] });
     },
-    mutationFn: async () => {
+    mutationFn: async (overrideTicker?: string) => {
       const model = selectedModel || undefined;
 
       if (scope === "ticker") {
@@ -2486,7 +2540,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
         // Send agent_ids only when the user has narrowed the roster; omitting
         // it means "run every registered analyst" on the backend.
         const agentIds = disabledAgentIds.size ? enabledAgentIds : undefined;
-        const targetTicker = normalizeTicker(draftTicker || ticker);
+        const targetTicker = normalizeTicker(overrideTicker || draftTicker || ticker);
         if (!targetTicker) throw new Error("Ticker is required.");
         return [await triggerBoardRun({ ticker: targetTicker, agent_ids: agentIds, model })];
       }
@@ -2764,14 +2818,16 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
     selectBoardTicker(draftTicker);
   }
 
-  function runBoard() {
+  function runBoard(overrideTicker?: string) {
     if (scope === "ticker") {
-      const next = normalizeTicker(draftTicker || ticker);
+      const next = normalizeTicker(overrideTicker || draftTicker || ticker);
       if (!next) return;
       setDraftTicker(next);
       setTicker(next);
+      boardRun.mutate(next);
+      return;
     }
-    boardRun.mutate();
+    boardRun.mutate(undefined);
   }
 
   function startOvernight(mode: "loop" | "once", tickers: string[]) {
@@ -2848,7 +2904,11 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                     className="h-11 w-full rounded-xl border-2 bg-background pl-9 pr-3 font-mono text-base font-semibold outline-none focus:ring-2 focus:ring-ring"
                     style={{ borderColor: "var(--al-gold)" }}
                     aria-label="Search any ticker"
-                    placeholder="Search any ticker — e.g. NVDA"
+                    placeholder={
+                      effectiveMarket === "hk"
+                        ? "Search any HKEX or US ticker — e.g. 0700.HK"
+                        : "Search any ticker — e.g. NVDA"
+                    }
                   />
                 </div>
               ) : (
@@ -2914,7 +2974,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
 
       <Button
         type="button"
-        onClick={runBoard}
+        onClick={() => runBoard()}
         disabled={boardRun.isPending || agents.isLoading || !agentItems.length || (scope === "sector" && !selectedSector?.constituents?.length)}
         className="al-gold-gradient al-print-hide h-14 w-full rounded-2xl text-base font-semibold transition-[box-shadow,transform,filter] print:hidden"
       >
@@ -3129,7 +3189,9 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
             </button>
           ))}
           <span className="w-full text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-            {`Search any ${market === "hk" ? "Hong Kong" : "US"} ticker above — every symbol gets news, price, technical and macro analysis. Deep supply-chain mapping currently covers AI & Semiconductor names; other tickers show lighter supply-chain context.`}
+            {effectiveMarket === "hk"
+              ? "Search any HKEX or US ticker above — every symbol gets news, price, technical and macro analysis. Deep supply-chain mapping currently covers AI & Semiconductor names; other tickers show lighter supply-chain context."
+              : "Search any US ticker above — every symbol gets news, price, technical and macro analysis. Deep supply-chain mapping currently covers AI & Semiconductor names; other tickers show lighter supply-chain context."}
           </span>
         </div>
       ) : (
@@ -3205,6 +3267,9 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                   totalAgents={agentItems.length}
                   deskRoster={deskRoster}
                   exportInput={deskExportInput}
+                  onRefreshNow={() => runBoard(visibleTicker)}
+                  isLaunching={boardRun.isPending}
+                  canRefresh={!agents.isLoading && agentItems.length > 0}
                 />
               </div>
             )}

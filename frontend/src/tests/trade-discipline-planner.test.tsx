@@ -1,32 +1,70 @@
 /**
- * Unit tests for Track 15C:
- * Sleep-Well Set-and-Forget Trade Plan, Position Sizer & Anti-FOMO Guardrail
+ * Unit tests for Track 15C & Cycle 26A:
+ * Sleep-Well Set-and-Forget Trade Plan, Position Sizer, HKEX Board-Lot Sizing,
+ * and HKEX Decision Desk Context (bilingual name, effective market, inline stale refresh)
  *
  * Covers:
  * - Exact USD position-sizing math ($25,000 × 1% = $250 max loss ÷ risk/share -> shares & R:R)
- * - HKEX (0700.HK) currency formatting (HK$) and HK presets (HK$100k / HK$250k / HK$500k / HK$1M)
+ * - HKEX board-lot catalog (`getHkexBoardLotSize`) across major HKEX names & US null handling
+ * - Authentic whole-lot rounding on 0700.HK (100 sh/lot) and 0005.HK (400 sh/lot), HKEX Board Lot pill,
+ *   and 1-lot minimum ticket guardrail warning on small HK$100k accounts
  * - Dynamic updates when switching Risk % (0.5% -> 2.0%) and Entry Anchor (Spot -> 20d SMA)
  * - Anti-FOMO RSI stretch guardrail flagging rsi14 = 74.5 ("Overbought FOMO risk")
- * - Copy Broker Order Plan plaintext clipboard export + 2s "Copied plan" confirmation
+ * - Copy Broker Order Plan plaintext clipboard export (with HKEX Board Lot lines for .HK) + 2s confirmation
  * - Safety guards: spot=null returns null, entry <= stop warning with 0 shares (zero NaN/Infinity),
  *   100% cash allocation cap, BEARISH defensive labeling, localStorage persistence, collapse/expand
+ * - HKEX-aware TickerBoard DecisionHero bilingual name, HKEX quick picks / helper copy, and inline stale refresh CTA
  */
 
 import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buildBrokerOrderPlanText,
+  computeTradePlan,
+  getHkexBoardLotSize,
   TradeDisciplinePlanner,
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
+import { MarketProvider } from "@/lib/market-context";
+import { OvernightProvider } from "@/components/overnight/OvernightContext";
+import type { AgentSummary, SignalCard } from "@/types/api";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/tickers",
+}));
+
+vi.mock("@/lib/api", () => ({
+  askSignalEvidence: vi.fn(),
+  fetchAgents: vi.fn(),
+  fetchLatestSignal: vi.fn(),
+  fetchSignalCard: vi.fn(),
+  fetchSignals: vi.fn(),
+  fetchRuns: vi.fn(),
+  fetchRun: vi.fn(),
+  fetchMe: vi.fn(),
+  fetchMarkets: vi.fn(),
+  fetchMarketSectorCatalog: vi.fn(),
+  fetchModelCatalog: vi.fn(),
+  fetchVectorDbStats: vi.fn(),
+  fetchWatchlist: vi.fn(),
+  addToWatchlist: vi.fn(),
+  removeFromWatchlist: vi.fn(),
+  createBatch: vi.fn(),
+  fetchChiefVerdict: vi.fn(),
+  triggerBoardRun: vi.fn(),
+  triggerSectorSynthesis: vi.fn(),
+}));
 
 function renderPlanner(overrides: Partial<TradeDisciplinePlannerProps> = {}) {
   const props: TradeDisciplinePlannerProps = {
@@ -98,6 +136,12 @@ describe("TradeDisciplinePlanner", () => {
     expect(target2Row).toHaveTextContent("Exit remaining 50%");
     expect(target2Row).toHaveTextContent("+$912.50 (3.6:1 R)");
 
+    // US tickers do not show HKEX board-lot pill or min-lot warning
+    expect(screen.queryByTestId("trade-planner-hkex-lot-pill")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("trade-planner-hkex-min-lot-warning"),
+    ).not.toBeInTheDocument();
+
     // Guardrail checks all pass
     expect(screen.getByTestId("guardrail-evidence")).toHaveAttribute("data-status", "pass");
     expect(screen.getByTestId("guardrail-rr")).toHaveAttribute("data-status", "pass");
@@ -128,10 +172,15 @@ describe("TradeDisciplinePlanner", () => {
     expect(within(presetGroup).getByRole("button", { name: "HK$500k" })).toBeInTheDocument();
     expect(within(presetGroup).getByRole("button", { name: "HK$1M" })).toBeInTheDocument();
 
-    // Default HK$250,000 × 1% = HK$2,500 ÷ (520 - 495 = HK$25) = 100 shares
+    // HKEX Board Lot pill surfaces official 100 sh/lot sizing and per-lot cost (~HK$52,000/lot)
+    expect(screen.getByTestId("trade-planner-hkex-lot-pill")).toHaveTextContent(
+      "HKEX Board Lot · 100 sh/lot · ~HK$52,000/lot",
+    );
+
+    // Default HK$250,000 × 1% = HK$2,500 ÷ (520 - 495 = HK$25) = 100 shares -> 1 whole HKEX board lot (100 sh/lot)
     const entryRow = screen.getByTestId("order-leg-entry");
     expect(entryRow).toHaveTextContent("HK$520.00");
-    expect(entryRow).toHaveTextContent("100 shares (20.8%)");
+    expect(entryRow).toHaveTextContent("100 sh (1 lot) · 20.8%");
     expect(entryRow).toHaveTextContent("Capital: HK$52,000");
 
     const stopRow = screen.getByTestId("order-leg-stop");
@@ -142,9 +191,9 @@ describe("TradeDisciplinePlanner", () => {
     expect(target1Row).toHaveTextContent("HK$570.00");
     expect(target1Row).toHaveTextContent("+HK$5,000 (2.0:1 R)");
 
-    // Clicking HK$500k doubles position size to 200 shares and persists to localStorage
+    // Clicking HK$500k doubles position size to 200 shares (2 whole HKEX board lots) and persists to localStorage
     fireEvent.click(within(presetGroup).getByRole("button", { name: "HK$500k" }));
-    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent("200 shares (20.8%)");
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent("200 sh (2 lots) · 20.8%");
     expect(screen.getByTestId("order-leg-stop")).toHaveTextContent("Max Loss: -HK$5,000 (-1.0%)");
 
     const stored = JSON.parse(
@@ -336,5 +385,340 @@ describe("TradeDisciplinePlanner", () => {
       window.localStorage.getItem("marketpulse-trade-sizer") ?? "{}",
     ) as { accountUsd?: number };
     expect(stored.accountUsd).toBe(40_000);
+  });
+
+  it("resolves official HKEX board lot sizes via getHkexBoardLotSize and returns null for US tickers", () => {
+    expect(getHkexBoardLotSize("0700.HK")).toBe(100);
+    expect(getHkexBoardLotSize("9988.HK")).toBe(100);
+    expect(getHkexBoardLotSize("3690.HK")).toBe(100);
+    expect(getHkexBoardLotSize("0388.HK")).toBe(100);
+    expect(getHkexBoardLotSize("9999.HK")).toBe(100);
+
+    expect(getHkexBoardLotSize("1299.HK")).toBe(200);
+    expect(getHkexBoardLotSize("1810.HK")).toBe(200);
+    expect(getHkexBoardLotSize("2020.HK")).toBe(200);
+
+    expect(getHkexBoardLotSize("0005.HK")).toBe(400);
+
+    expect(getHkexBoardLotSize("0981.HK")).toBe(500);
+    expect(getHkexBoardLotSize("1211.HK")).toBe(500);
+    expect(getHkexBoardLotSize("0941.HK")).toBe(500);
+    expect(getHkexBoardLotSize("2318.HK")).toBe(500);
+
+    expect(getHkexBoardLotSize("9618.HK")).toBe(50);
+    expect(getHkexBoardLotSize("9888.HK")).toBe(50);
+
+    expect(getHkexBoardLotSize("1398.HK")).toBe(1000);
+
+    // Fallback for other .HK listings & whitespace/lowercase normalization
+    expect(getHkexBoardLotSize("0001.HK")).toBe(100);
+    expect(getHkexBoardLotSize("  0700.hk ")).toBe(100);
+
+    // Non-HKEX tickers return null
+    expect(getHkexBoardLotSize("NVDA")).toBeNull();
+    expect(getHkexBoardLotSize("AAPL")).toBeNull();
+    expect(getHkexBoardLotSize("")).toBeNull();
+  });
+
+  it("rounds 0700.HK (100 sh/lot) and 0005.HK (400 sh/lot) down to exact whole HKEX board lots and recomputes risk/reward", () => {
+    // 0700.HK: HK$250,000 × 1% = HK$2,500 budget ÷ HK$20 risk/sh = 125 raw shares -> rounds down to 1 lot (100 sh)
+    const tencentPlan = computeTradePlan({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 388.4,
+      sma20: 382,
+      sma50: 368.4,
+      support: 368.4,
+      resistance: 428.4,
+      rsi14: 55,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 88,
+      accountSize: 250_000,
+      riskPct: 1,
+      entryAnchor: "spot",
+    });
+
+    expect(tencentPlan.boardLotSize).toBe(100);
+    expect(tencentPlan.boardLots).toBe(1);
+    expect(tencentPlan.shares).toBe(100);
+    expect(tencentPlan.lotCost).toBe(38_840);
+    expect(tencentPlan.oneLotRisk).toBe(2_000);
+    expect(tencentPlan.isBelowOneLot).toBe(false);
+    expect(tencentPlan.positionCost).toBe(38_840);
+    expect(tencentPlan.actualMaxLoss).toBe(2_000);
+    expect(tencentPlan.actualRiskPct).toBeCloseTo(0.8, 4);
+    expect(tencentPlan.rewardBase).toBe(4_000);
+
+    // 0005.HK (HSBC, 400 sh/lot): HK$250,000 × 1% = HK$2,500 ÷ HK$5 risk/sh = 500 raw shares -> rounds down to 1 lot (400 sh)
+    renderPlanner({
+      ticker: "0005.HK",
+      currencyPrefix: "HK$",
+      spot: 75,
+      sma20: 73,
+      sma50: 70,
+      support: 70,
+      resistance: 85,
+      rsi14: 52,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 86,
+    });
+
+    expect(screen.getByTestId("trade-planner-hkex-lot-pill")).toHaveTextContent(
+      "HKEX Board Lot · 400 sh/lot · ~HK$30,000/lot",
+    );
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent(
+      "400 sh (1 lot) · 12.0%",
+    );
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent(
+      "Capital: HK$30,000",
+    );
+    expect(screen.getByTestId("order-leg-stop")).toHaveTextContent(
+      "Max Loss: -HK$2,000 (-0.8%)",
+    );
+    expect(screen.getByTestId("order-leg-target1")).toHaveTextContent(
+      "+HK$4,000 (2.0:1 R)",
+    );
+    expect(
+      screen.queryByTestId("trade-planner-hkex-min-lot-warning"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows HKEX 1-lot minimum warning on a small HK$100k account when 1 lot exceeds risk budget", () => {
+    renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+      rsi14: 56,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 90,
+    });
+
+    // Switch to HK$100k preset: 1% budget = HK$1,000 < 1-lot risk (100 sh × HK$25 = HK$2,500)
+    const presetGroup = screen.getByRole("group", { name: /account size presets/i });
+    fireEvent.click(within(presetGroup).getByRole("button", { name: "HK$100k" }));
+
+    const warning = screen.getByTestId("trade-planner-hkex-min-lot-warning");
+    expect(warning).toBeInTheDocument();
+    expect(warning).toHaveTextContent(
+      "1-lot minimum (100 sh) risks HK$2,500 — exceeds 1% budget on this account; increase capital or wait for a tighter entry.",
+    );
+    expect(screen.getByTestId("order-leg-entry")).toHaveTextContent(
+      "0 sh (0 lots) · 0.0%",
+    );
+    expect(screen.getByTestId("order-leg-stop")).toHaveTextContent(
+      "Max Loss: -HK$0 (-0.0%)",
+    );
+    expect(screen.getByTestId("trade-discipline-planner").textContent).not.toMatch(
+      /NaN|Infinity/,
+    );
+  });
+
+  it("includes HKEX Board Lot metadata in copied Broker Order Plan text for .HK tickers and omits it for US", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    renderPlanner({
+      ticker: "0005.HK",
+      currencyPrefix: "HK$",
+      spot: 75,
+      sma20: 73,
+      sma50: 70,
+      support: 70,
+      resistance: 85,
+      rsi14: 52,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 86,
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: /copy broker order plan/i }),
+      );
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedHkText = writeText.mock.calls[0][0] as string;
+    expect(copiedHkText).toContain("MARKETPULSE SLEEP-WELL TRADE PLAN — 0005.HK");
+    expect(copiedHkText).toContain("HKEX Board Lot: 400 sh/lot (1 lot)");
+    expect(copiedHkText).toContain("400 sh (1 lot) (12.0%, HK$30,000)");
+
+    // Pure helper check for US ticker: no HKEX Board Lot line
+    const usPlan = computeTradePlan({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      spot: 200,
+      sma20: 195,
+      sma50: 192,
+      support: 190,
+      resistance: 220,
+      rsi14: 54,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 88,
+      accountSize: 25_000,
+      riskPct: 1,
+      entryAnchor: "spot",
+    });
+    expect(buildBrokerOrderPlanText("NVDA", "BULLISH", usPlan)).not.toContain(
+      "HKEX Board Lot",
+    );
+  });
+});
+
+// ── TickerBoard HKEX Decision Desk Context, Bilingual Name & Inline Refresh ──
+
+describe("TickerBoard HKEX decision desk context, bilingual name & inline refresh", () => {
+  const CORE_AGENTS: AgentSummary[] = [
+    {
+      id: 1,
+      name: "Supply Chain Analyst",
+      description: "Supply chain lens",
+      is_builtin: true,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    },
+    {
+      id: 2,
+      name: "Momentum Analyst",
+      description: "Momentum lens",
+      is_builtin: true,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    },
+  ];
+
+  const STALE_TENCENT_CARD: SignalCard = {
+    id: 501,
+    ticker: "0700.HK",
+    run_id: "run-501",
+    agent_id: 1,
+    signal: "BULLISH",
+    conviction: 4,
+    one_line: "WeChat AI ad load and gaming pipeline sustain earnings momentum.",
+    key_catalyst: "Mini-shop commerce take rate climbs across Q2.",
+    key_risk: "Regulatory shifts in domestic gaming approvals.",
+    confidence: 0.88,
+    signal_type: "fundamental",
+    conviction_stated: true,
+    validation_score: "8/10",
+    supply_chain_impact: [],
+    sources: [
+      {
+        url: "https://www1.hkexnews.hk/doc.pdf",
+        title: "Tencent Q1 Filing",
+        domain: "hkexnews.hk",
+      },
+    ],
+    numerical_claims: [{ claim: "Ad revenue +20% YoY", verified: true, source: "HKEX" }],
+    sector_context: "HK Tech",
+    created_at: "2025-01-01T00:00:00Z", // Stale (>72h old)
+    status: "active",
+  };
+
+  function renderBoard(ui: React.ReactElement) {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    return render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>{ui}</OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("renders HKEX bilingual name, HKEX quick-pick chips & helper copy for 0700.HK, and triggers board run via inline Refresh CTA", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMe).mockResolvedValue({
+      id: 1,
+      email: "hk@desk.io",
+      username: "HKCommuter",
+      saved_sectors: [],
+      preferences: {},
+      role: "user",
+      status: "active",
+      picture: null,
+      last_login_at: null,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(CORE_AGENTS);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [STALE_TENCENT_CARD],
+      total: 1,
+      page: 1,
+      page_size: 50,
+    });
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(STALE_TENCENT_CARD);
+    vi.mocked(api.fetchRuns).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 8,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchMarkets).mockResolvedValue([]);
+    vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+      market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+      sectors: [],
+    });
+    vi.mocked(api.triggerBoardRun).mockResolvedValue({
+      ticker: "0700.HK",
+      sector_id: "hk_internet",
+      dry_run: false,
+      runs: [
+        {
+          run_id: "hk-refresh-1",
+          agent_id: 1,
+          agent_name: "Supply Chain Analyst",
+          status: "pending",
+        },
+      ],
+    });
+    vi.mocked(api.fetchRun).mockResolvedValue({
+      run_id: "hk-refresh-1",
+      ticker: "0700.HK",
+      sector_id: "hk_internet",
+      status: "pending",
+      current_node: null,
+      error: null,
+      created_at: "2026-06-12T09:00:00Z",
+      started_at: null,
+      finished_at: null,
+      signal_card_id: null,
+      node_executions: [],
+    });
+
+    const { TickerBoard } = await import("@/components/TickerBoard");
+    renderBoard(<TickerBoard initialTicker="0700.HK" />);
+
+    // Bilingual name appears beside 0700.HK in DecisionHero
+    const bilingual = await screen.findByTestId("decision-hero-bilingual-name");
+    expect(bilingual).toHaveTextContent("Tencent 騰訊");
+
+    // Effective market switches quick-start chips and search helper copy to HKEX even if default context is US
+    expect(screen.getByRole("button", { name: "9988.HK" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "0005.HK" })).toBeInTheDocument();
+    expect(
+      screen.getByText(/Search any HKEX or US ticker above/i),
+    ).toBeInTheDocument();
+
+    // Stale/locked callout renders inline Refresh CTA wired to triggerBoardRun
+    const inlineRefresh = screen.getByTestId("decision-hero-inline-refresh");
+    expect(inlineRefresh).toHaveTextContent("Refresh 0700.HK Now →");
+    expect(inlineRefresh).not.toBeDisabled();
+
+    fireEvent.click(inlineRefresh);
+
+    await waitFor(() => {
+      expect(api.triggerBoardRun).toHaveBeenCalledWith({ ticker: "0700.HK" });
+    });
   });
 });

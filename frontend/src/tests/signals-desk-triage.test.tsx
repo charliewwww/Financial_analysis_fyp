@@ -1,0 +1,446 @@
+/**
+ * Unit tests for Cycle 26B — Multi-Market Signals Desk Triage:
+ * - Specialist desk attribution badges (`Momentum`, `Risk`, `Supply Chain`, `Value`)
+ *   rendered on both Card View (`SignalCardItem`) and Compact Table View (`SignalRow`),
+ *   stripping redundant `" Analyst"` suffix and falling back cleanly when agents are empty.
+ * - `Latest per ticker` de-dupe toggle (`signals-dedupe-toggle`) collapsing duplicate
+ *   `MSFT` specialist cards down to 1 lead card while preserving other tickers (`NVDA`).
+ * - Local `All / US / HKEX` scope toggle (`signals-market-scope`) passing exact `market`
+ *   params (`"us"` -> `undefined` -> `"hk"`) and resetting pagination to page 1.
+ * - Sibling `30s` Commuter Blitz buttons (`signal-card-30s-btn` / `signal-row-30s-btn`,
+ *   never nested inside `<a>`) opening `InstantThesisPulseModal` in-place, syncing `R`
+ *   review checkmarks (`✓`, `aria-label="Reviewed today"`) via `commute-review-store`,
+ *   and closing cleanly on `Escape`.
+ */
+
+import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { MarketProvider } from "@/lib/market-context";
+import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
+import SignalsPage from "@/app/signals/page";
+import type { AgentSummary, SignalCard } from "@/types/api";
+
+const mockFetchSignals = vi.fn();
+const mockFetchAgents = vi.fn();
+const mockFetchSignalCard = vi.fn();
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/signals",
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchSignals: (...args: unknown[]) => mockFetchSignals(...args),
+  fetchAgents: (...args: unknown[]) => mockFetchAgents(...args),
+  fetchSignalCard: (...args: unknown[]) => mockFetchSignalCard(...args),
+}));
+
+const MOCK_AGENTS: AgentSummary[] = [
+  {
+    id: 1,
+    name: "Supply Chain Analyst",
+    description: "Supply chain checks",
+    is_builtin: true,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 2,
+    name: "Value Analyst",
+    description: "Fundamental valuation checks",
+    is_builtin: true,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 3,
+    name: "Momentum Analyst",
+    description: "Trend & technical momentum checks",
+    is_builtin: true,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 4,
+    name: "Risk Analyst",
+    description: "Downside & concentration checks",
+    is_builtin: true,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  },
+];
+
+function makeCard(overrides: Partial<SignalCard>): SignalCard {
+  return {
+    id: 500,
+    ticker: "MSFT",
+    run_id: "run-500",
+    agent_id: 3,
+    signal: "BULLISH",
+    conviction: 4,
+    one_line: "Azure AI workloads drive breakout above 20-day moving average.",
+    key_catalyst: "Enterprise Copilot seat expansion accelerates in Q3.",
+    key_risk: "Capex depreciation drag if cloud utilization slows.",
+    confidence: 0.84,
+    signal_type: "FUNDAMENTAL_SHIFT",
+    conviction_stated: true,
+    validation_score: "PASSED",
+    supply_chain_impact: [],
+    sources: [],
+    numerical_claims: [],
+    sector_context: "Cloud & Enterprise",
+    created_at: "2026-06-15T12:00:00Z",
+    status: "published",
+    ...overrides,
+  };
+}
+
+const MSFT_MOMENTUM = makeCard({
+  id: 501,
+  ticker: "MSFT",
+  agent_id: 3,
+  signal: "BULLISH",
+  conviction: 4,
+  confidence: 0.84,
+  one_line: "Momentum breakout confirms institutional accumulation above $450.",
+  created_at: "2026-06-15T12:00:00Z",
+});
+
+const MSFT_RISK = makeCard({
+  id: 502,
+  ticker: "MSFT",
+  agent_id: 4,
+  signal: "BEARISH",
+  conviction: 3,
+  confidence: 0.79,
+  one_line: "Elevated AI infrastructure capex pressures free cash flow margin.",
+  created_at: "2026-06-15T11:30:00Z",
+});
+
+const MSFT_VALUE = makeCard({
+  id: 503,
+  ticker: "MSFT",
+  agent_id: 2,
+  signal: "NEUTRAL",
+  conviction: 5,
+  confidence: 0.88,
+  one_line: "Forward multiple prices in steady Azure acceleration with limited margin of safety.",
+  created_at: "2026-06-15T11:00:00Z",
+});
+
+const NVDA_SUPPLY_CHAIN = makeCard({
+  id: 504,
+  ticker: "NVDA",
+  agent_id: 1,
+  signal: "BULLISH",
+  conviction: 5,
+  confidence: 0.91,
+  one_line: "TSMC CoWoS packaging ramp underpins Blackwell rack shipment beat.",
+  key_catalyst: "Hyperscaler rack deliveries accelerate into Q4.",
+  key_risk: "Export-control tightening below $180 support.",
+  created_at: "2026-06-15T10:00:00Z",
+});
+
+const HK_TENCENT = makeCard({
+  id: 505,
+  ticker: "0700.HK",
+  agent_id: 1,
+  signal: "BULLISH",
+  conviction: 4,
+  confidence: 0.87,
+  one_line: "WeChat Video Accounts AI ad targeting lifts monetization run-rate.",
+  created_at: "2026-06-15T09:00:00Z",
+});
+
+function renderSignalsPage() {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MarketProvider>
+        <SignalsPage />
+      </MarketProvider>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  mockFetchAgents.mockResolvedValue(MOCK_AGENTS);
+  mockFetchSignalCard.mockResolvedValue(null);
+  mockFetchSignals.mockResolvedValue({
+    items: [MSFT_MOMENTUM, MSFT_RISK, MSFT_VALUE, NVDA_SUPPLY_CHAIN],
+    total: 4,
+    page: 1,
+    page_size: 12,
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("SignalsPage specialist desk attribution & multi-market triage (Track 26B)", () => {
+  it("renders specialist desk badges (Momentum, Risk, Value, Supply Chain) on both Card View and Compact View", async () => {
+    renderSignalsPage();
+
+    const cardDeskBadges = await screen.findAllByTestId("signal-card-desk-badge");
+    expect(cardDeskBadges).toHaveLength(4);
+    expect(cardDeskBadges.map((el) => el.textContent?.trim())).toEqual([
+      "Momentum",
+      "Risk",
+      "Value",
+      "Supply Chain",
+    ]);
+
+    // Switch to Compact View and verify desk column renders all four specialist desks cleanly
+    fireEvent.click(screen.getByRole("button", { name: /compact/i }));
+
+    const rowDeskBadges = await screen.findAllByTestId("signal-row-desk-badge");
+    expect(rowDeskBadges).toHaveLength(4);
+    expect(rowDeskBadges.map((el) => el.textContent?.trim())).toEqual([
+      "Momentum",
+      "Risk",
+      "Value",
+      "Supply Chain",
+    ]);
+  });
+
+  it("falls back cleanly to built-in desk labels when fetchAgents resolves empty", async () => {
+    mockFetchAgents.mockResolvedValue([]);
+    renderSignalsPage();
+
+    const badges = await screen.findAllByTestId("signal-card-desk-badge");
+    expect(badges.map((el) => el.textContent?.trim())).toEqual([
+      "Momentum",
+      "Risk",
+      "Value",
+      "Supply Chain",
+    ]);
+  });
+
+  it("collapses 3 duplicate MSFT cards down to 1 MSFT card while preserving NVDA when 'Latest per ticker' is toggled", async () => {
+    renderSignalsPage();
+
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    const dedupeBtn = screen.getByTestId("signals-dedupe-toggle");
+    expect(dedupeBtn).toHaveAttribute("aria-pressed", "false");
+    expect(dedupeBtn).toHaveTextContent("Latest per ticker (2)");
+    expect(screen.getAllByTestId("signal-card-30s-btn")).toHaveLength(4);
+
+    // Enable Latest per ticker -> collapses 3 MSFT cards to 1 newest MSFT (Momentum #501) + NVDA (#504)
+    fireEvent.click(dedupeBtn);
+    expect(dedupeBtn).toHaveAttribute("aria-pressed", "true");
+
+    const collapsedBadges = screen.getAllByTestId("signal-card-desk-badge");
+    expect(collapsedBadges).toHaveLength(2);
+    expect(collapsedBadges.map((el) => el.textContent?.trim())).toEqual([
+      "Momentum",
+      "Supply Chain",
+    ]);
+    expect(
+      screen.getByRole("button", { name: "Quick inspect MSFT signal #501" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Quick inspect MSFT signal #502" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Quick inspect MSFT signal #503" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Quick inspect NVDA signal #504" }),
+    ).toBeInTheDocument();
+
+    // Respects active sort mode: sorting by Highest Conviction selects MSFT Value (#503, conv 5)
+    fireEvent.click(screen.getByRole("button", { name: /highest conviction/i }));
+    expect(
+      screen.getByRole("button", { name: "Quick inspect MSFT signal #503" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Quick inspect MSFT signal #501" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Quick inspect NVDA signal #504" }),
+    ).toBeInTheDocument();
+
+    // Turning off restores all 4 cards
+    fireEvent.click(dedupeBtn);
+    expect(dedupeBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(4);
+  });
+
+  it("switches All / US / HKEX local archive scope with exact market params ('us' -> undefined -> 'hk') and resets page to 1", async () => {
+    mockFetchSignals.mockImplementation(
+      (params?: { market?: string; page?: number; page_size?: number }) => {
+        if (params?.market === "hk") {
+          return Promise.resolve({
+            items: [HK_TENCENT],
+            total: 1,
+            page: params.page ?? 1,
+            page_size: params.page_size ?? 12,
+          });
+        }
+        if (params?.market === undefined) {
+          return Promise.resolve({
+            items: [MSFT_MOMENTUM, NVDA_SUPPLY_CHAIN, HK_TENCENT],
+            total: 3,
+            page: params?.page ?? 1,
+            page_size: params?.page_size ?? 12,
+          });
+        }
+        return Promise.resolve({
+          items: [MSFT_MOMENTUM, MSFT_RISK, MSFT_VALUE, NVDA_SUPPLY_CHAIN],
+          total: 24,
+          page: params?.page ?? 1,
+          page_size: params?.page_size ?? 12,
+        });
+      },
+    );
+
+    renderSignalsPage();
+
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    const scopeGroup = screen.getByTestId("signals-market-scope");
+    const allBtn = within(scopeGroup).getByTestId("signals-scope-all");
+    const usBtn = within(scopeGroup).getByTestId("signals-scope-us");
+    const hkBtn = within(scopeGroup).getByTestId("signals-scope-hk");
+
+    // Initial render matches global market ("us")
+    expect(usBtn).toHaveAttribute("aria-pressed", "true");
+    expect(allBtn).toHaveAttribute("aria-pressed", "false");
+    expect(hkBtn).toHaveAttribute("aria-pressed", "false");
+
+    const paginatedCalls = () =>
+      mockFetchSignals.mock.calls
+        .map((args) => args[0] as { market?: string; page?: number; page_size?: number })
+        .filter((p) => p?.page_size === 12);
+
+    expect(paginatedCalls()[0]).toMatchObject({ market: "us", page: 1, page_size: 12 });
+
+    // Move to page 2 first so we can verify scope change resets page back to 1
+    fireEvent.click(screen.getByRole("button", { name: /next →/i }));
+    await waitFor(() => {
+      expect(paginatedCalls().some((p) => p.market === "us" && p.page === 2)).toBe(true);
+    });
+
+    // Click All -> market: undefined, page resets to 1
+    fireEvent.click(allBtn);
+    await waitFor(() => {
+      expect(allBtn).toHaveAttribute("aria-pressed", "true");
+      expect(
+        paginatedCalls().some(
+          (p) => Object.prototype.hasOwnProperty.call(p, "market") && p.market === undefined && p.page === 1,
+        ),
+      ).toBe(true);
+    });
+    expect(await screen.findByText("0700.HK")).toBeInTheDocument();
+
+    // Click HKEX -> market: "hk", page: 1
+    fireEvent.click(hkBtn);
+    await waitFor(() => {
+      expect(hkBtn).toHaveAttribute("aria-pressed", "true");
+      expect(paginatedCalls().some((p) => p.market === "hk" && p.page === 1)).toBe(true);
+    });
+
+    // Verify ordered unique market transitions across paginated queries: "us" -> undefined -> "hk"
+    const distinctMarkets: Array<string | undefined> = [];
+    for (const call of paginatedCalls()) {
+      if (distinctMarkets.length === 0 || distinctMarkets[distinctMarkets.length - 1] !== call.market) {
+        distinctMarkets.push(call.market);
+      }
+    }
+    expect(distinctMarkets).toEqual(["us", undefined, "hk"]);
+  });
+
+  it("opens InstantThesisPulseModal in-place from sibling 30s buttons (not nested in <a>), syncs R review checkmark via commute-review-store, and closes on Escape", async () => {
+    renderSignalsPage();
+
+    const briefButtons = await screen.findAllByTestId("signal-card-30s-btn");
+    expect(briefButtons).toHaveLength(4);
+
+    // Every 30s button MUST be a valid sibling — NEVER nested inside an <a>
+    for (const btn of briefButtons) {
+      expect(btn.closest("a")).toBeNull();
+    }
+
+    // No reviewed badges before pressing R
+    expect(screen.queryByTestId("signal-card-reviewed-badge")).not.toBeInTheDocument();
+
+    // Click 30s on the first MSFT card -> opens InstantThesisPulseModal in-place
+    fireEvent.click(briefButtons[0]);
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(within(drawer).getByRole("heading", { name: "MSFT" })).toBeInTheDocument();
+    expect(within(drawer).getByTestId("instant-brief-stepper-position")).toHaveTextContent(
+      "1 / 2",
+    );
+    // Unified 4-desk votes table surfaces all 3 MSFT specialist desks
+    const deskTable = within(drawer).getByTestId("instant-brief-desk-table");
+    expect(within(deskTable).getByText("Momentum")).toBeInTheDocument();
+    expect(within(deskTable).getByText("Risk")).toBeInTheDocument();
+    expect(within(deskTable).getByText("Value")).toBeInTheDocument();
+
+    // Press R -> marks MSFT reviewed in commute-review-store, auto-advances to NVDA, and syncs ✓ onto all 3 MSFT cards
+    fireEvent.keyDown(document, { key: "r" });
+
+    await waitFor(() => {
+      expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+    });
+    expect(within(drawer).getByTestId("instant-brief-stepper-position")).toHaveTextContent(
+      "2 / 2",
+    );
+
+    const storedRaw = window.localStorage.getItem(getCommuteReviewedStorageKey());
+    expect(storedRaw).toBeTruthy();
+    expect(JSON.parse(storedRaw as string)).toContain("MSFT");
+
+    const reviewedBadges = screen.getAllByTestId("signal-card-reviewed-badge");
+    expect(reviewedBadges).toHaveLength(3);
+    for (const badge of reviewedBadges) {
+      expect(badge).toHaveAttribute("aria-label", "Reviewed today");
+      expect(badge).toHaveTextContent("✓");
+    }
+
+    // Press Escape -> closes modal cleanly
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+    });
+
+    // Switch to Compact View: sibling 30s buttons are not nested in <a>, MSFT rows carry ✓, and clicking 30s opens modal
+    fireEvent.click(screen.getByRole("button", { name: /compact/i }));
+
+    const compactBriefBtns = await screen.findAllByTestId("signal-row-30s-btn");
+    expect(compactBriefBtns).toHaveLength(4);
+    for (const btn of compactBriefBtns) {
+      expect(btn.closest("a")).toBeNull();
+    }
+
+    const rowReviewedBadges = screen.getAllByTestId("signal-row-reviewed-badge");
+    expect(rowReviewedBadges).toHaveLength(3);
+    expect(rowReviewedBadges[0]).toHaveAttribute("aria-label", "Reviewed today");
+
+    // Open 30s brief for NVDA from compact row (4th row) and close cleanly on Escape
+    fireEvent.click(compactBriefBtns[3]);
+    const compactDrawer = await screen.findByTestId("instant-brief-drawer");
+    expect(within(compactDrawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+    });
+  });
+});

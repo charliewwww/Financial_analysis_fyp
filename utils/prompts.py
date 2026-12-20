@@ -14,15 +14,20 @@ Key catalyst: [the strongest cited catalyst, or "insufficient evidence"]
 Invalidation risk: [the clearest cited condition that would break the thesis]
 Supply-chain ripple: [ticker + direction + reason, e.g. "TSM ▲ advanced packaging demand", or "none verified"]
 Decision note: [one sentence on what a prudent investor should monitor next]
+(Plain-text field rules: write every field value above — especially One-line thesis, Key catalyst, Invalidation risk, and Decision note — as a single plain-text sentence or concise phrase with NO markdown headings (##), NO bold markers (**), NO leading bullet dashes (- ), and end sentence fields with a single period, never double periods (..).)
 """
 
 DECISION_JSON_CONTRACT = """
 ## DECISION JSON
 End the response with one fenced json object and nothing after it:
 ```json
-{"signal": "BULLISH", "conviction": 3, "probability_up": 0.55, "expected_move_pct": 1.5, "horizon_days": 5, "catalyst": "one cited catalyst", "risk": "what would break the call", "invalidation_price": null, "horizons": {"short": {"window": "5 trading days", "stance": "BUY", "conviction": 3, "why": "price, momentum and a near catalyst", "invalidated_if": "the near catalyst fails"}, "medium": {"window": "1-3 months", "stance": "HOLD", "conviction": 2, "why": "earnings, revisions and relative strength", "invalidated_if": "estimates are cut"}, "long": {"window": "6-12 months", "stance": "NO_EDGE", "conviction": 1, "why": "valuation, margins, cash flow and the balance sheet are mixed", "invalidated_if": "the balance sheet weakens"}}}
+{"signal": "BULLISH", "conviction": 3, "probability_up": 0.62, "expected_move_pct": 1.5, "horizon_days": 5, "catalyst": "one cited catalyst", "risk": "what would break the call", "invalidation_price": null, "horizons": {"short": {"window": "5 trading days", "stance": "BUY", "conviction": 3, "why": "price, momentum and a near catalyst", "invalidated_if": "the near catalyst fails"}, "medium": {"window": "1-3 months", "stance": "HOLD", "conviction": 2, "why": "earnings, revisions and relative strength", "invalidated_if": "estimates are cut"}, "long": {"window": "6-12 months", "stance": "NO_EDGE", "conviction": 1, "why": "valuation, margins, cash flow and the balance sheet are mixed", "invalidated_if": "the balance sheet weakens"}}}
 ```
-Keep the 5-day signal. Also fill horizons. short uses price, momentum and near catalysts (5 trading days). medium uses earnings, revisions and relative strength (1-3 months). long uses valuation, margins, cash flow and the balance sheet (6-12 months). Each stance is BUY, HOLD, AVOID, or NO_EDGE. Do not copy one stance or rationale across all three windows. Use NO_EDGE when that window has no edge. When setting invalidation_price, verify it does not contradict the current price (strictly below current price for BULLISH, strictly above for BEARISH).
+Keep the 5-day signal. Also fill horizons. short uses price, momentum and near catalysts (5 trading days). medium uses earnings, revisions and relative strength (1-3 months). long uses valuation, margins, cash flow and the balance sheet (6-12 months). Each stance is BUY, HOLD, AVOID, or NO_EDGE. Do not copy one stance or rationale across all three windows. Use NO_EDGE when that window has no edge.
+Quantitative & sign coherence rules:
+- probability_up MUST stay coherent with signal: >= 0.56 when BULLISH, <= 0.44 when BEARISH, and 0.45-0.55 when NEUTRAL.
+- expected_move_pct MUST stay sign-consistent with signal (> 0 for BULLISH, < 0 for BEARISH) and bounded by realistic 5-trading-day volatility from the provided snapshot.
+- invalidation_price MUST be anchored to a concrete technical or valuation price level from today's snapshot (e.g., 20d/50d SMA, recent support/resistance) and strictly below spot for BULLISH or strictly above spot for BEARISH (verify it does not contradict the current price).
 """
 
 
@@ -38,6 +43,7 @@ SHARED_OUTPUT_CONTRACT = f"""EVIDENCE & NUMBER RULES
 3. Be explicit about uncertainty. An honest "unclear" beats a confident guess.
 4. Reach YOUR OWN verdict from YOUR lens. Do not soften into a generic consensus — if your lens disagrees with the obvious narrative, say so and explain why. Two honest analysts looking at the same week should often disagree.
 5. Verify every invalidation trigger against today's snapshot BEFORE writing it. Never write an invalidation condition that is already breached by current data (e.g., do not write "10Y yield > 4.55%" when the 10Y yield is already 4.55%).
+6. HKEX / Hong Kong equity precision: when covering Hong Kong-listed (.HK) equities, quote all share prices and invalidation_price strictly in HK$ (never US$ or ambiguous bare $), and weigh Hong Kong/China catalysts (Hang Seng Tech regime, Southbound Stock Connect flows, regulatory/policy guidance) only when supported by provided evidence.
 
 FORMATTING DISCIPLINE
 - Write in plain, direct prose with short paragraphs. Do not write a wall of text.
@@ -120,6 +126,11 @@ CRITICAL RULES:
    never whole sentences. The report should read like a tight analyst note, not
    a textbook. Whenever you name another company, immediately give the mechanism
    that ties it to this ticker.
+9. HKEX / HONG KONG EQUITY PRECISION: when covering Hong Kong-listed (.HK)
+   equities, quote all share prices and invalidation_price strictly in HK$
+   (never US$ or ambiguous bare $), and weigh Hong Kong/China catalysts
+   (Hang Seng Tech regime, Southbound Stock Connect flows, regulatory/policy
+   guidance) only when supported by provided evidence.
 
 OUTPUT FORMAT (follow this EXACTLY):
 
@@ -208,6 +219,23 @@ of the supply chain, quantify where possible, cite sources, and flag estimates.
 """.format(SIGNAL_CARD_OUTPUT_CONTRACT=SIGNAL_CARD_OUTPUT_CONTRACT) + DECISION_JSON_CONTRACT
 
 
+HKEX_CURRENCY_GUARDRAIL = (
+    "CURRENCY GUARDRAIL: All .HK tickers are quoted in HK$ — keep price targets "
+    "and invalidation_price strictly in HK$."
+)
+
+
+def _is_hk_ticker(ticker: object) -> bool:
+    return str(ticker or "").strip().upper().endswith(".HK")
+
+
+def _currency_prefix(ticker: object, row: dict | None = None) -> str:
+    curr = str((row or {}).get("currency") or "").strip().upper()
+    if curr == "HKD" or _is_hk_ticker(ticker):
+        return "HK$"
+    return "$"
+
+
 def build_analysis_prompt(
     sector: dict,
     news: list[dict],
@@ -221,6 +249,12 @@ def build_analysis_prompt(
     This is what gets sent to the LLM along with SYSTEM_PROMPT_ANALYST.
     Now includes technical analysis indicators alongside price data.
     """
+    has_hk_tickers = (
+        any(_is_hk_ticker(t) for t in (sector.get("tickers") or []))
+        or any(_is_hk_ticker(p.get("ticker")) for p in (prices or []) if isinstance(p, dict))
+        or any(_is_hk_ticker(ta.get("ticker")) for ta in (technicals or []) if isinstance(ta, dict))
+    )
+
     # Format news — use condensed_summary (from summarize node) when
     # available, falling back to raw_summary.  This avoids feeding the
     # analyst node the same raw text the summarizer already processed.
@@ -245,15 +279,16 @@ def build_analysis_prompt(
         if p.get("error"):
             prices_text += f"- {p['ticker']}: Error fetching data — {p['error']}\n"
             continue
+        ccy = _currency_prefix(p.get("ticker"), p)
         prices_text += (
-            f"- {p['ticker']}: ${p['price']} "
+            f"- {p['ticker']}: {ccy}{p['price']} "
             f"(1W: {p['change_1w_pct']:+.1f}%, 1M: {p['change_1m_pct']:+.1f}%) "
             if p.get('change_1w_pct') is not None and p.get('change_1m_pct') is not None
-            else f"- {p['ticker']}: ${p.get('price', 'N/A')} "
+            else f"- {p['ticker']}: {ccy}{p.get('price', 'N/A')} "
         )
         if p.get('market_cap'):
             cap_b = p['market_cap'] / 1e9
-            prices_text += f"| MCap: ${cap_b:.1f}B "
+            prices_text += f"| MCap: {ccy}{cap_b:.1f}B "
         if p.get('pe_ratio'):
             prices_text += f"| P/E: {p['pe_ratio']:.1f} "
         if p.get('profit_margin') is not None:
@@ -267,8 +302,9 @@ def build_analysis_prompt(
             if ta.get("error"):
                 ta_text += f"- {ta['ticker']}: {ta['error']}\n"
                 continue
+            ccy = _currency_prefix(ta.get("ticker"), ta)
             ta_text += f"### {ta['ticker']}\n"
-            ta_text += f"- Price: ${ta.get('current_price', 'N/A')}\n"
+            ta_text += f"- Price: {ccy}{ta.get('current_price', 'N/A')}\n"
             ta_text += f"- RSI(14): {ta.get('rsi_14', 'N/A')}"
             rsi = ta.get('rsi_14')
             if rsi and rsi > 70:
@@ -279,7 +315,7 @@ def build_analysis_prompt(
             ta_text += f"- MACD: {'BULLISH' if ta.get('macd_bullish') else 'BEARISH'} "
             ta_text += f"(line={ta.get('macd_line', 'N/A')}, signal={ta.get('macd_signal', 'N/A')})\n"
             ta_text += f"- Bollinger Position: {ta.get('bb_position', 'N/A')} (0=lower band, 1=upper band)\n"
-            ta_text += f"- Moving Averages: SMA20=${ta.get('sma_20', 'N/A')}, SMA50=${ta.get('sma_50', 'N/A')}\n"
+            ta_text += f"- Moving Averages: SMA20={ccy}{ta.get('sma_20', 'N/A')}, SMA50={ccy}{ta.get('sma_50', 'N/A')}\n"
             sma50 = ta.get('above_sma_50')
             ta_text += f"- Trend: {'Above' if sma50 else ('Below' if sma50 is not None else 'N/A (insufficient data for 50-day SMA)')} 50-day SMA\n"
             ta_text += f"- Volume Ratio: {ta.get('volume_ratio', 'N/A')}x avg"
@@ -288,11 +324,11 @@ def build_analysis_prompt(
                 ta_text += f" ⚠️ UNUSUAL (Z={vz})"
             ta_text += "\n"
             ta_text += f"- Momentum: 5d={ta.get('change_5d_pct', 'N/A')}%, 10d={ta.get('change_10d_pct', 'N/A')}%, 20d={ta.get('change_20d_pct', 'N/A')}%\n"
-            ta_text += f"- Support: ${ta.get('support_level', 'N/A')} | Resistance: ${ta.get('resistance_level', 'N/A')}\n"
-            ta_text += f"- 52W Range: ${ta.get('52w_low', 'N/A')} – ${ta.get('52w_high', 'N/A')} ({ta.get('pct_from_52w_high', 'N/A')}% from high)\n"
+            ta_text += f"- Support: {ccy}{ta.get('support_level', 'N/A')} | Resistance: {ccy}{ta.get('resistance_level', 'N/A')}\n"
+            ta_text += f"- 52W Range: {ccy}{ta.get('52w_low', 'N/A')} – {ccy}{ta.get('52w_high', 'N/A')} ({ta.get('pct_from_52w_high', 'N/A')}% from high)\n"
             ta_text += f"- Volatility (20d daily std): {ta.get('volatility_20d', 'N/A')}%\n"
             if ta.get("atr_14") is not None:
-                ta_text += f"- ATR(14): ${ta.get('atr_14')}\n"
+                ta_text += f"- ATR(14): {ccy}{ta.get('atr_14')}\n"
             if ta.get("up_week_rate") is not None:
                 ta_text += (
                     f"- Base rate: {ta.get('up_week_rate'):.0%} of weeks closed up; "
@@ -356,6 +392,8 @@ def build_analysis_prompt(
                 regime_lines.append(" | ".join(parts))
     regime_text = "\n".join(regime_lines) + "\n" if len(regime_lines) > 1 else ""
 
+    hk_guardrail_line = f"\n- {HKEX_CURRENCY_GUARDRAIL}" if has_hk_tickers else ""
+
     # Assemble the full prompt
     prompt = f"""Analyze the **{sector['name']}** sector for this week's report.
 
@@ -384,7 +422,7 @@ Remember:
 - When SEC filing text is available, reference management's own commentary (MD&A, Risk Factors)
   to support or challenge your thesis — cite as [SOURCE: SEC <ticker> 10-K] etc.
 - Verify every invalidation condition is NOT already breached by today's data
-- Be honest about what you DON'T know
+- Be honest about what you DON'T know{hk_guardrail_line}
 """
     return prompt
 
@@ -448,11 +486,12 @@ def build_validation_prompt(analysis_text: str, prices: list[dict]) -> str:
     for p in prices:
         if p.get("error"):
             continue
+        ccy = _currency_prefix(p.get("ticker"), p)
         prices_text += (
-            f"- {p['ticker']}: Price=${p.get('price', 'N/A')}, "
+            f"- {p['ticker']}: Price={ccy}{p.get('price', 'N/A')}, "
             f"1W Change={p.get('change_1w_pct', 'N/A')}%, "
             f"1M Change={p.get('change_1m_pct', 'N/A')}%, "
-            f"MCap=${p.get('market_cap', 'N/A')}, "
+            f"MCap={ccy}{p.get('market_cap', 'N/A')}, "
             f"P/E={p.get('pe_ratio', 'N/A')}, "
             f"Revenue TTM={p.get('revenue_ttm', 'N/A')}, "
             f"Margin={p.get('profit_margin', 'N/A')}\n"

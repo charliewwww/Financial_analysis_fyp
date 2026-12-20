@@ -46,6 +46,11 @@ export interface TradeGuardrailCheck {
 export interface ComputedTradePlan {
   isHk: boolean;
   currencyPrefix: string;
+  boardLotSize: number | null;
+  boardLots: number | null;
+  lotCost: number | null;
+  oneLotRisk: number | null;
+  isBelowOneLot: boolean;
   accountSize: number;
   riskPct: TradeRiskPct;
   entryAnchor: TradeEntryAnchor;
@@ -113,6 +118,44 @@ const RISK_OPTIONS: ReadonlyArray<{
   { value: 1, label: "1.0%", tag: "Standard" },
   { value: 2, label: "2.0%", tag: "Active" },
 ];
+
+const HKEX_BOARD_LOT_SIZES: Readonly<Record<string, number>> = {
+  "0700.HK": 100,
+  "9988.HK": 100,
+  "3690.HK": 100,
+  "0388.HK": 100,
+  "9999.HK": 100,
+  "1299.HK": 200,
+  "1810.HK": 200,
+  "2020.HK": 200,
+  "0005.HK": 400,
+  "0981.HK": 500,
+  "1211.HK": 500,
+  "0941.HK": 500,
+  "2318.HK": 500,
+  "9618.HK": 50,
+  "9888.HK": 50,
+  "1398.HK": 1000,
+};
+
+const DEFAULT_HKEX_BOARD_LOT_SIZE = 100;
+
+export function getHkexBoardLotSize(ticker: string): number | null {
+  const normalized = ticker.trim().toUpperCase().replace(/\s+/g, "");
+  if (!normalized.endsWith(".HK")) return null;
+  return HKEX_BOARD_LOT_SIZES[normalized] ?? DEFAULT_HKEX_BOARD_LOT_SIZE;
+}
+
+function formatLotsLabel(boardLots: number): string {
+  return `${boardLots.toLocaleString("en-US")} ${boardLots === 1 ? "lot" : "lots"}`;
+}
+
+function formatPositionSizeSummary(plan: ComputedTradePlan): string {
+  if (plan.boardLotSize != null && plan.boardLots != null) {
+    return `${plan.shares.toLocaleString("en-US")} sh (${formatLotsLabel(plan.boardLots)}) · ${plan.allocationPct.toFixed(1)}%`;
+  }
+  return `${plan.shares.toLocaleString("en-US")} shares (${plan.allocationPct.toFixed(1)}%)`;
+}
 
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -234,9 +277,9 @@ export function computeTradePlan(input: {
   riskPct: TradeRiskPct;
   entryAnchor: TradeEntryAnchor;
 }): ComputedTradePlan {
+  const boardLotSize = getHkexBoardLotSize(input.ticker);
   const isHk =
-    input.currencyPrefix === "HK$" ||
-    input.ticker.trim().toUpperCase().endsWith(".HK");
+    input.currencyPrefix === "HK$" || boardLotSize != null;
   const prefix = isHk ? "HK$" : input.currencyPrefix || "$";
 
   const hasSma20 = isPositiveFinite(input.sma20);
@@ -293,9 +336,33 @@ export function computeTradePlan(input: {
     safeAccountSize > 0 && entryPrice > 0
       ? Math.floor(safeAccountSize / entryPrice)
       : 0;
-  const shares = Math.max(0, Math.min(rawShares, maxAffordableShares));
-  const isCapitalCapped =
-    !isEntryInvalid && rawShares > maxAffordableShares && maxAffordableShares > 0;
+
+  let shares: number;
+  let boardLots: number | null;
+  let isCapitalCapped: boolean;
+  let lotCost: number | null;
+  let oneLotRisk: number | null;
+  let isBelowOneLot: boolean;
+
+  if (boardLotSize != null) {
+    const riskLots = Math.floor(rawShares / boardLotSize);
+    const maxAffordableLots = Math.floor(maxAffordableShares / boardLotSize);
+    boardLots = Math.max(0, Math.min(riskLots, maxAffordableLots));
+    shares = boardLots * boardLotSize;
+    isCapitalCapped =
+      !isEntryInvalid && riskLots > maxAffordableLots && maxAffordableLots > 0;
+    lotCost = round2(entryPrice * boardLotSize);
+    oneLotRisk = !isEntryInvalid ? round2(riskPerShare * boardLotSize) : 0;
+    isBelowOneLot = shares === 0 && !isEntryInvalid;
+  } else {
+    boardLots = null;
+    shares = Math.max(0, Math.min(rawShares, maxAffordableShares));
+    isCapitalCapped =
+      !isEntryInvalid && rawShares > maxAffordableShares && maxAffordableShares > 0;
+    lotCost = null;
+    oneLotRisk = null;
+    isBelowOneLot = false;
+  }
 
   const positionCost = round2(shares * entryPrice);
   const allocationPct =
@@ -424,6 +491,11 @@ export function computeTradePlan(input: {
   return {
     isHk,
     currencyPrefix: prefix,
+    boardLotSize,
+    boardLots,
+    lotCost,
+    oneLotRisk,
+    isBelowOneLot,
     accountSize: safeAccountSize,
     riskPct: input.riskPct,
     entryAnchor: effectiveAnchor,
@@ -472,20 +544,36 @@ export function buildBrokerOrderPlanText(
   const lines: string[] = [
     `MARKETPULSE SLEEP-WELL TRADE PLAN — ${symbol}`,
     `Posture: ${consensusSignal} | Verdict: ${plan.verdictLabel} | Account: ${fmtCash(plan.accountSize, p)} | Max Risk: ${riskBudgetStr}`,
-    "------------------------------------------------------------",
   ];
+
+  if (plan.boardLotSize != null && plan.boardLots != null) {
+    lines.push(
+      `HKEX Board Lot: ${plan.boardLotSize} sh/lot (${formatLotsLabel(plan.boardLots)})`,
+    );
+  }
+
+  lines.push("------------------------------------------------------------");
 
   if (plan.isEntryInvalid) {
     lines.push(
       `WARNING: Entry (${fmtPrice(plan.entryPrice, p)}) is at or below stop (${fmtPrice(plan.stopPrice, p)}) — pick a higher anchor or wait for structure.`,
     );
   } else {
+    const entrySizeText =
+      plan.boardLotSize != null && plan.boardLots != null
+        ? `${plan.shares.toLocaleString("en-US")} sh (${formatLotsLabel(plan.boardLots)})`
+        : `${plan.shares.toLocaleString("en-US")} shares`;
     lines.push(
-      `1. LIMIT ENTRY      ${fmtPrice(plan.entryPrice, p)} | ${plan.shares.toLocaleString("en-US")} shares (${plan.allocationPct.toFixed(1)}%, ${fmtCash(plan.positionCost, p)}) | Anchor: ${plan.anchorLabel}`,
+      `1. LIMIT ENTRY      ${fmtPrice(plan.entryPrice, p)} | ${entrySizeText} (${plan.allocationPct.toFixed(1)}%, ${fmtCash(plan.positionCost, p)}) | Anchor: ${plan.anchorLabel}`,
       `2. HARD STOP-LOSS   ${fmtPrice(plan.stopPrice, p)} (-${plan.stopPct.toFixed(1)}%) | 100% exit | Max Loss: -${fmtCash(plan.actualMaxLoss, p)} (-${plan.actualRiskPct.toFixed(1)}%)`,
       `3. TARGET 1 (BASE)  ${fmtPrice(plan.baseTarget, p)} (+${plan.basePct.toFixed(1)}%) | Trim 50% / Move stop to BE | +${fmtCash(plan.rewardBase, p)} (${plan.rrBase.toFixed(1)}:1 R)`,
       `4. TARGET 2 (BULL)  ${fmtPrice(plan.bullExtTarget, p)} (+${plan.bullPct.toFixed(1)}%) | Exit remaining 50% | +${fmtCash(plan.rewardBull, p)} (${plan.rrBull.toFixed(1)}:1 R)`,
     );
+    if (plan.isBelowOneLot && plan.boardLotSize != null && plan.oneLotRisk != null) {
+      lines.push(
+        `NOTE: 1-lot minimum (${plan.boardLotSize} sh) risks ${fmtCash(plan.oneLotRisk, p)} — exceeds ${plan.riskPct}% budget on this account; increase capital or wait for a tighter entry.`,
+      );
+    }
   }
 
   lines.push(
@@ -692,6 +780,16 @@ export function TradeDisciplinePlanner({
           >
             Set-and-forget limit order math &amp; anti-FOMO discipline before you step away.
           </p>
+          {plan.boardLotSize != null && plan.lotCost != null ? (
+            <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
+              <span
+                data-testid="trade-planner-hkex-lot-pill"
+                className="inline-flex max-w-full flex-wrap items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-foreground"
+              >
+                {`HKEX Board Lot · ${plan.boardLotSize.toLocaleString("en-US")} sh/lot · ~${fmtCash(plan.lotCost, plan.currencyPrefix)}/lot`}
+              </span>
+            </div>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -734,8 +832,14 @@ export function TradeDisciplinePlanner({
         >
           <span className="font-semibold text-foreground">
             {plan.isEntryInvalid
-              ? "0 shares · Entry ≤ Stop"
-              : `${plan.shares.toLocaleString("en-US")} shares @ ${fmtPrice(plan.entryPrice, plan.currencyPrefix)} (${plan.anchorLabel})`}
+              ? plan.boardLotSize != null
+                ? "0 sh (0 lots) · Entry ≤ Stop"
+                : "0 shares · Entry ≤ Stop"
+              : plan.boardLotSize != null && plan.boardLots != null
+                ? plan.isBelowOneLot
+                  ? "0 sh (0 lots) · Below 1-lot min"
+                  : `${plan.shares.toLocaleString("en-US")} sh (${formatLotsLabel(plan.boardLots)}) @ ${fmtPrice(plan.entryPrice, plan.currencyPrefix)} (${plan.anchorLabel})`
+                : `${plan.shares.toLocaleString("en-US")} shares @ ${fmtPrice(plan.entryPrice, plan.currencyPrefix)} (${plan.anchorLabel})`}
           </span>
           <span style={{ color: "var(--al-on-surface-muted)" }}>
             Stop {fmtPrice(plan.stopPrice, plan.currencyPrefix)} · Base{" "}
@@ -907,6 +1011,23 @@ export function TradeDisciplinePlanner({
             </div>
           ) : null}
 
+          {/* HKEX 1-Lot Minimum Ticket Guardrail */}
+          {plan.isBelowOneLot && plan.boardLotSize != null && plan.oneLotRisk != null ? (
+            <div
+              role="status"
+              data-testid="trade-planner-hkex-min-lot-warning"
+              className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium leading-5"
+              style={statusPillStyle("caution")}
+            >
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0">
+                {plan.oneLotRisk > plan.maxRiskDollars
+                  ? `1-lot minimum (${plan.boardLotSize.toLocaleString("en-US")} sh) risks ${fmtCash(plan.oneLotRisk, plan.currencyPrefix)} — exceeds ${plan.riskPct}% budget on this account; increase capital or wait for a tighter entry.`
+                  : `1-lot minimum (${plan.boardLotSize.toLocaleString("en-US")} sh, ${fmtCash(plan.lotCost ?? 0, plan.currencyPrefix)}) exceeds available capital on this account — increase capital or wait for a tighter entry.`}
+              </span>
+            </div>
+          ) : null}
+
           {/* 4-Point Anti-FOMO Pre-Trade Guardrail Strip */}
           <div
             data-testid="trade-planner-guardrails"
@@ -994,9 +1115,7 @@ export function TradeDisciplinePlanner({
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 font-mono font-semibold tabular-nums text-foreground">
-                  <span>
-                    {plan.shares.toLocaleString("en-US")} shares ({plan.allocationPct.toFixed(1)}%)
-                  </span>
+                  <span>{formatPositionSizeSummary(plan)}</span>
                   <span>Capital: {fmtCash(plan.positionCost, plan.currencyPrefix)}</span>
                 </div>
                 <div
@@ -1158,7 +1277,7 @@ export function TradeDisciplinePlanner({
                       {fmtPrice(plan.entryPrice, plan.currencyPrefix)}
                     </td>
                     <td className="px-3 py-3 font-mono font-semibold tabular-nums text-foreground">
-                      {plan.shares.toLocaleString("en-US")} shares ({plan.allocationPct.toFixed(1)}%)
+                      {formatPositionSizeSummary(plan)}
                     </td>
                     <td className="px-3 py-3 font-mono font-semibold tabular-nums text-foreground">
                       Capital: {fmtCash(plan.positionCost, plan.currencyPrefix)}
