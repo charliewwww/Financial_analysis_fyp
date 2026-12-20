@@ -728,6 +728,7 @@ export function ListBoard() {
       .then((created) => {
         remember(created.id);
         setConfirmScanAll(false);
+        void queryClient.invalidateQueries({ queryKey: ["runs"] });
       })
       .catch((error: unknown) => {
         setScanError(error instanceof Error ? error.message : "The batch did not start.");

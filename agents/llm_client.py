@@ -325,13 +325,18 @@ def model_call_options(model: str | None, thinking_effort: str | None = None) ->
     """Provider options for one chat completion.
 
     A caller that set an extra body (the backtest turns thinking off) wins.
-    Otherwise DeepSeek thinking stays off, unless this call asks for an effort.
-    ``high`` is the analyst step. Summaries stay off so they stay fast.
+    Local Qwen3 / Qwen3.5 models default to `reasoning_effort="none"` so
+    Ollama never exhausts `max_tokens` on hidden chain-of-thought and returns
+    an empty answer. DeepSeek thinking stays off unless this call asks for an
+    effort (`high` is the analyst step; summaries stay off so they stay fast).
     """
     caller = get_call_extra_body()
     if caller:
         return {"extra_body": caller}
-    if "deepseek" not in (model or "").lower():
+    model_l = (model or "").lower()
+    if "qwen3" in model_l:
+        return {"reasoning_effort": "none"}
+    if "deepseek" not in model_l:
         return {}
     if thinking_effort in ("low", "high", "max"):
         return {

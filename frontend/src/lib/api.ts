@@ -29,6 +29,7 @@ import type {
 } from "@/types/api";
 
 import { readLlmCreds, withLlmCreds } from "@/lib/llm-creds";
+import { emitRunProgressFailed, emitRunProgressStart } from "@/lib/run-dock-events";
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const V1 = `${BASE}/api/v1`;
@@ -371,32 +372,60 @@ export interface ListRunsParams {
 }
 
 export function triggerRun(body: RunRequest): Promise<RunStartResponse> {
-  return apiFetch("/pipeline/runs", {
+  const token = emitRunProgressStart({
+    tickers: body.ticker ? [body.ticker] : [],
+    analystCount: 1,
+  });
+  return apiFetch<RunStartResponse>("/pipeline/runs", {
     method: "POST",
     body: JSON.stringify(withLlmCreds(body)),
+  }).catch((err) => {
+    emitRunProgressFailed(token);
+    throw err;
   });
 }
 
 export function triggerBoardRun(body: RunFanoutRequest): Promise<RunFanoutResponse> {
-  return apiFetch("/pipeline/runs/fanout", {
+  const token = emitRunProgressStart({
+    tickers: body.ticker ? [body.ticker] : [],
+    analystCount: body.agent_ids?.length || 4,
+  });
+  return apiFetch<RunFanoutResponse>("/pipeline/runs/fanout", {
     method: "POST",
     body: JSON.stringify(withLlmCreds(body)),
+  }).catch((err) => {
+    emitRunProgressFailed(token);
+    throw err;
   });
 }
 
 export function triggerSectorBoardRun(body: RunSectorFanoutRequest): Promise<RunFanoutResponse[]> {
-  return apiFetch("/pipeline/runs/sector-fanout", {
+  const token = emitRunProgressStart({
+    tickers: body.sector_id ? [body.sector_id] : [],
+    analystCount: body.agent_ids?.length || 4,
+  });
+  return apiFetch<RunFanoutResponse[]>("/pipeline/runs/sector-fanout", {
     method: "POST",
     body: JSON.stringify(withLlmCreds(body)),
+  }).catch((err) => {
+    emitRunProgressFailed(token);
+    throw err;
   });
 }
 
 export function triggerSectorSynthesis(
   body: RunSectorSynthesisRequest
 ): Promise<RunSynthesisResponse> {
-  return apiFetch("/pipeline/runs/sector-synthesis", {
+  const token = emitRunProgressStart({
+    tickers: body.sector_id ? [body.sector_id] : [],
+    analystCount: 1,
+  });
+  return apiFetch<RunSynthesisResponse>("/pipeline/runs/sector-synthesis", {
     method: "POST",
     body: JSON.stringify(withLlmCreds(body)),
+  }).catch((err) => {
+    emitRunProgressFailed(token);
+    throw err;
   });
 }
 
@@ -948,9 +977,16 @@ export function createBatch(body: {
   skip_if_recent_hours?: number;
   cost_per_run?: number | null;
 }): Promise<PipelineBatchView> {
-  return apiFetch("/pipeline/batches", {
+  const token = emitRunProgressStart({
+    tickers: body.tickers ?? [],
+    analystCount: body.agent_ids?.length || 4,
+  });
+  return apiFetch<PipelineBatchView>("/pipeline/batches", {
     method: "POST",
     body: JSON.stringify(withLlmCreds(body)),
+  }).catch((err) => {
+    emitRunProgressFailed(token);
+    throw err;
   });
 }
 
@@ -963,9 +999,16 @@ export function cancelBatch(id: string): Promise<PipelineBatchView> {
 }
 
 export function retryBatch(id: string): Promise<PipelineBatchView> {
-  return apiFetch(`/pipeline/batches/${id}/retry`, {
+  const token = emitRunProgressStart({
+    tickers: ["BATCH"],
+    analystCount: 1,
+  });
+  return apiFetch<PipelineBatchView>(`/pipeline/batches/${id}/retry`, {
     method: "POST",
     body: JSON.stringify(withLlmCreds({})),
+  }).catch((err) => {
+    emitRunProgressFailed(token);
+    throw err;
   });
 }
 

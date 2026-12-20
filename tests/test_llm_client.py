@@ -241,3 +241,16 @@ def test_disable_deepseek_kill_switch_blocks_calls(monkeypatch):
             call_llm("hello")
         with pytest.raises(RuntimeError, match="DISABLE_DEEPSEEK"):
             llm_client.call_llm_with_metadata("hello")
+
+
+@patch("agents.llm_client._get_client")
+def test_qwen3_local_ollama_disables_hidden_thinking_burn(mock_get_client):
+    """Qwen3/Qwen3.5 models pass reasoning_effort='none' so Ollama returns fast non-empty answers."""
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.return_value = _mock_chat_response("Thesis ready")
+    mock_get_client.return_value = mock_client
+
+    result = call_llm("prompt", "system", model="qwen3.5:9b")
+    assert result == "Thesis ready"
+    kwargs = mock_client.chat.completions.create.call_args.kwargs
+    assert kwargs["reasoning_effort"] == "none"

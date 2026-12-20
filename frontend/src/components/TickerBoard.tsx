@@ -2662,7 +2662,10 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
         tickers: cleaned,
         agent_ids: agentIds,
         skip_if_recent_hours: 0,
-      }).then((created) => remember(created.id));
+      }).then((created) => {
+        remember(created.id);
+        void queryClient.invalidateQueries({ queryKey: ["runs"] });
+      });
       return;
     }
     overnight.start({

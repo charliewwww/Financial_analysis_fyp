@@ -21,11 +21,11 @@ MIN_PER_TICKER = 5
 logger = logging.getLogger(__name__)
 
 # Timeout per feed in seconds — if a feed doesn't respond in this time, skip it
-FEED_TIMEOUT = 8
+FEED_TIMEOUT = 5
 
 
 # ── Feed definitions ──────────────────────────────────────────────
-# Prioritized by reliability. Dead/flaky feeds removed.
+# Prioritized by reliability. Dead/flaky feeds (404 Yahoo rssindex & slow Nasdaq) removed.
 RSS_FEEDS = [
     {
         "name": "CNBC Top News",
@@ -36,24 +36,12 @@ RSS_FEEDS = [
         "url": "https://www.cnbc.com/id/10001147/device/rss/rss.html",
     },
     {
-        "name": "Yahoo Finance",
-        "url": "https://finance.yahoo.com/news/rssindex",
-    },
-    {
         "name": "MarketWatch",
         "url": "https://feeds.marketwatch.com/marketwatch/topstories/",
     },
     {
         "name": "Seeking Alpha",
         "url": "https://seekingalpha.com/market_currents.xml",
-    },
-    {
-        "name": "Nasdaq Markets",
-        "url": "https://www.nasdaq.com/feed/rssoutbound?category=Markets",
-    },
-    {
-        "name": "Nasdaq Earnings",
-        "url": "https://www.nasdaq.com/feed/rssoutbound?category=Earnings",
     },
     {
         "name": "Investing.com",
@@ -83,19 +71,26 @@ def fetch_news_for_sector(sector: dict) -> list[dict]:
 
     all_articles = []
 
-    # ── Pass 1: General RSS feeds ─────────────────────────────────
-    for feed_info in RSS_FEEDS:
+    # ── Pass 1: General RSS feeds (fetched concurrently for fast turnaround) ──
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _fetch_one(feed_info: dict) -> list[dict]:
+        found: list[dict] = []
         try:
             feed = _fetch_feed_with_timeout(feed_info["url"], feed_info["name"])
             if not feed:
-                continue
+                return found
             for entry in feed.entries[:MAX_ARTICLES_PER_FEED]:
                 article = _parse_entry(entry, feed_info["name"])
                 if article and _is_relevant(article, keywords, tickers):
-                    all_articles.append(article)
+                    found.append(article)
         except Exception as e:
-            # Don't crash if one feed is down — just skip it
-            logger.warning("Failed to fetch %s: %s", feed_info['name'], e)
+            logger.warning("Failed to fetch %s: %s", feed_info["name"], e)
+        return found
+
+    with ThreadPoolExecutor(max_workers=min(5, max(1, len(RSS_FEEDS)))) as pool:
+        for batch_articles in pool.map(_fetch_one, RSS_FEEDS):
+            all_articles.extend(batch_articles)
 
     # ── Pass 2: Per-ticker Google News (ALWAYS runs for every ticker)
     # This ensures every stock has its own fetched news, even niche ones
@@ -232,8 +227,8 @@ def _fetch_feed_with_timeout(url: str, name: str):
         response = resilient_get(
             url,
             timeout=FEED_TIMEOUT,
-            max_retries=2,
-            backoff_base=1.0,
+            max_retries=1,
+            backoff_base=0.5,
             headers={"User-Agent": "SupplyChainAlpha/1.0 (Financial Analysis Tool)"},
             label=name,
         )
