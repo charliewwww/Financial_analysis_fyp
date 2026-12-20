@@ -86,6 +86,22 @@ export interface TradeGuardrailCheck {
   detail: string;
 }
 
+export interface ProfitLadderRung {
+  multiple: 1 | 2 | 3;
+  label: string;
+  role: string;
+  targetPrice: number;
+  profitAmount: number;
+  returnPct: number;
+}
+
+export interface ProfitLadderInput {
+  entry: number;
+  stop: number;
+  shares: number;
+  direction: "LONG" | "SHORT";
+}
+
 export interface ComputedTradePlan {
   isHk: boolean;
   currencyPrefix: string;
@@ -1115,6 +1131,59 @@ export function buildBrokerOrderPlanText(
   return lines.join("\n");
 }
 
+const PROFIT_LADDER_MULTIPLES: readonly (1 | 2 | 3)[] = [1, 2, 3];
+
+const PROFIT_LADDER_ROLES: Readonly<Record<1 | 2 | 3, string>> = {
+  1: "Move stop to BE",
+  2: "Core trim",
+  3: "Runner",
+};
+
+export function computeProfitLadder(
+  input: ProfitLadderInput,
+): ProfitLadderRung[] {
+  const { entry, stop, shares, direction } = input;
+  if (
+    !isPositiveFinite(entry) ||
+    !isPositiveFinite(stop) ||
+    !isPositiveFinite(shares)
+  ) {
+    return [];
+  }
+
+  if (direction === "LONG" && !(stop < entry)) return [];
+  if (direction === "SHORT" && !(stop > entry)) return [];
+
+  const riskPerShare = Math.abs(entry - stop);
+  if (!Number.isFinite(riskPerShare) || !(riskPerShare > 0)) {
+    return [];
+  }
+
+  const rungs: ProfitLadderRung[] = [];
+  for (const multiple of PROFIT_LADDER_MULTIPLES) {
+    const rawTarget =
+      direction === "SHORT"
+        ? entry - multiple * riskPerShare
+        : entry + multiple * riskPerShare;
+    const targetPrice = round2(rawTarget);
+    if (!(rawTarget > 0) || !(targetPrice > 0)) continue;
+
+    const profitAmount = round2(multiple * riskPerShare * shares);
+    const returnPct = (Math.abs(targetPrice - entry) / entry) * 100;
+
+    rungs.push({
+      multiple,
+      label: `${multiple}R`,
+      role: PROFIT_LADDER_ROLES[multiple],
+      targetPrice,
+      profitAmount,
+      returnPct,
+    });
+  }
+
+  return rungs;
+}
+
 export interface SingleTradeTicketInput {
   ticker: string;
   consensusSignal: TradeConsensusSignal;
@@ -1122,6 +1191,7 @@ export interface SingleTradeTicketInput {
   plan: ComputedTradePlan;
   flightCheck: PreTradeFlightCheckResult;
   fxRate?: number | null;
+  profitLadder?: readonly ProfitLadderRung[];
 }
 
 function formatStanceTitle(signal: TradeConsensusSignal): string {
@@ -1175,11 +1245,24 @@ export function buildSingleTradeTicketMarkdown(
     `| Entry Price | ${entryText} |`,
     `| Hard Stop | ${stopText} |`,
     `| Target 1 | ${target1Text} |`,
+  ];
+
+  if (input.profitLadder && input.profitLadder.length > 0) {
+    const ladderSummary = input.profitLadder
+      .map(
+        (rung) =>
+          `${rung.label}: ${p}${rung.targetPrice.toFixed(2)} (+${p}${Math.round(rung.profitAmount).toLocaleString("en-US")})`,
+      )
+      .join(" · ");
+    lines.push(`| Scale-Out Ladder | ${ladderSummary} |`);
+  }
+
+  lines.push(
     `| Position Size | ${sizeText} |`,
     `| Position Notional | ${notionalText} |`,
     `| Max Risk | ${riskText} |`,
     `| Pre-Trade Flight Check | ${flightSummary} |`,
-  ];
+  );
 
   const fxRate = input.fxRate ?? null;
   const fxEquivText = formatPlannerFxEquiv(plan, fxRate);
@@ -1709,6 +1792,16 @@ export function TradeDisciplinePlanner({
     });
   }, [plan, upcomingDaysToEarnings, regimeData?.regime, regimeVix]);
 
+  const ladderRungs = useMemo<ProfitLadderRung[]>(() => {
+    if (!plan || plan.isEntryInvalid || plan.shares <= 0) return [];
+    return computeProfitLadder({
+      entry: plan.entryPrice,
+      stop: plan.stopPrice,
+      shares: plan.shares,
+      direction: "LONG",
+    });
+  }, [plan]);
+
   if (!plan || !flightCheck) return null;
 
   const fxEquivCaption = formatPlannerFxEquiv(plan, fxRate);
@@ -1799,6 +1892,7 @@ export function TradeDisciplinePlanner({
       plan,
       flightCheck,
       fxRate,
+      profitLadder: ladderRungs,
     });
     const ok = await copyTextToClipboard(text);
     if (!ok) return;
@@ -2634,6 +2728,51 @@ export function TradeDisciplinePlanner({
               </div>
             ) : null}
           </div>
+
+          {/* Scale-Out Profit Ladder (1R / 2R / 3R) */}
+          {!plan.isEntryInvalid && plan.shares > 0 && ladderRungs.length > 0 ? (
+            <div
+              data-testid="planner-r-ladder"
+              aria-label="Scale-out profit ladder"
+              className="min-w-0 max-w-full space-y-2"
+            >
+              <div className="al-eyebrow">
+                Scale-out profit ladder (partial trims)
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 min-w-0 max-w-full">
+                {ladderRungs.map((rung) => (
+                  <div
+                    key={rung.multiple}
+                    data-testid={`planner-r-ladder-${rung.multiple}r`}
+                    className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2"
+                  >
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      <span className="shrink-0 font-mono text-xs font-bold text-[var(--al-gold)]">
+                        {rung.label}
+                      </span>
+                      <span
+                        className="truncate text-[11px] font-medium"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {rung.role}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 font-mono text-xs tabular-nums">
+                      <span className="font-bold text-foreground">
+                        {`${plan.currencyPrefix}${rung.targetPrice.toFixed(2)}`}
+                      </span>
+                      <span
+                        className="shrink-0 font-bold"
+                        style={{ color: "var(--al-green-fg)" }}
+                      >
+                        {`+${plan.currencyPrefix}${Math.round(rung.profitAmount).toLocaleString("en-US")}`}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
 
           {/* 4-Point Pre-Trade Flight Check Strip */}
           <div

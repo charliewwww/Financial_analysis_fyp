@@ -999,7 +999,7 @@ export function TradeJournalPanel() {
             {stats.total}
           </div>
           <div
-            className="mt-0.5 truncate text-[11px] tabular-nums"
+            className="mt-0.5 text-[11px] leading-snug tabular-nums"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             {stats.openCount} active · {stats.closedCount} closed
@@ -1017,11 +1017,16 @@ export function TradeJournalPanel() {
               : "—"}
           </div>
           <div
-            className="mt-0.5 truncate text-[11px] tabular-nums"
+            title={
+              stats.avgRiskPct != null
+                ? `Average ${fmtRiskPct(stats.avgRiskPct)}% account risk per trade`
+                : "Hard-stop check"
+            }
+            className="mt-0.5 text-[11px] leading-snug tabular-nums"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             {stats.avgRiskPct != null
-              ? `Avg ${fmtRiskPct(stats.avgRiskPct)}% risk / trade`
+              ? `Avg ${fmtRiskPct(stats.avgRiskPct)}% risk/trade`
               : "Hard-stop check"}
           </div>
         </div>
@@ -1035,10 +1040,11 @@ export function TradeJournalPanel() {
             {stats.avgPlannedRr != null ? `${stats.avgPlannedRr.toFixed(1)}:1` : "—"}
           </div>
           <div
-            className="mt-0.5 truncate text-[11px]"
+            title="Base target reward-to-risk asymmetry"
+            className="mt-0.5 text-[11px] leading-snug"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            Base target asymmetry
+            Target asymmetry
           </div>
         </div>
 
@@ -1061,12 +1067,12 @@ export function TradeJournalPanel() {
             {stats.winRatePct != null ? `${fmtPct(stats.winRatePct)}%` : "—"}
           </div>
           <div
-            className="mt-0.5 truncate text-[11px] tabular-nums"
+            className="mt-0.5 text-[11px] leading-snug tabular-nums"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             {stats.closedCount > 0
               ? `${counts.hitTarget}/${stats.closedCount} hit target`
-              : "Mark closed outcomes"}
+              : "Mark closed trades"}
           </div>
           {stats.expectancyR != null && stats.totalRealizedR != null ? (
             <div

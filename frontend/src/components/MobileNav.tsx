@@ -4,7 +4,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bell, Menu, X } from "lucide-react";
+import { Bell, Copy, Menu, X } from "lucide-react";
 
 import {
   HUB_NAV_LINKS,
@@ -12,6 +12,7 @@ import {
   alertKindColor,
   alertKindLabel,
   alertStatusMeta,
+  buildLevelAlertsChecklistMarkdown,
   formatAlertPrice,
   formatAlertSubtitle,
   isHubActive,
@@ -24,6 +25,34 @@ import {
   removeLevelAlert,
   useLevelAlerts,
 } from "@/lib/level-alerts-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
+
+function copyWithFocusedTextareaFallback(text: string): boolean {
+  if (typeof document === "undefined" || !text) return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return typeof document.execCommand === "function"
+      ? document.execCommand("copy")
+      : false;
+  } catch {
+    return false;
+  } finally {
+    if (textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+}
 
 /**
  * MobileNav — hamburger button + slide-in drawer for narrow viewports.
@@ -35,7 +64,21 @@ export function MobileNav() {
   const [spotByTicker, setSpotByTicker] = React.useState<ReadonlyMap<string, number>>(
     () => new Map(),
   );
+  const [alertsCopied, setAlertsCopied] = React.useState(false);
+  const copyAlertsTimerRef = React.useRef<number | null>(null);
+  const mountedRef = React.useRef(true);
   const open = openedPath === pathname;
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyAlertsTimerRef.current != null) {
+        window.clearTimeout(copyAlertsTimerRef.current);
+        copyAlertsTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const alerts = useLevelAlerts();
   const evaluatedAlerts = React.useMemo(
@@ -53,6 +96,35 @@ export function MobileNav() {
   }, [alerts]);
   const badgeCountLabel =
     evaluatedAlerts.totalCount > 9 ? "9+" : String(evaluatedAlerts.totalCount);
+
+  const handleCopyAlerts = React.useCallback(async () => {
+    if (alerts.length === 0) return;
+    const markdown = buildLevelAlertsChecklistMarkdown(evaluatedAlerts);
+    if (!markdown) return;
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      copyWithFocusedTextareaFallback(markdown);
+    }
+
+    if (!mountedRef.current) return;
+    setAlertsCopied(true);
+    if (copyAlertsTimerRef.current != null) {
+      window.clearTimeout(copyAlertsTimerRef.current);
+    }
+    copyAlertsTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setAlertsCopied(false);
+      }
+      copyAlertsTimerRef.current = null;
+    }, 2000);
+  }, [alerts.length, evaluatedAlerts]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -153,8 +225,8 @@ export function MobileNav() {
             />
             <nav
               id="mobile-nav-drawer"
-              className="absolute inset-y-0 right-0 flex h-dvh w-[min(19.5rem,86vw)] flex-col gap-1.5 overflow-x-hidden overflow-y-auto border-l border-border p-4 shadow-2xl"
-              style={{ background: "var(--background)" }}
+              className="absolute inset-y-0 right-0 flex h-dvh w-[min(19.5rem,86vw)] flex-col gap-1.5 overflow-x-hidden overflow-y-auto border-l border-slate-200 bg-white p-4 text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e]"
+              style={{ opacity: 1, isolation: "isolate" }}
             >
               <div className="mb-2 flex items-center justify-between">
                 <span className="font-heading font-extrabold tracking-tight text-base">
@@ -209,7 +281,7 @@ export function MobileNav() {
                   className="mt-3 min-w-0 border-t pt-3"
                   style={{ borderColor: "var(--al-outline)" }}
                 >
-                  <div className="flex items-center justify-between gap-2 px-1 pb-2">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1 pb-2">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <Bell
                         className="size-3.5 shrink-0"
@@ -228,23 +300,55 @@ export function MobileNav() {
                         {badgeCountLabel}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      data-testid="mobile-nav-alerts-clear-all"
-                      onClick={() => clearAllLevelAlerts()}
-                      className="shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/60 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                    >
-                      Clear all
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="mobile-nav-alerts-copy-btn"
+                        aria-label="Copy armed price level alerts"
+                        title="Copy broker-ready Markdown checklist of armed alerts"
+                        onClick={() => void handleCopyAlerts()}
+                        className="al-chip-btn shrink-0 whitespace-nowrap bg-slate-50 px-2 py-0.5 text-[11px] text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b]"
+                        style={
+                          alertsCopied
+                            ? {
+                                backgroundColor: "var(--al-green-bg)",
+                                color: "var(--al-green-fg)",
+                                borderColor:
+                                  "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                              }
+                            : undefined
+                        }
+                      >
+                        {alertsCopied ? (
+                          <span>✓ Copied</span>
+                        ) : (
+                          <>
+                            <Copy className="size-3 shrink-0" aria-hidden />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="mobile-nav-alerts-clear-all"
+                        onClick={() => {
+                          clearAllLevelAlerts();
+                          setAlertsCopied(false);
+                          if (copyAlertsTimerRef.current != null) {
+                            window.clearTimeout(copyAlertsTimerRef.current);
+                            copyAlertsTimerRef.current = null;
+                          }
+                        }}
+                        className="shrink-0 cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-800"
+                      >
+                        Clear all
+                      </button>
+                    </div>
                   </div>
 
                   <ul
                     aria-label="Armed price level alerts"
-                    className="max-h-56 divide-y overflow-y-auto rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]"
-                    style={{
-                      borderColor: "var(--al-outline)",
-                      backgroundColor: "var(--al-surface-elevated)",
-                    }}
+                    className="max-h-56 divide-y divide-slate-200 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 dark:divide-slate-700 dark:border-slate-700 dark:bg-[#1e293b]"
                   >
                     {evaluatedAlerts.items.map((alert) => {
                       const statusMeta = alertStatusMeta(alert);

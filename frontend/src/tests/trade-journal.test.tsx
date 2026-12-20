@@ -1135,11 +1135,36 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
 
     render(<TradeJournalPanel />);
 
-    // Initial KPIs
-    expect(screen.getByTestId("journal-kpi-total")).toHaveTextContent("2");
-    expect(screen.getByTestId("journal-kpi-stop-pct")).toHaveTextContent("100%");
-    expect(screen.getByTestId("journal-kpi-avg-rr")).toHaveTextContent("2.5:1");
-    expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent("—");
+    // Initial KPIs & mobile-safe non-truncating subtitles
+    const totalTile = screen.getByTestId("journal-kpi-total");
+    const stopTile = screen.getByTestId("journal-kpi-stop-pct");
+    const avgRrTile = screen.getByTestId("journal-kpi-avg-rr");
+    const winRateTile = screen.getByTestId("journal-kpi-win-rate");
+
+    expect(totalTile).toHaveTextContent("2");
+    expect(stopTile).toHaveTextContent("100%");
+    expect(avgRrTile).toHaveTextContent("2.5:1");
+    expect(winRateTile).toHaveTextContent("—");
+
+    const avgRrSubtitle = within(avgRrTile).getByText("Target asymmetry");
+    expect(avgRrSubtitle).toHaveAttribute(
+      "title",
+      "Base target reward-to-risk asymmetry",
+    );
+    expect(avgRrSubtitle.className).not.toContain("truncate");
+    expect(avgRrSubtitle.className).toContain("leading-snug");
+
+    const totalSubtitle = within(totalTile).getByText("1 active · 0 closed");
+    expect(totalSubtitle.className).not.toContain("truncate");
+    expect(totalSubtitle.className).toContain("leading-snug");
+
+    const stopSubtitle = within(stopTile).getByText("Avg 1.0% risk/trade");
+    expect(stopSubtitle.className).not.toContain("truncate");
+    expect(stopSubtitle.className).toContain("leading-snug");
+
+    const winRateSubtitle = within(winRateTile).getByText("Mark closed trades");
+    expect(winRateSubtitle.className).not.toContain("truncate");
+    expect(winRateSubtitle.className).toContain("leading-snug");
 
     // Ticker links route directly to #trade-discipline-planner
     const desktopTable = screen.getByTestId("journal-desktop-table");

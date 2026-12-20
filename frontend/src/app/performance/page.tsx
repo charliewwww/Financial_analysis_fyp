@@ -11,6 +11,7 @@ import {
 import {
   Check,
   ChevronDown,
+  Copy,
   Download,
   Eye,
   Filter,
@@ -51,6 +52,7 @@ import {
   type HouseVerdictOutcomeContext,
 } from "@/components/HouseVerdictInspectDrawer";
 import { Skeleton } from "@/components/ui/skeleton";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 
 type PerformanceReportWithHorizon = PerformanceReport & {
   by_horizon?: PerformanceBreakdown[];
@@ -1267,18 +1269,215 @@ function buildPerformanceAuditCsv(
   return [header, ...rows].join("\n");
 }
 
+function escapeMarkdownCell(value: string): string {
+  return value.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+interface TrackRecordMarkdownInput {
+  data: PerformanceReportWithHorizon;
+  market: MarketId;
+  horizon: string;
+  source: string;
+  analyst: string;
+  selectedTicker: string | null;
+  dateFrom: string;
+  dateTo: string;
+  visibleCalls: PerformanceCall[];
+  tickerAttributionRows: TickerAttributionRow[];
+  now?: Date;
+}
+
+function buildTrackRecordMarkdown({
+  data,
+  market,
+  horizon,
+  source,
+  analyst,
+  selectedTicker,
+  dateFrom,
+  dateTo,
+  visibleCalls,
+  tickerAttributionRows,
+  now = new Date(),
+}: TrackRecordMarkdownInput): string {
+  const snapshotDate = now.toISOString().slice(0, 10);
+  const scopeLabel = market === "hk" ? "HKEX" : "US";
+  const benchmarkSymbol = market === "hk" ? "^HSI" : "SPY";
+  const horizonLabel =
+    horizon === "all" ? "All horizons" : horizonChipLabel(horizon);
+  const deskLabel =
+    source === "house" ? "House" : source === "analyst" ? "Analyst" : "All";
+  const trimmedAnalyst = analyst.trim();
+  const normalizedTicker = selectedTicker
+    ? selectedTicker.trim().toUpperCase()
+    : null;
+
+  const scopedAttribution = normalizedTicker
+    ? aggregateTickerAttribution(visibleCalls)
+    : tickerAttributionRows;
+  const topScoredTickers = scopedAttribution
+    .filter((row) => row.scored > 0)
+    .slice(0, 8);
+
+  let scoredCallsDisplay: string;
+  let hitRateDisplay: string;
+  let avgReturnDisplay: string;
+  let avgExcessDisplay: string;
+  let pendingTotalDisplay: string;
+
+  if (normalizedTicker) {
+    const tickerRow = scopedAttribution[0] ?? null;
+    const scoredCount = tickerRow?.scored ?? 0;
+    const pendingCount = tickerRow?.pending ?? 0;
+    const totalCount = visibleCalls.length;
+    scoredCallsDisplay = String(scoredCount);
+    hitRateDisplay =
+      tickerRow?.hitRate != null
+        ? `${pct(tickerRow.hitRate)} (${tickerRow.correct}/${tickerRow.scored})`
+        : "—";
+    avgReturnDisplay = points(tickerRow?.avgReturnPct);
+    avgExcessDisplay =
+      tickerRow?.avgExcessPct != null
+        ? `${points(tickerRow.avgExcessPct)} (vs ${tickerRow.benchmark})`
+        : "—";
+    pendingTotalDisplay = `${pendingCount} pending / ${totalCount} total`;
+  } else {
+    const scoredCount = data.counts.scored ?? 0;
+    const pendingCount = data.counts.pending ?? 0;
+    const totalCount = data.counts.calls ?? visibleCalls.length;
+    const effectiveHitRate = data.directional_hit_rate ?? data.hit_rate;
+    const hitFraction =
+      data.directional_hit_rate != null &&
+      data.counts.directional_scored != null &&
+      data.counts.directional_scored > 0
+        ? ` (${data.counts.directional_correct ?? 0}/${data.counts.directional_scored})`
+        : scoredCount > 0
+          ? ` (${data.counts.correct}/${scoredCount})`
+          : "";
+
+    scoredCallsDisplay = String(scoredCount);
+    hitRateDisplay =
+      effectiveHitRate != null ? `${pct(effectiveHitRate)}${hitFraction}` : "—";
+    avgReturnDisplay = points(data.avg_followed_return_pct);
+    avgExcessDisplay =
+      data.avg_excess_followed_pct != null
+        ? `${points(data.avg_excess_followed_pct)} (vs ${benchmarkSymbol})`
+        : "—";
+    pendingTotalDisplay = `${pendingCount} pending / ${totalCount} total`;
+  }
+
+  const filterMeta: string[] = [
+    `**Desk:** ${deskLabel}`,
+    `**Benchmark:** ${
+      data.baselines.benchmark_avg_pct != null
+        ? `${benchmarkSymbol} (${points(data.baselines.benchmark_avg_pct)})`
+        : benchmarkSymbol
+    }`,
+  ];
+  if (trimmedAnalyst) {
+    filterMeta.push(`**Analyst:** ${escapeMarkdownCell(trimmedAnalyst)}`);
+  }
+  if (normalizedTicker) {
+    filterMeta.push(`**Ticker:** ${escapeMarkdownCell(normalizedTicker)}`);
+  }
+  if (dateFrom || dateTo) {
+    filterMeta.push(
+      `**Window:** ${dateFrom || "Start"} → ${dateTo || "Present"}`,
+    );
+  }
+
+  const lines: string[] = [
+    `# MarketPulse Verified Track Record (${scopeLabel} · ${horizonLabel} · ${snapshotDate})`,
+    "",
+    filterMeta.join(" · "),
+    "",
+    "| Metric | Value |",
+    "| --- | --- |",
+    `| Scored Calls | ${scoredCallsDisplay} |`,
+    `| Directional Hit Rate | ${hitRateDisplay} |`,
+    `| Avg Return | ${avgReturnDisplay} |`,
+    `| Avg Excess vs Benchmark | ${avgExcessDisplay} |`,
+    `| Pending / Total | ${pendingTotalDisplay} |`,
+  ];
+
+  if (topScoredTickers.length > 0) {
+    lines.push(
+      "",
+      "## Top Covered Tickers Attribution",
+      "",
+      "| Ticker | Scored | Hit Rate | Avg Return | vs Benchmark |",
+      "| --- | --- | --- | --- | --- |",
+    );
+    for (const row of topScoredTickers) {
+      const tickerCell = escapeMarkdownCell(row.ticker);
+      const hitRateCell =
+        row.hitRate != null
+          ? `${pct(row.hitRate)} (${row.correct}/${row.scored})`
+          : "—";
+      const avgRetCell = points(row.avgReturnPct);
+      const excessCell =
+        row.avgExcessPct != null
+          ? `${points(row.avgExcessPct)} (${row.benchmark})`
+          : "—";
+      lines.push(
+        `| ${tickerCell} | ${row.scored} | ${hitRateCell} | ${avgRetCell} | ${excessCell} |`,
+      );
+    }
+  }
+
+  lines.push(
+    "",
+    "> Generated by MarketPulse · Zero-lookahead out-of-sample Track Record · Not financial advice.",
+  );
+
+  return lines.join("\n");
+}
+
+function copyWithFocusedTextareaFallback(text: string): boolean {
+  if (typeof document === "undefined" || !text) return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return typeof document.execCommand === "function"
+      ? document.execCommand("copy")
+      : false;
+  } catch {
+    return false;
+  } finally {
+    if (textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+}
+
 function ZeroLookaheadBenchmarkProof({
   onExportAudit,
   auditExported,
   onExportCsv,
   csvExported,
   onPrintReport,
+  onCopyRecord,
+  recordCopied,
+  copyDisabled,
 }: {
   onExportAudit: () => void;
   auditExported: boolean;
   onExportCsv: () => void;
   csvExported: boolean;
   onPrintReport: () => void;
+  onCopyRecord: () => void;
+  recordCopied: boolean;
+  copyDisabled: boolean;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
 
@@ -1391,6 +1590,33 @@ function ZeroLookaheadBenchmarkProof({
             <Printer className="size-3 shrink-0" aria-hidden="true" />
             <span>Print / PDF</span>
           </button>
+          <button
+            type="button"
+            data-testid="performance-copy-record-btn"
+            onClick={onCopyRecord}
+            disabled={copyDisabled}
+            title="Copy structured Markdown Track Record summary"
+            className="al-chip-btn al-print-hide shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-not-allowed disabled:opacity-50 print:hidden"
+            style={
+              recordCopied
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                  }
+                : undefined
+            }
+          >
+            {recordCopied ? (
+              <span>✓ Copied record</span>
+            ) : (
+              <>
+                <Copy className="size-3 shrink-0" aria-hidden="true" />
+                <span>Copy Track Record</span>
+              </>
+            )}
+          </button>
           <Link
             href="/plans"
             data-testid="benchmark-proof-plans-link"
@@ -1492,9 +1718,13 @@ export default function PerformancePage() {
   const auditExportTimerRef = useRef<number | null>(null);
   const [csvExported, setCsvExported] = useState(false);
   const csvExportTimerRef = useRef<number | null>(null);
+  const [recordCopied, setRecordCopied] = useState(false);
+  const copyRecordTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
     let cancelled = false;
+    isMountedRef.current = true;
 
     const syncFromUrl = () => {
       if (cancelled) return;
@@ -1509,12 +1739,17 @@ export default function PerformancePage() {
 
     return () => {
       cancelled = true;
+      isMountedRef.current = false;
       window.removeEventListener("popstate", syncFromUrl);
       if (auditExportTimerRef.current !== null) {
         window.clearTimeout(auditExportTimerRef.current);
       }
       if (csvExportTimerRef.current !== null) {
         window.clearTimeout(csvExportTimerRef.current);
+      }
+      if (copyRecordTimerRef.current !== null) {
+        window.clearTimeout(copyRecordTimerRef.current);
+        copyRecordTimerRef.current = null;
       }
     };
   }, []);
@@ -1672,6 +1907,45 @@ export default function PerformancePage() {
     if (typeof window !== "undefined" && typeof window.print === "function") {
       window.print();
     }
+  };
+
+  const handleCopyTrackRecord = async () => {
+    if (report.isLoading || !report.data) return;
+    const markdown = buildTrackRecordMarkdown({
+      data,
+      market,
+      horizon,
+      source,
+      analyst: trimmedAgent,
+      selectedTicker,
+      dateFrom,
+      dateTo,
+      visibleCalls,
+      tickerAttributionRows,
+    });
+    if (!markdown) return;
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      copyWithFocusedTextareaFallback(markdown);
+    }
+
+    if (!isMountedRef.current) return;
+    setRecordCopied(true);
+    if (copyRecordTimerRef.current !== null) {
+      window.clearTimeout(copyRecordTimerRef.current);
+    }
+    copyRecordTimerRef.current = window.setTimeout(() => {
+      if (!isMountedRef.current) return;
+      setRecordCopied(false);
+      copyRecordTimerRef.current = null;
+    }, 2000);
   };
 
   const snapshotDate = new Date().toISOString().slice(0, 10);
@@ -1887,6 +2161,9 @@ export default function PerformancePage() {
         onExportCsv={handleExportAuditCsv}
         csvExported={csvExported}
         onPrintReport={handlePrintReport}
+        onCopyRecord={() => void handleCopyTrackRecord()}
+        recordCopied={recordCopied}
+        copyDisabled={report.isLoading || !report.data}
       />
 
       <section

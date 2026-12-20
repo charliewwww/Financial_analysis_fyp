@@ -35,6 +35,7 @@ import {
   clearPlannerCatalystCache,
   clearPlannerRegimeCache,
   clearTradePlannerFxCache,
+  computeProfitLadder,
   computeTradePlan,
   evaluatePreTradeFlightCheck,
   getHkexBoardLotSize,
@@ -1409,6 +1410,331 @@ describe("TradeDisciplinePlanner", () => {
       vi.advanceTimersByTime(150);
     });
     expect(copyTicketBtn).toHaveTextContent("Copy Ticket");
+  });
+
+  it("computes 1R / 2R / 3R scale-out profit ladder via computeProfitLadder for LONG (NVDA), SHORT (clamping targetPrice <= 0), HKEX board lots (0700.HK), and invalid/zero inputs", () => {
+    // 1. LONG NVDA: entry $200, stop $190 ($10 risk/sh), 25 shares
+    const nvdaLong = computeProfitLadder({
+      entry: 200,
+      stop: 190,
+      shares: 25,
+      direction: "LONG",
+    });
+    expect(nvdaLong).toEqual([
+      {
+        multiple: 1,
+        label: "1R",
+        role: "Move stop to BE",
+        targetPrice: 210,
+        profitAmount: 250,
+        returnPct: 5,
+      },
+      {
+        multiple: 2,
+        label: "2R",
+        role: "Core trim",
+        targetPrice: 220,
+        profitAmount: 500,
+        returnPct: 10,
+      },
+      {
+        multiple: 3,
+        label: "3R",
+        role: "Runner",
+        targetPrice: 230,
+        profitAmount: 750,
+        returnPct: 15,
+      },
+    ]);
+
+    // 2. SHORT normal bearish setup: entry $100, stop $110 ($10 risk/sh), 20 shares
+    const shortNormal = computeProfitLadder({
+      entry: 100,
+      stop: 110,
+      shares: 20,
+      direction: "SHORT",
+    });
+    expect(shortNormal).toEqual([
+      {
+        multiple: 1,
+        label: "1R",
+        role: "Move stop to BE",
+        targetPrice: 90,
+        profitAmount: 200,
+        returnPct: 10,
+      },
+      {
+        multiple: 2,
+        label: "2R",
+        role: "Core trim",
+        targetPrice: 80,
+        profitAmount: 400,
+        returnPct: 20,
+      },
+      {
+        multiple: 3,
+        label: "3R",
+        role: "Runner",
+        targetPrice: 70,
+        profitAmount: 600,
+        returnPct: 30,
+      },
+    ]);
+
+    // 3. SHORT extreme stop (>50% above entry): entry $100, stop $160 -> 1R = $40, 2R = -$20 (skipped), 3R = -$80 (skipped)
+    const shortExtreme = computeProfitLadder({
+      entry: 100,
+      stop: 160,
+      shares: 10,
+      direction: "SHORT",
+    });
+    expect(shortExtreme).toEqual([
+      {
+        multiple: 1,
+        label: "1R",
+        role: "Move stop to BE",
+        targetPrice: 40,
+        profitAmount: 600,
+        returnPct: 60,
+      },
+    ]);
+
+    // SHORT stop >= 100% above entry: all rungs <= 0 -> empty
+    expect(
+      computeProfitLadder({
+        entry: 100,
+        stop: 200,
+        shares: 10,
+        direction: "SHORT",
+      }),
+    ).toEqual([]);
+
+    // 4. HKEX 0700.HK board-lot position: entry HK$520, stop HK$495 (HK$25 risk/sh), 100 shares (1 lot)
+    const hkLong = computeProfitLadder({
+      entry: 520,
+      stop: 495,
+      shares: 100,
+      direction: "LONG",
+    });
+    expect(hkLong).toHaveLength(3);
+    expect(hkLong[0]).toMatchObject({
+      multiple: 1,
+      label: "1R",
+      role: "Move stop to BE",
+      targetPrice: 545,
+      profitAmount: 2500,
+    });
+    expect(hkLong[0].returnPct).toBeCloseTo((25 / 520) * 100, 5);
+    expect(hkLong[1]).toMatchObject({
+      multiple: 2,
+      label: "2R",
+      role: "Core trim",
+      targetPrice: 570,
+      profitAmount: 5000,
+    });
+    expect(hkLong[1].returnPct).toBeCloseTo((50 / 520) * 100, 5);
+    expect(hkLong[2]).toMatchObject({
+      multiple: 3,
+      label: "3R",
+      role: "Runner",
+      targetPrice: 595,
+      profitAmount: 7500,
+    });
+    expect(hkLong[2].returnPct).toBeCloseTo((75 / 520) * 100, 5);
+
+    // 5. Invalid stops, directional incoherence, zero/negative shares, and non-finite inputs return []
+    expect(
+      computeProfitLadder({ entry: 200, stop: 200, shares: 25, direction: "LONG" }),
+    ).toEqual([]);
+    expect(
+      computeProfitLadder({ entry: 200, stop: 210, shares: 25, direction: "LONG" }),
+    ).toEqual([]);
+    expect(
+      computeProfitLadder({ entry: 200, stop: 190, shares: 25, direction: "SHORT" }),
+    ).toEqual([]);
+    expect(
+      computeProfitLadder({ entry: 200, stop: 200, shares: 25, direction: "SHORT" }),
+    ).toEqual([]);
+    expect(
+      computeProfitLadder({ entry: 200, stop: 190, shares: 0, direction: "LONG" }),
+    ).toEqual([]);
+    expect(
+      computeProfitLadder({ entry: 200, stop: 190, shares: -10, direction: "LONG" }),
+    ).toEqual([]);
+    expect(
+      computeProfitLadder({ entry: 0, stop: 190, shares: 25, direction: "LONG" }),
+    ).toEqual([]);
+    expect(
+      computeProfitLadder({ entry: 200, stop: -5, shares: 25, direction: "LONG" }),
+    ).toEqual([]);
+    expect(
+      computeProfitLadder({ entry: Number.NaN, stop: 190, shares: 25, direction: "LONG" }),
+    ).toEqual([]);
+  });
+
+  it("renders planner-r-ladder with 1R / 2R / 3R rungs for US ($) and HKEX (HK$), hides on 0-lot or invalid entry, and includes Scale-Out Ladder in Copy Ticket Markdown", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    // 1. US ticker (NVDA): Spot $200, Stop $190, 25 shares -> 1R $210 (+$250), 2R $220 (+$500), 3R $230 (+$750)
+    const usView = renderPlanner();
+    const usLadder = screen.getByTestId("planner-r-ladder");
+    expect(usLadder).toHaveTextContent("Scale-out profit ladder (partial trims)");
+
+    const us1r = within(usLadder).getByTestId("planner-r-ladder-1r");
+    expect(us1r).toHaveTextContent("1R");
+    expect(us1r).toHaveTextContent("Move stop to BE");
+    expect(us1r).toHaveTextContent("$210.00");
+    expect(us1r).toHaveTextContent("+$250");
+
+    const us2r = within(usLadder).getByTestId("planner-r-ladder-2r");
+    expect(us2r).toHaveTextContent("2R");
+    expect(us2r).toHaveTextContent("Core trim");
+    expect(us2r).toHaveTextContent("$220.00");
+    expect(us2r).toHaveTextContent("+$500");
+
+    const us3r = within(usLadder).getByTestId("planner-r-ladder-3r");
+    expect(us3r).toHaveTextContent("3R");
+    expect(us3r).toHaveTextContent("Runner");
+    expect(us3r).toHaveTextContent("$230.00");
+    expect(us3r).toHaveTextContent("+$750");
+
+    // Copy Ticket includes Scale-Out Ladder row in copied Markdown
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("planner-copy-ticket-btn"));
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0][0] as string).toContain(
+      "| Scale-Out Ladder | 1R: $210.00 (+$250) · 2R: $220.00 (+$500) · 3R: $230.00 (+$750) |",
+    );
+    usView.unmount();
+
+    // 2. Invalid entry (entry <= stop): hides planner-r-ladder cleanly
+    const invalidView = renderPlanner({
+      spot: 200,
+      sma20: 195,
+      sma50: 185,
+      support: 190,
+      resistance: 220,
+    });
+    const anchorGroup = screen.getByRole("group", { name: /entry anchor/i });
+    fireEvent.click(within(anchorGroup).getByRole("button", { name: "50d SMA" }));
+    expect(screen.queryByTestId("planner-r-ladder")).not.toBeInTheDocument();
+    invalidView.unmount();
+
+    // 3. HKEX ticker (0700.HK): Spot HK$520, Stop HK$495, 100 shares (1 lot) -> HK$545 / HK$570 / HK$595
+    const hkView = renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+      rsi14: 56,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 90,
+    });
+
+    const hkLadder = screen.getByTestId("planner-r-ladder");
+    expect(within(hkLadder).getByTestId("planner-r-ladder-1r")).toHaveTextContent("HK$545.00");
+    expect(within(hkLadder).getByTestId("planner-r-ladder-1r")).toHaveTextContent("+HK$2,500");
+    expect(within(hkLadder).getByTestId("planner-r-ladder-2r")).toHaveTextContent("HK$570.00");
+    expect(within(hkLadder).getByTestId("planner-r-ladder-2r")).toHaveTextContent("+HK$5,000");
+    expect(within(hkLadder).getByTestId("planner-r-ladder-3r")).toHaveTextContent("HK$595.00");
+    expect(within(hkLadder).getByTestId("planner-r-ladder-3r")).toHaveTextContent("+HK$7,500");
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("planner-copy-ticket-btn"));
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(writeText.mock.calls[1][0] as string).toContain(
+      "| Scale-Out Ladder | 1R: HK$545.00 (+HK$2,500) · 2R: HK$570.00 (+HK$5,000) · 3R: HK$595.00 (+HK$7,500) |",
+    );
+
+    // Switching to HK$100k drops position to 0 lots (0 shares) -> hides planner-r-ladder cleanly
+    const presetGroup = screen.getByRole("group", { name: /account size presets/i });
+    fireEvent.click(within(presetGroup).getByRole("button", { name: "HK$100k" }));
+    expect(screen.queryByTestId("planner-r-ladder")).not.toBeInTheDocument();
+
+    // Copy Ticket on 0-lot position cleanly omits Scale-Out Ladder row
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("planner-copy-ticket-btn"));
+    });
+    expect(writeText).toHaveBeenCalledTimes(3);
+    expect(writeText.mock.calls[2][0] as string).not.toContain("Scale-Out Ladder");
+    hkView.unmount();
+
+    // 4. Pure helper check: optional profitLadder preserves backwards compatibility when omitted
+    const samplePlan = computeTradePlan({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      spot: 140,
+      sma20: null,
+      sma50: null,
+      support: 129.8,
+      resistance: 170,
+      rsi14: 55,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 88,
+      accountSize: 25_000,
+      riskPct: 1,
+      entryAnchor: "spot",
+    });
+    const sampleFlight = evaluatePreTradeFlightCheck({
+      hasValidStop: true,
+      stopDistancePct: samplePlan.stopPct,
+      rr: samplePlan.rrBase,
+      daysToEarnings: 40,
+      regime: "risk_on",
+      vixLevel: 16.5,
+    });
+    const withoutLadder = buildSingleTradeTicketMarkdown({
+      ticker: "NVDA",
+      consensusSignal: "BULLISH",
+      plan: samplePlan,
+      flightCheck: sampleFlight,
+    });
+    expect(withoutLadder).not.toContain("Scale-Out Ladder");
+
+    const withLadder = buildSingleTradeTicketMarkdown({
+      ticker: "NVDA",
+      consensusSignal: "BULLISH",
+      plan: samplePlan,
+      flightCheck: sampleFlight,
+      profitLadder: [
+        {
+          multiple: 1,
+          label: "1R",
+          role: "Move stop to BE",
+          targetPrice: 150.2,
+          profitAmount: 250,
+          returnPct: 7.29,
+        },
+        {
+          multiple: 2,
+          label: "2R",
+          role: "Core trim",
+          targetPrice: 160.4,
+          profitAmount: 500,
+          returnPct: 14.57,
+        },
+        {
+          multiple: 3,
+          label: "3R",
+          role: "Runner",
+          targetPrice: 170.6,
+          profitAmount: 750,
+          returnPct: 21.86,
+        },
+      ],
+    });
+    expect(withLadder).toContain(
+      "| Scale-Out Ladder | 1R: $150.20 (+$250) · 2R: $160.40 (+$500) · 3R: $170.60 (+$750) |",
+    );
   });
 });
 
