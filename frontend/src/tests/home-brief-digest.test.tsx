@@ -3295,4 +3295,162 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       screen.queryByTestId("commute-start-blitz-btn"),
     ).not.toBeInTheDocument();
   });
+
+  it("adapts Start 60s Blitz queue, scope badge, data-blitz-scope, and tooltip to active triage filter (Watch Levels / Safe to Ignore) and market scope (US Only / HKEX Only / US + HKEX)", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketCatalysts).mockReset();
+    vi.mocked(api.fetchMarketRegime).mockReset();
+    vi.mocked(api.fetchSignalCard).mockReset();
+
+    const { CommuteBriefPanel } = await import(
+      "@/components/CommuteBriefPanel"
+    );
+
+    const cards: SignalCard[] = [
+      // Action / Review (US): NVDA
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      // Action / Review (HKEX): 0700.HK
+      makeCard("0700.HK", 1, "BULLISH", 4, { confidence: 0.9 }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.88 }),
+      // Watch Levels (US): LLY (84% split) & AMD (68% <75% evidence)
+      makeCard("LLY", 1, "BULLISH", 4, { confidence: 0.84 }),
+      makeCard("LLY", 2, "BEARISH", 4, { confidence: 0.84 }),
+      makeCard("AMD", 1, "BULLISH", 3, { confidence: 0.68 }),
+      makeCard("AMD", 2, "BULLISH", 3, { confidence: 0.68 }),
+      // Watch Levels (HKEX): 9988.HK (80% split)
+      makeCard("9988.HK", 1, "BULLISH", 3, { confidence: 0.8 }),
+      makeCard("9988.HK", 2, "BEARISH", 3, { confidence: 0.8 }),
+      // Safe to Ignore (US only): AAPL
+      makeCard("AAPL", 1, "NEUTRAL", 2, { confidence: 0.8 }),
+      makeCard("AAPL", 2, "NEUTRAL", 2, { confidence: 0.8 }),
+    ];
+
+    const onQuickBrief = vi.fn();
+    const usView = render(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        onQuickBrief={onQuickBrief}
+      />,
+    );
+
+    const blitzBtn = screen.getByTestId("commute-start-blitz-btn");
+    const scopeToggle = screen.getByTestId("commute-scope-toggle");
+    const activeScopeBtn = within(scopeToggle).getByTestId(
+      "commute-scope-active",
+    );
+    const combinedScopeBtn = within(scopeToggle).getByTestId(
+      "commute-scope-combined",
+    );
+    const triageGroup = screen.getByRole("group", {
+      name: /action triage buckets/i,
+    });
+
+    // 1. Default All + US + HKEX prefers Action / Review queue across both markets
+    expect(blitzBtn).toHaveTextContent("Start 60s Blitz (2 left)");
+    expect(blitzBtn).toHaveAttribute("data-blitz-scope", "combined");
+    expect(blitzBtn).toHaveAttribute("data-blitz-bucket", "action");
+    expect(blitzBtn.getAttribute("title")).toContain(
+      "Blitz queue: NVDA, 0700.HK",
+    );
+    expect(
+      within(blitzBtn).queryByTestId("commute-blitz-scope-badge"),
+    ).not.toBeInTheDocument();
+
+    // 2. Switching to US Only updates data-blitz-scope, subtle US scope badge, and queue tooltip
+    fireEvent.click(activeScopeBtn);
+    expect(blitzBtn).toHaveTextContent("Start 60s Blitz (1 left)");
+    expect(blitzBtn).toHaveAttribute("data-blitz-scope", "active");
+    expect(blitzBtn).toHaveAttribute("data-blitz-bucket", "action");
+    expect(
+      within(blitzBtn).getByTestId("commute-blitz-scope-badge"),
+    ).toHaveTextContent("US");
+    expect(blitzBtn.getAttribute("title")).toContain("Blitz queue: NVDA");
+    expect(blitzBtn.getAttribute("title")).not.toContain("0700.HK");
+
+    fireEvent.click(blitzBtn);
+    expect(onQuickBrief).toHaveBeenLastCalledWith("NVDA", ["NVDA"]);
+
+    // 3. Switch back to US + HKEX and filter to Watch Levels -> Blitz queue respects visible Watch rows
+    fireEvent.click(combinedScopeBtn);
+    fireEvent.click(
+      within(triageGroup).getByRole("button", { name: /Watch Levels 3/i }),
+    );
+    expect(blitzBtn).toHaveTextContent("Start 60s Blitz (3 left)");
+    expect(blitzBtn).toHaveAttribute("data-blitz-scope", "combined");
+    expect(blitzBtn).toHaveAttribute("data-blitz-bucket", "watch");
+    expect(blitzBtn.getAttribute("title")).toContain(
+      "Blitz queue: LLY, AMD, 9988.HK",
+    );
+
+    fireEvent.click(blitzBtn);
+    expect(onQuickBrief).toHaveBeenLastCalledWith("LLY", [
+      "LLY",
+      "AMD",
+      "9988.HK",
+    ]);
+
+    // 4. Keep Watch Levels active and switch to US Only -> narrows Blitz queue strictly to US Watch rows
+    fireEvent.click(activeScopeBtn);
+    expect(blitzBtn).toHaveTextContent("Start 60s Blitz (2 left)");
+    expect(blitzBtn).toHaveAttribute("data-blitz-scope", "active");
+    expect(blitzBtn).toHaveAttribute("data-blitz-bucket", "watch");
+    expect(
+      within(blitzBtn).getByTestId("commute-blitz-scope-badge"),
+    ).toHaveTextContent("US");
+    expect(blitzBtn.getAttribute("title")).toContain("Blitz queue: LLY, AMD");
+
+    fireEvent.click(blitzBtn);
+    expect(onQuickBrief).toHaveBeenLastCalledWith("LLY", ["LLY", "AMD"]);
+
+    // 5. Filter to Safe to Ignore while on US Only -> Blitz queues AAPL cleanly
+    fireEvent.click(
+      within(triageGroup).getByRole("button", { name: /Safe to Ignore 1/i }),
+    );
+    expect(blitzBtn).toHaveTextContent("Start 60s Blitz (1 left)");
+    expect(blitzBtn).toHaveAttribute("data-blitz-bucket", "ignore");
+    expect(blitzBtn.getAttribute("title")).toContain("Blitz queue: AAPL");
+
+    fireEvent.click(blitzBtn);
+    expect(onQuickBrief).toHaveBeenLastCalledWith("AAPL", ["AAPL"]);
+    usView.unmount();
+
+    // 6. HKEX active market scope shows HKEX badge, scopes Watch Levels to 9988.HK, and omits Blitz on empty Safe to Ignore tab
+    onQuickBrief.mockClear();
+    render(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="hk"
+        onQuickBrief={onQuickBrief}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("commute-scope-active"));
+    const hkBlitzBtn = screen.getByTestId("commute-start-blitz-btn");
+    expect(hkBlitzBtn).toHaveTextContent("Start 60s Blitz (1 left)");
+    expect(hkBlitzBtn).toHaveAttribute("data-blitz-scope", "active");
+    expect(
+      within(hkBlitzBtn).getByTestId("commute-blitz-scope-badge"),
+    ).toHaveTextContent("HKEX");
+    expect(hkBlitzBtn.getAttribute("title")).toContain("Blitz queue: 0700.HK");
+
+    const hkTriageGroup = screen.getByRole("group", {
+      name: /action triage buckets/i,
+    });
+    fireEvent.click(
+      within(hkTriageGroup).getByRole("button", { name: /Watch Levels 1/i }),
+    );
+    expect(hkBlitzBtn).toHaveAttribute("data-blitz-bucket", "watch");
+    expect(hkBlitzBtn.getAttribute("title")).toContain("Blitz queue: 9988.HK");
+    fireEvent.click(hkBlitzBtn);
+    expect(onQuickBrief).toHaveBeenLastCalledWith("9988.HK", ["9988.HK"]);
+
+    // Empty Safe to Ignore tab (0 HKEX neutral rows) cleanly omits the Blitz button
+    fireEvent.click(
+      within(hkTriageGroup).getByRole("button", { name: /Safe to Ignore 0/i }),
+    );
+    expect(
+      screen.queryByTestId("commute-start-blitz-btn"),
+    ).not.toBeInTheDocument();
+  });
 });

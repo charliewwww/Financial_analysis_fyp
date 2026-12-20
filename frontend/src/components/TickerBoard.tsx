@@ -1968,6 +1968,19 @@ function SecondOrderTakeaway({ impacts }: { impacts?: SupplyChainImpact[] | null
   );
 }
 
+const PLACEHOLDER_TRIGGER_RE =
+  /^(?:none(?:\s+verified\b.*)?|n\/a|na|tbd|unknown|not\s+(?:specified|available|verified|applicable))$/i;
+
+function sanitizeDeskTriggerText(raw: string | null | undefined): string | null {
+  const cleaned = stripInlineMarkupAndSourceTags(raw);
+  if (!cleaned) return null;
+  if (!isMeaningfulText(cleaned)) return null;
+  if (PLACEHOLDER_TRIGGER_RE.test(cleaned.replace(/[.!?]+$/, "").trim())) {
+    return null;
+  }
+  return cleaned;
+}
+
 function AgentLane({
   agent,
   card,
@@ -2014,9 +2027,9 @@ function AgentLane({
 
   if (!card) {
     return (
-      <article className={cn("al-glass flex min-h-[240px] flex-col p-5", !enabled && "opacity-55")}>
+      <article className={cn("al-glass flex min-h-[240px] min-w-0 flex-col p-5", !enabled && "opacity-55")}>
         <div className="flex items-start justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <div className="al-section-title text-base">{agent.name}</div>
             <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
               {agent.description ?? "Specialist MarketPulse analyst."}
@@ -2054,17 +2067,19 @@ function AgentLane({
   const evidenceLabel = evaluation.stale ? "stale" : `${evaluation.evidenceQuality} evidence`;
   const showingPreviousCard = latestRunFailed && isRunNewerThanCard(latestRun, card);
   const limiters = evidenceScoreLimiters(evaluation);
+  const cleanCatalyst = sanitizeDeskTriggerText(card.key_catalyst);
+  const cleanRisk = sanitizeDeskTriggerText(card.key_risk);
 
   return (
-    <article className={cn("al-glass flex min-h-[260px] flex-col p-5", !enabled && "opacity-55")}>
+    <article className={cn("al-glass flex min-h-[260px] min-w-0 flex-col p-5", !enabled && "opacity-55")}>
       <div className="flex items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <div className="al-section-title text-base">{agent.name}</div>
           <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
             {agent.description ?? "Specialist MarketPulse analyst."}
           </p>
         </div>
-        <div className="flex flex-col items-end gap-1.5">
+        <div className="flex shrink-0 flex-col items-end gap-1.5">
           <div className="flex flex-wrap justify-end gap-1.5">
             <Pill variant={SIGNAL_VARIANT[card.signal]}>
               <SignalGlyph signal={card.signal} className="size-3" />
@@ -2083,16 +2098,68 @@ function AgentLane({
         </div>
       ) : null}
 
-      <p className="mt-5 line-clamp-4 text-sm leading-6">
+      <p className="mt-5 line-clamp-4 break-words text-sm leading-6">
         {evaluation.hasSummary
           ? stripInlineMarkupAndSourceTags(card.one_line) ||
             "This analyst did not produce an investor-readable signal summary."
           : "This analyst did not produce an investor-readable signal summary."}
       </p>
 
+      {cleanCatalyst || cleanRisk ? (
+        <div
+          data-testid={`desk-card-triggers-${card.id}`}
+          className="mt-3.5 min-w-0 max-w-full divide-y divide-[var(--al-outline)]/65 overflow-hidden rounded-xl border border-[var(--al-outline)]/85 bg-[var(--al-surface-elevated)]/55"
+        >
+          {cleanCatalyst ? (
+            <div className="min-w-0 px-3 py-2">
+              <p
+                title={cleanCatalyst}
+                className="line-clamp-2 break-words text-xs leading-5 text-[var(--al-on-surface)]"
+              >
+                <span
+                  className="text-[10px] font-bold uppercase tracking-[0.08em]"
+                  style={{ color: "var(--al-gold)" }}
+                >
+                  Catalyst
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="mx-1.5 text-[var(--al-on-surface-muted)]"
+                >
+                  ·
+                </span>
+                <span>{cleanCatalyst}</span>
+              </p>
+            </div>
+          ) : null}
+          {cleanRisk ? (
+            <div className="min-w-0 px-3 py-2">
+              <p
+                title={cleanRisk}
+                className="line-clamp-2 break-words text-xs leading-5 text-[var(--al-on-surface)]/90"
+              >
+                <span
+                  className="text-[10px] font-bold uppercase tracking-[0.08em]"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Invalidation
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="mx-1.5 text-[var(--al-on-surface-muted)]"
+                >
+                  ·
+                </span>
+                <span>{cleanRisk}</span>
+              </p>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       <SecondOrderTakeaway impacts={card.supply_chain_impact} />
 
-      <div className="mt-5 flex flex-wrap gap-2">
+      <div className="mt-4 flex flex-wrap gap-2">
         <Pill variant="gray">{evaluation.confidencePct == null ? "evidence score -" : `${evaluation.confidencePct}% evidence score`}</Pill>
         <Pill variant={evaluation.validation.failed ? "red" : "gray"}>{evaluation.validation.label}</Pill>
         <Pill variant={evaluation.sourceCount ? "gold" : "amber"}>{evaluation.sourceCount} articles</Pill>
@@ -2108,18 +2175,39 @@ function AgentLane({
         </div>
       ) : null}
 
-      <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">
-        <div className="flex items-center gap-2 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-          <Clock className="size-3.5" aria-hidden />
-          {formatAge(evaluation.ageHours)} old
+      <div className="mt-auto space-y-3 pt-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+            <Clock className="size-3.5 shrink-0" aria-hidden />
+            <span>{formatAge(evaluation.ageHours)} old</span>
+          </div>
+          <ConvictionPips
+            conviction={card.conviction}
+            stated={card.conviction_stated}
+            signal={card.signal}
+            size="sm"
+            showLabel
+          />
         </div>
-        <ConvictionPips
-          conviction={card.conviction}
-          stated={card.conviction_stated}
-          signal={card.signal}
-          size="sm"
-          showLabel
-        />
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5"
+          style={{ borderColor: "var(--al-outline)" }}
+        >
+          <span
+            className="font-mono text-[11px] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Card #{card.id}
+          </span>
+          <Link
+            href={`/signals/${card.id}`}
+            data-testid={`desk-card-open-${card.id}`}
+            className="inline-flex items-center gap-1 rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            style={{ color: "var(--al-gold)" }}
+          >
+            <span>Open Full Card →</span>
+          </Link>
+        </div>
       </div>
     </article>
   );

@@ -12,12 +12,13 @@ Uses the FRED API (Federal Reserve Economic Data) to pull:
 
 FREE FALLBACK (ZERO API KEY):
   When FRED_API_KEY is missing, fredapi is not installed, or FRED fails,
-  falls back to 5 free global market-implied macro indicators via Yahoo Finance:
-    - DGS10  (^TNX)      10-Year Treasury Yield
-    - VIXCLS (^VIX)      VIX Volatility Index
-    - SP500  (^GSPC)     S&P 500 Index
-    - HSI    (^HSI)      Hang Seng Index
-    - DXY    (DX-Y.NYB)  US Dollar Index (DXY)
+  falls back to 6 free global market-implied macro indicators via Yahoo Finance:
+    - DGS10   (^TNX)      10-Year Treasury Yield
+    - VIXCLS  (^VIX)      VIX Volatility Index
+    - SP500   (^GSPC)     S&P 500 Index
+    - HSI     (^HSI)      Hang Seng Index
+    - DXY     (DX-Y.NYB)  US Dollar Index (DXY)
+    - WTI_OIL (CL=F)      WTI Crude Oil
 
 GRACEFUL DEGRADATION:
   If both FRED and Yahoo Finance fallback are unavailable, this module
@@ -115,6 +116,23 @@ YFINANCE_MACRO_SERIES: dict[str, dict[str, Any]] = {
         },
         "high_threshold": 105.0,
         "low_threshold": 95.0,
+    },
+    "WTI_OIL": {
+        "symbol": "CL=F",
+        "name": "WTI Crude Oil",
+        "unit": "USD/bbl",
+        "description": (
+            "Benchmark crude oil price — inflation, energy, and Asia import-cost barometer."
+        ),
+        "interpretation": {
+            "rising": "Energy input costs climbing — upside inflation pressure and margin headwind for energy-importing sectors",
+            "falling": "Crude prices easing — disinflationary relief for global supply chains and Asia import costs",
+            "high": "At or above $90/bbl signals elevated energy inflation pressure — hawkish rate risk and cost squeeze",
+            "mid": "Between $60 and $90/bbl signals a benign energy backdrop for inflation and global supply chains",
+            "low": "At or below $60/bbl signals a disinflationary tailwind — lower transport/energy and Asia import costs",
+        },
+        "high_threshold": 90.0,
+        "low_threshold": 60.0,
     },
 }
 
@@ -262,7 +280,7 @@ def _load_yfinance_macro_series(symbol: str) -> list[tuple[str, float]]:
 
 def _fetch_yfinance_macro_fallback() -> dict[str, Any]:
     """
-    Fetch up to 5 free market-implied macro indicators via Yahoo Finance.
+    Fetch up to 6 free market-implied macro indicators via Yahoo Finance.
 
     Returns a FRED-compatible macro snapshot dict (with ``_meta``) when at
     least one indicator succeeds, or ``{}`` if all fetches fail (or when
@@ -271,7 +289,7 @@ def _fetch_yfinance_macro_fallback() -> dict[str, Any]:
     raw_series: dict[str, list[tuple[str, float]]] = {}
     error_map: dict[str, str] = {}
 
-    with ThreadPoolExecutor(max_workers=5, thread_name_prefix="yf_macro") as pool:
+    with ThreadPoolExecutor(max_workers=6, thread_name_prefix="yf_macro") as pool:
         future_to_key = {
             pool.submit(_load_yfinance_macro_series, cfg["symbol"]): key
             for key, cfg in YFINANCE_MACRO_SERIES.items()
@@ -723,6 +741,13 @@ def format_macro_for_prompt(macro_data: dict[str, Any]) -> str:
                 level_note = interp.get("low", "")
             else:
                 level_note = ""
+        elif key == "WTI_OIL":
+            if value >= 90.0:
+                level_note = interp.get("high", "")
+            elif value <= 60.0:
+                level_note = interp.get("low", "")
+            else:
+                level_note = interp.get("mid", "")
         else:
             level_note = ""
 
@@ -734,8 +759,8 @@ def format_macro_for_prompt(macro_data: dict[str, Any]) -> str:
     if is_yf_fallback:
         lines.append(
             "**Use these market-implied macro indicators to contextualize your sector analysis. "
-            "How do current Treasury yields, equity volatility, broad index trends, and USD strength "
-            "affect this sector's valuation, supply chain, and demand outlook?**"
+            "How do current Treasury yields, equity volatility, broad index trends, USD strength, "
+            "and crude oil prices affect this sector's valuation, supply chain, and demand outlook?**"
         )
     else:
         lines.append(

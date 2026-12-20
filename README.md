@@ -9,7 +9,7 @@
 ![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/Orchestration-LangGraph-1C3C3C)
 ![ChromaDB](https://img.shields.io/badge/RAG-ChromaDB-FF6F00)
-![Tests](https://img.shields.io/badge/Tests-1%2C210%2B%20%7C%20380%2B%20Core%20%7C%20326%2B%20API%20%7C%20500%2B%20UI-2EA043)
+![Tests](https://img.shields.io/badge/Tests-1%2C260%2B%20%7C%20400%2B%20Core%20%7C%20343%2B%20API%20%7C%20515%2B%20UI-2EA043)
 
 MarketPulse turns raw US and Hong Kong market data, SEC/HKEX filings, live earnings/dividend catalysts, macro releases, and bilingual news into a **60-second cross-market commute brief**, a **two-stage institutional decision desk** (4-desk specialist consensus + structured initiation dossiers), an **HKEX board-lot portfolio allocator & overnight gap stress test**, a **personal trade plan journal with live unrealized P&L**, and a **zero-lookahead 5-day track record**—running at **`$0.00/board`** on local **Ollama** or via BYO cloud keys.
 
@@ -21,20 +21,21 @@ MarketPulse turns raw US and Hong Kong market data, SEC/HKEX filings, live earni
 
 | Pillar | Routes / Components | Shipped Capabilities |
 | --- | --- | --- |
-| **60-Second Cross-Market Commute Brief & Event Guard** | `/` | Live HKT/US market session badges, `US + HKEX` triage buckets (`Action / Review`, `Watch Levels`, `Safe to Ignore`), live `GET /api/v1/markets/catalysts` earnings & dividend countdowns (`Halve Risk for Earnings` within 14 days), `30s` Instant Brief Blitz Mode (`←`/`→`, `R` cross-page review sync), and 1-click `Copy 60s Brief` / Print export. |
+| **60-Second Cross-Market Commute Brief & Event Guard** | `/` | Live HKT/US session badges, cached **Overnight Cross-Market Macro Regime Tape** (`GET /api/v1/markets/regime`: `S&P 500`, `Nasdaq 100`, `Hang Seng`, `VIX` — `1.6ms` warm cache, synced across `/`, `/list`, `/tickers`, and bilingual `Cmd+K`), `US + HKEX` triage buckets (`Action / Review`, `Watch Levels`, `Safe to Ignore`), live `GET /api/v1/markets/catalysts` earnings & dividend countdowns (`Halve Risk for Earnings` within 14 days), 1-click **`Start 60s Blitz`** commute review CTA (`←`/`→`, `R` → auto-advance → `✓ Blitz Complete`), and 1-click `Copy 60s Brief` / Print export. |
 | **Two-Stage Institutional Decision Desk** | `/tickers`, `/signals/[id]`, `/reports/[id]`, `/sectors`, `/supply-chain` | **Stage 1:** 4-Desk Consensus (`Supply Chain`, `Value`, `Momentum`, `Risk`) + Chief Strategist House Verdict, 6-Angle Factor Matrix with Cross-Desk Tension Spotlight & 1-click Co-Pilot debate, Head-to-Head Compare Cockpit, bilingual HKEX identity (`0700.HK · Tencent 騰訊`), and 1-click plan logging.<br>**Stage 2:** Institutional Initiation Dossier with Bull/Base/Bear Scenario Matrix, zero-paragraph-wall tear-sheet tables, Zero-Lookahead Audit Proof receipt, and structured Markdown/Print exports across every workflow (`/`, `/tickers`, `/list`, `/signals/[id]`, `/reports/[id]`, `/sectors`, `/supply-chain`, `/performance`, `/plans`). |
-| **HKEX/US Portfolio Allocator, Gap Stress Test & Trade Journal** | `TradeDisciplinePlanner`, `/list`, `/profile#trade-journal`, `AppNav` | Official HKEX board-lot rounding (`100–1,000 sh/lot`), **Multi-Stock Portfolio Ticket Allocator** with automatic `5.0%` Sleep-Well Heat Cap scaling, **`-3% / -5%` Overnight Gap Stress Test**, 1-click **`Arm Sized Stops`** & **`Log Sized Plans`**, **Personal Trade Plan Journal** (`/profile#trade-journal`) with live USD/HKD unrealized P&L, defined-stop discipline KPIs, post-trade lessons & RFC-4180 CSV export, plus bilingual `Cmd+K` (`騰訊 vs 阿里` → `0700.HK vs 9988.HK`) and `J / K / I / R / Esc / ?` keyboard triage. |
-| **Zero-Cost Local Ollama (`$0.00`), Bilingual RAG & Audit** | `/settings`, `/spend`, `/observability`, `/performance`, `/plans` | Live `GET /api/v1/llm/local-models` Ollama auto-probe (`qwen3.5:9b`, `$0.00/board`) with verified HKEX proof (`0700.HK`: `79%` evidence, `6/6` `100%` verified `HK$` numerical claims, `12` bilingual HK+global sources) + BYO Gemini/OpenRouter/DeepSeek keys, Hybrid BM25+ / PageIndex / Vector RAG with zero-lookahead Agent Memory, Pipeline Bottleneck Diagnosis, and Zero-Lookahead 5-Day Track Record with CSV/JSON audit export + Paper Capital Lens (`1.00× / $10k / $25k / HK$100k / HK$250k`). |
+| **HKEX/US Portfolio Allocator, Gap Stress Test & Trade Journal** | `TradeDisciplinePlanner`, `PortfolioRiskAllocator`, `/list`, `/profile#trade-journal`, `AppNav` | Official HKEX board-lot rounding (`100–1,000 sh/lot`), **Multi-Stock Portfolio Ticket Allocator** with per-ticker **`Halve Earnings Risk`** toggle and automatic `5.0%` Sleep-Well Heat Cap scaling, **`-3% / -5%` Overnight Gap Stress Test**, 1-click **`Arm Sized Stops`** & **`Log Sized Plans`**, **Personal Trade Plan Journal** (`/profile#trade-journal`) with live USD/HKD unrealized P&L, defined-stop discipline KPIs, post-trade lessons & RFC-4180 CSV export, plus bilingual `Cmd+K` (`騰訊 vs 阿里` → `0700.HK vs 9988.HK`, synced with live macro regime tape) and `J / K / I / R / Esc / ?` keyboard triage. |
+| **Zero-Cost Local Ollama (`$0.00`), 6-Macro Fallback & Audit** | `/settings`, `/spend`, `/observability`, `/performance`, `/plans` | Live `GET /api/v1/llm/local-models` Ollama auto-probe (`qwen3.5:9b`, `$0.00/board`, zero API keys) with live proof on **`0700.HK`** (`91%` audited evidence, `6/6` `100%` verified `HK$` claims, `12` bilingual HK+global sources) & **`NVDA`** (`78%+` evidence, `6/6` `100%` verified `$` claims, `12` global sources), **6-Indicator Zero-API-Key Yahoo Finance Macro Fallback** (`DGS10`, `VIXCLS`, `SP500`, `HSI`, `DXY`, `WTI_OIL` → `1.0/1.0` macro grounding), BYO Gemini/OpenRouter/DeepSeek keys, Hybrid BM25+ / PageIndex / Vector RAG with zero-lookahead Agent Memory, Pipeline Bottleneck Diagnosis, and Zero-Lookahead 5-Day Track Record with CSV/JSON audit export + Paper Capital Lens (`1.00× / $10k / $25k / HK$100k / HK$250k`). |
 
 ---
 
 ## Deep Dive: Production Engineering Highlights
 
-### 1. One-Click Insight, Event-Risk Guard & 60-Second US + HKEX Commute Brief (`/`)
+### 1. One-Click Insight, Macro Regime Tape, Event-Risk Guard & 60-Second US + HKEX Commute Brief (`/`)
+- **Overnight Cross-Market Macro Regime Tape:** Live cached `GET /api/v1/markets/regime` surfaces overnight `S&P 500`, `Nasdaq 100`, `Hang Seng`, and `VIX` risk-regime telemetry (`1.6ms` warm cache), synced live across `/`, `/list`, `/tickers`, and bilingual `Cmd+K`.
 - **Cross-Market Session Awareness:** Live HKT and US session status badges frame pre-market, intraday, and after-hours setups across US and Hong Kong equities in one view.
 - **Live Earnings & Dividend Event-Risk Guard:** Real-time cached `GET /api/v1/markets/catalysts` feeds surface upcoming earnings dates, consensus EPS, and dividend countdowns across `/`, `/tickers`, and `/list` with 1-click **`Halve Risk for Earnings`** inside 14 days so overnight prints never blindside positions.
 - **Actionable Triage Buckets:** Automatically partitions coverage into `Action / Review`, `Watch Levels`, and `Safe to Ignore` so high-conviction catalysts surface immediately without scrolling through noise.
-- **`30s` Instant Brief Blitz Mode:** Rapidly step through setups (`←`/`→`), mark tickers reviewed (`R`) with state synced across every page (`/`, `/list`, `/tickers`), and export a clean summary via `Copy 60s Brief` or Print/PDF.
+- **1-Click `Start 60s Blitz` Commute Review CTA:** Launches guided rapid triage (`←`/`→`), where pressing `R` marks a setup reviewed, syncs cross-page state across `/`, `/list`, and `/tickers`, and auto-advances straight to `✓ Blitz Complete`—ready for 1-click `Copy 60s Brief` or Print/PDF export.
 
 ### 2. Two-Stage Institutional Decision Desk & Universal Exports (`/tickers`, `/signals/[id]`, `/reports/[id]`)
 - **Stage 1 — 4-Desk Consensus & Debate:**
@@ -45,14 +46,15 @@ MarketPulse turns raw US and Hong Kong market data, SEC/HKEX filings, live earni
   - Synthesizes Stage 1 cards into a scannable **Bull / Base / Bear Scenario Matrix** and zero-paragraph-wall tear-sheet tables.
   - Embeds a **Zero-Lookahead Audit Proof** receipt, 1-click **`Copy Exec Memo`**, and print-ready **1-Page PDF Tear-Sheet**—paired with consistent structured Markdown/Print exports across every workflow (`/`, `/tickers`, `/list`, `/signals/[id]`, `/reports/[id]`, `/sectors`, `/supply-chain`, `/performance`, `/plans`).
 
-### 3. Portfolio Ticket Allocator, Gap Stress Test & Personal Trade Journal (`TradeDisciplinePlanner`, `/list`, `/profile#trade-journal`)
-- **Multi-Stock Portfolio Ticket Allocator & HKEX Board-Lot Precision:** Computes exact share counts and capital outlay across official HKEX board lots (`100–1,000 sh/lot`), automatically scales sizing to respect the **`5.0%` Sleep-Well Overnight Heat Cap** (`0.5% / 1% / 2%` risk-per-trade), and provides 1-click pullback, risk-budget, and capital recovery chips.
+### 3. Portfolio Ticket Allocator, Gap Stress Test & Personal Trade Journal (`TradeDisciplinePlanner`, `PortfolioRiskAllocator`, `/list`, `/profile#trade-journal`)
+- **Multi-Stock Portfolio Ticket Allocator, Per-Ticker Earnings Guard & HKEX Board-Lot Precision:** Computes exact share counts and capital outlay across official HKEX board lots (`100–1,000 sh/lot`), includes a per-ticker **`Halve Earnings Risk`** toggle in `PortfolioRiskAllocator` for names heading into earnings, automatically scales sizing to respect the **`5.0%` Sleep-Well Overnight Heat Cap** (`0.5% / 1% / 2%` risk-per-trade), and provides 1-click pullback, risk-budget, and capital recovery chips.
 - **`-3% / -5%` Overnight Gap Stress Test & 1-Click Execution Prep:** Simulates simultaneous `-3%` and `-5%` tail-gap drawdowns across active tickets and lets investors fire 1-click **`Arm Sized Stops`** (synced live to the portaled **Nav Alert Bell** and Mobile Nav drawer) and **`Log Sized Plans`**.
 - **Personal Trade Plan Journal (`/profile#trade-journal`):** Logs sized setups in one click from `/tickers` and `/list`, tracks live USD/HKD unrealized P&L, computes defined-stop discipline KPIs, captures inline post-trade lessons, and exports RFC-4180 CSV ledgers.
-- **Keyboard & Bilingual Speed:** Global `Cmd+K` Command Palette translates bilingual queries (`騰訊 vs 阿里` → `0700.HK vs 9988.HK`), paired with the **2-Row Quick-Compare Floating Bar** and `J / K / I / R / Esc / ?` shortcuts across triage views.
+- **Keyboard & Bilingual Speed:** Global `Cmd+K` Command Palette embeds the live Overnight Macro Regime Tape and translates bilingual queries (`騰訊 vs 阿里` → `0700.HK vs 9988.HK`), paired with the **2-Row Quick-Compare Floating Bar** and `J / K / I / R / Esc / ?` shortcuts across triage views.
 
-### 4. Local-First Ollama (`$0.00`), Bilingual Hybrid RAG & White-Box Observability
-- **Zero-Cost Local Inference & Live HKEX Proof (`/settings`, `/spend`):** Live `GET /api/v1/llm/local-models` probes running **Ollama** instances (`qwen3.5:9b` at **`$0.00/board`**)—verified live on `0700.HK` with **`79%` evidence coverage**, **`6/6` (`100%`) programmatically verified `HK$` numerical claims**, and **`12` bilingual Hong Kong + global publisher sources**—alongside BYO **Gemini**, **OpenRouter**, and **DeepSeek** keys, protected by `DISABLE_DEEPSEEK=1` and zero-cost `dry_run: true` batch runs.
+### 4. Local-First Ollama (`$0.00`), 6-Macro Fallback, Bilingual Hybrid RAG & White-Box Observability
+- **Zero-Cost Local Inference & Live Cross-Market Proof (`/settings`, `/spend`):** Live `GET /api/v1/llm/local-models` probes running **Ollama** instances (`qwen3.5:9b` at **`$0.00/board`**, zero API keys)—verified live on **`0700.HK`** (**`91%` audited evidence**, **`6/6` `100%` verified `HK$` numerical claims**, **`12` bilingual Hong Kong + global sources**) and **`NVDA`** (**`78%+` evidence**, **`6/6` `100%` verified `$` numerical claims**, **`12` global sources**)—alongside BYO **Gemini**, **OpenRouter**, and **DeepSeek** keys, protected by `DISABLE_DEEPSEEK=1` and zero-cost `dry_run: true` batch runs.
+- **6-Indicator Zero-API-Key Yahoo Finance Macro Fallback (`data_sources/fred_macro.py`):** When `FRED_API_KEY` is unset or FRED is unreachable, concurrently fetches **`DGS10`** (`^TNX`), **`VIXCLS`** (`^VIX`), **`SP500`** (`^GSPC`), **`HSI`** (`^HSI`), **`DXY`** (`DX-Y.NYB`), and **`WTI_OIL`** (`CL=F`) to achieve **`1.0/1.0` (`100%`) macro grounding** and verified citation registration with zero API keys.
 - **Agentic Hybrid RAG, PageIndex & Zero-Lookahead Memory:**
   - **Hybrid BM25+ & Dense Vector RRF** (`vectordb/hybrid_retriever.py`) combines exact ticker/CJK bigram lexical search (`0700.HK`, `騰訊`, `DGS10`) with dense retrieval, canonical deduplication, recency decay, and strict `published <= as_of_date` filtering (**100% Recall@3 / 0.935 MRR** across 18 multi-regime queries vs. 83.3% / 0.844 Dense-Only).
   - **Hierarchical PageIndex** (`vectordb/page_index.py`) parses SEC 10-K/10-Q & HKEX filings into navigable section trees with exact section breadcrumbs and verbatim page quotes (**5/5 Top-1 exact page accuracy**).
@@ -69,10 +71,10 @@ MarketPulse turns raw US and Hong Kong market data, SEC/HKEX filings, live earni
 
 ```mermaid
 flowchart LR
-    UI["Next.js 16 Workspace<br/>/ Brief · /tickers Desk · /list Allocator<br/>/profile Journal · /performance · /plans"] <--> API["FastAPI 0.115 Async API<br/>OAuth / Cloudflare Access · SSE · Catalysts · Ollama Probe"]
+    UI["Next.js 16 Workspace<br/>/ Brief · /tickers Desk · /list Allocator<br/>/profile Journal · /performance · /plans"] <--> API["FastAPI 0.115 Async API<br/>OAuth / Cloudflare Access · SSE · Regime & Catalysts · Ollama Probe"]
 
     API --> BATCH["Server-Side Batch Engine<br/>512 I/O Threads · 24 LLM Slots"]
-    BATCH --> FETCH["Live Data Connectors<br/>Yahoo Finance · US/HK News & RSS<br/>SEC EDGAR · FRED Macro"]
+    BATCH --> FETCH["Live Data Connectors<br/>Yahoo Finance (Prices & 6-Macro) · US/HK News & RSS<br/>SEC EDGAR · FRED Macro"]
     FETCH --> RAG["Hybrid RAG & PIT Memory<br/>BM25+ & ChromaDB RRF · PageIndex · Agent Memory"]
 
     RAG --> GRAPH["LangGraph 4-Desk Pipeline<br/>Supply Chain · Value · Momentum · Risk"]
@@ -90,7 +92,7 @@ flowchart LR
 | **Frontend** | Next.js 16 (App Router), React 19, TypeScript (strict), TanStack Query v5, Tailwind CSS v4, Recharts, Vitest |
 | **Backend** | FastAPI 0.115, Pydantic v2, SQLAlchemy Core 2.0 (async), APScheduler, Server-Sent Events (SSE) |
 | **AI / Orchestration** | LangGraph, ChromaDB, Hybrid BM25+ RRF, Hierarchical PageIndex, Ollama (local auto-probe) / Gemini / OpenRouter / DeepSeek |
-| **Data & Benchmarks** | Yahoo Finance (`yfinance`), Google News (`en-US`, `en-HK`, `zh-HK`), RSS, SEC EDGAR, FRED |
+| **Data & Benchmarks** | Yahoo Finance (`yfinance` prices, catalysts, regime & 6-indicator macro fallback), Google News (`en-US`, `en-HK`, `zh-HK`), RSS, SEC EDGAR, FRED |
 | **Storage & Security** | PostgreSQL (prod) / SQLite WAL (local), Google OAuth (HttpOnly cookies) / Cloudflare Access, row-level multi-tenancy |
 
 ---
@@ -109,7 +111,7 @@ To eliminate lookahead bias, `evals/run_backtest.py` freezes price/technical his
 | Baseline · Prior-1W Momentum | 43.8% (14/32) | 43.8% (14/32) | [28.2%, 60.7%] | 0.5959 | 100.0% | -0.39% | n/a | -0.1989 |
 
 - **Integrity & Safety (32/32 cells):** `0` lookahead leaks, `0` hard numerical failures (`367` verified claims), `0` output quality gate failures/warnings, `98.8%` inline citation grounding (`2,087 / 2,112` markers; `100.0%` on HKEX bilingual English+CJK packets), and PageIndex filing citations verified across `30/32` cells.
-- **Live `$0.00` Local Ollama HKEX Proof (`qwen3.5:9b`):** End-to-end live run on `0700.HK` achieved **`79%` evidence coverage**, **`6/6` (`100%`) programmatically verified `HK$` numerical claims**, and **`12` bilingual Hong Kong + global publisher sources** at **`$0.00` API cost**.
+- **Live `$0.00` Local Ollama Proof (`qwen3.5:9b`, Zero API Keys):** Paired with the 6-indicator zero-API-key Yahoo Finance macro fallback (`DGS10`, `VIXCLS`, `SP500`, `HSI`, `DXY`, `WTI_OIL` → **`1.0/1.0` macro grounding**), live end-to-end runs achieved **`0700.HK`**: **`91%` audited evidence**, **`6/6` (`100%`) verified `HK$` numerical claims**, and **`12` bilingual Hong Kong + global sources**; and **`NVDA`**: **`78%+` evidence**, **`6/6` (`100%`) verified `$` numerical claims**, and **`12` global sources**—all at **`$0.00` API cost**.
 
 ### Historical v1 Baseline — 27-Run No-Lookahead Matrix (`NVDA`, `TSLA`, `LLY` × 3 Cutoffs — `2026-07-09`)
 
@@ -127,13 +129,13 @@ To eliminate lookahead bias, `evals/run_backtest.py` freezes price/technical his
 
 ## Automated Test & Verification Coverage
 
-**1,210+ passing automated tests** spanning core pipeline/RAG verification, async FastAPI APIs, and Next.js UI workflows:
+**1,260+ passing automated tests** spanning core pipeline/RAG verification, async FastAPI APIs, and Next.js UI workflows:
 
 | Verification Layer | Scope | Coverage |
 | --- | --- | --- |
-| **Core Pipeline & Prompt Tests** (`tests/`) | Hybrid RAG, PageIndex, PIT memory, bilingual HK/US news, numerical/citation validators, output quality gate, prompt calibration | **380+** passing (`pytest`) |
-| **FastAPI Backend Tests** (`backend/tests/`) | Auth/tenancy, parallel batch engine, live catalysts cache, local Ollama probe, dossiers, horizon resolvers, performance/observability APIs, logo cache | **326+** passing (`pytest`) |
-| **Next.js Frontend Tests** (`frontend/src/`) | Commute brief, live earnings guard, 4-desk consensus, dossier tear-sheet, HKEX portfolio ticket allocator, `-3%/-5%` gap stress test, trade journal P&L/CSV, alerts, bilingual `Cmd+K`, universal exports | **500+** passing across **43** Vitest suites |
+| **Core Pipeline & Prompt Tests** (`tests/`) | Hybrid RAG, PageIndex, PIT memory, 6-indicator zero-API-key macro fallback, bilingual HK/US news, numerical/citation validators, output quality gate, prompt calibration | **400+** passing (`pytest`) |
+| **FastAPI Backend Tests** (`backend/tests/`) | Auth/tenancy, parallel batch engine, cached macro regime tape (`1.6ms` warm) & catalysts cache, local Ollama probe, dossiers, horizon resolvers, performance/observability APIs, logo cache | **343+** passing (`pytest`) |
+| **Next.js Frontend Tests** (`frontend/src/`) | Commute brief & `Start 60s Blitz`, live macro regime tape, live earnings guard & per-ticker `Halve Earnings Risk` allocator toggle, 4-desk consensus, dossier tear-sheet, HKEX portfolio ticket allocator, `-3%/-5%` gap stress test, trade journal P&L/CSV, alerts, bilingual `Cmd+K`, universal exports | **515+** passing across **43** Vitest suites |
 | **Static & Responsive Quality Gates** | TypeScript strict check (`tsc --noEmit`), ESLint (`npm run lint`), Next.js build, and **Light / Dark / Mobile (`390×844`)** zero-overflow verification | Verified clean |
 
 ---
@@ -142,18 +144,18 @@ To eliminate lookahead bias, `evals/run_backtest.py` freezes price/technical his
 
 ```text
 backend/        FastAPI routes, async SQLAlchemy repositories, parallel batch engine,
-                live catalysts cache, local Ollama probe, logo cache, horizon math, 326+ pytest tests
+                cached macro regime tape & catalysts cache, local Ollama probe, logo cache, horizon math, 343+ pytest tests
 frontend/       Next.js 16 workspace (/, /tickers, /list, /signals, /profile, /performance,
                 /observability, /settings, /spend, /sectors, /supply-chain, /agents, /reports, /plans),
-                TanStack Query hooks, 500+ Vitest tests across 43 suites
+                TanStack Query hooks, 515+ Vitest tests across 43 suites
 workflows/      LangGraph pipeline nodes (fetch → summarize → reflect → RAG → analyze → validate → score)
 agents/         4-desk specialist prompts, Chief Strategist, Dossier synthesizer, multi-provider LLM client
 utils/          Citation grounder, numerical validator, deterministic quality gate, structured JSON parser
-data_sources/   Yahoo Finance prices/technicals/earnings, US/HK news RSS, SEC EDGAR, FRED macro
+data_sources/   Yahoo Finance prices/technicals/earnings/6-macro fallback, US/HK news RSS, SEC EDGAR, FRED macro
 vectordb/       Hybrid BM25+ & ChromaDB RRF retriever, Hierarchical PageIndex, Zero-Lookahead Agent Memory
 evals/          Point-in-time backtest CLI, LLM-as-judge, ablation studies, saved benchmark reports
 scripts/        Zero-cost demo seeder (seed_demo.py) & maintenance utilities
-tests/          380+ root pipeline, prompt calibration, retrieval precision, PIT memory & validator tests
+tests/          400+ root pipeline, prompt calibration, retrieval precision, PIT memory, macro fallback & validator tests
 app.py / ui/    Legacy Streamlit prototype (kept for backward compatibility; Next.js + FastAPI is primary)
 e2e-proof/      Automated Playwright E2E verification scripts (desktop, mobile 390×844, light/dark, batches)
 ```
@@ -243,13 +245,13 @@ Open `http://127.0.0.1:3000`. *(Tip: Pass `dry_run: true` to batch scan endpoint
 ## Running Tests & Evaluations
 
 ```bash
-# Core pipeline, prompt, hybrid RAG, PIT memory & validator tests (380+ tests)
+# Core pipeline, prompt, hybrid RAG, PIT memory, macro fallback & validator tests (400+ tests)
 pytest tests/ -v
 
-# FastAPI backend, batch engine, catalysts cache, Ollama probe & resolver tests (326+ tests)
+# FastAPI backend, batch engine, macro regime & catalysts cache, Ollama probe & resolver tests (343+ tests)
 cd backend && PYTHONPATH=. pytest tests/ -v
 
-# Frontend Vitest suite (500+ tests across 43 suites), strict typecheck & lint
+# Frontend Vitest suite (515+ tests across 43 suites), strict typecheck & lint
 cd frontend && npm test && npx tsc --noEmit && npm run lint
 
 # Point-in-time zero-lookahead backtest CLI
@@ -264,6 +266,7 @@ python -m evals.run_backtest --tickers NVDA,TSLA,LLY --from 2026-06-01 --to 2026
 | --- | --- | --- |
 | `GET` | `/api/v1/llm/local-models` | Live probe of local Ollama models (`qwen3.5:9b`, `$0.00/board`) & active LLM runtime snapshot |
 | `GET` | `/api/v1/markets/catalysts` | Cached Yahoo Finance earnings dates, consensus EPS & dividend countdowns for event-risk guards |
+| `GET` | `/api/v1/markets/regime` | Cached Overnight Cross-Market Macro Regime Tape (`S&P 500`, `Nasdaq 100`, `Hang Seng`, `VIX` — `1.6ms` warm cache) |
 | `POST` | `/api/v1/pipeline/batches` | Queue parallel server-side batch scan across watchlist tickers (`dry_run` supported) |
 | `GET` | `/api/v1/pipeline/batches/{id}` | Poll batch status, per-ticker states, ETA, and spend |
 | `POST` | `/api/v1/pipeline/trigger` | Trigger a single-ticker 4-desk specialist run |

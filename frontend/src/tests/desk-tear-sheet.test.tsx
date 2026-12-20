@@ -1022,4 +1022,150 @@ describe("Supply-chain ripple normalization & legacy Card #32 sanitization", () 
       within(fullTableBox).getByRole("button", { name: /\[1\]/ }),
     ).toBeInTheDocument();
   });
+
+  it("renders sanitized Catalyst & Invalidation micro-ledger on TickerBoard specialist cards, skips placeholder 'none verified' lines, and exposes Open Full Card links", async () => {
+    const api = await import("@/lib/api");
+
+    const cardBothTriggers: SignalCard = {
+      ...HK_TENCENT_CARD,
+      id: 34,
+      agent_id: 1,
+      ticker: "0700.HK",
+      key_catalyst:
+        "**AI operational expenditures** dragging near-term profitability across cloud units [SOURCE: HKEX Interim].",
+      key_risk:
+        "Daily close reclaiming 20-day SMA at HK$345.06 invalidates tactical downside [SOURCE: Technicals].",
+    };
+
+    const cardCatalystOnly: SignalCard = {
+      ...HK_TENCENT_CARD,
+      id: 35,
+      agent_id: 2,
+      ticker: "0700.HK",
+      key_catalyst:
+        "Southbound Stock Connect inflows accelerate above HK$4B weekly pace [SOURCE: HKEX].",
+      key_risk: "none verified",
+    };
+
+    const cardRiskOnly: SignalCard = {
+      ...HK_TENCENT_CARD,
+      id: 36,
+      agent_id: 3,
+      ticker: "0700.HK",
+      key_catalyst: "None verified [SOURCE: TIKR].",
+      key_risk:
+        "Forward P/E compresses below 14x if domestic ad demand slows unexpectedly.",
+    };
+
+    const cardNoTriggers: SignalCard = {
+      ...HK_TENCENT_CARD,
+      id: 37,
+      agent_id: 4,
+      ticker: "0700.HK",
+      key_catalyst: "none verified",
+      key_risk: "N/A",
+    };
+
+    const cards = [
+      cardBothTriggers,
+      cardCatalystOnly,
+      cardRiskOnly,
+      cardNoTriggers,
+    ];
+
+    vi.mocked(api.fetchMe).mockResolvedValue({
+      id: 1,
+      email: "pm@fund.io",
+      username: "PM",
+      saved_sectors: [],
+      preferences: {},
+      role: "user",
+      status: "active",
+      picture: null,
+      last_login_at: null,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(CORE_AGENTS);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 50,
+    });
+    vi.mocked(api.fetchSignalCard).mockImplementation(async (id: number) => {
+      return cards.find((c) => c.id === id) ?? cardBothTriggers;
+    });
+    vi.mocked(api.fetchRuns).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 8,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchMarkets).mockResolvedValue([]);
+    vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+      market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+      sectors: [],
+    });
+    vi.mocked(api.fetchTickerDossier).mockResolvedValue(null);
+
+    const { TickerBoard } = await import("@/components/TickerBoard");
+    renderWithProviders(<TickerBoard initialTicker="0700.HK" />);
+
+    // Card #34: both Catalyst & Invalidation rendered cleanly without markup or [SOURCE:] tags
+    const triggers34 = await screen.findByTestId("desk-card-triggers-34");
+    expect(triggers34).toHaveTextContent("Catalyst");
+    expect(triggers34).toHaveTextContent(
+      "AI operational expenditures dragging near-term profitability across cloud units.",
+    );
+    expect(triggers34).toHaveTextContent("Invalidation");
+    expect(triggers34).toHaveTextContent(
+      "Daily close reclaiming 20-day SMA at HK$345.06 invalidates tactical downside.",
+    );
+    expect(triggers34).not.toHaveTextContent("[SOURCE:");
+    expect(triggers34).not.toHaveTextContent("**");
+    expect(screen.getByTestId("desk-card-open-34")).toHaveAttribute(
+      "href",
+      "/signals/34",
+    );
+    expect(screen.getByTestId("desk-card-open-34")).toHaveTextContent(
+      "Open Full Card →",
+    );
+
+    // Card #35: meaningful Catalyst kept, placeholder "none verified" Invalidation skipped
+    const triggers35 = screen.getByTestId("desk-card-triggers-35");
+    expect(triggers35).toHaveTextContent("Catalyst");
+    expect(triggers35).toHaveTextContent(
+      "Southbound Stock Connect inflows accelerate above HK$4B weekly pace.",
+    );
+    expect(triggers35).not.toHaveTextContent("Invalidation");
+    expect(triggers35).not.toHaveTextContent(/none verified/i);
+    expect(screen.getByTestId("desk-card-open-35")).toHaveAttribute(
+      "href",
+      "/signals/35",
+    );
+
+    // Card #36: placeholder "None verified [SOURCE: TIKR]." Catalyst skipped, meaningful Invalidation kept
+    const triggers36 = screen.getByTestId("desk-card-triggers-36");
+    expect(triggers36).not.toHaveTextContent("Catalyst");
+    expect(triggers36).not.toHaveTextContent(/none verified/i);
+    expect(triggers36).toHaveTextContent("Invalidation");
+    expect(triggers36).toHaveTextContent(
+      "Forward P/E compresses below 14x if domestic ad demand slows unexpectedly.",
+    );
+    expect(screen.getByTestId("desk-card-open-36")).toHaveAttribute(
+      "href",
+      "/signals/36",
+    );
+
+    // Card #37: both placeholder lines skipped -> micro-ledger omitted cleanly, Open Full Card link still visible
+    expect(
+      screen.queryByTestId("desk-card-triggers-37"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("desk-card-open-37")).toHaveAttribute(
+      "href",
+      "/signals/37",
+    );
+  });
 });

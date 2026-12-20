@@ -2319,14 +2319,28 @@ export function CommuteBriefPanel({
 
   const blitzPlan = useMemo(() => {
     if (rows.length === 0) return null;
-    const actionRows = rows.filter((row) => row.bucket === "action");
-    const watchRows = rows.filter((row) => row.bucket === "watch");
-    const pool =
-      actionRows.length > 0
-        ? actionRows
-        : watchRows.length > 0
-          ? watchRows
-          : rows;
+    let pool: CommuteBriefRow[];
+    let bucket: TriageBucket;
+
+    if (activeFilter !== "all") {
+      pool = visibleRows;
+      bucket = activeFilter;
+    } else {
+      const actionRows = rows.filter((row) => row.bucket === "action");
+      const watchRows = rows.filter((row) => row.bucket === "watch");
+      if (actionRows.length > 0) {
+        pool = actionRows;
+        bucket = "action";
+      } else if (watchRows.length > 0) {
+        pool = watchRows;
+        bucket = "watch";
+      } else {
+        pool = rows;
+        bucket = "ignore";
+      }
+    }
+
+    if (pool.length === 0) return null;
     const unreviewed = pool.filter((row) => !normalizedReviewed.has(row.ticker));
     const reviewed = pool.filter((row) => normalizedReviewed.has(row.ticker));
     const queue = [...unreviewed, ...reviewed].map((row) => row.ticker);
@@ -2334,10 +2348,12 @@ export function CommuteBriefPanel({
     return {
       startTicker: queue[0],
       queue,
+      bucket,
+      bucketLabel: TRIAGE_META[bucket].label,
       unreviewedCount: unreviewed.length,
       totalCount: pool.length,
     };
-  }, [rows, normalizedReviewed]);
+  }, [rows, visibleRows, activeFilter, normalizedReviewed]);
 
   const refreshTargets = useMemo(() => {
     const out: string[] = [];
@@ -3055,13 +3071,15 @@ export function CommuteBriefPanel({
                 data-blitz-mode={
                   blitzPlan.unreviewedCount > 0 ? "start" : "complete"
                 }
+                data-blitz-scope={marketScope}
+                data-blitz-bucket={blitzPlan.bucket}
                 onClick={() =>
                   onQuickBrief(blitzPlan.startTicker, blitzPlan.queue)
                 }
                 title={
                   blitzPlan.unreviewedCount > 0
-                    ? `Launch 60s Blitz on ${blitzPlan.startTicker} (${blitzPlan.unreviewedCount} of ${blitzPlan.totalCount} left — press R to mark reviewed & advance)`
-                    : `All ${blitzPlan.totalCount} setups reviewed today — click to replay starting on ${blitzPlan.startTicker}`
+                    ? `Blitz queue: ${blitzPlan.queue.join(", ")} (${marketScope === "active" ? `${marketLabel} Only` : "US + HKEX"} · ${blitzPlan.bucketLabel} · ${blitzPlan.unreviewedCount} of ${blitzPlan.totalCount} left — press R to mark reviewed & advance)`
+                    : `Blitz queue: ${blitzPlan.queue.join(", ")} (${marketScope === "active" ? `${marketLabel} Only` : "US + HKEX"} · ${blitzPlan.bucketLabel} — all ${blitzPlan.totalCount} reviewed today, click to replay)`
                 }
                 className={cn(
                   "inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
@@ -3085,11 +3103,35 @@ export function CommuteBriefPanel({
                   <>
                     <Zap className="size-3.5 shrink-0" aria-hidden="true" />
                     <span>{`Start 60s Blitz (${blitzPlan.unreviewedCount} left)`}</span>
+                    {marketScope === "active" ? (
+                      <>
+                        {" "}
+                        <span
+                          data-testid="commute-blitz-scope-badge"
+                          className="rounded-full bg-black/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase leading-none tracking-wider"
+                        >
+                          {marketLabel}
+                        </span>
+                      </>
+                    ) : null}
                   </>
                 ) : (
-                  <span>
-                    {`✓ Blitz Complete (${blitzPlan.totalCount}/${blitzPlan.totalCount}) · Replay`}
-                  </span>
+                  <>
+                    <span>
+                      {`✓ Blitz Complete (${blitzPlan.totalCount}/${blitzPlan.totalCount}) · Replay`}
+                    </span>
+                    {marketScope === "active" ? (
+                      <>
+                        {" "}
+                        <span
+                          data-testid="commute-blitz-scope-badge"
+                          className="rounded-full border border-current/25 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase leading-none tracking-wider"
+                        >
+                          {marketLabel}
+                        </span>
+                      </>
+                    ) : null}
+                  </>
                 )}
               </button>
             ) : null}

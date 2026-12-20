@@ -12,7 +12,17 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2, CheckCircle2, AlertCircle, Minus, ArrowRight, Settings2 } from "lucide-react";
+import {
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  Minus,
+  ArrowRight,
+  Settings2,
+  X,
+  ChevronUp,
+  ChevronDown,
+} from "lucide-react";
 import { fetchRuns } from "@/lib/api";
 import type { PipelineRun, RunStatus, RunSummary } from "@/types/api";
 import { cn } from "@/lib/utils";
@@ -54,12 +64,49 @@ function asPipelineRun(run: RunSummary): PipelineRun {
 
 const RECENT_WINDOW_MS = 90_000;
 const OPTIMISTIC_TTL_MS = 30_000;
+const DISMISSED_STORAGE_KEY = "marketpulse:run-dock-dismissed";
+const MAX_DISMISSED_KEYS = 100;
 
 interface OptimisticLaunch {
   token: string;
   tickers: string[];
   analystCount: number;
   startedAt: number;
+}
+
+interface MinimizedActiveScope {
+  runIds: string[];
+  optimisticTickers: string[];
+  createdAt: number;
+}
+
+function finishedRunKey(run: RunSummary): string {
+  return `${run.run_id}:${run.status}:${run.finished_at ?? run.created_at ?? ""}`;
+}
+
+function readDismissedKeys(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.sessionStorage.getItem(DISMISSED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function writeDismissedKeys(keys: string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      DISMISSED_STORAGE_KEY,
+      JSON.stringify(keys.slice(-MAX_DISMISSED_KEYS)),
+    );
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
 }
 
 function isRecentlyFinished(run: RunSummary, nowMs: number): boolean {
@@ -87,7 +134,14 @@ function summarizeRunError(errorText: string): string {
 }
 
 export function RunProgressDock() {
-  const [minimized, setMinimized] = useState(false);
+  const [minimizedActiveScope, setMinimizedActiveScope] = useState<MinimizedActiveScope | null>(
+    null,
+  );
+  const [finishedViewOverride, setFinishedViewOverride] = useState<{
+    signature: string;
+    expanded: boolean;
+  } | null>(null);
+  const [dismissedKeys, setDismissedKeys] = useState<string[]>(() => readDismissedKeys());
   const [now, setNow] = useState(() => Date.now());
   const [optimisticLaunches, setOptimisticLaunches] = useState<OptimisticLaunch[]>([]);
   const [stageStartedAt, setStageStartedAt] = useState<Record<string, { node: string; at: number }>>(
@@ -121,7 +175,8 @@ export function RunProgressDock() {
       if (!detail || !detail.tickers?.length) return;
       const startedAt = detail.startedAt || Date.now();
       fastPollUntilRef.current = startedAt + OPTIMISTIC_TTL_MS;
-      setMinimized(false);
+      setMinimizedActiveScope(null);
+      setFinishedViewOverride(null);
       setNow(Date.now());
       setOptimisticLaunches((prev) => [
         ...prev.filter((item) => startedAt - item.startedAt < OPTIMISTIC_TTL_MS),
@@ -163,9 +218,14 @@ export function RunProgressDock() {
     () => items.filter((r) => isRecentlyFinished(r, now)),
     [items, now],
   );
+  const dismissedKeySet = useMemo(() => new Set(dismissedKeys), [dismissedKeys]);
+  const undismissedDone = useMemo(
+    () => recentlyDone.filter((r) => !dismissedKeySet.has(finishedRunKey(r))),
+    [recentlyDone, dismissedKeySet],
+  );
 
   // Build synthetic pending rows only for optimistic tickers that do NOT yet have
-  // a real backend active or newly-created finished row.
+  // a real backend active or newly-created (undismissed) finished row.
   const optimisticRuns = useMemo<RunSummary[]>(() => {
     if (optimisticLaunches.length === 0) return [];
     const activeTickers = new Set(realActive.map((r) => r.ticker.toUpperCase()));
@@ -181,8 +241,8 @@ export function RunProgressDock() {
         } else if (activeTickers.has(sym)) {
           continue;
         }
-        // If backend already completed/failed a run for this ticker since launch, drop placeholder
-        const finishedSinceLaunch = recentlyDone.some((r) => {
+        // If backend already completed/failed a new run for this ticker since launch, drop placeholder
+        const finishedSinceLaunch = undismissedDone.some((r) => {
           if (sym !== "BATCH" && r.ticker.toUpperCase() !== sym) return false;
           const ts = new Date(r.finished_at ?? r.created_at).getTime();
           return !Number.isNaN(ts) && ts >= launch.startedAt - 2000;
@@ -210,7 +270,7 @@ export function RunProgressDock() {
       }
     }
     return out;
-  }, [optimisticLaunches, realActive, recentlyDone, now]);
+  }, [optimisticLaunches, realActive, undismissedDone, now]);
 
   const active = useMemo(
     () => [...realActive, ...optimisticRuns],
@@ -225,7 +285,9 @@ export function RunProgressDock() {
   // Tick so the "recently finished" window, optimistic TTL, stage timer,
   // and live ETA update smoothly between polls.
   useEffect(() => {
-    if (recentlyDone.length === 0 && active.length === 0 && optimisticLaunches.length === 0) return;
+    if (undismissedDone.length === 0 && active.length === 0 && optimisticLaunches.length === 0) {
+      return;
+    }
     const syncStageTimestamps = (ts: number) => {
       const currentActive = activeRef.current;
       setStageStartedAt((prev) => {
@@ -261,14 +323,35 @@ export function RunProgressDock() {
       });
     }, 1000);
     return () => clearInterval(t);
-  }, [recentlyDone.length, active.length, optimisticLaunches.length]);
+  }, [undismissedDone.length, active.length, optimisticLaunches.length]);
 
   const visible = useMemo<RunSummary[]>(() => {
     const map = new Map<string, RunSummary>();
     for (const r of active) map.set(r.run_id, r);
-    for (const r of recentlyDone) map.set(r.run_id, r);
+    for (const r of undismissedDone) map.set(r.run_id, r);
     return Array.from(map.values());
-  }, [active, recentlyDone]);
+  }, [active, undismissedDone]);
+
+  const finishedSignature = useMemo(() => {
+    if (active.length > 0 || undismissedDone.length === 0) return "";
+    return undismissedDone.map(finishedRunKey).sort().join("|");
+  }, [active.length, undismissedDone]);
+
+  const isActiveMinimized = useMemo(() => {
+    if (!minimizedActiveScope || active.length === 0) return false;
+    const allowedIds = new Set(minimizedActiveScope.runIds);
+    const allowedOptimisticTickers = new Set(minimizedActiveScope.optimisticTickers);
+    return active.every((r) => {
+      if (allowedIds.has(r.run_id)) return true;
+      if (!allowedOptimisticTickers.has(r.ticker.toUpperCase())) return false;
+      if (r.run_id.startsWith("__optimistic__:")) return true;
+      const createdMs = new Date(r.created_at).getTime();
+      return (
+        !Number.isNaN(createdMs) &&
+        Math.abs(createdMs - minimizedActiveScope.createdAt) <= OPTIMISTIC_TTL_MS
+      );
+    });
+  }, [minimizedActiveScope, active]);
 
   if (visible.length === 0) return null;
 
@@ -276,9 +359,10 @@ export function RunProgressDock() {
   const done = visible.filter((r) => r.status === "completed").length;
   const failed = visible.filter((r) => r.status === "failed").length;
   const running = active.length;
+  const hasActiveRuns = running > 0;
   const nowDate = new Date(now);
   const overallPct = Math.max(
-    running > 0 ? 4 : 0,
+    hasActiveRuns ? 4 : 0,
     Math.round(
       visible.reduce((sum, r) => sum + runProgressPct(asPipelineRun(r)), 0) / total,
     ),
@@ -291,16 +375,19 @@ export function RunProgressDock() {
     if (eta == null) return longest;
     return longest == null ? eta : Math.max(longest, eta);
   }, null);
-  const etaLabel =
-    running > 0
-      ? optimisticRuns.length > 0 && realActive.length === 0
-        ? "Starting…"
-        : remainingSeconds != null
-          ? `~${formatDuration(remainingSeconds)} left`
-          : "Estimating finish"
-      : null;
+  const etaLabel = hasActiveRuns
+    ? optimisticRuns.length > 0 && realActive.length === 0
+      ? "Starting…"
+      : remainingSeconds != null
+        ? `~${formatDuration(remainingSeconds)} left`
+        : "Estimating finish"
+    : null;
   const batchSpend = formatBatchSpend(visible);
-  const costLabel = batchSpend.hasUsage ? `est. ${batchSpend.label}` : running > 0 ? "cost pending" : null;
+  const costLabel = batchSpend.hasUsage
+    ? `est. ${batchSpend.label}`
+    : hasActiveRuns
+      ? "cost pending"
+      : null;
 
   const firstFailureError =
     failed > 0
@@ -316,15 +403,36 @@ export function RunProgressDock() {
     return Math.max(0, Math.floor((now - seen.at) / 1000));
   }
 
+  function handleMinimizeActive() {
+    setMinimizedActiveScope({
+      runIds: realActive.map((r) => r.run_id),
+      optimisticTickers: optimisticRuns.map((r) => r.ticker.toUpperCase()),
+      createdAt: Date.now(),
+    });
+  }
+
+  function handleDismissCompleted() {
+    if (hasActiveRuns || undismissedDone.length === 0) return;
+    const keysToDismiss = undismissedDone.map(finishedRunKey);
+    setFinishedViewOverride(null);
+    setDismissedKeys((prev) => {
+      const merged = Array.from(new Set([...prev, ...keysToDismiss])).slice(-MAX_DISMISSED_KEYS);
+      writeDismissedKeys(merged);
+      return merged;
+    });
+  }
+
   const stocksRunning = new Set(active.map((run) => run.ticker)).size;
   const headline =
     stocksRunning > 1
       ? `${stocksRunning} stocks running at once`
-      : running > 0
+      : hasActiveRuns
         ? `Analyzing — ${running} run${running === 1 ? "" : "s"} active`
         : failed > 0 && done === 0
           ? `${failed} run${failed === 1 ? "" : "s"} failed`
-          : `${done} run${done === 1 ? "" : "s"} ready`;
+          : failed > 0 && done > 0
+            ? `${done} ready · ${failed} failed`
+            : `${done} run${done === 1 ? "" : "s"} ready`;
 
   const statusTint: Record<RunStatus, string> = {
     pending: "var(--al-gold)",
@@ -333,87 +441,178 @@ export function RunProgressDock() {
     failed: "var(--al-bearish)",
   };
 
-  // Collapsed state — a small floating ball that keeps the loading signal
-  // visible without taking up screen space. Click it to restore the panel.
-  if (minimized) {
+  // Minimized state while runs are actively executing — a compact solid floating
+  // orb that keeps the loading signal visible without taking up screen space.
+  if (hasActiveRuns && isActiveMinimized) {
     return (
       <button
         type="button"
-        onClick={() => setMinimized(false)}
-        className="fixed bottom-4 left-4 z-50 grid size-12 place-items-center rounded-full border border-border bg-background/95 shadow-xl backdrop-blur transition hover:scale-105"
+        onClick={() => setMinimizedActiveScope(null)}
+        className="fixed bottom-3 left-3 z-50 grid size-11 cursor-pointer place-items-center rounded-full border border-slate-200 bg-white shadow-lg shadow-slate-900/12 transition hover:scale-105 sm:bottom-4 sm:left-4 sm:size-12 dark:border-slate-700 dark:bg-[#161e2e] dark:shadow-black/45"
         aria-label={`${headline}${etaLabel ? ` · ${etaLabel}` : ""} — expand progress`}
         title={`${headline}${etaLabel ? ` · ${etaLabel}` : ""}`}
       >
-        {running > 0 ? (
-          <Loader2 className="size-5 animate-spin" style={{ color: "var(--al-gold)" }} aria-hidden />
-        ) : failed > 0 && done === 0 ? (
-          <AlertCircle className="size-5 text-[var(--al-bearish)]" aria-hidden />
-        ) : (
-          <CheckCircle2 className="size-5 text-[var(--al-bullish)]" aria-hidden />
-        )}
+        <Loader2 className="size-5 animate-spin" style={{ color: "var(--al-gold)" }} aria-hidden />
         <span
           className="absolute -right-1 -top-1 grid min-w-[18px] place-items-center rounded-full px-1 text-[10px] font-bold text-white"
-          style={{
-            background:
-              running > 0
-                ? "var(--al-gold)"
-                : failed > 0 && done === 0
-                  ? "var(--al-bearish)"
-                  : "var(--al-bullish)",
-          }}
+          style={{ background: "var(--al-gold)" }}
           aria-hidden
         >
-          {running > 0 ? running : total}
+          {running}
         </span>
       </button>
+    );
+  }
+
+  // Finished runs without active work:
+  // - Successful ("ready") runs default to a sleek single-row compact pill so they
+  //   never obscure lower card footers on desktop or 390x844 mobile.
+  // - Failed runs default to expanded so actionable error details & settings links
+  //   stay immediately visible, while still offering 1-click collapse or dismiss.
+  const defaultFinishedExpanded = failed > 0;
+  const isFinishedExpanded =
+    finishedViewOverride && finishedViewOverride.signature === finishedSignature
+      ? finishedViewOverride.expanded
+      : defaultFinishedExpanded;
+
+  if (!hasActiveRuns && !isFinishedExpanded) {
+    return (
+      <div
+        data-testid="run-dock-compact-pill"
+        className="fixed bottom-3 left-3 z-50 inline-flex max-w-[calc(100vw-4.75rem)] items-center gap-1.5 rounded-full border border-slate-200 bg-white py-1.5 pl-3 pr-1.5 text-xs text-slate-900 shadow-lg shadow-slate-900/12 sm:bottom-4 sm:left-4 sm:max-w-[calc(100vw-6rem)] dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-100 dark:shadow-black/45"
+        role="status"
+        aria-live="polite"
+      >
+        {failed > 0 && done === 0 ? (
+          <AlertCircle className="size-3.5 shrink-0 text-[var(--al-bearish)]" aria-hidden />
+        ) : failed > 0 ? (
+          <AlertCircle
+            className="size-3.5 shrink-0"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden
+          />
+        ) : (
+          <CheckCircle2 className="size-3.5 shrink-0 text-[var(--al-bullish)]" aria-hidden />
+        )}
+        <span className="truncate font-semibold tracking-tight">{headline}</span>
+        <span className="text-slate-300 dark:text-slate-600" aria-hidden>
+          ·
+        </span>
+        <Link
+          href="/tickers"
+          className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap font-semibold hover:underline"
+          style={{ color: "var(--al-gold)" }}
+        >
+          View
+          <ArrowRight className="size-3" aria-hidden />
+        </Link>
+        <span className="mx-0.5 h-3.5 w-px shrink-0 bg-slate-200 dark:bg-slate-700" aria-hidden />
+        <button
+          type="button"
+          data-testid="run-dock-expand-btn"
+          onClick={() =>
+            setFinishedViewOverride({ signature: finishedSignature, expanded: true })
+          }
+          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+          aria-label="Expand run details"
+          title="Show run details"
+        >
+          <ChevronUp className="size-3.5" aria-hidden />
+        </button>
+        <button
+          type="button"
+          data-testid="run-dock-dismiss-btn"
+          onClick={handleDismissCompleted}
+          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+          aria-label="Dismiss completed runs"
+          title="Dismiss"
+        >
+          <X className="size-3.5" aria-hidden />
+        </button>
+      </div>
     );
   }
 
   return (
     <div
       data-testid="run-progress-dock"
-      className="fixed bottom-4 left-4 z-50 w-[320px] max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-background/95 shadow-xl backdrop-blur"
+      className="fixed bottom-3 left-3 z-50 w-[308px] max-w-[calc(100vw-4.75rem)] rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-xl shadow-slate-900/12 sm:bottom-4 sm:left-4 sm:w-[320px] sm:max-w-[calc(100vw-2rem)] dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-100 dark:shadow-black/50"
       role="status"
       aria-live="polite"
     >
-      <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-        {running > 0 ? (
+      <div className="flex items-center gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-700/90">
+        {hasActiveRuns ? (
           <Loader2 className="size-4 shrink-0 animate-spin" style={{ color: "var(--al-gold)" }} aria-hidden />
         ) : failed > 0 && done === 0 ? (
           <AlertCircle className="size-4 shrink-0 text-[var(--al-bearish)]" aria-hidden />
+        ) : failed > 0 ? (
+          <AlertCircle className="size-4 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
         ) : (
           <CheckCircle2 className="size-4 shrink-0 text-[var(--al-bullish)]" aria-hidden />
         )}
-        <span className="text-xs font-semibold">{headline}</span>
+        <span className="truncate text-xs font-semibold">{headline}</span>
         {etaLabel && (
-          <span className="text-[10px] font-medium text-muted-foreground tabular-nums">
+          <span className="shrink-0 text-[10px] font-medium text-muted-foreground tabular-nums">
             {etaLabel}
           </span>
         )}
         {costLabel && (
-          <span className="text-[10px] font-semibold tabular-nums" style={{ color: "var(--al-gold)" }}>
+          <span className="shrink-0 text-[10px] font-semibold tabular-nums" style={{ color: "var(--al-gold)" }}>
             {costLabel}
           </span>
         )}
-        <button
-          type="button"
-          onClick={() => setMinimized(true)}
-          className="ml-auto rounded-md p-1 text-muted-foreground hover:bg-muted"
-          aria-label="Minimize progress"
-          title="Minimize"
-        >
-          <Minus className="size-3.5" aria-hidden />
-        </button>
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          {hasActiveRuns ? (
+            <button
+              type="button"
+              onClick={handleMinimizeActive}
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              aria-label="Minimize progress"
+              title="Minimize"
+            >
+              <Minus className="size-3.5" aria-hidden />
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                data-testid="run-dock-collapse-btn"
+                onClick={() =>
+                  setFinishedViewOverride({ signature: finishedSignature, expanded: false })
+                }
+                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                aria-label="Collapse to compact pill"
+                title="Compact view"
+              >
+                <ChevronDown className="size-3.5" aria-hidden />
+              </button>
+              <button
+                type="button"
+                data-testid="run-dock-dismiss-btn"
+                onClick={handleDismissCompleted}
+                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                aria-label="Dismiss completed runs"
+                title="Dismiss"
+              >
+                <X className="size-3.5" aria-hidden />
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       <div className="px-3 py-2">
-        <div className="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+        <div className="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
           <div
             className="h-full rounded-full transition-all"
             style={{
               width: `${overallPct}%`,
               background:
-                failed > 0 && running === 0 && done === 0 ? "var(--al-bearish)" : "var(--al-gold)",
+                failed > 0 && !hasActiveRuns && done === 0
+                  ? "var(--al-bearish)"
+                  : !hasActiveRuns && failed === 0
+                    ? "var(--al-bullish)"
+                    : "var(--al-gold)",
             }}
           />
         </div>
@@ -459,7 +658,7 @@ export function RunProgressDock() {
             })}
         </ul>
 
-        {failureSummary && running === 0 ? (
+        {failureSummary && !hasActiveRuns ? (
           <div
             data-testid="run-dock-error-detail"
             className="mt-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-4"
