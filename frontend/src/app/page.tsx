@@ -151,7 +151,7 @@ interface TickerPulseSummary {
   ticker: string;
   cards: SignalCard[];
   deskCards: SignalCard[];
-  latestCard: SignalCard;
+  leadCard: SignalCard;
   consensusSignal: Signal;
   bullish: number;
   neutral: number;
@@ -190,6 +190,33 @@ function formatSignedPct(value: number | null | undefined): string {
 function hasHorizonData(horizons: HorizonMap | null | undefined): boolean {
   if (!horizons) return false;
   return Boolean(horizons.short?.stance || horizons.medium?.stance || horizons.long?.stance);
+}
+
+function compareLeadPriority(a: SignalCard, b: SignalCard): number {
+  const convA =
+    a.conviction_stated !== false &&
+    typeof a.conviction === "number" &&
+    Number.isFinite(a.conviction)
+      ? a.conviction
+      : -1;
+  const convB =
+    b.conviction_stated !== false &&
+    typeof b.conviction === "number" &&
+    Number.isFinite(b.conviction)
+      ? b.conviction
+      : -1;
+  if (convA !== convB) return convB - convA;
+
+  const confA = confidenceToPct(a.confidence) ?? -1;
+  const confB = confidenceToPct(b.confidence) ?? -1;
+  if (confA !== confB) return confB - confA;
+
+  const tA = Date.parse(a.created_at);
+  const tB = Date.parse(b.created_at);
+  if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+    return tB - tA;
+  }
+  return b.id - a.id;
 }
 
 function resolveConsensusSignal(bullish: number, neutral: number, bearish: number): Signal {
@@ -272,26 +299,36 @@ function buildTickerPulseMap(items: SignalCard[] | undefined): Map<string, Ticke
       }
     }
 
-    const latestCard = sorted[0];
     const consensusSignal = resolveConsensusSignal(bullish, neutral, bearish);
+    const matchingConsensus = deskCards.filter(
+      (card) => normalizeSignal(card.signal) === consensusSignal,
+    );
+    const leadPool = matchingConsensus.length > 0 ? matchingConsensus : deskCards;
+    const rankedLeadPool = [...leadPool].sort(compareLeadPriority);
+    const leadCard = rankedLeadPool[0] ?? sorted[0];
+
     const avgConviction =
       convictionCount > 0 ? Math.round((convictionSum / convictionCount) * 10) / 10 : null;
     const avgEvidencePct =
       evidenceCount > 0 ? Math.round(evidenceSum / evidenceCount) : null;
 
     const rawThesis =
-      latestCard.one_line ?? deskCards.find((c) => c.one_line?.trim())?.one_line ?? "";
+      (leadCard.one_line?.trim() ? leadCard.one_line : null) ??
+      rankedLeadPool.find((c) => c.one_line?.trim())?.one_line ??
+      deskCards.find((c) => c.one_line?.trim())?.one_line ??
+      "";
     const thesisPreview = stripCitationTags(rawThesis);
     const horizons =
-      sorted.find((c) => hasHorizonData(c.horizons))?.horizons ??
-      latestCard.horizons ??
+      (hasHorizonData(leadCard.horizons) ? leadCard.horizons : null) ??
+      rankedLeadPool.find((c) => hasHorizonData(c.horizons))?.horizons ??
+      deskCards.find((c) => hasHorizonData(c.horizons))?.horizons ??
       null;
 
     summaries.set(ticker, {
       ticker,
       cards: sorted,
       deskCards,
-      latestCard,
+      leadCard,
       consensusSignal,
       bullish,
       neutral,
@@ -367,14 +404,14 @@ function TrackRecordProofRibbon({
   if (totalCalls === 0 && scoredCalls === 0) return null;
 
   const hasDirectionalHit = perf.directional_hit_rate != null;
-  const hitLabel = hasDirectionalHit ? "Active Dir. Hit" : "Overall Hit";
+  const hitLabel = hasDirectionalHit ? "Dir. Hit Rate" : "Overall Hit";
   const hitRate = hasDirectionalHit ? perf.directional_hit_rate : perf.hit_rate;
   const hitSub =
     hasDirectionalHit && perf.counts.directional_scored != null
       ? `${perf.counts.directional_correct ?? 0}/${perf.counts.directional_scored} active`
       : `${perf.counts.correct}/${scoredCalls} scored`;
 
-  const benchmark = market === "hk" ? "^HSI" : "SPY";
+  const excessLabel = market === "hk" ? "Excess vs ^HSI" : "Excess vs SPY";
   const excess = perf.avg_excess_followed_pct;
   const excessColor =
     excess == null
@@ -426,8 +463,8 @@ function TrackRecordProofRibbon({
       </div>
 
       <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3">
-        <div className="min-w-0 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)] px-3 py-2">
-          <div className="truncate text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+        <div className="min-w-0 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)] px-2.5 py-2 sm:px-3">
+          <div className="whitespace-nowrap truncate text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
             {hitLabel}
           </div>
           <div
@@ -446,9 +483,9 @@ function TrackRecordProofRibbon({
           </div>
         </div>
 
-        <div className="min-w-0 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)] px-3 py-2">
-          <div className="truncate text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-            Scored Calls (5d)
+        <div className="min-w-0 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)] px-2.5 py-2 sm:px-3">
+          <div className="whitespace-nowrap truncate text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+            Scored (5d)
           </div>
           <div className="mt-0.5 font-heading text-base font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
             {scoredCalls}
@@ -460,9 +497,9 @@ function TrackRecordProofRibbon({
           </div>
         </div>
 
-        <div className="col-span-2 min-w-0 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)] px-3 py-2 sm:col-span-1">
-          <div className="truncate text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-            Avg Excess vs {benchmark}
+        <div className="col-span-2 min-w-0 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)] px-2.5 py-2 sm:col-span-1 sm:px-3">
+          <div className="whitespace-nowrap truncate text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+            {excessLabel}
           </div>
           <div
             className="mt-0.5 font-heading text-base font-extrabold tracking-tight tabular-nums"
@@ -628,15 +665,23 @@ function LiveSignalPreview({
     summary?.avgConviction ??
     (card.conviction_stated === false ? null : card.conviction);
 
-  const featuredHorizons = summary?.horizons ?? card.horizons ?? null;
+  const featuredHorizons =
+    (hasHorizonData(card.horizons) ? card.horizons : null) ?? summary?.horizons ?? null;
   const sourceCount = card.sources?.length ?? 0;
 
+  const consensusFallbackCards =
+    summary?.deskCards.filter((c) => normalizeSignal(c.signal) === consensusSignal) ?? [];
+  const fallbackPool =
+    consensusFallbackCards.length > 0 ? consensusFallbackCards : (summary?.deskCards ?? []);
+
   const rawCatalyst =
-    card.key_catalyst ??
+    (card.key_catalyst?.trim() ? card.key_catalyst : null) ??
+    fallbackPool.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
     summary?.deskCards.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
     null;
   const rawRisk =
-    card.key_risk ??
+    (card.key_risk?.trim() ? card.key_risk : null) ??
+    fallbackPool.find((c) => c.key_risk?.trim())?.key_risk ??
     summary?.deskCards.find((c) => c.key_risk?.trim())?.key_risk ??
     null;
   const cleanCatalyst = stripCitationTags(rawCatalyst) || null;
@@ -768,7 +813,7 @@ function LiveSignalPreview({
         {/* Compact Grounding Metadata Strip */}
         <div className="mt-3.5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--al-on-surface-muted)]">
           <div className="inline-flex items-center gap-2">
-            <span className="al-eyebrow">Latest Desk</span>
+            <span className="al-eyebrow">Lead Consensus Desk</span>
             <ConvictionPips
               conviction={card.conviction}
               stated={card.conviction_stated}
@@ -850,11 +895,27 @@ export default function HomePage() {
     [signalsQuery.data?.items],
   );
 
-  const pulseSummaries = useMemo(
-    () => Array.from(groupedByTicker.values()),
-    [groupedByTicker],
-  );
+  const pulseSummaries = useMemo(() => {
+    const starterOrder = STARTER_TICKERS[market];
+    const starterRank = new Map<string, number>(
+      starterOrder.map((sym, idx) => [sym, idx]),
+    );
+    return Array.from(groupedByTicker.values()).sort((a, b) => {
+      const rankA = starterRank.get(a.ticker);
+      const rankB = starterRank.get(b.ticker);
+      if (rankA != null && rankB != null) return rankA - rankB;
+      if (rankA != null) return -1;
+      if (rankB != null) return 1;
+      return 0;
+    });
+  }, [groupedByTicker, market]);
   const visiblePulseSummaries = pulseSummaries.slice(0, 8);
+  const pulseGridCols =
+    visiblePulseSummaries.length <= 2
+      ? "sm:grid-cols-2"
+      : visiblePulseSummaries.length === 3
+        ? "sm:grid-cols-2 lg:grid-cols-3"
+        : "sm:grid-cols-2 lg:grid-cols-4";
   const firstTicker = pulseSummaries[0]?.ticker ?? null;
 
   const selectedTicker = selection?.market === market ? selection.ticker : null;
@@ -872,7 +933,7 @@ export default function HomePage() {
     staleTime: 60_000,
   });
 
-  const featuredCard = activeSummary?.latestCard ?? fallbackLatest.data ?? null;
+  const featuredCard = activeSummary?.leadCard ?? fallbackLatest.data ?? null;
   const isPreviewLoading =
     signalsQuery.isLoading || (!activeSummary && fallbackLatest.isLoading);
 
@@ -957,8 +1018,8 @@ export default function HomePage() {
                   onChange={(e) => setSymbolInput(e.target.value)}
                   placeholder={
                     market === "hk"
-                      ? "Jump to ticker (e.g. 0700.HK, 9988.HK)"
-                      : "Jump to ticker (e.g. NVDA, MSFT, LLY)"
+                      ? "Symbol (e.g. 0700.HK)"
+                      : "Symbol (e.g. NVDA, MSFT)"
                   }
                   aria-label="Jump to ticker symbol"
                   className="w-full rounded-xl border border-border bg-background py-2 pl-9 pr-3 font-mono text-sm focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
@@ -1030,13 +1091,13 @@ export default function HomePage() {
         </div>
 
         {signalsQuery.isLoading ? (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {Array.from({ length: 4 }, (_, idx) => (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 3 }, (_, idx) => (
               <Skeleton key={idx} className="h-36 rounded-2xl" />
             ))}
           </div>
         ) : visiblePulseSummaries.length > 0 ? (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className={cn("grid gap-3", pulseGridCols)}>
             {visiblePulseSummaries.map((summary) => (
               <PulseTile
                 key={summary.ticker}

@@ -1,21 +1,24 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowUpRight,
   BarChart3,
   BookOpen,
   CheckCircle2,
+  ChevronRight,
   ExternalLink,
   FileText,
   Gauge,
   Newspaper,
   ShieldAlert,
+  ShieldCheck,
   TrendingDown,
   TrendingUp,
   Workflow,
@@ -38,8 +41,13 @@ import {
   formatTokens,
   hasTokenUsage,
 } from "@/lib/token-cost";
-import type { Prediction, Signal, SignalCard } from "@/types/api";
-import { HorizonCard } from "@/components/HorizonCalls";
+import type { HorizonMap, Prediction, Signal, SignalCard } from "@/types/api";
+import { HorizonBadges, HorizonCard, hasHorizonCall } from "@/components/HorizonCalls";
+import {
+  CatalystRiskBalance,
+  ConvictionPips,
+  SignalCompassGauge,
+} from "@/components/IntuitionSignals";
 import { HubSubNav } from "@/components/HubSubNav";
 import {
   CitationDrawer,
@@ -60,6 +68,12 @@ const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
   BULLISH: "green",
   BEARISH: "red",
   NEUTRAL: "amber",
+};
+
+const SIGNAL_ACCENT_COLOR: Record<Signal, string> = {
+  BULLISH: "var(--al-bullish)",
+  BEARISH: "var(--al-bearish)",
+  NEUTRAL: "var(--al-amber-bold)",
 };
 
 const SIGNAL_TYPE_LABELS: Record<string, string> = {
@@ -112,6 +126,48 @@ function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function parseBreadcrumbSegments(sectionPath: string | null | undefined): string[] {
+  if (!sectionPath) return [];
+  return sectionPath
+    .split(/\s*(?:>|›|\/|→)\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function countActiveHorizons(horizons: HorizonMap | null | undefined): number {
+  if (!horizons) return 0;
+  let count = 0;
+  if (horizons.short?.stance) count += 1;
+  if (horizons.medium?.stance) count += 1;
+  if (horizons.long?.stance) count += 1;
+  return count;
+}
+
+/** Resolve a citation label to the exact matching RichSource entry for hover previews. */
+function findRichSourceForCitation(
+  citeLabel: string,
+  richSources: RichSource[],
+): { source: RichSource | null; verified: boolean } {
+  if (!richSources.length) return { source: null, verified: false };
+  const resolved = resolveCitationEntry(citeLabel, richSources);
+  if (resolved.sourceId) {
+    const exact = richSources.find((src) => src.id === resolved.sourceId);
+    if (exact) return { source: exact, verified: resolved.verified };
+    const idxMatch = resolved.sourceId.match(/^src-(\d+)$/);
+    if (idxMatch) {
+      const idx = Number(idxMatch[1]);
+      if (idx >= 0 && idx < richSources.length) {
+        return { source: richSources[idx], verified: resolved.verified };
+      }
+    }
+  }
+  if (resolved.url) {
+    const byUrl = richSources.find((src) => src.url === resolved.url);
+    if (byUrl) return { source: byUrl, verified: resolved.verified };
+  }
+  return { source: null, verified: resolved.verified };
+}
+
 /** Merge structured card.sources and raw article_evidence into RichSource items for the drawer. */
 function buildRichSources(card: SignalCard): RichSource[] {
   const out: RichSource[] = [];
@@ -160,11 +216,142 @@ function buildRichSources(card: SignalCard): RichSource[] {
   return out;
 }
 
+function CitationPillWithPreview({
+  citeLabel,
+  richSources,
+  onCitationClick,
+  children,
+}: {
+  citeLabel: string;
+  richSources: RichSource[];
+  onCitationClick: (citeLabel: string) => void;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const tooltipId = useId();
+  const matched = useMemo(
+    () => findRichSourceForCitation(citeLabel, richSources),
+    [citeLabel, richSources],
+  );
+  const src = matched.source;
+  const breadcrumbs = useMemo(() => parseBreadcrumbSegments(src?.section_path), [src?.section_path]);
+  const excerpt = (src?.quote || src?.summary || "").trim();
+
+  return (
+    <span
+      className="relative inline-block align-baseline"
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onFocus={() => setOpen(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setOpen(false);
+        }
+      }}
+    >
+      <button
+        type="button"
+        onClick={() => onCitationClick(citeLabel)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setOpen(false);
+        }}
+        className="al-cite-pill"
+        aria-describedby={open ? tooltipId : undefined}
+        title={src ? undefined : `Inspect verified source: ${citeLabel}`}
+      >
+        {children}
+      </button>
+
+      {open ? (
+        <span
+          id={tooltipId}
+          role="tooltip"
+          className="not-prose pointer-events-none absolute bottom-full left-0 z-40 mb-2 block w-72 max-w-[calc(100vw-2rem)] rounded-xl border p-3 text-left backdrop-blur-md sm:left-1/2 sm:w-80 sm:-translate-x-1/2"
+          style={{
+            borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+            background: "var(--al-surface-elevated)",
+            boxShadow: "var(--al-shadow-hover)",
+          }}
+        >
+          <span className="flex items-center justify-between gap-2">
+            <span
+              className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider"
+              style={{ color: matched.verified ? "var(--al-green-fg)" : "var(--al-gold)" }}
+            >
+              <ShieldCheck className="size-3 shrink-0" aria-hidden />
+              <span>{src ? (matched.verified ? "Verified source" : "Matched source") : "Citation"}</span>
+            </span>
+            {src?.page_number != null ? (
+              <span className="tabular-nums shrink-0 rounded border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--al-gold)]">
+                p. {src.page_number}
+              </span>
+            ) : null}
+          </span>
+
+          <span className="mt-1.5 block font-heading text-xs font-extrabold leading-snug text-[var(--al-on-surface)]">
+            {src?.title || src?.domain || citeLabel}
+          </span>
+
+          {breadcrumbs.length > 0 ? (
+            <span
+              className="mt-1 flex flex-wrap items-center gap-1 text-[11px] font-medium leading-tight"
+              style={{ color: "var(--al-gold)" }}
+            >
+              <BookOpen className="size-3 shrink-0" aria-hidden />
+              {breadcrumbs.map((seg, i) => (
+                <Fragment key={`${seg}-${i}`}>
+                  {i > 0 ? (
+                    <ChevronRight className="size-2.5 shrink-0 opacity-70" aria-hidden />
+                  ) : null}
+                  <span>{seg}</span>
+                </Fragment>
+              ))}
+            </span>
+          ) : null}
+
+          {excerpt ? (
+            <span
+              className="mt-1.5 line-clamp-2 block text-[11px] leading-relaxed"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              &ldquo;{excerpt}&rdquo;
+            </span>
+          ) : !src ? (
+            <span
+              className="mt-1.5 block text-[11px] leading-relaxed"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Click to open the Evidence Drawer and inspect source provenance.
+            </span>
+          ) : null}
+
+          <span
+            className="mt-2 flex items-center justify-between gap-2 border-t pt-1.5 text-[10px]"
+            style={{
+              borderColor: "color-mix(in srgb, var(--al-outline) 75%, transparent)",
+              color: "var(--al-on-surface-muted)",
+            }}
+          >
+            <span className="truncate font-mono">
+              {src?.domain || src?.source_type || citeLabel}
+            </span>
+            <span className="shrink-0 font-semibold" style={{ color: "var(--al-gold)" }}>
+              Click to inspect →
+            </span>
+          </span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function MarkdownBlock({
   children,
+  richSources,
   onCitationClick,
 }: {
   children: string;
+  richSources: RichSource[];
   onCitationClick: (citeLabel: string) => void;
 }) {
   return (
@@ -176,14 +363,13 @@ function MarkdownBlock({
             const citeLabel = parseInteractiveCitationHref(url);
             if (citeLabel !== null) {
               return (
-                <button
-                  type="button"
-                  onClick={() => onCitationClick(citeLabel)}
-                  className="al-cite-pill"
-                  title={`Inspect verified source: ${citeLabel}`}
+                <CitationPillWithPreview
+                  citeLabel={citeLabel}
+                  richSources={richSources}
+                  onCitationClick={onCitationClick}
                 >
                   {linkChildren}
-                </button>
+                </CitationPillWithPreview>
               );
             }
             const external = /^https?:\/\//i.test(url);
@@ -257,54 +443,190 @@ function PredictionCard({ prediction }: { prediction: Prediction }) {
   );
 }
 
+function supplyChainDirectionStyle(direction: string): {
+  bg: string;
+  fg: string;
+  border: string;
+} {
+  if (direction === "▲") {
+    return {
+      bg: "var(--al-green-bg)",
+      fg: "var(--al-green-fg)",
+      border: "color-mix(in srgb, var(--al-bullish) 32%, transparent)",
+    };
+  }
+  if (direction === "▼") {
+    return {
+      bg: "var(--al-red-bg)",
+      fg: "var(--al-red-fg)",
+      border: "color-mix(in srgb, var(--al-bearish) 32%, transparent)",
+    };
+  }
+  return {
+    bg: "var(--al-amber-bg)",
+    fg: "var(--al-amber-fg)",
+    border: "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
+  };
+}
+
 function EvidenceCallouts({
   card,
+  richSources,
   onCitationClick,
 }: {
   card: SignalCard;
+  richSources: RichSource[];
   onCitationClick: (label: string) => void;
 }) {
-  const items = [
-    { label: "Primary catalyst", value: card.key_catalyst, icon: TrendingUp },
-    { label: "Invalidation risk", value: card.key_risk, icon: ShieldAlert },
-  ].filter((item) => asText(item.value));
+  const hasCatalyst = Boolean(asText(card.key_catalyst));
+  const hasRisk = Boolean(asText(card.key_risk));
+  const hasRipple = Boolean(card.supply_chain_impact?.length);
 
-  if (!items.length && !(card.supply_chain_impact?.length)) return null;
+  if (!hasCatalyst && !hasRisk && !hasRipple) return null;
 
   return (
-    <section className="grid gap-4 lg:grid-cols-3">
-      {items.map((item) => {
-        const Icon = item.icon;
-        return (
-          <article key={item.label} className="al-glass p-5">
-            <div className="flex items-center gap-2">
-              <Icon className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
-              <div className="al-eyebrow">{item.label}</div>
+    <section id="catalyst-risk" className="grid scroll-mt-20 gap-4 lg:grid-cols-3">
+      {hasCatalyst ? (
+        <article className="al-glass relative overflow-hidden">
+          <div
+            className="h-[2px] w-full"
+            style={{ backgroundColor: "var(--al-bullish)" }}
+            aria-hidden
+          />
+          <div
+            className="flex items-center gap-2 border-b px-5 py-3"
+            style={{
+              backgroundColor: "color-mix(in srgb, var(--al-green-bg) 52%, transparent)",
+              borderColor: "color-mix(in srgb, var(--al-bullish) 18%, var(--al-outline))",
+            }}
+          >
+            <span
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg"
+              style={{
+                backgroundColor: "var(--al-green-bg)",
+                color: "var(--al-green-fg)",
+              }}
+            >
+              <TrendingUp className="size-3.5" aria-hidden />
+            </span>
+            <div className="al-eyebrow" style={{ color: "var(--al-green-fg)" }}>
+              Primary catalyst
             </div>
-            <div className="mt-3 text-sm leading-7">
-              <MarkdownBlock onCitationClick={onCitationClick}>
-                {linkifyCitations(item.value ?? "", buildInteractiveCitationHref, {
-                  includeNumeric: true,
-                })}
-              </MarkdownBlock>
-            </div>
-          </article>
-        );
-      })}
-
-      {card.supply_chain_impact?.length ? (
-        <article className="al-glass p-5">
-          <div className="flex items-center gap-2">
-            <Workflow className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
-            <div className="al-eyebrow">Supply-chain ripple</div>
           </div>
-          <div className="mt-4 space-y-3">
-            {card.supply_chain_impact.slice(0, 4).map((item) => (
-              <div key={`${item.ticker}-${item.direction}`} className="flex gap-3 text-sm leading-6">
-                <span className="font-mono font-bold">{item.direction} {item.ticker}</span>
-                <span style={{ color: "var(--al-on-surface-muted)" }}>{item.reason}</span>
+          <div className="p-5 text-sm leading-7">
+            <MarkdownBlock richSources={richSources} onCitationClick={onCitationClick}>
+              {linkifyCitations(card.key_catalyst ?? "", buildInteractiveCitationHref, {
+                includeNumeric: true,
+              })}
+            </MarkdownBlock>
+          </div>
+        </article>
+      ) : null}
+
+      {hasRisk ? (
+        <article className="al-glass relative overflow-hidden">
+          <div
+            className="h-[2px] w-full"
+            style={{ backgroundColor: "var(--al-bearish)" }}
+            aria-hidden
+          />
+          <div
+            className="flex items-center gap-2 border-b px-5 py-3"
+            style={{
+              backgroundColor: "color-mix(in srgb, var(--al-red-bg) 52%, transparent)",
+              borderColor: "color-mix(in srgb, var(--al-bearish) 18%, var(--al-outline))",
+            }}
+          >
+            <span
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg"
+              style={{
+                backgroundColor: "var(--al-red-bg)",
+                color: "var(--al-red-fg)",
+              }}
+            >
+              <ShieldAlert className="size-3.5" aria-hidden />
+            </span>
+            <div className="al-eyebrow" style={{ color: "var(--al-red-fg)" }}>
+              Invalidation risk
+            </div>
+          </div>
+          <div className="p-5 text-sm leading-7">
+            <MarkdownBlock richSources={richSources} onCitationClick={onCitationClick}>
+              {linkifyCitations(card.key_risk ?? "", buildInteractiveCitationHref, {
+                includeNumeric: true,
+              })}
+            </MarkdownBlock>
+          </div>
+        </article>
+      ) : null}
+
+      {hasRipple ? (
+        <article className="al-glass relative overflow-hidden">
+          <div
+            className="h-[2px] w-full"
+            style={{ backgroundColor: "var(--al-gold)" }}
+            aria-hidden
+          />
+          <div
+            className="flex items-center justify-between gap-2 border-b px-5 py-3"
+            style={{
+              backgroundColor: "color-mix(in srgb, var(--al-gold-container) 45%, transparent)",
+              borderColor: "color-mix(in srgb, var(--al-gold) 20%, var(--al-outline))",
+            }}
+          >
+            <div className="flex items-center gap-2">
+              <span
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg"
+                style={{
+                  backgroundColor: "var(--al-gold-container)",
+                  color: "var(--al-gold)",
+                }}
+              >
+                <Workflow className="size-3.5" aria-hidden />
+              </span>
+              <div className="al-eyebrow" style={{ color: "var(--al-gold)" }}>
+                Supply-chain ripple
               </div>
-            ))}
+            </div>
+            <span className="font-mono text-[10px] font-semibold text-[var(--al-on-surface-muted)]">
+              {card.supply_chain_impact?.length} linked
+            </span>
+          </div>
+          <div className="space-y-2.5 p-5">
+            {card.supply_chain_impact!.slice(0, 5).map((item) => {
+              const badgeStyle = supplyChainDirectionStyle(item.direction);
+              return (
+                <Link
+                  key={`${item.ticker}-${item.direction}`}
+                  href={`/tickers?ticker=${encodeURIComponent(item.ticker)}`}
+                  className="al-row-interactive group flex items-start gap-2.5 rounded-xl border p-2.5 text-sm leading-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  style={{ borderColor: "var(--al-outline)" }}
+                >
+                  <span
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-xs font-bold leading-5"
+                    style={{
+                      backgroundColor: badgeStyle.bg,
+                      color: badgeStyle.fg,
+                      borderColor: badgeStyle.border,
+                    }}
+                  >
+                    <span>{item.direction}</span>
+                    <span>{item.ticker}</span>
+                  </span>
+                  <span
+                    className="min-w-0 flex-1 text-xs leading-5"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {item.reason}
+                  </span>
+                  <ArrowUpRight
+                    className="mt-0.5 size-3.5 shrink-0 opacity-45 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                </Link>
+              );
+            })}
           </div>
         </article>
       ) : null}
@@ -313,21 +635,111 @@ function EvidenceCallouts({
 }
 
 function ClaimLedger({ card }: { card: SignalCard }) {
+  const [claimFilter, setClaimFilter] = useState<"all" | "verified" | "flagged">("all");
   const claims = card.numerical_claims ?? [];
   if (!claims.length) return null;
 
+  const verifiedCount = claims.filter((c) => c.verified).length;
+  const flaggedCount = claims.length - verifiedCount;
+  const passRatePct = Math.round((verifiedCount / claims.length) * 100);
+  const showFilters = verifiedCount > 0 && flaggedCount > 0;
+  const effectiveFilter = showFilters ? claimFilter : "all";
+  const barColor = passRatePct >= 70 ? "var(--al-bullish)" : "var(--al-amber-bold)";
+
+  const visibleClaims = claims.filter((claim) => {
+    if (effectiveFilter === "verified") return claim.verified;
+    if (effectiveFilter === "flagged") return !claim.verified;
+    return true;
+  });
+
   return (
-    <section className="al-glass p-5 space-y-4">
-      <div className="flex items-center justify-between gap-3">
+    <section id="numerical-claims" className="al-glass scroll-mt-20 space-y-4 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="al-eyebrow">Validation ledger</div>
           <h2 className="text-lg">Numerical claims</h2>
         </div>
-        <Pill variant="gray">{claims.length} claims</Pill>
+        <div className="flex flex-wrap items-center gap-2">
+          <Pill variant={passRatePct >= 70 ? "green" : "amber"}>
+            {verifiedCount}/{claims.length} verified ({passRatePct}%)
+          </Pill>
+        </div>
       </div>
+
+      {/* Visual Verification Pass-Rate Bar */}
+      <div
+        className="space-y-1.5 rounded-xl border p-3"
+        style={{
+          borderColor: "var(--al-outline)",
+          backgroundColor: "var(--al-surface-elevated)",
+        }}
+      >
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-[var(--al-on-surface)]">
+            Verification pass rate
+          </span>
+          <span className="tabular-nums font-mono font-bold" style={{ color: barColor }}>
+            {verifiedCount}/{claims.length} · {passRatePct}%
+          </span>
+        </div>
+        <div
+          role="progressbar"
+          aria-label="Numerical claim verification pass rate"
+          aria-valuemin={0}
+          aria-valuemax={claims.length}
+          aria-valuenow={verifiedCount}
+          className="h-2 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+        >
+          <div
+            className="al-bar-fill-smooth h-full rounded-full"
+            style={{ width: `${passRatePct}%`, backgroundColor: barColor }}
+          />
+        </div>
+      </div>
+
+      {/* Quick Filter Chips when both verified and flagged claims exist */}
+      {showFilters ? (
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter numerical claims">
+          <button
+            type="button"
+            className="al-chip-btn"
+            data-active={effectiveFilter === "all" ? "true" : "false"}
+            onClick={() => setClaimFilter("all")}
+          >
+            All ({claims.length})
+          </button>
+          <button
+            type="button"
+            className="al-chip-btn"
+            data-active={effectiveFilter === "verified" ? "true" : "false"}
+            onClick={() => setClaimFilter("verified")}
+          >
+            <CheckCircle2 className="size-3.5" aria-hidden />
+            Verified ({verifiedCount})
+          </button>
+          <button
+            type="button"
+            className="al-chip-btn"
+            data-active={effectiveFilter === "flagged" ? "true" : "false"}
+            onClick={() => setClaimFilter("flagged")}
+          >
+            <AlertTriangle className="size-3.5" aria-hidden />
+            Flagged ({flaggedCount})
+          </button>
+        </div>
+      ) : null}
+
       <div className="space-y-3">
-        {claims.map((claim, index) => (
-          <div key={`${claim.claim}-${index}`} className="grid gap-2 rounded-xl border p-3 sm:grid-cols-[24px_1fr]" style={{ borderColor: "var(--al-outline)" }}>
+        {visibleClaims.map((claim, index) => (
+          <div
+            key={`${claim.claim}-${index}`}
+            className="grid gap-2 rounded-xl border p-3 sm:grid-cols-[24px_1fr_auto] sm:items-start"
+            style={{
+              borderColor: claim.verified
+                ? "color-mix(in srgb, var(--al-bullish) 22%, var(--al-outline))"
+                : "color-mix(in srgb, var(--al-amber-bold) 28%, var(--al-outline))",
+            }}
+          >
             {claim.verified ? (
               <CheckCircle2 className="mt-0.5 size-4 text-emerald-500" aria-hidden />
             ) : (
@@ -335,8 +747,15 @@ function ClaimLedger({ card }: { card: SignalCard }) {
             )}
             <div className="text-sm leading-6">
               <div>{claim.claim}</div>
-              {claim.source ? <div className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>{claim.source}</div> : null}
+              {claim.source ? (
+                <div className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                  {claim.source}
+                </div>
+              ) : null}
             </div>
+            <Pill variant={claim.verified ? "green" : "amber"} className="self-start">
+              {claim.verified ? "verified" : "flagged"}
+            </Pill>
           </div>
         ))}
       </div>
@@ -395,7 +814,7 @@ function SourcePackGrid({
   if (!richSources.length && !card.news_summary) return null;
 
   return (
-    <section id="source-pack" className="al-glass p-5 space-y-4">
+    <section id="source-pack" className="al-glass scroll-mt-20 space-y-4 p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="al-eyebrow">Verified Source Pack</div>
@@ -405,7 +824,7 @@ function SourcePackGrid({
       </div>
 
       {card.news_summary ? (
-        <MarkdownBlock onCitationClick={onCitationClick}>
+        <MarkdownBlock richSources={richSources} onCitationClick={onCitationClick}>
           {linkifyCitations(card.news_summary, buildInteractiveCitationHref, {
             includeNumeric: true,
           })}
@@ -444,7 +863,7 @@ function SourcePackGrid({
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={(e) => e.stopPropagation()}
-                      className="shrink-0 p-1 rounded-md hover:bg-muted/60"
+                      className="shrink-0 rounded-md p-1 hover:bg-muted/60"
                       style={{ color: "var(--al-gold)" }}
                       aria-label={`Open ${source.title}`}
                     >
@@ -485,12 +904,19 @@ function SourcePackGrid({
   );
 }
 
+interface QuickJumpItem {
+  id: string;
+  label: string;
+  count?: number;
+}
+
 export default function SignalDetailPage() {
   const { id } = useParams<{ id: string }>();
   const cardId = Number(id);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const [activeLabel, setActiveLabel] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<string>("overview");
 
   const { data: card, isLoading, isError } = useQuery({
     queryKey: ["signal", cardId],
@@ -515,6 +941,81 @@ export default function SignalDetailPage() {
 
   const richSources = useMemo(() => (card ? buildRichSources(card) : []), [card]);
 
+  const sections = useMemo(
+    () =>
+      parsed.sections.length
+        ? parsed.sections
+        : parsed.analysis
+          ? [{ heading: "Analysis", content: parsed.analysis }]
+          : [],
+    [parsed.analysis, parsed.sections],
+  );
+
+  const quickJumpItems = useMemo<QuickJumpItem[]>(() => {
+    if (!card) return [];
+    const items: QuickJumpItem[] = [{ id: "overview", label: "Overview" }];
+
+    const horizonCount = countActiveHorizons(card.horizons);
+    if (horizonCount > 0) {
+      items.push({ id: "horizons", label: "Horizons", count: horizonCount });
+    }
+
+    const hasCatalystRisk = Boolean(
+      asText(card.key_catalyst) ||
+        asText(card.key_risk) ||
+        (card.supply_chain_impact?.length ?? 0) > 0,
+    );
+    if (hasCatalystRisk) {
+      items.push({ id: "catalyst-risk", label: "Catalyst & Risk" });
+    }
+
+    if (sections.length > 0) {
+      items.push({
+        id: "full-memo",
+        label: "Full Memo",
+        count: sections.length > 1 ? sections.length : undefined,
+      });
+    }
+
+    const claimsCount = card.numerical_claims?.length ?? 0;
+    if (claimsCount > 0) {
+      items.push({ id: "numerical-claims", label: "Claims", count: claimsCount });
+    }
+
+    if (richSources.length > 0 || Boolean(card.news_summary)) {
+      items.push({
+        id: "source-pack",
+        label: richSources.length > 0 ? "Sources" : "Source Pack",
+        count: richSources.length > 0 ? richSources.length : undefined,
+      });
+    }
+
+    return items;
+  }, [card, richSources.length, sections.length]);
+
+  useEffect(() => {
+    if (!quickJumpItems.length || typeof IntersectionObserver === "undefined") return;
+    const targets = quickJumpItems
+      .map((item) => document.getElementById(item.id))
+      .filter((el): el is HTMLElement => el !== null);
+    if (!targets.length) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length > 0 && visible[0].target.id) {
+          setActiveSection(visible[0].target.id);
+        }
+      },
+      { rootMargin: "-15% 0px -65% 0px", threshold: 0.01 },
+    );
+
+    for (const el of targets) observer.observe(el);
+    return () => observer.disconnect();
+  }, [quickJumpItems]);
+
   if (isLoading) {
     return (
       <div className="space-y-4">
@@ -530,17 +1031,15 @@ export default function SignalDetailPage() {
   }
 
   const score = confidenceToTen(card.confidence);
+  const confidencePct = score == null ? null : Math.round(score * 10);
   const validation = friendlyValidationStatus(card.validation_score);
-  const sections = parsed.sections.length
-    ? parsed.sections
-    : parsed.analysis
-      ? [{ heading: "Analysis", content: parsed.analysis }]
-      : [];
   const sourceCount = richSources.length;
   const publisherCount = new Set((card.sources ?? []).map(sourceIdentity).filter(Boolean)).size;
   const technicalRows = card.technical_snapshot ?? [];
   const priceRows = card.price_snapshot ?? [];
   const tokenUsage = computeTokenUsage(card);
+  const showHeroCatalystRisk = Boolean(asText(card.key_catalyst) || asText(card.key_risk));
+  const showHorizons = hasHorizonCall(card.horizons);
 
   function handleCitationClick(citeLabel: string) {
     const matched = resolveCitationEntry(citeLabel, richSources);
@@ -555,31 +1054,121 @@ export default function SignalDetailPage() {
     setDrawerOpen(true);
   }
 
+  function handleQuickJump(sectionId: string) {
+    setActiveSection(sectionId);
+    const target = document.getElementById(sectionId);
+    if (target) {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
   return (
     <div className="space-y-6">
       <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
 
-      <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-        <div className="space-y-3">
-          <Link href="/tickers" className="inline-flex items-center gap-2 text-sm hover:underline" style={{ color: "var(--al-gold)" }}>
-            <ArrowLeft className="size-4" aria-hidden /> Back to Decision Desk
-          </Link>
-          <div>
-            <div className="al-eyebrow">Analyst evidence</div>
-            <h1 className="mt-1 font-mono text-3xl md:text-4xl">{card.ticker}</h1>
-            <p className="mt-2 text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-              Signal card #{card.id} - {fmtDate(card.created_at)}
-            </p>
+      {/* Executive Signal Hero */}
+      <header className="al-glass relative overflow-hidden">
+        <div
+          className="h-[3px] w-full"
+          style={{ backgroundColor: SIGNAL_ACCENT_COLOR[card.signal] ?? "var(--al-gold)" }}
+          aria-hidden
+        />
+
+        <div className="space-y-5 p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Link
+              href="/tickers"
+              className="inline-flex items-center gap-2 text-sm font-medium hover:underline"
+              style={{ color: "var(--al-gold)" }}
+            >
+              <ArrowLeft className="size-4" aria-hidden /> Back to Decision Desk
+            </Link>
+            <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+              <span className="font-mono font-semibold">Card #{card.id}</span>
+              <span aria-hidden>·</span>
+              <span>{fmtDate(card.created_at)}</span>
+              <span aria-hidden>·</span>
+              <span className="font-semibold text-[var(--al-on-surface)]">{ageLabel(card.created_at)}</span>
+            </div>
           </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Pill variant={SIGNAL_VARIANT[card.signal]}><SignalIcon signal={card.signal} />{card.signal.toLowerCase()}</Pill>
-          {validation ? <Pill variant={validation.variant}>{validation.label}</Pill> : null}
-          {card.status ? <Pill variant="gray">{card.status}</Pill> : null}
+
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="min-w-0 flex-1 space-y-3.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="al-eyebrow">Analyst evidence</span>
+                {card.signal_type ? (
+                  <Pill variant="gold" className="normal-case">
+                    {SIGNAL_TYPE_LABELS[card.signal_type] ?? card.signal_type}
+                  </Pill>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <h1 className="font-mono text-3xl font-extrabold tracking-tight md:text-4xl">
+                  {card.ticker}
+                </h1>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Pill variant={SIGNAL_VARIANT[card.signal]}>
+                    <SignalIcon signal={card.signal} />
+                    {card.signal.toLowerCase()}
+                  </Pill>
+                  {validation ? <Pill variant={validation.variant}>{validation.label}</Pill> : null}
+                  {card.status ? <Pill variant="gray">{card.status}</Pill> : null}
+                </div>
+              </div>
+
+              {/* Instant Conviction + Horizon Intuition Strip */}
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 pt-0.5">
+                <div className="flex items-center gap-2.5">
+                  <span className="al-eyebrow">Conviction</span>
+                  <ConvictionPips
+                    conviction={card.conviction}
+                    stated={card.conviction_stated}
+                    signal={card.signal}
+                    size="md"
+                  />
+                </div>
+
+                {showHorizons ? (
+                  <div className="flex items-center gap-2 border-l border-[var(--al-outline)] pl-4">
+                    <span className="al-eyebrow">Horizons</span>
+                    <HorizonBadges horizons={card.horizons} />
+                  </div>
+                ) : null}
+
+                {confidencePct != null ? (
+                  <div className="flex items-center gap-1.5 border-l border-[var(--al-outline)] pl-4 text-xs">
+                    <span className="al-eyebrow">Evidence</span>
+                    <span className="tabular-nums font-mono font-bold text-[var(--al-on-surface)]">
+                      {confidencePct}%
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            {/* Semicircular Directional Compass Gauge */}
+            <div className="shrink-0 self-start lg:self-center">
+              <SignalCompassGauge
+                signal={card.signal}
+                conviction={card.conviction_stated === false ? null : card.conviction}
+                confidencePct={confidencePct}
+              />
+            </div>
+          </div>
+
+          {/* Above-the-fold compact Catalyst vs Risk balance */}
+          {showHeroCatalystRisk ? (
+            <div className="border-t border-[var(--al-outline)]/75 pt-4">
+              <CatalystRiskBalance
+                catalyst={card.key_catalyst}
+                risk={card.key_risk}
+                compact
+              />
+            </div>
+          ) : null}
         </div>
       </header>
-
-      <HorizonCard horizons={card.horizons} title="Call by horizon" />
 
       {parsed.thesis ? (
         <section className="al-thesis-banner rounded-r-[var(--al-radius-card)]">
@@ -599,7 +1188,37 @@ export default function SignalDetailPage() {
         }}
       />
 
-      <section className="grid gap-5 lg:grid-cols-[0.82fr_1.18fr]">
+      {/* Sticky Section Quick-Jump Navigation Pill Bar */}
+      {quickJumpItems.length > 1 ? (
+        <nav
+          aria-label="Signal detail sections"
+          className="sticky top-3 z-20 flex items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/92 px-3 py-2 shadow-sm backdrop-blur-md"
+        >
+          <span className="al-eyebrow hidden shrink-0 pr-1 sm:inline">Jump to</span>
+          {quickJumpItems.map((item) => {
+            const isActive = activeSection === item.id;
+            return (
+              <a
+                key={item.id}
+                href={`#${item.id}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleQuickJump(item.id);
+                }}
+                data-active={isActive ? "true" : "false"}
+                className="al-chip-btn shrink-0 no-underline"
+              >
+                <span>{item.label}</span>
+                {item.count != null ? (
+                  <span className="tabular-nums opacity-85">({item.count})</span>
+                ) : null}
+              </a>
+            );
+          })}
+        </nav>
+      ) : null}
+
+      <section id="overview" className="grid scroll-mt-20 gap-5 lg:grid-cols-[0.82fr_1.18fr]">
         <div className="al-glass flex flex-col items-center justify-center gap-3 p-5">
           <RingSVG score={score ?? 0} max={10} size={148} />
           <div className="text-center text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -649,10 +1268,20 @@ export default function SignalDetailPage() {
         </div>
       </section>
 
-      <EvidenceCallouts card={card} onCitationClick={handleCitationClick} />
+      {showHorizons ? (
+        <div id="horizons" className="scroll-mt-20">
+          <HorizonCard horizons={card.horizons} title="Call by horizon" />
+        </div>
+      ) : null}
+
+      <EvidenceCallouts
+        card={card}
+        richSources={richSources}
+        onCitationClick={handleCitationClick}
+      />
 
       {predictions && predictions.length > 0 ? (
-        <section className="al-glass p-5 space-y-4">
+        <section className="al-glass space-y-4 p-5">
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="al-eyebrow">Signal predictions</div>
@@ -667,7 +1296,7 @@ export default function SignalDetailPage() {
       ) : null}
 
       {card.sufficiency_reasoning || card.data_sufficiency ? (
-        <section className="al-glass p-5 space-y-3">
+        <section className="al-glass space-y-3 p-5">
           <div className="flex items-center gap-2">
             <Gauge className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
             <h2 className="text-lg">Data Quality</h2>
@@ -679,18 +1308,8 @@ export default function SignalDetailPage() {
         </section>
       ) : null}
 
-      <SourcePackGrid
-        card={card}
-        richSources={richSources}
-        onInspectSource={handleInspectSource}
-        onCitationClick={handleCitationClick}
-      />
-      <ClaimLedger card={card} />
-      <SnapshotTable title="Price action" rows={priceRows} keys={["ticker", "price", "change_1d_pct", "change_1w_pct", "volume", "market_cap"]} />
-      <SnapshotTable title="Technical setup" rows={technicalRows} keys={["ticker", "price", "rsi", "macd_signal", "trend", "change_1w_pct", "sma_20", "sma_50"]} />
-
       {sections.length ? (
-        <section className="space-y-4">
+        <section id="full-memo" className="scroll-mt-20 space-y-4">
           {sections.map((section) => {
             const Icon = SECTION_ICONS[section.heading.toUpperCase()] ?? FileText;
             return (
@@ -699,7 +1318,7 @@ export default function SignalDetailPage() {
                   <Icon className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
                   <h2 className="text-lg">{section.heading}</h2>
                 </div>
-                <MarkdownBlock onCitationClick={handleCitationClick}>
+                <MarkdownBlock richSources={richSources} onCitationClick={handleCitationClick}>
                   {linkifyCitations(section.content, buildInteractiveCitationHref, {
                     includeNumeric: true,
                   })}
@@ -709,7 +1328,7 @@ export default function SignalDetailPage() {
           })}
         </section>
       ) : (
-        <section className="al-glass p-5 space-y-3">
+        <section className="al-glass space-y-3 p-5">
           <div className="flex items-center gap-2">
             <FileText className="size-4" aria-hidden style={{ color: "var(--al-gold)" }} />
             <h2 className="text-lg">Analysis</h2>
@@ -719,6 +1338,17 @@ export default function SignalDetailPage() {
           </p>
         </section>
       )}
+
+      <ClaimLedger card={card} />
+      <SnapshotTable title="Price action" rows={priceRows} keys={["ticker", "price", "change_1d_pct", "change_1w_pct", "volume", "market_cap"]} />
+      <SnapshotTable title="Technical setup" rows={technicalRows} keys={["ticker", "price", "rsi", "macd_signal", "trend", "change_1w_pct", "sma_20", "sma_50"]} />
+
+      <SourcePackGrid
+        card={card}
+        richSources={richSources}
+        onInspectSource={handleInspectSource}
+        onCitationClick={handleCitationClick}
+      />
 
       <div className="flex justify-end">
         <Link href="/tickers">

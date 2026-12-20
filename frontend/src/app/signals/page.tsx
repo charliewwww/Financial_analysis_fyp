@@ -1,35 +1,148 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { LayoutGrid, List, Minus, TrendingDown, TrendingUp } from "lucide-react";
+import {
+  Activity,
+  ArrowUpDown,
+  ArrowUpRight,
+  FileCheck2,
+  LayoutGrid,
+  List,
+  Minus,
+  Search,
+  ShieldCheck,
+  TrendingDown,
+  TrendingUp,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { fetchSignals } from "@/lib/api";
 import type { Signal, SignalCard } from "@/types/api";
-import { useMarket, MARKET_LABELS } from "@/lib/market-context";
+import { useMarket, MARKET_LABELS, type MarketId } from "@/lib/market-context";
 import { SignalCardItem } from "@/components/SignalCard";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
+import { ConvictionPips } from "@/components/IntuitionSignals";
+import { HorizonBadges } from "@/components/HorizonCalls";
+import { stripCitationTags } from "@/lib/citations";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { formatClock, formatDateTime } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
-const SIGNALS: Signal[] = ["BULLISH", "BEARISH", "NEUTRAL"];
 const VIEW_KEY = "marketpulse-signals-view";
 
 type ViewMode = "cards" | "compact";
+type DirectionFilter = Signal | "";
+type SortMode = "newest" | "conviction" | "evidence";
+
+const DIRECTION_OPTIONS: Array<{
+  value: DirectionFilter;
+  label: string;
+  icon: LucideIcon;
+  accentColor?: string;
+}> = [
+  { value: "", label: "All", icon: Activity },
+  { value: "BULLISH", label: "Bullish", icon: TrendingUp, accentColor: "var(--al-bullish)" },
+  { value: "NEUTRAL", label: "Neutral", icon: Minus, accentColor: "var(--al-amber-bold)" },
+  { value: "BEARISH", label: "Bearish", icon: TrendingDown, accentColor: "var(--al-bearish)" },
+];
+
+const SORT_OPTIONS: Array<{ value: SortMode; label: string }> = [
+  { value: "newest", label: "Newest" },
+  { value: "conviction", label: "Highest Conviction" },
+  { value: "evidence", label: "Highest Evidence" },
+];
 
 const SIGNAL_VARIANT: Record<string, PillVariant> = {
   BULLISH: "green",
   BEARISH: "red",
-  NEUTRAL: "gray",
+  NEUTRAL: "amber",
 };
-const SIGNAL_ICON: Record<string, typeof TrendingUp> = {
+
+const SIGNAL_ICON: Record<string, LucideIcon> = {
   BULLISH: TrendingUp,
   BEARISH: TrendingDown,
   NEUTRAL: Minus,
 };
+
+const SIGNAL_STRIPE_COLOR: Record<string, string> = {
+  BULLISH: "var(--al-bullish)",
+  BEARISH: "var(--al-bearish)",
+  NEUTRAL: "var(--al-amber-bold)",
+};
+
+// Reactive localStorage store for view preference (avoids setState-in-effect & hydration mismatch).
+const viewListeners = new Set<() => void>();
+
+function subscribeViewPreference(listener: () => void): () => void {
+  viewListeners.add(listener);
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key === VIEW_KEY) listener();
+  };
+  window.addEventListener("storage", handleStorage);
+  return () => {
+    viewListeners.delete(listener);
+    window.removeEventListener("storage", handleStorage);
+  };
+}
+
+function getViewSnapshot(): ViewMode {
+  try {
+    const stored = window.localStorage.getItem(VIEW_KEY);
+    return stored === "compact" ? "compact" : "cards";
+  } catch {
+    return "cards";
+  }
+}
+
+function getViewServerSnapshot(): ViewMode {
+  return "cards";
+}
+
+function writeViewPreference(next: ViewMode): void {
+  try {
+    window.localStorage.setItem(VIEW_KEY, next);
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+  viewListeners.forEach((fn) => fn());
+}
+
+function normalizeEvidencePct(confidence: number | null | undefined): number | null {
+  if (typeof confidence !== "number" || !Number.isFinite(confidence)) return null;
+  const pct = confidence <= 1 ? confidence * 100 : confidence;
+  return Math.round(Math.max(0, Math.min(100, pct)));
+}
+
+function isPageIndexBacked(card: SignalCard): boolean {
+  if ((card.rag_metadata?.page_index_hits ?? 0) > 0) return true;
+  if ((card.rag_metadata?.filing_hits ?? 0) > 0) return true;
+  return Boolean(
+    card.sources?.some(
+      (s) =>
+        s.retrieval_method === "page_index" ||
+        s.source_type === "sec_filing" ||
+        s.page_number != null ||
+        Boolean(s.section_path?.trim()),
+    ),
+  );
+}
+
+function timestampMs(iso: string): number {
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : 0;
+}
+
+function effectiveConviction(card: SignalCard): number {
+  if (card.conviction_stated === false) return -1;
+  return typeof card.conviction === "number" && Number.isFinite(card.conviction)
+    ? card.conviction
+    : -1;
+}
 
 function CardSkeleton() {
   return (
@@ -41,36 +154,95 @@ function CardSkeleton() {
   );
 }
 
-/** Dense one-line row so a screen of cards (e.g. 5 tickers × 4 analysts) stays scannable. */
+/** Dense institutional row with stripped thesis, conviction pips, horizon badges & evidence score. */
 function SignalRow({ card }: { card: SignalCard }) {
   const Icon = SIGNAL_ICON[card.signal] ?? Minus;
+  const stripeColor = SIGNAL_STRIPE_COLOR[card.signal] ?? "var(--al-amber-bold)";
+  const cleanOneLine = stripCitationTags(card.one_line);
+  const evidencePct = normalizeEvidencePct(card.confidence);
+  const filingBacked = isPageIndexBacked(card);
+
   return (
     <Link
       href={`/signals/${card.id}`}
-      className="al-row-interactive grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-3 rounded-xl border px-3.5 py-2.5"
+      className="al-row-interactive group relative flex items-center gap-3 overflow-hidden rounded-xl border bg-[var(--al-surface-card)] px-3.5 py-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
       style={{ borderColor: "var(--al-outline)" }}
     >
-      <div className="flex items-center gap-2">
-        <span className="font-mono text-sm font-bold">{card.ticker}</span>
-      </div>
-      <div className="min-w-0">
-        <p className="truncate text-sm leading-5">
-          {card.one_line || <span style={{ color: "var(--al-on-surface-muted)" }}>No summary</span>}
-        </p>
-      </div>
-      <div className="flex items-center gap-2">
-        {card.confidence != null ? (
-          <span className="hidden text-xs tabular-nums sm:inline" style={{ color: "var(--al-on-surface-muted)" }}>
-            {Math.round(card.confidence * 100)}%
+      {/* Semantic directional hairline */}
+      <span
+        aria-hidden="true"
+        className="absolute inset-y-0 left-0 w-[3px]"
+        style={{ backgroundColor: stripeColor }}
+      />
+
+      {/* Ticker + PageIndex filing cue */}
+      <div className="flex w-[88px] shrink-0 items-center gap-1.5 pl-1">
+        <span className="truncate font-mono text-sm font-extrabold tracking-tight text-[var(--al-on-surface)]">
+          {card.ticker}
+        </span>
+        {filingBacked ? (
+          <span
+            title="Backed by PageIndex verified filing evidence"
+            className="inline-flex shrink-0 items-center text-[var(--al-gold)]"
+          >
+            <FileCheck2 className="size-3.5" aria-hidden="true" />
+            <span className="sr-only">PageIndex verified filing</span>
           </span>
         ) : null}
-        <span className="hidden text-xs tabular-nums md:inline" style={{ color: "var(--al-on-surface-muted)" }}>
+      </div>
+
+      {/* Clean stripped thesis summary */}
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm leading-5 text-[var(--al-on-surface)]">
+          {cleanOneLine || (
+            <span className="italic" style={{ color: "var(--al-on-surface-muted)" }}>
+              No summary
+            </span>
+          )}
+        </p>
+      </div>
+
+      {/* Right intuition cluster: Horizons · Conviction · Evidence % · Timestamp · Signal Pill */}
+      <div className="flex shrink-0 items-center gap-2.5">
+        <div className="hidden sm:inline-flex">
+          <HorizonBadges horizons={card.horizons} />
+        </div>
+
+        <div className="hidden md:inline-flex">
+          <ConvictionPips
+            conviction={card.conviction}
+            stated={card.conviction_stated}
+            signal={card.signal}
+            size="sm"
+            showLabel={false}
+          />
+        </div>
+
+        {evidencePct != null ? (
+          <span
+            title={`Evidence confidence ${evidencePct}%`}
+            className="hidden items-center rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)] sm:inline-flex"
+          >
+            {evidencePct}% ev.
+          </span>
+        ) : null}
+
+        <span
+          className="hidden text-xs tabular-nums xl:inline"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
           {formatDateTime(card.created_at)}
         </span>
-        <Pill variant={SIGNAL_VARIANT[card.signal] ?? "gray"}>
-          <Icon className="size-3" aria-hidden />
+
+        <Pill variant={SIGNAL_VARIANT[card.signal] ?? "amber"}>
+          <Icon className="size-3" aria-hidden="true" />
           {card.signal.toLowerCase()}
         </Pill>
+
+        <ArrowUpRight
+          className="hidden size-3.5 shrink-0 text-[var(--al-gold)] opacity-0 -translate-x-0.5 transition-all duration-150 group-hover:translate-x-0 group-hover:opacity-100 sm:inline"
+          aria-hidden="true"
+        />
       </div>
     </Link>
   );
@@ -79,112 +251,483 @@ function SignalRow({ card }: { card: SignalCard }) {
 export default function SignalsPage() {
   const { market } = useMarket();
   const [ticker, setTicker] = useState("");
-  const [signal, setSignal] = useState<Signal | "">("");
-  const [page, setPage] = useState(1);
-  const [view, setView] = useState<ViewMode>("cards");
-  const PAGE_SIZE = 12;
+  const [signal, setSignal] = useState<DirectionFilter>("");
+  const [sortBy, setSortBy] = useState<SortMode>("newest");
+  const [pageState, setPageState] = useState<{ market: MarketId; page: number }>({
+    market,
+    page: 1,
+  });
 
-  useEffect(() => {
-    const stored = window.localStorage.getItem(VIEW_KEY);
-    if (stored === "cards" || stored === "compact") setView(stored);
-  }, []);
+  const view = useSyncExternalStore(
+    subscribeViewPreference,
+    getViewSnapshot,
+    getViewServerSnapshot,
+  );
 
-  // Reset to the first page whenever the active market changes.
-  useEffect(() => {
-    setPage(1);
-  }, [market]);
-
-  const setViewMode = (next: ViewMode) => {
-    setView(next);
-    window.localStorage.setItem(VIEW_KEY, next);
+  // Automatically resets to page 1 whenever market switches without an effect.
+  const page = pageState.market === market ? pageState.page : 1;
+  const setPage = (next: number | ((prev: number) => number)) => {
+    setPageState((prev) => {
+      const current = prev.market === market ? prev.page : 1;
+      return {
+        market,
+        page: typeof next === "function" ? next(current) : next,
+      };
+    });
   };
+
+  const PAGE_SIZE = 12;
 
   const { data, isLoading, isError, error, refetch, dataUpdatedAt } = useQuery({
     queryKey: ["signals", { ticker, signal, page, market }],
     queryFn: () =>
       fetchSignals({
         ticker: ticker || undefined,
-        signal: (signal as Signal) || undefined,
+        signal: signal || undefined,
         market,
         page,
         page_size: PAGE_SIZE,
       }),
   });
 
-  const totalPages = data ? Math.ceil(data.total / PAGE_SIZE) : 1;
-  const activeFilter = [ticker || null, signal || null].filter(Boolean).join(" / ") || "All signals";
+  const sortedItems = useMemo(() => {
+    const raw = data?.items ?? [];
+    if (raw.length <= 1) return raw;
+    const copy = [...raw];
+    if (sortBy === "conviction") {
+      copy.sort((a, b) => {
+        const convDiff = effectiveConviction(b) - effectiveConviction(a);
+        if (convDiff !== 0) return convDiff;
+        const evDiff = (b.confidence ?? -1) - (a.confidence ?? -1);
+        if (evDiff !== 0) return evDiff;
+        return timestampMs(b.created_at) - timestampMs(a.created_at);
+      });
+    } else if (sortBy === "evidence") {
+      copy.sort((a, b) => {
+        const evDiff = (b.confidence ?? -1) - (a.confidence ?? -1);
+        if (evDiff !== 0) return evDiff;
+        const convDiff = effectiveConviction(b) - effectiveConviction(a);
+        if (convDiff !== 0) return convDiff;
+        return timestampMs(b.created_at) - timestampMs(a.created_at);
+      });
+    } else {
+      copy.sort((a, b) => {
+        const tDiff = timestampMs(b.created_at) - timestampMs(a.created_at);
+        return tDiff !== 0 ? tDiff : b.id - a.id;
+      });
+    }
+    return copy;
+  }, [data?.items, sortBy]);
+
+  const pulseStats = useMemo(() => {
+    const items = data?.items ?? [];
+    let bullish = 0;
+    let neutral = 0;
+    let bearish = 0;
+    let evSum = 0;
+    let evCount = 0;
+    let pageIndexBacked = 0;
+
+    for (const card of items) {
+      if (card.signal === "BULLISH") bullish += 1;
+      else if (card.signal === "BEARISH") bearish += 1;
+      else neutral += 1;
+
+      const pct = normalizeEvidencePct(card.confidence);
+      if (pct != null) {
+        evSum += pct;
+        evCount += 1;
+      }
+
+      if (isPageIndexBacked(card)) {
+        pageIndexBacked += 1;
+      }
+    }
+
+    const loaded = items.length;
+    return {
+      loaded,
+      bullish,
+      neutral,
+      bearish,
+      bullishPct: loaded > 0 ? (bullish / loaded) * 100 : 0,
+      neutralPct: loaded > 0 ? (neutral / loaded) * 100 : 0,
+      bearishPct: loaded > 0 ? (bearish / loaded) * 100 : 0,
+      avgEvidencePct: evCount > 0 ? Math.round(evSum / evCount) : null,
+      pageIndexBacked,
+    };
+  }, [data?.items]);
+
+  const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
+  const activeFilter =
+    [ticker || null, signal ? signal.toLowerCase() : null].filter(Boolean).join(" / ") ||
+    "All signals";
+  const hasFilters = Boolean(ticker || signal);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
+
       <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div>
           <div className="al-eyebrow">Evidence library</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Signal Evidence Library</h1>
-          <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-            Every published signal card keeps the thesis, catalyst, risk, sources, and validation status visible so old calls can be challenged later.
+          <p
+            className="mt-2 max-w-3xl text-sm leading-6"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Every published signal card keeps the thesis, catalyst, risk, sources, and validation
+            status visible so old calls can be challenged later.
           </p>
         </div>
         <Pill variant="gold">auditable cards</Pill>
       </header>
 
-      {/* Compact toolbar: filters + counts on one slim row so cards stay above the fold */}
-      <section className="al-glass flex flex-wrap items-center gap-3 p-3">
-        <input
-          value={ticker}
-          onChange={(e) => {
-            setTicker(e.target.value.toUpperCase());
-            setPage(1);
+      {/* Live Signal Pulse Summary Strip */}
+      <section
+        aria-label="Live signal pulse summary"
+        className="al-glass relative overflow-hidden p-4"
+      >
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-[2px]"
+          style={{
+            background:
+              "linear-gradient(90deg, transparent 0%, var(--al-gold) 30%, var(--al-gold-light) 70%, transparent 100%)",
           }}
-          placeholder="Filter by ticker…"
-          aria-label="Filter signals by ticker"
-          className="w-36 rounded-md border border-border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring uppercase"
         />
-        <select
-          value={signal}
-          onChange={(e) => {
-            setSignal(e.target.value as Signal | "");
-            setPage(1);
-          }}
-          aria-label="Filter signals by direction"
-          className="rounded-md border border-border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-        >
-          <option value="">All signals</option>
-          {SIGNALS.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
-        <span className="ml-auto text-xs tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
-          {MARKET_LABELS[market].short} · {data?.total ?? "—"} cards · {activeFilter} · page {page}/{totalPages}
-          {dataUpdatedAt ? <span aria-live="polite"> · updated {formatClock(dataUpdatedAt)}</span> : null}
-        </span>
-        <div className="flex items-center gap-1 rounded-full border border-border p-1">
-          <button
-            type="button"
-            onClick={() => setViewMode("cards")}
-            aria-pressed={view === "cards"}
-            data-active={view === "cards"}
-            title="Card view"
-            className="al-chip-btn"
+
+        {isLoading ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Skeleton className="h-5 w-60" />
+              <div className="flex items-center gap-2">
+                <Skeleton className="h-9 w-28 rounded-xl" />
+                <Skeleton className="h-9 w-32 rounded-xl" />
+              </div>
+            </div>
+            <Skeleton className="h-2.5 w-full rounded-full" />
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="inline-block size-2 rounded-full"
+                    style={{
+                      backgroundColor: "var(--al-gold)",
+                      boxShadow: "0 0 0 3px color-mix(in srgb, var(--al-gold) 20%, transparent)",
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span className="al-eyebrow">Live Signal Pulse</span>
+                  <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                    · {MARKET_LABELS[market].short} · {pulseStats.loaded} loaded
+                  </span>
+                </div>
+
+                {/* Live directional legend */}
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums">
+                    <span
+                      className="inline-block size-2 rounded-full"
+                      style={{ backgroundColor: "var(--al-bullish)" }}
+                      aria-hidden="true"
+                    />
+                    <span style={{ color: "var(--al-green-fg)" }}>
+                      {pulseStats.bullish} Bullish
+                    </span>
+                  </span>
+                  <span className="text-[var(--al-on-surface-muted)]" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums">
+                    <span
+                      className="inline-block size-2 rounded-full"
+                      style={{ backgroundColor: "var(--al-amber-bold)" }}
+                      aria-hidden="true"
+                    />
+                    <span style={{ color: "var(--al-amber-fg)" }}>
+                      {pulseStats.neutral} Neutral
+                    </span>
+                  </span>
+                  <span className="text-[var(--al-on-surface-muted)]" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums">
+                    <span
+                      className="inline-block size-2 rounded-full"
+                      style={{ backgroundColor: "var(--al-bearish)" }}
+                      aria-hidden="true"
+                    />
+                    <span style={{ color: "var(--al-red-fg)" }}>
+                      {pulseStats.bearish} Bearish
+                    </span>
+                  </span>
+                </div>
+              </div>
+
+              {/* Avg Evidence % + Verified Filings chips */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5">
+                  <ShieldCheck
+                    className="size-4 shrink-0"
+                    style={{
+                      color:
+                        pulseStats.avgEvidencePct != null && pulseStats.avgEvidencePct >= 70
+                          ? "var(--al-bullish)"
+                          : "var(--al-gold)",
+                    }}
+                    aria-hidden="true"
+                  />
+                  <div className="flex flex-col leading-tight">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                      Avg Evidence
+                    </span>
+                    <span className="font-mono text-xs font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                      {pulseStats.avgEvidencePct != null ? `${pulseStats.avgEvidencePct}%` : "—"}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  className="inline-flex items-center gap-2 rounded-xl border px-3 py-1.5"
+                  style={
+                    pulseStats.pageIndexBacked > 0
+                      ? {
+                          borderColor: "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
+                          backgroundColor:
+                            "color-mix(in srgb, var(--al-gold-container) 35%, var(--al-surface-elevated))",
+                        }
+                      : {
+                          borderColor: "var(--al-outline)",
+                          backgroundColor: "var(--al-surface-elevated)",
+                        }
+                  }
+                >
+                  <FileCheck2
+                    className="size-4 shrink-0"
+                    style={{
+                      color:
+                        pulseStats.pageIndexBacked > 0
+                          ? "var(--al-gold)"
+                          : "var(--al-on-surface-muted)",
+                    }}
+                    aria-hidden="true"
+                  />
+                  <div className="flex flex-col leading-tight">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                      Verified Filings
+                    </span>
+                    <span className="font-mono text-xs font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                      {pulseStats.pageIndexBacked}
+                      <span className="font-sans font-medium text-[var(--al-on-surface-muted)]">
+                        {" "}
+                        PageIndex
+                      </span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Proportional Directional Spectrum Bar */}
+            <div
+              role="img"
+              aria-label={`Directional spectrum: ${pulseStats.bullish} bullish, ${pulseStats.neutral} neutral, ${pulseStats.bearish} bearish`}
+              className="flex h-2.5 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)] p-[1px]"
+            >
+              {pulseStats.loaded > 0 ? (
+                <div className="flex h-full w-full gap-[2px] overflow-hidden rounded-full">
+                  {pulseStats.bullish > 0 ? (
+                    <div
+                      className="al-bar-fill-smooth h-full rounded-l-full first:rounded-l-full last:rounded-r-full"
+                      style={{
+                        width: `${pulseStats.bullishPct}%`,
+                        backgroundColor: "var(--al-bullish)",
+                      }}
+                      title={`Bullish: ${pulseStats.bullish} (${Math.round(pulseStats.bullishPct)}%)`}
+                    />
+                  ) : null}
+                  {pulseStats.neutral > 0 ? (
+                    <div
+                      className="al-bar-fill-smooth h-full first:rounded-l-full last:rounded-r-full"
+                      style={{
+                        width: `${pulseStats.neutralPct}%`,
+                        backgroundColor: "var(--al-amber-bold)",
+                      }}
+                      title={`Neutral: ${pulseStats.neutral} (${Math.round(pulseStats.neutralPct)}%)`}
+                    />
+                  ) : null}
+                  {pulseStats.bearish > 0 ? (
+                    <div
+                      className="al-bar-fill-smooth h-full rounded-r-full first:rounded-l-full last:rounded-r-full"
+                      style={{
+                        width: `${pulseStats.bearishPct}%`,
+                        backgroundColor: "var(--al-bearish)",
+                      }}
+                      title={`Bearish: ${pulseStats.bearish} (${Math.round(pulseStats.bearishPct)}%)`}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Tactile Filter & Sort Toolbar */}
+      <section className="al-glass space-y-2.5 p-3">
+        {/* Primary filter row */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Ticker search with clear button */}
+          <div className="relative flex items-center">
+            <Search
+              className="pointer-events-none absolute left-2.5 size-3.5 text-[var(--al-on-surface-muted)]"
+              aria-hidden="true"
+            />
+            <input
+              value={ticker}
+              onChange={(e) => {
+                setTicker(e.target.value.toUpperCase());
+                setPage(1);
+              }}
+              placeholder="Filter ticker…"
+              aria-label="Filter signals by ticker"
+              className={cn(
+                "w-40 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] py-1.5 pl-8 text-xs font-mono font-semibold uppercase tracking-wide text-[var(--al-on-surface)] placeholder:font-sans placeholder:font-normal placeholder:normal-case placeholder:tracking-normal placeholder:text-[var(--al-on-surface-muted)]",
+                "transition-colors focus:border-[var(--al-gold)]/55 focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                ticker ? "pr-7" : "pr-3",
+              )}
+            />
+            {ticker ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setTicker("");
+                  setPage(1);
+                }}
+                aria-label="Clear ticker filter"
+                title="Clear ticker filter"
+                className="absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                <X className="size-3" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+
+          {/* Directional Filter Chips */}
+          <div
+            role="group"
+            aria-label="Filter signals by direction"
+            className="flex flex-wrap items-center gap-1.5"
           >
-            <LayoutGrid className="size-3.5" aria-hidden /> Cards
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode("compact")}
-            aria-pressed={view === "compact"}
-            data-active={view === "compact"}
-            title="Compact list"
-            className="al-chip-btn"
+            {DIRECTION_OPTIONS.map((opt) => {
+              const active = signal === opt.value;
+              const ChipIcon = opt.icon;
+              return (
+                <button
+                  key={opt.value || "ALL"}
+                  type="button"
+                  onClick={() => {
+                    setSignal(opt.value);
+                    setPage(1);
+                  }}
+                  aria-pressed={active}
+                  data-active={active}
+                  className="al-chip-btn"
+                >
+                  <ChipIcon
+                    className="size-3.5 shrink-0"
+                    style={!active && opt.accentColor ? { color: opt.accentColor } : undefined}
+                    aria-hidden="true"
+                  />
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Card / Compact view switcher */}
+          <div className="ml-auto flex items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/75 p-1">
+            <button
+              type="button"
+              onClick={() => writeViewPreference("cards")}
+              aria-pressed={view === "cards"}
+              data-active={view === "cards"}
+              title="Card view"
+              className="al-chip-btn"
+            >
+              <LayoutGrid className="size-3.5" aria-hidden="true" /> Cards
+            </button>
+            <button
+              type="button"
+              onClick={() => writeViewPreference("compact")}
+              aria-pressed={view === "compact"}
+              data-active={view === "compact"}
+              title="Compact list"
+              className="al-chip-btn"
+            >
+              <List className="size-3.5" aria-hidden="true" /> Compact
+            </button>
+          </div>
+        </div>
+
+        {/* Secondary sort & live count row */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/70 pt-2.5">
+          <div
+            role="group"
+            aria-label="Sort signals"
+            className="flex flex-wrap items-center gap-1.5"
           >
-            <List className="size-3.5" aria-hidden /> Compact
-          </button>
+            <span className="inline-flex items-center gap-1 pr-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+              <ArrowUpDown className="size-3.5 text-[var(--al-gold)]" aria-hidden="true" />
+              Sort
+            </span>
+            {SORT_OPTIONS.map((opt) => {
+              const active = sortBy === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setSortBy(opt.value)}
+                  aria-pressed={active}
+                  data-active={active}
+                  className="al-chip-btn"
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-[var(--al-on-surface-muted)]">
+            <span>
+              {MARKET_LABELS[market].short} · {data?.total ?? "—"} cards · {activeFilter} · page{" "}
+              {page}/{totalPages}
+              {dataUpdatedAt ? (
+                <span aria-live="polite"> · updated {formatClock(dataUpdatedAt)}</span>
+              ) : null}
+            </span>
+            {hasFilters ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setTicker("");
+                  setSignal("");
+                  setPage(1);
+                }}
+                className="cursor-pointer font-semibold text-[var(--al-gold)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                Reset
+              </button>
+            ) : null}
+          </div>
         </div>
       </section>
 
-      {/* Cards grid */}
+      {/* Error state */}
       {isError && (
         <ErrorState
           title="Failed to load signals"
@@ -193,21 +736,24 @@ export default function SignalsPage() {
         />
       )}
 
+      {/* Cards grid or Compact rows */}
       {view === "compact" ? (
         <div className="space-y-2">
           {isLoading
-            ? Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-12 w-full rounded-lg" />)
-            : data?.items.map((card) => <SignalRow key={card.id} card={card} />)}
+            ? Array.from({ length: 8 }).map((_, i) => (
+                <Skeleton key={i} className="h-12 w-full rounded-xl" />
+              ))
+            : sortedItems.map((card) => <SignalRow key={card.id} card={card} />)}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {isLoading
             ? Array.from({ length: 6 }).map((_, i) => <CardSkeleton key={i} />)
-            : data?.items.map((card) => <SignalCardItem key={card.id} card={card} />)}
+            : sortedItems.map((card) => <SignalCardItem key={card.id} card={card} />)}
         </div>
       )}
 
-      {!isLoading && data?.items.length === 0 && (
+      {!isLoading && sortedItems.length === 0 && (
         <EmptyState
           title="No signal cards match this filter"
           detail="Run the Decision Desk board or clear the filter to review previous evidence."
@@ -216,21 +762,23 @@ export default function SignalsPage() {
 
       {/* Pagination */}
       {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-4 pt-2">
+        <div className="flex items-center justify-center gap-3 pt-2">
           <button
+            type="button"
             onClick={() => setPage((p) => Math.max(1, p - 1))}
             disabled={page === 1}
-            className="text-sm text-muted-foreground hover:text-foreground disabled:opacity-40 transition-colors"
+            className="al-chip-btn disabled:pointer-events-none disabled:opacity-40"
           >
             ← Previous
           </button>
-          <span className="text-sm text-muted-foreground">
+          <span className="text-xs font-medium tabular-nums text-[var(--al-on-surface-muted)]">
             Page {page} of {totalPages}
           </span>
           <button
+            type="button"
             onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
             disabled={page === totalPages}
-            className="text-sm text-muted-foreground hover:text-foreground disabled:opacity-40 transition-colors"
+            className="al-chip-btn disabled:pointer-events-none disabled:opacity-40"
           >
             Next →
           </button>

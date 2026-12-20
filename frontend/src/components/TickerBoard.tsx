@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import type { FormEvent } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -54,7 +54,7 @@ import { sortAgents } from "@/lib/agent-catalog";
 import { isAdminRole } from "@/lib/admin";
 import { stripCitationTags } from "@/lib/citations";
 import { useMarket, marketForTicker } from "@/lib/market-context";
-import { HorizonCard } from "@/components/HorizonCalls";
+import { hasHorizonCall, HorizonBadges, HorizonCard } from "@/components/HorizonCalls";
 import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
 import {
   CatalystRiskBalance,
@@ -105,6 +105,31 @@ const DEFAULT_TICKER_BY_MARKET: Record<"us" | "hk", string> = {
 };
 const DEFAULT_SECTOR_ID = "us_technology";
 const DISABLED_AGENTS_KEY = "marketpulse-disabled-agents";
+const DISABLED_AGENTS_EVENT = "marketpulse-disabled-agents-change";
+
+function subscribeDisabledAgents(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handler = () => onStoreChange();
+  window.addEventListener("storage", handler);
+  window.addEventListener(DISABLED_AGENTS_EVENT, handler);
+  return () => {
+    window.removeEventListener("storage", handler);
+    window.removeEventListener(DISABLED_AGENTS_EVENT, handler);
+  };
+}
+
+function getDisabledAgentsSnapshot(): string {
+  if (typeof window === "undefined") return "[]";
+  try {
+    return localStorage.getItem(DISABLED_AGENTS_KEY) ?? "[]";
+  } catch {
+    return "[]";
+  }
+}
+
+function getDisabledAgentsServerSnapshot(): string {
+  return "[]";
+}
 
 const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
   BULLISH: "green",
@@ -212,6 +237,43 @@ function formatDate(iso: string | null | undefined): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function stripTrailingSentencePunctuation(text: string): string {
+  return text.trim().replace(/[.!?]+$/, "");
+}
+
+function compareLeadConsensus(a: SignalCard, b: SignalCard): number {
+  const convA =
+    a.conviction_stated !== false && typeof a.conviction === "number" && Number.isFinite(a.conviction)
+      ? a.conviction
+      : -1;
+  const convB =
+    b.conviction_stated !== false && typeof b.conviction === "number" && Number.isFinite(b.conviction)
+      ? b.conviction
+      : -1;
+  if (convA !== convB) return convB - convA;
+
+  const confA = normalizeConfidenceToPct(a.confidence) ?? -1;
+  const confB = normalizeConfidenceToPct(b.confidence) ?? -1;
+  if (confA !== confB) return confB - confA;
+
+  const tA = Date.parse(a.created_at);
+  const tB = Date.parse(b.created_at);
+  if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) return tB - tA;
+  return b.id - a.id;
+}
+
+function prioritizeConsensusCards(cards: SignalCard[], posture: ConsensusSignal): SignalCard[] {
+  if (!cards.length) return [];
+  const hasDirectionalOrNeutral =
+    posture === "BULLISH" || posture === "BEARISH" || posture === "NEUTRAL";
+  if (!hasDirectionalOrNeutral) {
+    return [...cards].sort(compareLeadConsensus);
+  }
+  const matching = cards.filter((card) => card.signal === posture).sort(compareLeadConsensus);
+  const others = cards.filter((card) => card.signal !== posture).sort(compareLeadConsensus);
+  return [...matching, ...others];
 }
 
 function firstMeaningful(
@@ -603,21 +665,30 @@ const VERDICT_AGREEMENT_LABEL: Record<string, string> = {
   split: "analysts split",
 };
 
-function ChiefVerdictPanel({ ticker, totalAgents }: { ticker: string; totalAgents: number }) {
-  const verdict = useMutation<ChiefVerdict, Error, void>({
-    mutationFn: () => fetchChiefVerdict(ticker),
-  });
-  const data = verdict.data;
+function ChiefVerdictPanel({
+  ticker,
+  totalAgents,
+  data,
+  isPending,
+  error,
+  onGenerate,
+  showHorizons = true,
+}: {
+  ticker: string;
+  totalAgents: number;
+  data?: ChiefVerdict;
+  isPending: boolean;
+  error: Error | null;
+  onGenerate: () => void;
+  showHorizons?: boolean;
+}) {
   const actionVariant = data ? VERDICT_ACTION_VARIANT[data.action] ?? "gray" : "gray";
 
   return (
     <section className="al-glass overflow-hidden p-5 md:p-6" style={{ borderColor: "var(--al-gold)" }}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <span
-            className="grid size-10 shrink-0 place-items-center rounded-xl"
-            style={{ background: "var(--al-gold-container)", color: "var(--al-gold-on)" }}
-          >
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]">
             <Gavel className="size-5" aria-hidden />
           </span>
           <div>
@@ -629,28 +700,33 @@ function ChiefVerdictPanel({ ticker, totalAgents }: { ticker: string; totalAgent
           </div>
         </div>
         <Button
-          onClick={() => verdict.mutate()}
-          disabled={verdict.isPending}
+          onClick={onGenerate}
+          disabled={isPending}
           className="shrink-0"
         >
-          {verdict.isPending ? "Deliberating…" : data ? "Re-run verdict" : "Generate verdict"}
+          {isPending ? "Deliberating…" : data ? "Re-run verdict" : "Generate verdict"}
         </Button>
       </div>
 
-      {verdict.isError ? (
+      {error ? (
         <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-100">
-          {verdict.error.message || "Could not generate a verdict. Run the board first so the analysts have published cards."}
+          {error.message || "Could not generate a verdict. Run the board first so the analysts have published cards."}
         </div>
       ) : null}
 
       {data ? (
         <div className="mt-5 space-y-4">
-          <HorizonCard horizons={data.horizons} title="House call by horizon" />
+          {showHorizons ? (
+            <HorizonCard horizons={data.horizons} title="House call by horizon" />
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
             <Pill variant={actionVariant} className="text-sm">{data.action}</Pill>
             <Pill variant="gray">conviction {data.conviction}/5</Pill>
             <Pill variant="gray">{VERDICT_AGREEMENT_LABEL[data.agreement] ?? data.agreement}</Pill>
             <Pill variant="gray">{data.analysts.length}/{totalAgents} analysts</Pill>
+            {!showHorizons && hasHorizonCall(data.horizons) ? (
+              <HorizonBadges horizons={data.horizons} />
+            ) : null}
           </div>
           <p
             className="flex items-start gap-1.5 text-xs leading-5"
@@ -684,7 +760,7 @@ function ChiefVerdictPanel({ ticker, totalAgents }: { ticker: string; totalAgent
             </p>
           ) : null}
         </div>
-      ) : !verdict.isError ? (
+      ) : !error ? (
         <p className="mt-4 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
           Generate a single BUY / SELL / HOLD call with a conviction and the one factor that tipped the decision. Uses the
           latest published card from each analyst, so run the board first.
@@ -775,14 +851,6 @@ function DecisionHero({
               <span className="al-eyebrow" style={{ color: "var(--al-gold)" }}>
                 What changed
               </span>
-              {avgConviction != null ? (
-                <span
-                  className="font-mono text-[11px] font-semibold tabular-nums"
-                  style={{ color: "var(--al-on-surface-muted)" }}
-                >
-                  Avg conviction {avgConviction}/5
-                </span>
-              ) : null}
             </div>
             <p
               className={cn(
@@ -1434,88 +1502,6 @@ function BoardControlPanel({
   );
 }
 
-/**
- * First-run guide for the Decision Desk.
- *
- * Shown when a ticker has no published analysis and nothing is running, so the
- * board is never a dead "Awaiting…" screen for a first-time visitor. It explains
- * the product in plain language and offers a single one-click way to start.
- */
-function FirstRunGuide({
-  ticker,
-  market,
-  agentCount,
-  onRun,
-  isPending,
-  disabled,
-}: {
-  ticker: string;
-  market: "us" | "hk";
-  agentCount: number;
-  onRun: () => void;
-  isPending: boolean;
-  disabled: boolean;
-}) {
-  const steps = [
-    {
-      icon: Users,
-      title: "The board runs",
-      text: `${agentCount || "Several"} specialist analysts each study ${ticker || "your ticker"} through a different lens — value, momentum, supply chain and risk — using news, filings, prices, technicals and macro.`,
-    },
-    {
-      icon: ShieldCheck,
-      title: "Evidence gets graded",
-      text: "Each analyst publishes a signal with its catalyst, risk and sources. Weak or unsourced claims are flagged as weak — never quietly hidden.",
-    },
-    {
-      icon: Gavel,
-      title: "A verdict is gated",
-      text: "Only when the analysts agree, the data is fresh and claims check out does a soft BUY / SELL / HOLD read unlock. It's research, not advice.",
-    },
-  ];
-
-  return (
-    <section className="al-glass overflow-hidden p-6 md:p-8" style={{ borderColor: "var(--al-gold)" }}>
-      <div className="max-w-2xl space-y-3">
-        <div className="al-eyebrow">Start here</div>
-        <h2 className="text-2xl md:text-3xl">No analysis on {ticker || "this ticker"} yet</h2>
-        <p className="text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-          The Decision Desk stays empty until you run the board. Launch the analysts on{" "}
-          <span className="font-mono font-semibold text-foreground">{ticker || "a ticker"}</span> and watch them
-          work in real time — a full board usually takes about 5 minutes.
-        </p>
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button onClick={onRun} disabled={disabled} className="al-gold-gradient rounded-full px-5">
-            <Users data-icon="inline-start" className="size-4" aria-hidden />
-            {isPending ? "Launching…" : `Run the board on ${ticker || "ticker"}`}
-          </Button>
-          <span className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-            {`or pick another ${market === "hk" ? "Hong Kong" : "US"} ticker above`}
-          </span>
-        </div>
-      </div>
-      <div className="mt-6 grid gap-3 md:grid-cols-3">
-        {steps.map((step) => {
-          const Icon = step.icon;
-          return (
-            <div
-              key={step.title}
-              className="rounded-xl border p-4"
-              style={{ borderColor: "var(--al-outline)" }}
-            >
-              <Icon className="size-5" style={{ color: "var(--al-gold)" }} aria-hidden />
-              <div className="mt-3 text-sm font-semibold">{step.title}</div>
-              <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-                {step.text}
-              </p>
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
 export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) {
   const queryClient = useQueryClient();
   const { market } = useMarket();
@@ -1527,38 +1513,38 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
   const [ticker, setTicker] = useState(seedTicker || "NVDA");
   const [selectedSectorId, setSelectedSectorId] = useState(DEFAULT_SECTOR_ID);
   const [sectorFocusTicker, setSectorFocusTicker] = useState("NVDA");
-  const [activeRuns, setActiveRuns] = useState<ActiveRunMeta[]>([]);
+  const [activeRunsState, setActiveRunsState] = useState<{
+    key: string;
+    runs: ActiveRunMeta[];
+  }>({ key: "", runs: [] });
   const [selectedModel, setSelectedModel] = useState("");
-  const [disabledAgentIds, setDisabledAgentIds] = useState<Set<number>>(() => new Set());
-
-  // Persist the analyst on/off selection locally so it survives reloads.
-  useEffect(() => {
-    if (typeof window === "undefined") return;
+  const disabledAgentsRaw = useSyncExternalStore(
+    subscribeDisabledAgents,
+    getDisabledAgentsSnapshot,
+    getDisabledAgentsServerSnapshot,
+  );
+  const disabledAgentIds = useMemo(() => {
     try {
-      const raw = localStorage.getItem(DISABLED_AGENTS_KEY);
-      if (raw) {
-        const ids = JSON.parse(raw);
-        if (Array.isArray(ids)) {
-          setDisabledAgentIds(new Set(ids.filter((id) => typeof id === "number")));
-        }
+      const ids = JSON.parse(disabledAgentsRaw);
+      if (Array.isArray(ids)) {
+        return new Set<number>(ids.filter((id): id is number => typeof id === "number"));
       }
     } catch {
       /* ignore malformed storage */
     }
-  }, []);
+    return new Set<number>();
+  }, [disabledAgentsRaw]);
 
   const toggleAgent = (agentId: number) => {
-    setDisabledAgentIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(agentId)) next.delete(agentId);
-      else next.add(agentId);
-      try {
-        localStorage.setItem(DISABLED_AGENTS_KEY, JSON.stringify([...next]));
-      } catch {
-        /* ignore persistence failures */
-      }
-      return next;
-    });
+    const next = new Set(disabledAgentIds);
+    if (next.has(agentId)) next.delete(agentId);
+    else next.add(agentId);
+    try {
+      localStorage.setItem(DISABLED_AGENTS_KEY, JSON.stringify([...next]));
+      window.dispatchEvent(new Event(DISABLED_AGENTS_EVENT));
+    } catch {
+      /* ignore persistence failures */
+    }
   };
 
   const me = useQuery({
@@ -1575,6 +1561,10 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     retry: false,
     staleTime: 60_000,
   });
+  const agentItems = useMemo(
+    () => sortAgents(agents.data ?? []),
+    [agents.data]
+  );
   const modelCatalog = useQuery({
     queryKey: ["model-catalog"],
     queryFn: fetchModelCatalog,
@@ -1613,15 +1603,6 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     setSectorFocusTicker(next);
   }, [market]);
 
-  // Keep the selected sector valid for the current market's catalog. If the
-  // stored sector id isn't part of this market, fall back to its first sector.
-  useEffect(() => {
-    if (!catalogSectors.length) return;
-    if (catalogSectors.some((item) => item.id === selectedSectorId)) return;
-    const first = catalogSectors[0];
-    setSelectedSectorId(first.id);
-    setSectorFocusTicker(pickFocusTicker(first));
-  }, [catalogSectors, selectedSectorId]);
   const markets = useQuery({
     queryKey: ["markets"],
     queryFn: fetchMarkets,
@@ -1693,6 +1674,11 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
         })),
     [recentRuns]
   );
+  const activeRunsKey = `${scope}:${visibleTicker}`;
+  const activeRuns = useMemo(
+    () => (activeRunsState.key === activeRunsKey ? activeRunsState.runs : []),
+    [activeRunsKey, activeRunsState]
+  );
   const progressRuns = activeRuns.length ? activeRuns : recentActiveRuns;
   const activeRunIds = useMemo(() => progressRuns.map((run) => run.runId), [progressRuns]);
   const trackedRuns = useQuery({
@@ -1707,12 +1693,6 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     [progressRuns, trackedRuns.data]
   );
 
-  // Each ticker shows ONLY its own live progress: clear the tracked runs when
-  // the visible ticker changes so a prior ticker's run never bleeds through.
-  useEffect(() => {
-    setActiveRuns([]);
-  }, [visibleTicker]);
-
   // Auto-refresh cards + flash a completion effect the moment a board run
   // finishes. The signals query has no poll interval, so we invalidate it here
   // on the running → done transition instead of waiting for a manual reload.
@@ -1720,12 +1700,16 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
   const prevActiveRunsRef = useRef(0);
   useEffect(() => {
     const activeNow = runProgress.running + runProgress.pending;
+    let flashTimer: ReturnType<typeof setTimeout> | undefined;
     if (prevActiveRunsRef.current > 0 && activeNow === 0 && runProgress.total > 0) {
       queryClient.invalidateQueries({ queryKey: ["signals"] });
       queryClient.invalidateQueries({ queryKey: ["runs"] });
-      setJustCompleted(true);
+      flashTimer = setTimeout(() => setJustCompleted(true), 0);
     }
     prevActiveRunsRef.current = activeNow;
+    return () => {
+      if (flashTimer) clearTimeout(flashTimer);
+    };
   }, [runProgress.running, runProgress.pending, runProgress.total, queryClient]);
   useEffect(() => {
     if (!justCompleted) return;
@@ -1735,7 +1719,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
 
   const boardRun = useMutation({
     onMutate: () => {
-      setActiveRuns([]);
+      setActiveRunsState({ key: activeRunsKey, runs: [] });
     },
     mutationFn: async () => {
       const model = selectedModel || undefined;
@@ -1784,19 +1768,15 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
           ticker: item.ticker,
         }))
       );
-      setActiveRuns(launchedRuns);
+      setActiveRunsState({ key: activeRunsKey, runs: launchedRuns });
       queryClient.invalidateQueries({ queryKey: ["runs"] });
       queryClient.invalidateQueries({ queryKey: ["signals"] });
     },
     onError: () => {
-      setActiveRuns([]);
+      setActiveRunsState({ key: activeRunsKey, runs: [] });
     },
   });
 
-  const agentItems = useMemo(
-    () => sortAgents(agents.data ?? []),
-    [agents.data]
-  );
   const byAgent = useMemo(
     () => latestCardsByAgent(signals.data?.items ?? [], agentItems),
     [agentItems, signals.data]
@@ -1810,6 +1790,27 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     () => buildTickerTrustSummary(liveCards, agentItems.length),
     [agentItems.length, liveCards]
   );
+  const prioritizedCards = useMemo(
+    () => prioritizeConsensusCards(liveCards, trust.posture),
+    [liveCards, trust.posture]
+  );
+  const chiefVerdict = useMutation<ChiefVerdict, Error, string>({
+    mutationFn: (targetTicker) => fetchChiefVerdict(targetTicker),
+  });
+  const activeVerdict = useMemo(() => {
+    const data = chiefVerdict.data;
+    if (!data) return undefined;
+    return normalizeTicker(data.ticker) === normalizeTicker(visibleTicker) ? data : undefined;
+  }, [chiefVerdict.data, visibleTicker]);
+  const leadHorizons = useMemo(() => {
+    const lead = prioritizedCards[0];
+    if (hasHorizonCall(lead?.horizons)) return lead?.horizons ?? null;
+    return prioritizedCards.find((card) => hasHorizonCall(card.horizons))?.horizons ?? null;
+  }, [prioritizedCards]);
+  const deskHorizons = hasHorizonCall(activeVerdict?.horizons)
+    ? activeVerdict?.horizons
+    : leadHorizons;
+  const hasDeskHorizons = hasHorizonCall(deskHorizons);
   const activeRunCount = recentRuns.filter((run) => !run.error && (run.status === "pending" || run.status === "running")).length;
   const averageConfidence = liveCards.length
     ? Math.round(liveCards.reduce((sum, card) => sum + (normalizeConfidenceToPct(card.confidence) ?? 0), 0) / liveCards.length)
@@ -1859,7 +1860,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
   const { batch, remember } = useActiveBatch();
 
   const runFavourites = useMutation({
-    onMutate: () => setActiveRuns([]),
+    onMutate: () => setActiveRunsState({ key: activeRunsKey, runs: [] }),
     mutationFn: async () => {
       const tickers = visibleFavouriteTickers;
       if (!tickers.length) throw new Error("Add a ticker to My Favourites first.");
@@ -1878,7 +1879,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
       remember(created.id);
       queryClient.invalidateQueries({ queryKey: ["runs"] });
     },
-    onError: () => setActiveRuns([]),
+    onError: () => setActiveRunsState({ key: activeRunsKey, runs: [] }),
   });
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -2201,7 +2202,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
             </button>
           ))}
           <span className="w-full text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-            {`Search any ${market === "hk" ? "Hong Kong" : "US"} ticker above`} — every symbol gets news, price, technical and macro analysis. Deep supply-chain mapping currently covers AI &amp; Semiconductor names; other tickers show lighter supply-chain context.
+            {`Search any ${market === "hk" ? "Hong Kong" : "US"} ticker above — every symbol gets news, price, technical and macro analysis. Deep supply-chain mapping currently covers AI & Semiconductor names; other tickers show lighter supply-chain context.`}
           </span>
         </div>
       ) : (
@@ -2276,7 +2277,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
                 }
                 dissent={
                   trust.posture === "MIXED"
-                    ? `${trust.analystAgreement.detail} — inspect each specialist card below to weigh catalyst vs risk.`
+                    ? `${stripTrailingSentencePunctuation(trust.analystAgreement.detail)} — inspect each specialist card below to weigh catalyst vs risk.`
                     : undefined
                 }
                 analysts={agentItems
@@ -2293,6 +2294,12 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
                     };
                   })
                   .filter((item): item is NonNullable<typeof item> => item !== null)}
+              />
+            ) : null}
+            {hasDeskHorizons ? (
+              <HorizonCard
+                horizons={deskHorizons}
+                title="Multi-horizon trajectory"
               />
             ) : null}
             <div className="flex flex-wrap items-end justify-between gap-3">
@@ -2343,12 +2350,8 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
         ) : (
           <>
             {/* 3 — Decision read */}
-            <HorizonCard
-              horizons={liveCards.find((card) => card.horizons)?.horizons}
-              title="Analyst call by horizon"
-            />
             <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
-              <DecisionHero ticker={visibleTicker} mode={decisionMode} setMode={setDecisionMode} trust={trust} liveCards={liveCards} totalAgents={agentItems.length} />
+              <DecisionHero ticker={visibleTicker} mode={decisionMode} setMode={setDecisionMode} trust={trust} liveCards={prioritizedCards} totalAgents={agentItems.length} />
             </div>
 
             {/* 4 — Trust checklist (full width) */}
@@ -2358,14 +2361,28 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
 
             {/* 5 — Decision brief (full width) */}
             <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
-              <DecisionBrief cards={liveCards} mode={decisionMode} trust={trust} />
+              <DecisionBrief cards={prioritizedCards} mode={decisionMode} trust={trust} />
             </div>
 
-            <MarketNewsPanel ticker={visibleTicker} cards={liveCards} />
+            <MarketNewsPanel ticker={visibleTicker} cards={prioritizedCards} />
 
             {/* 6 — Chief Strategist (last) */}
             <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
-              <ChiefVerdictPanel ticker={visibleTicker} totalAgents={agentItems.length} />
+              <ChiefVerdictPanel
+                ticker={visibleTicker}
+                totalAgents={agentItems.length}
+                data={activeVerdict}
+                isPending={chiefVerdict.isPending}
+                error={
+                  chiefVerdict.isError &&
+                  chiefVerdict.variables != null &&
+                  normalizeTicker(chiefVerdict.variables) === normalizeTicker(visibleTicker)
+                    ? chiefVerdict.error
+                    : null
+                }
+                onGenerate={() => chiefVerdict.mutate(visibleTicker)}
+                showHorizons={!hasDeskHorizons}
+              />
             </div>
           </>
         )

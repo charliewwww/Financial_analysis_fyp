@@ -11,11 +11,13 @@ import {
   FileText,
   Globe,
   LayoutDashboard,
+  Minus,
   Moon,
   Search,
   Sparkles,
   Star,
   Sun,
+  TrendingDown,
   TrendingUp,
   Users,
   Workflow,
@@ -23,14 +25,23 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { fetchSignals } from "@/lib/api";
 import { marketForTicker, useMarket, type MarketId } from "@/lib/market-context";
 import { cn } from "@/lib/utils";
+import type { Signal } from "@/types/api";
 
 export interface CommandPaletteProps {
   className?: string;
 }
 
 type CommandGroupId = "workspaces" | "tickers" | "actions";
+type PaletteActionId = "switch-market" | "toggle-theme";
+
+interface SignalSnapshot {
+  signal: Signal;
+  conviction: number | null;
+  confidence: number | null;
+}
 
 interface BaseCommandItem {
   id: string;
@@ -38,6 +49,7 @@ interface BaseCommandItem {
   label: string;
   subtitle?: string;
   badge?: string;
+  tickerSymbol?: string;
   keywords: string[];
   icon: LucideIcon;
   highlight?: boolean;
@@ -46,12 +58,12 @@ interface BaseCommandItem {
 interface LinkCommandItem extends BaseCommandItem {
   kind: "link";
   href: string;
-  onSelect?: () => void;
+  targetMarket?: MarketId;
 }
 
 interface ActionCommandItem extends BaseCommandItem {
   kind: "action";
-  onSelect: () => void;
+  action: PaletteActionId;
 }
 
 type CommandItem = LinkCommandItem | ActionCommandItem;
@@ -150,6 +162,89 @@ const GROUP_ORDER: CommandGroupId[] = ["workspaces", "tickers", "actions"];
 
 const TICKER_PATTERN = /^[A-Z0-9]{1,6}(?:\.[A-Z]{1,3})?$/;
 
+// Module-level lazy cache for latest live signal badges (no QueryClientProvider required).
+const SIGNAL_CACHE_TTL_MS = 60_000;
+let cachedSignals: Map<string, SignalSnapshot> = new Map();
+let cachedSignalsFetchedAt = 0;
+let inflightSignalsPromise: Promise<Map<string, SignalSnapshot> | null> | null = null;
+
+function loadLatestSignalSnapshots(): Promise<Map<string, SignalSnapshot> | null> {
+  const now = Date.now();
+  if (cachedSignals.size > 0 && now - cachedSignalsFetchedAt < SIGNAL_CACHE_TTL_MS) {
+    return Promise.resolve(cachedSignals);
+  }
+  if (inflightSignalsPromise) {
+    return inflightSignalsPromise;
+  }
+  if (typeof fetch !== "function") {
+    return Promise.resolve(null);
+  }
+
+  inflightSignalsPromise = fetchSignals({ page: 1, page_size: 40 })
+    .then((res) => {
+      if (!res?.items?.length) return null;
+      const next = new Map<string, SignalSnapshot>();
+      for (const card of res.items) {
+        const key = card.ticker.trim().toUpperCase();
+        if (!key || next.has(key)) continue;
+        next.set(key, {
+          signal: card.signal,
+          conviction:
+            card.conviction_stated !== false &&
+            typeof card.conviction === "number" &&
+            Number.isFinite(card.conviction)
+              ? card.conviction
+              : null,
+          confidence:
+            typeof card.confidence === "number" && Number.isFinite(card.confidence)
+              ? card.confidence
+              : null,
+        });
+      }
+      if (next.size > 0) {
+        cachedSignals = next;
+        cachedSignalsFetchedAt = Date.now();
+      }
+      return next.size > 0 ? next : null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      inflightSignalsPromise = null;
+    });
+
+  return inflightSignalsPromise;
+}
+
+function signalBadgeStyle(signal: Signal): {
+  bg: string;
+  fg: string;
+  border: string;
+  icon: LucideIcon;
+} {
+  if (signal === "BULLISH") {
+    return {
+      bg: "var(--al-green-bg)",
+      fg: "var(--al-green-fg)",
+      border: "color-mix(in srgb, var(--al-bullish) 32%, transparent)",
+      icon: TrendingUp,
+    };
+  }
+  if (signal === "BEARISH") {
+    return {
+      bg: "var(--al-red-bg)",
+      fg: "var(--al-red-fg)",
+      border: "color-mix(in srgb, var(--al-bearish) 32%, transparent)",
+      icon: TrendingDown,
+    };
+  }
+  return {
+    bg: "var(--al-amber-bg)",
+    fg: "var(--al-amber-fg)",
+    border: "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
+    icon: Minus,
+  };
+}
+
 const emptySubscribe = () => () => {};
 
 function useIsClient(): boolean {
@@ -211,16 +306,40 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   const [query, setQuery] = React.useState("");
   const [activeIndex, setActiveIndex] = React.useState(0);
   const [isDark, setIsDark] = React.useState(false);
+  const [signalSnapshots, setSignalSnapshots] = React.useState<Map<string, SignalSnapshot>>(
+    () => new Map(cachedSignals),
+  );
 
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const itemRefs = React.useRef<Map<string, HTMLElement>>(new Map());
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const openPalette = React.useCallback(() => {
     setIsDark(readDomDarkTheme());
     setQuery("");
     setActiveIndex(0);
     setOpen(true);
+
+    const isFresh =
+      cachedSignals.size > 0 && Date.now() - cachedSignalsFetchedAt < SIGNAL_CACHE_TTL_MS;
+    if (isFresh) {
+      setSignalSnapshots(new Map(cachedSignals));
+      return;
+    }
+
+    void loadLatestSignalSnapshots().then((next) => {
+      if (next && mountedRef.current) {
+        setSignalSnapshots(new Map(next));
+      }
+    });
   }, []);
 
   const closePalette = React.useCallback(() => {
@@ -269,17 +388,20 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     };
   }, [open]);
 
-  const handleMarketToggle = React.useCallback(() => {
-    const next: MarketId = market === "us" ? "hk" : "us";
-    setMarket(next);
-    closePalette();
-  }, [market, setMarket, closePalette]);
-
-  const handleThemeToggle = React.useCallback(() => {
-    const nextDark = toggleDomTheme();
-    setIsDark(nextDark);
-    closePalette();
-  }, [closePalette]);
+  const executeAction = React.useCallback(
+    (action: PaletteActionId) => {
+      if (action === "switch-market") {
+        const next: MarketId = market === "us" ? "hk" : "us";
+        setMarket(next);
+        closePalette();
+      } else if (action === "toggle-theme") {
+        const nextDark = toggleDomTheme();
+        setIsDark(nextDark);
+        closePalette();
+      }
+    },
+    [market, setMarket, closePalette],
+  );
 
   const allItems = React.useMemo<CommandItem[]>(() => {
     const workspaceEntries: LinkCommandItem[] = WORKSPACE_ITEMS.map((item) => ({
@@ -294,12 +416,11 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       label: t.symbol,
       subtitle: t.name,
       badge: t.exchange,
+      tickerSymbol: t.symbol.toUpperCase(),
       href: `/tickers?ticker=${encodeURIComponent(t.symbol)}`,
       keywords: [t.symbol, t.name, t.exchange, ...t.keywords],
       icon: TrendingUp,
-      onSelect: () => {
-        setMarket(marketForTicker(t.symbol));
-      },
+      targetMarket: marketForTicker(t.symbol),
     }));
 
     const nextMarketLabel = market === "us" ? "HK (HKEX)" : "US";
@@ -313,7 +434,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         badge: market === "us" ? "US → HK" : "HK → US",
         keywords: ["market", "switch", "us", "hk", "hkex", "hong kong", "united states", "currency"],
         icon: Globe,
-        onSelect: handleMarketToggle,
+        action: "switch-market",
       },
       {
         id: "action-toggle-theme",
@@ -324,7 +445,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         badge: isDark ? "Light" : "Dark",
         keywords: ["theme", "dark", "light", "mode", "appearance", "toggle"],
         icon: isDark ? Sun : Moon,
-        onSelect: handleThemeToggle,
+        action: "toggle-theme",
       },
       {
         id: "action-watchlist",
@@ -351,7 +472,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     ];
 
     return [...workspaceEntries, ...tickerEntries, ...actionEntries];
-  }, [market, isDark, setMarket, handleMarketToggle, handleThemeToggle]);
+  }, [market, isDark]);
 
   const filteredItems = React.useMemo<CommandItem[]>(() => {
     const normalized = query.trim().toLowerCase();
@@ -371,13 +492,12 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         label: `Analyze ${customTicker} on Decision Desk →`,
         subtitle: `Run or inspect multi-analyst coverage (${inferredMarket === "hk" ? "HKEX" : "US"})`,
         badge: inferredMarket === "hk" ? "HKEX" : "US",
+        tickerSymbol: customTicker,
         href: `/tickers?ticker=${encodeURIComponent(customTicker)}`,
         keywords: [customTicker],
         icon: Sparkles,
         highlight: true,
-        onSelect: () => {
-          setMarket(inferredMarket);
-        },
+        targetMarket: inferredMarket,
       };
 
       const firstTickerIdx = matched.findIndex((i) => i.group === "tickers");
@@ -392,7 +512,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     }
 
     return matched;
-  }, [allItems, query, setMarket]);
+  }, [allItems, query]);
 
   const clampedIndex =
     filteredItems.length === 0
@@ -463,7 +583,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       if (node) {
         node.click();
       } else if (target.kind === "action") {
-        target.onSelect();
+        executeAction(target.action);
       }
     }
   };
@@ -548,7 +668,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                     setActiveIndex(0);
                   }}
                   onKeyDown={handleInputKeyDown}
-                  placeholder="Jump to workspace, ticker (NVDA, 0700.HK, AMD), or action…"
+                  placeholder="Jump to workspace, ticker (NVDA, 0700.HK, AVGO), or action…"
                   aria-label="Search commands and tickers"
                   aria-controls="command-palette-listbox"
                   aria-activedescendant={activeItemId ? `cmd-opt-${activeItemId}` : undefined}
@@ -622,6 +742,13 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                             const selected = flatIndex === clampedIndex;
                             const Icon = item.icon;
                             const isTicker = item.group === "tickers" && !item.highlight;
+                            const liveSnapshot = item.tickerSymbol
+                              ? signalSnapshots.get(item.tickerSymbol)
+                              : undefined;
+                            const liveBadgeMeta = liveSnapshot
+                              ? signalBadgeStyle(liveSnapshot.signal)
+                              : null;
+                            const LiveSignalIcon = liveBadgeMeta?.icon ?? null;
 
                             const rowClasses = cn(
                               "group flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left",
@@ -649,7 +776,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                   </span>
 
                                   <div className="min-w-0">
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex flex-wrap items-center gap-1.5">
                                       <span
                                         className={cn(
                                           "truncate text-sm font-semibold",
@@ -669,6 +796,29 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                           )}
                                         >
                                           {item.badge}
+                                        </span>
+                                      )}
+                                      {liveSnapshot && liveBadgeMeta && LiveSignalIcon && (
+                                        <span
+                                          title={
+                                            liveSnapshot.confidence != null
+                                              ? `Latest signal: ${liveSnapshot.signal}${liveSnapshot.conviction != null ? ` · Conviction ${Math.round(liveSnapshot.conviction)}/5` : ""} · ${Math.round(liveSnapshot.confidence <= 1 ? liveSnapshot.confidence * 100 : liveSnapshot.confidence)}% evidence`
+                                              : `Latest signal: ${liveSnapshot.signal}`
+                                          }
+                                          className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold uppercase leading-none tracking-wider"
+                                          style={{
+                                            backgroundColor: liveBadgeMeta.bg,
+                                            color: liveBadgeMeta.fg,
+                                            borderColor: liveBadgeMeta.border,
+                                          }}
+                                        >
+                                          <LiveSignalIcon className="size-2.5 shrink-0" aria-hidden />
+                                          <span>{liveSnapshot.signal}</span>
+                                          {liveSnapshot.conviction != null ? (
+                                            <span className="tabular-nums opacity-85">
+                                              · {Math.round(liveSnapshot.conviction)}/5
+                                            </span>
+                                          ) : null}
                                         </span>
                                       )}
                                     </div>
@@ -716,7 +866,9 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                   href={item.href}
                                   onMouseEnter={() => setActiveIndex(flatIndex)}
                                   onClick={() => {
-                                    item.onSelect?.();
+                                    if (item.targetMarket) {
+                                      setMarket(item.targetMarket);
+                                    }
                                     closePalette();
                                   }}
                                   className={rowClasses}
@@ -735,7 +887,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                 role="option"
                                 aria-selected={selected}
                                 onMouseEnter={() => setActiveIndex(flatIndex)}
-                                onClick={item.onSelect}
+                                onClick={() => executeAction(item.action)}
                                 className={rowClasses}
                               >
                                 {innerContent}
@@ -749,35 +901,45 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                 )}
               </div>
 
-              {/* Footer keyboard hints */}
+              {/* Sleek bottom Keyboard Hint Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-2 text-[11px] text-[var(--al-on-surface-muted)]">
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="inline-flex items-center gap-1">
-                    <kbd className="rounded border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 font-mono text-[10px]">
+                    <kbd className="rounded border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--al-on-surface)]">
                       ↑↓
                     </kbd>
                     Navigate
                   </span>
+                  <span aria-hidden="true">·</span>
                   <span className="inline-flex items-center gap-1">
-                    <kbd className="rounded border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 font-mono text-[10px]">
+                    <kbd className="rounded border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--al-on-surface)]">
                       ↵
                     </kbd>
-                    Select
+                    Open
                   </span>
+                  <span aria-hidden="true">·</span>
                   <span className="inline-flex items-center gap-1">
-                    <kbd className="rounded border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 font-mono text-[10px]">
-                      ESC
+                    <kbd className="rounded border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--al-on-surface)]">
+                      Esc
                     </kbd>
                     Close
                   </span>
+                  <span className="hidden sm:inline" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="hidden sm:inline">
+                    Type any symbol like{" "}
+                    <span className="font-mono font-semibold text-[var(--al-gold)]">
+                      AVGO or 0700.HK
+                    </span>
+                  </span>
                 </div>
-                <span className="inline-flex items-center gap-1.5 font-medium">
+                <span className="inline-flex shrink-0 items-center gap-1.5 font-medium">
                   <span
                     className="inline-block size-1.5 rounded-full"
                     style={{ background: "var(--al-gold)" }}
                     aria-hidden
                   />
-                  Market:{" "}
                   <strong className="font-mono uppercase text-[var(--al-on-surface)]">
                     {market}
                   </strong>

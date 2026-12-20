@@ -9,8 +9,17 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { ConvictionPips } from "@/components/IntuitionSignals";
+import { HorizonBadges, hasHorizonCall } from "@/components/HorizonCalls";
 import Link from "next/link";
-import { ArrowUpRight, Minus, TrendingDown, TrendingUp } from "lucide-react";
+import {
+  ArrowUpRight,
+  BookOpen,
+  Minus,
+  ShieldCheck,
+  TrendingDown,
+  TrendingUp,
+} from "lucide-react";
 import { stripCitationTags } from "@/lib/citations";
 import { formatDateTime } from "@/lib/format";
 
@@ -40,32 +49,20 @@ const SIGNAL_TYPE_LABELS: Record<string, string> = {
   TECHNICAL_ONLY: "Technical only",
 };
 
-function ConvictionDots({ n, stated }: { n: number | null; stated: boolean }) {
-  if (!stated) {
-    return (
-      <span className="text-xs italic text-muted-foreground">
-        Conviction not stated
-      </span>
-    );
+function supplyChainBadgeClass(direction: string): string {
+  if (direction === "▲") {
+    return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
   }
-  const filled = n ?? 0;
-  return (
-    <span
-      role="img"
-      aria-label={`Conviction ${filled} of 5`}
-      className="inline-flex items-center gap-1"
-    >
-      {Array.from({ length: 5 }, (_, i) => (
-        <span
-          key={i}
-          aria-hidden
-          className={`inline-block h-2 w-2 rounded-full ${
-            i < filled ? "bg-foreground" : "bg-muted"
-          }`}
-        />
-      ))}
-    </span>
-  );
+  if (direction === "▼") {
+    return "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300";
+  }
+  return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
+}
+
+function evidenceBarColor(pct: number): string {
+  if (pct >= 75) return "var(--al-bullish)";
+  if (pct >= 50) return "var(--al-gold)";
+  return "var(--al-amber-bold)";
 }
 
 interface SignalCardProps {
@@ -77,16 +74,37 @@ export function SignalCardItem({ card }: SignalCardProps) {
   const accentClass = SIGNAL_ACCENT[card.signal] ?? SIGNAL_ACCENT["NEUTRAL"];
   const SignalIcon = SIGNAL_ICON[card.signal] ?? Minus;
 
+  const evidencePct =
+    card.confidence != null && Number.isFinite(card.confidence)
+      ? Math.round(
+          Math.max(
+            0,
+            Math.min(100, card.confidence <= 1 ? card.confidence * 100 : card.confidence),
+          ),
+        )
+      : null;
+
+  const sources = card.sources ?? [];
+  const verifiedSourceCount = sources.filter((s) => s.verified !== false).length;
+  const pageIndexSource = sources.find(
+    (s) => typeof s.page_number === "number" && Number.isFinite(s.page_number),
+  );
+  const showHorizons = hasHorizonCall(card.horizons);
+  const showProvenance = verifiedSourceCount > 0 || pageIndexSource != null;
+  const hasCatalystOrRisk = Boolean(card.key_catalyst || card.key_risk);
+
   return (
     <Link href={`/signals/${card.id}`} className="block group focus-visible:outline-none">
-      <Card className="al-card-interactive relative h-full border border-border/80 bg-card/90 pt-0 group-focus-visible:ring-2 group-focus-visible:ring-[var(--al-gold)]/50">
+      <Card className="al-card-interactive relative flex h-full flex-col overflow-hidden border border-border/80 bg-card/90 pt-0 group-focus-visible:ring-2 group-focus-visible:ring-[var(--al-gold)]/50">
         <div className={`h-1 w-full ${accentClass} transition-opacity group-hover:opacity-100`} aria-hidden />
         <CardHeader className="pb-2 pt-3">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-1.5">
-              <CardTitle className="font-mono text-lg font-extrabold tracking-tight">{card.ticker}</CardTitle>
+              <CardTitle className="font-mono text-lg font-extrabold tracking-tight">
+                {card.ticker}
+              </CardTitle>
               <ArrowUpRight
-                className="size-3.5 opacity-0 -translate-x-0.5 transition-all duration-150 group-hover:opacity-100 group-hover:translate-x-0"
+                className="size-3.5 -translate-x-0.5 opacity-0 transition-all duration-150 group-hover:translate-x-0 group-hover:opacity-100"
                 style={{ color: "var(--al-gold)" }}
                 aria-hidden
               />
@@ -96,57 +114,154 @@ export function SignalCardItem({ card }: SignalCardProps) {
               {card.signal}
             </Badge>
           </div>
-          {card.signal_type && (
-            <span className="text-xs text-muted-foreground">
-              {SIGNAL_TYPE_LABELS[card.signal_type] ?? card.signal_type}
-            </span>
+          {(card.signal_type || showHorizons) && (
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+              {card.signal_type ? (
+                <span className="text-xs text-muted-foreground">
+                  {SIGNAL_TYPE_LABELS[card.signal_type] ?? card.signal_type}
+                </span>
+              ) : (
+                <span />
+              )}
+              {showHorizons ? <HorizonBadges horizons={card.horizons} /> : null}
+            </div>
           )}
         </CardHeader>
 
-        <CardContent className="space-y-3">
+        <CardContent className="flex-1 space-y-3">
           {card.one_line && (
             <p className="text-sm leading-relaxed">{stripCitationTags(card.one_line)}</p>
           )}
 
-          <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
-            {card.key_catalyst && (
-              <div>
-                <span className="font-medium text-foreground">Catalyst</span>
-                <p className="mt-0.5 line-clamp-2">{stripCitationTags(card.key_catalyst)}</p>
-              </div>
-            )}
-            {card.key_risk && (
-              <div>
-                <span className="font-medium text-foreground">Risk</span>
-                <p className="mt-0.5 line-clamp-2">{stripCitationTags(card.key_risk)}</p>
-              </div>
-            )}
-          </div>
-
-          {card.supply_chain_impact && card.supply_chain_impact.length > 0 && (
-            <div className="flex flex-wrap gap-1 pt-1">
-              {card.supply_chain_impact.slice(0, 3).map((s) => (
-                <Badge
-                  key={s.ticker}
-                  variant="outline"
-                  className="text-xs font-normal"
-                >
-                  {s.direction} {s.ticker}
-                </Badge>
-              ))}
+          {hasCatalystOrRisk && (
+            <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
+              {card.key_catalyst && (
+                <div className="rounded-lg border border-border/60 bg-muted/25 px-2.5 py-2">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                    <span
+                      className="inline-block size-1.5 rounded-full"
+                      style={{ backgroundColor: "var(--al-bullish)" }}
+                      aria-hidden
+                    />
+                    Catalyst
+                  </span>
+                  <p className="mt-0.5 line-clamp-2">{stripCitationTags(card.key_catalyst)}</p>
+                </div>
+              )}
+              {card.key_risk && (
+                <div className="rounded-lg border border-border/60 bg-muted/25 px-2.5 py-2">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                    <span
+                      className="inline-block size-1.5 rounded-full"
+                      style={{ backgroundColor: "var(--al-bearish)" }}
+                      aria-hidden
+                    />
+                    Risk
+                  </span>
+                  <p className="mt-0.5 line-clamp-2">{stripCitationTags(card.key_risk)}</p>
+                </div>
+              )}
             </div>
           )}
+
+          {(card.supply_chain_impact && card.supply_chain_impact.length > 0) || showProvenance ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              {card.supply_chain_impact && card.supply_chain_impact.length > 0 ? (
+                <div className="flex flex-wrap gap-1">
+                  {card.supply_chain_impact.slice(0, 3).map((s) => (
+                    <Badge
+                      key={s.ticker}
+                      variant="outline"
+                      className={`font-mono text-[11px] font-semibold ${supplyChainBadgeClass(s.direction)}`}
+                    >
+                      {s.direction} {s.ticker}
+                    </Badge>
+                  ))}
+                </div>
+              ) : (
+                <span />
+              )}
+
+              {showProvenance ? (
+                <div className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  {verifiedSourceCount > 0 ? (
+                    <span
+                      className="inline-flex items-center gap-1 font-medium"
+                      title={`${verifiedSourceCount} verified ${verifiedSourceCount === 1 ? "source" : "sources"}`}
+                    >
+                      <ShieldCheck
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-bullish)" }}
+                        aria-hidden
+                      />
+                      <span className="tabular-nums">{verifiedSourceCount}</span>
+                      <span>verified</span>
+                    </span>
+                  ) : null}
+                  {pageIndexSource != null ? (
+                    <span
+                      title={
+                        pageIndexSource.section_path
+                          ? `PageIndex: ${pageIndexSource.section_path}`
+                          : `PageIndex page ${pageIndexSource.page_number}`
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/65 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--al-gold)]"
+                    >
+                      <BookOpen className="size-2.5 shrink-0" aria-hidden />
+                      p. {pageIndexSource.page_number}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </CardContent>
 
-        <CardFooter className="pt-0 flex items-center justify-between text-xs text-muted-foreground">
-          <div className="flex items-center gap-1">
-            <ConvictionDots n={card.conviction} stated={card.conviction_stated} />
-          </div>
-          <div className="flex items-center gap-2">
-            {card.confidence != null && (
-              <span>{Math.round(card.confidence * 100)}% evidence</span>
-            )}
-            <span>{formatDateTime(card.created_at)}</span>
+        <CardFooter className="mt-auto flex flex-col items-stretch gap-2 pt-0 text-xs text-muted-foreground">
+          {/* Sleek 3px Evidence Strength Micro-Bar */}
+          {evidencePct != null ? (
+            <div
+              role="progressbar"
+              aria-label="Evidence strength"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={evidencePct}
+              className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+            >
+              <div
+                className="al-bar-fill-smooth h-full rounded-full"
+                style={{
+                  width: `${evidencePct}%`,
+                  backgroundColor: evidenceBarColor(evidencePct),
+                }}
+              />
+            </div>
+          ) : (
+            <div className="h-px w-full bg-border/60" aria-hidden />
+          )}
+
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {card.conviction_stated ? (
+                <ConvictionPips
+                  conviction={card.conviction}
+                  stated={card.conviction_stated}
+                  signal={card.signal}
+                  size="sm"
+                  showLabel={false}
+                />
+              ) : (
+                <span className="text-xs italic text-muted-foreground">
+                  Conviction not stated
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 tabular-nums">
+              {evidencePct != null && (
+                <span className="font-medium text-foreground/85">{evidencePct}% evidence</span>
+              )}
+              <span>{formatDateTime(card.created_at)}</span>
+            </div>
           </div>
         </CardFooter>
       </Card>

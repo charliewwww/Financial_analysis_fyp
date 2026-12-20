@@ -1,0 +1,365 @@
+import React from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  BaselineComparisonChart,
+  CalibrationPlot,
+  EquityCurveChart,
+  formatChartDate,
+  OutcomeStreakRibbon,
+} from "@/components/PerformanceCharts";
+import type { PerformanceCall } from "@/lib/api";
+
+afterEach(() => {
+  cleanup();
+});
+
+// ── formatChartDate ──────────────────────────────────────────────────────────
+
+describe("formatChartDate", () => {
+  it("formats ISO dates deterministically in en-US without timezone drift", () => {
+    expect(formatChartDate("2026-12-11")).toBe("Dec 11, 2026");
+    expect(formatChartDate("2026-12-11", { includeYear: false })).toBe("Dec 11");
+    expect(formatChartDate(null)).toBe("Start");
+  });
+});
+
+// ── 1. EquityCurveChart ──────────────────────────────────────────────────────
+
+describe("EquityCurveChart", () => {
+  const risingPoints = [
+    { date: null, equity: 1.0 },
+    { date: "2026-12-04", equity: 1.032 },
+    { date: "2026-12-11", equity: 1.084 },
+  ];
+
+  it("renders responsive 640x180 SVG, 1.00x breakeven line, emerald stroke when >= 1, and interactive hover readout", () => {
+    render(<EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} />);
+
+    const wrapper = screen.getByTestId("equity-curve-chart");
+    expect(wrapper).toHaveAttribute("data-polarity", "positive");
+
+    const svg = screen.getByRole("img", {
+      name: /House paper equity curve across 3 points, ending at 1\.084x \(\+8\.4%\)/i,
+    });
+    expect(svg).toHaveAttribute("viewBox", "0 0 640 180");
+    expect(svg.getAttribute("class")).toContain("w-full");
+    expect(svg.getAttribute("class")).toContain("h-44");
+
+    const breakeven = screen.getByTestId("equity-breakeven-line");
+    expect(breakeven).toHaveAttribute("stroke-dasharray", "4 4");
+    expect(screen.getByText("1.00×")).toBeInTheDocument();
+
+    const path = screen.getByTestId("equity-curve-path");
+    expect(path).toHaveAttribute("stroke", "var(--al-bullish)");
+    expect(screen.getByTestId("equity-start-marker")).toBeInTheDocument();
+    expect(screen.getByTestId("equity-end-marker")).toBeInTheDocument();
+    expect(screen.getByText("Max DD 2.4%")).toBeInTheDocument();
+
+    // Default live readout displays ending point in en-US
+    const readout = screen.getByTestId("equity-curve-readout");
+    expect(readout).toHaveTextContent("Dec 11, 2026 · +8.4% · 1.084×");
+
+    // Hovering an earlier point updates both live readout and floating readout
+    const midHit = screen.getByTestId("equity-point-1");
+    fireEvent.mouseEnter(midHit);
+    expect(readout).toHaveTextContent("Dec 4, 2026 · +3.2% · 1.032×");
+    const floating = screen.getByTestId("equity-floating-readout");
+    expect(floating).toHaveTextContent("Dec 4, 2026 · +3.2% · 1.032×");
+
+    // Leaving resets readout back to ending point and hides floating overlay
+    fireEvent.mouseLeave(svg);
+    expect(readout).toHaveTextContent("Dec 11, 2026 · +8.4% · 1.084×");
+    expect(screen.queryByTestId("equity-floating-readout")).not.toBeInTheDocument();
+
+    // Keyboard focus on Start point updates readout, blur resets it
+    const startHit = screen.getByTestId("equity-point-0");
+    fireEvent.focus(startHit);
+    expect(readout).toHaveTextContent("Start · 0.0% · 1.000×");
+    fireEvent.blur(startHit);
+    expect(readout).toHaveTextContent("Dec 11, 2026 · +8.4% · 1.084×");
+  });
+
+  it("uses crimson stroke when ending equity is below 1.00", () => {
+    render(
+      <EquityCurveChart
+        points={[
+          { date: null, equity: 1.0 },
+          { date: "2026-12-11", equity: 0.945 },
+        ]}
+        maxDrawdownPct={5.5}
+      />,
+    );
+
+    expect(screen.getByTestId("equity-curve-chart")).toHaveAttribute(
+      "data-polarity",
+      "negative",
+    );
+    expect(screen.getByTestId("equity-curve-path")).toHaveAttribute(
+      "stroke",
+      "var(--al-bearish)",
+    );
+    expect(screen.getByTestId("equity-curve-readout")).toHaveTextContent(
+      "Dec 11, 2026 · -5.5% · 0.945×",
+    );
+  });
+
+  it("handles < 2 points gracefully with calm placeholders", () => {
+    const { rerender } = render(<EquityCurveChart points={[]} />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /Awaiting scored house calls/i,
+    );
+
+    rerender(<EquityCurveChart points={[{ date: null, equity: 1.0 }]} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Start · 0.0% · 1.000×");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /Awaiting additional scored house calls/i,
+    );
+  });
+});
+
+// ── 2. BaselineComparisonChart ───────────────────────────────────────────────
+
+describe("BaselineComparisonChart", () => {
+  it("renders bullet bars, 50% coin-flip guide, Wilson 95% CI whisker, delta badge, and significant pill", () => {
+    render(
+      <BaselineComparisonChart
+        activeHitRate={0.75}
+        overallHitRate={0.68}
+        wilsonLow={0.58}
+        wilsonHigh={0.87}
+        baselines={{ coin_flip: 0.5, always_up: 0.56, momentum: 0.52 }}
+        significant
+        meaningful
+      />,
+    );
+
+    expect(screen.getByTestId("baseline-delta-badge")).toHaveTextContent(
+      "+25.0 pp vs Coin Flip",
+    );
+    expect(screen.getByTestId("baseline-significance-pill")).toHaveTextContent(
+      "Statistically significant",
+    );
+
+    expect(
+      screen.getByRole("meter", { name: "MarketPulse Active Dir. Hit" }),
+    ).toHaveAttribute("aria-valuenow", "75");
+    expect(
+      screen.getByRole("meter", { name: "Overall Hit (incl. hold)" }),
+    ).toHaveAttribute("aria-valuenow", "68");
+    expect(screen.getByRole("meter", { name: "Coin Flip (50%)" })).toHaveAttribute(
+      "aria-valuenow",
+      "50",
+    );
+    expect(screen.getByRole("meter", { name: "Always-Bullish" })).toHaveAttribute(
+      "aria-valuenow",
+      "56",
+    );
+    expect(screen.getByRole("meter", { name: "Prior-1W Momentum" })).toHaveAttribute(
+      "aria-valuenow",
+      "52",
+    );
+
+    const guide = screen.getByTestId("coin-flip-guide");
+    expect(guide.style.left).toBe("50%");
+
+    const whisker = screen.getByTestId("wilson-ci-whisker");
+    expect(whisker).toHaveAttribute(
+      "aria-label",
+      "Wilson 95% confidence interval 58.0% to 87.0%",
+    );
+    expect(whisker.style.left).toBe("58%");
+    expect(whisker.style.width).toBe("29%");
+  });
+
+  it("renders honest 'Building sample' and handles missing hit rates/baselines", () => {
+    const { rerender } = render(
+      <BaselineComparisonChart
+        activeHitRate={null}
+        overallHitRate={null}
+        baselines={{ coin_flip: 0.5, always_up: null, momentum: null }}
+        significant={false}
+        meaningful={false}
+      />,
+    );
+
+    expect(screen.getByTestId("baseline-delta-badge")).toHaveTextContent(
+      "Awaiting scored calls",
+    );
+    expect(screen.getByTestId("baseline-significance-pill")).toHaveTextContent(
+      "Building sample",
+    );
+    expect(screen.queryByTestId("wilson-ci-whisker")).not.toBeInTheDocument();
+
+    rerender(
+      <BaselineComparisonChart
+        activeHitRate={0.54}
+        overallHitRate={0.54}
+        baselines={{ coin_flip: 0.5, always_up: 0.51, momentum: 0.49 }}
+        significant={false}
+        meaningful
+      />,
+    );
+    expect(screen.getByTestId("baseline-delta-badge")).toHaveTextContent(
+      "+4.0 pp vs Coin Flip",
+    );
+    expect(screen.getByTestId("baseline-significance-pill")).toHaveTextContent(
+      "Not yet significant",
+    );
+  });
+});
+
+// ── 3. CalibrationPlot ───────────────────────────────────────────────────────
+
+describe("CalibrationPlot", () => {
+  const sampleBuckets = [
+    { bucket: "0.2-0.4", n: 5, avg_predicted: 0.31, actual_up_rate: 0.25 },
+    { bucket: "0.6-0.8", n: 14, avg_predicted: 0.72, actual_up_rate: 0.78 },
+    { bucket: "0.8-1.0", n: 8, avg_predicted: 0.88, actual_up_rate: 0.85 },
+  ];
+
+  it("renders reliability diagram, y=x diagonal, Brier badge, legend rows, and interactive node readout", () => {
+    render(<CalibrationPlot buckets={sampleBuckets} brierScore={0.184} />);
+
+    expect(
+      screen.getByRole("img", {
+        name: /Calibration reliability diagram across 3 probability buckets/i,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("calibration-perfect-line")).toHaveAttribute(
+      "stroke-dasharray",
+      "4 4",
+    );
+    expect(screen.getByTestId("calibration-brier-badge")).toHaveTextContent(
+      "Brier 0.184",
+    );
+
+    // Compact legend rows rendered underneath
+    expect(screen.getByText("0.2-0.4")).toBeInTheDocument();
+    expect(screen.getByText("0.6-0.8")).toBeInTheDocument();
+    expect(screen.getByText("0.8-1.0")).toBeInTheDocument();
+
+    // Hovering a node updates the interactive readout
+    const readout = screen.getByTestId("calibration-readout");
+    expect(readout).toHaveTextContent(/Perfect calibration \(y = x\)/i);
+
+    fireEvent.mouseEnter(screen.getByTestId("calibration-node-1"));
+    expect(readout).toHaveTextContent(
+      "Bucket 0.6-0.8 · Pred 72.0% · Realized 78.0% · n=14",
+    );
+
+    fireEvent.focus(screen.getByTestId("calibration-node-2"));
+    expect(readout).toHaveTextContent(
+      "Bucket 0.8-1.0 · Pred 88.0% · Realized 85.0% · n=8",
+    );
+  });
+
+  it("renders graceful empty-state fallback when buckets array is empty", () => {
+    render(<CalibrationPlot buckets={[]} brierScore={null} />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /Calibration starts once calls include a probability forecast/i,
+    );
+  });
+});
+
+// ── 4. OutcomeStreakRibbon ───────────────────────────────────────────────────
+
+function makeCall(overrides: Partial<PerformanceCall> = {}): PerformanceCall {
+  return {
+    id: 1,
+    source: "house",
+    ticker: "NVDA",
+    agent_name: null,
+    direction: "BULLISH",
+    conviction: 4,
+    change_pct: 4.3,
+    excess_return_pct: 2.1,
+    correct: true,
+    created_at: "2026-12-11",
+    signal_card_id: 42,
+    market: "us",
+    ...overrides,
+  };
+}
+
+describe("OutcomeStreakRibbon", () => {
+  it("renders clickable blocks, tooltip format, signal links, current streak, and hit/miss/pending tally", () => {
+    const calls: PerformanceCall[] = [
+      makeCall({ id: 10, ticker: "AAPL", direction: "BUY", change_pct: null, correct: null, signal_card_id: 100 }),
+      makeCall({ id: 9, ticker: "NVDA", direction: "BULLISH", change_pct: 4.3, correct: true, signal_card_id: 99 }),
+      makeCall({ id: 8, ticker: "MSFT", direction: "BUY", change_pct: 2.1, correct: true, signal_card_id: 98 }),
+      makeCall({ id: 7, ticker: "0700.HK", direction: "BEARISH", change_pct: 1.8, correct: false, signal_card_id: null }),
+    ];
+
+    render(<OutcomeStreakRibbon calls={calls} />);
+
+    // Current streak ignores leading pending call and reports 2 Hit streak
+    expect(screen.getByTestId("current-streak-badge")).toHaveTextContent("2 Hit streak");
+    expect(screen.getByTestId("streak-tally")).toHaveTextContent("2 Hit");
+    expect(screen.getByTestId("streak-tally")).toHaveTextContent("1 Miss");
+    expect(screen.getByTestId("streak-tally")).toHaveTextContent("1 Pending");
+
+    // Tooltip format and signal card links
+    const nvdaLink = screen.getByRole("link", {
+      name: "NVDA · BULLISH · +4.3% · HIT",
+    });
+    expect(nvdaLink).toHaveAttribute("href", "/signals/99");
+    expect(nvdaLink).toHaveAttribute("title", "NVDA · BULLISH · +4.3% · HIT");
+
+    const pendingLink = screen.getByRole("link", {
+      name: "AAPL · BUY · PENDING",
+    });
+    expect(pendingLink).toHaveAttribute("href", "/signals/100");
+
+    // Call without signal_card_id renders as non-link element with tooltip
+    const hkBlock = screen.getByTitle("0700.HK · BEARISH · +1.8% · MISS");
+    expect(hkBlock.tagName.toLowerCase()).toBe("span");
+
+    // Hover readout displays en-US formatted date
+    fireEvent.mouseEnter(nvdaLink);
+    expect(screen.getByTestId("streak-hover-readout")).toHaveTextContent(
+      "NVDA · BULLISH · +4.3% · HIT · Dec 11, 2026",
+    );
+  });
+
+  it("caps displayed blocks at 24 calls and handles miss streaks and empty state", () => {
+    const manyCalls = Array.from({ length: 30 }, (_, idx) =>
+      makeCall({
+        id: 100 - idx,
+        ticker: `T${idx}`,
+        correct: idx < 3 ? false : true,
+        change_pct: idx < 3 ? -2.0 : 3.0,
+        signal_card_id: 500 + idx,
+      }),
+    );
+
+    const { rerender } = render(<OutcomeStreakRibbon calls={manyCalls} />);
+    expect(screen.getAllByRole("listitem")).toHaveLength(24);
+    expect(screen.getByTestId("current-streak-badge")).toHaveTextContent("3 Miss streak");
+    expect(screen.getByText("Showing 24 of 30")).toBeInTheDocument();
+
+    rerender(<OutcomeStreakRibbon calls={[]} />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /No recent calls in this filter yet/i,
+    );
+  });
+
+  it("uses composite source-id-index keys without duplicate-key warnings", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      render(
+        <OutcomeStreakRibbon
+          calls={[
+            makeCall({ id: 7, source: "house", ticker: "NVDA", correct: true }),
+            makeCall({ id: 7, source: "analyst", ticker: "NVDA", correct: false }),
+          ]}
+        />,
+      );
+      expect(screen.getAllByRole("listitem")).toHaveLength(2);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});

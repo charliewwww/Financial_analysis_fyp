@@ -10,6 +10,13 @@ import { useMarket } from "@/lib/market-context";
 import { ErrorState } from "@/components/StateMessage";
 import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
 import { HubSubNav } from "@/components/HubSubNav";
+import {
+  BaselineComparisonChart,
+  CalibrationPlot,
+  EquityCurveChart,
+  formatChartDate,
+  OutcomeStreakRibbon,
+} from "@/components/PerformanceCharts";
 import { PERFORMANCE_SUB_NAV } from "@/lib/hub-nav";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -24,20 +31,65 @@ function points(value: number | null | undefined, digits = 2): string {
   return `${sign}${value.toFixed(digits)}%`;
 }
 
+function hitRateBarColor(hitRate: number | null | undefined): string {
+  if (hitRate == null || !Number.isFinite(hitRate)) return "var(--al-on-surface-muted)";
+  if (hitRate >= 0.6) return "var(--al-bullish)";
+  if (hitRate >= 0.45) return "var(--al-amber-bold)";
+  return "var(--al-bearish)";
+}
+
 function BreakdownTable({ title, rows }: { title: string; rows: PerformanceBreakdown[] }) {
   if (!rows.length) return null;
   return (
-    <section className="al-glass space-y-3 p-5">
+    <section className="al-glass min-w-0 space-y-3.5 p-5">
       <h2 className="text-lg">{title}</h2>
-      <div className="space-y-2">
-        {rows.map((row) => (
-          <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-sm">
-            <div className="truncate">{row.key}</div>
-            <div className="tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
-              {row.hit_rate == null ? "—" : pct(row.hit_rate)} ({row.correct}/{row.n})
+      <div className="space-y-3">
+        {rows.map((row) => {
+          const pctValue =
+            row.hit_rate == null || !Number.isFinite(row.hit_rate)
+              ? 0
+              : Math.max(0, Math.min(100, row.hit_rate * 100));
+          const fillColor = hitRateBarColor(row.hit_rate);
+          return (
+            <div key={row.key} className="space-y-1.5 text-sm">
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-3">
+                <div className="truncate font-medium">{row.key}</div>
+                <div className="shrink-0 tabular-nums text-xs">
+                  <span
+                    className="font-semibold"
+                    style={{
+                      color:
+                        row.hit_rate == null
+                          ? "var(--al-on-surface-muted)"
+                          : "var(--al-on-surface)",
+                    }}
+                  >
+                    {row.hit_rate == null ? "—" : pct(row.hit_rate)}
+                  </span>{" "}
+                  <span style={{ color: "var(--al-on-surface-muted)" }}>
+                    ({row.correct}/{row.n})
+                  </span>
+                </div>
+              </div>
+              <div
+                className="bar-track"
+                role="progressbar"
+                aria-label={`${row.key} hit rate`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(pctValue)}
+              >
+                <div
+                  className="bar-fill al-bar-fill-smooth"
+                  style={{
+                    width: `${pctValue.toFixed(1)}%`,
+                    backgroundColor: fillColor,
+                  }}
+                />
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </section>
   );
@@ -164,21 +216,24 @@ export default function PerformancePage() {
           value={agent}
           onChange={(event) => setAgent(event.target.value)}
           placeholder="Analyst name"
-          className="rounded-full border bg-transparent px-3 py-1 text-xs"
+          aria-label="Filter by analyst name"
+          className="min-w-0 max-w-full rounded-full border bg-transparent px-3 py-1 text-xs"
           style={{ borderColor: "var(--al-outline)" }}
         />
         <input
           type="date"
           value={dateFrom}
           onChange={(event) => setDateFrom(event.target.value)}
-          className="rounded-full border bg-transparent px-3 py-1 text-xs"
+          aria-label="Start date"
+          className="min-w-0 max-w-full rounded-full border bg-transparent px-3 py-1 text-xs"
           style={{ borderColor: "var(--al-outline)" }}
         />
         <input
           type="date"
           value={dateTo}
           onChange={(event) => setDateTo(event.target.value)}
-          className="rounded-full border bg-transparent px-3 py-1 text-xs"
+          aria-label="End date"
+          className="min-w-0 max-w-full rounded-full border bg-transparent px-3 py-1 text-xs"
           style={{ borderColor: "var(--al-outline)" }}
         />
       </div>
@@ -228,74 +283,77 @@ export default function PerformancePage() {
         <MetricChip label="Excess vs benchmark" value={points(data.avg_excess_followed_pct)} sub="Same window as the index" />
       </section>
 
-      <section className="al-glass space-y-3 p-5">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="text-lg">Baselines</h2>
-          <LineChart className="size-5" aria-hidden style={{ color: "var(--al-gold)" }} />
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <MetricChip label="Coin flip" value={pct(data.baselines.coin_flip)} />
-          <MetricChip label="Always up" value={pct(data.baselines.always_up)} />
-          <MetricChip label="Last-week momentum" value={pct(data.baselines.momentum)} />
-          <MetricChip label="Benchmark move" value={points(data.baselines.benchmark_avg_pct)} />
-        </div>
-      </section>
+      <div className="grid gap-4 xl:grid-cols-2">
+        <section className="al-glass min-w-0 space-y-4 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <LineChart className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
+              <h2 className="text-lg">Baselines</h2>
+            </div>
+            <span
+              className="rounded-full border px-2.5 py-0.5 tabular-nums font-mono text-[11px] font-semibold"
+              style={{ borderColor: "var(--al-outline)", color: "var(--al-on-surface-muted)" }}
+            >
+              Benchmark move {points(data.baselines.benchmark_avg_pct)}
+            </span>
+          </div>
+          <BaselineComparisonChart
+            activeHitRate={data.directional_hit_rate ?? null}
+            overallHitRate={data.hit_rate}
+            wilsonLow={data.directional_wilson_low ?? data.wilson_low}
+            wilsonHigh={data.directional_wilson_high ?? data.wilson_high}
+            baselines={data.baselines}
+            significant={data.significant}
+            meaningful={data.meaningful}
+          />
+        </section>
 
-      <section className="al-glass space-y-3 p-5">
-        <h2 className="text-lg">House paper portfolio</h2>
-        <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-          Equal weight on each house call, in order. Buy and sell calls pay 10 bps. Ending equity {lastEquity.toFixed(3)},
-          max drawdown {data.max_drawdown_pct.toFixed(1)}%, trades {data.turnover}
-          {data.sharpe != null ? `, Sharpe ${data.sharpe.toFixed(2)}` : ""}.
-        </p>
-        <div className="flex h-16 items-end gap-0.5">
-          {data.equity_curve.slice(-40).map((point, index) => (
-            <div
-              key={`${point.date ?? "start"}-${index}`}
-              className="flex-1 rounded-sm"
-              style={{
-                height: `${Math.max(8, Math.min(100, point.equity * 50))}%`,
-                background: "var(--al-gold)",
-                opacity: 0.35 + (index / Math.max(1, data.equity_curve.length)) * 0.65,
-              }}
-              title={point.date ? `${point.date}: ${point.equity.toFixed(3)}` : `Start ${point.equity.toFixed(3)}`}
-            />
-          ))}
-        </div>
+        <section className="al-glass min-w-0 space-y-4 p-5">
+          <div className="space-y-1">
+            <h2 className="text-lg">House paper portfolio</h2>
+            <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+              Equal weight on each house call, in order. Buy and sell calls pay 10 bps. Ending equity{" "}
+              <span className="tabular-nums font-mono font-semibold" style={{ color: "var(--al-on-surface)" }}>
+                {lastEquity.toFixed(3)}×
+              </span>
+              , max drawdown {data.max_drawdown_pct.toFixed(1)}%, trades {data.turnover}
+              {data.sharpe != null ? `, Sharpe ${data.sharpe.toFixed(2)}` : ""}.
+            </p>
+          </div>
+          <EquityCurveChart
+            points={data.equity_curve}
+            maxDrawdownPct={data.max_drawdown_pct}
+          />
+        </section>
+      </div>
+
+      <section className="al-glass min-w-0 space-y-3 p-5">
+        <h2 className="text-lg">Recent outcome streak</h2>
+        <OutcomeStreakRibbon calls={data.calls} />
       </section>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <BreakdownTable title="By analyst" rows={data.by_agent} />
         <BreakdownTable title="House vs analysts" rows={data.by_source} />
-        <section className="al-glass space-y-3 p-5">
-          <h2 className="text-lg">Calibration</h2>
-          <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-            Brier score {data.brier_score ?? "—"}. Information coefficient {data.information_coefficient ?? "—"}.
-            {data.cost_per_correct_usd != null
-              ? ` About $${data.cost_per_correct_usd.toFixed(3)} of recorded model cost per correct call.`
-              : " Model cost appears here once runs record token totals. The Spend page has the full bill."}
-          </p>
-          {data.calibration.length ? (
-            <div className="space-y-2 text-sm">
-              {data.calibration.map((row) => (
-                <div key={row.bucket} className="flex justify-between gap-3">
-                  <span>Predicted {row.bucket}</span>
-                  <span className="tabular-nums">
-                    actual up {pct(row.actual_up_rate)} (n={row.n})
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-              Calibration starts once calls include a probability.
+        <section className="al-glass min-w-0 space-y-4 p-5">
+          <div className="space-y-1">
+            <h2 className="text-lg">Calibration</h2>
+            <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+              Brier score {data.brier_score ?? "—"}. Information coefficient {data.information_coefficient ?? "—"}.
+              {data.cost_per_correct_usd != null
+                ? ` About $${data.cost_per_correct_usd.toFixed(3)} of recorded model cost per correct call.`
+                : " Model cost appears here once runs record token totals. The Spend page has the full bill."}
             </p>
-          )}
+          </div>
+          <CalibrationPlot
+            buckets={data.calibration}
+            brierScore={data.brier_score}
+          />
         </section>
         <BreakdownTable title="By market" rows={data.by_market} />
       </div>
 
-      <section className="al-glass space-y-3 p-5">
+      <section className="al-glass min-w-0 space-y-3 p-5">
         <h2 className="text-lg">Calls</h2>
         <div className="space-y-2">
           {data.calls.length === 0 ? (
@@ -313,11 +371,11 @@ export default function PerformancePage() {
                     <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
                       {call.source === "house" ? "House" : call.agent_name || "Analyst"} · {call.direction}
                       {call.created_at
-                        ? ` · ${new Date(call.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`
+                        ? ` · ${formatChartDate(call.created_at)}`
                         : ""}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-2">
                     {call.change_pct != null ? (
                       <span className="text-xs tabular-nums">{points(call.change_pct, 1)}</span>
                     ) : null}

@@ -76,11 +76,12 @@ export function UserMenu() {
           ref={triggerRef}
           aria-haspopup="menu"
           aria-expanded={open}
+          title={email ?? "guest"}
           onClick={() => setOpen((v) => !v)}
-          className="flex items-center gap-2 rounded-full border border-border bg-background/60 hover:bg-muted/40 transition-colors px-2 py-1"
+          className="flex items-center gap-2 rounded-full border border-border bg-background/60 hover:bg-muted/40 transition-colors px-1.5 py-1 xl:px-2"
         >
           <span
-            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold text-white"
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
             style={{
               background:
                 "linear-gradient(135deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
@@ -88,7 +89,10 @@ export function UserMenu() {
           >
             {initial}
           </span>
-          <span className="text-xs hidden sm:inline" style={{ color: "var(--al-on-surface-muted)" }}>
+          <span
+            className="hidden xl:inline max-w-[140px] truncate text-xs"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
             {email ?? "guest"}
           </span>
         </button>

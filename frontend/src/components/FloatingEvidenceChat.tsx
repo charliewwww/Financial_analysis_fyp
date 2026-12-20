@@ -97,14 +97,17 @@ export function FloatingEvidenceChat() {
           setMinimized(false);
         }}
         className={cn(
-          "al-gold-gradient fixed bottom-5 right-5 z-50 inline-flex cursor-pointer items-center gap-2 rounded-full border-0 px-4 py-2.5 text-sm font-semibold",
-          "text-[var(--al-gold-on)] shadow-[var(--al-shadow-gold-hi)] transition-all duration-150 active:scale-[0.985]",
+          "al-gold-gradient fixed bottom-4 right-4 z-50 inline-flex size-11 cursor-pointer items-center justify-center gap-2 rounded-full border-0 p-0 text-sm font-bold tracking-tight",
+          "sm:bottom-5 sm:right-5 sm:size-auto sm:px-4 sm:py-2.5",
+          "text-[var(--al-gold-on)] ring-1 ring-black/10 shadow-[var(--al-shadow-gold-hi)] transition-all duration-150 active:scale-[0.985] dark:ring-white/15",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         )}
-        aria-label="Open evidence chat"
+        style={{ color: "var(--al-gold-on)" }}
+        aria-label="Open Evidence Chat"
+        title="Open Evidence Chat"
       >
-        <MessageSquareText className="size-4" aria-hidden />
-        <span>Chat</span>
+        <MessageSquareText className="size-4 shrink-0 stroke-[2.25]" aria-hidden />
+        <span className="hidden sm:inline">Chat</span>
       </button>
     );
   }

@@ -324,7 +324,9 @@ export function AnalystDebateStrip({
   const LeanIcon = lean.icon;
 
   const consensus = agreementBadge(agreement, tally.bullish, tally.bearish, tally.neutral);
-  const trimmedDissent = (dissent ?? "").trim();
+  const trimmedDissent = (dissent ?? "")
+    .trim()
+    .replace(/([.!?])\s+([—–])/g, " $2");
 
   if (analysts.length === 0) {
     return (
@@ -452,57 +454,71 @@ export function AnalystDebateStrip({
           const cardKey = `${analyst.agent_id ?? analyst.agent_name}-${index}`;
           const hasLink = analyst.card_id != null;
 
+          const normalizedAgentName = analyst.agent_name.trim().toLowerCase();
+          const isStandardRoleName =
+            role.shortRole !== "Specialist" &&
+            (normalizedAgentName === `${role.shortRole.toLowerCase()} analyst` ||
+              normalizedAgentName === role.shortRole.toLowerCase());
+          const displayTitle =
+            role.shortRole === "Specialist" && analyst.agent_name.trim()
+              ? analyst.agent_name.trim()
+              : role.shortRole;
+          const showCustomSubtitle =
+            !isStandardRoleName &&
+            role.shortRole !== "Specialist" &&
+            Boolean(analyst.agent_name.trim());
+
           const cardBody = (
             <div className="flex h-full flex-col justify-between gap-3">
-              {/* Top role & signal row */}
+              {/* Top role & signal header (stacked cleanly so titles never truncate) */}
               <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
-                      style={{ color: role.accent }}
-                    >
-                      <RoleIcon className="size-3.5" aria-hidden />
+                <div className="flex items-center gap-2" title={analyst.agent_name}>
+                  <span
+                    className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+                    style={{ color: role.accent }}
+                  >
+                    <RoleIcon className="size-3.5" aria-hidden />
+                  </span>
+                  <div className="min-w-0">
+                    <span className="block text-sm font-bold leading-snug text-[var(--al-on-surface)]">
+                      {displayTitle}
                     </span>
-                    <div className="min-w-0">
-                      <span className="block truncate text-xs font-bold text-[var(--al-on-surface)]">
-                        {role.shortRole}
-                      </span>
-                      <span className="block truncate text-[10px] text-[var(--al-on-surface-muted)]">
+                    {showCustomSubtitle ? (
+                      <span className="block text-[10px] leading-tight text-[var(--al-on-surface-muted)]">
                         {analyst.agent_name}
                       </span>
-                    </div>
+                    ) : null}
                   </div>
+                </div>
 
-                  <div className="flex shrink-0 flex-col items-end gap-1">
-                    <Pill
-                      variant={sMeta.pillVariant}
-                      className="uppercase tracking-wider"
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <Pill
+                    variant={sMeta.pillVariant}
+                    className="uppercase tracking-wider"
+                  >
+                    <SigIcon className="size-3" aria-hidden />
+                    {sMeta.label}
+                  </Pill>
+                  {isDissent && (
+                    <span
+                      title={`Opposes the majority ${majorityPosture?.toLowerCase()} posture`}
+                      className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
+                      style={{
+                        borderColor: "color-mix(in srgb, var(--al-amber-bold) 45%, transparent)",
+                        background: "color-mix(in srgb, var(--al-amber-bg) 75%, transparent)",
+                        color: "var(--al-amber-fg)",
+                      }}
                     >
-                      <SigIcon className="size-3" aria-hidden />
-                      {sMeta.label}
-                    </Pill>
-                    {isDissent && (
-                      <span
-                        title={`Opposes the majority ${majorityPosture?.toLowerCase()} posture`}
-                        className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
-                        style={{
-                          borderColor: "color-mix(in srgb, var(--al-amber-bold) 45%, transparent)",
-                          background: "color-mix(in srgb, var(--al-amber-bg) 75%, transparent)",
-                          color: "var(--al-amber-fg)",
-                        }}
-                      >
-                        <AlertTriangle className="size-2.5" aria-hidden />
-                        Dissent
-                      </span>
-                    )}
-                  </div>
+                      <AlertTriangle className="size-2.5" aria-hidden />
+                      Dissent
+                    </span>
+                  )}
                 </div>
 
                 {/* Thesis quote */}
                 <p
                   className={cn(
-                    "mt-3 line-clamp-3 text-xs leading-relaxed",
+                    "mt-2.5 line-clamp-3 text-xs leading-relaxed",
                     analyst.one_line?.trim()
                       ? "text-[var(--al-on-surface)]"
                       : "italic text-[var(--al-on-surface-muted)]",

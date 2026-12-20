@@ -325,7 +325,315 @@ def _make_demo_sources(ticker: str, item: dict[str, Any], catalyst: str, agent_n
     ]
 
 
-def _make_horizons(s_stance: str, m_stance: str, l_stance: str, conv: int, thesis: str, risk: str) -> dict[str, Any]:
+_HORIZON_NARRATIVES: dict[tuple[str, str], dict[str, tuple[str, str]]] = {
+    # ── NVDA ─────────────────────────────────────────────────────────────────
+    ("NVDA", "Supply Chain Analyst"): {
+        "medium": (
+            "Next-quarter data-center revenue guidance should clear consensus as TSMC CoWoS-L packaging expands Blackwell rack output.",
+            "Two or more hyperscalers trim full-year AI capex budgets or CoWoS wafer starts stall.",
+        ),
+        "long": (
+            "Full-stack CUDA software lock-in, NVLink networking attach, and 70%+ gross margins compound free cash flow over the next 6-12 months.",
+            "Custom hyperscaler ASICs push merchant GPU training share below 75% or data-center margins break under 68%.",
+        ),
+    },
+    ("NVDA", "Momentum Analyst"): {
+        "medium": (
+            "Post-pullback institutional accumulation and positive earnings-revision breadth favor relative outperformance vs SPY into next quarter.",
+            "Weekly close beneath the 50-day SMA ($192.10) on distribution volume negates intermediate leadership.",
+        ),
+        "long": (
+            "Secular AI compute leadership keeps the primary trend constructive, though periodic multiple digestion limits 6-12m trend-following edge.",
+            "Sustained lower highs beneath the 200-day moving average signal a broader semiconductor cycle peak.",
+        ),
+    },
+    ("NVDA", "Value Analyst"): {
+        "medium": (
+            "At 31.4x trailing earnings, next-quarter revenue upside is largely reflected in consensus until Blackwell gross margin trajectory stabilizes.",
+            "Data-center gross margins slip below 70% while Street forward EPS estimates flatten.",
+        ),
+        "long": (
+            "55%+ free-cash-flow conversion, net-cash balance sheet, and expanding sovereign AI demand justify owning the franchise on a 6-12m horizon.",
+            "Cloud AI inference monetization stalls and triggers a multi-quarter hyperscaler capex digestion cycle.",
+        ),
+    },
+    ("NVDA", "Risk Analyst"): {
+        "medium": (
+            "Top-4 cloud customer concentration and 10Y Treasury rate sensitivity keep 1-3m upside asymmetric into quarterly capex commentary.",
+            "Export-licensing curbs broaden to additional accelerator SKUs or hyperscaler spending slows abruptly.",
+        ),
+        "long": (
+            "Geopolitical export restrictions and rising custom-silicon competition cap valuation re-rating potential despite strong earnings scale.",
+            "Structural cloud capex deceleration coincides with tighter global semiconductor trade controls.",
+        ),
+    },
+    # ── MSFT ─────────────────────────────────────────────────────────────────
+    ("MSFT", "Supply Chain Analyst"): {
+        "medium": (
+            "Expanding regional AI inference clusters and double-digit commercial RPO growth support upward next-quarter Azure revenue revisions.",
+            "Constant-currency Azure growth decelerates below 28% YoY or data-center power constraints delay GPU cluster bring-up.",
+        ),
+        "long": (
+            "Enterprise Copilot seat attach and hybrid cloud switching costs compound high-margin recurring cash flows across 6-12 months.",
+            "Sustained AI infrastructure buildout fails to convert into incremental enterprise cloud workload share.",
+        ),
+    },
+    ("MSFT", "Momentum Analyst"): {
+        "medium": (
+            "Steady institutional sponsorship above the $431.80 50-day SMA with low realized volatility favors grinding outperformance vs SPY.",
+            "Earnings-day gap below $432 support breaks the intermediate ascending channel.",
+        ),
+        "long": (
+            "Defensive mega-cap quality supports steady compounding, though lower beta tempers relative-strength alpha over a full 6-12m window.",
+            "Sustained relative-strength breakdown against the Nasdaq-100 across two consecutive quarters.",
+        ),
+    },
+    ("MSFT", "Value Analyst"): {
+        "medium": (
+            "Durable 40%+ operating margins and disciplined enterprise pricing cushion next-quarter EPS against elevated server depreciation.",
+            "Operating margin guidance misses consensus by more than 100 bps as capex depreciation accelerates.",
+        ),
+        "long": (
+            "30%+ free-cash-flow conversion, AAA balance-sheet flexibility, and mission-critical enterprise moat justify the 33.8x quality multiple.",
+            "Capex intensity stays elevated without matching Azure AI and M365 ARPU monetization.",
+        ),
+    },
+    ("MSFT", "Risk Analyst"): {
+        "medium": (
+            "Stepped-up hyperscaler AI infrastructure depreciation creates a 1-3m operating-leverage overhang despite resilient enterprise renewals.",
+            "Quarterly free-cash-flow margin contracts materially as data-center capex outpaces cloud gross-profit dollars.",
+        ),
+        "long": (
+            "Long-horizon risk-reward is evenly balanced between wide enterprise cloud moat durability and higher structural capital intensity.",
+            "Multi-quarter capex-to-revenue peaks while Azure AI contribution re-expands consolidated operating margins.",
+        ),
+    },
+    # ── LLY ──────────────────────────────────────────────────────────────────
+    ("LLY", "Supply Chain Analyst"): {
+        "medium": (
+            "Newly commissioned sterile fill-finish capacity unlocks higher weekly Mounjaro and Zepbound script volumes into next quarter's print.",
+            "FDA manufacturing site delays or cold-chain bottlenecks cap sequential GLP-1 prescription ramp.",
+        ),
+        "long": (
+            "Multi-billion-dollar internal manufacturing scale builds a durable supply moat across obesity, cardiovascular, and metabolic indications.",
+            "Competing oral incretins scale faster than expected and erode injectable franchise capacity utilization.",
+        ),
+    },
+    ("LLY", "Momentum Analyst"): {
+        "medium": (
+            "Breakout above prior range highs and strong healthcare sector leadership support 1-3m trend continuation once overbought RSI resets.",
+            "Failed retest of $1,180 support turns the post-earnings breakout into a distribution top.",
+        ),
+        "long": (
+            "Secular healthcare leadership stays intact, yet an extended 13% gap above the 50-day SMA warrants patience for long-horizon entries.",
+            "Loss of the $1,073 50-day SMA signals institutional rotation out of high-multiple growth pharma.",
+        ),
+    },
+    ("LLY", "Value Analyst"): {
+        "medium": (
+            "Robust GLP-1 prescription growth is well anticipated in Street estimates, leaving 1-3m returns sensitive to quarterly net-price commentary.",
+            "Major PBM formulary exclusions or steeper rebate concessions compress quarterly pharma gross margins.",
+        ),
+        "long": (
+            "Category-leading incretin franchise underpins rapid FCF expansion, but a 43.9x P/E leaves thin valuation cushion for clinical setbacks.",
+            "Oral GLP-1 phase 3 safety or efficacy disappointment narrows the multi-year earnings runway.",
+        ),
+    },
+    ("LLY", "Risk Analyst"): {
+        "medium": (
+            "Crowded institutional positioning at 43.9x earnings creates sharp 1-3m drawdown asymmetry if payer reimbursement or rate yields tighten.",
+            "Sustained breakout above $1,260 accompanied by expanding breadth and favorable PBM coverage decisions.",
+        ),
+        "long": (
+            "Long-term obesity TAM remains vast, though policy scrutiny on GLP-1 drug pricing and intensifying competition restrain multiple expansion.",
+            "Broader Medicare coverage expansion pairs with cleaner-than-expected pricing durability over 6-12 months.",
+        ),
+    },
+    # ── 0700.HK ──────────────────────────────────────────────────────────────
+    ("0700.HK", "Supply Chain Analyst"): {
+        "medium": (
+            "Evergreen flagship gaming deferred-revenue recognition and AI-ranked WeChat Video Account ad inventory lift next-quarter gross margins.",
+            "Domestic mobile gaming gross receipts decelerate or Mainland brand advertising budgets pull back.",
+        ),
+        "long": (
+            "WeChat super-app engagement, higher-margin mini-games, and cloud AI tooling compound structural operating leverage over 6-12 months.",
+            "Renewed domestic gaming regulatory caps or sustained erosion in WeChat commercial ad load.",
+        ),
+    },
+    ("0700.HK", "Momentum Analyst"): {
+        "medium": (
+            "Steady Southbound Stock Connect inflows and clean support above HK$374.20 SMA50 point to continued relative outperformance vs ^HSI.",
+            "Weekly breakdown below HK$372.00 on rising turnover breaks the intermediate uptrend.",
+        ),
+        "long": (
+            "Constructive relative strength vs Hong Kong internet peers holds, though broader ^HSI index beta limits standalone 6-12m trend conviction.",
+            "Persistent Southbound Connect outflows push shares back into a multi-month range below HK$360.",
+        ),
+    },
+    ("0700.HK", "Value Analyst"): {
+        "medium": (
+            "Active daily share repurchases and expanding gross-margin mix provide a steady 1-3m earnings-per-share tailwind into interim results.",
+            "Operating cash flow slows unexpectedly or daily buyback pace drops materially below guidance.",
+        ),
+        "long": (
+            "At 17.6x P/E with a HK$100B+ annual buyback program, shrinking share count and high FCF yield drive compelling 6-12m compounding.",
+            "Free cash flow conversion contracts sharply or management scales back capital-return commitments.",
+        ),
+    },
+    ("0700.HK", "Risk Analyst"): {
+        "medium": (
+            "Mainland consumer softness and CNH FX volatility temper 1-3m multiple re-rating even as company-specific margins stay resilient.",
+            "Broader ^HSI macro risk-off selloff overwhelms earnings beats and daily repurchase support.",
+        ),
+        "long": (
+            "Balance-sheet strength and ecosystem moat cushion downside, while macro stimulus cadence dictates the speed of 6-12m valuation recovery.",
+            "Prolonged Mainland consumption weakness weighs on fintech payment volumes and ad pricing.",
+        ),
+    },
+    # ── 9988.HK ──────────────────────────────────────────────────────────────
+    ("9988.HK", "Supply Chain Analyst"): {
+        "medium": (
+            "Accelerating enterprise adoption of Alibaba Cloud AI inference workloads and merchant software fees support gradual 1-3m margin stabilization.",
+            "Core Taobao and Tmall customer-management revenue slips back into negative YoY growth.",
+        ),
+        "long": (
+            "Public-cloud AI infrastructure scale and international commerce narrowing losses improve consolidated earnings quality over 6-12 months.",
+            "Cloud revenue growth stalls below double digits while domestic marketplace take rates keep falling.",
+        ),
+    },
+    ("9988.HK", "Momentum Analyst"): {
+        "medium": (
+            "Price action beneath the HK$95.10 50-day SMA with soft RSI (44.5) favors waiting for base confirmation before adding 1-3m exposure.",
+            "Break beneath prior quarterly lows confirms ongoing institutional distribution.",
+        ),
+        "long": (
+            "Longer-term bottoming structure is still forming; durable trend-following upside requires reclaiming key moving averages on strong turnover.",
+            "Sustained reclaim above HK$96.00 with expanding Southbound volume reverses the downtrend.",
+        ),
+    },
+    ("9988.HK", "Value Analyst"): {
+        "medium": (
+            "Disciplined quarterly share repurchases and dividend yield provide a tangible valuation anchor ahead of next-quarter EBITA updates.",
+            "Core commerce adjusted EBITA contracts sequentially on escalated promotional spending.",
+        ),
+        "long": (
+            "At 13.4x P/E backed by a deep net-cash cushion, sustained buybacks and Cloud AI margin recovery offer asymmetric 6-12m re-rating upside.",
+            "Core EBITA declines for two consecutive quarters and erodes consolidated free-cash-flow generation.",
+        ),
+    },
+    ("9988.HK", "Risk Analyst"): {
+        "medium": (
+            "Intense domestic e-commerce subsidy competition across peer platforms clouds 1-3m take-rate visibility and caps upward EPS revisions.",
+            "Clear GMV share stabilization pairs with quarterly marketplace EBITA beating consensus without fresh subsidies.",
+        ),
+        "long": (
+            "Capital returns establish a valuation floor, yet prolonged competitive reinvestment restrains sustainable multiple expansion over 6-12 months.",
+            "Escalating price wars force multi-year merchant subsidies that structurally compress consolidated margins.",
+        ),
+    },
+    # ── 1299.HK ──────────────────────────────────────────────────────────────
+    ("1299.HK", "Supply Chain Analyst"): {
+        "medium": (
+            "Healthy cross-border Hong Kong Mainland-visitor policy demand and ASEAN agency productivity support double-digit quarterly VONB growth.",
+            "Mainland visitor arrivals to Hong Kong slow sharply or new-business margins narrow.",
+        ),
+        "long": (
+            "Premier pan-Asian agency distribution and rising regional health-protection penetration compound embedded value across 6-12 months.",
+            "Structural slowdown in Mainland China and Hong Kong premier agency recruitment or persistency.",
+        ),
+    },
+    ("1299.HK", "Momentum Analyst"): {
+        "medium": (
+            "Tight consolidation near the HK$60.90 50-day SMA with muted turnover keeps 1-3m directional momentum range-bound.",
+            "Decisive close below HK$59.00 breaks multi-week support and shifts momentum negative.",
+        ),
+        "long": (
+            "Range-bound price structure offers limited standalone 6-12m technical edge compared with fundamental VONB and capital-return catalysts.",
+            "High-volume breakout above HK$64.00 signals fresh institutional accumulation.",
+        ),
+    },
+    ("1299.HK", "Value Analyst"): {
+        "medium": (
+            "Ongoing share buybacks and steady operating-profit-after-tax delivery support gradual multiple recovery into interim VONB disclosure.",
+            "New-business value misses consensus or investment-return variance pressures quarterly surplus generation.",
+        ),
+        "long": (
+            "Discounted price-to-embedded-value multiple, strong free-surplus generation, and disciplined capital returns underpin 6-12m compounding.",
+            "Credit impairments emerge across the regional fixed-income portfolio or embedded-value growth stalls.",
+        ),
+    },
+    ("1299.HK", "Risk Analyst"): {
+        "medium": (
+            "US and Hong Kong rate-curve volatility creates near-term mark-to-market noise across the investment book, capping 1-3m risk-adjusted edge.",
+            "Sharp widening in regional sovereign and corporate credit spreads hits solvency buffer.",
+        ),
+        "long": (
+            "High-quality regional franchise provides balance-sheet resilience, though rate and FX swings keep 6-12m multiple expansion measured.",
+            "Persistent yield-curve inversion compresses new-business investment spreads in core Hong Kong and China markets.",
+        ),
+    },
+}
+
+_FALLBACK_HORIZON_COPY: dict[str, dict[str, tuple[str, str]]] = {
+    "medium": {
+        "BUY": (
+            "Improving next-quarter earnings revisions and resilient operating margins support constructive 1-3m relative performance.",
+            "Quarterly revenue guidance misses consensus or operating margins contract sequentially.",
+        ),
+        "HOLD": (
+            "Balanced near-term catalysts and valuation discipline favor awaiting next-quarter guidance before sizing directional exposure.",
+            "Forward earnings estimates inflect sharply lower or key technical support breaks on heavy volume.",
+        ),
+        "AVOID": (
+            "Unfavorable near-term margin pressure and negative estimate revisions skew 1-3m risk/reward defensively.",
+            "Quarterly execution surprises positively and triggers broad upward consensus revisions.",
+        ),
+        "NO_EDGE": (
+            "Medium-term earnings catalysts and macro cross-currents are too evenly matched to justify an active 1-3m stance.",
+            "Next-quarter guidance establishes a clear inflection in revenue growth or margin trajectory.",
+        ),
+    },
+    "long": {
+        "BUY": (
+            "Durable competitive moat, strong free-cash-flow conversion, and disciplined capital allocation compound intrinsic value over 6-12 months.",
+            "Multi-quarter return on invested capital deteriorates or core market share erodes structurally.",
+        ),
+        "HOLD": (
+            "Sound franchise fundamentals anchor downside support, though current valuation multiple already prices in steady 6-12m execution.",
+            "Sustained margin compression or deteriorating balance-sheet cash conversion undermines the valuation floor.",
+        ),
+        "AVOID": (
+            "Structural competitive headwinds and uncertain cash-flow durability limit 6-12m valuation re-rating potential.",
+            "Core profitability stabilizes across two consecutive quarters with improving free-cash-flow yield.",
+        ),
+        "NO_EDGE": (
+            "Long-horizon valuation and structural growth drivers remain balanced without clear asymmetric 6-12m mispricing.",
+            "A durable shift in free-cash-flow trajectory or valuation multiple creates a clearer risk/reward skew.",
+        ),
+    },
+}
+
+
+def _make_horizons(
+    s_stance: str,
+    m_stance: str,
+    l_stance: str,
+    conv: int,
+    thesis: str,
+    risk: str,
+    *,
+    ticker: str = "",
+    agent_name: str = "",
+) -> dict[str, Any]:
+    specific = _HORIZON_NARRATIVES.get((ticker.upper(), agent_name), {})
+    med_why, med_inv = specific.get(
+        "medium",
+        _FALLBACK_HORIZON_COPY["medium"].get(m_stance, _FALLBACK_HORIZON_COPY["medium"]["HOLD"]),
+    )
+    long_why, long_inv = specific.get(
+        "long",
+        _FALLBACK_HORIZON_COPY["long"].get(l_stance, _FALLBACK_HORIZON_COPY["long"]["HOLD"]),
+    )
     return {
         "short": {
             "window": "5 trading days",
@@ -338,15 +646,15 @@ def _make_horizons(s_stance: str, m_stance: str, l_stance: str, conv: int, thesi
             "window": "1-3 months",
             "stance": m_stance,
             "conviction": max(1, min(5, conv)),
-            "why": f"1-3m fundamental and relative-strength trend: {thesis}",
-            "invalidated_if": f"Quarterly revisions reverse: {risk}",
+            "why": med_why,
+            "invalidated_if": med_inv,
         },
         "long": {
             "window": "6-12 months",
             "stance": l_stance,
             "conviction": max(1, min(5, conv - 1 if l_stance == "NO_EDGE" else conv)),
-            "why": f"6-12m structural valuation and margin profile: {thesis}",
-            "invalidated_if": f"Structural thesis breaks: {risk}",
+            "why": long_why,
+            "invalidated_if": long_inv,
         },
     }
 
@@ -448,7 +756,16 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                     run_id = f"{DEMO_PREFIX}{ticker.lower().replace('.', '-')}-{a_idx}"
                     last_run_id = run_id
 
-                    horizons = _make_horizons(s_st, m_st, l_st, conviction, one_line, risk)
+                    horizons = _make_horizons(
+                        s_st,
+                        m_st,
+                        l_st,
+                        conviction,
+                        one_line,
+                        risk,
+                        ticker=ticker,
+                        agent_name=agent_name,
+                    )
                     analyst_views_for_horizon.append({
                         "name": agent_name,
                         "horizons": horizons,
