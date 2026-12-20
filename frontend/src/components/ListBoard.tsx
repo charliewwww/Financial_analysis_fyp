@@ -8,6 +8,7 @@ import {
   ArrowUpDown,
   Heart,
   LoaderCircle,
+  MessageSquareText,
   RefreshCw,
   Scale,
   ScanSearch,
@@ -49,7 +50,15 @@ import { cn } from "@/lib/utils";
 import type { AgentSummary, HorizonMap, Signal, SignalCard } from "@/types/api";
 
 type SortKey = "1d" | "1w" | "ticker";
-type QuickFilter = "all" | "covered" | "bullish" | "bearish" | "favourites" | "setups";
+type QuickFilter =
+  | "all"
+  | "covered"
+  | "bullish"
+  | "mixed"
+  | "neutral"
+  | "bearish"
+  | "favourites"
+  | "setups";
 type DeskConsensus = Signal | "MIXED";
 type TacticalSetupKind = "pullback" | "breakout" | "bounce" | "split";
 
@@ -67,6 +76,7 @@ interface TickerDeskSummary {
   bullish: number;
   bearish: number;
   neutral: number;
+  avgConviction: number | null;
   consensus: DeskConsensus;
   latestCard: SignalCard;
   horizons?: HorizonMap;
@@ -183,12 +193,19 @@ function buildDeskByTicker(
         card.agent_id != null
           ? agentNameById.get(card.agent_id) ?? `Analyst #${card.agent_id}`
           : "Analyst";
+      const statedConviction =
+        card.conviction_stated !== false &&
+        typeof card.conviction === "number" &&
+        Number.isFinite(card.conviction) &&
+        card.conviction > 0
+          ? card.conviction
+          : null;
       return {
         key: card.agent_id != null ? `agent:${card.agent_id}` : `card:${card.id}`,
         agentId: card.agent_id,
         label,
         signal: card.signal,
-        conviction: card.conviction,
+        conviction: statedConviction,
       };
     });
 
@@ -204,11 +221,18 @@ function buildDeskByTicker(
     let bullish = 0;
     let bearish = 0;
     let neutral = 0;
+    let convictionSum = 0;
+    let convictionCount = 0;
     for (const vote of votes) {
       if (vote.signal === "BULLISH") bullish += 1;
       else if (vote.signal === "BEARISH") bearish += 1;
       else neutral += 1;
+      if (vote.conviction != null) {
+        convictionSum += vote.conviction;
+        convictionCount += 1;
+      }
     }
+    const avgConviction = convictionCount > 0 ? convictionSum / convictionCount : null;
 
     let horizons: HorizonMap | undefined = hasHorizonCall(entry.latestCard.horizons)
       ? entry.latestCard.horizons
@@ -236,6 +260,7 @@ function buildDeskByTicker(
       bullish,
       bearish,
       neutral,
+      avgConviction,
       consensus: deriveConsensus(bullish, bearish, neutral),
       latestCard: entry.latestCard,
       horizons,
@@ -529,6 +554,8 @@ export function ListBoard() {
       const key = row.ticker.trim().toUpperCase();
       if (quickFilter === "covered") return deskByTicker.has(key);
       if (quickFilter === "bullish") return deskByTicker.get(key)?.consensus === "BULLISH";
+      if (quickFilter === "mixed") return deskByTicker.get(key)?.consensus === "MIXED";
+      if (quickFilter === "neutral") return deskByTicker.get(key)?.consensus === "NEUTRAL";
       if (quickFilter === "bearish") return deskByTicker.get(key)?.consensus === "BEARISH";
       if (quickFilter === "favourites") return favourites.has(key);
       if (quickFilter === "setups") return setupByTicker.has(key);
@@ -556,6 +583,8 @@ export function ListBoard() {
     let favouriteInMarket = 0;
     let covered = 0;
     let bullishSignals = 0;
+    let mixedSignals = 0;
+    let neutralSignals = 0;
     let bearishSignals = 0;
     let setups = 0;
 
@@ -570,6 +599,8 @@ export function ListBoard() {
       if (desk) {
         covered += 1;
         if (desk.consensus === "BULLISH") bullishSignals += 1;
+        else if (desk.consensus === "MIXED") mixedSignals += 1;
+        else if (desk.consensus === "NEUTRAL") neutralSignals += 1;
         else if (desk.consensus === "BEARISH") bearishSignals += 1;
       }
       if (setupByTicker.has(key)) setups += 1;
@@ -583,6 +614,8 @@ export function ListBoard() {
       favouriteInMarket,
       covered,
       bullishSignals,
+      mixedSignals,
+      neutralSignals,
       bearishSignals,
       setups,
     };
@@ -634,9 +667,51 @@ export function ListBoard() {
   const when = scannedLabel(quotes.data?.scanned_at);
   const hasActiveFilters = Boolean(query.trim()) || effectiveSector !== "all" || quickFilter !== "all";
   const showCounts = !quotes.isLoading || rows.length > 0;
+  const spectrumSegments = useMemo(
+    () =>
+      [
+        {
+          filter: "bullish" as const,
+          label: "Bullish",
+          count: metrics.bullishSignals,
+          barColor: "var(--al-bullish)",
+          activeBg: "var(--al-green-bg)",
+          activeFg: "var(--al-green-fg)",
+        },
+        {
+          filter: "mixed" as const,
+          label: "Mixed",
+          count: metrics.mixedSignals,
+          barColor: "var(--al-amber-bold)",
+          activeBg: "var(--al-amber-bg)",
+          activeFg: "var(--al-amber-fg)",
+        },
+        {
+          filter: "neutral" as const,
+          label: "Neutral",
+          count: metrics.neutralSignals,
+          barColor: "var(--al-neutral)",
+          activeBg: "var(--al-gray-bg)",
+          activeFg: "var(--al-on-surface)",
+        },
+        {
+          filter: "bearish" as const,
+          label: "Bearish",
+          count: metrics.bearishSignals,
+          barColor: "var(--al-bearish)",
+          activeBg: "var(--al-red-bg)",
+          activeFg: "var(--al-red-fg)",
+        },
+      ],
+    [metrics.bullishSignals, metrics.mixedSignals, metrics.neutralSignals, metrics.bearishSignals],
+  );
+
+  function toggleSpectrumFilter(target: "bullish" | "mixed" | "neutral" | "bearish") {
+    setQuickFilter((prev) => (prev === target ? "all" : target));
+  }
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 max-w-full space-y-5">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="al-eyebrow">Tracked universe</div>
@@ -840,6 +915,104 @@ export function ListBoard() {
         </div>
       ) : null}
 
+      {/* Coverage Stance Spectrum */}
+      {metrics.covered > 0 ? (
+        <section
+          aria-label="Coverage stance spectrum"
+          className="al-glass min-w-0 space-y-2.5 p-3.5 sm:px-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className="al-eyebrow">Coverage Stance Spectrum</span>
+              <span
+                className="text-xs tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {metrics.covered} covered in {market.toUpperCase()}
+              </span>
+            </div>
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              role="group"
+              aria-label="Filter by desk stance"
+            >
+              {spectrumSegments
+                .filter((seg) => seg.filter !== "neutral" || seg.count > 0)
+                .map((seg) => {
+                  const active = quickFilter === seg.filter;
+                  return (
+                    <button
+                      key={seg.filter}
+                      type="button"
+                      onClick={() => toggleSpectrumFilter(seg.filter)}
+                      aria-pressed={active}
+                      data-active={active ? "true" : "false"}
+                      className={cn(
+                        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-all duration-150",
+                        "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        !active &&
+                          "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                      )}
+                      style={
+                        active
+                          ? {
+                              backgroundColor: seg.activeBg,
+                              borderColor: seg.barColor,
+                              color: seg.activeFg,
+                            }
+                          : undefined
+                      }
+                    >
+                      <span
+                        aria-hidden
+                        className="size-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: seg.barColor }}
+                      />
+                      <span>
+                        {seg.label} {seg.count}
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+
+          <div
+            className="flex h-2.5 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+            role="img"
+            aria-label={`Coverage stance spectrum: ${metrics.bullishSignals} bullish, ${metrics.mixedSignals} mixed, ${metrics.neutralSignals} neutral, ${metrics.bearishSignals} bearish`}
+          >
+            {spectrumSegments
+              .filter((seg) => seg.count > 0)
+              .map((seg) => {
+                const pct = (seg.count / metrics.covered) * 100;
+                const activeStanceFilter =
+                  quickFilter === "bullish" ||
+                  quickFilter === "mixed" ||
+                  quickFilter === "neutral" ||
+                  quickFilter === "bearish";
+                const dimmed = activeStanceFilter && quickFilter !== seg.filter;
+                return (
+                  <button
+                    key={seg.filter}
+                    type="button"
+                    onClick={() => toggleSpectrumFilter(seg.filter)}
+                    title={`${seg.label}: ${seg.count} of ${metrics.covered} covered (${Math.round(pct)}%) — click to filter`}
+                    aria-label={`Filter ${seg.label} (${seg.count})`}
+                    className="h-full cursor-pointer border-r border-white/25 transition-opacity duration-150 last:border-r-0 focus:outline-none dark:border-slate-900/40"
+                    style={{
+                      width: `${pct.toFixed(2)}%`,
+                      minWidth: "6px",
+                      backgroundColor: seg.barColor,
+                      opacity: dimmed ? 0.35 : 1,
+                    }}
+                  />
+                );
+              })}
+          </div>
+        </section>
+      ) : null}
+
       {/* Filter & Sort toolbar */}
       <section className="al-glass space-y-3 p-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1005,8 +1178,8 @@ export function ListBoard() {
           <span className="w-16 text-right">1D</span>
           <span className="hidden w-16 text-right lg:block">1W</span>
           <span className="hidden w-14 text-right xl:block">Vol</span>
-          <span className="w-[11rem] text-right lg:w-[13.5rem]">Desk Signal</span>
-          <span className="w-[4.75rem] text-right">Actions</span>
+          <span className="w-[12.5rem] text-right lg:w-[15rem]">Desk Signal</span>
+          <span className="w-[6.5rem] text-right">Actions</span>
         </div>
         {quotes.isLoading ? (
           <div className="divide-y divide-[var(--al-outline)] p-3" aria-busy="true">
@@ -1261,6 +1434,20 @@ function SpecialistVoteDots({ desk }: { desk?: TickerDeskSummary }) {
   );
 }
 
+function AvgConvictionBadge({ desk }: { desk?: TickerDeskSummary }) {
+  if (!desk || desk.avgConviction == null) return null;
+  const formatted = `${desk.avgConviction.toFixed(1)}/5`;
+  return (
+    <span
+      title={`Average stated desk conviction: ${formatted}`}
+      aria-label={`Average conviction ${formatted}`}
+      className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-outline)]/85 bg-[var(--al-surface-elevated)]/85 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums text-[var(--al-on-surface)]"
+    >
+      {formatted}
+    </span>
+  );
+}
+
 function ConsensusMark({ desk }: { desk?: TickerDeskSummary }) {
   if (!desk) {
     return <span className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>—</span>;
@@ -1339,7 +1526,7 @@ function RelativeStrengthBar({
           : "No 1D change recorded"
       }
       className={cn(
-        "relative mt-1 block h-1.5 w-14 overflow-hidden rounded-full bg-[var(--al-bar-track)]",
+        "relative mt-1 block h-1.5 w-12 overflow-hidden rounded-full bg-[var(--al-bar-track)] sm:w-14",
         !valid && "opacity-45",
       )}
     >
@@ -1364,19 +1551,44 @@ function RelativeStrengthBar({
 
 function RowActions({
   ticker,
+  covered,
   favourite,
   onToggleFavourite,
   scanning,
   onScan,
 }: {
   ticker: string;
+  covered: boolean;
   favourite: boolean;
   onToggleFavourite: () => void;
   scanning: boolean;
   onScan: () => void;
 }) {
   return (
-    <span className="flex w-[4.5rem] shrink-0 items-center justify-end gap-1 sm:w-[4.75rem]">
+    <span className="flex w-[5.5rem] shrink-0 items-center justify-end gap-0.5 sm:w-[6.5rem] sm:gap-1">
+      {covered ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            window.dispatchEvent(
+              new CustomEvent("marketpulse-open-chat", {
+                detail: { ticker },
+              }),
+            );
+          }}
+          aria-label={`Ask Evidence Chat about ${ticker}`}
+          title={`Ask Evidence Chat about ${ticker}`}
+          className={cn(
+            "flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent sm:size-8",
+            "text-[var(--al-on-surface-muted)] transition-all duration-150 active:scale-[0.985]",
+            "hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-gold-container)]/60 hover:text-[var(--al-gold)]",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          )}
+        >
+          <MessageSquareText className="size-3.5 sm:size-4" aria-hidden />
+        </button>
+      ) : null}
       <button
         type="button"
         onClick={onToggleFavourite}
@@ -1384,14 +1596,14 @@ function RowActions({
         aria-label={favourite ? `Remove ${ticker} from favourites` : `Add ${ticker} to favourites`}
         title={favourite ? "Remove from favourites" : "Add to favourites"}
         className={cn(
-          "flex size-8 cursor-pointer items-center justify-center rounded-full border border-transparent",
+          "flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent sm:size-8",
           "transition-all duration-150 active:scale-[0.985]",
           "hover:border-[var(--al-outline)] hover:bg-[var(--al-surface-elevated)]",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
         )}
       >
         <Heart
-          className="size-4 transition-transform duration-150"
+          className="size-3.5 transition-transform duration-150 sm:size-4"
           style={{ color: favourite ? "#e11d48" : "var(--al-on-surface-muted)" }}
           fill={favourite ? "#e11d48" : "none"}
           aria-hidden
@@ -1404,7 +1616,7 @@ function RowActions({
         aria-label={scanning ? `Scanning ${ticker}` : `Scan ${ticker}`}
         title={scanning ? "Scanning…" : "Scan this stock"}
         className={cn(
-          "flex size-8 cursor-pointer items-center justify-center rounded-full border border-transparent",
+          "flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent sm:size-8",
           "transition-all duration-150 active:scale-[0.985] disabled:cursor-default disabled:opacity-60",
           "hover:border-[var(--al-gold)]/45 hover:bg-[var(--al-gold-container)]/60",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
@@ -1412,9 +1624,9 @@ function RowActions({
         style={{ color: "var(--al-gold)" }}
       >
         {scanning ? (
-          <LoaderCircle className="size-4 animate-spin" aria-hidden />
+          <LoaderCircle className="size-3.5 animate-spin sm:size-4" aria-hidden />
         ) : (
-          <ScanSearch className="size-4" aria-hidden />
+          <ScanSearch className="size-3.5 sm:size-4" aria-hidden />
         )}
       </button>
     </span>
@@ -1474,10 +1686,10 @@ function QuoteLine({
             </span>
             <TacticalSetupBadge setup={setup} />
           </span>
-          <span className="w-[4.5rem] shrink-0 text-right font-mono text-sm font-semibold tabular-nums text-[var(--al-on-surface)] md:w-20">
+          <span className="w-[4.25rem] shrink-0 text-right font-mono text-sm font-semibold tabular-nums text-[var(--al-on-surface)] sm:w-[4.5rem] md:w-20">
             {priceText(row.price)}
           </span>
-          <span className="flex w-14 shrink-0 flex-col items-end md:w-16">
+          <span className="flex w-[3.25rem] shrink-0 flex-col items-end sm:w-14 md:w-16">
             <span
               className="font-mono text-sm font-semibold leading-tight tabular-nums"
               style={{ color: pctColor(row.change_1d_pct) }}
@@ -1498,11 +1710,12 @@ function QuoteLine({
           >
             {volumeText(row.volume)}
           </span>
-          <span className="hidden w-[11rem] shrink-0 flex-wrap items-center justify-end gap-1.5 md:flex lg:w-[13.5rem]">
+          <span className="hidden w-[12.5rem] shrink-0 flex-wrap items-center justify-end gap-1.5 md:flex lg:w-[15rem]">
             <OutcomeMark outcome={outcome} />
             <HorizonBadges horizons={desk?.horizons} />
             <span className="inline-flex shrink-0 items-center gap-1.5">
               <SpecialistVoteDots desk={desk} />
+              <AvgConvictionBadge desk={desk} />
               <ConsensusMark desk={desk} />
             </span>
           </span>
@@ -1519,6 +1732,7 @@ function QuoteLine({
             <HorizonBadges horizons={desk?.horizons} />
             <span className="inline-flex shrink-0 items-center gap-1.5">
               <SpecialistVoteDots desk={desk} />
+              <AvgConvictionBadge desk={desk} />
               <ConsensusMark desk={desk} />
             </span>
           </span>
@@ -1526,6 +1740,7 @@ function QuoteLine({
       </Link>
       <RowActions
         ticker={row.ticker}
+        covered={Boolean(desk)}
         favourite={favourite}
         onToggleFavourite={onToggleFavourite}
         scanning={scanning}

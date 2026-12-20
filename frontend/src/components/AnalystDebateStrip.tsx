@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  MessageSquareText,
   Minus,
   Scale,
   ShieldAlert,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 
 import { Pill, type PillVariant } from "@/components/primitives";
+import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
 import { cn } from "@/lib/utils";
 
@@ -603,21 +605,42 @@ export function AnalystDebateStrip({
               <Scale className="size-3 text-[var(--al-gold)]" aria-hidden />
               Bull vs Bear Clash
             </span>
-            <span className="tabular-nums font-mono text-[10px] font-semibold text-[var(--al-on-surface-muted)]">
-              <span style={{ color: "var(--al-green-fg)" }}>
-                {typeof clashPair.topBull.conviction === "number" &&
-                Number.isFinite(clashPair.topBull.conviction)
-                  ? `${numericConviction(clashPair.topBull.conviction)}/5`
-                  : "Bull"}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="tabular-nums font-mono text-[10px] font-semibold text-[var(--al-on-surface-muted)]">
+                <span style={{ color: "var(--al-green-fg)" }}>
+                  {typeof clashPair.topBull.conviction === "number" &&
+                  Number.isFinite(clashPair.topBull.conviction)
+                    ? `${numericConviction(clashPair.topBull.conviction)}/5`
+                    : "Bull"}
+                </span>
+                <span className="mx-1.5 opacity-60">vs</span>
+                <span style={{ color: "var(--al-red-fg)" }}>
+                  {typeof clashPair.topBear.conviction === "number" &&
+                  Number.isFinite(clashPair.topBear.conviction)
+                    ? `${numericConviction(clashPair.topBear.conviction)}/5`
+                    : "Bear"}
+                </span>
               </span>
-              <span className="mx-1.5 opacity-60">vs</span>
-              <span style={{ color: "var(--al-red-fg)" }}>
-                {typeof clashPair.topBear.conviction === "number" &&
-                Number.isFinite(clashPair.topBear.conviction)
-                  ? `${numericConviction(clashPair.topBear.conviction)}/5`
-                  : "Bear"}
-              </span>
-            </span>
+              {ticker?.trim() ? (
+                <button
+                  type="button"
+                  onClick={() => openEvidenceChat({ ticker: ticker.trim() })}
+                  title={`Interrogate ${ticker.trim()} bull vs bear clash in Evidence Chat`}
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight transition-all duration-150 active:scale-[0.97]",
+                    "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/75 text-[var(--al-amber-fg)]",
+                    "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  )}
+                >
+                  <MessageSquareText
+                    className="size-3 shrink-0 text-[var(--al-gold)]"
+                    aria-hidden
+                  />
+                  <span>Interrogate in Chat</span>
+                </button>
+              ) : null}
+            </div>
           </div>
           <div className="grid grid-cols-1 divide-y divide-[var(--al-outline)]/70 md:grid-cols-2 md:divide-x md:divide-y-0">
             <ClashCaseSide side="bull" analyst={clashPair.topBull} />

@@ -11,6 +11,7 @@ import {
   ArrowUpRight,
   BarChart3,
   BookOpen,
+  Brain,
   CheckCircle2,
   ChevronRight,
   ExternalLink,
@@ -19,6 +20,7 @@ import {
   Newspaper,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   TrendingDown,
   TrendingUp,
   Workflow,
@@ -52,6 +54,8 @@ import { HubSubNav } from "@/components/HubSubNav";
 import {
   CitationDrawer,
   ProvenanceSummaryBar,
+  getSourceCategory,
+  type ProvenanceCategory,
   type RichSource,
 } from "@/components/CitationDrawer";
 import { Button } from "@/components/ui/button";
@@ -93,6 +97,25 @@ const SECTION_ICONS: Record<string, typeof FileText> = {
   "SUPPLY CHAIN ANALYSIS": Workflow,
   "TECHNICAL ANALYSIS": BarChart3,
   MACRO: Gauge,
+};
+
+const LENS_CATEGORIES: Array<{
+  id: Exclude<ProvenanceCategory, "all">;
+  label: string;
+  icon: typeof FileText;
+}> = [
+  { id: "filings", label: "Filings", icon: FileText },
+  { id: "market", label: "Market/Macro", icon: BarChart3 },
+  { id: "web", label: "Web", icon: Newspaper },
+  { id: "memory", label: "Memory", icon: Brain },
+];
+
+const LENS_LABELS: Record<ProvenanceCategory, string> = {
+  all: "All",
+  filings: "Filings",
+  market: "Market/Macro",
+  web: "Web",
+  memory: "Memory",
 };
 
 function fmtDate(iso: string | null | undefined): string {
@@ -573,11 +596,13 @@ function CitationPillWithPreview({
   citeLabel,
   richSources,
   onCitationClick,
+  activeLens = "all",
   children,
 }: {
   citeLabel: string;
   richSources: RichSource[];
   onCitationClick: (citeLabel: string) => void;
+  activeLens?: ProvenanceCategory;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -589,6 +614,13 @@ function CitationPillWithPreview({
     [citeLabel, richSources],
   );
   const src = matched.source;
+  const sourceCategory = useMemo(
+    () => (src ? getSourceCategory(src) : null),
+    [src],
+  );
+  const isLensActive = activeLens !== "all";
+  const matchesLens = isLensActive && sourceCategory === activeLens;
+  const dimmedByLens = isLensActive && !matchesLens;
   const breadcrumbs = useMemo(() => parseBreadcrumbSegments(src?.section_path), [src?.section_path]);
   const excerpt = (src?.quote || src?.summary || "").trim();
 
@@ -628,7 +660,15 @@ function CitationPillWithPreview({
         onKeyDown={(e) => {
           if (e.key === "Escape") setOpen(false);
         }}
-        className="al-cite-pill mx-0 max-w-full font-sans tracking-normal"
+        data-lens-state={matchesLens ? "match" : dimmedByLens ? "dimmed" : "idle"}
+        data-source-category={sourceCategory ?? "unknown"}
+        className={`al-cite-pill mx-0 max-w-full font-sans tracking-normal transition-all duration-150 ${
+          matchesLens
+            ? "ring-2 ring-[var(--al-gold)]/70 shadow-sm -translate-y-[0.5px]"
+            : dimmedByLens
+              ? "opacity-40 hover:opacity-100 focus-visible:opacity-100"
+              : ""
+        }`}
         aria-describedby={open ? tooltipId : undefined}
         title={src ? undefined : `Inspect verified source: ${citeLabel}`}
       >
@@ -724,11 +764,13 @@ function MarkdownBlock({
   children,
   richSources,
   onCitationClick,
+  activeLens = "all",
   className,
 }: {
   children: string;
   richSources: RichSource[];
   onCitationClick: (citeLabel: string) => void;
+  activeLens?: ProvenanceCategory;
   className?: string;
 }) {
   return (
@@ -750,6 +792,7 @@ function MarkdownBlock({
                   citeLabel={citeLabel}
                   richSources={richSources}
                   onCitationClick={onCitationClick}
+                  activeLens={activeLens}
                 >
                   {linkChildren}
                 </CitationPillWithPreview>
@@ -881,10 +924,12 @@ function EvidenceCallouts({
   card,
   richSources,
   onCitationClick,
+  activeLens,
 }: {
   card: SignalCard;
   richSources: RichSource[];
   onCitationClick: (label: string) => void;
+  activeLens: ProvenanceCategory;
 }) {
   const hasCatalyst = Boolean(asText(card.key_catalyst));
   const hasRisk = Boolean(asText(card.key_risk));
@@ -927,7 +972,11 @@ function EvidenceCallouts({
             </div>
           </div>
           <div className="min-w-0 p-5 text-sm leading-7">
-            <MarkdownBlock richSources={richSources} onCitationClick={onCitationClick}>
+            <MarkdownBlock
+              richSources={richSources}
+              onCitationClick={onCitationClick}
+              activeLens={activeLens}
+            >
               {formatCitationsMarkdown(card.key_catalyst ?? "")}
             </MarkdownBlock>
           </div>
@@ -964,7 +1013,11 @@ function EvidenceCallouts({
             </div>
           </div>
           <div className="min-w-0 p-5 text-sm leading-7">
-            <MarkdownBlock richSources={richSources} onCitationClick={onCitationClick}>
+            <MarkdownBlock
+              richSources={richSources}
+              onCitationClick={onCitationClick}
+              activeLens={activeLens}
+            >
               {formatCitationsMarkdown(card.key_risk ?? "")}
             </MarkdownBlock>
           </div>
@@ -1218,18 +1271,112 @@ function SnapshotTable({ title, rows, keys }: { title: string; rows: Array<Recor
   );
 }
 
+function EvidenceLensBar({
+  counts,
+  activeLens,
+  onChange,
+}: {
+  counts: Record<ProvenanceCategory, number>;
+  activeLens: ProvenanceCategory;
+  onChange: (lens: ProvenanceCategory) => void;
+}) {
+  if (counts.all === 0) return null;
+
+  const visibleCategories = LENS_CATEGORIES.filter((cat) => counts[cat.id] > 0);
+
+  return (
+    <div
+      role="region"
+      aria-label="Evidence provenance lens"
+      className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 backdrop-blur-md"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="inline-flex items-center gap-1.5 pr-0.5">
+          <SlidersHorizontal
+            className="size-3.5 shrink-0 text-[var(--al-gold)]"
+            aria-hidden
+          />
+          <span className="al-eyebrow">Evidence Lens</span>
+        </span>
+
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label="Filter evidence by provenance source"
+        >
+          <button
+            type="button"
+            onClick={() => onChange("all")}
+            data-active={activeLens === "all" ? "true" : "false"}
+            aria-pressed={activeLens === "all"}
+            className="al-chip-btn shrink-0"
+          >
+            <span>All</span>
+            <span className="tabular-nums opacity-85">({counts.all})</span>
+          </button>
+
+          {visibleCategories.map((cat) => {
+            const Icon = cat.icon;
+            const isActive = activeLens === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => onChange(cat.id)}
+                data-active={isActive ? "true" : "false"}
+                aria-pressed={isActive}
+                className="al-chip-btn shrink-0"
+              >
+                <Icon className="size-3 shrink-0" aria-hidden />
+                <span>{cat.label}</span>
+                <span className="tabular-nums opacity-85">({counts[cat.id]})</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {activeLens !== "all" ? (
+        <div className="text-xs text-[var(--al-on-surface-muted)]">
+          Highlighting{" "}
+          <strong className="font-semibold text-[var(--al-on-surface)]">
+            {LENS_LABELS[activeLens]}
+          </strong>{" "}
+          citations
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function SourcePackGrid({
   card,
   richSources,
+  activeLens,
+  onClearLens,
   onInspectSource,
   onCitationClick,
 }: {
   card: SignalCard;
   richSources: RichSource[];
+  activeLens: ProvenanceCategory;
+  onClearLens: () => void;
   onInspectSource: (src: RichSource) => void;
   onCitationClick: (label: string) => void;
 }) {
   if (!richSources.length && !card.news_summary) return null;
+
+  const indexedSources = richSources.map((source, originalIndex) => ({
+    source,
+    originalIndex,
+    category: getSourceCategory(source),
+  }));
+  const matchingSources =
+    activeLens === "all"
+      ? indexedSources
+      : indexedSources.filter((item) => item.category === activeLens);
+  const visibleSources =
+    activeLens === "all" ? matchingSources.slice(0, 10) : matchingSources;
 
   return (
     <section
@@ -1241,32 +1388,80 @@ function SourcePackGrid({
           <div className="al-eyebrow">Verified Source Pack</div>
           <h2 className="text-lg">Filings, news &amp; retrieved evidence</h2>
         </div>
-        <Pill variant="gold">{richSources.length} grounded sources</Pill>
+        <Pill variant="gold">
+          {activeLens === "all"
+            ? `${richSources.length} grounded sources`
+            : `${matchingSources.length}/${richSources.length} ${LENS_LABELS[activeLens].toLowerCase()}`}
+        </Pill>
       </div>
 
+      {activeLens !== "all" ? (
+        <div
+          role="status"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs"
+          style={{
+            borderColor: "color-mix(in srgb, var(--al-gold) 40%, var(--al-outline))",
+            backgroundColor:
+              "color-mix(in srgb, var(--al-gold) 8%, var(--al-surface-elevated))",
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-1.5 text-[var(--al-on-surface)]">
+            <span className="tabular-nums font-semibold">
+              Showing {matchingSources.length} of {richSources.length} sources
+            </span>
+            <span aria-hidden className="text-[var(--al-on-surface-muted)]">
+              ·
+            </span>
+            <button
+              type="button"
+              onClick={onClearLens}
+              className="cursor-pointer rounded-sm font-semibold text-[var(--al-amber-fg)] underline decoration-[var(--al-gold)]/60 underline-offset-2 transition-colors hover:decoration-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-[var(--al-gold-light)]"
+            >
+              Clear lens
+            </button>
+          </div>
+          <span className="rounded-full border border-[var(--al-gold)]/35 bg-[var(--al-surface-elevated)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--al-amber-fg)] dark:text-[var(--al-gold-light)]">
+            {LENS_LABELS[activeLens]}
+          </span>
+        </div>
+      ) : null}
+
       {card.news_summary ? (
-        <MarkdownBlock richSources={richSources} onCitationClick={onCitationClick}>
+        <MarkdownBlock
+          richSources={richSources}
+          onCitationClick={onCitationClick}
+          activeLens={activeLens}
+        >
           {formatCitationsMarkdown(card.news_summary)}
         </MarkdownBlock>
       ) : null}
 
       <div className="grid min-w-0 gap-3 md:grid-cols-2">
-        {richSources.slice(0, 10).map((source, index) => {
+        {visibleSources.map(({ source, originalIndex, category }) => {
           const snippet = (source.quote || source.summary || "").trim();
           const hasHttpUrl = Boolean(source.url && /^https?:\/\//i.test(source.url));
           return (
             <article
-              key={`${source.id ?? source.url}-${index}`}
+              key={`${source.id ?? source.url}-${originalIndex}`}
               className="al-card-interactive flex min-w-0 max-w-full flex-col justify-between overflow-hidden rounded-xl border p-4"
-              style={{ borderColor: "var(--al-outline)", background: "var(--al-surface-card)" }}
+              style={{
+                borderColor:
+                  activeLens !== "all"
+                    ? "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))"
+                    : "var(--al-outline)",
+                background: "var(--al-surface-card)",
+              }}
               onClick={() => onInspectSource(source)}
             >
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex size-5 items-center justify-center rounded border border-border font-mono text-[10px] font-bold">
-                      {index + 1}
+                    <span className="tabular-nums inline-flex size-5 items-center justify-center rounded border border-border font-mono text-[10px] font-bold">
+                      {originalIndex + 1}
                     </span>
+                    <Pill variant="gray" className="normal-case">
+                      {LENS_LABELS[category]}
+                    </Pill>
                     {source.retrieval_method ? (
                       <Pill variant="gold">{source.retrieval_method.replaceAll("_", " ")}</Pill>
                     ) : null}
@@ -1292,7 +1487,7 @@ function SourcePackGrid({
                 </div>
 
                 <h3 className="mt-2.5 break-words text-sm font-semibold leading-6">
-                  {source.title || source.domain || `Source ${index + 1}`}
+                  {source.title || source.domain || `Source ${originalIndex + 1}`}
                 </h3>
 
                 {source.section_path ? (
@@ -1336,6 +1531,7 @@ export default function SignalDetailPage() {
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const [activeLabel, setActiveLabel] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<string>("overview");
+  const [activeLens, setActiveLens] = useState<ProvenanceCategory>("all");
 
   const { data: card, isLoading, isError } = useQuery({
     queryKey: ["signal", cardId],
@@ -1359,6 +1555,23 @@ export default function SignalDetailPage() {
   }, [card?.analysis_text, card?.one_line]);
 
   const richSources = useMemo(() => (card ? buildRichSources(card) : []), [card]);
+
+  const lensCounts = useMemo(() => {
+    const counts: Record<ProvenanceCategory, number> = {
+      all: richSources.length,
+      filings: 0,
+      market: 0,
+      web: 0,
+      memory: 0,
+    };
+    for (const src of richSources) {
+      counts[getSourceCategory(src)] += 1;
+    }
+    return counts;
+  }, [richSources]);
+
+  const effectiveLens: ProvenanceCategory =
+    activeLens !== "all" && lensCounts[activeLens] === 0 ? "all" : activeLens;
 
   const priceLevels = useMemo(
     () => (card ? extractPriceLevels(card) : null),
@@ -1601,6 +1814,7 @@ export default function SignalDetailPage() {
             <MarkdownBlock
               richSources={richSources}
               onCitationClick={handleCitationClick}
+              activeLens={effectiveLens}
               className="[&_p]:m-0"
             >
               {formatCitationsMarkdown(parsed.thesis)}
@@ -1619,6 +1833,13 @@ export default function SignalDetailPage() {
           setActiveLabel(null);
           setDrawerOpen(true);
         }}
+      />
+
+      {/* Interactive Evidence Provenance Lens */}
+      <EvidenceLensBar
+        counts={lensCounts}
+        activeLens={effectiveLens}
+        onChange={setActiveLens}
       />
 
       {/* Sticky Section Quick-Jump Navigation Pill Bar */}
@@ -1730,6 +1951,7 @@ export default function SignalDetailPage() {
         card={card}
         richSources={richSources}
         onCitationClick={handleCitationClick}
+        activeLens={effectiveLens}
       />
 
       {predictions && predictions.length > 0 ? (
@@ -1762,6 +1984,32 @@ export default function SignalDetailPage() {
 
       {sections.length ? (
         <section id="full-memo" className="min-w-0 max-w-full scroll-mt-20 space-y-4">
+          {effectiveLens !== "all" ? (
+            <div
+              className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs"
+              style={{
+                borderColor: "color-mix(in srgb, var(--al-gold) 38%, var(--al-outline))",
+                backgroundColor:
+                  "color-mix(in srgb, var(--al-gold) 7%, var(--al-surface-card))",
+              }}
+            >
+              <span className="text-[var(--al-on-surface)]">
+                Evidence Lens:{" "}
+                <strong className="font-semibold">{LENS_LABELS[effectiveLens]}</strong>{" "}
+                <span className="text-[var(--al-on-surface-muted)]">
+                  — matching inline citations highlighted ({lensCounts[effectiveLens]} of{" "}
+                  {richSources.length} sources)
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveLens("all")}
+                className="cursor-pointer rounded-sm font-semibold text-[var(--al-amber-fg)] underline decoration-[var(--al-gold)]/60 underline-offset-2 transition-colors hover:decoration-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:text-[var(--al-gold-light)]"
+              >
+                Show all
+              </button>
+            </div>
+          ) : null}
           {sections.map((section) => {
             const Icon = SECTION_ICONS[section.heading.toUpperCase()] ?? FileText;
             return (
@@ -1773,7 +2021,11 @@ export default function SignalDetailPage() {
                   <Icon className="size-4 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
                   <h2 className="min-w-0 break-words text-lg">{section.heading}</h2>
                 </div>
-                <MarkdownBlock richSources={richSources} onCitationClick={handleCitationClick}>
+                <MarkdownBlock
+                  richSources={richSources}
+                  onCitationClick={handleCitationClick}
+                  activeLens={effectiveLens}
+                >
                   {formatCitationsMarkdown(section.content)}
                 </MarkdownBlock>
               </article>
@@ -1799,6 +2051,8 @@ export default function SignalDetailPage() {
       <SourcePackGrid
         card={card}
         richSources={richSources}
+        activeLens={effectiveLens}
+        onClearLens={() => setActiveLens("all")}
         onInspectSource={handleInspectSource}
         onCitationClick={handleCitationClick}
       />

@@ -48,7 +48,20 @@ import { Pill } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
-const HKEX_SHORT_LABELS: Record<string, string> = {
+const TICKER_SHORT_LABELS: Record<string, string> = {
+  // US core equities
+  NVDA: "NVIDIA",
+  MSFT: "Microsoft",
+  LLY: "Eli Lilly",
+  AAPL: "Apple",
+  TSLA: "Tesla",
+  AMZN: "Amazon",
+  GOOGL: "Alphabet",
+  META: "Meta",
+  AMD: "AMD",
+  TSM: "TSMC",
+  AVGO: "Broadcom",
+  // HKEX bilingual labels
   "0700.HK": "Tencent 騰訊",
   "9988.HK": "Alibaba 阿里巴巴",
   "1299.HK": "AIA 友邦",
@@ -608,20 +621,23 @@ export default function ProfilePage() {
         </div>
 
         {watchlistQuery.isLoading ? (
-          <div className="flex flex-wrap gap-2">
-            <Skeleton className="h-9 w-24 rounded-full" />
-            <Skeleton className="h-9 w-36 rounded-full" />
-            <Skeleton className="h-9 w-28 rounded-full" />
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            <Skeleton className="h-10 w-full rounded-xl" />
+            <Skeleton className="h-10 w-full rounded-xl" />
+            <Skeleton className="h-10 w-full rounded-xl" />
           </div>
         ) : watchlist.length > 0 ? (
-          <div className="flex flex-wrap gap-2">
+          <div
+            data-testid="watchlist-strip-grid"
+            className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
+          >
             {watchlist.map((item) => {
               const normalized = item.ticker.trim().toUpperCase();
               const latest = latestSignalByTicker.get(normalized);
-              const hkLabel = HKEX_SHORT_LABELS[normalized];
+              const companyLabel = TICKER_SHORT_LABELS[normalized];
               const signalTitle = latest
-                ? `${normalized}: ${latest.signal}${latest.conviction != null ? ` (${Math.round(latest.conviction)}/5)` : ""}`
-                : `${normalized}: No signal card yet`;
+                ? `${normalized}${companyLabel ? ` (${companyLabel})` : ""}: ${latest.signal}${latest.conviction != null ? ` (${Math.round(latest.conviction)}/5)` : ""}`
+                : `${normalized}${companyLabel ? ` (${companyLabel})` : ""}: No signal card yet`;
 
               return (
                 <Link
@@ -630,28 +646,30 @@ export default function ProfilePage() {
                   onClick={() => setMarket(marketForTicker(normalized))}
                   title={signalTitle}
                   className={cn(
-                    "group inline-flex max-w-full items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium",
+                    "group flex min-w-0 items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium",
                     "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface)]",
                     "transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/30 active:scale-[0.98]",
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
                   )}
                 >
-                  <span
-                    data-signal={latest?.signal ?? "NONE"}
-                    aria-label={latest ? `${latest.signal} signal` : "No signal"}
-                    className={cn("size-2 shrink-0 rounded-full", signalDotClass(latest?.signal))}
-                  />
-                  <span className="font-mono font-bold tracking-tight">{normalized}</span>
-                  {hkLabel ? (
+                  <span className="flex min-w-0 items-center gap-2">
                     <span
-                      className="truncate text-[11px] font-normal"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      {hkLabel}
-                    </span>
-                  ) : null}
+                      data-signal={latest?.signal ?? "NONE"}
+                      aria-label={latest ? `${latest.signal} signal` : "No signal"}
+                      className={cn("size-2 shrink-0 rounded-full", signalDotClass(latest?.signal))}
+                    />
+                    <span className="shrink-0 font-mono font-bold tracking-tight">{normalized}</span>
+                    {companyLabel ? (
+                      <span
+                        className="min-w-0 truncate text-[11px] font-normal"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {companyLabel}
+                      </span>
+                    ) : null}
+                  </span>
                   <ArrowUpRight
-                    className="size-3 shrink-0 opacity-45 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--al-gold)] group-hover:opacity-100"
+                    className="size-3.5 shrink-0 opacity-45 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--al-gold)] group-hover:opacity-100"
                     aria-hidden
                   />
                 </Link>

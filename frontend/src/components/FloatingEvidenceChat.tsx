@@ -21,6 +21,10 @@ import {
   fetchSignals,
 } from "@/lib/api";
 import { sortAgents } from "@/lib/agent-catalog";
+import {
+  OPEN_EVIDENCE_CHAT_EVENT,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
 import { SignalEvidenceChat } from "@/components/SignalEvidenceChat";
 import { Button } from "@/components/ui/button";
 import { Pill } from "@/components/primitives";
@@ -226,6 +230,39 @@ export function FloatingEvidenceChat() {
       window.removeEventListener("popstate", syncFromUrl);
     };
   }, [pathname, open, routeCardId]);
+
+  // Listen for cross-page openEvidenceChat() events so any desk, clash strip,
+  // or compare column can launch and focus the chat dock on demand.
+  useEffect(() => {
+    function onOpenEvidenceChat(event: Event) {
+      const detail = (event as CustomEvent<OpenEvidenceChatDetail | undefined>).detail;
+      if (!detail || typeof detail.ticker !== "string") return;
+      const normalized = normalizeTicker(detail.ticker);
+      if (!normalized) return;
+
+      if (routeCardId == null) {
+        lastSyncedUrlTickerRef.current = readTickerFromLocation();
+      }
+      setTicker(normalized);
+      setDraftTicker(normalized);
+      const nextScope =
+        routeCardId != null ? `route:${routeCardId}` : `ticker:${normalized}`;
+      setSelectedCardState({
+        scope: nextScope,
+        cardId:
+          typeof detail.cardId === "number" && Number.isFinite(detail.cardId)
+            ? detail.cardId
+            : null,
+      });
+      setOpen(true);
+      setMinimized(false);
+    }
+
+    window.addEventListener(OPEN_EVIDENCE_CHAT_EVENT, onOpenEvidenceChat);
+    return () => {
+      window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, onOpenEvidenceChat);
+    };
+  }, [routeCardId]);
 
   // Escape closes the panel.
   useEffect(() => {

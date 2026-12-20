@@ -1,0 +1,1090 @@
+"use client";
+
+import Link from "next/link";
+import type { FormEvent } from "react";
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  Activity,
+  ArrowLeftRight,
+  MessageSquareText,
+  Minus,
+  Scale,
+  ShieldAlert,
+  Sparkles,
+  TrendingDown,
+  TrendingUp,
+  X,
+} from "lucide-react";
+
+import { fetchSignals } from "@/lib/api";
+import { sortAgents } from "@/lib/agent-catalog";
+import { openEvidenceChat } from "@/lib/chat-events";
+import { stripCitationTags } from "@/lib/citations";
+import { marketForTicker } from "@/lib/market-context";
+import {
+  buildTickerTrustSummary,
+  consensusLabel,
+  isMeaningfulText,
+  normalizeConfidenceToPct,
+  type ConsensusSignal,
+} from "@/lib/trust";
+import { HorizonBadges, hasHorizonCall } from "@/components/HorizonCalls";
+import { SignalCompassGauge } from "@/components/IntuitionSignals";
+import { Pill, type PillVariant } from "@/components/primitives";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
+import type { AgentSummary, HorizonMap, Signal, SignalCard } from "@/types/api";
+
+export interface TickerComparePanelProps {
+  primaryTicker: string;
+  primaryCards: SignalCard[];
+  agents: AgentSummary[];
+  initialPeerTicker?: string;
+  onSwapPrimary: (peerTicker: string) => void;
+  onSelectPrimary?: (nextTicker: string) => void;
+  onClose: () => void;
+}
+
+const COVERED_COMPARE_PEERS = [
+  "NVDA",
+  "MSFT",
+  "LLY",
+  "0700.HK",
+  "9988.HK",
+  "1299.HK",
+] as const;
+
+const TICKER_SUBTITLES: Record<string, string> = {
+  NVDA: "NVIDIA",
+  MSFT: "Microsoft",
+  LLY: "Eli Lilly",
+  AAPL: "Apple",
+  AMZN: "Amazon",
+  GOOGL: "Alphabet",
+  META: "Meta Platforms",
+  TSLA: "Tesla",
+  AMD: "AMD",
+  TSM: "TSMC",
+  AVGO: "Broadcom",
+  ASML: "ASML",
+  "0700.HK": "Tencent 騰訊",
+  "9988.HK": "Alibaba 阿里巴巴",
+  "1299.HK": "AIA 友邦",
+  "0005.HK": "HSBC 滙豐",
+  "3690.HK": "Meituan 美團",
+  "1810.HK": "Xiaomi 小米",
+  "9618.HK": "JD.com 京東",
+  "0981.HK": "SMIC 中芯國際",
+  "1211.HK": "BYD 比亞迪",
+  "9888.HK": "Baidu 百度",
+  "0388.HK": "HKEX 港交所",
+  "0941.HK": "China Mobile 中移動",
+  "2318.HK": "Ping An 中國平安",
+  "9999.HK": "NetEase 網易",
+  "2020.HK": "ANTA 安踏",
+  "1398.HK": "ICBC 工商銀行",
+};
+
+const CANONICAL_DESKS = [
+  "Supply Chain",
+  "Momentum",
+  "Value",
+  "Risk",
+] as const;
+
+type CanonicalDesk = (typeof CANONICAL_DESKS)[number];
+
+const POSTURE_VARIANT: Record<ConsensusSignal, PillVariant> = {
+  BULLISH: "green",
+  BEARISH: "red",
+  NEUTRAL: "gray",
+  MIXED: "amber",
+  NONE: "gray",
+};
+
+interface SpecialistVoteSlot {
+  key: string;
+  label: string;
+  signal: Signal | null;
+  conviction: number | null;
+}
+
+interface ColumnMetrics {
+  ticker: string;
+  subtitle: string;
+  cards: SignalCard[];
+  leadCard: SignalCard | null;
+  posture: ConsensusSignal;
+  avgConviction: number | null;
+  avgEvidenceScore: number | null;
+  bullishCount: number;
+  bearishCount: number;
+  neutralCount: number;
+  specialistVotes: SpecialistVoteSlot[];
+  leadHorizons: HorizonMap | null;
+  topCatalyst: string | null;
+  invalidationRisk: string | null;
+}
+
+function normalizeTicker(value: string): string {
+  return value.trim().toUpperCase().replace(/\s+/g, "");
+}
+
+function tickerSubtitle(symbol: string): string {
+  const normalized = normalizeTicker(symbol);
+  if (TICKER_SUBTITLES[normalized]) return TICKER_SUBTITLES[normalized];
+  return marketForTicker(normalized) === "hk" ? "HKEX Equity" : "US Equity";
+}
+
+function isNewerCard(candidate: SignalCard, current: SignalCard): boolean {
+  if (candidate.created_at !== current.created_at) {
+    return candidate.created_at > current.created_at;
+  }
+  return candidate.id > current.id;
+}
+
+function deduplicateLatestCards(cards: SignalCard[], targetTicker: string): SignalCard[] {
+  const target = normalizeTicker(targetTicker);
+  const perSlot = new Map<string, SignalCard>();
+
+  for (const card of cards) {
+    const cardTicker = normalizeTicker(card.ticker);
+    if (target && cardTicker && cardTicker !== target) continue;
+    const key = card.agent_id != null ? `agent:${card.agent_id}` : `card:${card.id}`;
+    const existing = perSlot.get(key);
+    if (!existing || isNewerCard(card, existing)) {
+      perSlot.set(key, card);
+    }
+  }
+
+  return Array.from(perSlot.values());
+}
+
+function compareLeadCards(a: SignalCard, b: SignalCard): number {
+  const convA =
+    a.conviction_stated !== false && typeof a.conviction === "number" && Number.isFinite(a.conviction)
+      ? a.conviction
+      : -1;
+  const convB =
+    b.conviction_stated !== false && typeof b.conviction === "number" && Number.isFinite(b.conviction)
+      ? b.conviction
+      : -1;
+  if (convA !== convB) return convB - convA;
+
+  const confA = normalizeConfidenceToPct(a.confidence) ?? -1;
+  const confB = normalizeConfidenceToPct(b.confidence) ?? -1;
+  if (confA !== confB) return confB - confA;
+
+  const tA = Date.parse(a.created_at);
+  const tB = Date.parse(b.created_at);
+  if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) return tB - tA;
+  return b.id - a.id;
+}
+
+function prioritizeCards(cards: SignalCard[], posture: ConsensusSignal): SignalCard[] {
+  if (!cards.length) return [];
+  const directional = posture === "BULLISH" || posture === "BEARISH" || posture === "NEUTRAL";
+  if (!directional) return [...cards].sort(compareLeadCards);
+  const matching = cards.filter((c) => c.signal === posture).sort(compareLeadCards);
+  const others = cards.filter((c) => c.signal !== posture).sort(compareLeadCards);
+  return [...matching, ...others];
+}
+
+function classifyCanonicalDesk(
+  agentName: string | undefined,
+  signalType: string | null | undefined,
+): CanonicalDesk | null {
+  const name = (agentName ?? "").toLowerCase();
+  if (name.includes("supply")) return "Supply Chain";
+  if (name.includes("momentum")) return "Momentum";
+  if (name.includes("value")) return "Value";
+  if (name.includes("risk")) return "Risk";
+
+  const type = (signalType ?? "").toLowerCase();
+  if (type.includes("supply")) return "Supply Chain";
+  if (type.includes("momentum")) return "Momentum";
+  if (type.includes("value")) return "Value";
+  if (type.includes("risk")) return "Risk";
+  return null;
+}
+
+function pickFirstText(
+  cards: SignalCard[],
+  pick: (card: SignalCard) => string | null | undefined,
+): string | null {
+  const meaningful = cards.map(pick).find(isMeaningfulText);
+  if (meaningful) {
+    const cleaned = stripCitationTags(meaningful);
+    if (cleaned) return cleaned;
+  }
+  for (const card of cards) {
+    const cleaned = stripCitationTags(pick(card));
+    if (cleaned) return cleaned;
+  }
+  return null;
+}
+
+function buildColumnMetrics(
+  ticker: string,
+  rawCards: SignalCard[],
+  agents: AgentSummary[],
+): ColumnMetrics {
+  const normalized = normalizeTicker(ticker);
+  const sortedAgents = sortAgents(agents);
+  const agentById = new Map<number, AgentSummary>(
+    sortedAgents.map((agent) => [agent.id, agent]),
+  );
+
+  const cards = deduplicateLatestCards(rawCards, normalized);
+  const totalAnalysts = sortedAgents.length || Math.max(cards.length, 4);
+  const trust = buildTickerTrustSummary(cards, totalAnalysts);
+  const prioritized = prioritizeCards(cards, trust.posture);
+  const leadCard = prioritized[0] ?? null;
+
+  const statedConvictions = cards
+    .filter(
+      (card) =>
+        card.conviction_stated !== false &&
+        typeof card.conviction === "number" &&
+        Number.isFinite(card.conviction),
+    )
+    .map((card) => card.conviction as number);
+  const avgConviction = statedConvictions.length
+    ? Number(
+        (
+          statedConvictions.reduce((sum, val) => sum + val, 0) /
+          statedConvictions.length
+        ).toFixed(1),
+      )
+    : null;
+
+  const confidenceValues = cards
+    .map((card) => normalizeConfidenceToPct(card.confidence))
+    .filter((pct): pct is number => pct != null);
+  const avgEvidenceScore = confidenceValues.length
+    ? Math.round(
+        confidenceValues.reduce((sum, val) => sum + val, 0) /
+          confidenceValues.length,
+      )
+    : cards.length > 0
+      ? trust.evidenceScore
+      : null;
+
+  let bullishCount = 0;
+  let bearishCount = 0;
+  let neutralCount = 0;
+  const byCanonicalDesk = new Map<CanonicalDesk, SignalCard>();
+  const customDeskSlots: SpecialistVoteSlot[] = [];
+
+  for (const card of cards) {
+    if (card.signal === "BULLISH") bullishCount += 1;
+    else if (card.signal === "BEARISH") bearishCount += 1;
+    else neutralCount += 1;
+
+    const agent = card.agent_id != null ? agentById.get(card.agent_id) : undefined;
+    const desk = classifyCanonicalDesk(agent?.name, card.signal_type);
+    if (desk) {
+      const existing = byCanonicalDesk.get(desk);
+      if (!existing || isNewerCard(card, existing)) {
+        byCanonicalDesk.set(desk, card);
+      }
+    } else if (agent) {
+      customDeskSlots.push({
+        key: `agent:${agent.id}`,
+        label: agent.name.replace(/\s+analyst$/i, "").trim() || agent.name,
+        signal: card.signal,
+        conviction:
+          card.conviction_stated !== false &&
+          typeof card.conviction === "number" &&
+          Number.isFinite(card.conviction)
+            ? Math.round(card.conviction)
+            : null,
+      });
+    }
+  }
+
+  const specialistVotes: SpecialistVoteSlot[] = [
+    ...CANONICAL_DESKS.map((desk) => {
+      const card = byCanonicalDesk.get(desk);
+      return {
+        key: desk,
+        label: desk,
+        signal: card?.signal ?? null,
+        conviction:
+          card &&
+          card.conviction_stated !== false &&
+          typeof card.conviction === "number" &&
+          Number.isFinite(card.conviction)
+            ? Math.round(card.conviction)
+            : null,
+      };
+    }),
+    ...customDeskSlots,
+  ];
+
+  const leadHorizons =
+    (hasHorizonCall(leadCard?.horizons) ? leadCard?.horizons : null) ??
+    prioritized.find((card) => hasHorizonCall(card.horizons))?.horizons ??
+    null;
+
+  return {
+    ticker: normalized,
+    subtitle: tickerSubtitle(normalized),
+    cards,
+    leadCard,
+    posture: trust.posture,
+    avgConviction,
+    avgEvidenceScore,
+    bullishCount,
+    bearishCount,
+    neutralCount,
+    specialistVotes,
+    leadHorizons,
+    topCatalyst: pickFirstText(prioritized, (card) => card.key_catalyst),
+    invalidationRisk: pickFirstText(prioritized, (card) => card.key_risk),
+  };
+}
+
+function formatEdgeList(items: string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  if (items.length === 2) return `${items[0]} & ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, & ${items[items.length - 1]}`;
+}
+
+function buildRelativeEdge(
+  primary: ColumnMetrics,
+  peer: ColumnMetrics,
+): {
+  tone: "gold" | "green" | "amber" | "gray";
+  badge: string;
+  summary: string;
+} {
+  const primaryEdges: string[] = [];
+  const peerEdges: string[] = [];
+
+  if (primary.bullishCount > peer.bullishCount) {
+    primaryEdges.push(
+      `bullish breadth (${primary.bullishCount} vs ${peer.bullishCount} desks)`,
+    );
+  } else if (peer.bullishCount > primary.bullishCount) {
+    peerEdges.push(
+      `bullish breadth (${peer.bullishCount} vs ${primary.bullishCount} desks)`,
+    );
+  }
+
+  if (primary.avgConviction != null && peer.avgConviction != null) {
+    if (primary.avgConviction - peer.avgConviction >= 0.05) {
+      primaryEdges.push(
+        `conviction (${primary.avgConviction.toFixed(1)}/5 vs ${peer.avgConviction.toFixed(1)}/5)`,
+      );
+    } else if (peer.avgConviction - primary.avgConviction >= 0.05) {
+      peerEdges.push(
+        `conviction (${peer.avgConviction.toFixed(1)}/5 vs ${primary.avgConviction.toFixed(1)}/5)`,
+      );
+    }
+  }
+
+  if (primary.avgEvidenceScore != null && peer.avgEvidenceScore != null) {
+    if (primary.avgEvidenceScore > peer.avgEvidenceScore) {
+      primaryEdges.push(
+        `evidence (${primary.avgEvidenceScore}% vs ${peer.avgEvidenceScore}%)`,
+      );
+    } else if (peer.avgEvidenceScore > primary.avgEvidenceScore) {
+      peerEdges.push(
+        `evidence (${peer.avgEvidenceScore}% vs ${primary.avgEvidenceScore}%)`,
+      );
+    }
+  }
+
+  if (primaryEdges.length > 0 && peerEdges.length === 0) {
+    return {
+      tone: "green",
+      badge: `${primary.ticker} leads`,
+      summary: `${primary.ticker} leads ${peer.ticker} on ${formatEdgeList(primaryEdges)}.`,
+    };
+  }
+  if (peerEdges.length > 0 && primaryEdges.length === 0) {
+    return {
+      tone: "gold",
+      badge: `${peer.ticker} leads`,
+      summary: `${peer.ticker} leads ${primary.ticker} on ${formatEdgeList(peerEdges)}.`,
+    };
+  }
+  if (primaryEdges.length > 0 && peerEdges.length > 0) {
+    return {
+      tone: "amber",
+      badge: "Split edge",
+      summary: `${primary.ticker} leads ${formatEdgeList(primaryEdges)}; ${peer.ticker} leads ${formatEdgeList(peerEdges)}.`,
+    };
+  }
+
+  const tiedMetrics: string[] = [
+    `${primary.bullishCount} bullish ${primary.bullishCount === 1 ? "desk" : "desks"}`,
+  ];
+  if (primary.avgConviction != null) {
+    tiedMetrics.push(`${primary.avgConviction.toFixed(1)}/5 conviction`);
+  }
+  if (primary.avgEvidenceScore != null) {
+    tiedMetrics.push(`${primary.avgEvidenceScore}% evidence`);
+  }
+  return {
+    tone: "gray",
+    badge: "Even match",
+    summary: `${primary.ticker} and ${peer.ticker} are evenly matched (${tiedMetrics.join(", ")}).`,
+  };
+}
+
+function PostureIcon({
+  posture,
+  className,
+}: {
+  posture: ConsensusSignal;
+  className?: string;
+}) {
+  if (posture === "BULLISH") return <TrendingUp className={className} aria-hidden />;
+  if (posture === "BEARISH") return <TrendingDown className={className} aria-hidden />;
+  if (posture === "NEUTRAL") return <Minus className={className} aria-hidden />;
+  return <Activity className={className} aria-hidden />;
+}
+
+function voteSlotVisuals(signal: Signal | null): {
+  dot: string;
+  bg: string;
+  fg: string;
+  border: string;
+  shortTag: string;
+} {
+  if (signal === "BULLISH") {
+    return {
+      dot: "var(--al-bullish)",
+      bg: "color-mix(in srgb, var(--al-green-bg) 68%, transparent)",
+      fg: "var(--al-green-fg)",
+      border: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+      shortTag: "Bull",
+    };
+  }
+  if (signal === "BEARISH") {
+    return {
+      dot: "var(--al-bearish)",
+      bg: "color-mix(in srgb, var(--al-red-bg) 68%, transparent)",
+      fg: "var(--al-red-fg)",
+      border: "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
+      shortTag: "Bear",
+    };
+  }
+  if (signal === "NEUTRAL") {
+    return {
+      dot: "var(--al-amber-bold)",
+      bg: "color-mix(in srgb, var(--al-amber-bg) 68%, transparent)",
+      fg: "var(--al-amber-fg)",
+      border: "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
+      shortTag: "Neut",
+    };
+  }
+  return {
+    dot: "var(--al-outline)",
+    bg: "color-mix(in srgb, var(--al-gray-bg) 75%, transparent)",
+    fg: "var(--al-on-surface-muted)",
+    border: "var(--al-outline)",
+    shortTag: "—",
+  };
+}
+
+function CompareColumnCard({
+  role,
+  metrics,
+  loading = false,
+  onSelectPrimary,
+}: {
+  role: "primary" | "peer";
+  metrics: ColumnMetrics;
+  loading?: boolean;
+  onSelectPrimary?: (ticker: string) => void;
+}) {
+  const isPrimary = role === "primary";
+  const hasCards = metrics.cards.length > 0;
+
+  return (
+    <article
+      data-testid={`compare-col-${role}`}
+      className={cn(
+        "relative flex min-w-0 flex-col gap-3.5 overflow-hidden rounded-2xl border bg-[var(--al-surface-elevated)]/90 p-4",
+        isPrimary
+          ? "border-[var(--al-gold)]/45"
+          : "border-[var(--al-outline)]",
+      )}
+    >
+      {/* Subtle top identity bar */}
+      <span
+        aria-hidden
+        className="absolute inset-x-0 top-0 h-[2px]"
+        style={{
+          background: isPrimary
+            ? "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)"
+            : "var(--al-outline)",
+        }}
+      />
+
+      {/* Column Header: Ticker + Subtitle + Role Pill + Ask Chat */}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-mono text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl">
+              {metrics.ticker}
+            </h3>
+            <Pill
+              variant={isPrimary ? "gold" : "gray"}
+              className="normal-case"
+            >
+              {isPrimary ? "Primary" : "Peer"}
+            </Pill>
+          </div>
+          <p className="mt-0.5 truncate text-xs text-[var(--al-on-surface-muted)]">
+            {metrics.subtitle}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => openEvidenceChat({ ticker: metrics.ticker })}
+          aria-label={`Ask Chat about ${metrics.ticker}`}
+          title={`Open Evidence Chat for ${metrics.ticker}`}
+          className={cn(
+            "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.97]",
+            "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/70 text-[var(--al-amber-fg)]",
+            "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          )}
+        >
+          <MessageSquareText
+            className="size-3.5 shrink-0 text-[var(--al-gold)]"
+            aria-hidden
+          />
+          <span>Ask Chat</span>
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="space-y-3" aria-label={`Loading ${metrics.ticker} comparison`}>
+          <div className="flex items-center gap-3">
+            <Skeleton className="h-24 w-32 rounded-xl" />
+            <div className="flex-1 space-y-2">
+              <Skeleton className="h-5 w-24 rounded-full" />
+              <Skeleton className="h-4 w-32" />
+              <Skeleton className="h-4 w-28" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <Skeleton className="h-8 rounded-lg" />
+            <Skeleton className="h-8 rounded-lg" />
+            <Skeleton className="h-8 rounded-lg" />
+            <Skeleton className="h-8 rounded-lg" />
+          </div>
+          <Skeleton className="h-12 rounded-xl" />
+        </div>
+      ) : !hasCards ? (
+        <div className="flex flex-1 flex-col items-start justify-between gap-3 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4">
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-[var(--al-on-surface)]">
+              No specialist runs for {metrics.ticker} yet
+            </p>
+            <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+              Run the multi-analyst board on {metrics.ticker} to compare consensus posture,
+              specialist votes, horizons, and catalyst vs risk head-to-head.
+            </p>
+          </div>
+          {!isPrimary ? (
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(metrics.ticker)}`}
+              onClick={() => onSelectPrimary?.(metrics.ticker)}
+              className="inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+              style={{ color: "var(--al-gold)" }}
+            >
+              Open full desk →
+            </Link>
+          ) : null}
+        </div>
+      ) : (
+        <>
+          {/* Compact Gauge + Posture + Avg Conviction + Avg Evidence */}
+          <div className="flex flex-wrap items-center gap-3">
+            <SignalCompassGauge
+              signal={metrics.posture}
+              conviction={metrics.avgConviction}
+              confidencePct={metrics.avgEvidenceScore}
+              label={
+                metrics.posture === "MIXED" || metrics.posture === "NONE"
+                  ? consensusLabel(metrics.posture)
+                  : undefined
+              }
+              compact
+              className="shrink-0"
+            />
+
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Pill variant={POSTURE_VARIANT[metrics.posture]}>
+                  <PostureIcon posture={metrics.posture} className="size-3" />
+                  {consensusLabel(metrics.posture)}
+                </Pill>
+                <span className="tabular-nums text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                  {metrics.cards.length}{" "}
+                  {metrics.cards.length === 1 ? "desk" : "desks"}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                    Avg Conviction
+                  </div>
+                  <div className="tabular-nums mt-0.5 font-mono text-sm font-extrabold text-[var(--al-on-surface)]">
+                    {metrics.avgConviction != null
+                      ? `${metrics.avgConviction.toFixed(1)}/5`
+                      : "—/5"}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                    Avg Evidence
+                  </div>
+                  <div className="tabular-nums mt-0.5 font-mono text-sm font-extrabold text-[var(--al-on-surface)]">
+                    {metrics.avgEvidenceScore != null
+                      ? `${metrics.avgEvidenceScore}%`
+                      : "—"}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 4-Specialist Vote Alignment Row */}
+          <div className="space-y-1.5">
+            <div className="al-eyebrow">Specialist alignment</div>
+            <div
+              role="list"
+              aria-label={`${metrics.ticker} specialist alignment`}
+              className="grid grid-cols-2 gap-1.5"
+            >
+              {metrics.specialistVotes.map((slot) => {
+                const vis = voteSlotVisuals(slot.signal);
+                return (
+                  <div
+                    key={slot.key}
+                    role="listitem"
+                    data-desk={slot.label}
+                    data-signal={slot.signal ?? "NONE"}
+                    title={
+                      slot.signal
+                        ? `${slot.label}: ${slot.signal}${slot.conviction != null ? ` ${slot.conviction}/5` : ""}`
+                        : `${slot.label}: no card`
+                    }
+                    className="flex min-w-0 items-center justify-between gap-1.5 rounded-lg border px-2 py-1 text-[11px]"
+                    style={{
+                      backgroundColor: vis.bg,
+                      borderColor: vis.border,
+                      color: vis.fg,
+                    }}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5 font-semibold">
+                      <span
+                        aria-hidden
+                        className="size-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: vis.dot }}
+                      />
+                      <span className="truncate">{slot.label}</span>
+                    </span>
+                    <span className="tabular-nums shrink-0 font-mono text-[10px] font-bold">
+                      {slot.signal
+                        ? `${vis.shortTag}${slot.conviction != null ? ` ${slot.conviction}/5` : ""}`
+                        : "—"}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3-Horizon S/M/L Badges */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-2">
+            <span className="al-eyebrow">Horizons (S / M / L)</span>
+            {hasHorizonCall(metrics.leadHorizons) ? (
+              <HorizonBadges horizons={metrics.leadHorizons} />
+            ) : (
+              <span className="text-[11px] italic text-[var(--al-on-surface-muted)]">
+                No horizon calls
+              </span>
+            )}
+          </div>
+
+          {/* Top Catalyst & Invalidation Risk 1-line callouts */}
+          <div className="space-y-1.5">
+            <div
+              className="flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
+              style={{
+                borderColor: "color-mix(in srgb, var(--al-bullish) 28%, var(--al-outline))",
+                backgroundColor: "color-mix(in srgb, var(--al-green-bg) 48%, transparent)",
+              }}
+              title={metrics.topCatalyst ?? "No primary catalyst stated."}
+            >
+              <TrendingUp
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-bullish)" }}
+                aria-hidden
+              />
+              <span
+                className="shrink-0 text-[10px] font-extrabold uppercase tracking-wider"
+                style={{ color: "var(--al-green-fg)" }}
+              >
+                Top Catalyst
+              </span>
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate",
+                  metrics.topCatalyst
+                    ? "text-[var(--al-on-surface)]"
+                    : "italic text-[var(--al-on-surface-muted)]",
+                )}
+              >
+                {metrics.topCatalyst ?? "No primary catalyst stated."}
+              </span>
+            </div>
+
+            <div
+              className="flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
+              style={{
+                borderColor: "color-mix(in srgb, var(--al-bearish) 28%, var(--al-outline))",
+                backgroundColor: "color-mix(in srgb, var(--al-red-bg) 48%, transparent)",
+              }}
+              title={metrics.invalidationRisk ?? "No invalidation risk stated."}
+            >
+              <ShieldAlert
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-bearish)" }}
+                aria-hidden
+              />
+              <span
+                className="shrink-0 text-[10px] font-extrabold uppercase tracking-wider"
+                style={{ color: "var(--al-red-fg)" }}
+              >
+                Invalidation Risk
+              </span>
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate",
+                  metrics.invalidationRisk
+                    ? "text-[var(--al-on-surface)]"
+                    : "italic text-[var(--al-on-surface-muted)]",
+                )}
+              >
+                {metrics.invalidationRisk ?? "No invalidation risk stated."}
+              </span>
+            </div>
+          </div>
+
+          {/* Column Footer Link */}
+          <div className="mt-auto flex items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-2.5 text-xs">
+            {isPrimary ? (
+              metrics.leadCard ? (
+                <Link
+                  href={`/signals/${metrics.leadCard.id}`}
+                  className="inline-flex items-center gap-1 font-semibold hover:underline"
+                  style={{ color: "var(--al-gold)" }}
+                >
+                  Lead memo #{metrics.leadCard.id} ↗
+                </Link>
+              ) : (
+                <span className="text-[var(--al-on-surface-muted)]">Active desk</span>
+              )
+            ) : (
+              <Link
+                href={`/tickers?ticker=${encodeURIComponent(metrics.ticker)}`}
+                onClick={() => onSelectPrimary?.(metrics.ticker)}
+                className="inline-flex items-center gap-1 font-semibold hover:underline"
+                style={{ color: "var(--al-gold)" }}
+              >
+                Open full desk →
+              </Link>
+            )}
+            <span className="tabular-nums text-[11px] text-[var(--al-on-surface-muted)]">
+              {metrics.bullishCount}B · {metrics.neutralCount}N · {metrics.bearishCount}S
+            </span>
+          </div>
+        </>
+      )}
+    </article>
+  );
+}
+
+export function TickerComparePanel({
+  primaryTicker,
+  primaryCards,
+  agents,
+  initialPeerTicker,
+  onSwapPrimary,
+  onSelectPrimary,
+  onClose,
+}: TickerComparePanelProps) {
+  const normalizedPrimary = normalizeTicker(primaryTicker);
+  const normalizedInitialPeer = initialPeerTicker
+    ? normalizeTicker(initialPeerTicker)
+    : "";
+
+  const peerChips = useMemo(
+    () => COVERED_COMPARE_PEERS.filter((symbol) => symbol !== normalizedPrimary),
+    [normalizedPrimary],
+  );
+
+  const defaultPeer = useMemo(() => {
+    if (normalizedInitialPeer && normalizedInitialPeer !== normalizedPrimary) {
+      return normalizedInitialPeer;
+    }
+    return peerChips[0] ?? (normalizedPrimary === "NVDA" ? "MSFT" : "NVDA");
+  }, [normalizedInitialPeer, normalizedPrimary, peerChips]);
+
+  const selectionSeed = `${normalizedPrimary}:${normalizedInitialPeer}`;
+  const [manualPeerState, setManualPeerState] = useState<{
+    seed: string;
+    peer: string;
+  } | null>(null);
+  const [customPeerDraft, setCustomPeerDraft] = useState("");
+
+  const peerTicker = useMemo(() => {
+    const chosen =
+      manualPeerState && manualPeerState.seed === selectionSeed
+        ? manualPeerState.peer
+        : defaultPeer;
+    return chosen && chosen !== normalizedPrimary ? chosen : defaultPeer;
+  }, [manualPeerState, selectionSeed, defaultPeer, normalizedPrimary]);
+
+  function selectPeer(raw: string) {
+    const next = normalizeTicker(raw);
+    if (!next || next === normalizedPrimary) return;
+    setManualPeerState({ seed: selectionSeed, peer: next });
+    setCustomPeerDraft("");
+  }
+
+  function handleCustomPeerSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    selectPeer(customPeerDraft);
+  }
+
+  const peerSignalsQuery = useQuery({
+    queryKey: ["signals", "compare", peerTicker],
+    queryFn: () => fetchSignals({ ticker: peerTicker, page: 1, page_size: 20 }),
+    enabled: peerTicker.length > 0,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const primaryMetrics = useMemo(
+    () => buildColumnMetrics(normalizedPrimary, primaryCards, agents),
+    [normalizedPrimary, primaryCards, agents],
+  );
+
+  const peerMetrics = useMemo(
+    () =>
+      buildColumnMetrics(
+        peerTicker,
+        peerSignalsQuery.data?.items ?? [],
+        agents,
+      ),
+    [peerTicker, peerSignalsQuery.data?.items, agents],
+  );
+
+  const relativeEdge = useMemo(() => {
+    if (peerSignalsQuery.isLoading) return null;
+    if (primaryMetrics.cards.length === 0 || peerMetrics.cards.length === 0) {
+      return null;
+    }
+    return buildRelativeEdge(primaryMetrics, peerMetrics);
+  }, [peerSignalsQuery.isLoading, primaryMetrics, peerMetrics]);
+
+  return (
+    <section
+      aria-label={`Head-to-head comparison: ${normalizedPrimary} vs ${peerTicker}`}
+      data-testid="ticker-compare-panel"
+      className="al-glass relative overflow-hidden p-4 sm:p-5 space-y-4"
+      style={{
+        borderColor: "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
+      }}
+    >
+      {/* Signature 2px warm-gold top hairline */}
+      <div
+        aria-hidden
+        className="absolute inset-x-0 top-0 h-[2px]"
+        style={{
+          background:
+            "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+        }}
+      />
+
+      {/* Header bar: Eyebrow + Title + Swap + Close */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="al-eyebrow inline-flex items-center gap-1.5" style={{ color: "var(--al-gold)" }}>
+            <Scale className="size-3.5 shrink-0" aria-hidden />
+            Head-to-Head Compare
+          </div>
+          <h2 className="mt-0.5 flex flex-wrap items-baseline gap-2 text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl">
+            <span className="font-mono">{normalizedPrimary}</span>
+            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+              vs
+            </span>
+            <span className="font-mono">{peerTicker}</span>
+          </h2>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onSwapPrimary(peerTicker)}
+            disabled={!peerTicker || peerTicker === normalizedPrimary}
+            className="rounded-full px-3"
+            title={`Make ${peerTicker} the primary desk ticker`}
+          >
+            <ArrowLeftRight data-icon="inline-start" className="size-3.5" aria-hidden />
+            Swap ⇄
+          </Button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close head-to-head compare"
+            title="Close compare mode"
+            className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          >
+            <X className="size-4" aria-hidden />
+          </button>
+        </div>
+      </div>
+
+      {/* Peer selector chips + compact custom peer ticker input */}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+          Peer:
+        </span>
+        <div
+          role="group"
+          aria-label="Select peer ticker"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {peerChips.map((chip) => {
+            const active = peerTicker === chip;
+            return (
+              <button
+                key={chip}
+                type="button"
+                aria-pressed={active}
+                data-active={active}
+                onClick={() => selectPeer(chip)}
+                className="al-chip-btn font-mono"
+              >
+                {chip}
+              </button>
+            );
+          })}
+        </div>
+
+        <form
+          onSubmit={handleCustomPeerSubmit}
+          className="ml-auto flex min-w-0 max-w-full items-center gap-1.5"
+        >
+          <input
+            value={customPeerDraft}
+            onChange={(event) => setCustomPeerDraft(event.target.value)}
+            placeholder="Custom peer…"
+            aria-label="Custom peer ticker"
+            className={cn(
+              "h-8 w-28 min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 font-mono text-xs font-semibold uppercase",
+              "text-[var(--al-on-surface)] placeholder:normal-case placeholder:font-sans placeholder:font-normal placeholder:text-[var(--al-on-surface-muted)]",
+              "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25 sm:w-32",
+            )}
+          />
+          <Button
+            type="submit"
+            variant="outline"
+            size="sm"
+            className="h-8 rounded-full px-3 text-xs"
+            disabled={!normalizeTicker(customPeerDraft)}
+          >
+            Go
+          </Button>
+        </form>
+      </div>
+
+      {/* 2-Column Side-by-Side Comparison Grid */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <CompareColumnCard
+          role="primary"
+          metrics={primaryMetrics}
+          onSelectPrimary={onSelectPrimary}
+        />
+        <CompareColumnCard
+          role="peer"
+          metrics={peerMetrics}
+          loading={peerSignalsQuery.isLoading}
+          onSelectPrimary={onSelectPrimary}
+        />
+      </div>
+
+      {/* Relative Edge Strip (footer banner) */}
+      <div
+        data-testid="compare-relative-edge"
+        className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 text-xs"
+      >
+        {peerSignalsQuery.isLoading ? (
+          <div className="flex items-center gap-2 text-[var(--al-on-surface-muted)]">
+            <Sparkles className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden />
+            <span>Loading {peerTicker} specialist coverage for relative edge…</span>
+          </div>
+        ) : peerMetrics.cards.length === 0 ? (
+          <>
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-[var(--al-on-surface-muted)]">
+              <Sparkles className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden />
+              <span className="min-w-0">
+                No specialist board runs for{" "}
+                <span className="font-mono font-semibold text-[var(--al-on-surface)]">
+                  {peerTicker}
+                </span>{" "}
+                yet — run the board to compare relative edge against {normalizedPrimary}.
+              </span>
+            </div>
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(peerTicker)}`}
+              onClick={() => onSelectPrimary?.(peerTicker)}
+              className="al-gold-gradient inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-xs font-bold"
+              style={{ color: "var(--al-gold-on)" }}
+            >
+              Run board on {peerTicker} →
+            </Link>
+          </>
+        ) : primaryMetrics.cards.length === 0 ? (
+          <div className="flex items-center gap-2 text-[var(--al-on-surface-muted)]">
+            <Sparkles className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden />
+            <span>
+              Run the analyst board on{" "}
+              <span className="font-mono font-semibold text-[var(--al-on-surface)]">
+                {normalizedPrimary}
+              </span>{" "}
+              to compute head-to-head edge versus {peerTicker}.
+            </span>
+          </div>
+        ) : relativeEdge ? (
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <Pill variant={relativeEdge.tone} className="normal-case shrink-0">
+              <Sparkles className="size-3" aria-hidden />
+              {relativeEdge.badge}
+            </Pill>
+            <span className="min-w-0 font-medium text-[var(--al-on-surface)]">
+              {relativeEdge.summary}
+            </span>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,486 @@
+/**
+ * Unit tests for Cycle 8C:
+ * - ListBoard: Coverage Stance Spectrum ribbon + filter toggling, average stated
+ *   conviction badge, and 1-click "Ask Evidence Chat" event dispatch on covered rows.
+ * - SpendBoard: Cost-vs-Quality frontier metrics (avg evidence %, validation pass rate %),
+ *   stacked-bar hover summary, cost efficiency pills, and local Ollama vs cloud callout.
+ * - ProfilePage: US company names (NVIDIA, Microsoft, Eli Lilly) alongside HKEX bilingual
+ *   names in the balanced responsive 3x2 Watchlist grid.
+ * - ObservabilityPage: Single-line non-wrapping HealthGaugeCard header for Same-ticker precision.
+ */
+
+import React from "react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { MarketProvider } from "@/lib/market-context";
+import { OvernightProvider } from "@/components/overnight/OvernightContext";
+import type {
+  AgentSummary,
+  SignalCard,
+  UserDetail,
+  WatchlistItem,
+} from "@/types/api";
+import type { MarketQuotesResponse, ObservabilitySummary, PerformanceReport } from "@/lib/api";
+
+let mockedPathname = "/list";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => mockedPathname,
+}));
+
+vi.mock("@/lib/api", () => ({
+  addToWatchlist: vi.fn(),
+  cancelBatch: vi.fn(),
+  createBatch: vi.fn(),
+  downloadObservabilityCsv: vi.fn(),
+  fetchAgents: vi.fn(),
+  fetchAuthConfig: vi.fn(),
+  fetchBatch: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
+  fetchMe: vi.fn(),
+  fetchObservability: vi.fn(),
+  fetchPerformance: vi.fn(),
+  fetchRun: vi.fn(),
+  fetchSignals: vi.fn(),
+  fetchWatchlist: vi.fn(),
+  logoUrl: (ticker: string) => `/api/logo/${encodeURIComponent(ticker)}`,
+  previewBatch: vi.fn(),
+  removeFromWatchlist: vi.fn(),
+  retryBatch: vi.fn(),
+  triggerBoardRun: vi.fn(),
+  updateMe: vi.fn(),
+}));
+
+function renderWithProviders(ui: React.ReactElement) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MarketProvider>
+        <OvernightProvider>{ui}</OvernightProvider>
+      </MarketProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function makeCard(overrides: Partial<SignalCard> = {}): SignalCard {
+  return {
+    id: 1,
+    ticker: "NVDA",
+    run_id: "run-1",
+    agent_id: 1,
+    signal: "BULLISH",
+    conviction: 4,
+    one_line: "Strong hyperscaler demand across Blackwell racks.",
+    key_catalyst: "CoWoS allocation expansion",
+    key_risk: "Export license tightening",
+    confidence: 0.84,
+    signal_type: "supply_chain",
+    conviction_stated: true,
+    validation_score: "PASSED",
+    supply_chain_impact: [],
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    llm_model: "ollama/qwen2.5:14b",
+    llm_prompt_tokens: 12_000,
+    llm_completion_tokens: 3_000,
+    created_at: "2026-06-10T10:00:00Z",
+    status: "active",
+    ...overrides,
+  };
+}
+
+function makeAgent(overrides: Partial<AgentSummary> = {}): AgentSummary {
+  return {
+    id: 1,
+    name: "Supply Chain Analyst",
+    description: "Supply chain lens",
+    is_builtin: true,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+    ...overrides,
+  };
+}
+
+function makeProfile(overrides: Partial<UserDetail> = {}): UserDetail {
+  return {
+    id: 1,
+    email: "alice@fund.io",
+    username: "Alice Chen",
+    saved_sectors: ["ai_semiconductors"],
+    preferences: {},
+    role: "admin",
+    status: "active",
+    picture: null,
+    last_login_at: "2026-06-09T12:00:00Z",
+    created_at: "2026-01-15T08:00:00Z",
+    updated_at: "2026-06-09T12:00:00Z",
+    ...overrides,
+  };
+}
+
+function makePerformance(overrides: Partial<PerformanceReport> = {}): PerformanceReport {
+  return {
+    horizon_trading_days: 5,
+    meaningful_min: 30,
+    meaningful: false,
+    counts: { calls: 10, scored: 8, pending: 2, correct: 6 },
+    hit_rate: 0.75,
+    directional_hit_rate: 0.75,
+    wilson_low: 0.4,
+    wilson_high: 0.93,
+    p_value_vs_coin: 0.29,
+    significant: false,
+    avg_followed_return_pct: 1.9,
+    median_followed_return_pct: 1.5,
+    avg_excess_followed_pct: 1.1,
+    baselines: {
+      coin_flip: 0.5,
+      always_up: 0.52,
+      momentum: 0.5,
+      benchmark_avg_pct: 0.8,
+    },
+    brier_score: 0.19,
+    information_coefficient: 0.12,
+    calibration: [],
+    by_agent: [],
+    by_source: [],
+    by_market: [],
+    equity_curve: [],
+    max_drawdown_pct: -2.4,
+    sharpe: 1.2,
+    turnover: 8,
+    cost_per_correct_usd: null,
+    estimated_cost_usd: null,
+    alerts: [],
+    latest: {},
+    calls: [],
+    ...overrides,
+  };
+}
+
+const originalFetch = globalThis.fetch;
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  document.documentElement.classList.remove("dark");
+  mockedPathname = "/list";
+  globalThis.fetch = vi.fn().mockResolvedValue({ ok: false }) as unknown as typeof fetch;
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  globalThis.fetch = originalFetch;
+});
+
+// ── SpendBoard (Cost-vs-Quality Frontier Metrics) ─────────────────────────────
+
+describe("SpendBoard (Cost-vs-Quality Frontier Metrics)", () => {
+  it("renders per-model avg evidence and pass quality metrics alongside token share, cost efficiency pills, hover summary, and Ollama callout", async () => {
+    const api = await import("@/lib/api");
+    const cards: SignalCard[] = [
+      // Local zero-cost Ollama (2 recorded runs: confidence 0.84 + 88 -> 86% avg, 2/2 PASSED -> 100% pass)
+      makeCard({
+        id: 101,
+        ticker: "NVDA",
+        llm_model: "ollama/qwen2.5:14b",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_000,
+        confidence: 0.84,
+        validation_score: "PASSED",
+        created_at: "2026-06-10T10:00:00Z",
+      }),
+      makeCard({
+        id: 102,
+        ticker: "MSFT",
+        llm_model: "ollama/qwen2.5:14b",
+        llm_prompt_tokens: 8_000,
+        llm_completion_tokens: 2_000,
+        confidence: 88,
+        validation_score: "PASSED",
+        created_at: "2026-06-10T10:05:00Z",
+      }),
+      // Cloud Gemini (2 recorded runs: confidence 0.82 + 0.78 -> 80% avg, 1 PASSED + 1 WARN -> 50% pass)
+      makeCard({
+        id: 103,
+        ticker: "LLY",
+        llm_model: "google/gemini-2.5-flash",
+        llm_prompt_tokens: 20_000,
+        llm_completion_tokens: 5_000,
+        confidence: 0.82,
+        validation_score: "PASSED",
+        created_at: "2026-06-10T10:10:00Z",
+      }),
+      makeCard({
+        id: 104,
+        ticker: "AAPL",
+        llm_model: "google/gemini-2.5-flash",
+        llm_prompt_tokens: 20_000,
+        llm_completion_tokens: 5_000,
+        confidence: 0.78,
+        validation_score: "WARN",
+        created_at: "2026-06-10T10:15:00Z",
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    const { SpendBoard } = await import("@/components/SpendBoard");
+    renderWithProviders(<SpendBoard />);
+
+    // Wait for model breakdown rows + quality readouts
+    expect(await screen.findByText("86% avg evidence · 100% pass")).toBeInTheDocument();
+    expect(screen.getByText("80% avg evidence · 50% pass")).toBeInTheDocument();
+
+    // Token share & cost efficiency pills
+    expect(screen.getByText("50% zero-cost local")).toBeInTheDocument();
+    expect(screen.getByText(/Avg \$0\.0030 \/ run/i)).toBeInTheDocument();
+
+    // Cost-vs-Quality Frontier callout note for local Ollama matching cloud quality at $0.00
+    const callout = screen.getByRole("note", { name: /cost-vs-quality frontier callout/i });
+    expect(callout).toHaveTextContent(
+      "Local Ollama matches cloud evidence quality at $0.00 marginal cost",
+    );
+    expect(callout).toHaveTextContent("(86% local vs 80% cloud avg)");
+
+    // Hovering a stacked-bar segment updates the hover summary with quality readout
+    const ollamaBarSegment = screen.getByRole("button", {
+      name: /ollama\/qwen2\.5:14b: 30\.6% token share/i,
+    });
+    fireEvent.mouseEnter(ollamaBarSegment);
+    expect(screen.getByText(/· 86% avg evidence · 100% pass/)).toBeInTheDocument();
+  });
+});
+
+// ── ProfilePage (US Company Names + Balanced 3x2 Watchlist Grid) ──────────────
+
+describe("ProfilePage (US company names & balanced Watchlist grid)", () => {
+  it("renders US company names (NVIDIA, Microsoft, Eli Lilly) alongside HKEX bilingual names in a balanced 3x2 responsive grid", async () => {
+    mockedPathname = "/profile";
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMe).mockResolvedValue(makeProfile());
+    vi.mocked(api.fetchAuthConfig).mockResolvedValue({
+      google_configured: true,
+      dev_login_available: false,
+    });
+    const watchlist: WatchlistItem[] = [
+      { id: 1, ticker: "NVDA", notes: null, sector_id: "ai", added_at: "2026-06-01T00:00:00Z" },
+      { id: 2, ticker: "MSFT", notes: null, sector_id: "ai", added_at: "2026-06-02T00:00:00Z" },
+      { id: 3, ticker: "LLY", notes: null, sector_id: "pharma", added_at: "2026-06-03T00:00:00Z" },
+      { id: 4, ticker: "0700.HK", notes: null, sector_id: "hk_tech", added_at: "2026-06-04T00:00:00Z" },
+      { id: 5, ticker: "9988.HK", notes: null, sector_id: "hk_tech", added_at: "2026-06-05T00:00:00Z" },
+      { id: 6, ticker: "1299.HK", notes: null, sector_id: "hk_fin", added_at: "2026-06-06T00:00:00Z" },
+    ];
+    vi.mocked(api.fetchWatchlist).mockResolvedValue(watchlist);
+    vi.mocked(api.fetchAgents).mockResolvedValue([makeAgent()]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({ id: 1, ticker: "NVDA", signal: "BULLISH" }),
+        makeCard({ id: 2, ticker: "MSFT", signal: "BULLISH" }),
+        makeCard({ id: 3, ticker: "LLY", signal: "NEUTRAL" }),
+        makeCard({ id: 4, ticker: "0700.HK", signal: "BULLISH" }),
+        makeCard({ id: 5, ticker: "9988.HK", signal: "BEARISH" }),
+        makeCard({ id: 6, ticker: "1299.HK", signal: "NEUTRAL" }),
+      ],
+      total: 6,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: ProfilePage } = await import("@/app/profile/page");
+    renderWithProviders(<ProfilePage />);
+
+    const grid = await screen.findByTestId("watchlist-strip-grid");
+    expect(grid.className).toContain("grid");
+    expect(grid.className).toContain("grid-cols-1");
+    expect(grid.className).toContain("sm:grid-cols-2");
+    expect(grid.className).toContain("lg:grid-cols-3");
+
+    const links = within(grid).getAllByRole("link");
+    expect(links).toHaveLength(6);
+
+    // US company names
+    expect(within(grid).getByRole("link", { name: /NVDA/i })).toHaveTextContent("NVIDIA");
+    expect(within(grid).getByRole("link", { name: /MSFT/i })).toHaveTextContent("Microsoft");
+    expect(within(grid).getByRole("link", { name: /LLY/i })).toHaveTextContent("Eli Lilly");
+
+    // HKEX bilingual names
+    expect(within(grid).getByRole("link", { name: /0700\.HK/i })).toHaveTextContent("Tencent 騰訊");
+    expect(within(grid).getByRole("link", { name: /9988\.HK/i })).toHaveTextContent("Alibaba 阿里巴巴");
+    expect(within(grid).getByRole("link", { name: /1299\.HK/i })).toHaveTextContent("AIA 友邦");
+  });
+});
+
+// ── ListBoard (Coverage Stance Spectrum, Avg Conviction & Ask Chat Dispatch) ──
+
+describe("ListBoard (Stance Spectrum, Avg Conviction & Ask Chat dispatch)", () => {
+  it("renders Coverage Stance Spectrum, avg conviction pill, and dispatches marketpulse-open-chat for covered rows", async () => {
+    mockedPathname = "/list";
+    const api = await import("@/lib/api");
+
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 4,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 2.4,
+          change_1w_pct: 5.1,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: -0.6,
+          change_1w_pct: 1.2,
+          volume: 18_500_000,
+          error: null,
+        },
+        {
+          ticker: "TSLA",
+          sectors: ["EV & Autonomy"],
+          price: 230.1,
+          change_1d_pct: -1.8,
+          change_1w_pct: -3.2,
+          volume: 55_000_000,
+          error: null,
+        },
+        {
+          ticker: "AAPL",
+          sectors: ["Consumer Tech"],
+          price: 212.5,
+          change_1d_pct: 0.4,
+          change_1w_pct: 0.8,
+          volume: 31_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    const cards: SignalCard[] = [
+      // NVDA: 2 BULLISH (conv 4 & 3 -> avg 3.5/5)
+      makeCard({ id: 1, ticker: "NVDA", agent_id: 1, signal: "BULLISH", conviction: 4 }),
+      makeCard({ id: 2, ticker: "NVDA", agent_id: 2, signal: "BULLISH", conviction: 3 }),
+      // MSFT: 1 BULLISH + 1 BEARISH -> MIXED (conv 4 & 4 -> avg 4.0/5)
+      makeCard({ id: 3, ticker: "MSFT", agent_id: 1, signal: "BULLISH", conviction: 4 }),
+      makeCard({ id: 4, ticker: "MSFT", agent_id: 2, signal: "BEARISH", conviction: 4 }),
+      // TSLA: 1 BEARISH (conv 2 -> avg 2.0/5)
+      makeCard({ id: 5, ticker: "TSLA", agent_id: 1, signal: "BEARISH", conviction: 2 }),
+      // AAPL: uncovered (no signal card)
+    ];
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+      makeAgent({ id: 2, name: "Momentum Analyst" }),
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const { ListBoard } = await import("@/components/ListBoard");
+    renderWithProviders(<ListBoard />);
+
+    // Coverage Stance Spectrum ribbon renders with Bullish / Mixed / Bearish legend pills
+    const spectrum = await screen.findByRole("region", { name: /coverage stance spectrum/i });
+    expect(within(spectrum).getByText("Coverage Stance Spectrum")).toBeInTheDocument();
+    const bullishLegend = within(spectrum).getByRole("button", { name: "Bullish 1" });
+    const mixedLegend = within(spectrum).getByRole("button", { name: "Mixed 1" });
+    const bearishLegend = within(spectrum).getByRole("button", { name: "Bearish 1" });
+    expect(bullishLegend).toBeInTheDocument();
+    expect(mixedLegend).toBeInTheDocument();
+    expect(bearishLegend).toBeInTheDocument();
+
+    // Average conviction pill renders on covered rows (NVDA = 3.5/5)
+    expect(screen.getAllByLabelText("Average conviction 3.5/5").length).toBeGreaterThanOrEqual(1);
+
+    // Covered rows have "Ask Evidence Chat" button; uncovered row (AAPL) does not
+    const nvdaChatBtn = screen.getByRole("button", { name: "Ask Evidence Chat about NVDA" });
+    expect(nvdaChatBtn).toHaveAttribute("title", "Ask Evidence Chat about NVDA");
+    expect(
+      screen.queryByRole("button", { name: "Ask Evidence Chat about AAPL" }),
+    ).not.toBeInTheDocument();
+
+    // Clicking "Ask Evidence Chat" dispatches marketpulse-open-chat with { detail: { ticker: "NVDA" } }
+    const listener = vi.fn();
+    window.addEventListener("marketpulse-open-chat", listener);
+    try {
+      fireEvent.click(nvdaChatBtn);
+      expect(listener).toHaveBeenCalledTimes(1);
+      const event = listener.mock.calls[0][0] as CustomEvent<{ ticker: string }>;
+      expect(event.detail).toEqual({ ticker: "NVDA" });
+    } finally {
+      window.removeEventListener("marketpulse-open-chat", listener);
+    }
+
+    // Clicking Mixed legend pill toggles quick filter to show only MSFT, clicking again resets
+    fireEvent.click(mixedLegend);
+    expect(mixedLegend).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Ask Evidence Chat about MSFT" })).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Ask Evidence Chat about NVDA" }),
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(mixedLegend);
+    expect(mixedLegend).toHaveAttribute("aria-pressed", "false");
+    expect(
+      await screen.findByRole("button", { name: "Ask Evidence Chat about NVDA" }),
+    ).toBeInTheDocument();
+  });
+});
+
+// ── ObservabilityPage (Single-Line HealthGaugeCard Header Alignment) ──────────
+
+describe("ObservabilityPage (HealthGaugeCard header polish)", () => {
+  it("keeps Same-ticker precision label and High precision pill on a single non-wrapping row", async () => {
+    mockedPathname = "/observability";
+    const api = await import("@/lib/api");
+    const summary: ObservabilitySummary = {
+      empty: false,
+      runs: 16,
+      refetch_count: 1,
+      refetch_rate: 0.06,
+      articles_per_card: 6.4,
+      avg_retrieval_hits: 9.2,
+      avg_same_ticker_share: 0.92,
+      stages: [],
+      accuracy: [],
+    };
+    vi.mocked(api.fetchObservability).mockResolvedValue(summary);
+
+    const { default: ObservabilityPage } = await import("@/app/observability/page");
+    renderWithProviders(<ObservabilityPage />);
+
+    const labelEl = await screen.findByText("Same-ticker precision");
+    const pillEl = screen.getByText("High precision");
+    const headerRow = labelEl.parentElement as HTMLElement;
+
+    expect(headerRow.className).not.toContain("flex-wrap");
+    expect(labelEl.className).toContain("truncate");
+    expect(pillEl.className).toContain("shrink-0");
+  });
+});

@@ -6,8 +6,11 @@ import {
   BarChart3,
   BookOpen,
   Brain,
+  Check,
   CheckCircle2,
+  ChevronLeft,
   ChevronRight,
+  Copy,
   Database,
   ExternalLink,
   FileText,
@@ -54,7 +57,7 @@ export interface ProvenanceSummaryBarProps {
   className?: string;
 }
 
-type SourceCategory = "all" | "filings" | "web" | "market" | "memory";
+export type ProvenanceCategory = "all" | "filings" | "web" | "market" | "memory";
 
 type NormalizedSourceType =
   | "SEC Filing"
@@ -69,13 +72,26 @@ type NormalizedRetrievalMethod =
   | "Episodic Memory"
   | "Live Snapshot";
 
-const CATEGORY_TABS: Array<{ id: SourceCategory; label: string }> = [
+const CATEGORY_TABS: Array<{ id: ProvenanceCategory; label: string }> = [
   { id: "all", label: "All" },
   { id: "filings", label: "Filings" },
   { id: "web", label: "Web" },
   { id: "market", label: "Market/Macro" },
   { id: "memory", label: "Memory" },
 ];
+
+const SEC_WORD_RE = /(?:^|[\s_/.-])sec(?:$|[\s_/.-])/;
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
+}
 
 const emptySubscribe = () => () => {};
 
@@ -98,20 +114,38 @@ function isValidHttpUrl(url: string | undefined | null): boolean {
 }
 
 function classifySourceType(src: RichSource): NormalizedSourceType {
-  const raw = `${src.source_type ?? ""} ${src.domain ?? ""} ${src.title ?? ""} ${src.url ?? ""}`.toLowerCase();
+  const sourceTypeRaw = (src.source_type ?? "").toLowerCase();
+  const domainRaw = (src.domain ?? "").toLowerCase();
+  const urlRaw = (src.url ?? "").toLowerCase();
+  const titleRaw = (src.title ?? "").toLowerCase();
+  const raw = `${sourceTypeRaw} ${domainRaw} ${titleRaw} ${urlRaw}`;
+
+  const hasHkexFiling =
+    raw.includes("hkexnews") ||
+    sourceTypeRaw.includes("hkex") ||
+    domainRaw.includes("hkex") ||
+    raw.includes("hkex filing") ||
+    raw.includes("hkex_filing");
+
   if (
-    raw.includes("sec") ||
+    SEC_WORD_RE.test(raw) ||
+    hasHkexFiling ||
     raw.includes("filing") ||
     raw.includes("10-k") ||
     raw.includes("10-q") ||
     raw.includes("8-k") ||
     raw.includes("20-f") ||
-    raw.includes("edgar") ||
-    raw.includes("hkexnews")
+    raw.includes("6-k") ||
+    raw.includes("edgar")
   ) {
     return "SEC Filing";
   }
-  if (raw.includes("fred") || raw.includes("macro") || raw.includes("federal reserve") || raw.includes("stlouisfed")) {
+  if (
+    raw.includes("fred") ||
+    raw.includes("macro") ||
+    raw.includes("federal reserve") ||
+    raw.includes("stlouisfed")
+  ) {
     return "FRED Macro";
   }
   if (
@@ -122,20 +156,44 @@ function classifySourceType(src: RichSource): NormalizedSourceType {
   ) {
     return "Agent Memory";
   }
+
+  const isExplicitNews =
+    sourceTypeRaw === "web_news" ||
+    sourceTypeRaw === "news" ||
+    sourceTypeRaw === "article";
+  const isYahooNewsUrl = urlRaw.includes("finance.yahoo.com/news");
+  const isYahooMarket =
+    !isYahooNewsUrl &&
+    (sourceTypeRaw.includes("yahoo") ||
+      sourceTypeRaw.includes("yfinance") ||
+      domainRaw.includes("finance.yahoo") ||
+      urlRaw.includes("finance.yahoo.com/quote") ||
+      raw.includes("yfinance") ||
+      (!isExplicitNews && raw.includes("yahoo")));
+
   if (
-    raw.includes("market") ||
-    raw.includes("snapshot") ||
-    raw.includes("price") ||
-    raw.includes("technical") ||
-    raw.includes("yfinance") ||
-    raw.includes("polygon")
+    isYahooMarket ||
+    sourceTypeRaw.includes("market") ||
+    sourceTypeRaw.includes("snapshot") ||
+    sourceTypeRaw.includes("price") ||
+    sourceTypeRaw.includes("technical") ||
+    domainRaw.includes("polygon") ||
+    raw.includes("polygon.io") ||
+    (!isExplicitNews &&
+      (raw.includes("market") ||
+        raw.includes("snapshot") ||
+        raw.includes("price") ||
+        raw.includes("technical") ||
+        raw.includes("polygon")))
   ) {
     return "Market Data";
   }
   return "Web News";
 }
 
-function categoryForSourceType(type: NormalizedSourceType): Exclude<SourceCategory, "all"> {
+function categoryForSourceType(
+  type: NormalizedSourceType,
+): Exclude<ProvenanceCategory, "all"> {
   switch (type) {
     case "SEC Filing":
       return "filings";
@@ -148,6 +206,12 @@ function categoryForSourceType(type: NormalizedSourceType): Exclude<SourceCatego
     default:
       return "web";
   }
+}
+
+export function getSourceCategory(
+  src: RichSource,
+): Exclude<ProvenanceCategory, "all"> {
+  return categoryForSourceType(classifySourceType(src));
 }
 
 function sourceTypeMeta(type: NormalizedSourceType): {
@@ -428,7 +492,17 @@ export function CitationDrawer({
 }: CitationDrawerProps) {
   const isClient = useIsClient();
   const [searchQuery, setSearchQuery] = React.useState("");
-  const [category, setCategory] = React.useState<SourceCategory>("all");
+  const [category, setCategory] = React.useState<ProvenanceCategory>("all");
+  const [copiedQuoteKey, setCopiedQuoteKey] = React.useState<string | null>(null);
+  const copyTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Track user click override scoped to the current prop trigger so external
   // citation clicks always take precedence cleanly without setState-in-effect.
@@ -491,7 +565,7 @@ export function CitationDrawer({
   );
 
   const categoryCounts = React.useMemo(() => {
-    const counts: Record<SourceCategory, number> = {
+    const counts: Record<ProvenanceCategory, number> = {
       all: enrichedSources.length,
       filings: 0,
       web: 0,
@@ -533,6 +607,62 @@ export function CitationDrawer({
     });
   }, [enrichedSources, category, searchQuery]);
 
+  const isFilterActive = category !== "all" || searchQuery.trim().length > 0;
+
+  const stepList = React.useMemo(() => {
+    if (
+      isFilterActive &&
+      activeEntry &&
+      filteredSources.length > 1 &&
+      filteredSources.some((item) => item.key === activeEntry.key)
+    ) {
+      return filteredSources;
+    }
+    return enrichedSources;
+  }, [isFilterActive, activeEntry, filteredSources, enrichedSources]);
+
+  const stepIdx = React.useMemo(() => {
+    if (!activeEntry || stepList.length === 0) return 0;
+    const idx = stepList.findIndex((item) => item.key === activeEntry.key);
+    return idx >= 0 ? idx : 0;
+  }, [activeEntry, stepList]);
+
+  const stepSource = React.useCallback(
+    (delta: -1 | 1) => {
+      if (stepList.length <= 1) return;
+      const nextIdx = (stepIdx + delta + stepList.length) % stepList.length;
+      const nextEntry = stepList[nextIdx];
+      if (nextEntry) {
+        setUserSelection({ scope: propScope, key: nextEntry.key });
+      }
+    },
+    [stepList, stepIdx, propScope],
+  );
+
+  // Keyboard ArrowLeft / ArrowRight navigation while drawer is open (skip editable inputs).
+  React.useEffect(() => {
+    if (!open || stepList.length <= 1) return;
+
+    function onArrowKeyDown(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepSource(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        stepSource(1);
+      }
+    }
+
+    document.addEventListener("keydown", onArrowKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onArrowKeyDown);
+    };
+  }, [open, stepList.length, stepSource]);
+
   if (!open || !isClient) return null;
 
   const activeTypeMeta = activeEntry ? sourceTypeMeta(activeEntry.sourceType) : null;
@@ -543,6 +673,52 @@ export function CitationDrawer({
   const activeQuote = activeEntry
     ? (activeEntry.src.quote ?? activeEntry.src.summary ?? "").trim()
     : "";
+  const activeEntryKey = activeEntry?.key ?? null;
+  const showActiveLabel = Boolean(activeLabel && activeEntry && activeEntry.key === initialKey);
+  const isQuoteCopied = Boolean(activeEntryKey && copiedQuoteKey === activeEntryKey);
+
+  async function handleCopyQuote() {
+    if (!activeQuote || !activeEntryKey) return;
+    let copiedOk = false;
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(activeQuote);
+        copiedOk = true;
+      }
+    } catch {
+      copiedOk = false;
+    }
+    if (!copiedOk && typeof document !== "undefined") {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = activeQuote;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        copiedOk =
+          typeof document.execCommand === "function"
+            ? document.execCommand("copy")
+            : false;
+        document.body.removeChild(textarea);
+      } catch {
+        copiedOk = false;
+      }
+    }
+    if (copiedOk) {
+      setCopiedQuoteKey(activeEntryKey);
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedQuoteKey((current) =>
+          current === activeEntryKey ? null : current,
+        );
+        copyTimerRef.current = null;
+      }, 1800);
+    }
+  }
 
   return createPortal(
     <div
@@ -656,7 +832,7 @@ export function CitationDrawer({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {activeLabel && (
+                  {showActiveLabel && (
                     <Pill variant="gold" className="font-mono normal-case">
                       {activeLabel}
                     </Pill>
@@ -671,15 +847,60 @@ export function CitationDrawer({
                   </span>
                 </div>
 
-                {activeEntry.src.verified !== false && (
-                  <span
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold"
-                    style={{ color: "var(--al-green-bold)" }}
-                  >
-                    <CheckCircle2 className="size-3.5" aria-hidden />
-                    Grounded
-                  </span>
-                )}
+                <div className="flex items-center gap-2">
+                  {activeEntry.src.verified !== false && (
+                    <span
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold"
+                      style={{ color: "var(--al-green-bold)" }}
+                    >
+                      <CheckCircle2 className="size-3.5" aria-hidden />
+                      Grounded
+                    </span>
+                  )}
+
+                  {enrichedSources.length > 1 && (
+                    <div
+                      className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-0.5"
+                      role="group"
+                      aria-label="Step through sources"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => stepSource(-1)}
+                        aria-label="Previous source"
+                        title="Previous source (←)"
+                        className={cn(
+                          "inline-flex size-6 items-center justify-center rounded-md",
+                          "cursor-pointer text-[var(--al-on-surface-muted)] transition-all duration-150",
+                          "hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
+                          "active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        )}
+                      >
+                        <ChevronLeft className="size-3.5" aria-hidden />
+                      </button>
+                      <span
+                        className="tabular-nums px-1.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface)]"
+                        aria-label={`Source ${stepIdx + 1} of ${stepList.length}`}
+                      >
+                        {stepIdx + 1} / {stepList.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => stepSource(1)}
+                        aria-label="Next source"
+                        title="Next source (→)"
+                        className={cn(
+                          "inline-flex size-6 items-center justify-center rounded-md",
+                          "cursor-pointer text-[var(--al-on-surface-muted)] transition-all duration-150",
+                          "hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
+                          "active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        )}
+                      >
+                        <ChevronRight className="size-3.5" aria-hidden />
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <h3 className="mt-3 font-heading text-base font-extrabold leading-snug text-[var(--al-on-surface)]">
@@ -739,12 +960,41 @@ export function CitationDrawer({
 
               {/* Verbatim quote block */}
               {activeQuote && (
-                <blockquote
-                  className="mt-3 rounded-r-xl border-l-[3px] bg-[var(--al-surface-elevated)]/80 px-3.5 py-2.5 text-xs leading-relaxed text-[var(--al-on-surface)]"
+                <div
+                  className="mt-3 rounded-r-xl border-l-[3px] bg-[var(--al-surface-elevated)]/80 px-3.5 py-2.5"
                   style={{ borderLeftColor: "var(--al-gold)" }}
                 >
-                  &ldquo;{activeQuote}&rdquo;
-                </blockquote>
+                  <blockquote className="text-xs leading-relaxed text-[var(--al-on-surface)]">
+                    &ldquo;{activeQuote}&rdquo;
+                  </blockquote>
+                  <div className="mt-2 flex items-center justify-end">
+                    <button
+                      type="button"
+                      onClick={handleCopyQuote}
+                      aria-label={isQuoteCopied ? "Quote copied" : "Copy quote"}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold",
+                        "cursor-pointer transition-all duration-150 active:scale-[0.98]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        isQuoteCopied
+                          ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                      )}
+                    >
+                      {isQuoteCopied ? (
+                        <>
+                          <Check className="size-3" aria-hidden />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="size-3" aria-hidden />
+                          <span>Copy quote</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
               )}
 
               {/* External link button */}

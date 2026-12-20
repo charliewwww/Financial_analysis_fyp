@@ -126,11 +126,18 @@ function HealthGaugeCard({
         className="absolute inset-x-0 top-0 h-[2px]"
         style={{ backgroundColor: barColor }}
       />
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <span className="text-xs font-semibold" style={{ color: "var(--al-on-surface-muted)" }}>
+      <div className="flex min-w-0 items-center justify-between gap-1.5">
+        <span
+          className="min-w-0 truncate text-xs font-semibold"
+          style={{ color: "var(--al-on-surface-muted)" }}
+          title={label}
+        >
           {label}
         </span>
-        <Pill variant={pillVariant} className="normal-case">
+        <Pill
+          variant={pillVariant}
+          className="shrink-0 px-2 py-0.5 text-[10px] leading-tight normal-case"
+        >
           {pillLabel}
         </Pill>
       </div>

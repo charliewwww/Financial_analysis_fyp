@@ -19,6 +19,7 @@ import {
   Minus,
   Moon,
   Newspaper,
+  Scale,
   Search,
   ShieldCheck,
   Square,
@@ -58,6 +59,7 @@ import { extractPriceLevels, hasRenderablePriceLevels } from "@/lib/price-levels
 import { useMarket, marketForTicker } from "@/lib/market-context";
 import { hasHorizonCall, HorizonBadges, HorizonCard } from "@/components/HorizonCalls";
 import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
+import { TickerComparePanel } from "@/components/TickerComparePanel";
 import {
   CatalystRiskBalance,
   ConvictionPips,
@@ -171,6 +173,14 @@ type DecisionMode = "support" | "recommendation";
 
 function normalizeTicker(value: string): string {
   return value.trim().toUpperCase().replace(/\s+/g, "");
+}
+
+function readCompareFromLocation(): string | null {
+  if (typeof window === "undefined") return null;
+  const raw = new URLSearchParams(window.location.search).get("compare");
+  if (!raw) return null;
+  const normalized = normalizeTicker(raw);
+  return normalized.length > 0 ? normalized : null;
 }
 
 function pickFocusTicker(sector: MarketSectorCatalogItem | undefined): string {
@@ -1523,6 +1533,9 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
   const seedTicker = initialTicker ? normalizeTicker(initialTicker) : "";
   const [draftTicker, setDraftTicker] = useState(seedTicker || "NVDA");
   const [ticker, setTicker] = useState(seedTicker || "NVDA");
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [comparePeer, setComparePeer] = useState<string | undefined>(undefined);
+  const lastSyncedCompareRef = useRef<string | null>(null);
   const [selectedSectorId, setSelectedSectorId] = useState(DEFAULT_SECTOR_ID);
   const [sectorFocusTicker, setSectorFocusTicker] = useState("NVDA");
   const [activeRunsState, setActiveRunsState] = useState<{
@@ -1614,6 +1627,28 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     setTicker(next);
     setSectorFocusTicker(next);
   }, [market]);
+
+  // Auto-open Head-to-Head Compare mode when ?compare=PEER is in the URL
+  // without relying on bare useSearchParams() (avoids static prerender issues).
+  useEffect(() => {
+    let cancelled = false;
+    const syncCompareFromUrl = () => {
+      if (cancelled) return;
+      const urlCompare = readCompareFromLocation();
+      if (urlCompare && urlCompare !== lastSyncedCompareRef.current) {
+        lastSyncedCompareRef.current = urlCompare;
+        setScope("ticker");
+        setComparePeer(urlCompare);
+        setCompareOpen(true);
+      }
+    };
+    queueMicrotask(syncCompareFromUrl);
+    window.addEventListener("popstate", syncCompareFromUrl);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("popstate", syncCompareFromUrl);
+    };
+  }, []);
 
   const markets = useQuery({
     queryKey: ["markets"],
@@ -2063,22 +2098,40 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
               </Button>
             </form>
             {scope === "ticker" ? (
-              <Button
-                type="button"
-                variant="outline"
-                aria-pressed={isFavourite}
-                title={isFavourite ? "Remove from My Favourites" : "Add to My Favourites"}
-                className="self-start rounded-full px-3 min-[560px]:self-auto"
-                onClick={() => toggleFavourite.mutate()}
-                disabled={toggleFavourite.isPending || !normalizeTicker(visibleTicker)}
-              >
-                <Star
-                  data-icon="inline-start"
-                  className={cn("size-4", isFavourite && "fill-[var(--al-gold)] text-[var(--al-gold)]")}
-                  aria-hidden
-                />
-                {isFavourite ? "Saved" : "Save"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-pressed={isFavourite}
+                  title={isFavourite ? "Remove from My Favourites" : "Add to My Favourites"}
+                  className="self-start rounded-full px-3 min-[560px]:self-auto"
+                  onClick={() => toggleFavourite.mutate()}
+                  disabled={toggleFavourite.isPending || !normalizeTicker(visibleTicker)}
+                >
+                  <Star
+                    data-icon="inline-start"
+                    className={cn("size-4", isFavourite && "fill-[var(--al-gold)] text-[var(--al-gold)]")}
+                    aria-hidden
+                  />
+                  {isFavourite ? "Saved" : "Save"}
+                </Button>
+                <Button
+                  type="button"
+                  variant={compareOpen ? "ghost" : "outline"}
+                  aria-pressed={compareOpen}
+                  title={compareOpen ? "Hide head-to-head comparison" : "Compare side by side with a peer ticker"}
+                  className={cn(
+                    "self-start rounded-full px-3 min-[560px]:self-auto",
+                    compareOpen && "al-gold-gradient border-transparent font-semibold",
+                  )}
+                  style={compareOpen ? { color: "var(--al-gold-on)" } : undefined}
+                  onClick={() => setCompareOpen((prev) => !prev)}
+                  disabled={!normalizeTicker(visibleTicker)}
+                >
+                  <Scale data-icon="inline-start" className="size-4" aria-hidden />
+                  {compareOpen ? "Comparing" : "Compare"}
+                </Button>
+              </div>
             ) : null}
           </div>
         </div>
@@ -2097,6 +2150,35 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
             ? `▶ Run board on ${normalizeTicker(visibleTicker) || "this ticker"}`
             : `▶ Run sector synthesis for ${selectedSector?.name ?? "the selected sector"}`}
       </Button>
+
+      {scope === "ticker" && compareOpen ? (
+        <TickerComparePanel
+          primaryTicker={visibleTicker}
+          primaryCards={prioritizedCards}
+          agents={agentItems}
+          initialPeerTicker={comparePeer}
+          onSwapPrimary={(nextPeer) => {
+            const nextPrimary = normalizeTicker(nextPeer);
+            if (!nextPrimary) return;
+            const prevPrimary = normalizeTicker(visibleTicker);
+            setScope("ticker");
+            setDraftTicker(nextPrimary);
+            setTicker(nextPrimary);
+            if (prevPrimary && prevPrimary !== nextPrimary) {
+              setComparePeer(prevPrimary);
+            }
+          }}
+          onSelectPrimary={(nextTicker) => {
+            const cleaned = normalizeTicker(nextTicker);
+            if (!cleaned) return;
+            setScope("ticker");
+            setDraftTicker(cleaned);
+            setTicker(cleaned);
+            setCompareOpen(false);
+          }}
+          onClose={() => setCompareOpen(false)}
+        />
+      ) : null}
 
       {isOutOfCoverage ? (
         <section

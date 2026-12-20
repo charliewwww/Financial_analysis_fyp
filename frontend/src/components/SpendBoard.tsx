@@ -11,6 +11,7 @@ import {
   Layers,
   Receipt,
   Settings2,
+  ShieldCheck,
   Sparkles,
   Wallet,
 } from "lucide-react";
@@ -111,6 +112,21 @@ function formatEfficiencyCost(cost: number): string {
   })}`;
 }
 
+function normalizeConfidencePct(value: number | null | undefined): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  const pct = value <= 1 ? value * 100 : value;
+  return Math.max(0, Math.min(100, pct));
+}
+
+function formatQualitySummary(
+  item: Pick<ModelBreakdownItem, "avgEvidencePct" | "passRatePct">,
+): string | null {
+  const parts: string[] = [];
+  if (item.avgEvidencePct != null) parts.push(`${item.avgEvidencePct}% avg evidence`);
+  if (item.passRatePct != null) parts.push(`${item.passRatePct}% pass`);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 interface ModelBreakdownItem {
   model: string;
   runs: number;
@@ -122,10 +138,21 @@ interface ModelBreakdownItem {
   hasUnpriced: boolean;
   sharePct: number;
   exactSharePct: number;
+  avgEvidencePct: number | null;
+  passRatePct: number | null;
   color: string;
 }
 
-function buildModelBreakdown(lines: SpendLine[], totalTokens: number): ModelBreakdownItem[] {
+function buildModelBreakdown(
+  lines: SpendLine[],
+  totalTokens: number,
+  cards: SignalCard[] = [],
+): ModelBreakdownItem[] {
+  const cardById = new Map<number, SignalCard>();
+  for (const card of cards) {
+    cardById.set(card.id, card);
+  }
+
   const buckets = new Map<
     string,
     {
@@ -137,6 +164,10 @@ function buildModelBreakdown(lines: SpendLine[], totalTokens: number): ModelBrea
       pricedRuns: number;
       zeroCostRuns: number;
       unpricedRuns: number;
+      confidenceSum: number;
+      confidenceCount: number;
+      validatedRuns: number;
+      passedRuns: number;
     }
   >();
 
@@ -152,6 +183,10 @@ function buildModelBreakdown(lines: SpendLine[], totalTokens: number): ModelBrea
       pricedRuns: 0,
       zeroCostRuns: 0,
       unpricedRuns: 0,
+      confidenceSum: 0,
+      confidenceCount: 0,
+      validatedRuns: 0,
+      passedRuns: 0,
     };
     bucket.runs += 1;
     bucket.promptTokens += line.promptTokens;
@@ -163,6 +198,21 @@ function buildModelBreakdown(lines: SpendLine[], totalTokens: number): ModelBrea
       bucket.pricedRuns += 1;
       bucket.costSum += line.estimatedCostUsd;
       if (line.estimatedCostUsd === 0) bucket.zeroCostRuns += 1;
+    }
+    const card = cardById.get(line.id);
+    if (card) {
+      const confPct = normalizeConfidencePct(card.confidence);
+      if (confPct != null) {
+        bucket.confidenceSum += confPct;
+        bucket.confidenceCount += 1;
+      }
+      const validation = card.validation_score?.trim().toUpperCase();
+      if (validation) {
+        bucket.validatedRuns += 1;
+        if (validation === "PASSED") {
+          bucket.passedRuns += 1;
+        }
+      }
     }
     buckets.set(key, bucket);
   }
@@ -182,6 +232,14 @@ function buildModelBreakdown(lines: SpendLine[], totalTokens: number): ModelBrea
         hasUnpriced: bucket.unpricedRuns > 0,
         sharePct: Math.round(exactSharePct),
         exactSharePct,
+        avgEvidencePct:
+          bucket.confidenceCount > 0
+            ? Math.round(bucket.confidenceSum / bucket.confidenceCount)
+            : null,
+        passRatePct:
+          bucket.validatedRuns > 0
+            ? Math.round((bucket.passedRuns / bucket.validatedRuns) * 100)
+            : null,
       };
     })
     .sort((a, b) => b.totalTokens - a.totalTokens || b.runs - a.runs);
@@ -295,8 +353,9 @@ export function SpendBoard() {
   );
 
   const breakdown = useMemo(
-    () => (summary ? buildModelBreakdown(summary.lines, summary.totalTokens) : []),
-    [summary],
+    () =>
+      summary ? buildModelBreakdown(summary.lines, summary.totalTokens, signals.data ?? []) : [],
+    [summary, signals.data],
   );
 
   const now = new Date();
@@ -322,6 +381,36 @@ export function SpendBoard() {
       : 0;
   const maxModelTokens = breakdown.reduce((max, item) => Math.max(max, item.totalTokens), 0);
   const inspectedModel = breakdown.find((item) => item.model === hoveredModel) ?? null;
+  const inspectedQuality = inspectedModel ? formatQualitySummary(inspectedModel) : null;
+
+  const costQualityCallout = useMemo(() => {
+    const localHighQuality = breakdown
+      .filter(
+        (item) =>
+          item.isZeroCost &&
+          item.model.toLowerCase().includes("ollama") &&
+          item.avgEvidencePct != null &&
+          item.avgEvidencePct >= 80,
+      )
+      .sort((a, b) => (b.avgEvidencePct ?? 0) - (a.avgEvidencePct ?? 0));
+    const cloudModels = breakdown.filter(
+      (item) => !item.isZeroCost && !item.model.toLowerCase().includes("ollama"),
+    );
+    if (localHighQuality.length === 0 || cloudModels.length === 0) return null;
+    const topLocal = localHighQuality[0];
+    const cloudWithEvidence = cloudModels.filter((item) => item.avgEvidencePct != null);
+    const cloudAvgPct =
+      cloudWithEvidence.length > 0
+        ? Math.round(
+            cloudWithEvidence.reduce((sum, item) => sum + (item.avgEvidencePct ?? 0), 0) /
+              cloudWithEvidence.length,
+          )
+        : null;
+    return {
+      localAvgPct: topLocal.avgEvidencePct as number,
+      cloudAvgPct,
+    };
+  }, [breakdown]);
 
   return (
     <div className="min-w-0 max-w-full space-y-6">
@@ -535,6 +624,11 @@ export function SpendBoard() {
                             ? "n/a"
                             : formatCostUsd(inspectedModel.estimatedCostUsd)}
                         </span>
+                        {inspectedQuality ? (
+                          <span className="font-medium text-[var(--al-on-surface)]">
+                            · {inspectedQuality}
+                          </span>
+                        ) : null}
                       </span>
                     ) : (
                       <span>
@@ -559,6 +653,7 @@ export function SpendBoard() {
                       item.estimatedCostUsd == null
                         ? "unpriced"
                         : formatCostUsd(item.estimatedCostUsd);
+                    const qualityLabel = formatQualitySummary(item);
                     return (
                       <button
                         key={item.model}
@@ -566,7 +661,7 @@ export function SpendBoard() {
                         onMouseEnter={() => setHoveredModel(item.model)}
                         onFocus={() => setHoveredModel(item.model)}
                         onBlur={() => setHoveredModel(null)}
-                        title={`${item.model}: ${item.totalTokens.toLocaleString("en-US")} tokens (${item.exactSharePct.toFixed(1)}%) — ${item.promptTokens.toLocaleString("en-US")} in / ${item.completionTokens.toLocaleString("en-US")} out · ${costLabel}`}
+                        title={`${item.model}: ${item.totalTokens.toLocaleString("en-US")} tokens (${item.exactSharePct.toFixed(1)}%) — ${item.promptTokens.toLocaleString("en-US")} in / ${item.completionTokens.toLocaleString("en-US")} out · ${costLabel}${qualityLabel ? ` · ${qualityLabel}` : ""}`}
                         aria-label={`${item.model}: ${item.exactSharePct.toFixed(1)}% token share`}
                         className="h-full cursor-pointer border-r border-white/25 transition-opacity duration-150 last:border-r-0 focus:outline-none dark:border-slate-900/40"
                         style={{
@@ -626,6 +721,41 @@ export function SpendBoard() {
                 </div>
               </div>
 
+              {costQualityCallout ? (
+                <div
+                  role="note"
+                  aria-label="Cost-vs-quality frontier callout"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+                  style={{
+                    borderColor: "color-mix(in srgb, var(--al-bullish) 38%, var(--al-outline))",
+                    backgroundColor:
+                      "color-mix(in srgb, var(--al-green-bg) 55%, var(--al-surface-elevated))",
+                  }}
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-5">
+                    <Sparkles
+                      className="size-3.5 shrink-0"
+                      style={{ color: "var(--al-green-fg)" }}
+                      aria-hidden
+                    />
+                    <span className="font-semibold text-[var(--al-on-surface)]">
+                      Local Ollama matches cloud evidence quality at $0.00 marginal cost
+                    </span>
+                    {costQualityCallout.cloudAvgPct != null ? (
+                      <span
+                        className="tabular-nums"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        ({costQualityCallout.localAvgPct}% local vs {costQualityCallout.cloudAvgPct}% cloud avg)
+                      </span>
+                    ) : null}
+                  </div>
+                  <Pill variant="green" className="shrink-0 normal-case tabular-nums">
+                    {costQualityCallout.localAvgPct}% avg evidence
+                  </Pill>
+                </div>
+              ) : null}
+
               <div className="space-y-3.5">
                 {breakdown.map((item) => {
                   const widthPct =
@@ -633,6 +763,7 @@ export function SpendBoard() {
                       ? Math.max(4, Math.round((item.totalTokens / maxModelTokens) * 100))
                       : 0;
                   const dimmed = hoveredModel != null && hoveredModel !== item.model;
+                  const qualityText = formatQualitySummary(item);
                   return (
                     <div
                       key={item.model}
@@ -681,6 +812,29 @@ export function SpendBoard() {
                           style={{ width: `${widthPct}%`, backgroundColor: item.color }}
                         />
                       </div>
+                      {qualityText ? (
+                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] tabular-nums">
+                          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[var(--al-on-surface)]">
+                            <ShieldCheck
+                              className="size-3 shrink-0"
+                              style={{
+                                color:
+                                  item.avgEvidencePct != null && item.avgEvidencePct >= 80
+                                    ? "var(--al-bullish)"
+                                    : "var(--al-gold)",
+                              }}
+                              aria-hidden
+                            />
+                            <span>{qualityText}</span>
+                          </span>
+                          <span
+                            className="font-mono"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            {formatTokens(item.promptTokens)} in · {formatTokens(item.completionTokens)} out
+                          </span>
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}
