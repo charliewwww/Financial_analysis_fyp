@@ -1,0 +1,446 @@
+/**
+ * Unit tests for Track 16A:
+ * 6-Angle Institutional Factor Matrix (`FactorAngleMatrix`)
+ *
+ * Covers:
+ * - Rendering all 6 institutional angles with grades, numeric scores, progress bars,
+ *   and 1-line quantitative reads
+ * - Header eyebrow + composite grade pill
+ * - `Ask →` Evidence Chat dispatch (`openEvidenceChat`) per angle row
+ * - Clicking an angle row scrolls smoothly to the relevant section anchor (or falls back to chat)
+ * - HKEX (.HK) formatting (HK$ stop price & HKEX filing label)
+ * - Clean null return when `cards` is empty
+ */
+
+import React from "react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  FactorAngleMatrix,
+  scoreToGrade,
+  type FactorAngleMatrixProps,
+} from "@/components/FactorAngleMatrix";
+import {
+  OPEN_EVIDENCE_CHAT_EVENT,
+  type OpenEvidenceChatDetail,
+} from "@/lib/chat-events";
+import type { AgentSummary, SignalCard } from "@/types/api";
+
+const SAMPLE_AGENTS: AgentSummary[] = [
+  {
+    id: 1,
+    name: "Supply Chain Analyst",
+    description: "Supply chain lens",
+    is_builtin: true,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 2,
+    name: "Momentum Analyst",
+    description: "Momentum lens",
+    is_builtin: true,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 3,
+    name: "Value Analyst",
+    description: "Value lens",
+    is_builtin: true,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 4,
+    name: "Risk Analyst",
+    description: "Risk lens",
+    is_builtin: true,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  },
+];
+
+function makeSampleCards(): SignalCard[] {
+  const sharedSources = [
+    {
+      id: "src-1",
+      url: "https://www.sec.gov/edgar/browse/?ticker=NVDA",
+      title: "NVDA Form 10-Q (SEC EDGAR)",
+      domain: "sec.gov",
+      source_type: "sec_filing",
+      section_path: "Part I > Item 2 — MD&A",
+      page_number: 14,
+      retrieval_method: "page_index",
+      verified: true,
+    },
+    {
+      id: "src-2",
+      url: "https://finance.yahoo.com/quote/NVDA",
+      title: "NVDA Market Flow Update",
+      domain: "finance.yahoo.com",
+      source_type: "web_news",
+      retrieval_method: "hybrid_rrf",
+      verified: true,
+    },
+    {
+      id: "src-3",
+      url: "https://fred.stlouisfed.org/series/DGS10",
+      title: "FRED 10Y Treasury Yield",
+      domain: "fred.stlouisfed.org",
+      source_type: "fred_macro",
+      retrieval_method: "live_snapshot",
+      verified: true,
+    },
+    {
+      id: "src-4",
+      url: "https://www.reuters.com/technology/nvda-cowos",
+      title: "TSMC expands CoWoS-L packaging",
+      domain: "reuters.com",
+      source_type: "web_news",
+      retrieval_method: "hybrid_rrf",
+      verified: true,
+    },
+  ];
+  const priceSnapshot = [
+    {
+      ticker: "NVDA",
+      price: 196.4,
+      pe_ratio: 31.4,
+      market_cap: 4.82e12,
+      currency: "USD",
+    },
+  ];
+  const techSnapshot = [
+    {
+      ticker: "NVDA",
+      current_price: 196.4,
+      sma_20: 194.83,
+      sma_50: 192.1,
+      support_level: 186.34,
+      resistance_level: 207.2,
+      rsi_14: 54.2,
+    },
+  ];
+
+  return [
+    {
+      id: 101,
+      ticker: "NVDA",
+      run_id: "r1",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      one_line: "TSMC CoWoS-L allocation checks confirm durable GPU demand.",
+      key_catalyst: "Hyperscaler capex revisions up 14% YoY.",
+      key_risk: "Break below 50-day SMA ($192.10).",
+      confidence: 0.93,
+      signal_type: "FUNDAMENTAL_SHIFT",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [
+        { ticker: "TSM", direction: "▲", reason: "Wafer packaging demand" },
+        { ticker: "AVGO", direction: "▲", reason: "Networking attach" },
+      ],
+      sources: sharedSources,
+      numerical_claims: [
+        { claim: "Spot $196.40 vs 50d SMA $192.10", verified: true, source: "Yahoo Finance" },
+      ],
+      sector_context: null,
+      price_snapshot: priceSnapshot,
+      technical_snapshot: techSnapshot,
+      created_at: "2026-06-15T10:00:00Z",
+      status: "active",
+    },
+    {
+      id: 102,
+      ticker: "NVDA",
+      run_id: "r2",
+      agent_id: 2,
+      signal: "BULLISH",
+      conviction: 4,
+      one_line: "Constructive breakout above 20d/50d moving averages.",
+      key_catalyst: "Institutional accumulation on pullbacks.",
+      key_risk: "Close below $190.00 invalidates breakout.",
+      confidence: 0.91,
+      signal_type: "MOMENTUM",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: sharedSources,
+      numerical_claims: [
+        { claim: "RSI(14) at 54.2", verified: true, source: "Technical Snapshot" },
+      ],
+      sector_context: null,
+      price_snapshot: priceSnapshot,
+      technical_snapshot: techSnapshot,
+      created_at: "2026-06-15T10:00:00Z",
+      status: "active",
+    },
+    {
+      id: 103,
+      ticker: "NVDA",
+      run_id: "r3",
+      agent_id: 3,
+      signal: "NEUTRAL",
+      conviction: 3,
+      one_line: "31.4x trailing P/E prices in robust delivery.",
+      key_catalyst: "Gross margins above 70%.",
+      key_risk: "Gross margin compression below 68%.",
+      confidence: 0.92,
+      signal_type: "VALUATION",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: sharedSources,
+      numerical_claims: [
+        { claim: "Trailing P/E 31.4x", verified: true, source: "SEC 10-Q" },
+      ],
+      sector_context: null,
+      price_snapshot: priceSnapshot,
+      technical_snapshot: techSnapshot,
+      created_at: "2026-06-15T10:00:00Z",
+      status: "active",
+    },
+    {
+      id: 104,
+      ticker: "NVDA",
+      run_id: "r4",
+      agent_id: 4,
+      signal: "BEARISH",
+      conviction: 3,
+      one_line: "Export controls and top-4 cloud concentration cap asymmetry.",
+      key_catalyst: "Elevated 10Y yields pressure multiples.",
+      key_risk: "Clarity on next-gen export licensing rules removes overhang.",
+      confidence: 0.9,
+      signal_type: "RISK",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: sharedSources,
+      numerical_claims: [
+        { claim: "Gross margins >70%", verified: true, source: "SEC 10-Q" },
+      ],
+      sector_context: null,
+      price_snapshot: priceSnapshot,
+      technical_snapshot: techSnapshot,
+      created_at: "2026-06-15T10:00:00Z",
+      status: "active",
+    },
+  ];
+}
+
+function renderMatrix(overrides: Partial<FactorAngleMatrixProps> = {}) {
+  const props: FactorAngleMatrixProps = {
+    ticker: "NVDA",
+    cards: makeSampleCards(),
+    agents: SAMPLE_AGENTS,
+    priceLevels: {
+      currency: "USD",
+      spotPrice: 196.4,
+      sma20: 194.83,
+      sma50: 192.1,
+      supportPrice: 186.34,
+      resistancePrice: 207.2,
+      invalidationPrice: 190.0,
+      week52Low: null,
+      week52High: null,
+    },
+    priceRow: { ticker: "NVDA", price: 196.4, pe_ratio: 31.4, currency: "USD" },
+    technicalRow: {
+      ticker: "NVDA",
+      current_price: 196.4,
+      sma_20: 194.83,
+      sma_50: 192.1,
+      support_level: 186.34,
+      resistance_level: 207.2,
+      rsi_14: 54.2,
+    },
+    currencyPrefix: "$",
+    ...overrides,
+  };
+  return render(<FactorAngleMatrix {...props} />);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("FactorAngleMatrix", () => {
+  it("returns null cleanly when there are no live cards", () => {
+    const { container } = renderMatrix({ cards: [] });
+    expect(container.firstChild).toBeNull();
+    expect(screen.queryByTestId("factor-angle-matrix")).not.toBeInTheDocument();
+  });
+
+  it("renders all 6 institutional angles with grades, scores, progress bars, quantitative reads, and composite grade", () => {
+    renderMatrix();
+
+    const section = screen.getByTestId("factor-angle-matrix");
+    expect(section).toBeInTheDocument();
+    expect(
+      screen.getByText(/MULTI-ANGLE SCORECARD · 6-Axis Institutional Check/i),
+    ).toBeInTheDocument();
+
+    // Composite grade pill displays valid letter grade + /100 score
+    const composite = screen.getByTestId("factor-composite-grade");
+    expect(composite.textContent).toMatch(/Composite (A-|A|B\+|B|C\+|C|D) · \d+\/100/);
+
+    // Verify all 6 rows exist with grades, numeric scores, progress bars, and quantitative reads
+    const expectedIds = [
+      "supply-chain",
+      "technical-momentum",
+      "valuation-margin",
+      "risk-invalidation",
+      "filing-citations",
+      "evidence-audit",
+    ] as const;
+
+    const progressBars = within(section).getAllByRole("progressbar");
+    expect(progressBars).toHaveLength(6);
+
+    for (const id of expectedIds) {
+      const row = screen.getByTestId(`factor-row-${id}`);
+      expect(row).toBeInTheDocument();
+      const score = Number(row.getAttribute("data-score"));
+      expect(score).toBeGreaterThanOrEqual(15);
+      expect(score).toBeLessThanOrEqual(98);
+      expect(row.getAttribute("data-grade")).toBe(scoreToGrade(score));
+    }
+
+    // Specific quantitative reads grounded in our fixtures
+    expect(screen.getByTestId("factor-row-supply-chain")).toHaveTextContent(
+      /BULLISH 5\/5 · 2 ripples \(▲ TSM, ▲ AVGO\)/,
+    );
+    expect(screen.getByTestId("factor-row-technical-momentum")).toHaveTextContent(
+      /BULLISH 4\/5 · \+0\.8% vs 20d · \+2\.2% vs 50d SMA · RSI 54\.2 \(Calm\)/,
+    );
+    expect(screen.getByTestId("factor-row-valuation-margin")).toHaveTextContent(
+      /NEUTRAL 3\/5 · 31\.4x trailing P\/E \(3\.2% E\/P yield\)/,
+    );
+    expect(screen.getByTestId("factor-row-risk-invalidation")).toHaveTextContent(
+      /BEARISH 3\/5 · Stop -5\.1% \(\$186\.34\) · 1\.1:1 R:R/,
+    );
+    expect(screen.getByTestId("factor-row-filing-citations")).toHaveTextContent(
+      /4 verified sources \(4 domains\) · 1 SEC PageIndex citation/,
+    );
+    expect(screen.getByTestId("factor-row-evidence-audit")).toHaveTextContent(
+      /92% avg evidence · 4\/4 desks passed · 4\/4 claims verified/,
+    );
+  });
+
+  it("dispatches openEvidenceChat when clicking Ask -> on any angle row", () => {
+    renderMatrix();
+
+    const dispatched: OpenEvidenceChatDetail[] = [];
+    const listener = (evt: Event) => {
+      dispatched.push((evt as CustomEvent<OpenEvidenceChatDetail>).detail);
+    };
+    window.addEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+
+    const supplyAskBtn = screen.getByRole("button", {
+      name: /Ask Evidence Chat about Supply Chain & Moat for NVDA/i,
+    });
+    const riskAskBtn = screen.getByRole("button", {
+      name: /Ask Evidence Chat about Risk & Invalidation for NVDA/i,
+    });
+
+    fireEvent.click(supplyAskBtn);
+    fireEvent.click(riskAskBtn);
+
+    window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, listener);
+
+    expect(dispatched).toEqual([
+      { ticker: "NVDA", cardId: 101 },
+      { ticker: "NVDA", cardId: 104 },
+    ]);
+  });
+
+  it("scrolls smoothly to matching section anchor when clicking an angle row label", () => {
+    const scrollSpy = vi.fn();
+    const targetEl = document.createElement("div");
+    targetEl.id = "trade-discipline-planner";
+    targetEl.scrollIntoView = scrollSpy;
+    document.body.appendChild(targetEl);
+
+    try {
+      renderMatrix();
+      const riskRow = screen.getByTestId("factor-row-risk-invalidation");
+      fireEvent.click(within(riskRow).getByRole("button", { name: "Risk & Invalidation" }));
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+    } finally {
+      document.body.removeChild(targetEl);
+    }
+  });
+
+  it("formats HKEX (.HK) stop levels in HK$ and labels HKEX PageIndex citations", () => {
+    const hkCards = makeSampleCards().map((c) => ({
+      ...c,
+      ticker: "0700.HK",
+      sources: [
+        {
+          id: "src-hk",
+          url: "https://www1.hkexnews.hk/search/titlesearch.xhtml?stock=0700",
+          title: "0700.HK Interim Results Filing (HKEX)",
+          domain: "hkexnews.hk",
+          source_type: "sec_filing",
+          section_path: "MD&A",
+          page_number: 8,
+          retrieval_method: "page_index",
+          verified: true,
+        },
+      ],
+      price_snapshot: [{ ticker: "0700.HK", price: 388.4, pe_ratio: 17.6, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          current_price: 388.4,
+          sma_20: 385.29,
+          sma_50: 374.2,
+          support_level: 362.97,
+          resistance_level: 409.76,
+          rsi_14: 56.8,
+        },
+      ],
+    }));
+
+    renderMatrix({
+      ticker: "0700.HK",
+      cards: hkCards,
+      currencyPrefix: "HK$",
+      priceLevels: {
+        currency: "HKD",
+        spotPrice: 388.4,
+        sma20: 385.29,
+        sma50: 374.2,
+        supportPrice: 362.97,
+        resistancePrice: 409.76,
+        invalidationPrice: 372.0,
+        week52Low: null,
+        week52High: null,
+      },
+      priceRow: { ticker: "0700.HK", price: 388.4, pe_ratio: 17.6, currency: "HKD" },
+      technicalRow: {
+        ticker: "0700.HK",
+        current_price: 388.4,
+        sma_20: 385.29,
+        sma_50: 374.2,
+        support_level: 362.97,
+        resistance_level: 409.76,
+        rsi_14: 56.8,
+      },
+    });
+
+    expect(screen.getByTestId("factor-row-risk-invalidation")).toHaveTextContent(
+      /HK\$362\.97/,
+    );
+    expect(screen.getByTestId("factor-row-filing-citations")).toHaveTextContent(
+      /1 HKEX PageIndex citation/,
+    );
+  });
+});

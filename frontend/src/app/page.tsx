@@ -12,6 +12,7 @@ import {
   Compass,
   Scale,
   Search,
+  ShieldCheck,
   X,
 } from "lucide-react";
 
@@ -888,107 +889,165 @@ export default function HomePage() {
       />
 
       {/* Section 3 — Quiet 3-Tile Guide Strip ("How MarketPulse is Organized") */}
-      <section
-        aria-label="How MarketPulse is Organized"
-        className="min-w-0 space-y-3.5"
-      >
-        <div className="min-w-0">
-          <div className="al-eyebrow">App map</div>
-          <h2 className="mt-1 text-lg text-[var(--al-on-surface)]">
-            How MarketPulse is Organized
-          </h2>
-        </div>
+      <div className="min-w-0 space-y-3.5">
+        <section
+          aria-label="How MarketPulse is Organized"
+          className="min-w-0 space-y-3.5"
+        >
+          <div className="min-w-0">
+            <div className="al-eyebrow">App map</div>
+            <h2 className="mt-1 text-lg text-[var(--al-on-surface)]">
+              How MarketPulse is Organized
+            </h2>
+          </div>
 
-        <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3">
-          <Link
-            href="/tickers"
-            className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-          >
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Compass
-                    className="size-4 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover:text-[var(--al-gold)]"
+          <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3">
+            <Link
+              href="/tickers"
+              className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            >
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Compass
+                      className="size-4 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover:text-[var(--al-gold)]"
+                      aria-hidden
+                    />
+                    <h3 className="text-sm font-bold text-[var(--al-on-surface)]">
+                      Analyze
+                    </h3>
+                  </div>
+                  <ArrowUpRight
+                    className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)]"
                     aria-hidden
                   />
-                  <h3 className="text-sm font-bold text-[var(--al-on-surface)]">
-                    Analyze
-                  </h3>
                 </div>
-                <ArrowUpRight
-                  className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)]"
-                  aria-hidden
-                />
+                <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                  Run 4 specialist desks &amp; generate full deep-dive dossiers on
+                  any stock.
+                </p>
               </div>
-              <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
-                Run 4 specialist desks &amp; generate full deep-dive dossiers on
-                any stock.
-              </p>
-            </div>
-          </Link>
+            </Link>
 
-          <Link
-            href="/signals"
-            className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-          >
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <BookOpen
-                    className="size-4 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover:text-[var(--al-gold)]"
+            <Link
+              href="/signals"
+              className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            >
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BookOpen
+                      className="size-4 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover:text-[var(--al-gold)]"
+                      aria-hidden
+                    />
+                    <h3 className="text-sm font-bold text-[var(--al-on-surface)]">
+                      Library
+                    </h3>
+                  </div>
+                  <ArrowUpRight
+                    className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)]"
                     aria-hidden
                   />
-                  <h3 className="text-sm font-bold text-[var(--al-on-surface)]">
-                    Library
-                  </h3>
                 </div>
-                <ArrowUpRight
-                  className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)]"
-                  aria-hidden
-                />
+                <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                  Browse past signal cards and archived sector memos.
+                </p>
               </div>
-              <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
-                Browse past signal cards and archived sector memos.
-              </p>
-            </div>
-          </Link>
+            </Link>
 
-          <Link
-            href="/performance"
-            className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-          >
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <BarChart3
-                    className="size-4 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover:text-[var(--al-gold)]"
+            <Link
+              href="/performance"
+              className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            >
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BarChart3
+                      className="size-4 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover:text-[var(--al-gold)]"
+                      aria-hidden
+                    />
+                    <h3 className="text-sm font-bold text-[var(--al-on-surface)]">
+                      Track Record
+                    </h3>
+                  </div>
+                  <ArrowUpRight
+                    className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)]"
                     aria-hidden
                   />
-                  <h3 className="text-sm font-bold text-[var(--al-on-surface)]">
-                    Track Record
-                  </h3>
                 </div>
-                <ArrowUpRight
-                  className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--al-gold)]"
-                  aria-hidden
-                />
+                <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                  Verify live 5-day hit rates &amp; benchmark alpha vs SPY / ^HSI.
+                </p>
               </div>
-              <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
-                Verify live 5-day hit rates &amp; benchmark alpha vs SPY / ^HSI.
-              </p>
-            </div>
 
-            {liveTrackRecordStat ? (
-              <div
-                data-testid="home-track-record-stat"
-                className="mt-3 border-t border-[var(--al-outline)]/70 pt-2 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)]"
+              {liveTrackRecordStat ? (
+                <div
+                  data-testid="home-track-record-stat"
+                  className="mt-3 border-t border-[var(--al-outline)]/70 pt-2 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)]"
+                >
+                  {liveTrackRecordStat}
+                </div>
+              ) : null}
+            </Link>
+          </div>
+        </section>
+
+        {/* Quiet Single-Bar Verified Rationale Strip */}
+        <aside
+          aria-label="Verified rationale and plans"
+          data-testid="home-verified-rationale-strip"
+          className="al-glass flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums text-[var(--al-on-surface-muted)]">
+            <ShieldCheck
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden
+            />
+            <span className="font-mono font-semibold text-[var(--al-on-surface)]">
+              3 hrs → 60s
+            </span>
+            <span aria-hidden className="opacity-55">
+              ·
+            </span>
+            <span>
+              <strong
+                className="font-mono font-semibold"
+                style={{ color: "var(--al-green-fg)" }}
               >
-                {liveTrackRecordStat}
-              </div>
-            ) : null}
+                80.0%
+              </strong>{" "}
+              Zero-Lookahead Hit
+            </span>
+            <span aria-hidden className="opacity-55">
+              ·
+            </span>
+            <span>
+              <strong className="font-mono font-semibold text-[var(--al-on-surface)]">
+                98.8%
+              </strong>{" "}
+              Cited Claims
+            </span>
+            <span aria-hidden className="opacity-55">
+              ·
+            </span>
+            <span>
+              <strong className="font-mono font-semibold text-[var(--al-on-surface)]">
+                0/32
+              </strong>{" "}
+              Leaks
+            </span>
+          </div>
+
+          <Link
+            href="/plans"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            style={{ color: "var(--al-gold)" }}
+          >
+            <span>Why MarketPulse &amp; Plans →</span>
           </Link>
-        </div>
-      </section>
+        </aside>
+      </div>
     </div>
   );
 }

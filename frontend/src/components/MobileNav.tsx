@@ -108,7 +108,7 @@ export function MobileNav() {
                 })}
               </div>
 
-              {/* Clearly Separated Workspace Tools Section */}
+              {/* Clearly Separated Workspace Tools Section (includes Plans & Proof at bottom) */}
               <div
                 className="mt-3 border-t pt-3"
                 style={{ borderColor: "var(--al-outline)" }}
@@ -118,28 +118,38 @@ export function MobileNav() {
                   {TOOLS_NAV_LINKS.map((item) => {
                     const active = isToolItemActive(pathname, item.href);
                     const Icon = item.icon;
+                    const isPlans = item.group === "plans";
                     return (
-                      <Link
+                      <div
                         key={item.href}
-                        href={item.href}
-                        aria-current={active ? "page" : undefined}
-                        onClick={() => setOpenedPath(null)}
-                        className={
-                          active
-                            ? "flex items-start gap-3 rounded-xl border border-border bg-muted/80 px-3 py-2 text-foreground shadow-2xs"
-                            : "flex items-start gap-3 rounded-xl border border-transparent px-3 py-2 text-muted-foreground transition-all hover:border-border/60 hover:bg-muted/40 hover:text-foreground"
-                        }
+                        className={isPlans ? "mt-2 border-t pt-2" : undefined}
+                        style={isPlans ? { borderColor: "var(--al-outline)" } : undefined}
                       >
-                        <Icon
-                          className="mt-0.5 size-4 shrink-0"
-                          style={active ? { color: "var(--al-gold)" } : undefined}
-                          aria-hidden
-                        />
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold">{item.label}</div>
-                          <div className="text-xs leading-4 text-muted-foreground">{item.description}</div>
-                        </div>
-                      </Link>
+                        <Link
+                          href={item.href}
+                          aria-current={active ? "page" : undefined}
+                          onClick={() => setOpenedPath(null)}
+                          className={
+                            active
+                              ? "flex items-start gap-3 rounded-xl border border-border bg-muted/80 px-3 py-2 text-foreground shadow-2xs"
+                              : "flex items-start gap-3 rounded-xl border border-transparent px-3 py-2 text-muted-foreground transition-all hover:border-border/60 hover:bg-muted/40 hover:text-foreground"
+                          }
+                        >
+                          <Icon
+                            className="mt-0.5 size-4 shrink-0"
+                            style={
+                              active || isPlans
+                                ? { color: "var(--al-gold)" }
+                                : undefined
+                            }
+                            aria-hidden
+                          />
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold">{item.label}</div>
+                            <div className="text-xs leading-4 text-muted-foreground">{item.description}</div>
+                          </div>
+                        </Link>
+                      </div>
                     );
                   })}
                 </div>

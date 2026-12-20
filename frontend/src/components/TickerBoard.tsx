@@ -71,6 +71,7 @@ import {
 import { useMarket, marketForTicker } from "@/lib/market-context";
 import { hasHorizonCall, HorizonBadges, HorizonCard } from "@/components/HorizonCalls";
 import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
+import { FactorAngleMatrix } from "@/components/FactorAngleMatrix";
 import { FullResearchDossierPanel } from "@/components/FullResearchDossierPanel";
 import { TickerComparePanel } from "@/components/TickerComparePanel";
 import { TradeDisciplinePlanner } from "@/components/TradeDisciplinePlanner";
@@ -607,24 +608,60 @@ function ChangePct({ value }: { value: unknown }) {
   );
 }
 
+function snapshotRowCompleteness(row: Record<string, unknown>): number {
+  let score = 0;
+  for (const key of [
+    "price",
+    "current_price",
+    "pe_ratio",
+    "market_cap",
+    "change_1w_pct",
+    "sma_20",
+    "sma20",
+    "sma_50",
+    "sma50",
+    "support_level",
+    "support",
+    "resistance_level",
+    "resistance",
+    "rsi_14",
+    "rsi",
+    "rsi14",
+  ]) {
+    if (asNumber(row[key]) != null) score += 1;
+  }
+  return score;
+}
+
 function snapshotRowForTicker(
   cards: SignalCard[],
   pick: (card: SignalCard) => Array<Record<string, unknown>> | undefined,
   ticker: string
 ): Record<string, unknown> | null {
   const target = normalizeTicker(ticker);
+  let bestExact: Record<string, unknown> | null = null;
+  let bestExactScore = -1;
+  let bestFallback: Record<string, unknown> | null = null;
+  let bestFallbackScore = -1;
+
   for (const card of cards) {
     const rows = pick(card) ?? [];
-    const match = rows.find(
-      (row) => normalizeTicker(asText(row.ticker) || asText(row.symbol)) === target
-    );
-    if (match) return match;
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      const rowTicker = normalizeTicker(asText(row.ticker) || asText(row.symbol));
+      const score = snapshotRowCompleteness(row);
+      if (rowTicker === target) {
+        if (score > bestExactScore) {
+          bestExact = row;
+          bestExactScore = score;
+        }
+      } else if (score > bestFallbackScore) {
+        bestFallback = row;
+        bestFallbackScore = score;
+      }
+    }
   }
-  for (const card of cards) {
-    const rows = pick(card) ?? [];
-    if (rows.length) return rows[0];
-  }
-  return null;
+  return bestExact ?? bestFallback;
 }
 
 function aggregateNews(cards: SignalCard[]): SignalSource[] {
@@ -1334,7 +1371,9 @@ function DecisionHero({
                 </Pill>
               </div>
               <p className="mt-2 max-w-xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-                {decisionStatus}. {trust.reasons[0]}
+                {trust.reasons[0]
+                  ? `${decisionStatus.trim()}. ${trust.reasons[0]}`
+                  : `${decisionStatus.trim()}.`}
               </p>
             </div>
             <SignalCompassGauge
@@ -2471,6 +2510,15 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       index === 0 && card.id === leadDetail.data?.id ? leadDetail.data : card
     );
   }, [leadDetail.data, prioritizedCards]);
+  const plannerPriceRow = useMemo(
+    () =>
+      snapshotRowForTicker(
+        enrichedCards,
+        (card) => card.price_snapshot,
+        visibleTicker
+      ),
+    [enrichedCards, visibleTicker]
+  );
   const plannerTechnicalRow = useMemo(
     () =>
       snapshotRowForTicker(
@@ -3101,10 +3149,30 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
 
             {/* Spatial Price-Level Geometry directly beneath DecisionHero */}
             {!boardLoading && hasPriceLevels ? (
-              <PriceLevelRuler
+              <div id="price-level-ruler" className="scroll-mt-24">
+                <PriceLevelRuler
+                  ticker={visibleTicker}
+                  signal={trust.posture}
+                  {...priceLevels}
+                />
+              </div>
+            ) : null}
+
+            {/* 6-Angle Institutional Factor Matrix */}
+            {!boardLoading && liveCards.length > 0 ? (
+              <FactorAngleMatrix
                 ticker={visibleTicker}
-                signal={trust.posture}
-                {...priceLevels}
+                cards={enrichedCards}
+                agents={agentItems}
+                priceLevels={priceLevels}
+                priceRow={plannerPriceRow}
+                technicalRow={plannerTechnicalRow}
+                currencyPrefix={
+                  priceLevels.currency === "HKD" ||
+                  visibleTicker.toUpperCase().endsWith(".HK")
+                    ? "HK$"
+                    : "$"
+                }
               />
             ) : null}
 
@@ -3140,10 +3208,12 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
 
             {/* Stage 2 — On-demand Full Research Dossier & Audit Proof Ledger */}
             {!boardLoading ? (
-              <FullResearchDossierPanel
-                ticker={visibleTicker}
-                hasStage1Cards={liveCards.length > 0}
-              />
+              <div id="research-dossier-panel" className="scroll-mt-24">
+                <FullResearchDossierPanel
+                  ticker={visibleTicker}
+                  hasStage1Cards={liveCards.length > 0}
+                />
+              </div>
             ) : null}
 
             {liveCards.length > 0 ? (
@@ -3231,7 +3301,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       {scope === "ticker" && !boardLoading ? (
         <>
           {/* 4 — Trust checklist (full width) */}
-          <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
+          <div id="trust-checklist" className={cn("scroll-mt-24", liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
             <TrustChecklist checks={trust.checks} />
           </div>
 

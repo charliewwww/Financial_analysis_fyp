@@ -102,11 +102,14 @@ _INVALIDATION_PRICE_RE = re.compile(
 # ── Small value & formatting helpers ──────────────────────────────
 
 def _normalize_prose_punctuation(text: str) -> str:
-    """Collapse accidental double periods ('..') while preserving ellipses ('...')."""
+    """Collapse accidental double/runaway periods ('..', '....', '….') cleanly."""
     if not text:
         return ""
-    cleaned = re.sub(r"(?<!\.)\.\.(?!\.)", ".", text)
+    cleaned = re.sub(r"…\.+", "…", text)
+    cleaned = re.sub(r"\.{3,}", "…", cleaned)
+    cleaned = re.sub(r"\.{2}", ".", cleaned)
     cleaned = re.sub(r"\.\s+\.", ".", cleaned)
+    cleaned = re.sub(r"…\s+\.", "…", cleaned)
     return cleaned
 
 
@@ -129,7 +132,7 @@ def _ensure_sentence(value: Any) -> str:
     cleaned = _clean_text(value)
     if not cleaned:
         return ""
-    if cleaned[-1] in ".!?":
+    if cleaned[-1] in ".!?…":
         return cleaned
     return f"{cleaned}."
 
@@ -259,26 +262,153 @@ def _source_bucket(src: SignalSourceSchema) -> str:
     return "market_news"
 
 
+def _card_snapshot_row(
+    card: SignalCardSchema,
+    attr: Literal["price_snapshot", "technical_snapshot"],
+    ticker: str,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Return (row, exact_ticker_match) for a single card's snapshot list."""
+    target = ticker.strip().upper()
+    rows = getattr(card, attr, None) or []
+    untagged: dict[str, Any] | None = None
+    first_any: dict[str, Any] | None = None
+    for row in rows:
+        if not isinstance(row, dict) or not row:
+            continue
+        row_ticker = str(row.get("ticker") or row.get("symbol") or "").strip().upper()
+        if row_ticker == target:
+            return row, True
+        if untagged is None and not row_ticker:
+            untagged = row
+        if first_any is None:
+            first_any = row
+    if untagged is not None:
+        return untagged, False
+    if first_any is not None:
+        return first_any, False
+    return None, False
+
+
+def _snapshot_spot(
+    price_row: dict[str, Any] | None,
+    tech_row: dict[str, Any] | None,
+) -> float | None:
+    for row, key in (
+        (price_row, "price"),
+        (price_row, "current_price"),
+        (tech_row, "current_price"),
+        (tech_row, "price"),
+    ):
+        val = _as_float((row or {}).get(key))
+        if val is not None and val > 0:
+            return val
+    return None
+
+
+def _snapshot_completeness_score(
+    price_row: dict[str, Any] | None,
+    tech_row: dict[str, Any] | None,
+) -> int:
+    """Score combined price + technical snapshot completeness across the 8 core fields."""
+    p = price_row or {}
+    t = tech_row or {}
+    score = 0
+    if _snapshot_spot(price_row, tech_row) is not None:
+        score += 1
+    pe = _as_float(p.get("pe_ratio"))
+    if pe is not None and pe > 0:
+        score += 1
+    mcap = _as_float(p.get("market_cap"))
+    if mcap is not None and mcap > 0:
+        score += 1
+    for keys in (
+        ("sma_20", "sma20"),
+        ("sma_50", "sma50"),
+        ("support_level", "support"),
+        ("resistance_level", "resistance"),
+    ):
+        if any((_as_float(t.get(k)) or 0.0) > 0.0 for k in keys):
+            score += 1
+    rsi = _as_float(t.get("rsi_14"))
+    if rsi is None:
+        rsi = _as_float(t.get("rsi"))
+    if rsi is None:
+        rsi = _as_float(t.get("rsi14"))
+    if rsi is not None and 0.0 <= rsi <= 100.0:
+        score += 1
+    return score
+
+
+def _extract_coherent_snapshots(
+    cards: list[SignalCardSchema],
+    ticker: str,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """
+    Pick the richest complete coherent (price_row, tech_row) pair across Stage-1 cards.
+
+    Scores each card on combined price + technical completeness (price/current_price,
+    pe_ratio, market_cap, sma_20, sma_50, support_level, resistance_level, rsi_14) so
+    Spot, SMAs, Support, Resistance, and P/E always originate from one coherent market
+    snapshot, then fills any remaining missing keys from the next-richest coherent card(s).
+    """
+    candidates: list[
+        tuple[tuple[int, int, int, int, int, int], dict[str, Any] | None, dict[str, Any] | None]
+    ] = []
+    for idx, card in enumerate(cards):
+        p_row, p_exact = _card_snapshot_row(card, "price_snapshot", ticker)
+        t_row, t_exact = _card_snapshot_row(card, "technical_snapshot", ticker)
+        if p_row is None and t_row is None:
+            continue
+        completeness = _snapshot_completeness_score(p_row, t_row)
+        any_exact = int(p_exact or t_exact)
+        exact_matches = int(p_exact) + int(t_exact)
+        has_both = int(p_row is not None and t_row is not None)
+        non_empty_fields = (
+            sum(1 for v in (p_row or {}).values() if v is not None and v != "")
+            + sum(1 for v in (t_row or {}).values() if v is not None and v != "")
+        )
+        rank = (any_exact, completeness, has_both, exact_matches, non_empty_fields, -idx)
+        candidates.append((rank, p_row, t_row))
+
+    if not candidates:
+        return None, None
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    _, best_price, best_tech = candidates[0]
+
+    merged_price: dict[str, Any] = dict(best_price) if best_price else {}
+    merged_tech: dict[str, Any] = dict(best_tech) if best_tech else {}
+    anchor_spot = _snapshot_spot(merged_price or None, merged_tech or None)
+
+    for _, donor_price, donor_tech in candidates[1:]:
+        donor_spot = _snapshot_spot(donor_price, donor_tech)
+        if (
+            anchor_spot is not None
+            and donor_spot is not None
+            and abs(donor_spot - anchor_spot) / anchor_spot > 0.15
+        ):
+            continue
+        if donor_price:
+            for k, v in donor_price.items():
+                if v is not None and v != "" and (k not in merged_price or merged_price[k] is None or merged_price[k] == ""):
+                    merged_price[k] = v
+        if donor_tech:
+            for k, v in donor_tech.items():
+                if v is not None and v != "" and (k not in merged_tech or merged_tech[k] is None or merged_tech[k] == ""):
+                    merged_tech[k] = v
+        if anchor_spot is None:
+            anchor_spot = _snapshot_spot(merged_price or None, merged_tech or None)
+
+    return (merged_price or None), (merged_tech or None)
+
+
 def _extract_snapshot_row(
     cards: list[SignalCardSchema],
     attr: Literal["price_snapshot", "technical_snapshot"],
     ticker: str,
 ) -> dict[str, Any] | None:
-    target = ticker.upper()
-    for card in cards:
-        rows = getattr(card, attr, None) or []
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            row_ticker = str(row.get("ticker") or row.get("symbol") or "").strip().upper()
-            if row_ticker == target:
-                return row
-    for card in cards:
-        rows = getattr(card, attr, None) or []
-        for row in rows:
-            if isinstance(row, dict) and row:
-                return row
-    return None
+    price_row, tech_row = _extract_coherent_snapshots(cards, ticker)
+    return price_row if attr == "price_snapshot" else tech_row
 
 
 def _extract_invalidation_level(
@@ -806,12 +936,24 @@ def _build_raw_data_locker(
     cards: list[SignalCardSchema],
     agent_names: dict[int, str],
     sources: list[SignalSourceSchema],
+    *,
+    primary_price_row: dict[str, Any] | None = None,
+    primary_tech_row: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Package the exact Stage-1 inputs into the auditable Raw Data Locker."""
     prices: list[dict[str, Any]] = []
     seen_prices: set[str] = set()
     technicals: list[dict[str, Any]] = []
     seen_tech: set[str] = set()
+
+    if isinstance(primary_price_row, dict) and primary_price_row:
+        key = json.dumps(primary_price_row, sort_keys=True, default=str)
+        seen_prices.add(key)
+        prices.append(primary_price_row)
+    if isinstance(primary_tech_row, dict) and primary_tech_row:
+        key = json.dumps(primary_tech_row, sort_keys=True, default=str)
+        seen_tech.add(key)
+        technicals.append(primary_tech_row)
 
     for card in cards:
         for row in card.price_snapshot or []:
@@ -2527,8 +2669,7 @@ async def generate_ticker_dossier(
     convictions = [float(c.conviction) for c in rich_cards if c.conviction is not None]
     avg_conviction = round(sum(convictions) / len(convictions), 2) if convictions else 3.0
 
-    price_row = _extract_snapshot_row(rich_cards, "price_snapshot", symbol)
-    tech_row = _extract_snapshot_row(rich_cards, "technical_snapshot", symbol)
+    price_row, tech_row = _extract_coherent_snapshots(rich_cards, symbol)
 
     sources, cite_indices = _build_unified_sources(rich_cards)
     audit_claims = _build_audit_claims(symbol, rich_cards, price_row, tech_row)
@@ -2536,7 +2677,13 @@ async def generate_ticker_dossier(
     scenarios = _build_scenarios(
         symbol, consensus_signal, cards_by_role, rich_cards, verdict, price_row, tech_row
     )
-    raw_data_locker = _build_raw_data_locker(rich_cards, agent_names, sources)
+    raw_data_locker = _build_raw_data_locker(
+        rich_cards,
+        agent_names,
+        sources,
+        primary_price_row=price_row,
+        primary_tech_row=tech_row,
+    )
 
     executive_summary, sections = _build_deterministic_sections(
         ticker=symbol,

@@ -665,3 +665,186 @@ def test_dossier_section_schema_backward_compatible_with_legacy_rows() -> None:
     assert legacy.tables == []
     assert legacy.bullets == []
     assert legacy.columns == []
+
+
+@pytest.mark.asyncio
+async def test_dossier_coherent_snapshot_selection_and_no_runaway_ellipses(
+    db: AsyncConnection,
+) -> None:
+    """
+    Cycle 16A regression test:
+      (a) When a newer specialist card carries only a partial price snapshot ($141.22 with
+          sma_20=None, sma_50=None) while sibling cards carry a complete paired price+technical
+          snapshot ($196.40, pe_ratio=31.4, sma_20=194.83, sma_50=192.10, support=186.34,
+          resistance=207.20, rsi_14=54.2), Stage-2 selects the richest complete coherent pair
+          so Spot, P/E, SMAs, Support, Resistance, and Raw Data Locker[0] match TickerBoard 1:1.
+      (b) Trailing ellipses ('...', '....') and concise-truncated clauses NEVER produce '....'
+          (4+ dots), '..', or '….' anywhere in the generated dossier.
+    """
+    from app.main import app
+    from app.schemas.analysis import SignalCardSchema
+    from app.services.dossier_service import (
+        _ensure_sentence,
+        _extract_coherent_snapshots,
+        _normalize_prose_punctuation,
+    )
+
+    # Direct unit assertions on punctuation helpers
+    assert _ensure_sentence("NVDA compounds on a 6-12m...") == "NVDA compounds on a 6-12m…"
+    assert _ensure_sentence("NVDA compounds on a 6-12m....") == "NVDA compounds on a 6-12m…"
+    assert _ensure_sentence("NVDA compounds on a 6-12m…") == "NVDA compounds on a 6-12m…"
+    assert _normalize_prose_punctuation("on a 6-12m.... next.. end….") == "on a 6-12m… next. end…"
+
+    # Direct unit check: richest card wins & coherent sibling fills missing keys (divergent partial card ignored)
+    card_partial_divergent = SignalCardSchema(
+        id=1,
+        ticker="NVDA",
+        signal="BEARISH",
+        conviction=3,
+        confidence=0.89,
+        one_line="Partial card",
+        price_snapshot=[{"ticker": "NVDA", "price": 141.22, "pe_ratio": 19.9, "change_1w_pct": -12.0}],
+        technical_snapshot=[{"ticker": "NVDA", "current_price": 141.22, "sma_20": None, "sma_50": None}],
+    )
+    card_richest_missing_pe = SignalCardSchema(
+        id=2,
+        ticker="NVDA",
+        signal="BULLISH",
+        conviction=5,
+        confidence=0.93,
+        one_line="Richest card missing pe_ratio",
+        price_snapshot=[{"ticker": "NVDA", "price": 196.40, "market_cap": 4.82e12, "currency": "USD"}],
+        technical_snapshot=[
+            {
+                "ticker": "NVDA",
+                "current_price": 196.40,
+                "sma_20": 194.83,
+                "sma_50": 192.10,
+                "support_level": 186.34,
+                "resistance_level": 207.20,
+                "rsi_14": 54.2,
+            }
+        ],
+    )
+    card_coherent_sibling = SignalCardSchema(
+        id=3,
+        ticker="NVDA",
+        signal="NEUTRAL",
+        conviction=3,
+        confidence=0.91,
+        one_line="Coherent sibling with pe_ratio",
+        price_snapshot=[{"ticker": "NVDA", "price": 196.40, "pe_ratio": 31.4, "change_1w_pct": -2.4}],
+        technical_snapshot=[{"ticker": "NVDA", "current_price": 196.40, "sma_50": 192.10}],
+    )
+    picked_price, picked_tech = _extract_coherent_snapshots(
+        [card_partial_divergent, card_richest_missing_pe, card_coherent_sibling],
+        "NVDA",
+    )
+    assert picked_price is not None and picked_tech is not None
+    assert picked_price["price"] == pytest.approx(196.40)
+    assert picked_price["pe_ratio"] == pytest.approx(31.4)
+    assert picked_price["change_1w_pct"] == pytest.approx(-2.4)
+    assert picked_tech["sma_20"] == pytest.approx(194.83)
+    assert picked_tech["sma_50"] == pytest.approx(192.10)
+
+    await _seed_nvda_stage1_board(db)
+    agents = await agent_repo.list_agents(db)
+    by_name = {a.name: a.id for a in agents}
+
+    # Insert a NEWER Risk Analyst card with a partial/divergent snapshot ($141.22, no SMAs)
+    # AND trailing ellipses / long prose to exercise both snapshot selection & punctuation rules.
+    await signal_repo.create_signal_card(
+        db,
+        ticker="NVDA",
+        run_id="run-dossier-nvda-partial-newer",
+        agent_id=by_name["Risk Analyst"],
+        signal="BEARISH",
+        conviction=3,
+        one_line="Export licensing overhang and top-4 cloud concentration remain material on a 6-12m...",
+        key_catalyst="Elevated sovereign yields keep multiple expansion capped across high-beta AI peers over the next several quarters...",
+        key_risk="Clarity on export rules or hyperscaler capex upside on a 6-12m....",
+        confidence=0.89,
+        signal_type="RISK_UPDATE",
+        validation_score="PASSED",
+        numerical_claims=[
+            {"claim": "NVDA trailing multiple stays 31.4x on a 6-12m...", "verified": True, "source": "SEC 10-Q"},
+        ],
+        raw_pipeline_state={
+            "prices": [{"ticker": "NVDA", "price": 141.22, "currency": "USD"}],
+            "technicals": [{"ticker": "NVDA", "current_price": 141.22, "sma_20": None, "sma_50": None}],
+            "horizons": {
+                "short": {"stance": "AVOID", "conviction": 3, "why": "Near-term headline risk on a 1-2w...", "invalidated_if": "Break above resistance..."},
+                "medium": {"stance": "HOLD", "conviction": 3, "why": "Margin normalization watch on a 1-3m...", "invalidated_if": "Gross margin >70%..."},
+                "long": {"stance": "HOLD", "conviction": 3, "why": "Ecosystem moat endures on a 6-12m....", "invalidated_if": "Capex deceleration..."},
+            },
+        },
+        user_email=TEST_USER,
+    )
+
+    try:
+        async with _make_app_client(db) as client:
+            resp = await client.post("/api/v1/signals/dossier/NVDA")
+            assert resp.status_code == 200
+            dossier = resp.json()
+
+            # (a) Stage-2 must anchor strictly on the richest complete coherent snapshot ($196.40)
+            claims_by_name = {c["claim"]: c for c in dossier["audit_claims"]}
+            assert claims_by_name["NVDA Spot Price"]["observed_value"] == "$196.40"
+            assert claims_by_name["NVDA Trailing P/E"]["observed_value"] == "31.4x"
+            assert claims_by_name["NVDA 20-day SMA"]["observed_value"] == "$194.83"
+            assert claims_by_name["NVDA 50-day SMA"]["observed_value"] == "$192.10"
+            assert claims_by_name["NVDA Support Level"]["observed_value"] == "$186.34"
+            assert claims_by_name["NVDA Resistance Level"]["observed_value"] == "$207.20"
+            assert claims_by_name["NVDA RSI(14)"]["observed_value"] == "54.2"
+
+            # Raw Data Locker[0] must expose the canonical complete snapshot first
+            locker = dossier["raw_data_locker"]
+            assert locker["prices"][0]["price"] == pytest.approx(196.40)
+            assert locker["prices"][0]["pe_ratio"] == pytest.approx(31.4)
+            assert locker["technicals"][0]["sma_20"] == pytest.approx(194.83)
+            assert locker["technicals"][0]["sma_50"] == pytest.approx(192.10)
+
+            # Full markdown must reflect $196.40 / 31.4x / $194.83 / $192.10, NOT clobbered by $141.22
+            assert "$196.40" in dossier["full_markdown"]
+            assert "31.4x" in dossier["full_markdown"]
+            assert "$194.83" in dossier["full_markdown"]
+            assert "$192.10" in dossier["full_markdown"]
+            assert "$141.22" not in dossier["full_markdown"]
+
+            # (b) Zero '....' (4+ dots), zero '..', and zero '….' anywhere in the dossier
+            def _assert_clean_punct(text: str, ctx: str) -> None:
+                assert "...." not in text, f"Found '....' in {ctx}: {text}"
+                assert ".." not in text, f"Found '..' in {ctx}: {text}"
+                assert "…." not in text, f"Found '….' in {ctx}: {text}"
+
+            _assert_clean_punct(dossier["executive_summary"], "executive_summary")
+            _assert_clean_punct(dossier["full_markdown"], "full_markdown")
+            for sc in dossier["scenarios"]:
+                _assert_clean_punct(sc["trigger"], f"scenario.{sc['case']}.trigger")
+                _assert_clean_punct(sc["invalidation"], f"scenario.{sc['case']}.invalidation")
+            for claim in dossier["audit_claims"]:
+                for field in ("claim", "claimed_value", "observed_value", "delta", "tolerance_rule", "source"):
+                    _assert_clean_punct(claim[field], f"audit_claim.{field}")
+            for sec in dossier["sections"]:
+                _assert_clean_punct(sec["title"], f"{sec['id']}.title")
+                _assert_clean_punct(sec["summary"], f"{sec['id']}.summary")
+                _assert_clean_punct(sec["key_takeaway"], f"{sec['id']}.key_takeaway")
+                _assert_clean_punct(sec["markdown"], f"{sec['id']}.markdown")
+                for m in sec["metrics"]:
+                    _assert_clean_punct(m["label"], f"{sec['id']}.metric.label")
+                    _assert_clean_punct(m["value"], f"{sec['id']}.metric.value")
+                    _assert_clean_punct(m["sub"], f"{sec['id']}.metric.sub")
+                for tbl in sec["tables"]:
+                    _assert_clean_punct(tbl["title"], f"{sec['id']}.table.title")
+                    for row in tbl["rows"]:
+                        for cell in row:
+                            _assert_clean_punct(cell, f"{sec['id']}.table.cell")
+                for b in sec["bullets"]:
+                    _assert_clean_punct(b["lead"], f"{sec['id']}.bullet.lead")
+                    _assert_clean_punct(b["detail"], f"{sec['id']}.bullet.detail")
+                for col_card in sec["columns"]:
+                    _assert_clean_punct(col_card["title"], f"{sec['id']}.col.title")
+                    for item in col_card["items"]:
+                        _assert_clean_punct(item, f"{sec['id']}.col.item")
+    finally:
+        app.dependency_overrides.clear()

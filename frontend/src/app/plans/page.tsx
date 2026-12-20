@@ -1,0 +1,1100 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  ArrowRight,
+  Check,
+  Clock,
+  Lock,
+  Minus,
+  Scale,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+
+import { fetchPerformance } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { Pill } from "@/components/primitives";
+import { Button, buttonVariants } from "@/components/ui/button";
+
+type CurrencyCode = "HKD" | "USD";
+type BillingCycle = "monthly" | "annual";
+type StockPreset = 5 | 15 | 30;
+type HourlyTierIndex = 0 | 1 | 2;
+
+const STOCK_PRESETS: readonly StockPreset[] = [5, 15, 30];
+
+const HOURLY_RATES: Record<CurrencyCode, readonly [number, number, number]> = {
+  HKD: [200, 400, 800],
+  USD: [30, 60, 120],
+};
+
+interface TierPricing {
+  monthly: number;
+  annualMonthly: number;
+  annualTotal: number;
+}
+
+const PLAN_PRICING: Record<
+  "pro" | "desk",
+  Record<CurrencyCode, TierPricing>
+> = {
+  pro: {
+    HKD: { monthly: 198, annualMonthly: 158, annualTotal: 1896 },
+    USD: { monthly: 25, annualMonthly: 20, annualTotal: 240 },
+  },
+  desk: {
+    HKD: { monthly: 688, annualMonthly: 550, annualTotal: 6600 },
+    USD: { monthly: 88, annualMonthly: 70, annualTotal: 840 },
+  },
+};
+
+/** Verified 32-cell US + HKEX zero-lookahead benchmark constants used as graceful fallback. */
+const VERIFIED_EVAL_BASELINE = {
+  directionalHitPct: "80.0%",
+  directionalSub: "32-Cell US + HKEX Zero-Lookahead Eval · p = 0.0139",
+  citationGroundingPct: "98.8%",
+  citationSub: "PageIndex SEC & HKEX filing trace",
+  lookaheadLeaks: "0 / 32",
+  lookaheadSub: "Strict point-in-time cutoff verified",
+  compression: "3 hrs → 60s",
+  compressionSub: "4 desks + Trade Plan + Audit Proof",
+} as const;
+
+interface ComparisonRow {
+  capability: string;
+  manual: string;
+  genericAi: string;
+  terminal: string;
+  marketPulse: string;
+  isCostRow?: boolean;
+}
+
+const COMPARISON_ROWS: readonly ComparisonRow[] = [
+  {
+    capability:
+      "4-Desk Adversarial Debate (Supply Chain · Momentum · Value · Risk)",
+    manual: "Solo bias",
+    genericAi: "Single generic prompt",
+    terminal: "Raw feeds only",
+    marketPulse: "4 parallel desks + dissent",
+  },
+  {
+    capability: "Click-Through SEC / HKEX Filing Citations (PageIndex)",
+    manual: "Manual Ctrl+F",
+    genericAi: "Hallucination risk",
+    terminal: "Raw PDF search",
+    marketPulse: "98.8% grounded quotes",
+  },
+  {
+    capability: "Zero-Lookahead 5-Day Accuracy Proof Ledger",
+    manual: "Unmeasured",
+    genericAi: "None",
+    terminal: "Sell-side targets only",
+    marketPulse: "Public 5d audit vs SPY / ^HSI",
+  },
+  {
+    capability: "60-Second HK/US Commute Brief & Triage",
+    manual: "60–120 min/day",
+    genericAi: "Re-prompt each ticker",
+    terminal: "Desktop-bound",
+    marketPulse: "Action / Watch / Ignore",
+  },
+  {
+    capability: "Set-and-Forget Position Sizer & Anti-FOMO Guardrail",
+    manual: "Ad-hoc spreadsheets",
+    genericAi: "None",
+    terminal: "Manual risk sheet",
+    marketPulse: "Built-in R:R & lot sizing",
+  },
+  {
+    capability: "On-Demand Structured Institutional Tear-Sheet Dossier",
+    manual: "3+ hrs per stock",
+    genericAi: "Unstructured prose",
+    terminal: "Assemble manually",
+    marketPulse: "Stage-2 PDF / MD + Audit",
+  },
+  {
+    capability: "Typical Monthly Cost",
+    manual: "15–30 hrs/mo",
+    genericAi: "$20/mo (unverified)",
+    terminal: "~$2,100/mo",
+    marketPulse: "HK$198/mo ($25/mo)",
+    isCostRow: true,
+  },
+];
+
+const STARTER_FEATURES: readonly string[] = [
+  "Core 4-desk Stage-1 runs via BYO Local Ollama / Gemini key",
+  "3-stock Commute Brief",
+  "Sleep-Well Position Sizer",
+  "Full Track Record transparency",
+];
+
+const PRO_FEATURES: readonly string[] = [
+  "Unlimited 60-Second US+HKEX Commute Briefs",
+  "On-Demand Stage-2 Institutional Tear-Sheet Dossiers & Audit Proof",
+  "Watchlist Concentration Guard",
+  "1-Click PDF/Markdown Tear-Sheet Export",
+  "Managed Cloud Inference Credits (zero API setup)",
+];
+
+const DESK_FEATURES: readonly string[] = [
+  "Custom Specialist Analyst Prompts & Weighting Profiles",
+  "Team Watchlist & Batch Nightly Scans (up to 100 tickers)",
+  "Programmatic JSON/CSV Audit Ledger Export",
+  "Dedicated On-Prem / Private Ollama Deployment Guide",
+];
+
+function formatMoney(amount: number, currency: CurrencyCode): string {
+  const formatted = Math.round(amount).toLocaleString("en-US");
+  return currency === "HKD" ? `HK$${formatted}` : `$${formatted}`;
+}
+
+function formatHours(hours: number): string {
+  const rounded = Math.round(hours * 10) / 10;
+  return Number.isInteger(rounded)
+    ? `${rounded} hrs/mo`
+    : `${rounded.toFixed(1)} hrs/mo`;
+}
+
+export default function PlansPage() {
+  const [stocks, setStocks] = useState<StockPreset>(15);
+  const [currency, setCurrency] = useState<CurrencyCode>("HKD");
+  const [hourlyIndex, setHourlyIndex] = useState<HourlyTierIndex>(1);
+  const [billing, setBilling] = useState<BillingCycle>("monthly");
+  const [proModalOpen, setProModalOpen] = useState(false);
+
+  const perfQuery = useQuery({
+    queryKey: ["plans", "performance", "5d"],
+    queryFn: () => fetchPerformance({ source: "all", horizon: "5" }),
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  // Close Pro Access Preview modal on Escape key.
+  useEffect(() => {
+    if (!proModalOpen) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setProModalOpen(false);
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [proModalOpen]);
+
+  // Live performance tile with graceful fallback to verified 32-cell eval constants.
+  const directionalProof = useMemo(() => {
+    const perf = perfQuery.data;
+    const dirScored = perf?.counts?.directional_scored ?? 0;
+    const dirCorrect = perf?.counts?.directional_correct ?? 0;
+    const dirRate = perf?.directional_hit_rate;
+
+    if (
+      perf &&
+      dirScored >= 10 &&
+      typeof dirRate === "number" &&
+      Number.isFinite(dirRate)
+    ) {
+      const pVal = perf.directional_p_value ?? perf.p_value_vs_coin;
+      const pSuffix =
+        typeof pVal === "number" && Number.isFinite(pVal)
+          ? ` · p = ${pVal.toFixed(4)}`
+          : "";
+      return {
+        value: `${(dirRate * 100).toFixed(1)}%`,
+        sub: `${dirCorrect}/${dirScored} Live Scored Directional Calls · 5d Horizon${pSuffix}`,
+        isLive: true,
+      };
+    }
+
+    return {
+      value: VERIFIED_EVAL_BASELINE.directionalHitPct,
+      sub: VERIFIED_EVAL_BASELINE.directionalSub,
+      isLive: false,
+    };
+  }, [perfQuery.data]);
+
+  // Interactive ROI calculator math.
+  const hourlyRates = HOURLY_RATES[currency];
+  const hourlyValue = hourlyRates[hourlyIndex];
+  const manualHours = stocks * 1.5;
+  const marketPulseHours = stocks * 0.1;
+  const hoursReclaimed = manualHours - marketPulseHours;
+  const impliedMonthlyValue = hoursReclaimed * hourlyValue;
+
+  const proPriceObj = PLAN_PRICING.pro[currency];
+  const deskPriceObj = PLAN_PRICING.desk[currency];
+  const activeProMonthly =
+    billing === "annual" ? proPriceObj.annualMonthly : proPriceObj.monthly;
+  const activeDeskMonthly =
+    billing === "annual" ? deskPriceObj.annualMonthly : deskPriceObj.monthly;
+  const roiMultiple = Math.max(1, Math.round(impliedMonthlyValue / activeProMonthly));
+
+  return (
+    <div className="min-w-0 space-y-8 sm:space-y-10">
+      {/* Section 1 — Hero & Live Verification Proof Strip */}
+      <section
+        aria-label="Rationale and verified methodology proof"
+        className="al-glass relative overflow-hidden px-5 py-7 sm:px-8 sm:py-10"
+      >
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+          style={{
+            background:
+              "linear-gradient(90deg, transparent 0%, var(--al-gold) 35%, var(--al-gold-light) 65%, transparent 100%)",
+          }}
+        />
+
+        <div className="mx-auto max-w-3xl space-y-4 text-center">
+          <div className="al-eyebrow">RATIONALE &amp; MEMBERSHIP</div>
+
+          <h1 className="text-2xl font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-4xl sm:leading-[1.12]">
+            Institutional research in 60 seconds — at 1% the cost of a terminal.
+          </h1>
+
+          <p className="mx-auto max-w-2xl text-sm leading-6 text-[var(--al-on-surface-muted)] sm:text-base">
+            Built for busy HK &amp; US professionals who want verifiable
+            multi-desk conviction without staying up until 4:00 AM HKT.
+          </p>
+        </div>
+
+        {/* 4-Tile Live Proof Bar */}
+        <div className="mt-7 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--al-on-surface-muted)]">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <ShieldCheck
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                {directionalProof.isLive
+                  ? "Live evaluation ledger connected"
+                  : "Verified 32-cell out-of-sample benchmark"}
+              </span>
+            </span>
+            <Link
+              href="/performance"
+              className="inline-flex items-center gap-1 font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              style={{ color: "var(--al-gold)" }}
+            >
+              <span>Audit every call in Track Record</span>
+              <ArrowRight className="size-3 shrink-0" aria-hidden />
+            </Link>
+          </div>
+
+          <div
+            data-testid="plans-proof-strip"
+            className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
+          >
+            <div className="min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 p-4">
+              <div className="al-eyebrow">Active Directional Hit</div>
+              <div
+                data-testid="proof-directional-hit"
+                className="mt-1.5 font-heading text-2xl font-extrabold tracking-tight tabular-nums"
+                style={{ color: "var(--al-green-fg)" }}
+              >
+                {directionalProof.value}
+              </div>
+              <p className="mt-1 text-xs leading-4 text-[var(--al-on-surface-muted)]">
+                {directionalProof.sub}
+              </p>
+            </div>
+
+            <div className="min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 p-4">
+              <div className="al-eyebrow">Citation Grounding</div>
+              <div
+                data-testid="proof-citation-grounding"
+                className="mt-1.5 font-heading text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
+              >
+                {VERIFIED_EVAL_BASELINE.citationGroundingPct}
+              </div>
+              <p className="mt-1 text-xs leading-4 text-[var(--al-on-surface-muted)]">
+                {VERIFIED_EVAL_BASELINE.citationSub}
+              </p>
+            </div>
+
+            <div className="min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 p-4">
+              <div className="al-eyebrow">Lookahead Leaks</div>
+              <div
+                data-testid="proof-lookahead-leaks"
+                className="mt-1.5 font-heading text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
+              >
+                {VERIFIED_EVAL_BASELINE.lookaheadLeaks}
+              </div>
+              <p className="mt-1 text-xs leading-4 text-[var(--al-on-surface-muted)]">
+                {VERIFIED_EVAL_BASELINE.lookaheadSub}
+              </p>
+            </div>
+
+            <div className="min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 p-4">
+              <div className="al-eyebrow">Research Compression</div>
+              <div
+                data-testid="proof-research-compression"
+                className="mt-1.5 font-heading text-2xl font-extrabold tracking-tight tabular-nums"
+                style={{ color: "var(--al-gold)" }}
+              >
+                {VERIFIED_EVAL_BASELINE.compression}
+              </div>
+              <p className="mt-1 text-xs leading-4 text-[var(--al-on-surface-muted)]">
+                {VERIFIED_EVAL_BASELINE.compressionSub}
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 2 — Interactive "Time Reclaimed & ROI" Calculator */}
+      <section
+        aria-label="Time reclaimed and ROI calculator"
+        className="al-glass min-w-0 space-y-5 p-5 sm:p-6"
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="min-w-0">
+            <div className="al-eyebrow">Time Economics</div>
+            <h2 className="mt-1 text-xl text-[var(--al-on-surface)]">
+              What is your time worth?
+            </h2>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Calculator currency"
+            className="inline-flex self-start rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-1 sm:self-auto"
+          >
+            {(["HKD", "USD"] as const).map((code) => (
+              <button
+                key={code}
+                type="button"
+                aria-pressed={currency === code}
+                onClick={() => setCurrency(code)}
+                className={cn(
+                  "cursor-pointer whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  currency === code
+                    ? "bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs ring-1 ring-[var(--al-outline)]"
+                    : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                {code}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Compact Controls */}
+        <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="min-w-0 space-y-2 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--al-on-surface)]">
+                Stocks You Track
+              </span>
+              <span className="font-mono text-xs tabular-nums text-[var(--al-on-surface-muted)]">
+                {stocks} tickers
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="Stocks you track"
+              className="grid grid-cols-3 gap-2"
+            >
+              {STOCK_PRESETS.map((count) => {
+                const active = stocks === count;
+                return (
+                  <button
+                    key={count}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setStocks(count)}
+                    className={cn(
+                      "cursor-pointer rounded-xl border px-3 py-2 text-xs font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      active
+                        ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/50 text-[var(--al-on-surface)] shadow-2xs"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    {count} stocks
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="min-w-0 space-y-2 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--al-on-surface)]">
+                Your Hourly Value
+              </span>
+              <span className="font-mono text-xs tabular-nums text-[var(--al-on-surface-muted)]">
+                {formatMoney(hourlyValue, currency)}/hr
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="Your hourly value"
+              className="grid grid-cols-3 gap-2"
+            >
+              {hourlyRates.map((rate, idx) => {
+                const tier = idx as HourlyTierIndex;
+                const active = hourlyIndex === tier;
+                return (
+                  <button
+                    key={rate}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setHourlyIndex(tier)}
+                    className={cn(
+                      "cursor-pointer rounded-xl border px-3 py-2 text-xs font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      active
+                        ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/50 text-[var(--al-on-surface)] shadow-2xs"
+                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                    )}
+                  >
+                    {formatMoney(rate, currency)}/hr
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Live Output Strip (zero paragraphs) */}
+        <div
+          data-testid="roi-output-strip"
+          className="grid min-w-0 grid-cols-1 divide-y divide-[var(--al-outline)] overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x"
+        >
+          <div className="min-w-0 p-4">
+            <div className="al-eyebrow">Manual Research Burden</div>
+            <div
+              data-testid="roi-manual-hours"
+              className="mt-1.5 font-mono text-xl font-extrabold tabular-nums text-[var(--al-on-surface)]"
+            >
+              {formatHours(manualHours)}
+            </div>
+            <div className="mt-0.5 text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+              {stocks} stocks × 1.5 hrs/mo
+            </div>
+          </div>
+
+          <div className="min-w-0 border-t border-[var(--al-outline)] p-4 sm:border-l sm:border-t-0 lg:border-l-0">
+            <div className="al-eyebrow">With MarketPulse</div>
+            <div
+              data-testid="roi-marketpulse-hours"
+              className="mt-1.5 font-mono text-xl font-extrabold tabular-nums text-[var(--al-on-surface)]"
+            >
+              {formatHours(marketPulseHours)}
+            </div>
+            <div className="mt-0.5 text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+              {stocks} stocks × 0.1 hrs/mo
+            </div>
+          </div>
+
+          <div className="min-w-0 border-t border-[var(--al-outline)] p-4 lg:border-t-0">
+            <div className="al-eyebrow">Hours Reclaimed / Month</div>
+            <div
+              data-testid="roi-hours-reclaimed"
+              className="mt-1.5 font-mono text-xl font-extrabold tabular-nums"
+              style={{ color: "var(--al-gold)" }}
+            >
+              {formatHours(hoursReclaimed)}
+            </div>
+            <div className="mt-0.5 text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+              {formatMoney(impliedMonthlyValue, currency)}/mo implied time value
+            </div>
+          </div>
+
+          <div className="min-w-0 border-t border-[var(--al-outline)] bg-[var(--al-gold-container)]/20 p-4 sm:border-l lg:border-l-0 lg:border-t-0">
+            <div className="al-eyebrow">Implied Value vs Pro Plan</div>
+            <div
+              data-testid="roi-multiple"
+              className="mt-1.5 font-heading text-xl font-extrabold tabular-nums"
+              style={{ color: "var(--al-gold)" }}
+            >
+              {roiMultiple}× time ROI
+            </div>
+            <div
+              data-testid="roi-value-comparison"
+              className="mt-0.5 text-[11px] tabular-nums text-[var(--al-on-surface-muted)]"
+            >
+              {formatMoney(impliedMonthlyValue, currency)}/mo vs{" "}
+              {formatMoney(activeProMonthly, currency)}/mo Pro
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 3 — Why MarketPulse Wins: Structured 4-Column Comparison Matrix */}
+      <section
+        aria-label="Why MarketPulse wins comparison matrix"
+        className="min-w-0 space-y-3.5"
+      >
+        <div className="min-w-0">
+          <div className="al-eyebrow">Architecture Comparison</div>
+          <h2 className="mt-1 text-xl text-[var(--al-on-surface)]">
+            Why MarketPulse Wins
+          </h2>
+        </div>
+
+        <div className="al-glass overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[700px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85">
+                  <th
+                    scope="col"
+                    className="w-[30%] px-4 py-3.5 font-bold uppercase tracking-wider text-[10px] text-[var(--al-on-surface-muted)]"
+                  >
+                    Capability
+                  </th>
+                  <th
+                    scope="col"
+                    className="w-[16%] px-3.5 py-3.5 font-bold uppercase tracking-wider text-[10px] text-[var(--al-on-surface-muted)]"
+                  >
+                    Manual Research
+                  </th>
+                  <th
+                    scope="col"
+                    className="w-[17%] px-3.5 py-3.5 font-bold uppercase tracking-wider text-[10px] text-[var(--al-on-surface-muted)]"
+                  >
+                    Generic AI Chat
+                  </th>
+                  <th
+                    scope="col"
+                    className="w-[17%] px-3.5 py-3.5 font-bold uppercase tracking-wider text-[10px] text-[var(--al-on-surface-muted)]"
+                  >
+                    Terminal ($25k/yr)
+                  </th>
+                  <th
+                    scope="col"
+                    className="w-[20%] border-l border-[var(--al-gold)]/30 bg-[var(--al-gold-container)]/25 px-4 py-3.5 font-bold uppercase tracking-wider text-[10px]"
+                    style={{ color: "var(--al-gold)" }}
+                  >
+                    MarketPulse Pro
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--al-outline)]/75">
+                {COMPARISON_ROWS.map((row) => (
+                  <tr
+                    key={row.capability}
+                    className="transition-colors hover:bg-[var(--al-hover)]"
+                  >
+                    <th
+                      scope="row"
+                      className="px-4 py-3 font-semibold leading-5 text-[var(--al-on-surface)]"
+                    >
+                      {row.capability}
+                    </th>
+                    <td className="px-3.5 py-3 tabular-nums text-[var(--al-on-surface-muted)]">
+                      <span className="inline-flex items-center gap-1.5">
+                        {!row.isCostRow ? (
+                          <Minus
+                            className="size-3 shrink-0 opacity-60"
+                            aria-hidden
+                          />
+                        ) : null}
+                        <span>{row.manual}</span>
+                      </span>
+                    </td>
+                    <td className="px-3.5 py-3 tabular-nums text-[var(--al-on-surface-muted)]">
+                      <span className="inline-flex items-center gap-1.5">
+                        {!row.isCostRow ? (
+                          <Minus
+                            className="size-3 shrink-0 opacity-60"
+                            aria-hidden
+                          />
+                        ) : null}
+                        <span>{row.genericAi}</span>
+                      </span>
+                    </td>
+                    <td className="px-3.5 py-3 tabular-nums text-[var(--al-on-surface-muted)]">
+                      <span className="inline-flex items-center gap-1.5">
+                        {!row.isCostRow ? (
+                          <Minus
+                            className="size-3 shrink-0 opacity-60"
+                            aria-hidden
+                          />
+                        ) : null}
+                        <span>{row.terminal}</span>
+                      </span>
+                    </td>
+                    <td className="border-l border-[var(--al-gold)]/25 bg-[var(--al-gold-container)]/15 px-4 py-3 font-semibold tabular-nums text-[var(--al-on-surface)]">
+                      {row.isCostRow ? (
+                        <span style={{ color: "var(--al-gold)" }}>
+                          {row.marketPulse}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Check
+                            className="size-3.5 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden
+                          />
+                          <span>{row.marketPulse}</span>
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 4 — 3-Tier Transparent Package Cards */}
+      <section
+        aria-label="Transparent membership plans"
+        className="min-w-0 space-y-4"
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="min-w-0">
+            <div className="al-eyebrow">Transparent Plans</div>
+            <h2 className="mt-1 text-xl text-[var(--al-on-surface)]">
+              Choose how you run your desk
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Monthly / Annual Toggle */}
+            <div
+              role="group"
+              aria-label="Billing interval"
+              className="inline-flex rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-1"
+            >
+              <button
+                type="button"
+                aria-pressed={billing === "monthly"}
+                onClick={() => setBilling("monthly")}
+                className={cn(
+                  "cursor-pointer whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  billing === "monthly"
+                    ? "bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs ring-1 ring-[var(--al-outline)]"
+                    : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                Monthly
+              </button>
+              <button
+                type="button"
+                aria-pressed={billing === "annual"}
+                onClick={() => setBilling("annual")}
+                className={cn(
+                  "cursor-pointer whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  billing === "annual"
+                    ? "bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs ring-1 ring-[var(--al-outline)]"
+                    : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                Annual (Save 20%)
+              </button>
+            </div>
+
+            {/* HKD / USD Toggle */}
+            <div
+              role="group"
+              aria-label="Plan currency"
+              className="inline-flex rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-1"
+            >
+              {(["HKD", "USD"] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  aria-pressed={currency === code}
+                  onClick={() => setCurrency(code)}
+                  className={cn(
+                    "cursor-pointer whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    currency === code
+                      ? "bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs ring-1 ring-[var(--al-outline)]"
+                      : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                  )}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3">
+          {/* Tier 1: Starter */}
+          <article
+            data-testid="tier-card-starter"
+            className="al-glass flex min-w-0 flex-col justify-between p-5 sm:p-6"
+          >
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <div className="al-eyebrow">Self-Hosted / BYO Key</div>
+                <h3 className="text-lg font-extrabold text-[var(--al-on-surface)]">
+                  Starter
+                </h3>
+                <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                  Evaluate the 4-desk methodology with your own local Ollama or
+                  Gemini key.
+                </p>
+              </div>
+
+              <div className="border-y border-[var(--al-outline)]/75 py-4">
+                <div className="flex items-baseline gap-1.5">
+                  <span
+                    data-testid="tier-price-starter"
+                    className="font-heading text-3xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
+                  >
+                    Free
+                  </span>
+                </div>
+                <div className="mt-1 text-xs text-[var(--al-on-surface-muted)]">
+                  {currency === "HKD" ? "HK$0/mo" : "$0/mo"} · Zero lock-in
+                </div>
+              </div>
+
+              <ul className="space-y-2.5 text-xs leading-5 text-[var(--al-on-surface)]">
+                {STARTER_FEATURES.map((feat) => (
+                  <li key={feat} className="flex items-start gap-2">
+                    <Check
+                      className="mt-0.5 size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
+                      aria-hidden
+                    />
+                    <span>{feat}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="mt-6 pt-2">
+              <Link
+                href="/tickers"
+                className={cn(
+                  buttonVariants({ variant: "outline", size: "lg" }),
+                  "w-full rounded-xl font-semibold",
+                )}
+              >
+                Start Free on Desk →
+              </Link>
+            </div>
+          </article>
+
+          {/* Tier 2: Pro Commuter (Highlighted with refined gold border) */}
+          <article
+            data-testid="tier-card-pro"
+            className="al-glass relative flex min-w-0 flex-col justify-between overflow-hidden border-[var(--al-gold)]/70 p-5 ring-1 ring-[var(--al-gold)]/25 sm:p-6"
+          >
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+              style={{
+                background:
+                  "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+              }}
+            />
+
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="al-eyebrow">Busy HK &amp; US Professionals</span>
+                  <Pill variant="gold" className="uppercase tracking-wider">
+                    Most Popular
+                  </Pill>
+                </div>
+                <h3 className="text-lg font-extrabold text-[var(--al-on-surface)]">
+                  Pro Commuter
+                </h3>
+                <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                  Turn-key daily commute triage, full Stage-2 dossiers, and
+                  managed cloud credits.
+                </p>
+              </div>
+
+              <div className="border-y border-[var(--al-outline)]/75 py-4">
+                <div className="flex items-baseline gap-1">
+                  <span
+                    data-testid="tier-price-pro"
+                    className="font-heading text-3xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
+                  >
+                    {formatMoney(activeProMonthly, currency)}
+                  </span>
+                  <span className="text-xs font-semibold text-[var(--al-on-surface-muted)]">
+                    /mo
+                  </span>
+                </div>
+                <div
+                  data-testid="tier-billing-note-pro"
+                  className="mt-1 text-xs tabular-nums text-[var(--al-on-surface-muted)]"
+                >
+                  {billing === "annual"
+                    ? `Billed annually (${formatMoney(proPriceObj.annualTotal, currency)}/yr · save 20%)`
+                    : `Billed monthly · or ${formatMoney(proPriceObj.annualMonthly, currency)}/mo billed annually`}
+                </div>
+              </div>
+
+              <ul className="space-y-2.5 text-xs leading-5 text-[var(--al-on-surface)]">
+                {PRO_FEATURES.map((feat) => (
+                  <li key={feat} className="flex items-start gap-2">
+                    <Check
+                      className="mt-0.5 size-3.5 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden
+                    />
+                    <span>{feat}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="mt-6 pt-2">
+              <Button
+                type="button"
+                size="lg"
+                onClick={() => setProModalOpen(true)}
+                className="al-gold-gradient w-full rounded-xl font-semibold"
+              >
+                Preview Pro Plan
+              </Button>
+            </div>
+          </article>
+
+          {/* Tier 3: Research Desk */}
+          <article
+            data-testid="tier-card-desk"
+            className="al-glass flex min-w-0 flex-col justify-between p-5 sm:p-6"
+          >
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <div className="al-eyebrow">Boutique &amp; Power Desks</div>
+                <h3 className="text-lg font-extrabold text-[var(--al-on-surface)]">
+                  Research Desk
+                </h3>
+                <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                  Custom specialist weighting, batch nightly scans, and private
+                  deployment control.
+                </p>
+              </div>
+
+              <div className="border-y border-[var(--al-outline)]/75 py-4">
+                <div className="flex items-baseline gap-1">
+                  <span
+                    data-testid="tier-price-desk"
+                    className="font-heading text-3xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
+                  >
+                    {formatMoney(activeDeskMonthly, currency)}
+                  </span>
+                  <span className="text-xs font-semibold text-[var(--al-on-surface-muted)]">
+                    /mo
+                  </span>
+                </div>
+                <div
+                  data-testid="tier-billing-note-desk"
+                  className="mt-1 text-xs tabular-nums text-[var(--al-on-surface-muted)]"
+                >
+                  {billing === "annual"
+                    ? `Billed annually (${formatMoney(deskPriceObj.annualTotal, currency)}/yr · save 20%)`
+                    : `Billed monthly · or ${formatMoney(deskPriceObj.annualMonthly, currency)}/mo billed annually`}
+                </div>
+              </div>
+
+              <ul className="space-y-2.5 text-xs leading-5 text-[var(--al-on-surface)]">
+                {DESK_FEATURES.map((feat) => (
+                  <li key={feat} className="flex items-start gap-2">
+                    <Check
+                      className="mt-0.5 size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
+                      aria-hidden
+                    />
+                    <span>{feat}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="mt-6 pt-2">
+              <Link
+                href="/performance"
+                className={cn(
+                  buttonVariants({ variant: "outline", size: "lg" }),
+                  "w-full rounded-xl font-semibold",
+                )}
+              >
+                Inspect Methodology →
+              </Link>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      {/* Section 5 — Quiet Bottom Transparency Note */}
+      <section
+        aria-label="Methodology and privacy commitments"
+        className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3"
+      >
+        <div className="rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4">
+          <div className="flex items-center gap-2">
+            <Scale
+              className="size-4 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden
+            />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--al-on-surface)]">
+              Verifiable Out-of-Sample Math
+            </h3>
+          </div>
+          <p className="mt-1.5 text-xs leading-5 text-[var(--al-on-surface-muted)]">
+            Every directional thesis is timestamped and evaluated against 5-day
+            forward returns vs SPY and ^HSI with strict point-in-time cutoffs.
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4">
+          <div className="flex items-center gap-2">
+            <Lock
+              className="size-4 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden
+            />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--al-on-surface)]">
+              BYO Zero-Lock-In Privacy
+            </h3>
+          </div>
+          <p className="mt-1.5 text-xs leading-5 text-[var(--al-on-surface-muted)]">
+            Run locally via Ollama or connect your own Gemini or OpenRouter key
+            kept in browser storage — export Markdown and CSV ledgers anytime.
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4">
+          <div className="flex items-center gap-2">
+            <Clock
+              className="size-4 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden
+            />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--al-on-surface)]">
+              Decision-Support Only, Never Blind Signals
+            </h3>
+          </div>
+          <p className="mt-1.5 text-xs leading-5 text-[var(--al-on-surface-muted)]">
+            Designed to compress research hours and surface analyst dissent so
+            you keep final sizing and risk control — never investment advice.
+          </p>
+        </div>
+      </section>
+
+      {/* Honest Pro Access Preview Modal (zero fake credit card forms) */}
+      {proModalOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pro-preview-modal-title"
+        >
+          <button
+            type="button"
+            aria-label="Close Pro plan preview backdrop"
+            onClick={() => setProModalOpen(false)}
+            className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
+          />
+
+          <div className="al-glass relative z-10 w-full max-w-lg overflow-hidden bg-[var(--al-surface-elevated)] p-5 shadow-2xl sm:p-6">
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+              style={{
+                background:
+                  "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+              }}
+            />
+
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="al-eyebrow">Pro Commuter · Access Preview</div>
+                <h2
+                  id="pro-preview-modal-title"
+                  className="text-lg font-extrabold text-[var(--al-on-surface)]"
+                >
+                  What unlocks with Pro Commuter
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close Pro plan preview"
+                onClick={() => setProModalOpen(false)}
+                className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--al-outline)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              >
+                <X className="size-4" aria-hidden />
+              </button>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 text-xs">
+              <span className="font-semibold text-[var(--al-on-surface)]">
+                Selected rate
+              </span>
+              <span
+                className="font-mono font-bold tabular-nums"
+                style={{ color: "var(--al-gold)" }}
+              >
+                {formatMoney(activeProMonthly, currency)}/mo
+                {billing === "annual"
+                  ? ` (${formatMoney(proPriceObj.annualTotal, currency)}/yr)`
+                  : " (monthly)"}
+              </span>
+            </div>
+
+            <ul className="mt-4 space-y-2 text-xs leading-5 text-[var(--al-on-surface)]">
+              {PRO_FEATURES.map((feat) => (
+                <li key={feat} className="flex items-start gap-2">
+                  <Check
+                    className="mt-0.5 size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  <span>{feat}</span>
+                </li>
+              ))}
+            </ul>
+
+            <p className="mt-4 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)]/80 p-3 text-xs leading-5 text-[var(--al-on-surface-muted)]">
+              Billing checkout is not turned on in this workspace yet. You can
+              inspect the live 5-day Track Record and test the 4-desk Decision
+              Desk right now with your own Gemini, OpenRouter, or local Ollama
+              key — no payment details required.
+            </p>
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setProModalOpen(false)}
+                className="rounded-xl px-3.5 text-xs font-semibold"
+              >
+                Close
+              </Button>
+              <Link
+                href="/performance"
+                onClick={() => setProModalOpen(false)}
+                className={cn(
+                  buttonVariants({ variant: "outline", size: "sm" }),
+                  "rounded-xl px-3.5 text-xs font-semibold",
+                )}
+              >
+                Verify Track Record
+              </Link>
+              <Link
+                href="/tickers"
+                onClick={() => setProModalOpen(false)}
+                className={cn(
+                  buttonVariants({ size: "sm" }),
+                  "al-gold-gradient rounded-xl px-4 text-xs font-semibold",
+                )}
+              >
+                Open Decision Desk →
+              </Link>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

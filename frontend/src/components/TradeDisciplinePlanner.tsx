@@ -667,9 +667,10 @@ export function TradeDisciplinePlanner({
 
   return (
     <section
+      id="trade-discipline-planner"
       data-testid="trade-discipline-planner"
       aria-label={`Sleep-Well Trade Plan & Position Sizer for ${ticker}`}
-      className="al-glass max-w-full overflow-hidden p-4 md:p-5 space-y-4"
+      className="al-glass scroll-mt-24 max-w-full overflow-hidden p-4 md:p-5 space-y-4"
     >
       {/* Header */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
@@ -797,8 +798,8 @@ export function TradeDisciplinePlanner({
                     onChange={(event) => handleCustomAccountChange(event.target.value)}
                     onBlur={handleCustomAccountBlur}
                     className={cn(
-                      "h-7 w-28 min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] pr-2.5 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
-                      isHk ? "pl-9" : "pl-6",
+                      "h-7 min-w-0 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] pr-2.5 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                      isHk ? "w-32 pl-10" : "w-28 pl-6",
                     )}
                   />
                 </div>
@@ -975,7 +976,159 @@ export function TradeDisciplinePlanner({
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            {/* Mobile Stacked Order Leg Cards (< sm) */}
+            <div
+              data-testid="trade-planner-mobile-cards"
+              className="divide-y sm:hidden"
+              style={{ borderColor: "var(--al-outline)" }}
+            >
+              {/* 1. Limit Entry */}
+              <div
+                data-testid="mobile-order-leg-entry"
+                className="space-y-1.5 p-3.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <Pill variant="gray">Limit Entry</Pill>
+                  <span className="font-mono font-bold tabular-nums text-foreground">
+                    {fmtPrice(plan.entryPrice, plan.currencyPrefix)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 font-mono font-semibold tabular-nums text-foreground">
+                  <span>
+                    {plan.shares.toLocaleString("en-US")} shares ({plan.allocationPct.toFixed(1)}%)
+                  </span>
+                  <span>Capital: {fmtCash(plan.positionCost, plan.currencyPrefix)}</span>
+                </div>
+                <div
+                  className="text-[11px] leading-4"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Selected anchor ({plan.anchorLabel})
+                </div>
+              </div>
+
+              {/* 2. Hard Stop-Loss */}
+              <div
+                data-testid="mobile-order-leg-stop"
+                className="space-y-1.5 p-3.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <Pill variant="red">Hard Stop-Loss</Pill>
+                  <span className="font-mono font-bold tabular-nums text-foreground">
+                    {fmtPrice(plan.stopPrice, plan.currencyPrefix)}{" "}
+                    {!plan.isEntryInvalid ? (
+                      <span
+                        className="font-semibold"
+                        style={{ color: "var(--al-red-fg)" }}
+                      >
+                        (-{plan.stopPct.toFixed(1)}%)
+                      </span>
+                    ) : null}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">100% exit</span>
+                  <span
+                    className="font-mono font-bold tabular-nums"
+                    style={{ color: "var(--al-red-fg)" }}
+                  >
+                    Max Loss: -{fmtCash(plan.actualMaxLoss, plan.currencyPrefix)} (-
+                    {plan.actualRiskPct.toFixed(1)}%)
+                  </span>
+                </div>
+                <div
+                  className="text-[11px] leading-4"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Sleep-safe thesis invalidation · {plan.stopBasisLabel}
+                </div>
+              </div>
+
+              {/* 3. Target 1 (Base) */}
+              <div
+                data-testid="mobile-order-leg-target1"
+                className="space-y-1.5 p-3.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <Pill variant="green">Target 1 (Base)</Pill>
+                  <span className="font-mono font-bold tabular-nums text-foreground">
+                    {fmtPrice(plan.baseTarget, plan.currencyPrefix)}{" "}
+                    <span
+                      className="font-semibold"
+                      style={{ color: "var(--al-green-fg)" }}
+                    >
+                      (+{plan.basePct.toFixed(1)}%)
+                    </span>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">
+                    Trim 50% / Move stop to BE
+                  </span>
+                  <span
+                    className="font-mono font-bold tabular-nums"
+                    style={{
+                      color: plan.isEntryInvalid
+                        ? "var(--al-on-surface-muted)"
+                        : "var(--al-green-fg)",
+                    }}
+                  >
+                    {plan.isEntryInvalid
+                      ? "—"
+                      : `+${fmtCash(plan.rewardBase, plan.currencyPrefix)} (${plan.rrBase.toFixed(1)}:1 R)`}
+                  </span>
+                </div>
+                <div
+                  className="text-[11px] leading-4"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Key technical resistance
+                </div>
+              </div>
+
+              {/* 4. Target 2 (Bull) */}
+              <div
+                data-testid="mobile-order-leg-target2"
+                className="space-y-1.5 p-3.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <Pill variant="green">Target 2 (Bull)</Pill>
+                  <span className="font-mono font-bold tabular-nums text-foreground">
+                    {fmtPrice(plan.bullExtTarget, plan.currencyPrefix)}{" "}
+                    <span
+                      className="font-semibold"
+                      style={{ color: "var(--al-green-fg)" }}
+                    >
+                      (+{plan.bullPct.toFixed(1)}%)
+                    </span>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">Exit remaining 50%</span>
+                  <span
+                    className="font-mono font-bold tabular-nums"
+                    style={{
+                      color: plan.isEntryInvalid
+                        ? "var(--al-on-surface-muted)"
+                        : "var(--al-green-fg)",
+                    }}
+                  >
+                    {plan.isEntryInvalid
+                      ? "—"
+                      : `+${fmtCash(plan.rewardBull, plan.currencyPrefix)} (${plan.rrBull.toFixed(1)}:1 R)`}
+                  </span>
+                </div>
+                <div
+                  className="text-[11px] leading-4"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Breakout upside extension
+                </div>
+              </div>
+            </div>
+
+            {/* Desktop Order Ticket Table (>= sm) */}
+            <div className="hidden overflow-x-auto sm:block">
               <table
                 data-testid="trade-planner-order-table"
                 className="w-full min-w-[600px] border-collapse text-left text-xs"

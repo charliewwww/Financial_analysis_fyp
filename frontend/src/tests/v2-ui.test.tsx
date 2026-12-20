@@ -98,7 +98,7 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
     expect(screen.getByRole("link", { name: "Library" })).not.toHaveAttribute("aria-current");
   });
 
-  it("opens Tools dropdown with all 5 workspace/system tools, highlights active tool route, and closes on Escape or outside click", () => {
+  it("opens Tools dropdown with all 6 workspace/system/plans tools, highlights active tool route, and closes on Escape or outside click", () => {
     mockedPathname = "/spend";
     render(<AppNav />);
 
@@ -117,6 +117,7 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
       "/observability",
       "/spend",
       "/settings",
+      "/plans",
     ]);
     expect(within(menu).getByRole("menuitem", { name: /Specialist Analysts/i })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: /Supply Chain Map/i })).toBeInTheDocument();
@@ -126,6 +127,7 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
       "page",
     );
     expect(within(menu).getByRole("menuitem", { name: /Model Settings/i })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Plans & Proof/i })).toBeInTheDocument();
 
     // Closes on Escape
     fireEvent.keyDown(document, { key: "Escape" });
@@ -170,6 +172,7 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
       "/observability",
       "/spend",
       "/settings",
+      "/plans",
     ]);
     expect(within(dialog).getByRole("link", { name: /Supply Chain Map/i })).toHaveAttribute(
       "aria-current",
@@ -177,8 +180,8 @@ describe("AppNav (4-step primary navigation + Tools dropdown)", () => {
     );
   });
 
-  it("highlights Tools button when visiting /agents, /supply-chain, /observability, or /settings", () => {
-    for (const route of ["/agents", "/supply-chain", "/observability", "/settings"]) {
+  it("highlights Tools button when visiting /agents, /supply-chain, /observability, /settings, or /plans", () => {
+    for (const route of ["/agents", "/supply-chain", "/observability", "/settings", "/plans"]) {
       mockedPathname = route;
       const { unmount } = render(<AppNav />);
       expect(screen.getByRole("button", { name: /tools/i })).toHaveAttribute("data-active", "true");

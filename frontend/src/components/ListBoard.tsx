@@ -39,6 +39,7 @@ import {
 import { useMarket } from "@/lib/market-context";
 import { BatchProgress, batchStatusFor, useActiveBatch } from "@/components/BatchProgress";
 import { hasHorizonCall, HorizonBadges } from "@/components/HorizonCalls";
+import { WatchlistRiskGuard, type WatchlistRiskRow } from "@/components/WatchlistRiskGuard";
 import { KpiCard, Pill, type PillVariant } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -77,6 +78,7 @@ interface TickerDeskSummary {
   bearish: number;
   neutral: number;
   avgConviction: number | null;
+  avgEvidencePct: number | null;
   consensus: DeskConsensus;
   latestCard: SignalCard;
   horizons?: HorizonMap;
@@ -305,6 +307,17 @@ function buildDeskByTicker(
     }
     const avgConviction = convictionCount > 0 ? convictionSum / convictionCount : null;
 
+    let evidenceSum = 0;
+    let evidenceCount = 0;
+    for (const card of dedupedCards) {
+      if (typeof card.confidence === "number" && Number.isFinite(card.confidence)) {
+        const scaled = card.confidence <= 1 ? card.confidence * 100 : card.confidence;
+        evidenceSum += Math.max(0, Math.min(100, scaled));
+        evidenceCount += 1;
+      }
+    }
+    const avgEvidencePct = evidenceCount > 0 ? Math.round(evidenceSum / evidenceCount) : null;
+
     let horizons: HorizonMap | undefined = hasHorizonCall(entry.latestCard.horizons)
       ? entry.latestCard.horizons
       : undefined;
@@ -332,6 +345,7 @@ function buildDeskByTicker(
       bearish,
       neutral,
       avgConviction,
+      avgEvidencePct,
       consensus: deriveConsensus(bullish, bearish, neutral),
       latestCard: entry.latestCard,
       horizons,
@@ -783,6 +797,24 @@ export function ListBoard() {
     [rows, deskByTicker],
   );
 
+  const riskGuardRows = useMemo<WatchlistRiskRow[]>(() => {
+    const scope =
+      quickFilter === "favourites"
+        ? rows.filter((row) => favourites.has(row.ticker.trim().toUpperCase()))
+        : rows;
+    return scope.map((row) => {
+      const key = row.ticker.trim().toUpperCase();
+      const desk = deskByTicker.get(key);
+      return {
+        ticker: row.ticker,
+        sector: row.sectors[0] ?? null,
+        signal: desk?.consensus ?? null,
+        evidencePct: desk?.avgEvidencePct ?? null,
+        conviction: desk?.avgConviction ?? null,
+      };
+    });
+  }, [rows, favourites, quickFilter, deskByTicker]);
+
   function toggleSpectrumFilter(target: "bullish" | "mixed" | "neutral" | "bearish") {
     setQuickFilter((prev) => (prev === target ? "all" : target));
   }
@@ -1118,6 +1150,22 @@ export function ListBoard() {
           </div>
         </section>
       ) : null}
+
+      {/* Portfolio Guard: Watchlist Concentration & Directional Risk */}
+      <WatchlistRiskGuard
+        rows={riskGuardRows}
+        activeSector={effectiveSector}
+        onSelectSector={(selected) => {
+          if (sectors.includes(selected)) {
+            setSector((prev) => (prev === selected ? "all" : selected));
+          }
+        }}
+        scopeLabel={
+          quickFilter === "favourites"
+            ? `${market.toUpperCase()} Favourites`
+            : `${market.toUpperCase()} Universe`
+        }
+      />
 
       {/* Filter & Sort toolbar */}
       <section className="al-glass space-y-3 p-4">

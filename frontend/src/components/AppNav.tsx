@@ -12,6 +12,7 @@ import {
   Compass,
   GitBranch,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Users,
@@ -30,7 +31,7 @@ export interface ToolNavItem {
   label: string;
   description: string;
   icon: typeof Compass;
-  group: "workspace" | "system";
+  group: "workspace" | "system" | "plans";
 }
 
 /**
@@ -111,6 +112,13 @@ export const TOOLS_NAV_LINKS: ToolNavItem[] = [
     icon: Settings,
     group: "system",
   },
+  {
+    href: "/plans",
+    label: "Plans & Proof",
+    description: "Why MarketPulse, ROI & tiers",
+    icon: ShieldCheck,
+    group: "plans",
+  },
 ];
 
 export function isHubActive(pathname: string, item: HubNavItem): boolean {
@@ -147,6 +155,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   const toolsActive = isToolsRouteActive(pathname);
   const workspaceTools = TOOLS_NAV_LINKS.filter((item) => item.group === "workspace");
   const systemTools = TOOLS_NAV_LINKS.filter((item) => item.group === "system");
+  const planTools = TOOLS_NAV_LINKS.filter((item) => item.group === "plans");
 
   // Close dropdown on outside click or Escape (restoring focus to trigger).
   React.useEffect(() => {
@@ -302,6 +311,51 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                 );
               })}
             </div>
+
+            {planTools.length > 0 && (
+              <>
+                <div
+                  role="separator"
+                  className="my-1.5 border-t"
+                  style={{ borderColor: "var(--al-outline)" }}
+                />
+
+                <div className="space-y-0.5">
+                  {planTools.map((item) => {
+                    const active = isToolItemActive(pathname, item.href);
+                    const Icon = item.icon;
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        role="menuitem"
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => setOpenedPath(null)}
+                        className={
+                          active
+                            ? "flex items-start gap-2.5 rounded-xl bg-muted/85 px-2.5 py-2 text-foreground transition-colors"
+                            : "flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-muted-foreground transition-colors hover:bg-muted/55 hover:text-foreground"
+                        }
+                      >
+                        <Icon
+                          className="mt-0.5 size-4 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold leading-4 text-[var(--al-on-surface)]">
+                            {item.label}
+                          </div>
+                          <div className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                            {item.description}
+                          </div>
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>

@@ -841,7 +841,99 @@ function ScenarioMatrixTable({
           </div>
         ) : null}
       </div>
-      <div className="overflow-x-auto">
+      {/* Mobile Stacked Scenario Cards (< sm) */}
+      <div
+        data-testid="scenario-matrix-mobile-cards"
+        className="divide-y sm:hidden"
+        style={{ borderColor: "var(--al-outline)" }}
+      >
+        {scenarios.map((sc) => {
+          const caseVariant: PillVariant =
+            sc.case === "Bull" ? "green" : sc.case === "Bear" ? "red" : "gray";
+          return (
+            <div
+              key={sc.case}
+              data-testid={`scenario-card-${sc.case.toLowerCase()}`}
+              className="space-y-2.5 p-3.5"
+            >
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  background: "var(--al-surface)",
+                }}
+              >
+                <div>
+                  <div
+                    className="text-[10px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Case
+                  </div>
+                  <div className="mt-0.5">
+                    <Pill variant={caseVariant}>{sc.case}</Pill>
+                  </div>
+                </div>
+                <div>
+                  <div
+                    className="text-[10px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Prob
+                  </div>
+                  <div className="mt-1 font-mono text-xs font-semibold tabular-nums text-foreground">
+                    {sc.probability_pct}%
+                  </div>
+                </div>
+                <div>
+                  <div
+                    className="text-[10px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Target
+                  </div>
+                  <div className="mt-1 font-mono text-xs font-semibold tabular-nums text-foreground">
+                    {fmtPrice(sc.target_price, prefix)}
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div
+                    className="text-[10px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Return
+                  </div>
+                  <div
+                    className="mt-1 font-mono text-xs font-semibold tabular-nums"
+                    style={deltaToneStyle(sc.expected_return_pct)}
+                  >
+                    {fmtSignedPct(sc.expected_return_pct)}
+                  </div>
+                </div>
+              </div>
+              <div className="space-y-1.5 text-xs leading-5">
+                <div className="break-words [overflow-wrap:anywhere]">
+                  <span className="font-semibold text-foreground">Trigger: </span>
+                  <span className="text-foreground">{sc.trigger}</span>
+                </div>
+                <div
+                  className="break-words [overflow-wrap:anywhere]"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  <span className="font-semibold">Invalidation: </span>
+                  <span>{sc.invalidation}</span>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Desktop Scenario Table (>= sm) */}
+      <div
+        data-testid="scenario-matrix-desktop-table"
+        className="hidden overflow-x-auto sm:block"
+      >
         <table className="w-full min-w-[640px] border-collapse text-left text-xs">
           <thead>
             <tr
@@ -1536,6 +1628,14 @@ export function FullResearchDossierPanel({
     }
   }, []);
 
+  const handleJumpToTradePlan = useCallback(() => {
+    if (typeof document === "undefined") return;
+    const target = document.getElementById("trade-discipline-planner");
+    if (target && typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, []);
+
   const handleCopyMarkdown = useCallback(async () => {
     if (!dossier?.full_markdown) return;
     const ok = await copyTextToClipboard(dossier.full_markdown);
@@ -1951,37 +2051,62 @@ export function FullResearchDossierPanel({
 
           {/* 6 Long-Form Institutional Sections */}
           <div className="space-y-5">
-            {dossier.sections.map((section, idx) => (
-              <article
-                key={section.id}
-                id={`dossier-section-${section.id}`}
-                className="scroll-mt-24 rounded-2xl border p-5 md:p-6"
-                style={{
-                  borderColor: "var(--al-outline)",
-                  background: "var(--al-surface-elevated)",
-                }}
-              >
-                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2 border-b pb-3" style={{ borderColor: "var(--al-outline)" }}>
-                  <div>
-                    <div className="al-eyebrow">Section 0{idx + 1}</div>
-                    <h3 className="mt-0.5 text-lg font-extrabold tracking-tight">
-                      {section.title}
-                    </h3>
-                  </div>
-                  <span
-                    className="font-mono text-[11px] tabular-nums"
-                    style={{ color: "var(--al-on-surface-muted)" }}
+            {dossier.sections.map((section, idx) => {
+              const isTechnicalSection =
+                section.id === "technical-geometry" ||
+                section.id.toLowerCase().includes("technical") ||
+                section.title.toLowerCase().includes("technical");
+              return (
+                <article
+                  key={section.id}
+                  id={`dossier-section-${section.id}`}
+                  className="scroll-mt-24 rounded-2xl border p-5 md:p-6"
+                  style={{
+                    borderColor: "var(--al-outline)",
+                    background: "var(--al-surface-elevated)",
+                  }}
+                >
+                  <div
+                    className="mb-3 flex flex-wrap items-baseline justify-between gap-2 border-b pb-3"
+                    style={{ borderColor: "var(--al-outline)" }}
                   >
-                    {section.word_count} words
-                  </span>
-                </div>
-                <TearSheetSectionBody
-                  section={section}
-                  richSources={richSources}
-                  onCitationClick={handleCitationClick}
-                />
-              </article>
-            ))}
+                    <div>
+                      <div className="al-eyebrow">Section 0{idx + 1}</div>
+                      <h3 className="mt-0.5 text-lg font-extrabold tracking-tight">
+                        {section.title}
+                      </h3>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isTechnicalSection ? (
+                        <button
+                          type="button"
+                          onClick={handleJumpToTradePlan}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)] hover:text-foreground"
+                          style={{
+                            borderColor: "var(--al-outline)",
+                            background: "var(--al-surface)",
+                            color: "var(--al-gold)",
+                          }}
+                        >
+                          Jump to Trade Plan ↑
+                        </button>
+                      ) : null}
+                      <span
+                        className="font-mono text-[11px] tabular-nums"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {section.word_count} words
+                      </span>
+                    </div>
+                  </div>
+                  <TearSheetSectionBody
+                    section={section}
+                    richSources={richSources}
+                    onCitationClick={handleCitationClick}
+                  />
+                </article>
+              );
+            })}
           </div>
         </div>
       ) : null}

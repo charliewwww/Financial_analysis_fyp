@@ -654,7 +654,7 @@ describe("FullResearchDossierPanel", () => {
     expect(
       await screen.findByText(/0700\.HK Institutional Initiation Dossier/i),
     ).toBeInTheDocument();
-    expect(screen.getByText("HK$440.80")).toBeInTheDocument();
+    expect(screen.getAllByText("HK$440.80").length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getByRole("tab", { name: /Audit Proof & Raw Data/i }));
     expect(
@@ -684,5 +684,52 @@ describe("FullResearchDossierPanel", () => {
     const legacyCite = screen.getByRole("button", { name: /\[1\]/ });
     fireEvent.click(legacyCite);
     expect((await screen.findAllByText(/NVDA Form 10-Q \(SEC EDGAR\)/i)).length).toBeGreaterThan(0);
+  });
+
+  it("renders responsive stacked Scenario Cards alongside desktop table and scrolls from Section 05 to Trade Plan", async () => {
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(makeSampleDossier());
+
+    const scrollSpy = vi.fn();
+    const tradePlanAnchor = document.createElement("section");
+    tradePlanAnchor.id = "trade-discipline-planner";
+    tradePlanAnchor.scrollIntoView = scrollSpy;
+    document.body.appendChild(tradePlanAnchor);
+
+    try {
+      renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+
+      expect(
+        await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      // Responsive Scenario Matrix: mobile stacked cards (sm:hidden) + desktop table (hidden sm:block)
+      const mobileCards = screen.getByTestId("scenario-matrix-mobile-cards");
+      expect(mobileCards.className).toContain("sm:hidden");
+      const desktopTable = screen.getByTestId("scenario-matrix-desktop-table");
+      expect(desktopTable.className).toContain("hidden");
+      expect(desktopTable.className).toContain("sm:block");
+
+      const bullCard = within(mobileCards).getByTestId("scenario-card-bull");
+      expect(bullCard).toHaveTextContent("Bull");
+      expect(bullCard).toHaveTextContent("35%");
+      expect(bullCard).toHaveTextContent("$222.74");
+      expect(bullCard).toHaveTextContent("+13.41%");
+      expect(bullCard).toHaveTextContent(/Sustained breakout above \$207\.20/i);
+      expect(bullCard).toHaveTextContent(/Failed breakout back below \$192\.10/i);
+
+      expect(within(mobileCards).getByTestId("scenario-card-base")).toBeInTheDocument();
+      expect(within(mobileCards).getByTestId("scenario-card-bear")).toBeInTheDocument();
+
+      // Section 05 (Technicals) includes 1-click "Jump to Trade Plan ↑" smooth-scroll link
+      const techSection = document.getElementById("dossier-section-technical-geometry");
+      expect(techSection).toBeTruthy();
+      const jumpBtn = within(techSection as HTMLElement).getByRole("button", {
+        name: /Jump to Trade Plan/i,
+      });
+      fireEvent.click(jumpBtn);
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+    } finally {
+      document.body.removeChild(tradePlanAnchor);
+    }
   });
 });
