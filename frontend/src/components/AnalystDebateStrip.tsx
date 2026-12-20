@@ -39,12 +39,87 @@ export interface AnalystDebateStripProps {
 }
 
 type NormalizedSignal = "BULLISH" | "BEARISH" | "NEUTRAL";
+type StanceFilter = "ALL" | NormalizedSignal;
 
 function normalizeSignal(raw: string | null | undefined): NormalizedSignal {
   const upper = (raw ?? "").trim().toUpperCase();
   if (upper === "BULLISH" || upper === "BUY") return "BULLISH";
   if (upper === "BEARISH" || upper === "SELL") return "BEARISH";
   return "NEUTRAL";
+}
+
+function numericConviction(conviction: number | null | undefined): number {
+  if (typeof conviction !== "number" || !Number.isFinite(conviction)) return 0;
+  return Math.max(0, Math.min(5, Math.round(conviction)));
+}
+
+function resolveMajorityPosture(
+  bullish: number,
+  neutral: number,
+  bearish: number,
+  total: number,
+): NormalizedSignal | null {
+  if (total < 2) return null;
+  if (bullish > bearish && bullish > neutral) return "BULLISH";
+  if (bearish > bullish && bearish > neutral) return "BEARISH";
+  if (neutral > bullish && neutral > bearish) return "NEUTRAL";
+  return null;
+}
+
+function isDissentingSignal(
+  signal: NormalizedSignal,
+  majorityPosture: NormalizedSignal | null,
+): boolean {
+  if (!majorityPosture) return false;
+  if (majorityPosture === "BULLISH") return signal === "BEARISH";
+  if (majorityPosture === "BEARISH") return signal === "BULLISH";
+  return signal !== "NEUTRAL";
+}
+
+function convictionLeanMeta(
+  bullWeight: number,
+  bearWeight: number,
+  bullishCount: number,
+  bearishCount: number,
+): {
+  label: string;
+  variant: PillVariant;
+  icon: LucideIcon;
+  tooltip: string;
+} {
+  const net = bullWeight - bearWeight;
+  const tooltip = `Conviction-weighted net lean: Bullish (${bullWeight}) − Bearish (${bearWeight})`;
+
+  if (net > 0) {
+    return {
+      label: `Net +${net} Bullish Conviction`,
+      variant: "green",
+      icon: TrendingUp,
+      tooltip,
+    };
+  }
+  if (net < 0) {
+    return {
+      label: `Net ${net} Bearish Conviction`,
+      variant: "red",
+      icon: TrendingDown,
+      tooltip,
+    };
+  }
+  if (bullishCount === 0 && bearishCount === 0) {
+    return {
+      label: "Neutral Balance",
+      variant: "gray",
+      icon: Minus,
+      tooltip: "All specialist desks are currently neutral.",
+    };
+  }
+  return {
+    label: "Evenly Contested",
+    variant: "amber",
+    icon: Scale,
+    tooltip,
+  };
 }
 
 function analystRoleMeta(name: string): {
@@ -185,18 +260,68 @@ export function AnalystDebateStrip({
   ticker,
   className,
 }: AnalystDebateStripProps) {
+  const [stanceFilter, setStanceFilter] = React.useState<StanceFilter>("ALL");
+
   const tally = React.useMemo(() => {
     let bullish = 0;
     let bearish = 0;
     let neutral = 0;
+    let bullWeight = 0;
+    let bearWeight = 0;
     for (const a of analysts) {
       const sig = normalizeSignal(a.signal);
-      if (sig === "BULLISH") bullish += 1;
-      else if (sig === "BEARISH") bearish += 1;
-      else neutral += 1;
+      const weight = numericConviction(a.conviction);
+      if (sig === "BULLISH") {
+        bullish += 1;
+        bullWeight += weight;
+      } else if (sig === "BEARISH") {
+        bearish += 1;
+        bearWeight += weight;
+      } else {
+        neutral += 1;
+      }
     }
-    return { bullish, bearish, neutral, total: analysts.length };
+    return { bullish, bearish, neutral, bullWeight, bearWeight, total: analysts.length };
   }, [analysts]);
+
+  const distinctStances =
+    (tally.bullish > 0 ? 1 : 0) +
+    (tally.neutral > 0 ? 1 : 0) +
+    (tally.bearish > 0 ? 1 : 0);
+  const showStanceFilters = distinctStances >= 2;
+
+  const activeFilter: StanceFilter =
+    !showStanceFilters
+      ? "ALL"
+      : stanceFilter === "BULLISH" && tally.bullish === 0
+        ? "ALL"
+        : stanceFilter === "NEUTRAL" && tally.neutral === 0
+          ? "ALL"
+          : stanceFilter === "BEARISH" && tally.bearish === 0
+            ? "ALL"
+            : stanceFilter;
+
+  const visibleAnalysts = React.useMemo(
+    () =>
+      activeFilter === "ALL"
+        ? analysts
+        : analysts.filter((a) => normalizeSignal(a.signal) === activeFilter),
+    [analysts, activeFilter],
+  );
+
+  const majorityPosture = resolveMajorityPosture(
+    tally.bullish,
+    tally.neutral,
+    tally.bearish,
+    tally.total,
+  );
+  const lean = convictionLeanMeta(
+    tally.bullWeight,
+    tally.bearWeight,
+    tally.bullish,
+    tally.bearish,
+  );
+  const LeanIcon = lean.icon;
 
   const consensus = agreementBadge(agreement, tally.bullish, tally.bearish, tally.neutral);
   const trimmedDissent = (dissent ?? "").trim();
@@ -223,6 +348,13 @@ export function AnalystDebateStrip({
   const bullPct = tally.total > 0 ? (tally.bullish / tally.total) * 100 : 0;
   const neutralPct = tally.total > 0 ? (tally.neutral / tally.total) * 100 : 0;
   const bearPct = tally.total > 0 ? (tally.bearish / tally.total) * 100 : 0;
+
+  const filterChips = [
+    { key: "ALL" as const, label: `All (${tally.total})`, count: tally.total, dot: null },
+    { key: "BULLISH" as const, label: `Bullish (${tally.bullish})`, count: tally.bullish, dot: "var(--al-bullish)" },
+    { key: "NEUTRAL" as const, label: `Neutral (${tally.neutral})`, count: tally.neutral, dot: "var(--al-amber-bold)" },
+    { key: "BEARISH" as const, label: `Bearish (${tally.bearish})`, count: tally.bearish, dot: "var(--al-bearish)" },
+  ].filter((chip) => chip.key === "ALL" || chip.count > 0);
 
   return (
     <section
@@ -262,14 +394,61 @@ export function AnalystDebateStrip({
         </Pill>
       </div>
 
+      {/* Interactive stance filter chips (only when >= 2 distinct stances exist) */}
+      {showStanceFilters && (
+        <div
+          role="group"
+          aria-label="Filter specialists by stance"
+          className="mb-3.5 flex flex-wrap items-center gap-1.5"
+        >
+          {filterChips.map((chip) => {
+            const active = activeFilter === chip.key;
+            return (
+              <button
+                key={chip.key}
+                type="button"
+                aria-pressed={active}
+                data-active={active}
+                onClick={() => setStanceFilter(chip.key)}
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150",
+                  active
+                    ? "border-transparent shadow-[var(--al-shadow-gold)]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                )}
+                style={
+                  active
+                    ? {
+                        background:
+                          "linear-gradient(135deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+                        color: "var(--al-gold-on)",
+                      }
+                    : undefined
+                }
+              >
+                {chip.dot && (
+                  <span
+                    className="inline-block size-1.5 shrink-0 rounded-full"
+                    style={{ background: active ? "currentColor" : chip.dot }}
+                    aria-hidden
+                  />
+                )}
+                <span className="tabular-nums">{chip.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* 2x2 / 4-column Specialist Cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {analysts.map((analyst, index) => {
+        {visibleAnalysts.map((analyst, index) => {
           const role = analystRoleMeta(analyst.agent_name);
           const RoleIcon = role.icon;
           const sig = normalizeSignal(analyst.signal);
           const sMeta = signalMeta(sig);
           const SigIcon = sMeta.icon;
+          const isDissent = isDissentingSignal(sig, majorityPosture);
           const cardKey = `${analyst.agent_id ?? analyst.agent_name}-${index}`;
           const hasLink = analyst.card_id != null;
 
@@ -295,13 +474,29 @@ export function AnalystDebateStrip({
                     </div>
                   </div>
 
-                  <Pill
-                    variant={sMeta.pillVariant}
-                    className="shrink-0 uppercase tracking-wider"
-                  >
-                    <SigIcon className="size-3" aria-hidden />
-                    {sMeta.label}
-                  </Pill>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <Pill
+                      variant={sMeta.pillVariant}
+                      className="uppercase tracking-wider"
+                    >
+                      <SigIcon className="size-3" aria-hidden />
+                      {sMeta.label}
+                    </Pill>
+                    {isDissent && (
+                      <span
+                        title={`Opposes the majority ${majorityPosture?.toLowerCase()} posture`}
+                        className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
+                        style={{
+                          borderColor: "color-mix(in srgb, var(--al-amber-bold) 45%, transparent)",
+                          background: "color-mix(in srgb, var(--al-amber-bg) 75%, transparent)",
+                          color: "var(--al-amber-fg)",
+                        }}
+                      >
+                        <AlertTriangle className="size-2.5" aria-hidden />
+                        Dissent
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {/* Thesis quote */}
@@ -338,7 +533,9 @@ export function AnalystDebateStrip({
 
           const baseCardClass = cn(
             "group relative flex h-full flex-col overflow-hidden rounded-xl border p-3.5",
-            "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
+            isDissent
+              ? "border-[var(--al-amber-bold)]/45 bg-[var(--al-surface-elevated)] ring-1 ring-[var(--al-amber-bold)]/15"
+              : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]",
             "transition-all duration-150",
           );
 
@@ -347,6 +544,7 @@ export function AnalystDebateStrip({
               <Link
                 key={cardKey}
                 href={`/signals/${analyst.card_id}`}
+                data-dissent={isDissent ? "true" : undefined}
                 className={cn(
                   baseCardClass,
                   "cursor-pointer hover:-translate-y-0.5 hover:border-[var(--al-gold)]/45 hover:shadow-[var(--al-shadow-glass)]",
@@ -355,7 +553,10 @@ export function AnalystDebateStrip({
               >
                 <span
                   aria-hidden
-                  className="absolute inset-x-0 top-0 h-[2px] opacity-80 transition-opacity group-hover:opacity-100"
+                  className={cn(
+                    "absolute inset-x-0 top-0 opacity-80 transition-opacity group-hover:opacity-100",
+                    isDissent ? "h-[3px]" : "h-[2px]",
+                  )}
                   style={{ background: sMeta.topAccent }}
                 />
                 {cardBody}
@@ -366,6 +567,7 @@ export function AnalystDebateStrip({
           return (
             <article
               key={cardKey}
+              data-dissent={isDissent ? "true" : undefined}
               className={cn(
                 baseCardClass,
                 "hover:border-[var(--al-gold)]/35",
@@ -373,7 +575,10 @@ export function AnalystDebateStrip({
             >
               <span
                 aria-hidden
-                className="absolute inset-x-0 top-0 h-[2px] opacity-75"
+                className={cn(
+                  "absolute inset-x-0 top-0 opacity-75",
+                  isDissent ? "h-[3px]" : "h-[2px]",
+                )}
                 style={{ background: sMeta.topAccent }}
               />
               {cardBody}
@@ -385,7 +590,17 @@ export function AnalystDebateStrip({
       {/* Bottom vote split & dissent callout */}
       <div className="mt-4 space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="al-eyebrow">Desk Vote Split</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="al-eyebrow">Desk Vote Split</span>
+            <Pill
+              variant={lean.variant}
+              title={lean.tooltip}
+              className="normal-case tabular-nums"
+            >
+              <LeanIcon className="size-3" aria-hidden />
+              {lean.label}
+            </Pill>
+          </div>
           <div className="flex flex-wrap items-center gap-3 font-medium">
             <span className="inline-flex items-center gap-1.5 text-[var(--al-on-surface)]">
               <span

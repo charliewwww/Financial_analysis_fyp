@@ -377,4 +377,66 @@
     font-weight: 700;
     letter-spacing: -0.01em;
   }
+
+  /* Intuition Signals micro-interaction utilities */
+  .al-gauge-needle {
+    transform-box: view-box;
+    transform-origin: 90px 88px;
+    transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+  }
+
+  .al-bar-fill-smooth {
+    transition: width 380ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 220ms ease;
+  }
+
+  .al-signal-glow-bull {
+    background-image: radial-gradient(
+      circle at 50% 0%,
+      color-mix(in srgb, var(--al-bullish) 14%, transparent) 0%,
+      transparent 72%
+    );
+  }
+
+  .al-signal-glow-bear {
+    background-image: radial-gradient(
+      circle at 50% 0%,
+      color-mix(in srgb, var(--al-bearish) 14%, transparent) 0%,
+      transparent 72%
+    );
+  }
+
+  .al-signal-glow-gold {
+    background-image: radial-gradient(
+      circle at 50% 0%,
+      color-mix(in srgb, var(--al-gold) 15%, transparent) 0%,
+      transparent 72%
+    );
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .al-gauge-needle,
+  .al-bar-fill-smooth,
+  .al-glass,
+  .al-card-interactive,
+  .al-row-interactive,
+  .al-chip-btn,
+  .al-cite-pill,
+  .al-gold-gradient,
+  .bar-fill,
+  .al-term {
+    transition: none !important;
+    animation: none !important;
+  }
+
+  .al-card-interactive:hover,
+  .al-card-interactive:active,
+  .al-chip-btn:active,
+  .al-cite-pill:hover,
+  .al-gold-gradient:hover,
+  .al-gold-gradient:active {
+    transform: none !important;
+  }
 }

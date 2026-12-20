@@ -56,6 +56,12 @@ import { stripCitationTags } from "@/lib/citations";
 import { useMarket, marketForTicker } from "@/lib/market-context";
 import { HorizonCard } from "@/components/HorizonCalls";
 import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
+import {
+  CatalystRiskBalance,
+  ConvictionPips,
+  ReadinessGateStrip,
+  SignalCompassGauge,
+} from "@/components/IntuitionSignals";
 import { SectorPulse } from "@/components/SectorPulse";
 import {
   PIPELINE_STAGES,
@@ -454,17 +460,6 @@ function unlockActions(trust: ReturnType<typeof buildTickerTrustSummary>): strin
   return actions.length ? actions.slice(0, 3) : ["The evidence gate is open; review sources before acting."];
 }
 
-function EvidencePreview({ label, value, fallback }: { label: string; value: string | null; fallback: string }) {
-  return (
-    <div className="rounded-xl border p-4" style={{ borderColor: "var(--al-outline)" }}>
-      <div className="al-eyebrow">{label}</div>
-      <p className="mt-2 line-clamp-4 text-sm leading-6" style={{ color: value ? "var(--al-on-surface)" : "var(--al-on-surface-muted)" }}>
-        {value ?? fallback}
-      </p>
-    </div>
-  );
-}
-
 function DecisionDeskLoading() {
   return (
     <section className="al-glass p-5 md:p-6">
@@ -699,7 +694,20 @@ function ChiefVerdictPanel({ ticker, totalAgents }: { ticker: string; totalAgent
   );
 }
 
-function VerdictPanel({
+function averageStatedConviction(cards: SignalCard[]): number | null {
+  const values = cards
+    .filter(
+      (card) =>
+        card.conviction_stated !== false &&
+        typeof card.conviction === "number" &&
+        Number.isFinite(card.conviction)
+    )
+    .map((card) => card.conviction as number);
+  if (!values.length) return null;
+  return Number((values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(1));
+}
+
+function DecisionHero({
   ticker,
   mode,
   setMode,
@@ -720,33 +728,79 @@ function VerdictPanel({
   const risk = stripCitationTags(firstMeaningful(liveCards, (card) => card.key_risk)) || null;
   const actions = unlockActions(trust);
   const decisionStatus = decisionStatusLabel(trust);
+  const avgConviction = averageStatedConviction(liveCards);
 
   return (
     <section className="al-glass overflow-hidden">
-      <div className="grid gap-0 lg:grid-cols-[1.1fr_0.9fr]">
+      <div className="grid gap-0 lg:grid-cols-[1.15fr_0.85fr]">
         <div className="space-y-5 p-5 md:p-6">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 flex-1">
               <div className="al-eyebrow">Decision read</div>
-              <h1 className="mt-1 text-3xl md:text-4xl">{ticker}</h1>
-              <p className="mt-2 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
+              <div className="mt-1 flex flex-wrap items-center gap-2.5">
+                <h1 className="text-3xl md:text-4xl">{ticker}</h1>
+                <Pill variant={TRUST_VARIANT[trust.state]}>{trust.stateLabel}</Pill>
+                <Pill variant={POSTURE_VARIANT[trust.posture]}>
+                  <PostureGlyph signal={trust.posture} className="size-3" />
+                  {consensusLabel(trust.posture)}
+                </Pill>
+              </div>
+              <p className="mt-2 max-w-xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
                 {decisionStatus}. {trust.reasons[0]}
               </p>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <Pill variant={TRUST_VARIANT[trust.state]}>{trust.stateLabel}</Pill>
-              <Pill variant={POSTURE_VARIANT[trust.posture]}>
-                <PostureGlyph signal={trust.posture} className="size-3" />
-                {consensusLabel(trust.posture)}
-              </Pill>
-            </div>
+            <SignalCompassGauge
+              signal={trust.posture}
+              conviction={avgConviction}
+              confidencePct={trust.evidenceScore}
+              label={
+                trust.posture === "MIXED" || trust.posture === "NONE"
+                  ? consensusLabel(trust.posture)
+                  : undefined
+              }
+              className="shrink-0 self-start sm:self-center"
+            />
           </div>
 
-          <div className="grid gap-3 lg:grid-cols-3">
-            <EvidencePreview label="What changed" value={summary} fallback="Run the board to create an investor-readable market read." />
-            <EvidencePreview label="Key catalyst" value={catalyst} fallback="No catalyst is strong enough to use as decision evidence yet." />
-            <EvidencePreview label="Invalidation risk" value={risk} fallback="No clear invalidation risk is attached yet." />
+          <div
+            className="rounded-xl border border-l-[3px] px-4 py-3"
+            style={{
+              borderColor: "var(--al-outline)",
+              borderLeftColor: "var(--al-gold)",
+              background:
+                "linear-gradient(135deg, color-mix(in srgb, var(--al-gold) 7%, var(--al-surface-elevated)) 0%, var(--al-surface-card) 100%)",
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="al-eyebrow" style={{ color: "var(--al-gold)" }}>
+                What changed
+              </span>
+              {avgConviction != null ? (
+                <span
+                  className="font-mono text-[11px] font-semibold tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Avg conviction {avgConviction}/5
+                </span>
+              ) : null}
+            </div>
+            <p
+              className={cn(
+                "mt-1.5 text-sm leading-6 md:text-[15px]",
+                summary ? "font-semibold" : "italic"
+              )}
+              style={{ color: summary ? "var(--al-on-surface)" : "var(--al-on-surface-muted)" }}
+            >
+              {summary ?? "Run the board to create an investor-readable market read."}
+            </p>
           </div>
+
+          <CatalystRiskBalance
+            catalyst={catalyst}
+            risk={risk}
+            catalystFallback="No catalyst is strong enough to use as decision evidence yet."
+            riskFallback="No clear invalidation risk is attached yet."
+          />
 
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <MetricChip label="Analyst agreement" value={`${trust.analystAgreement.agreeing}/${totalAgents}`} sub={trust.analystAgreement.detail} />
@@ -765,7 +819,17 @@ function VerdictPanel({
             <ModeSwitch mode={mode} setMode={setMode} recommendationAllowed={recommendationOpen} />
           </div>
 
-          <div className="mt-5 rounded-xl border p-4" style={{ borderColor: "var(--al-outline)" }}>
+          <div
+            className="mt-5 rounded-xl border p-4"
+            style={{
+              borderColor: recommendationOpen
+                ? "color-mix(in srgb, var(--al-bullish) 35%, var(--al-outline))"
+                : "color-mix(in srgb, var(--al-amber-bold) 35%, var(--al-outline))",
+              background: recommendationOpen
+                ? "color-mix(in srgb, var(--al-green-bg) 35%, transparent)"
+                : "color-mix(in srgb, var(--al-amber-bg) 30%, transparent)",
+            }}
+          >
             <div className="flex items-center gap-2 text-sm font-semibold">
               {recommendationOpen ? (
                 <Unlock className="size-4 text-emerald-500" aria-hidden />
@@ -782,10 +846,26 @@ function VerdictPanel({
           </div>
 
           <div className="mt-4 space-y-2">
+            <div className="al-eyebrow">Recommendation gate</div>
+            <ReadinessGateStrip
+              items={trust.checks.map((c, i) => ({
+                id: `check-${i}`,
+                label: c.label,
+                passed: c.passed,
+                detail: c.detail,
+              }))}
+            />
+          </div>
+
+          <div className="mt-4 space-y-2">
             <div className="al-eyebrow">Unlock path</div>
             {actions.map((action) => (
               <div key={action} className="flex gap-2 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-                <AlertCircle className="mt-1 size-3.5 shrink-0 text-amber-500" aria-hidden />
+                {recommendationOpen ? (
+                  <CheckCircle2 className="mt-1 size-3.5 shrink-0 text-emerald-500" aria-hidden />
+                ) : (
+                  <AlertCircle className="mt-1 size-3.5 shrink-0 text-amber-500" aria-hidden />
+                )}
                 <span>{action}</span>
               </div>
             ))}
@@ -1036,6 +1116,13 @@ function AgentLane({
           <Clock className="size-3.5" aria-hidden />
           {formatAge(evaluation.ageHours)} old
         </div>
+        <ConvictionPips
+          conviction={card.conviction}
+          stated={card.conviction_stated}
+          signal={card.signal}
+          size="sm"
+          showLabel
+        />
       </div>
     </article>
   );
@@ -2261,7 +2348,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
               title="Analyst call by horizon"
             />
             <div className={cn(liveCards.length === 0 && "opacity-45 grayscale transition-opacity")}>
-              <VerdictPanel ticker={visibleTicker} mode={decisionMode} setMode={setDecisionMode} trust={trust} liveCards={liveCards} totalAgents={agentItems.length} />
+              <DecisionHero ticker={visibleTicker} mode={decisionMode} setMode={setDecisionMode} trust={trust} liveCards={liveCards} totalAgents={agentItems.length} />
             </div>
 
             {/* 4 — Trust checklist (full width) */}

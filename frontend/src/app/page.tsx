@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -20,20 +20,32 @@ import {
   Users,
 } from "lucide-react";
 
-import { fetchLatestSignal } from "@/lib/api";
-import { stripCitationTags } from "@/lib/citations";
-import { useMarket, marketForTicker } from "@/lib/market-context";
-import type { Signal, SignalCard } from "@/types/api";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
-  MetricChip,
-  Pill,
-  type PillVariant,
-  Term,
-} from "@/components/primitives";
+  fetchLatestSignal,
+  fetchPerformance,
+  fetchSignals,
+  type PerformanceReport,
+} from "@/lib/api";
+import { stripCitationTags } from "@/lib/citations";
+import { formatDateTime } from "@/lib/format";
+import {
+  marketForTicker,
+  useMarket,
+  type MarketId,
+} from "@/lib/market-context";
+import { cn } from "@/lib/utils";
+import type { HorizonMap, Signal, SignalCard } from "@/types/api";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Pill, type PillVariant, Term } from "@/components/primitives";
+import { HorizonBadges } from "@/components/HorizonCalls";
+import {
+  CatalystRiskBalance,
+  ConvictionPips,
+  SignalCompassGauge,
+} from "@/components/IntuitionSignals";
 
-const STARTER_TICKERS: Record<"us" | "hk", readonly string[]> = {
+const STARTER_TICKERS: Record<MarketId, readonly string[]> = {
   us: ["NVDA", "MSFT", "LLY", "TSLA", "TSM", "AMD"],
   hk: ["0700.HK", "9988.HK", "1299.HK", "0005.HK", "3690.HK"],
 };
@@ -42,6 +54,12 @@ const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
   BULLISH: "green",
   BEARISH: "red",
   NEUTRAL: "amber",
+};
+
+const SIGNAL_ACCENT_COLOR: Record<Signal, string> = {
+  BULLISH: "var(--al-bullish)",
+  BEARISH: "var(--al-bearish)",
+  NEUTRAL: "var(--al-gold)",
 };
 
 const HUB_CARDS = [
@@ -129,105 +147,674 @@ const ENGINE_PILLARS = [
   },
 ] as const;
 
+interface TickerPulseSummary {
+  ticker: string;
+  cards: SignalCard[];
+  deskCards: SignalCard[];
+  latestCard: SignalCard;
+  consensusSignal: Signal;
+  bullish: number;
+  neutral: number;
+  bearish: number;
+  deskCount: number;
+  avgConviction: number | null;
+  avgEvidencePct: number | null;
+  thesisPreview: string;
+  horizons: HorizonMap | null;
+}
+
+function normalizeSignal(raw: string | null | undefined): Signal {
+  const upper = (raw ?? "").trim().toUpperCase();
+  if (upper === "BULLISH" || upper === "BUY") return "BULLISH";
+  if (upper === "BEARISH" || upper === "SELL") return "BEARISH";
+  return "NEUTRAL";
+}
+
 function confidenceToPct(value: number | null | undefined): number | null {
   if (value == null || Number.isNaN(value)) return null;
-  const normalized = value <= 1 ? value * 100 : value * 10;
+  const normalized = value <= 1 ? value * 100 : value <= 10 ? value * 10 : value;
   return Math.max(0, Math.min(Math.round(normalized), 100));
 }
 
-function LiveSignalPreview({ card, ticker }: { card: SignalCard | null; ticker: string }) {
+function formatHitPct(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return "—";
+  return `${(value * 100).toFixed(1)}%`;
+}
+
+function formatSignedPct(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return "—";
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${value.toFixed(2)}%`;
+}
+
+function hasHorizonData(horizons: HorizonMap | null | undefined): boolean {
+  if (!horizons) return false;
+  return Boolean(horizons.short?.stance || horizons.medium?.stance || horizons.long?.stance);
+}
+
+function resolveConsensusSignal(bullish: number, neutral: number, bearish: number): Signal {
+  if (bullish > bearish && bullish >= neutral) return "BULLISH";
+  if (bearish > bullish && bearish >= neutral) return "BEARISH";
+  return "NEUTRAL";
+}
+
+function formatCompactVoteLabel(bullish: number, neutral: number, bearish: number): string {
+  const parts: string[] = [];
+  if (bullish > 0) parts.push(`${bullish} Bull`);
+  if (neutral > 0) parts.push(`${neutral} Hold`);
+  if (bearish > 0) parts.push(`${bearish} Bear`);
+  return parts.length > 0 ? parts.join(" · ") : "No votes";
+}
+
+function buildTickerPulseMap(items: SignalCard[] | undefined): Map<string, TickerPulseSummary> {
+  const grouped = new Map<string, SignalCard[]>();
+  for (const card of items ?? []) {
+    const key = card.ticker.trim().toUpperCase();
+    if (!key) continue;
+    const bucket = grouped.get(key);
+    if (bucket) {
+      bucket.push(card);
+    } else {
+      grouped.set(key, [card]);
+    }
+  }
+
+  const summaries = new Map<string, TickerPulseSummary>();
+
+  for (const [ticker, rawCards] of grouped.entries()) {
+    const sorted = [...rawCards].sort((a, b) => {
+      const tA = Date.parse(a.created_at);
+      const tB = Date.parse(b.created_at);
+      if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+        return tB - tA;
+      }
+      return b.id - a.id;
+    });
+
+    // Keep the most recent card per specialist desk so repeated runs do not double-count votes.
+    const seenAgents = new Set<number>();
+    const deskCards: SignalCard[] = [];
+    for (const card of sorted) {
+      if (card.agent_id != null) {
+        if (seenAgents.has(card.agent_id)) continue;
+        seenAgents.add(card.agent_id);
+      }
+      deskCards.push(card);
+    }
+
+    let bullish = 0;
+    let neutral = 0;
+    let bearish = 0;
+    let convictionSum = 0;
+    let convictionCount = 0;
+    let evidenceSum = 0;
+    let evidenceCount = 0;
+
+    for (const card of deskCards) {
+      const sig = normalizeSignal(card.signal);
+      if (sig === "BULLISH") bullish += 1;
+      else if (sig === "BEARISH") bearish += 1;
+      else neutral += 1;
+
+      if (
+        card.conviction_stated !== false &&
+        typeof card.conviction === "number" &&
+        Number.isFinite(card.conviction)
+      ) {
+        convictionSum += card.conviction;
+        convictionCount += 1;
+      }
+
+      const pct = confidenceToPct(card.confidence);
+      if (pct != null) {
+        evidenceSum += pct;
+        evidenceCount += 1;
+      }
+    }
+
+    const latestCard = sorted[0];
+    const consensusSignal = resolveConsensusSignal(bullish, neutral, bearish);
+    const avgConviction =
+      convictionCount > 0 ? Math.round((convictionSum / convictionCount) * 10) / 10 : null;
+    const avgEvidencePct =
+      evidenceCount > 0 ? Math.round(evidenceSum / evidenceCount) : null;
+
+    const rawThesis =
+      latestCard.one_line ?? deskCards.find((c) => c.one_line?.trim())?.one_line ?? "";
+    const thesisPreview = stripCitationTags(rawThesis);
+    const horizons =
+      sorted.find((c) => hasHorizonData(c.horizons))?.horizons ??
+      latestCard.horizons ??
+      null;
+
+    summaries.set(ticker, {
+      ticker,
+      cards: sorted,
+      deskCards,
+      latestCard,
+      consensusSignal,
+      bullish,
+      neutral,
+      bearish,
+      deskCount: deskCards.length,
+      avgConviction,
+      avgEvidencePct,
+      thesisPreview,
+      horizons,
+    });
+  }
+
+  return summaries;
+}
+
+function VoteSplitBar({
+  bullish,
+  neutral,
+  bearish,
+  heightClass = "h-1",
+}: {
+  bullish: number;
+  neutral: number;
+  bearish: number;
+  heightClass?: string;
+}) {
+  const total = bullish + neutral + bearish;
+  const bullPct = total > 0 ? (bullish / total) * 100 : 0;
+  const neutralPct = total > 0 ? (neutral / total) * 100 : 0;
+  const bearPct = total > 0 ? (bearish / total) * 100 : 0;
+
+  return (
+    <div
+      role="img"
+      aria-label={`Specialist vote split: ${bullish} bullish, ${neutral} neutral, ${bearish} bearish`}
+      className={cn(
+        "flex w-full gap-0.5 overflow-hidden rounded-full bg-[var(--al-bar-track)]",
+        heightClass,
+      )}
+    >
+      {bullPct > 0 ? (
+        <span
+          className="h-full transition-all duration-300 first:rounded-l-full last:rounded-r-full"
+          style={{ width: `${bullPct}%`, background: "var(--al-bullish)" }}
+        />
+      ) : null}
+      {neutralPct > 0 ? (
+        <span
+          className="h-full transition-all duration-300 first:rounded-l-full last:rounded-r-full"
+          style={{ width: `${neutralPct}%`, background: "var(--al-amber-bold)" }}
+        />
+      ) : null}
+      {bearPct > 0 ? (
+        <span
+          className="h-full transition-all duration-300 first:rounded-l-full last:rounded-r-full"
+          style={{ width: `${bearPct}%`, background: "var(--al-bearish)" }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function TrackRecordProofRibbon({
+  perf,
+  market,
+}: {
+  perf: PerformanceReport | undefined;
+  market: MarketId;
+}) {
+  if (!perf) return null;
+  const totalCalls = perf.counts.calls ?? 0;
+  const scoredCalls = perf.counts.scored ?? 0;
+  if (totalCalls === 0 && scoredCalls === 0) return null;
+
+  const hasDirectionalHit = perf.directional_hit_rate != null;
+  const hitLabel = hasDirectionalHit ? "Active Dir. Hit" : "Overall Hit";
+  const hitRate = hasDirectionalHit ? perf.directional_hit_rate : perf.hit_rate;
+  const hitSub =
+    hasDirectionalHit && perf.counts.directional_scored != null
+      ? `${perf.counts.directional_correct ?? 0}/${perf.counts.directional_scored} active`
+      : `${perf.counts.correct}/${scoredCalls} scored`;
+
+  const benchmark = market === "hk" ? "^HSI" : "SPY";
+  const excess = perf.avg_excess_followed_pct;
+  const excessColor =
+    excess == null
+      ? "var(--al-on-surface)"
+      : excess > 0
+        ? "var(--al-bullish)"
+        : excess < 0
+          ? "var(--al-bearish)"
+          : "var(--al-on-surface)";
+
+  return (
+    <Link
+      href="/performance"
+      aria-label={`Inspect live 5-day ${market === "hk" ? "HKEX" : "US"} track record`}
+      className="group block rounded-2xl border border-[var(--al-outline)] bg-background/60 p-3 backdrop-blur-md transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:shadow-[var(--al-shadow-glass)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span
+            className="inline-block size-1.5 rounded-full"
+            style={{ background: "var(--al-gold)" }}
+            aria-hidden
+          />
+          <span className="al-eyebrow">
+            Live 5d Track Record · {market === "hk" ? "HKEX" : "US"}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {!perf.meaningful ? (
+            <span
+              className="rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] px-2 py-0.5 text-[10px] font-semibold tracking-wide text-[var(--al-on-surface-muted)]"
+              title={`Treated as a stable edge once ${perf.meaningful_min} calls mature`}
+            >
+              building sample
+            </span>
+          ) : null}
+          <span
+            className="inline-flex items-center gap-0.5 text-[11px] font-semibold"
+            style={{ color: "var(--al-gold)" }}
+          >
+            Audit
+            <ArrowUpRight
+              className="size-3 transition-transform duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
+              aria-hidden
+            />
+          </span>
+        </div>
+      </div>
+
+      <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <div className="min-w-0 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)] px-3 py-2">
+          <div className="truncate text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+            {hitLabel}
+          </div>
+          <div
+            className="mt-0.5 font-heading text-base font-extrabold tracking-tight tabular-nums"
+            style={{
+              color:
+                hitRate != null && hitRate >= 0.55
+                  ? "var(--al-bullish)"
+                  : "var(--al-on-surface)",
+            }}
+          >
+            {formatHitPct(hitRate)}
+          </div>
+          <div className="truncate text-[10px] text-[var(--al-on-surface-muted)] tabular-nums">
+            {hitSub}
+          </div>
+        </div>
+
+        <div className="min-w-0 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)] px-3 py-2">
+          <div className="truncate text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+            Scored Calls (5d)
+          </div>
+          <div className="mt-0.5 font-heading text-base font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
+            {scoredCalls}
+          </div>
+          <div className="truncate text-[10px] text-[var(--al-on-surface-muted)] tabular-nums">
+            {perf.counts.pending > 0
+              ? `${perf.counts.pending} pending`
+              : `${totalCalls} total logged`}
+          </div>
+        </div>
+
+        <div className="col-span-2 min-w-0 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-card)] px-3 py-2 sm:col-span-1">
+          <div className="truncate text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+            Avg Excess vs {benchmark}
+          </div>
+          <div
+            className="mt-0.5 font-heading text-base font-extrabold tracking-tight tabular-nums"
+            style={{ color: excessColor }}
+          >
+            {formatSignedPct(excess)}
+          </div>
+          <div className="truncate text-[10px] text-[var(--al-on-surface-muted)]">
+            {!perf.meaningful ? `building sample (<${perf.meaningful_min})` : "5-day close alpha"}
+          </div>
+        </div>
+      </div>
+    </Link>
+  );
+}
+
+function PulseTile({
+  summary,
+  selected,
+  onSelect,
+}: {
+  summary: TickerPulseSummary;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const voteLabel = formatCompactVoteLabel(
+    summary.bullish,
+    summary.neutral,
+    summary.bearish,
+  );
+
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-pressed={selected}
+      className={cn(
+        "group relative flex w-full min-w-0 cursor-pointer flex-col justify-between rounded-2xl border p-3.5 text-left transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+        selected
+          ? "border-[var(--al-gold)] bg-[var(--al-surface-elevated)] ring-2 ring-[var(--al-gold)]/35 shadow-[var(--al-shadow-gold)]"
+          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] hover:-translate-y-0.5 hover:border-[var(--al-gold)]/50 hover:shadow-[var(--al-shadow-glass)]",
+      )}
+    >
+      <div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {selected ? (
+              <span
+                className="inline-block size-2 shrink-0 rounded-full"
+                style={{ background: "var(--al-gold)" }}
+                aria-hidden
+              />
+            ) : null}
+            <span className="truncate font-mono text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+              {summary.ticker}
+            </span>
+          </div>
+          <Pill
+            variant={SIGNAL_VARIANT[summary.consensusSignal]}
+            className="shrink-0 uppercase tracking-wider"
+          >
+            {summary.consensusSignal}
+          </Pill>
+        </div>
+
+        {/* 4px segmented specialist vote bar */}
+        <div className="mt-2.5 space-y-1.5">
+          <VoteSplitBar
+            bullish={summary.bullish}
+            neutral={summary.neutral}
+            bearish={summary.bearish}
+            heightClass="h-1"
+          />
+          <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+            <span className="truncate font-medium">{voteLabel}</span>
+            <span className="shrink-0 font-semibold text-[var(--al-on-surface)]">
+              {summary.avgEvidencePct != null ? `${summary.avgEvidencePct}% evid.` : "—"}
+            </span>
+          </div>
+        </div>
+
+        <p className="mt-2 line-clamp-1 text-xs leading-5 text-[var(--al-on-surface-muted)]">
+          {summary.thesisPreview || "Verified desk signal ready to inspect."}
+        </p>
+      </div>
+
+      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+        <ConvictionPips
+          conviction={summary.avgConviction}
+          stated={summary.avgConviction != null}
+          signal={summary.consensusSignal}
+          size="sm"
+          showLabel={false}
+        />
+        <span
+          className="text-[10px] font-semibold uppercase tracking-wider transition-colors"
+          style={{
+            color: selected ? "var(--al-gold)" : "var(--al-on-surface-muted)",
+          }}
+        >
+          {selected ? "Inspecting" : `${summary.deskCount} ${summary.deskCount === 1 ? "desk" : "desks"}`}
+        </span>
+      </div>
+    </button>
+  );
+}
+
+function LiveSignalPreview({
+  card,
+  summary,
+  ticker,
+}: {
+  card: SignalCard | null;
+  summary: TickerPulseSummary | null;
+  ticker: string;
+}) {
   if (!card) {
     return (
       <div className="al-glass flex flex-col justify-between p-5">
         <div>
           <div className="flex items-start justify-between gap-4">
-            <div>
+            <div className="min-w-0">
               <div className="al-eyebrow">Latest signal · {ticker}</div>
               <h2 className="mt-1 text-lg">Ready for first coverage</h2>
             </div>
             <Pill variant="gray">standby</Pill>
           </div>
-          <p className="mt-3 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
+          <p
+            className="mt-3 text-sm leading-6"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
             Run a multi-analyst board or seed demo data to preview a live{" "}
-            <Term name="signal card">signal card</Term> with verified PageIndex citations right here.
+            <Term name="signal card">signal card</Term> with verified PageIndex citations right
+            here.
           </p>
         </div>
         <div className="mt-4">
-          <Link href={`/tickers?ticker=${encodeURIComponent(ticker)}`}>
-            <Button className="al-gold-gradient rounded-full px-4">
-              <Sparkles data-icon="inline-start" className="size-4" aria-hidden />
-              Analyze {ticker}
-            </Button>
+          <Link
+            href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
+            className={cn(
+              buttonVariants({ size: "default" }),
+              "al-gold-gradient rounded-full px-4 font-semibold",
+            )}
+          >
+            <Sparkles data-icon="inline-start" className="size-4" aria-hidden />
+            Analyze {ticker}
           </Link>
         </div>
       </div>
     );
   }
 
-  const pct = confidenceToPct(card.confidence) ?? 0;
+  const cardSignal = normalizeSignal(card.signal);
+  const consensusSignal = summary?.consensusSignal ?? cardSignal;
+  const bullish = summary?.bullish ?? (cardSignal === "BULLISH" ? 1 : 0);
+  const neutral = summary?.neutral ?? (cardSignal === "NEUTRAL" ? 1 : 0);
+  const bearish = summary?.bearish ?? (cardSignal === "BEARISH" ? 1 : 0);
+  const deskCount = summary?.deskCount ?? 1;
+
+  const cardEvidencePct = confidenceToPct(card.confidence);
+  const avgEvidencePct = summary?.avgEvidencePct ?? cardEvidencePct;
+  const avgConviction =
+    summary?.avgConviction ??
+    (card.conviction_stated === false ? null : card.conviction);
+
+  const featuredHorizons = summary?.horizons ?? card.horizons ?? null;
   const sourceCount = card.sources?.length ?? 0;
 
+  const rawCatalyst =
+    card.key_catalyst ??
+    summary?.deskCards.find((c) => c.key_catalyst?.trim())?.key_catalyst ??
+    null;
+  const rawRisk =
+    card.key_risk ??
+    summary?.deskCards.find((c) => c.key_risk?.trim())?.key_risk ??
+    null;
+  const cleanCatalyst = stripCitationTags(rawCatalyst) || null;
+  const cleanRisk = stripCitationTags(rawRisk) || null;
+  const cleanThesis = stripCitationTags(card.one_line);
+
   return (
-    <Link
-      href={`/signals/${card.id}`}
-      className="al-glass al-card-interactive group flex flex-col justify-between p-5"
+    <article
+      aria-label={`Featured intuition for ${card.ticker}`}
+      className="al-glass relative flex min-w-0 flex-col justify-between overflow-hidden p-5"
     >
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+        style={{ background: SIGNAL_ACCENT_COLOR[consensusSignal] }}
+      />
+
       <div>
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <div className="al-eyebrow">Latest verified signal</div>
-            <div className="mt-1 flex items-center gap-2">
-              <h2 className="font-mono text-xl font-extrabold tracking-tight">{card.ticker}</h2>
-              <ArrowUpRight
-                className="size-4 opacity-50 transition-all duration-150 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:opacity-100"
-                style={{ color: "var(--al-gold)" }}
-                aria-hidden
+        {/* Consensus Summary Header + SignalCompassGauge */}
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 flex-1 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="al-eyebrow">
+                Featured intuition · {deskCount}{" "}
+                {deskCount === 1 ? "desk" : "desks"}
+              </span>
+              {card.created_at ? (
+                <span className="text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+                  · {formatDateTime(card.created_at)}
+                </span>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-mono text-2xl font-extrabold tracking-tight text-[var(--al-on-surface)]">
+                {card.ticker}
+              </h2>
+              <Pill
+                variant={SIGNAL_VARIANT[consensusSignal]}
+                className="uppercase tracking-wider"
+              >
+                {consensusSignal}
+              </Pill>
+              {card.validation_score ? (
+                <Pill
+                  variant={
+                    card.validation_score.toUpperCase().includes("PASS")
+                      ? "green"
+                      : "amber"
+                  }
+                >
+                  {card.validation_score.toLowerCase()}
+                </Pill>
+              ) : null}
+              <HorizonBadges horizons={featuredHorizons} />
+            </div>
+
+            {/* Specialist Vote Split */}
+            <div className="space-y-1.5 rounded-xl border border-border/70 bg-background/50 px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-medium text-[var(--al-on-surface)] tabular-nums">
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className="inline-block size-2 rounded-full"
+                      style={{ background: "var(--al-bullish)" }}
+                      aria-hidden
+                    />
+                    <strong>{bullish}</strong>
+                    <span className="text-[var(--al-on-surface-muted)]">Bullish</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className="inline-block size-2 rounded-full"
+                      style={{ background: "var(--al-amber-bold)" }}
+                      aria-hidden
+                    />
+                    <strong>{neutral}</strong>
+                    <span className="text-[var(--al-on-surface-muted)]">Neutral</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className="inline-block size-2 rounded-full"
+                      style={{ background: "var(--al-bearish)" }}
+                      aria-hidden
+                    />
+                    <strong>{bearish}</strong>
+                    <span className="text-[var(--al-on-surface-muted)]">Bearish</span>
+                  </span>
+                </div>
+                <span className="text-[11px] text-[var(--al-on-surface-muted)] tabular-nums">
+                  across {deskCount} {deskCount === 1 ? "desk" : "desks"}
+                </span>
+              </div>
+              <VoteSplitBar
+                bullish={bullish}
+                neutral={neutral}
+                bearish={bearish}
+                heightClass="h-1.5"
               />
             </div>
           </div>
-          <div className="flex flex-wrap justify-end gap-1.5">
-            <Pill variant={SIGNAL_VARIANT[card.signal]}>{card.signal.toLowerCase()}</Pill>
-            {card.validation_score ? (
-              <Pill variant={card.validation_score.toUpperCase().includes("PASS") ? "green" : "amber"}>
-                {card.validation_score.toLowerCase()}
-              </Pill>
-            ) : null}
-          </div>
+
+          <SignalCompassGauge
+            signal={consensusSignal}
+            conviction={avgConviction}
+            confidencePct={avgEvidencePct}
+            compact
+            className="shrink-0 self-start sm:self-center"
+          />
         </div>
 
-        {card.one_line ? (
-          <p className="mt-3 text-sm leading-6">{stripCitationTags(card.one_line)}</p>
+        {/* Clean Thesis */}
+        {cleanThesis ? (
+          <p className="mt-3.5 text-sm leading-6 text-[var(--al-on-surface)]">
+            {cleanThesis}
+          </p>
         ) : null}
 
-        <div className="mt-4 grid gap-3 text-xs sm:grid-cols-2">
-          {card.key_catalyst ? (
-            <div className="rounded-xl border border-border/70 bg-background/40 p-3">
-              <div className="al-eyebrow">Catalyst</div>
-              <p className="mt-1 line-clamp-2 leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-                {stripCitationTags(card.key_catalyst)}
-              </p>
-            </div>
-          ) : null}
-          {card.key_risk ? (
-            <div className="rounded-xl border border-border/70 bg-background/40 p-3">
-              <div className="al-eyebrow">Invalidation risk</div>
-              <p className="mt-1 line-clamp-2 leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-                {stripCitationTags(card.key_risk)}
-              </p>
-            </div>
-          ) : null}
+        {/* Catalyst vs Invalidation Risk */}
+        <CatalystRiskBalance
+          catalyst={cleanCatalyst}
+          risk={cleanRisk}
+          catalystFallback="No primary catalyst extracted for this pass."
+          riskFallback="No invalidation trigger recorded for this pass."
+          compact
+          className="mt-4"
+        />
+
+        {/* Compact Grounding Metadata Strip */}
+        <div className="mt-3.5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--al-on-surface-muted)]">
+          <div className="inline-flex items-center gap-2">
+            <span className="al-eyebrow">Latest Desk</span>
+            <ConvictionPips
+              conviction={card.conviction}
+              stated={card.conviction_stated}
+              signal={cardSignal}
+              size="sm"
+              showLabel
+            />
+          </div>
+          <span className="tabular-nums">
+            <strong className="text-[var(--al-on-surface)]">
+              {avgEvidencePct != null ? `${avgEvidencePct}%` : "—"}
+            </strong>{" "}
+            avg evidence
+          </span>
+          <span className="tabular-nums">
+            <strong className="text-[var(--al-on-surface)]">{sourceCount}</strong>{" "}
+            {sourceCount === 1 ? "verified source" : "verified sources"}
+          </span>
         </div>
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center gap-2 pt-1">
-        <MetricChip
-          label="Conviction"
-          value={card.conviction_stated === false ? "not stated" : `${card.conviction ?? 3}/5`}
-        />
-        <MetricChip label="Evidence" value={`${pct}%`} />
-        <MetricChip label="Sources" value={`${sourceCount}`} />
+      {/* Dual Clean Action Footer */}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-border/70 pt-3.5">
+        <Link
+          href={`/signals/${card.id}`}
+          className={cn(
+            buttonVariants({ size: "sm" }),
+            "al-gold-gradient rounded-full px-4 font-semibold",
+          )}
+        >
+          Inspect Full Signal Card
+          <ArrowRight className="size-3.5" aria-hidden />
+        </Link>
+
+        <Link
+          href={`/tickers?ticker=${encodeURIComponent(card.ticker)}`}
+          className={cn(
+            buttonVariants({ variant: "outline", size: "sm" }),
+            "rounded-full px-3.5 font-semibold",
+          )}
+        >
+          Open Decision Desk
+          <ArrowUpRight className="size-3.5" aria-hidden />
+        </Link>
       </div>
-    </Link>
+    </article>
   );
 }
 
@@ -235,16 +822,59 @@ export default function HomePage() {
   const router = useRouter();
   const { market, setMarket } = useMarket();
   const [symbolInput, setSymbolInput] = useState("");
+  const [selection, setSelection] = useState<{
+    market: MarketId;
+    ticker: string;
+  } | null>(null);
 
   const previewTicker = market === "hk" ? "0700.HK" : "NVDA";
   const starterSymbols = STARTER_TICKERS[market];
+  const marketBadgeLabel = market === "hk" ? "HKEX" : "US";
 
-  const demo = useQuery({
-    queryKey: ["landing", "demo-signal", previewTicker],
-    queryFn: () => fetchLatestSignal(previewTicker),
+  const perfQuery = useQuery({
+    queryKey: ["landing", "performance", market],
+    queryFn: () => fetchPerformance({ market, source: "all", horizon: "5" }),
     retry: false,
     staleTime: 60_000,
   });
+
+  const signalsQuery = useQuery({
+    queryKey: ["landing", "signals", market],
+    queryFn: () => fetchSignals({ market, page: 1, page_size: 24 }),
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const groupedByTicker = useMemo(
+    () => buildTickerPulseMap(signalsQuery.data?.items),
+    [signalsQuery.data?.items],
+  );
+
+  const pulseSummaries = useMemo(
+    () => Array.from(groupedByTicker.values()),
+    [groupedByTicker],
+  );
+  const visiblePulseSummaries = pulseSummaries.slice(0, 8);
+  const firstTicker = pulseSummaries[0]?.ticker ?? null;
+
+  const selectedTicker = selection?.market === market ? selection.ticker : null;
+  const activeTicker =
+    selectedTicker && groupedByTicker.has(selectedTicker)
+      ? selectedTicker
+      : (firstTicker ?? previewTicker);
+  const activeSummary = groupedByTicker.get(activeTicker) ?? null;
+
+  const fallbackLatest = useQuery({
+    queryKey: ["landing", "demo-signal", activeTicker],
+    queryFn: () => fetchLatestSignal(activeTicker),
+    enabled: !activeSummary && !signalsQuery.isLoading,
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const featuredCard = activeSummary?.latestCard ?? fallbackLatest.data ?? null;
+  const isPreviewLoading =
+    signalsQuery.isLoading || (!activeSummary && fallbackLatest.isLoading);
 
   function handleTickerJump(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -255,9 +885,9 @@ export default function HomePage() {
   }
 
   return (
-    <div className="space-y-8">
-      {/* Executive Command Header + Instant Ticker Jump */}
-      <section className="al-glass relative overflow-hidden p-6 md:p-8">
+    <div className="min-w-0 space-y-7 sm:space-y-8">
+      {/* Executive Command Header + Track-Record Proof Ribbon + Instant Ticker Jump */}
+      <section className="al-glass relative overflow-hidden p-5 sm:p-6 md:p-8">
         <div
           aria-hidden
           className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
@@ -267,34 +897,45 @@ export default function HomePage() {
           }}
         />
         <div className="grid gap-6 lg:grid-cols-[1.25fr_0.95fr] lg:items-end">
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             <div
               className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold"
               style={{
-                borderColor: "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
+                borderColor:
+                  "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
                 background: "color-mix(in srgb, var(--al-gold) 8%, transparent)",
                 color: "var(--al-gold)",
               }}
             >
-              <Sparkles className="size-3.5" aria-hidden />
-              Multi-Analyst Research Desk · US &amp; HKEX
+              <Sparkles className="size-3.5 shrink-0" aria-hidden />
+              <span>Multi-Analyst Research Desk · US &amp; HKEX</span>
             </div>
 
             <h1 className="text-3xl font-extrabold tracking-tight md:text-4xl lg:text-[2.65rem] lg:leading-[1.12]">
               Institutional equity debate — with every citation verified.
             </h1>
 
-            <p className="max-w-2xl text-sm leading-6 md:text-base" style={{ color: "var(--al-on-surface-muted)" }}>
-              Four specialist AI desks debate each stock using Hybrid RAG, hierarchical PageIndex filing retrieval,
-              and zero-lookahead memory, then grade every directional call against 5-trading-day closes.
+            <p
+              className="max-w-2xl text-sm leading-6 md:text-base"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Four specialist AI desks debate each stock using Hybrid RAG, hierarchical
+              PageIndex filing retrieval, and zero-lookahead memory, then grade every
+              directional call against 5-trading-day closes.
             </p>
+
+            {/* Live Track-Record Proof Ribbon (quietly hidden when offline or 0 calls) */}
+            <TrackRecordProofRibbon perf={perfQuery.data} market={market} />
           </div>
 
           {/* Instant ticker jump bar */}
-          <div className="space-y-3 rounded-2xl border border-border/80 bg-background/60 p-4">
+          <div className="min-w-0 space-y-3 rounded-2xl border border-border/80 bg-background/60 p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="al-eyebrow">Quick Desk Launch</span>
-              <span className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
+              <span
+                className="text-[11px]"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
                 Press{" "}
                 <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] font-semibold">
                   ⌘K
@@ -304,7 +945,7 @@ export default function HomePage() {
             </div>
 
             <form onSubmit={handleTickerJump} className="flex items-center gap-2">
-              <div className="relative flex-1">
+              <div className="relative min-w-0 flex-1">
                 <Search
                   className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2"
                   style={{ color: "var(--al-on-surface-muted)" }}
@@ -314,7 +955,11 @@ export default function HomePage() {
                   type="text"
                   value={symbolInput}
                   onChange={(e) => setSymbolInput(e.target.value)}
-                  placeholder={market === "hk" ? "Jump to ticker (e.g. 0700.HK, 9988.HK)" : "Jump to ticker (e.g. NVDA, MSFT, LLY)"}
+                  placeholder={
+                    market === "hk"
+                      ? "Jump to ticker (e.g. 0700.HK, 9988.HK)"
+                      : "Jump to ticker (e.g. NVDA, MSFT, LLY)"
+                  }
                   aria-label="Jump to ticker symbol"
                   className="w-full rounded-xl border border-border bg-background py-2 pl-9 pr-3 font-mono text-sm focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
                 />
@@ -340,15 +985,112 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* Live Signal Preview + Verification Architecture */}
-      <section className="grid gap-5 lg:grid-cols-[1.15fr_0.85fr]">
-        {demo.isLoading ? (
-          <Skeleton className="h-64 rounded-2xl" />
-        ) : (
-          <LiveSignalPreview card={demo.data ?? null} ticker={previewTicker} />
-        )}
+      {/* Interactive Live Market Pulse Strip */}
+      <section aria-label={`Live Market Pulse for ${marketBadgeLabel}`} className="space-y-3.5">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span
+                className="inline-block size-2 rounded-full"
+                style={{ background: "var(--al-bullish)" }}
+                aria-hidden
+              />
+              <span className="al-eyebrow">Live Coverage · {marketBadgeLabel}</span>
+              {pulseSummaries.length > 0 ? (
+                <span className="rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                  {pulseSummaries.length}{" "}
+                  {pulseSummaries.length === 1 ? "ticker" : "tickers"}
+                </span>
+              ) : null}
+            </div>
+            <h2 className="mt-1 text-xl">Live Market Pulse</h2>
+          </div>
 
-        <div className="al-glass flex flex-col justify-between p-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(activeTicker)}`}
+              className={cn(
+                buttonVariants({ variant: "outline", size: "sm" }),
+                "rounded-full font-semibold",
+              )}
+            >
+              Open Decision Desk
+              <ArrowRight className="size-3.5" aria-hidden />
+            </Link>
+            {pulseSummaries.length > visiblePulseSummaries.length ? (
+              <Link
+                href="/signals"
+                className="text-xs font-semibold hover:underline"
+                style={{ color: "var(--al-gold)" }}
+              >
+                All signals →
+              </Link>
+            ) : null}
+          </div>
+        </div>
+
+        {signalsQuery.isLoading ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {Array.from({ length: 4 }, (_, idx) => (
+              <Skeleton key={idx} className="h-36 rounded-2xl" />
+            ))}
+          </div>
+        ) : visiblePulseSummaries.length > 0 ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {visiblePulseSummaries.map((summary) => (
+              <PulseTile
+                key={summary.ticker}
+                summary={summary}
+                selected={summary.ticker === activeTicker}
+                onSelect={() =>
+                  setSelection({ market, ticker: summary.ticker })
+                }
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="al-glass flex flex-col items-start justify-between gap-3 p-4 sm:flex-row sm:items-center">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-[var(--al-on-surface)]">
+                Standby for {marketBadgeLabel} live pulse
+              </div>
+              <p className="mt-0.5 text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                No published {marketBadgeLabel} signals yet. Launch a 4-specialist board on{" "}
+                <span className="font-mono font-semibold text-[var(--al-on-surface)]">
+                  {previewTicker}
+                </span>{" "}
+                or any starter symbol above to populate live consensus tiles.
+              </p>
+            </div>
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(previewTicker)}`}
+              className={cn(
+                buttonVariants({ size: "sm" }),
+                "al-gold-gradient shrink-0 rounded-full px-4 font-semibold",
+              )}
+            >
+              Launch {previewTicker}
+              <ArrowRight className="size-3.5" aria-hidden />
+            </Link>
+          </div>
+        )}
+      </section>
+
+      {/* Featured Intuition Preview + Verification Architecture */}
+      <section className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr]">
+        <div className="min-w-0">
+          {isPreviewLoading ? (
+            <Skeleton className="h-72 rounded-2xl" />
+          ) : (
+            <LiveSignalPreview
+              card={featuredCard}
+              summary={activeSummary}
+              ticker={activeTicker}
+            />
+          )}
+        </div>
+
+        <div className="al-glass flex min-w-0 flex-col justify-between p-5">
           <div>
             <div className="al-eyebrow">Verification stack</div>
             <h2 className="mt-1 text-lg">Built to be audited, not guessed</h2>
@@ -364,8 +1106,13 @@ export default function HomePage() {
                       <Icon className="size-3.5" aria-hidden />
                     </span>
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold">{pillar.label}</div>
-                      <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+                      <div className="text-sm font-semibold text-[var(--al-on-surface)]">
+                        {pillar.label}
+                      </div>
+                      <p
+                        className="text-xs leading-5"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
                         {pillar.detail}
                       </p>
                     </div>
@@ -375,16 +1122,24 @@ export default function HomePage() {
             </ul>
           </div>
 
-          <div className="mt-4 flex flex-wrap gap-2 pt-2 border-t border-border/70">
-            <Link href="/performance">
-              <Button variant="outline" size="sm" className="rounded-full">
-                View directional track record
-              </Button>
+          <div className="mt-4 flex flex-wrap gap-2 border-t border-border/70 pt-3">
+            <Link
+              href="/performance"
+              className={cn(
+                buttonVariants({ variant: "outline", size: "sm" }),
+                "rounded-full",
+              )}
+            >
+              View directional track record
             </Link>
-            <Link href="/observability">
-              <Button variant="ghost" size="sm" className="rounded-full">
-                Inspect telemetry
-              </Button>
+            <Link
+              href="/observability"
+              className={cn(
+                buttonVariants({ variant: "ghost", size: "sm" }),
+                "rounded-full",
+              )}
+            >
+              Inspect telemetry
             </Link>
           </div>
         </div>
@@ -397,7 +1152,10 @@ export default function HomePage() {
             <div className="al-eyebrow">Workspaces</div>
             <h2 className="mt-1 text-xl">Five focused hubs, zero clutter</h2>
           </div>
-          <span className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+          <span
+            className="text-xs"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
             Every sub-tool is grouped inside its hub navigation bar
           </span>
         </div>
@@ -408,7 +1166,7 @@ export default function HomePage() {
             return (
               <div
                 key={card.href}
-                className="al-glass al-card-interactive group flex flex-col justify-between p-5"
+                className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between p-5"
               >
                 <Link href={card.href} className="block space-y-2.5">
                   <div className="flex items-start justify-between gap-3">
@@ -425,29 +1183,33 @@ export default function HomePage() {
                     />
                   </div>
                   <div className="al-eyebrow pt-1">{card.hub}</div>
-                  <h3 className="text-base font-bold leading-snug">{card.title}</h3>
-                  <p className="text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
+                  <h3 className="text-base font-bold leading-snug text-[var(--al-on-surface)]">
+                    {card.title}
+                  </h3>
+                  <p
+                    className="text-sm leading-6"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
                     {card.description}
                   </p>
                 </Link>
 
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-border/60 pt-3">
                   <Link
                     href={card.href}
-                    className="inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-semibold hover:underline"
                     style={{ color: "var(--al-gold)" }}
                   >
                     {card.cta}
                     <ArrowRight className="size-3" aria-hidden />
                   </Link>
                   {card.subLinks.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-nowrap items-center gap-1.5">
                       {card.subLinks.map((sub) => (
                         <Link
                           key={sub.href}
                           href={sub.href}
-                          className="rounded-full border border-border/80 px-2 py-0.5 text-[11px] font-medium transition-colors hover:border-[var(--al-gold)]/45 hover:text-foreground"
-                          style={{ color: "var(--al-on-surface-muted)" }}
+                          className="whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-background/50 px-2 py-0.5 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:bg-background/35"
                         >
                           {sub.label}
                         </Link>
