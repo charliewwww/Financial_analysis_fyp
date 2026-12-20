@@ -222,6 +222,7 @@ const CATALYST_CACHE_TTL_MS = 5 * 60 * 1000;
 
 interface CatalystCacheEntry {
   item: MarketCatalystItem | null;
+  asOf: Date | null;
   fetchedAt: number;
 }
 
@@ -231,16 +232,74 @@ export function clearPlannerCatalystCache(): void {
   plannerCatalystCache.clear();
 }
 
-function getCachedCatalyst(
+function getCachedCatalystEntry(
   ticker: string,
-): MarketCatalystItem | null | undefined {
+): CatalystCacheEntry | undefined {
   const entry = plannerCatalystCache.get(ticker);
   if (!entry) return undefined;
   if (Date.now() - entry.fetchedAt > CATALYST_CACHE_TTL_MS) {
     plannerCatalystCache.delete(ticker);
     return undefined;
   }
-  return entry.item;
+  return entry;
+}
+
+function parseCatalystAsOf(raw: string | null | undefined): Date | null {
+  if (!raw || typeof raw !== "string") return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function extractIsoDateKey(
+  isoDate: string | null | undefined,
+): string | null {
+  if (!isoDate || typeof isoDate !== "string") return null;
+  const match = isoDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+/**
+ * Pure helper picking the upcoming dividend or ex-dividend date (>= today UTC)
+ * so a past ex_dividend_date is never paired with an upcoming days_to_dividend.
+ */
+export function resolveUpcomingDividendDate(
+  item: MarketCatalystItem,
+  now?: Date,
+): { label: "Ex-Div" | "Div"; date: string } | null {
+  const refDate = now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const todayIso = refDate.toISOString().slice(0, 10);
+
+  const exDivIso = extractIsoDateKey(item.ex_dividend_date);
+  const divIso = extractIsoDateKey(item.dividend_date);
+
+  const exDivUpcoming = exDivIso != null && exDivIso >= todayIso;
+  const divUpcoming = divIso != null && divIso >= todayIso;
+
+  if (exDivUpcoming && divUpcoming) {
+    return exDivIso <= divIso
+      ? { label: "Ex-Div", date: exDivIso }
+      : { label: "Div", date: divIso };
+  }
+  if (divUpcoming) {
+    return { label: "Div", date: divIso };
+  }
+  if (exDivUpcoming) {
+    return { label: "Ex-Div", date: exDivIso };
+  }
+
+  if (
+    typeof item.days_to_dividend === "number" &&
+    Number.isFinite(item.days_to_dividend) &&
+    item.days_to_dividend >= 0
+  ) {
+    const rawDiv = item.dividend_date?.trim() || null;
+    if (rawDiv) return { label: "Div", date: rawDiv };
+    const rawExDiv = item.ex_dividend_date?.trim() || null;
+    if (rawExDiv) return { label: "Ex-Div", date: rawExDiv };
+  }
+
+  return null;
 }
 
 function formatCatalystDate(isoDate: string | null | undefined): string | null {
@@ -273,8 +332,15 @@ function formatCatalystDate(isoDate: string | null | undefined): string | null {
 function buildCatalystPillText(
   catalyst: MarketCatalystItem | null,
   currencyPrefix: string,
+  isHk: boolean = false,
+  now?: Date,
 ): string | null {
   if (!catalyst) return null;
+
+  const isHkTicker =
+    isHk ||
+    currencyPrefix === "HK$" ||
+    catalyst.ticker.trim().toUpperCase().endsWith(".HK");
 
   const hasUpcomingEarnings =
     Boolean(catalyst.earnings_date) &&
@@ -289,30 +355,34 @@ function buildCatalystPillText(
         Number.isFinite(catalyst.days_to_earnings)
           ? ` (${catalyst.days_to_earnings}d)`
           : "";
+      const epsCurrencyPrefix = isHkTicker ? "" : currencyPrefix;
       const epsLabel =
         typeof catalyst.eps_estimate_avg === "number" &&
         Number.isFinite(catalyst.eps_estimate_avg)
-          ? ` · Est. EPS ${catalyst.eps_estimate_avg < 0 ? "-" : ""}${currencyPrefix}${Math.abs(catalyst.eps_estimate_avg).toFixed(2)}`
+          ? ` · Est. EPS ${catalyst.eps_estimate_avg < 0 ? "-" : ""}${epsCurrencyPrefix}${Math.abs(catalyst.eps_estimate_avg).toFixed(2)}`
           : "";
       return `Next Earnings: ${dateLabel}${daysLabel}${epsLabel}`;
     }
   }
 
-  const rawDivDate = catalyst.dividend_date ?? catalyst.ex_dividend_date;
-  const hasUpcomingDividend =
-    Boolean(rawDivDate) &&
-    (catalyst.days_to_dividend == null ||
-      (Number.isFinite(catalyst.days_to_dividend) &&
-        catalyst.days_to_dividend >= 0));
-  if (hasUpcomingDividend) {
-    const divDateLabel = formatCatalystDate(rawDivDate);
-    if (divDateLabel) {
-      const daysLabel =
-        catalyst.days_to_dividend != null &&
-        Number.isFinite(catalyst.days_to_dividend)
-          ? ` (${catalyst.days_to_dividend}d)`
-          : "";
-      return `Dividend: ${divDateLabel}${daysLabel}`;
+  const hasNegativeDividendDays =
+    typeof catalyst.days_to_dividend === "number" &&
+    Number.isFinite(catalyst.days_to_dividend) &&
+    catalyst.days_to_dividend < 0;
+  if (!hasNegativeDividendDays) {
+    const resolvedDiv = resolveUpcomingDividendDate(catalyst, now);
+    if (resolvedDiv) {
+      const divDateLabel = formatCatalystDate(resolvedDiv.date);
+      if (divDateLabel) {
+        const daysLabel =
+          catalyst.days_to_dividend != null &&
+          Number.isFinite(catalyst.days_to_dividend)
+            ? ` (${catalyst.days_to_dividend}d)`
+            : "";
+        const prefix =
+          resolvedDiv.label === "Ex-Div" ? "Ex-Dividend" : "Dividend";
+        return `${prefix}: ${divDateLabel}${daysLabel}`;
+      }
     }
   }
 
@@ -836,6 +906,7 @@ export function TradeDisciplinePlanner({
   const [catalystState, setCatalystState] = useState<{
     ticker: string;
     item: MarketCatalystItem | null;
+    asOf: Date | null;
   } | null>(null);
   const allAlerts = useLevelAlerts();
   const journalEntries = useTradeJournal();
@@ -859,7 +930,7 @@ export function TradeDisciplinePlanner({
 
   useEffect(() => {
     if (!normalizedTicker || !hasValidSpot) return;
-    if (getCachedCatalyst(normalizedTicker) !== undefined) return;
+    if (getCachedCatalystEntry(normalizedTicker) !== undefined) return;
 
     let fetcher: typeof api.fetchMarketCatalysts | undefined;
     try {
@@ -887,6 +958,7 @@ export function TradeDisciplinePlanner({
       .then((res) => {
         if (cancelled) return;
         if (!res || !Array.isArray(res.items)) return;
+        const parsedAsOf = parseCatalystAsOf(res.as_of);
         const match =
           res.items.find(
             (item) => item.ticker.trim().toUpperCase() === normalizedTicker,
@@ -895,10 +967,15 @@ export function TradeDisciplinePlanner({
           null;
         plannerCatalystCache.set(normalizedTicker, {
           item: match,
+          asOf: parsedAsOf,
           fetchedAt: Date.now(),
         });
         if (match !== null) {
-          setCatalystState({ ticker: normalizedTicker, item: match });
+          setCatalystState({
+            ticker: normalizedTicker,
+            item: match,
+            asOf: parsedAsOf,
+          });
         }
       })
       .catch(() => {
@@ -910,14 +987,25 @@ export function TradeDisciplinePlanner({
     };
   }, [normalizedTicker, hasValidSpot]);
 
-  const cachedCatalyst = getCachedCatalyst(normalizedTicker);
+  const cachedCatalystEntry = getCachedCatalystEntry(normalizedTicker);
   const catalyst: MarketCatalystItem | null =
-    cachedCatalyst !== undefined
-      ? cachedCatalyst
+    cachedCatalystEntry !== undefined
+      ? cachedCatalystEntry.item
       : catalystState?.ticker === normalizedTicker
         ? catalystState.item
         : null;
-  const catalystPillText = buildCatalystPillText(catalyst, effectivePrefix);
+  const catalystAsOf: Date | null =
+    cachedCatalystEntry !== undefined
+      ? cachedCatalystEntry.asOf
+      : catalystState?.ticker === normalizedTicker
+        ? catalystState.asOf
+        : null;
+  const catalystPillText = buildCatalystPillText(
+    catalyst,
+    effectivePrefix,
+    isHk,
+    catalystAsOf ?? undefined,
+  );
   const earningsDateLabel = formatCatalystDate(catalyst?.earnings_date);
   const hasEarningsGapRisk =
     catalyst != null &&

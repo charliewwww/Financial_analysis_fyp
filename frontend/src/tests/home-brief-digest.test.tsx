@@ -32,8 +32,15 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
+import {
+  addTradeJournalEntry,
+  clearTradeJournal,
+} from "@/lib/trade-journal-store";
 import type { MarketCatalystItem, PerformanceReport } from "@/lib/api";
-import { clearCommuteCatalystCache } from "@/components/CommuteBriefPanel";
+import {
+  clearCommuteCatalystCache,
+  resolveUpcomingDividendDate,
+} from "@/components/CommuteBriefPanel";
 import type { Signal, SignalCard } from "@/types/api";
 
 const mockPush = vi.fn();
@@ -211,11 +218,13 @@ beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   clearCommuteCatalystCache();
+  clearTradeJournal();
   mockPush.mockReset();
 });
 
 afterEach(() => {
   cleanup();
+  clearTradeJournal();
   vi.clearAllMocks();
 });
 
@@ -1080,8 +1089,8 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
 
     await waitFor(() => {
       expect(writeTextMock).toHaveBeenCalledTimes(1);
+      expect(copyBtn).toHaveTextContent("Copied");
     });
-    expect(copyBtn).toHaveTextContent("Copied");
 
     const copiedText = writeTextMock.mock.calls[0]?.[0] as string;
     expect(copiedText).toContain(
@@ -2623,6 +2632,173 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     });
     expect(
       screen.queryByTestId("commute-catalyst-radar"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("picks upcoming dividend_date (Dec 23) over past ex_dividend_date (Dec 2) for NVDA and toggles Active Plans journal pill reactively", async () => {
+    const api = await import("@/lib/api");
+    const { CommuteBriefPanel } = await import("@/components/CommuteBriefPanel");
+
+    const refNow = new Date("2026-12-20T12:00:00Z");
+    const nvdaPastExDiv: MarketCatalystItem = {
+      ticker: "NVDA",
+      earnings_date: "2027-02-24",
+      days_to_earnings: 66,
+      is_earnings_estimate: false,
+      eps_estimate_avg: 0.89,
+      eps_estimate_low: 0.84,
+      eps_estimate_high: 0.95,
+      revenue_estimate_avg: null,
+      ex_dividend_date: "2026-12-02",
+      dividend_date: "2026-12-23",
+      days_to_dividend: 3,
+      event_risk_level: "dividend_soon",
+    };
+
+    // Pure helper unit assertions across upcoming/past date pairs
+    expect(resolveUpcomingDividendDate(nvdaPastExDiv, refNow)).toEqual({
+      label: "Div",
+      date: "2026-12-23",
+    });
+    expect(
+      resolveUpcomingDividendDate(
+        {
+          ...nvdaPastExDiv,
+          ex_dividend_date: "2026-12-22",
+          dividend_date: "2027-01-08",
+          days_to_dividend: 2,
+        },
+        refNow,
+      ),
+    ).toEqual({
+      label: "Ex-Div",
+      date: "2026-12-22",
+    });
+    expect(
+      resolveUpcomingDividendDate(
+        {
+          ...nvdaPastExDiv,
+          ex_dividend_date: "2026-12-24",
+          dividend_date: null,
+          days_to_dividend: 4,
+        },
+        refNow,
+      ),
+    ).toEqual({
+      label: "Ex-Div",
+      date: "2026-12-24",
+    });
+    expect(
+      resolveUpcomingDividendDate(
+        {
+          ...nvdaPastExDiv,
+          ex_dividend_date: "2026-12-02",
+          dividend_date: "2026-12-10",
+          days_to_dividend: null,
+        },
+        refNow,
+      ),
+    ).toBeNull();
+
+    const cards: SignalCard[] = [
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+    ];
+
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [nvdaPastExDiv],
+    });
+
+    render(<CommuteBriefPanel cards={cards} activeMarket="us" now={refNow} />);
+
+    // 1. NVDA catalyst chip renders upcoming Dec 23 (NEVER past Dec 2!)
+    const radar = await screen.findByTestId("commute-catalyst-radar");
+    const nvdaChip = within(radar).getByTestId("commute-catalyst-chip-NVDA");
+    expect(nvdaChip).toHaveTextContent("NVDA Div Dec 23 · 3d");
+    expect(nvdaChip).not.toHaveTextContent("Dec 2 ·");
+    expect(nvdaChip.getAttribute("title")).toContain("dividend on 2026-12-23");
+    expect(nvdaChip.getAttribute("title")).not.toContain("2026-12-02");
+
+    // 2. Active Trade Journal pill omitted when 0 active plans (including when only closed plans exist)
+    expect(
+      screen.queryByTestId("commute-active-journal-link"),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      addTradeJournalEntry({
+        id: "closed-plan-1",
+        ticker: "MSFT",
+        currencyPrefix: "$",
+        stance: "BULLISH",
+        entryPrice: 410,
+        stopPrice: 395,
+        targetPrice: 440,
+        plannedRr: 2,
+        shares: 10,
+        notional: 4100,
+        riskAmount: 150,
+        riskPct: 0.6,
+        status: "hit_target",
+      });
+    });
+    expect(
+      screen.queryByTestId("commute-active-journal-link"),
+    ).not.toBeInTheDocument();
+
+    // Adding an active ("planned") plan surfaces Active Plans (1) -> /profile#trade-journal
+    act(() => {
+      addTradeJournalEntry({
+        id: "active-plan-1",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        stance: "BULLISH",
+        entryPrice: 200,
+        stopPrice: 190,
+        targetPrice: 220,
+        plannedRr: 2,
+        shares: 25,
+        notional: 5000,
+        riskAmount: 250,
+        riskPct: 1,
+        status: "planned",
+      });
+    });
+
+    const journalLink = screen.getByTestId("commute-active-journal-link");
+    expect(journalLink).toHaveAttribute("href", "/profile#trade-journal");
+    expect(journalLink).toHaveTextContent("Active Plans (1) →");
+
+    // Adding an "open" plan increments live to Active Plans (2)
+    act(() => {
+      addTradeJournalEntry({
+        id: "active-plan-2",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        stance: "BULLISH",
+        entryPrice: 520,
+        stopPrice: 495,
+        targetPrice: 570,
+        plannedRr: 2,
+        shares: 100,
+        lots: 1,
+        lotSize: 100,
+        notional: 52000,
+        riskAmount: 2500,
+        riskPct: 1,
+        status: "open",
+      });
+    });
+    expect(
+      screen.getByTestId("commute-active-journal-link"),
+    ).toHaveTextContent("Active Plans (2) →");
+
+    // Clearing the journal hides the pill cleanly again
+    act(() => {
+      clearTradeJournal();
+    });
+    expect(
+      screen.queryByTestId("commute-active-journal-link"),
     ).not.toBeInTheDocument();
   });
 });

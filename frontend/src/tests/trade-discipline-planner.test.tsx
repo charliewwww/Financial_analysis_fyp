@@ -31,11 +31,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildBrokerOrderPlanText,
+  clearPlannerCatalystCache,
   computeTradePlan,
   getHkexBoardLotSize,
+  resolveUpcomingDividendDate,
   TradeDisciplinePlanner,
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
+import type { MarketCatalystItem } from "@/lib/api";
 import { MarketProvider } from "@/lib/market-context";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import type { AgentSummary, SignalCard } from "@/types/api";
@@ -54,6 +57,7 @@ vi.mock("@/lib/api", () => ({
   fetchRun: vi.fn(),
   fetchMe: vi.fn(),
   fetchMarkets: vi.fn(),
+  fetchMarketCatalysts: vi.fn(),
   fetchMarketSectorCatalog: vi.fn(),
   fetchModelCatalog: vi.fn(),
   fetchVectorDbStats: vi.fn(),
@@ -85,10 +89,12 @@ function renderPlanner(overrides: Partial<TradeDisciplinePlannerProps> = {}) {
 
 beforeEach(() => {
   window.localStorage.clear();
+  clearPlannerCatalystCache();
 });
 
 afterEach(() => {
   cleanup();
+  clearPlannerCatalystCache();
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -650,6 +656,117 @@ describe("TradeDisciplinePlanner", () => {
     expect(within(warning100k).getByTestId("hkex-recover-capital")).toHaveTextContent(
       "Switch to HK$500k (1 lot)",
     );
+  });
+
+  it("renders currency-neutral Est. EPS for HKEX (.HK) tickers, preserves USD $ prefix, and selects upcoming Dec 23 dividend over past ex_dividend_date Dec 2", async () => {
+    const api = await import("@/lib/api");
+    const refNow = new Date("2026-12-20T12:00:00Z");
+
+    const hkEarningsCatalyst: MarketCatalystItem = {
+      ticker: "0700.HK",
+      earnings_date: "2027-03-17",
+      days_to_earnings: 87,
+      is_earnings_estimate: true,
+      eps_estimate_avg: 6.25,
+      eps_estimate_low: 5.9,
+      eps_estimate_high: 6.6,
+      revenue_estimate_avg: null,
+      ex_dividend_date: null,
+      dividend_date: null,
+      days_to_dividend: null,
+      event_risk_level: "clear",
+    };
+
+    const nvdaPastExDivCatalyst: MarketCatalystItem = {
+      ticker: "NVDA",
+      earnings_date: null,
+      days_to_earnings: null,
+      is_earnings_estimate: false,
+      eps_estimate_avg: null,
+      eps_estimate_low: null,
+      eps_estimate_high: null,
+      revenue_estimate_avg: null,
+      ex_dividend_date: "2026-12-02",
+      dividend_date: "2026-12-23",
+      days_to_dividend: 3,
+      event_risk_level: "dividend_soon",
+    };
+
+    // Pure helper check: past ex_dividend_date (Dec 2) must NEVER beat upcoming dividend_date (Dec 23)
+    expect(resolveUpcomingDividendDate(nvdaPastExDivCatalyst, refNow)).toEqual({
+      label: "Div",
+      date: "2026-12-23",
+    });
+    expect(
+      resolveUpcomingDividendDate(
+        {
+          ...nvdaPastExDivCatalyst,
+          ex_dividend_date: "2026-12-22",
+          dividend_date: "2027-01-08",
+          days_to_dividend: 2,
+        },
+        refNow,
+      ),
+    ).toEqual({
+      label: "Ex-Div",
+      date: "2026-12-22",
+    });
+
+    // 1. 0700.HK: Est. EPS 6.25 (NO potentially misleading HK$ prefix on reporting-currency EPS)
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [hkEarningsCatalyst],
+    });
+
+    renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+    });
+
+    const hkPill = await screen.findByTestId("planner-catalyst-pill");
+    expect(hkPill).toHaveTextContent("Next Earnings: Mar 17 (87d) · Est. EPS 6.25");
+    expect(hkPill).not.toHaveTextContent("HK$6.25");
+
+    // 2. NVDA with past ex_dividend_date ("2026-12-02") & upcoming dividend_date ("2026-12-23"):
+    //    renders Dividend: Dec 23 (3d) and NEVER Dec 2
+    cleanup();
+    clearPlannerCatalystCache();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [nvdaPastExDivCatalyst],
+    });
+
+    renderPlanner({ ticker: "NVDA", currencyPrefix: "$" });
+
+    const nvdaDivPill = await screen.findByTestId("planner-catalyst-pill");
+    expect(nvdaDivPill).toHaveTextContent("Dividend: Dec 23 (3d)");
+    expect(nvdaDivPill).not.toHaveTextContent("Dec 2 (");
+
+    // 3. US ticker earnings EPS keeps "$" prefix ($2.87)
+    cleanup();
+    clearPlannerCatalystCache();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [
+        {
+          ...hkEarningsCatalyst,
+          ticker: "NVDA",
+          earnings_date: "2027-02-24",
+          days_to_earnings: 66,
+          eps_estimate_avg: 2.87,
+        },
+      ],
+    });
+
+    renderPlanner({ ticker: "NVDA", currencyPrefix: "$" });
+
+    const usPill = await screen.findByTestId("planner-catalyst-pill");
+    expect(usPill).toHaveTextContent("Next Earnings: Feb 24 (66d) · Est. EPS $2.87");
   });
 });
 

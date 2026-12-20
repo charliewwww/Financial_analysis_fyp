@@ -38,6 +38,11 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
+import {
+  TRADE_JOURNAL_STORAGE_KEY,
+  clearTradeJournal,
+  type TradeJournalEntry,
+} from "@/lib/trade-journal-store";
 import { buildTickerTrustSummary } from "@/lib/trust";
 import { AppNav } from "@/components/AppNav";
 import { MobileNav } from "@/components/MobileNav";
@@ -106,6 +111,7 @@ vi.mock("@/lib/api", () => ({
 beforeEach(() => {
   window.localStorage.clear();
   clearAllLevelAlerts();
+  clearTradeJournal();
   window.history.replaceState({}, "", "/list");
   document.body.style.overflow = "";
   clearPortfolioAllocatorCache();
@@ -114,6 +120,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearAllLevelAlerts();
+  clearTradeJournal();
   vi.useRealTimers();
   vi.clearAllMocks();
   document.body.style.overflow = "";
@@ -3945,5 +3952,396 @@ describe("Track 36C — PortfolioRiskAllocator mobile unclipped layout & 1-click
     expect(
       screen.queryByTestId("allocator-earnings-summary-badge"),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("Track 39A — PortfolioRiskAllocator -> Personal Trade Journal loop & ListBoard toolbar pill", () => {
+  it("logs sized US & HKEX setups into marketpulse-trade-journal-v1, reveals allocator-journal-link and list-journal-link, and hides cleanly when cleared", async () => {
+    const api = await import("@/lib/api");
+
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 100_000, accountHkd: 250_000, riskPct: 1 }),
+    );
+    window.localStorage.setItem("mp_watchlist_risk_per_trade_pct_v1", "1");
+
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 3,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 200.0,
+          change_1d_pct: 2.1,
+          change_1w_pct: 4.5,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "LLY",
+          sectors: ["Healthcare"],
+          price: 780.0,
+          change_1d_pct: -1.4,
+          change_1w_pct: -2.8,
+          volume: 4_100_000,
+          error: null,
+        },
+        {
+          ticker: "AAPL",
+          sectors: ["Consumer Tech"],
+          price: 220.0,
+          change_1d_pct: 0.4,
+          change_1w_pct: 1.0,
+          volume: 30_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    const makeCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 3901,
+      ticker: "NVDA",
+      run_id: "run-3901",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      one_line: "Demand solid.",
+      key_catalyst: "Orders",
+      key_risk: "Support $190",
+      confidence: 0.9,
+      signal_type: "momentum",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-12-20T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Momentum Analyst",
+        description: "Momentum lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [],
+    });
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(
+      makeCard({
+        id: 3903,
+        ticker: "AAPL",
+        signal: "BULLISH",
+        key_risk: "Macro slowdown",
+        price_snapshot: [{ ticker: "AAPL", price: 220, currency: "USD" }],
+        technical_snapshot: [],
+      }),
+    );
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({
+          id: 3901,
+          ticker: "NVDA",
+          signal: "BULLISH",
+          price_snapshot: [{ ticker: "NVDA", price: 200, currency: "USD" }],
+          technical_snapshot: [{ ticker: "NVDA", support_level: 190 }],
+        }),
+        makeCard({
+          id: 3902,
+          ticker: "LLY",
+          signal: "BEARISH",
+          key_risk: "Resistance $830",
+          price_snapshot: [{ ticker: "LLY", price: 780, currency: "USD" }],
+          technical_snapshot: [{ ticker: "LLY", resistance_level: 830 }],
+        }),
+        makeCard({
+          id: 3903,
+          ticker: "AAPL",
+          signal: "BULLISH",
+          key_risk: "Macro slowdown",
+          price_snapshot: [{ ticker: "AAPL", price: 220, currency: "USD" }],
+          technical_snapshot: [],
+        }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    // Wait for ListBoard rows & Size Top Setups CTA; journal pill is hidden when journal is empty
+    const openAllocatorBtn = await screen.findByTestId("list-open-allocator-btn");
+    await waitFor(() => expect(openAllocatorBtn).not.toBeDisabled());
+    expect(screen.queryByTestId("list-journal-link")).not.toBeInTheDocument();
+
+    // Open Portfolio Ticket Allocator inside ListBoard
+    fireEvent.click(openAllocatorBtn);
+    const allocator = await screen.findByTestId("portfolio-risk-allocator");
+    const logBtn = within(allocator).getByTestId("allocator-log-journal-btn");
+    expect(logBtn.className).toContain("al-chip-btn");
+    expect(logBtn).toHaveTextContent("Log Sized Plans (2)");
+    expect(
+      within(allocator).queryByTestId("allocator-journal-link"),
+    ).not.toBeInTheDocument();
+
+    // Activate -3% Gap Shock so the logged note records the active stress test
+    fireEvent.click(within(allocator).getByTestId("allocator-stress-3"));
+
+    // Click Log Sized Plans (2)
+    fireEvent.click(logBtn);
+
+    expect(logBtn).toHaveTextContent("✓ Logged 2 Plans");
+    expect(logBtn).toHaveAttribute("data-logged", "true");
+    expect(logBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+    expect(logBtn.style.color).toBe("var(--al-green-fg)");
+
+    const allocatorJournalLink = within(allocator).getByTestId(
+      "allocator-journal-link",
+    );
+    expect(allocatorJournalLink).toHaveAttribute("href", "/profile#trade-journal");
+    expect(allocatorJournalLink).toHaveTextContent("Journal (2) →");
+
+    const listJournalLink = screen.getByTestId("list-journal-link");
+    expect(listJournalLink).toHaveAttribute("href", "/profile#trade-journal");
+    expect(listJournalLink).toHaveTextContent("Journal (2)");
+
+    // Verify authentic US LONG + SHORT entries persisted in localStorage
+    const storedAfterUs = JSON.parse(
+      window.localStorage.getItem(TRADE_JOURNAL_STORAGE_KEY) ?? "[]",
+    ) as TradeJournalEntry[];
+    expect(storedAfterUs).toHaveLength(2);
+
+    const nvdaPlan = storedAfterUs.find((entry) => entry.ticker === "NVDA");
+    const llyPlan = storedAfterUs.find((entry) => entry.ticker === "LLY");
+    expect(storedAfterUs.find((entry) => entry.ticker === "AAPL")).toBeUndefined();
+
+    expect(nvdaPlan).toMatchObject({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: null,
+      plannedRr: null,
+      shares: 100,
+      lots: null,
+      lotSize: null,
+      notional: 20_000,
+      riskAmount: 1_000,
+      riskPct: 1,
+      status: "planned",
+    });
+    expect(nvdaPlan?.note).toContain("Portfolio Allocator");
+    expect(nvdaPlan?.note).toContain("Support");
+    expect(nvdaPlan?.note).toContain("-3% Gap Shock");
+
+    expect(llyPlan).toMatchObject({
+      ticker: "LLY",
+      currencyPrefix: "$",
+      direction: "SHORT",
+      stance: "BEARISH",
+      entryPrice: 780,
+      stopPrice: 830,
+      targetPrice: null,
+      plannedRr: null,
+      shares: 20,
+      lots: null,
+      lotSize: null,
+      notional: 15_600,
+      riskAmount: 1_000,
+      riskPct: 1,
+      status: "planned",
+    });
+    expect(llyPlan?.note).toContain("Portfolio Allocator");
+    expect(llyPlan?.note).toContain("Resistance");
+    expect(llyPlan?.note).toContain("-3% Gap Shock");
+
+    // Log HKEX board-lot setup (0700.HK: 3 lots = 300 sh, 100 sh/lot) and confirm live reactivity
+    const hkRows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "0700.HK",
+        name: "Tencent 騰訊",
+        signal: "BULLISH",
+        conviction: 5,
+        confidencePct: 90,
+        leadCardId: 3911,
+        cards: [
+          makeCard({
+            id: 3911,
+            ticker: "0700.HK",
+            signal: "BULLISH",
+            key_risk: "Support HK$334.40",
+            price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+            technical_snapshot: [{ ticker: "0700.HK", support_level: 334.4 }],
+          }),
+        ],
+      },
+    ];
+    const hkView = render(<PortfolioRiskAllocator rows={hkRows} market="hk" />);
+    const hkLogBtn = within(hkView.container).getByTestId(
+      "allocator-log-journal-btn",
+    );
+    expect(hkLogBtn).toHaveTextContent("Log Sized Plans (1)");
+
+    fireEvent.click(hkLogBtn);
+    expect(hkLogBtn).toHaveTextContent("✓ Logged 1 Plan");
+
+    const storedAfterHk = JSON.parse(
+      window.localStorage.getItem(TRADE_JOURNAL_STORAGE_KEY) ?? "[]",
+    ) as TradeJournalEntry[];
+    expect(storedAfterHk).toHaveLength(3);
+    const tencentPlan = storedAfterHk.find((entry) => entry.ticker === "0700.HK");
+    expect(tencentPlan).toMatchObject({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: null,
+      plannedRr: null,
+      shares: 300,
+      lots: 3,
+      lotSize: 100,
+      notional: 102_300,
+      riskAmount: 1_980,
+      riskPct: 0.79,
+      status: "planned",
+    });
+    expect(tencentPlan?.note).toContain("Portfolio Allocator");
+    expect(tencentPlan?.note).toContain("Support");
+    expect(tencentPlan?.note).not.toContain("Gap Shock");
+
+    // Both allocator link and Watchlist toolbar pill update live to 3 entries
+    expect(screen.getByTestId("list-journal-link")).toHaveTextContent(
+      "Journal (3)",
+    );
+    expect(within(allocator).getByTestId("allocator-journal-link")).toHaveTextContent(
+      "Journal (3) →",
+    );
+
+    // Clearing the trade journal hides list-journal-link & allocator-journal-link cleanly
+    act(() => {
+      clearTradeJournal();
+    });
+    expect(screen.queryByTestId("list-journal-link")).not.toBeInTheDocument();
+    expect(
+      within(allocator).queryByTestId("allocator-journal-link"),
+    ).not.toBeInTheDocument();
+    expect(logBtn).toHaveTextContent("Log Sized Plans (2)");
+    hkView.unmount();
+  });
+
+  it("omits allocator-log-journal-btn when 0 setups are sized and auto-resets confirmation state after 2.5s", () => {
+    const unsizedRows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "0005.HK",
+        name: "HSBC 滙豐",
+        signal: "BULLISH",
+        conviction: 3,
+        confidencePct: 76,
+        leadCardId: null,
+        cards: [],
+        quotePrice: 72,
+      },
+    ];
+    const { rerender } = render(
+      <PortfolioRiskAllocator rows={unsizedRows} market="hk" />,
+    );
+    expect(
+      screen.queryByTestId("allocator-log-journal-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("allocator-journal-link"),
+    ).not.toBeInTheDocument();
+
+    vi.useFakeTimers();
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 50_000, accountHkd: 250_000, riskPct: 1 }),
+    );
+    window.localStorage.setItem("mp_watchlist_risk_per_trade_pct_v1", "1");
+
+    const sizedRows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "0700.HK",
+        name: "Tencent 騰訊",
+        signal: "BULLISH",
+        conviction: 5,
+        confidencePct: 90,
+        leadCardId: 3921,
+        cards: [
+          {
+            id: 3921,
+            ticker: "0700.HK",
+            run_id: "run-3921",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 5,
+            one_line: "Gaming momentum.",
+            key_catalyst: "Launches",
+            key_risk: "Support HK$334.40",
+            confidence: 0.9,
+            signal_type: "momentum",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+            technical_snapshot: [{ ticker: "0700.HK", support_level: 334.4 }],
+            created_at: "2026-12-20T10:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+    ];
+
+    rerender(<PortfolioRiskAllocator rows={sizedRows} market="hk" />);
+
+    const logBtn = screen.getByTestId("allocator-log-journal-btn");
+    expect(logBtn).toHaveTextContent("Log Sized Plans (1)");
+
+    fireEvent.click(logBtn);
+    expect(logBtn).toHaveTextContent("✓ Logged 1 Plan");
+    expect(screen.getByTestId("allocator-journal-link")).toHaveTextContent(
+      "Journal (1) →",
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(logBtn).toHaveTextContent("Log Sized Plans (1)");
+    expect(logBtn).toHaveAttribute("data-logged", "false");
+    expect(screen.getByTestId("allocator-journal-link")).toHaveTextContent(
+      "Journal (1) →",
+    );
   });
 });

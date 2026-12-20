@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   ArrowUpDown,
+  BookOpen,
   Briefcase,
   Calculator,
   Download,
@@ -71,6 +72,7 @@ import {
 } from "@/components/overnight/OvernightContext";
 import { downloadMarkdownFile } from "@/lib/tear-sheet";
 import { formatCostUsd, summarizeSpend } from "@/lib/token-cost";
+import { useTradeJournal } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 import type { AgentSummary, HorizonMap, Signal, SignalCard } from "@/types/api";
 
@@ -885,6 +887,7 @@ export function ListBoard() {
   const exportTimerRef = useRef<number | null>(null);
   const rowNodeRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+  const journalEntries = useTradeJournal();
 
   useEffect(
     () => () => {
@@ -1933,6 +1936,21 @@ export function ListBoard() {
                 <Calculator className="size-3 shrink-0" aria-hidden />
                 <span>Size Top Setups</span>
               </button>
+              {journalEntries.length > 0 ? (
+                <Link
+                  href="/profile#trade-journal"
+                  data-testid="list-journal-link"
+                  title={`Open personal trade journal (${journalEntries.length} ${journalEntries.length === 1 ? "plan" : "plans"})`}
+                  className="al-chip-btn max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  <BookOpen
+                    className="size-3 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>{`Journal (${journalEntries.length})`}</span>
+                </Link>
+              ) : null}
               <button
                 type="button"
                 data-testid="list-export-packet-btn"

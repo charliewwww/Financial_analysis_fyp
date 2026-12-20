@@ -2,24 +2,29 @@
 
 import Link from "next/link";
 import * as React from "react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   BookOpen,
   Compass,
   Download,
+  NotebookPen,
   Trash2,
   X,
 } from "lucide-react";
 
 import { Pill, type PillVariant } from "@/components/primitives";
+import * as api from "@/lib/api";
 import {
   buildTradeJournalCsv,
   clearTradeJournal,
   computeJournalDisciplineStats,
+  computeOpenUnrealizedPnl,
   removeTradeJournalEntry,
+  updateTradeJournalLesson,
   updateTradeJournalStatus,
   useTradeJournal,
+  type OpenUnrealizedPnl,
   type TradeJournalEntry,
   type TradeJournalStatus,
 } from "@/lib/trade-journal-store";
@@ -67,6 +72,48 @@ function fmtRiskPct(value: number): string {
 function fmtPct(value: number): string {
   if (!Number.isFinite(value)) return "0";
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+function fmtSignedMoney(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0.00`;
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
+  if (rounded === 0) return `${prefix}0.00`;
+  const sign = rounded > 0 ? "+" : "-";
+  const abs = Math.abs(rounded).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return `${sign}${prefix}${abs}`;
+}
+
+function fmtSignedPct(value: number): string {
+  if (!Number.isFinite(value)) return "0.0%";
+  const rounded = Math.round((value + Number.EPSILON) * 10) / 10;
+  if (rounded === 0) return "0.0%";
+  const sign = rounded > 0 ? "+" : "-";
+  return `${sign}${Math.abs(rounded).toFixed(1)}%`;
+}
+
+function livePnlPillStyle(pnlAmount: number): React.CSSProperties {
+  if (pnlAmount > 0) {
+    return {
+      backgroundColor: "var(--al-green-bg)",
+      color: "var(--al-green-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+    };
+  }
+  if (pnlAmount < 0) {
+    return {
+      backgroundColor: "var(--al-red-bg)",
+      color: "var(--al-red-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bearish) 30%, transparent)",
+    };
+  }
+  return {
+    backgroundColor: "var(--al-surface-card)",
+    color: "var(--al-on-surface-muted)",
+    borderColor: "var(--al-outline)",
+  };
 }
 
 function fmtLoggedDate(iso: string): string {
@@ -167,9 +214,202 @@ function triggerCsvDownload(csv: string, filename: string): void {
   }, 1000);
 }
 
+function LivePnlBadge({
+  entry,
+  livePrice,
+  livePnl,
+  testId,
+}: {
+  entry: TradeJournalEntry;
+  livePrice: number;
+  livePnl: OpenUnrealizedPnl;
+  testId: string;
+}) {
+  return (
+    <span
+      data-testid={testId}
+      title={`Live quote ${fmtPrice(livePrice, entry.currencyPrefix)}`}
+      className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
+      style={livePnlPillStyle(livePnl.pnlAmount)}
+    >
+      <span>
+        Live {fmtSignedMoney(livePnl.pnlAmount, entry.currencyPrefix)} (
+        {fmtSignedPct(livePnl.pnlPct)})
+      </span>
+      {livePnl.nearStop ? (
+        <span
+          className="rounded-full border px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide"
+          style={{
+            backgroundColor:
+              "color-mix(in srgb, var(--al-bearish) 16%, var(--al-surface-card))",
+            borderColor:
+              "color-mix(in srgb, var(--al-bearish) 42%, transparent)",
+            color: "var(--al-red-fg)",
+          }}
+        >
+          Near stop
+        </span>
+      ) : livePnl.nearTarget ? (
+        <span
+          className="rounded-full border px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide"
+          style={{
+            backgroundColor:
+              "color-mix(in srgb, var(--al-bullish) 14%, var(--al-surface-card))",
+            borderColor:
+              "color-mix(in srgb, var(--al-bullish) 38%, transparent)",
+            color: "var(--al-green-fg)",
+          }}
+        >
+          Near target
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+function JournalLessonInput({
+  entryId,
+  initialLesson,
+  testId,
+  ariaLabel,
+  className,
+}: {
+  entryId: string;
+  initialLesson: string;
+  testId: string;
+  ariaLabel: string;
+  className?: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const skipBlurRef = useRef(false);
+  const value = draft ?? initialLesson;
+
+  function commit(nextValue: string) {
+    updateTradeJournalLesson(entryId, nextValue);
+    setDraft(null);
+  }
+
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 max-w-full items-center gap-1.5",
+        className,
+      )}
+    >
+      <NotebookPen
+        className="size-3 shrink-0 opacity-65"
+        style={{ color: "var(--al-gold)" }}
+        aria-hidden="true"
+      />
+      <input
+        type="text"
+        maxLength={240}
+        data-testid={testId}
+        aria-label={ariaLabel}
+        value={value}
+        placeholder="Add quick lesson (e.g. waited for 20d SMA pullback)..."
+        onFocus={() => {
+          skipBlurRef.current = false;
+        }}
+        onChange={(event) => {
+          skipBlurRef.current = false;
+          setDraft(event.target.value);
+        }}
+        onBlur={(event) => {
+          if (skipBlurRef.current) {
+            skipBlurRef.current = false;
+            return;
+          }
+          if (draft !== null) {
+            commit(event.currentTarget.value);
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            skipBlurRef.current = true;
+            commit(event.currentTarget.value);
+            event.currentTarget.blur();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            skipBlurRef.current = true;
+            setDraft(null);
+            event.currentTarget.blur();
+          }
+        }}
+        className="h-7 min-w-0 flex-1 rounded-lg border border-transparent bg-[var(--al-surface-card)]/60 px-2 text-[11px] text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/75 transition-colors hover:border-[var(--al-outline)] focus:border-[var(--al-gold)]/55 focus:bg-[var(--al-surface-card)] focus:outline-none focus:ring-1 focus:ring-[var(--al-gold)]/35"
+      />
+    </div>
+  );
+}
+
 export function TradeJournalPanel() {
   const entries = useTradeJournal();
   const [filter, setFilter] = useState<JournalFilter>("all");
+  const [livePricesByTicker, setLivePricesByTicker] = useState<
+    ReadonlyMap<string, number>
+  >(() => new Map());
+
+  const openMarketsKey = useMemo(() => {
+    let hasUs = false;
+    let hasHk = false;
+    for (const entry of entries) {
+      if (entry.status !== "open") continue;
+      if (entry.currencyPrefix === "HK$" || entry.ticker.endsWith(".HK")) {
+        hasHk = true;
+      } else {
+        hasUs = true;
+      }
+    }
+    if (hasUs && hasHk) return "us,hk";
+    if (hasUs) return "us";
+    if (hasHk) return "hk";
+    return "";
+  }, [entries]);
+
+  // Lazily hydrate live quotes ONLY when at least one journal entry is Open.
+  useEffect(() => {
+    if (!openMarketsKey) return;
+    if (typeof api.fetchMarketQuotes !== "function") return;
+    const markets = openMarketsKey.split(",").filter(Boolean);
+    if (markets.length === 0) return;
+
+    let cancelled = false;
+    Promise.allSettled(
+      markets.map((market) =>
+        Promise.resolve().then(() => api.fetchMarketQuotes(market)),
+      ),
+    ).then((results) => {
+      if (cancelled) return;
+      setLivePricesByTicker((prev) => {
+        const next = new Map(prev);
+        let updated = false;
+        for (const result of results) {
+          if (result.status !== "fulfilled" || !result.value?.rows) continue;
+          for (const row of result.value.rows) {
+            if (
+              row &&
+              typeof row.ticker === "string" &&
+              typeof row.price === "number" &&
+              Number.isFinite(row.price) &&
+              row.price > 0
+            ) {
+              const key = row.ticker.trim().toUpperCase();
+              if (next.get(key) !== row.price) {
+                next.set(key, row.price);
+                updated = true;
+              }
+            }
+          }
+        }
+        return updated ? next : prev;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [openMarketsKey]);
 
   const stats = useMemo(
     () => computeJournalDisciplineStats(entries),
@@ -247,7 +487,7 @@ export function TradeJournalPanel() {
               className="mt-0.5 text-xs"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
-              Track planned entries, hard stops, R:R discipline, and closed outcomes.
+              Track planned entries, live open P&amp;L, hard stops, R:R discipline, and post-trade lessons.
             </p>
           </div>
         </div>
@@ -448,148 +688,171 @@ export function TradeJournalPanel() {
             data-testid="journal-mobile-cards"
             className="space-y-2.5 md:hidden"
           >
-            {filteredEntries.map((entry) => (
-              <article
-                key={entry.id}
-                data-testid={`journal-mobile-card-${entry.id}`}
-                className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 p-3.5 space-y-2.5"
-              >
-                <div className="flex min-w-0 items-start justify-between gap-2">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <Link
-                      href={`/tickers?ticker=${encodeURIComponent(entry.ticker)}#trade-discipline-planner`}
-                      className="inline-flex items-center gap-1 font-mono text-sm font-bold tracking-tight text-[var(--al-on-surface)] hover:underline"
+            {filteredEntries.map((entry) => {
+              const livePrice = livePricesByTicker.get(entry.ticker);
+              const livePnl = computeOpenUnrealizedPnl(entry, livePrice);
+
+              return (
+                <article
+                  key={entry.id}
+                  data-testid={`journal-mobile-card-${entry.id}`}
+                  className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 p-3.5 space-y-2.5"
+                >
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <Link
+                        href={`/tickers?ticker=${encodeURIComponent(entry.ticker)}#trade-discipline-planner`}
+                        className="inline-flex items-center gap-1 font-mono text-sm font-bold tracking-tight text-[var(--al-on-surface)] hover:underline"
+                      >
+                        <span>{entry.ticker}</span>
+                        <ArrowUpRight
+                          className="size-3.5 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                      </Link>
+                      <Pill
+                        variant={entry.direction === "LONG" ? "green" : "red"}
+                        className="text-[10px]"
+                      >
+                        {entry.direction}
+                      </Pill>
+                      <Pill
+                        variant={stancePillVariant(entry.stance)}
+                        className="text-[10px]"
+                      >
+                        {entry.stance}
+                      </Pill>
+                      <span
+                        className="text-[11px] tabular-nums"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {fmtLoggedDate(entry.createdAt)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`journal-mobile-remove-btn-${entry.id}`}
+                      aria-label={`Remove ${entry.ticker} plan`}
+                      onClick={() => removeTradeJournalEntry(entry.id)}
+                      className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:text-[var(--al-on-surface)]"
                     >
-                      <span>{entry.ticker}</span>
-                      <ArrowUpRight
-                        className="size-3.5 shrink-0"
-                        style={{ color: "var(--al-gold)" }}
-                        aria-hidden="true"
-                      />
-                    </Link>
-                    <Pill
-                      variant={entry.direction === "LONG" ? "green" : "red"}
-                      className="text-[10px]"
-                    >
-                      {entry.direction}
-                    </Pill>
-                    <Pill
-                      variant={stancePillVariant(entry.stance)}
-                      className="text-[10px]"
-                    >
-                      {entry.stance}
-                    </Pill>
-                    <span
-                      className="text-[11px] tabular-nums"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      {fmtLoggedDate(entry.createdAt)}
+                      <X className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
+                    <span className="font-semibold text-[var(--al-on-surface)]">
+                      {formatSizeLabel(entry)} ·{" "}
+                      {fmtCash(entry.notional, entry.currencyPrefix)}
                     </span>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid={`journal-mobile-remove-btn-${entry.id}`}
-                    aria-label={`Remove ${entry.ticker} plan`}
-                    onClick={() => removeTradeJournalEntry(entry.id)}
-                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:text-[var(--al-on-surface)]"
-                  >
-                    <X className="size-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
-                  <span className="font-semibold text-[var(--al-on-surface)]">
-                    {formatSizeLabel(entry)} ·{" "}
-                    {fmtCash(entry.notional, entry.currencyPrefix)}
-                  </span>
-                  <span
-                    className="font-bold"
-                    style={{ color: "var(--al-red-fg)" }}
-                  >
-                    -{fmtCash(entry.riskAmount, entry.currencyPrefix)} ·{" "}
-                    {fmtRiskPct(entry.riskPct)}%
-                  </span>
-                </div>
-
-                <div className="grid min-w-0 grid-cols-3 gap-1.5 rounded-lg border border-[var(--al-outline)]/75 bg-[var(--al-surface-card)]/70 px-2.5 py-2 font-mono text-[11px] tabular-nums">
-                  <div className="min-w-0">
-                    <div
-                      className="text-[10px] uppercase"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      Entry
-                    </div>
-                    <div className="truncate font-bold text-[var(--al-on-surface)]">
-                      {fmtPrice(entry.entryPrice, entry.currencyPrefix)}
-                    </div>
-                  </div>
-                  <div className="min-w-0">
-                    <div
-                      className="text-[10px] uppercase"
-                      style={{ color: "var(--al-on-surface-muted)" }}
-                    >
-                      Stop
-                    </div>
-                    <div
-                      className="truncate font-bold"
+                    <span
+                      className="font-bold"
                       style={{ color: "var(--al-red-fg)" }}
                     >
-                      {fmtPrice(entry.stopPrice, entry.currencyPrefix)}
+                      -{fmtCash(entry.riskAmount, entry.currencyPrefix)} ·{" "}
+                      {fmtRiskPct(entry.riskPct)}%
+                    </span>
+                  </div>
+
+                  {livePnl && livePrice != null ? (
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center">
+                      <LivePnlBadge
+                        entry={entry}
+                        livePrice={livePrice}
+                        livePnl={livePnl}
+                        testId={`journal-mobile-live-pnl-${entry.ticker}`}
+                      />
+                    </div>
+                  ) : null}
+
+                  <div className="grid min-w-0 grid-cols-3 gap-1.5 rounded-lg border border-[var(--al-outline)]/75 bg-[var(--al-surface-card)]/70 px-2.5 py-2 font-mono text-[11px] tabular-nums">
+                    <div className="min-w-0">
+                      <div
+                        className="text-[10px] uppercase"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        Entry
+                      </div>
+                      <div className="truncate font-bold text-[var(--al-on-surface)]">
+                        {fmtPrice(entry.entryPrice, entry.currencyPrefix)}
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <div
+                        className="text-[10px] uppercase"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        Stop
+                      </div>
+                      <div
+                        className="truncate font-bold"
+                        style={{ color: "var(--al-red-fg)" }}
+                      >
+                        {fmtPrice(entry.stopPrice, entry.currencyPrefix)}
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <div
+                        className="text-[10px] uppercase"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        Target
+                      </div>
+                      <div
+                        className="truncate font-bold"
+                        style={{ color: "var(--al-green-fg)" }}
+                      >
+                        {entry.targetPrice != null
+                          ? fmtPrice(entry.targetPrice, entry.currencyPrefix)
+                          : "—"}
+                      </div>
                     </div>
                   </div>
-                  <div className="min-w-0">
-                    <div
-                      className="text-[10px] uppercase"
+
+                  {entry.note ? (
+                    <p
+                      title={entry.note}
+                      className="min-w-0 truncate text-[11px]"
                       style={{ color: "var(--al-on-surface-muted)" }}
                     >
-                      Target
-                    </div>
-                    <div
-                      className="truncate font-bold"
-                      style={{ color: "var(--al-green-fg)" }}
+                      {entry.note}
+                    </p>
+                  ) : null}
+
+                  <JournalLessonInput
+                    entryId={entry.id}
+                    initialLesson={entry.lesson ?? ""}
+                    testId={`journal-mobile-lesson-input-${entry.id}`}
+                    ariaLabel={`Mobile post-trade lesson for ${entry.ticker}`}
+                  />
+
+                  <div className="flex min-w-0 items-center justify-between gap-2 pt-0.5">
+                    <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                      {entry.plannedRr != null
+                        ? `Planned ${entry.plannedRr.toFixed(1)}:1 R`
+                        : "Planned R:R —"}
+                    </span>
+                    <select
+                      data-testid={`journal-mobile-status-select-${entry.id}`}
+                      aria-label={`Mobile status for ${entry.ticker}`}
+                      value={entry.status}
+                      onChange={(event) =>
+                        handleStatusChange(entry.id, event.target.value)
+                      }
+                      style={statusSelectStyle(entry.status)}
+                      className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
                     >
-                      {entry.targetPrice != null
-                        ? fmtPrice(entry.targetPrice, entry.currencyPrefix)
-                        : "—"}
-                    </div>
+                      {STATUS_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                </div>
-
-                {entry.note ? (
-                  <p
-                    title={entry.note}
-                    className="min-w-0 truncate text-[11px]"
-                    style={{ color: "var(--al-on-surface-muted)" }}
-                  >
-                    {entry.note}
-                  </p>
-                ) : null}
-
-                <div className="flex min-w-0 items-center justify-between gap-2 pt-0.5">
-                  <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
-                    {entry.plannedRr != null
-                      ? `Planned ${entry.plannedRr.toFixed(1)}:1 R`
-                      : "Planned R:R —"}
-                  </span>
-                  <select
-                    data-testid={`journal-mobile-status-select-${entry.id}`}
-                    aria-label={`Mobile status for ${entry.ticker}`}
-                    value={entry.status}
-                    onChange={(event) =>
-                      handleStatusChange(entry.id, event.target.value)
-                    }
-                    style={statusSelectStyle(entry.status)}
-                    className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
-                  >
-                    {STATUS_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </article>
-            ))}
+                </article>
+              );
+            })}
           </div>
 
           {/* Desktop Institutional Table (>= md) */}
@@ -597,7 +860,7 @@ export function TradeJournalPanel() {
             data-testid="journal-desktop-table"
             className="hidden overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 md:block"
           >
-            <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[740px] border-collapse text-left text-xs">
               <thead>
                 <tr
                   className="border-b text-[11px] uppercase tracking-wider"
@@ -607,9 +870,9 @@ export function TradeJournalPanel() {
                   }}
                 >
                   <th className="px-4 py-2.5 font-semibold">Ticker</th>
-                  <th className="px-3 py-2.5 font-semibold">Setup</th>
+                  <th className="px-3 py-2.5 font-semibold">Setup &amp; Lesson</th>
                   <th className="px-3 py-2.5 font-semibold">Levels</th>
-                  <th className="px-3 py-2.5 font-semibold">Risk</th>
+                  <th className="px-3 py-2.5 font-semibold">Risk / P&amp;L</th>
                   <th className="px-3 py-2.5 font-semibold">Status</th>
                   <th className="px-3 py-2.5 text-right font-semibold">
                     <span className="sr-only">Remove</span>
@@ -620,156 +883,178 @@ export function TradeJournalPanel() {
                 className="divide-y"
                 style={{ borderColor: "var(--al-outline)" }}
               >
-                {filteredEntries.map((entry) => (
-                  <tr
-                    key={entry.id}
-                    data-testid={`journal-row-${entry.id}`}
-                    className="align-middle transition-colors hover:bg-[var(--al-surface-card)]/55"
-                  >
-                    {/* Ticker */}
-                    <td className="px-4 py-3">
-                      <div className="flex flex-col gap-1">
-                        <Link
-                          href={`/tickers?ticker=${encodeURIComponent(entry.ticker)}#trade-discipline-planner`}
-                          className="group inline-flex w-fit items-center gap-1 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] hover:underline"
-                        >
-                          <span>{entry.ticker}</span>
-                          <ArrowUpRight
-                            className="size-3 shrink-0 opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
-                            style={{ color: "var(--al-gold)" }}
-                            aria-hidden="true"
-                          />
-                        </Link>
-                        <div className="flex items-center gap-1.5">
-                          <Pill
-                            variant={stancePillVariant(entry.stance)}
-                            className="text-[10px]"
-                          >
-                            {entry.stance}
-                          </Pill>
-                          <span
-                            className="text-[10px] tabular-nums"
-                            style={{ color: "var(--al-on-surface-muted)" }}
-                          >
-                            {fmtLoggedDate(entry.createdAt)}
-                          </span>
-                        </div>
-                      </div>
-                    </td>
+                {filteredEntries.map((entry) => {
+                  const livePrice = livePricesByTicker.get(entry.ticker);
+                  const livePnl = computeOpenUnrealizedPnl(entry, livePrice);
 
-                    {/* Setup */}
-                    <td className="px-3 py-3">
-                      <div className="flex flex-col gap-0.5">
-                        <div className="flex items-center gap-1.5 font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
-                          <Pill
-                            variant={entry.direction === "LONG" ? "green" : "red"}
-                            className="text-[10px]"
+                  return (
+                    <tr
+                      key={entry.id}
+                      data-testid={`journal-row-${entry.id}`}
+                      className="align-middle transition-colors hover:bg-[var(--al-surface-card)]/55"
+                    >
+                      {/* Ticker */}
+                      <td className="px-4 py-3">
+                        <div className="flex flex-col gap-1">
+                          <Link
+                            href={`/tickers?ticker=${encodeURIComponent(entry.ticker)}#trade-discipline-planner`}
+                            className="group inline-flex w-fit items-center gap-1 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] hover:underline"
                           >
-                            {entry.direction}
-                          </Pill>
-                          <span>{formatSizeLabel(entry)}</span>
-                        </div>
-                        <div
-                          className="font-mono text-[11px] tabular-nums"
-                          style={{ color: "var(--al-on-surface-muted)" }}
-                        >
-                          {fmtCash(entry.notional, entry.currencyPrefix)}
-                        </div>
-                        {entry.note ? (
-                          <div
-                            title={entry.note}
-                            className="max-w-[210px] truncate text-[11px]"
-                            style={{ color: "var(--al-on-surface-muted)" }}
-                          >
-                            {entry.note}
-                          </div>
-                        ) : null}
-                      </div>
-                    </td>
-
-                    {/* Levels */}
-                    <td className="px-3 py-3 font-mono tabular-nums">
-                      <div className="flex flex-col gap-0.5">
-                        <div className="text-[11px] text-[var(--al-on-surface)]">
-                          <span style={{ color: "var(--al-on-surface-muted)" }}>
-                            E{" "}
-                          </span>
-                          <span className="font-bold">
-                            {fmtPrice(entry.entryPrice, entry.currencyPrefix)}
-                          </span>
-                          <span style={{ color: "var(--al-on-surface-muted)" }}>
-                            {" · "}S{" "}
-                          </span>
-                          <span
-                            className="font-bold"
-                            style={{ color: "var(--al-red-fg)" }}
-                          >
-                            {fmtPrice(entry.stopPrice, entry.currencyPrefix)}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 text-[11px]">
-                          <span style={{ color: "var(--al-on-surface-muted)" }}>
-                            T{" "}
-                          </span>
-                          <span
-                            className="font-bold"
-                            style={{ color: "var(--al-green-fg)" }}
-                          >
-                            {entry.targetPrice != null
-                              ? fmtPrice(entry.targetPrice, entry.currencyPrefix)
-                              : "—"}
-                          </span>
-                          {entry.plannedRr != null ? (
-                            <Pill variant="gold" className="text-[10px]">
-                              {entry.plannedRr.toFixed(1)}:1 R
+                            <span>{entry.ticker}</span>
+                            <ArrowUpRight
+                              className="size-3 shrink-0 opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
+                              style={{ color: "var(--al-gold)" }}
+                              aria-hidden="true"
+                            />
+                          </Link>
+                          <div className="flex items-center gap-1.5">
+                            <Pill
+                              variant={stancePillVariant(entry.stance)}
+                              className="text-[10px]"
+                            >
+                              {entry.stance}
                             </Pill>
+                            <span
+                              className="text-[10px] tabular-nums"
+                              style={{ color: "var(--al-on-surface-muted)" }}
+                            >
+                              {fmtLoggedDate(entry.createdAt)}
+                            </span>
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Setup & Lesson */}
+                      <td className="px-3 py-3">
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          <div className="flex items-center gap-1.5 font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
+                            <Pill
+                              variant={entry.direction === "LONG" ? "green" : "red"}
+                              className="text-[10px]"
+                            >
+                              {entry.direction}
+                            </Pill>
+                            <span>{formatSizeLabel(entry)}</span>
+                          </div>
+                          <div
+                            className="font-mono text-[11px] tabular-nums"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            {fmtCash(entry.notional, entry.currencyPrefix)}
+                          </div>
+                          {entry.note ? (
+                            <div
+                              title={entry.note}
+                              className="max-w-[260px] truncate text-[11px]"
+                              style={{ color: "var(--al-on-surface-muted)" }}
+                            >
+                              {entry.note}
+                            </div>
+                          ) : null}
+                          <JournalLessonInput
+                            entryId={entry.id}
+                            initialLesson={entry.lesson ?? ""}
+                            testId={`journal-lesson-input-${entry.id}`}
+                            ariaLabel={`Post-trade lesson for ${entry.ticker}`}
+                            className="mt-1 w-full min-w-[210px] max-w-[300px]"
+                          />
+                        </div>
+                      </td>
+
+                      {/* Levels */}
+                      <td className="px-3 py-3 font-mono tabular-nums">
+                        <div className="flex flex-col gap-0.5">
+                          <div className="text-[11px] text-[var(--al-on-surface)]">
+                            <span style={{ color: "var(--al-on-surface-muted)" }}>
+                              E{" "}
+                            </span>
+                            <span className="font-bold">
+                              {fmtPrice(entry.entryPrice, entry.currencyPrefix)}
+                            </span>
+                            <span style={{ color: "var(--al-on-surface-muted)" }}>
+                              {" · "}S{" "}
+                            </span>
+                            <span
+                              className="font-bold"
+                              style={{ color: "var(--al-red-fg)" }}
+                            >
+                              {fmtPrice(entry.stopPrice, entry.currencyPrefix)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11px]">
+                            <span style={{ color: "var(--al-on-surface-muted)" }}>
+                              T{" "}
+                            </span>
+                            <span
+                              className="font-bold"
+                              style={{ color: "var(--al-green-fg)" }}
+                            >
+                              {entry.targetPrice != null
+                                ? fmtPrice(entry.targetPrice, entry.currencyPrefix)
+                                : "—"}
+                            </span>
+                            {entry.plannedRr != null ? (
+                              <Pill variant="gold" className="text-[10px]">
+                                {entry.plannedRr.toFixed(1)}:1 R
+                              </Pill>
+                            ) : null}
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Risk / Live Unrealized P&L */}
+                      <td className="px-3 py-3 font-mono font-bold tabular-nums">
+                        <div className="flex flex-col items-start gap-1.5">
+                          <span style={{ color: "var(--al-red-fg)" }}>
+                            -{fmtCash(entry.riskAmount, entry.currencyPrefix)} ·{" "}
+                            {fmtRiskPct(entry.riskPct)}%
+                          </span>
+                          {livePnl && livePrice != null ? (
+                            <LivePnlBadge
+                              entry={entry}
+                              livePrice={livePrice}
+                              livePnl={livePnl}
+                              testId={`journal-live-pnl-${entry.ticker}`}
+                            />
                           ) : null}
                         </div>
-                      </div>
-                    </td>
+                      </td>
 
-                    {/* Risk */}
-                    <td className="px-3 py-3 font-mono font-bold tabular-nums">
-                      <span style={{ color: "var(--al-red-fg)" }}>
-                        -{fmtCash(entry.riskAmount, entry.currencyPrefix)} ·{" "}
-                        {fmtRiskPct(entry.riskPct)}%
-                      </span>
-                    </td>
+                      {/* Status */}
+                      <td className="px-3 py-3">
+                        <select
+                          data-testid={`journal-status-select-${entry.id}`}
+                          aria-label={`Status for ${entry.ticker}`}
+                          value={entry.status}
+                          onChange={(event) =>
+                            handleStatusChange(entry.id, event.target.value)
+                          }
+                          style={statusSelectStyle(entry.status)}
+                          className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
+                        >
+                          {STATUS_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
 
-                    {/* Status */}
-                    <td className="px-3 py-3">
-                      <select
-                        data-testid={`journal-status-select-${entry.id}`}
-                        aria-label={`Status for ${entry.ticker}`}
-                        value={entry.status}
-                        onChange={(event) =>
-                          handleStatusChange(entry.id, event.target.value)
-                        }
-                        style={statusSelectStyle(entry.status)}
-                        className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
-                      >
-                        {STATUS_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-
-                    {/* Remove */}
-                    <td className="px-3 py-3 text-right">
-                      <button
-                        type="button"
-                        data-testid={`journal-remove-btn-${entry.id}`}
-                        aria-label={`Remove ${entry.ticker} journal entry`}
-                        onClick={() => removeTradeJournalEntry(entry.id)}
-                        className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:text-[var(--al-on-surface)]"
-                      >
-                        <X className="size-3.5" aria-hidden="true" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                      {/* Remove */}
+                      <td className="px-3 py-3 text-right">
+                        <button
+                          type="button"
+                          data-testid={`journal-remove-btn-${entry.id}`}
+                          aria-label={`Remove ${entry.ticker} journal entry`}
+                          onClick={() => removeTradeJournalEntry(entry.id)}
+                          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:text-[var(--al-on-surface)]"
+                        >
+                          <X className="size-3.5" aria-hidden="true" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

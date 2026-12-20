@@ -32,6 +32,7 @@ export interface TradeJournalEntry {
   riskAmount: number;
   riskPct: number;
   note: string;
+  lesson?: string | null;
   status: TradeJournalStatus;
 }
 
@@ -53,7 +54,15 @@ export interface AddTradeJournalEntryInput {
   riskAmount: number;
   riskPct: number;
   note?: string;
+  lesson?: string | null;
   status?: TradeJournalStatus;
+}
+
+export interface OpenUnrealizedPnl {
+  pnlAmount: number;
+  pnlPct: number;
+  nearStop: boolean;
+  nearTarget: boolean;
 }
 
 export interface JournalDisciplineStats {
@@ -81,7 +90,8 @@ let entrySequence = 0;
 
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
 }
 
 function round1(value: number): number {
@@ -127,6 +137,12 @@ function normalizeCurrencyPrefix(
 function sanitizeNote(note: unknown): string {
   if (typeof note !== "string") return "";
   return note.replace(/\s+/g, " ").trim().slice(0, 240);
+}
+
+function sanitizeLesson(lesson: unknown): string | null {
+  if (typeof lesson !== "string") return null;
+  const cleaned = lesson.trim().slice(0, 240).trim();
+  return cleaned.length > 0 ? cleaned : null;
 }
 
 function generateEntryId(ticker: string): string {
@@ -214,6 +230,7 @@ function parseTradeJournal(raw: string): readonly TradeJournalEntry[] {
         riskAmount: round2(record.riskAmount),
         riskPct: round2(record.riskPct),
         note: sanitizeNote(record.note),
+        lesson: sanitizeLesson(record.lesson),
         status,
       });
 
@@ -339,6 +356,7 @@ export function addTradeJournalEntry(
       : 0,
     riskPct: isNonNegativeFinite(input.riskPct) ? round2(input.riskPct) : 0,
     note: sanitizeNote(input.note),
+    lesson: sanitizeLesson(input.lesson),
     status,
   };
 
@@ -366,6 +384,84 @@ export function updateTradeJournalStatus(
   });
   if (!changed) return;
   writeTradeJournal(next);
+}
+
+/**
+ * Update the post-trade reflection/lesson of a single journal entry by ID.
+ */
+export function updateTradeJournalLesson(
+  id: string,
+  lesson: string,
+): TradeJournalEntry[] {
+  const trimmedId = id.trim();
+  const existing = readTradeJournal();
+  if (!trimmedId) return [...existing];
+
+  const nextLesson = sanitizeLesson(lesson);
+  let changed = false;
+  const next: TradeJournalEntry[] = existing.map((entry) => {
+    if (entry.id !== trimmedId) return entry;
+    const currentLesson = sanitizeLesson(entry.lesson);
+    if (currentLesson === nextLesson) return entry;
+    changed = true;
+    return { ...entry, lesson: nextLesson };
+  });
+
+  if (!changed) return next;
+  writeTradeJournal(next);
+  return next;
+}
+
+const LEVEL_PROXIMITY_PCT = 0.02;
+const FLOAT_EPSILON = 1e-9;
+
+/**
+ * Pure computation of live unrealized P&L and stop/target proximity for an open trade.
+ */
+export function computeOpenUnrealizedPnl(
+  entry: TradeJournalEntry,
+  livePrice: number | null | undefined,
+): OpenUnrealizedPnl | null {
+  if (
+    entry.status !== "open" ||
+    livePrice == null ||
+    !Number.isFinite(livePrice) ||
+    livePrice <= 0 ||
+    !Number.isFinite(entry.entryPrice) ||
+    entry.entryPrice <= 0 ||
+    !Number.isFinite(entry.shares) ||
+    entry.shares <= 0
+  ) {
+    return null;
+  }
+
+  const priceDelta =
+    entry.direction === "SHORT"
+      ? entry.entryPrice - livePrice
+      : livePrice - entry.entryPrice;
+  const pnlAmount = round2(priceDelta * entry.shares);
+  const pnlPct = round2((priceDelta / entry.entryPrice) * 100);
+
+  const nearStop = isPositiveFinite(entry.stopPrice)
+    ? entry.direction === "SHORT"
+      ? livePrice >= entry.stopPrice * (1 - LEVEL_PROXIMITY_PCT) - FLOAT_EPSILON
+      : livePrice <= entry.stopPrice * (1 + LEVEL_PROXIMITY_PCT) + FLOAT_EPSILON
+    : false;
+
+  const targetPrice = entry.targetPrice;
+  const nearTarget =
+    targetPrice != null && isPositiveFinite(targetPrice)
+      ? entry.direction === "SHORT"
+        ? livePrice <= targetPrice * (1 + LEVEL_PROXIMITY_PCT) + FLOAT_EPSILON
+        : livePrice >= targetPrice * (1 - LEVEL_PROXIMITY_PCT) - FLOAT_EPSILON
+      : false;
+
+  return {
+    pnlAmount,
+    pnlPct,
+    nearStop,
+    nearTarget,
+  };
 }
 
 /**
@@ -500,6 +596,7 @@ const CSV_HEADERS = [
   "Risk Amount",
   "Risk %",
   "Note",
+  "Lesson",
 ] as const;
 
 /**
@@ -530,6 +627,7 @@ export function buildTradeJournalCsv(
       entry.riskAmount.toFixed(2),
       entry.riskPct.toFixed(2),
       entry.note,
+      entry.lesson ?? "",
     ];
     rows.push(row.map(escapeCsvCell).join(","));
   }

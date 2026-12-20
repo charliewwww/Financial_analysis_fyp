@@ -44,10 +44,12 @@ import {
   buildTradeJournalCsv,
   clearTradeJournal,
   computeJournalDisciplineStats,
+  computeOpenUnrealizedPnl,
   readTradeJournal,
   removeTradeJournalEntry,
   TRADE_JOURNAL_CHANGE_EVENT,
   TRADE_JOURNAL_STORAGE_KEY,
+  updateTradeJournalLesson,
   updateTradeJournalStatus,
   type TradeJournalEntry,
 } from "@/lib/trade-journal-store";
@@ -58,6 +60,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/api", () => ({
   fetchMarketCatalysts: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
   fetchMe: vi.fn(),
   fetchAuthConfig: vi.fn(),
   fetchWatchlist: vi.fn(),
@@ -111,6 +114,12 @@ beforeEach(() => {
   vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
     as_of: "2026-12-20T00:00:00Z",
     items: [],
+  });
+  vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+    market: { id: "us", name: "US Equities", currency: "USD" },
+    scanned_at: 1766200000,
+    count: 0,
+    rows: [],
   });
 });
 
@@ -362,7 +371,7 @@ describe("trade-journal-store (CRUD, KPI stats & RFC-4180 CSV)", () => {
     const lines = csv.split("\r\n");
 
     expect(lines[0]).toBe(
-      "ID,Created At,Ticker,Currency,Direction,Stance,Status,Entry Price,Stop Price,Target Price,Planned R:R,Shares,HKEX Lots,Lot Size,Notional,Risk Amount,Risk %,Note",
+      "ID,Created At,Ticker,Currency,Direction,Stance,Status,Entry Price,Stop Price,Target Price,Planned R:R,Shares,HKEX Lots,Lot Size,Notional,Risk Amount,Risk %,Note,Lesson",
     );
     // Formula starting with '=' is prefixed with single quote and wrapped because of comma/quotes
     expect(lines[1]).toContain(
@@ -370,6 +379,194 @@ describe("trade-journal-store (CRUD, KPI stats & RFC-4180 CSV)", () => {
     );
     // Formula starting with '+' and embedded newline is neutralized & RFC-4180 quoted
     expect(csv).toContain(`"'+SUM(A1:A5)\n@HYPERLINK"`);
+  });
+
+  it("computes open unrealized P&L for LONG & SHORT trades with nearStop/nearTarget cues and returns null unless open", () => {
+    const longOpen: TradeJournalEntry = {
+      id: "pnl-long",
+      createdAt: "2026-12-20T10:00:00Z",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 140,
+      stopPrice: 130,
+      targetPrice: 160,
+      plannedRr: 2,
+      shares: 40,
+      lots: null,
+      lotSize: null,
+      notional: 5600,
+      riskAmount: 400,
+      riskPct: 1,
+      note: "Pullback entry",
+      status: "open",
+    };
+
+    // LONG gain (mid-range, not near stop or target)
+    expect(computeOpenUnrealizedPnl(longOpen, 148)).toEqual({
+      pnlAmount: 320,
+      pnlPct: 5.71,
+      nearStop: false,
+      nearTarget: false,
+    });
+
+    // LONG loss within 2% of stop (130 * 1.02 = 132.6)
+    expect(computeOpenUnrealizedPnl(longOpen, 132)).toEqual({
+      pnlAmount: -320,
+      pnlPct: -5.71,
+      nearStop: true,
+      nearTarget: false,
+    });
+
+    // LONG crossed past stop
+    expect(computeOpenUnrealizedPnl(longOpen, 128)).toEqual({
+      pnlAmount: -480,
+      pnlPct: -8.57,
+      nearStop: true,
+      nearTarget: false,
+    });
+
+    // LONG within 2% of target (160 * 0.98 = 156.8) and crossed past target
+    expect(computeOpenUnrealizedPnl(longOpen, 157)).toEqual({
+      pnlAmount: 680,
+      pnlPct: 12.14,
+      nearStop: false,
+      nearTarget: true,
+    });
+    expect(computeOpenUnrealizedPnl(longOpen, 165)).toEqual({
+      pnlAmount: 1000,
+      pnlPct: 17.86,
+      nearStop: false,
+      nearTarget: true,
+    });
+
+    // SHORT gain when price drops + nearTarget (180 * 1.02 = 183.6)
+    const shortOpen: TradeJournalEntry = {
+      ...longOpen,
+      id: "pnl-short",
+      ticker: "TSLA",
+      direction: "SHORT",
+      stance: "BEARISH",
+      entryPrice: 200,
+      stopPrice: 210,
+      targetPrice: 180,
+      shares: 25,
+    };
+
+    expect(computeOpenUnrealizedPnl(shortOpen, 182)).toEqual({
+      pnlAmount: 450,
+      pnlPct: 9,
+      nearStop: false,
+      nearTarget: true,
+    });
+
+    // SHORT loss within 2% of stop (210 * 0.98 = 205.8) and crossed past stop
+    expect(computeOpenUnrealizedPnl(shortOpen, 207)).toEqual({
+      pnlAmount: -175,
+      pnlPct: -3.5,
+      nearStop: true,
+      nearTarget: false,
+    });
+    expect(computeOpenUnrealizedPnl(shortOpen, 212)).toEqual({
+      pnlAmount: -300,
+      pnlPct: -6,
+      nearStop: true,
+      nearTarget: false,
+    });
+
+    // Returns null for non-open statuses or invalid live prices
+    expect(
+      computeOpenUnrealizedPnl({ ...longOpen, status: "planned" }, 148),
+    ).toBeNull();
+    expect(
+      computeOpenUnrealizedPnl({ ...longOpen, status: "hit_target" }, 165),
+    ).toBeNull();
+    expect(
+      computeOpenUnrealizedPnl({ ...longOpen, status: "stopped" }, 128),
+    ).toBeNull();
+    expect(
+      computeOpenUnrealizedPnl({ ...longOpen, status: "skipped" }, 148),
+    ).toBeNull();
+    expect(computeOpenUnrealizedPnl(longOpen, null)).toBeNull();
+    expect(computeOpenUnrealizedPnl(longOpen, undefined)).toBeNull();
+    expect(computeOpenUnrealizedPnl(longOpen, 0)).toBeNull();
+    expect(computeOpenUnrealizedPnl(longOpen, -10)).toBeNull();
+    expect(
+      computeOpenUnrealizedPnl({ ...longOpen, shares: 0 }, 148),
+    ).toBeNull();
+  });
+
+  it("persists post-trade lessons via updateTradeJournalLesson (trimming, 240-char cap, change event) and exports Lesson column formula-safely", () => {
+    const onChange = vi.fn();
+    window.addEventListener(TRADE_JOURNAL_CHANGE_EVENT, onChange);
+
+    try {
+      // Simulate backwards-compatible legacy entry stored without `lesson`
+      window.localStorage.setItem(
+        TRADE_JOURNAL_STORAGE_KEY,
+        JSON.stringify([
+          {
+            id: "legacy-1",
+            createdAt: "2026-12-20T09:00:00Z",
+            ticker: "NVDA",
+            currencyPrefix: "$",
+            direction: "LONG",
+            stance: "BULLISH",
+            entryPrice: 140,
+            stopPrice: 130,
+            targetPrice: 160,
+            plannedRr: 2,
+            shares: 40,
+            lots: null,
+            lotSize: null,
+            notional: 5600,
+            riskAmount: 400,
+            riskPct: 1,
+            note: "Legacy stored plan",
+            status: "hit_target",
+          },
+        ]),
+      );
+
+      const loaded = readTradeJournal();
+      expect(loaded).toHaveLength(1);
+      expect(loaded[0]?.lesson).toBeNull();
+
+      // Persist trimmed lesson and verify event + returned array
+      const updated = updateTradeJournalLesson(
+        "legacy-1",
+        '  =HYPERLINK("http://evil"), waited for 20d SMA pullback  ',
+      );
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(updated[0]?.lesson).toBe(
+        '=HYPERLINK("http://evil"), waited for 20d SMA pullback',
+      );
+      expect(readTradeJournal()[0]?.lesson).toBe(
+        '=HYPERLINK("http://evil"), waited for 20d SMA pullback',
+      );
+
+      // Verify RFC-4180 formula-safe CSV export of the final Lesson column
+      const csv = buildTradeJournalCsv(readTradeJournal());
+      const [header, row] = csv.split("\r\n");
+      expect(header.endsWith(",Note,Lesson")).toBe(true);
+      expect(row.endsWith(`,"'=HYPERLINK(""http://evil""), waited for 20d SMA pullback"`)).toBe(
+        true,
+      );
+
+      // 240-char cap
+      const oversized = `  ${"x".repeat(260)}  `;
+      const capped = updateTradeJournalLesson("legacy-1", oversized);
+      expect(capped[0]?.lesson).toHaveLength(240);
+      expect(onChange).toHaveBeenCalledTimes(2);
+
+      // Clearing lesson with whitespace sets it back to null
+      const cleared = updateTradeJournalLesson("legacy-1", "   ");
+      expect(cleared[0]?.lesson).toBeNull();
+      expect(onChange).toHaveBeenCalledTimes(3);
+    } finally {
+      window.removeEventListener(TRADE_JOURNAL_CHANGE_EVENT, onChange);
+    }
   });
 });
 
@@ -706,6 +903,151 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
     expect(screen.getByTestId("journal-empty-state")).toBeInTheDocument();
     expect(screen.getByTestId("journal-export-csv-btn")).toBeDisabled();
     expect(screen.getByTestId("journal-clear-btn")).toBeDisabled();
+  });
+
+  it("lazily hydrates live unrealized P&L (with Near stop cue) ONLY when entries are Open and persists inline 1-line post-trade lessons", async () => {
+    addTradeJournalEntry({
+      id: "live-nvda",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 140,
+      stopPrice: 130,
+      targetPrice: 160,
+      plannedRr: 2,
+      shares: 40,
+      lots: null,
+      lotSize: null,
+      notional: 5600,
+      riskAmount: 400,
+      riskPct: 1,
+      note: "20d SMA reclaim",
+      status: "planned",
+    });
+
+    addTradeJournalEntry({
+      id: "live-hk",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 500,
+      stopPrice: 495,
+      targetPrice: 525,
+      plannedRr: 5,
+      shares: 200,
+      lots: 2,
+      lotSize: 100,
+      notional: 100000,
+      riskAmount: 1000,
+      riskPct: 0.5,
+      note: "HKEX 2-lot pullback",
+      status: "planned",
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+      if (market === "hk") {
+        return {
+          market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+          scanned_at: 1766200000,
+          count: 1,
+          rows: [
+            {
+              ticker: "0700.HK",
+              sectors: ["hk_tech"],
+              price: 497,
+              change_1d_pct: -0.8,
+              change_1w_pct: -1.4,
+              volume: 12000000,
+              error: null,
+            },
+          ],
+        };
+      }
+      return {
+        market: { id: "us", name: "US Equities", currency: "USD" },
+        scanned_at: 1766200000,
+        count: 1,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: ["ai_semiconductors"],
+            price: 148,
+            change_1d_pct: 2.1,
+            change_1w_pct: 5.4,
+            volume: 45000000,
+            error: null,
+          },
+        ],
+      };
+    });
+
+    render(<TradeJournalPanel />);
+
+    // Zero quote fetches while no entries are Open
+    expect(api.fetchMarketQuotes).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("journal-live-pnl-NVDA")).not.toBeInTheDocument();
+
+    // Flip NVDA from planned -> open -> hydrates US quote and displays +$320.00 (+5.7%)
+    fireEvent.change(screen.getByTestId("journal-status-select-live-nvda"), {
+      target: { value: "open" },
+    });
+
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+    });
+    const nvdaPnlPill = await screen.findByTestId("journal-live-pnl-NVDA");
+    expect(nvdaPnlPill).toHaveTextContent("Live +$320.00 (+5.7%)");
+    expect(
+      screen.getByTestId("journal-mobile-live-pnl-NVDA"),
+    ).toHaveTextContent("Live +$320.00 (+5.7%)");
+
+    // Flip 0700.HK from planned -> open -> hydrates HK quote, renders negative HK$ P&L + Near stop cue
+    fireEvent.change(screen.getByTestId("journal-status-select-live-hk"), {
+      target: { value: "open" },
+    });
+
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledWith("hk");
+    });
+    const hkPnlPill = await screen.findByTestId("journal-live-pnl-0700.HK");
+    expect(hkPnlPill).toHaveTextContent("Live -HK$600.00 (-0.6%)");
+    expect(hkPnlPill).toHaveTextContent("Near stop");
+    expect(
+      screen.getByTestId("journal-mobile-live-pnl-0700.HK"),
+    ).toHaveTextContent("Live -HK$600.00 (-0.6%)");
+
+    // Inline 1-line post-trade lesson saves on blur and persists to localStorage + CSV export
+    const nvdaLessonInput = screen.getByTestId("journal-lesson-input-live-nvda");
+    fireEvent.change(nvdaLessonInput, {
+      target: { value: "Waited for 20d SMA pullback before adding size" },
+    });
+    fireEvent.blur(nvdaLessonInput);
+
+    expect(
+      readTradeJournal().find((e) => e.id === "live-nvda")?.lesson,
+    ).toBe("Waited for 20d SMA pullback before adding size");
+    expect(nvdaLessonInput).toHaveValue(
+      "Waited for 20d SMA pullback before adding size",
+    );
+    expect(
+      screen.getByTestId("journal-mobile-lesson-input-live-nvda"),
+    ).toHaveValue("Waited for 20d SMA pullback before adding size");
+
+    // Inline lesson also saves on Enter
+    const hkLessonInput = screen.getByTestId("journal-lesson-input-live-hk");
+    fireEvent.change(hkLessonInput, {
+      target: { value: "Respect HK$495 hard stop into HKEX lunch" },
+    });
+    fireEvent.keyDown(hkLessonInput, { key: "Enter" });
+
+    expect(
+      readTradeJournal().find((e) => e.id === "live-hk")?.lesson,
+    ).toBe("Respect HK$495 hard stop into HKEX lunch");
+    expect(buildTradeJournalCsv(readTradeJournal())).toContain(
+      "Waited for 20d SMA pullback before adding size",
+    );
   });
 });
 

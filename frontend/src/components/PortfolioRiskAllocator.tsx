@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   Bell,
   BellRing,
+  BookOpen,
   Calculator,
   Calendar,
   Copy,
@@ -37,6 +38,10 @@ import {
 } from "@/lib/level-alerts-store";
 import { extractPriceLevels } from "@/lib/price-levels";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  addTradeJournalEntry,
+  useTradeJournal,
+} from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 import type { SignalCard } from "@/types/api";
 
@@ -1672,12 +1677,16 @@ export function PortfolioRiskAllocator({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [armStopsStatus, setArmStopsStatus] = useState<string | null>(null);
   const armStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [loggedPlansCount, setLoggedPlansCount] = useState<number | null>(null);
+  const logJournalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const levelAlerts = useLevelAlerts();
+  const journal = useTradeJournal();
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (armStatusTimerRef.current) clearTimeout(armStatusTimerRef.current);
+      if (logJournalTimerRef.current) clearTimeout(logJournalTimerRef.current);
     };
   }, []);
 
@@ -1937,6 +1946,7 @@ export function PortfolioRiskAllocator({
   const allStopsArmed =
     eligibleStopRows.length > 0 && armedStopCount === eligibleStopRows.length;
   const showArmStopsStatus = armStopsStatus != null && allStopsArmed;
+  const showLoggedPlans = loggedPlansCount != null && journal.length > 0;
 
   const inputDisplayValue =
     customDraft && customDraft.market === market
@@ -2029,6 +2039,53 @@ export function PortfolioRiskAllocator({
     if (armStatusTimerRef.current) clearTimeout(armStatusTimerRef.current);
     armStatusTimerRef.current = setTimeout(() => {
       setArmStopsStatus(null);
+    }, 2500);
+  }
+
+  function handleLogSizedPlans() {
+    if (eligibleStopRows.length === 0) return;
+    const shockSuffix =
+      gapShockPct > 0
+        ? ` · ${gapShockPct === 5 ? "-5% Tail Shock" : `-${gapShockPct}% Gap Shock`}`
+        : "";
+
+    let loggedCount = 0;
+    for (const row of [...eligibleStopRows].reverse()) {
+      if (row.shares <= 0 || row.spot == null || row.stop == null) continue;
+      const sym = normalizeTicker(row.ticker);
+      const rowPrefix: "$" | "HK$" = sym.endsWith(".HK") ? "HK$" : currencyPrefix;
+      const direction =
+        row.side === "SHORT" || row.stop > row.spot ? "SHORT" : "LONG";
+      const stopLabel = row.stopBasis
+        ? `${row.stopBasis} stop (${fmtPrice(row.stop, rowPrefix)})`
+        : `Hard stop (${fmtPrice(row.stop, rowPrefix)})`;
+
+      addTradeJournalEntry({
+        ticker: sym,
+        currencyPrefix: rowPrefix,
+        direction,
+        stance: row.signal,
+        entryPrice: row.spot,
+        stopPrice: row.stop,
+        targetPrice: null,
+        plannedRr: null,
+        shares: row.shares,
+        lots: row.boardLotSize != null ? row.lots : null,
+        lotSize: row.boardLotSize,
+        notional: row.notional,
+        riskAmount: row.maxRisk,
+        riskPct: row.riskPctOfAccount,
+        note: `Portfolio Allocator · ${stopLabel}${shockSuffix}`,
+        status: "planned",
+      });
+      loggedCount += 1;
+    }
+
+    if (loggedCount === 0) return;
+    setLoggedPlansCount(loggedCount);
+    if (logJournalTimerRef.current) clearTimeout(logJournalTimerRef.current);
+    logJournalTimerRef.current = setTimeout(() => {
+      setLoggedPlansCount(null);
     }, 2500);
   }
 
@@ -2964,6 +3021,49 @@ export function PortfolioRiskAllocator({
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {eligibleStopRows.length > 0 ? (
+            <button
+              type="button"
+              data-testid="allocator-log-journal-btn"
+              data-logged={showLoggedPlans ? "true" : "false"}
+              onClick={handleLogSizedPlans}
+              title={`Log all ${eligibleStopRows.length} sized ${eligibleStopRows.length === 1 ? "plan" : "plans"} to your personal trade journal`}
+              className="al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                showLoggedPlans
+                  ? {
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                    }
+                  : undefined
+              }
+            >
+              {showLoggedPlans ? (
+                <span>
+                  {`✓ Logged ${loggedPlansCount} ${loggedPlansCount === 1 ? "Plan" : "Plans"}`}
+                </span>
+              ) : (
+                <>
+                  <BookOpen className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{`Log Sized Plans (${eligibleStopRows.length})`}</span>
+                </>
+              )}
+            </button>
+          ) : null}
+
+          {journal.length > 0 ? (
+            <Link
+              href="/profile#trade-journal"
+              data-testid="allocator-journal-link"
+              className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap text-xs font-semibold tabular-nums transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={{ color: "var(--al-gold)" }}
+            >
+              {`Journal (${journal.length}) →`}
+            </Link>
+          ) : null}
+
           {eligibleStopRows.length > 0 ? (
             <button
               type="button"

@@ -17,6 +17,7 @@ import {
 import {
   Bell,
   BellRing,
+  BookOpen,
   Calendar,
   Check,
   ChevronDown,
@@ -39,6 +40,7 @@ import {
   type ExtractedPriceLevels,
 } from "@/lib/price-levels";
 import { downloadMarkdownFile } from "@/lib/tear-sheet";
+import { useTradeJournal } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 import type { Signal, SignalCard } from "@/types/api";
 import { Pill, type PillVariant } from "@/components/primitives";
@@ -802,10 +804,70 @@ const SHORT_MONTHS = [
 ] as const;
 
 const commuteCatalystCache = new Map<string, api.MarketCatalystItem>();
+let commuteCatalystAsOf: Date | null = null;
 
 /** Clear the in-memory commute catalyst cache (primarily for isolated tests). */
 export function clearCommuteCatalystCache(): void {
   commuteCatalystCache.clear();
+  commuteCatalystAsOf = null;
+}
+
+function parseCatalystAsOf(raw: string | null | undefined): Date | null {
+  if (!raw || typeof raw !== "string") return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function extractIsoDateKey(
+  isoDate: string | null | undefined,
+): string | null {
+  if (!isoDate || typeof isoDate !== "string") return null;
+  const match = isoDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+/**
+ * Pure helper picking the upcoming dividend or ex-dividend date (>= today UTC)
+ * so a past ex_dividend_date is never paired with an upcoming days_to_dividend.
+ */
+export function resolveUpcomingDividendDate(
+  item: api.MarketCatalystItem,
+  now?: Date,
+): { label: "Ex-Div" | "Div"; date: string } | null {
+  const refDate = now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const todayIso = refDate.toISOString().slice(0, 10);
+
+  const exDivIso = extractIsoDateKey(item.ex_dividend_date);
+  const divIso = extractIsoDateKey(item.dividend_date);
+
+  const exDivUpcoming = exDivIso != null && exDivIso >= todayIso;
+  const divUpcoming = divIso != null && divIso >= todayIso;
+
+  if (exDivUpcoming && divUpcoming) {
+    return exDivIso <= divIso
+      ? { label: "Ex-Div", date: exDivIso }
+      : { label: "Div", date: divIso };
+  }
+  if (divUpcoming) {
+    return { label: "Div", date: divIso };
+  }
+  if (exDivUpcoming) {
+    return { label: "Ex-Div", date: exDivIso };
+  }
+
+  if (
+    typeof item.days_to_dividend === "number" &&
+    Number.isFinite(item.days_to_dividend) &&
+    item.days_to_dividend >= 0
+  ) {
+    const rawDiv = item.dividend_date?.trim() || null;
+    if (rawDiv) return { label: "Div", date: rawDiv };
+    const rawExDiv = item.ex_dividend_date?.trim() || null;
+    if (rawExDiv) return { label: "Ex-Div", date: rawExDiv };
+  }
+
+  return null;
 }
 
 export type CommuteCatalystTone = "imminent" | "dividend_soon" | "neutral";
@@ -884,6 +946,7 @@ export function buildUpcomingCatalystChips(
   tickers: readonly string[],
   catalysts: CatalystLookupInput,
   maxItems: number = MAX_CATALYST_CHIPS,
+  now?: Date,
 ): CommuteCatalystChip[] {
   const lookup = toCatalystMap(catalysts);
   if (lookup.size === 0 || tickers.length === 0) return [];
@@ -973,17 +1036,17 @@ export function buildUpcomingCatalystChips(
         href,
       });
     } else {
-      const dateIso =
-        item.ex_dividend_date?.trim() || item.dividend_date?.trim() || null;
+      const resolvedDiv = resolveUpcomingDividendDate(item, now);
+      const dateIso = resolvedDiv?.date ?? null;
       const shortDate = formatShortCatalystDate(dateIso);
       const eventPrefix = shortDate ? `Div ${shortDate}` : "Div";
       const detailText = `${eventPrefix} · ${daysLabel}`;
       const summaryText = `${ticker} ${eventPrefix} (${daysLabel})`;
-      const dateNote = item.ex_dividend_date
-        ? `ex-dividend on ${item.ex_dividend_date}`
-        : item.dividend_date
-          ? `dividend on ${item.dividend_date}`
-          : "upcoming dividend";
+      const dateNote = resolvedDiv
+        ? resolvedDiv.label === "Ex-Div"
+          ? `ex-dividend on ${resolvedDiv.date}`
+          : `dividend on ${resolvedDiv.date}`
+        : "upcoming dividend";
       const title = `${ticker} ${dateNote} — open Trade Plan`;
 
       chips.push({
@@ -1613,6 +1676,8 @@ export function buildMorningPacketMarkdown(
   const catalystChips = buildUpcomingCatalystChips(
     rows.map((row) => row.ticker),
     catalysts,
+    MAX_CATALYST_CHIPS,
+    effectiveDate,
   );
   if (catalystChips.length > 0) {
     lines.push(
@@ -1721,6 +1786,14 @@ export function CommuteBriefPanel({
   }, []);
 
   const allAlerts = useLevelAlerts();
+  const journalEntries = useTradeJournal();
+  const activeJournalCount = useMemo(
+    () =>
+      journalEntries.filter(
+        (entry) => entry.status === "planned" || entry.status === "open",
+      ).length,
+    [journalEntries],
+  );
 
   const liveTickMs = useSyncExternalStore(
     subscribeClock,
@@ -1793,6 +1866,9 @@ export function CommuteBriefPanel({
   const [catalystsByTicker, setCatalystsByTicker] = useState<
     Record<string, api.MarketCatalystItem>
   >(() => Object.fromEntries(commuteCatalystCache.entries()));
+  const [catalystAsOf, setCatalystAsOf] = useState<Date | null>(
+    () => commuteCatalystAsOf,
+  );
 
   useEffect(() => {
     if (!catalystTickerKey) return;
@@ -1810,6 +1886,11 @@ export function CommuteBriefPanel({
     void pending
       .then((res) => {
         if (cancelled || !res || !Array.isArray(res.items)) return;
+        const parsedAsOf = parseCatalystAsOf(res.as_of);
+        if (parsedAsOf) {
+          commuteCatalystAsOf = parsedAsOf;
+          setCatalystAsOf(parsedAsOf);
+        }
         const updates: Record<string, api.MarketCatalystItem> = {};
         for (const item of res.items) {
           const sym = item?.ticker?.trim().toUpperCase();
@@ -1840,12 +1921,19 @@ export function CommuteBriefPanel({
     return map;
   }, [catalystTickers, catalystsByTicker]);
 
+  const effectiveCatalystNow = now ?? catalystAsOf ?? undefined;
+
   const upcomingCatalysts = useMemo(
     () =>
       isLoading
         ? []
-        : buildUpcomingCatalystChips(catalystTickers, scopedCatalystMap),
-    [isLoading, catalystTickers, scopedCatalystMap],
+        : buildUpcomingCatalystChips(
+            catalystTickers,
+            scopedCatalystMap,
+            MAX_CATALYST_CHIPS,
+            effectiveCatalystNow,
+          ),
+    [isLoading, catalystTickers, scopedCatalystMap, effectiveCatalystNow],
   );
 
   // Lazy lead-card telemetry hydration for Action / Review (first) & Watch Levels rows
@@ -2737,6 +2825,29 @@ export function CommuteBriefPanel({
                   </>
                 )}
               </button>
+            ) : null}
+
+            {activeJournalCount > 0 ? (
+              <Link
+                href="/profile#trade-journal"
+                data-testid="commute-active-journal-link"
+                title={`View ${activeJournalCount} active trade ${activeJournalCount === 1 ? "plan" : "plans"} in your Trade Journal`}
+                className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                style={{
+                  borderColor:
+                    "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                  backgroundColor:
+                    "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-card))",
+                  color: "var(--al-on-surface)",
+                }}
+              >
+                <BookOpen
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>{`Active Plans (${activeJournalCount}) →`}</span>
+              </Link>
             ) : null}
 
             <button
