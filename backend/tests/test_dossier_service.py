@@ -848,3 +848,288 @@ async def test_dossier_coherent_snapshot_selection_and_no_runaway_ellipses(
                         _assert_clean_punct(item, f"{sec['id']}.col.item")
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_dossier_sanitizes_noisy_live_llm_markdown_across_scenarios_and_tearsheet(
+    db: AsyncConnection,
+) -> None:
+    """
+    Track 22C regression test:
+      Live local LLM runs (e.g., Ollama qwen3.5:9b) occasionally emit markdown headers
+      ('## THESIS'), bullet prefixes ('- ' / '* '), backticks, unbalanced '**' / '__',
+      legacy '[SOURCE: ...]' brackets, or double/runaway periods inside specialist
+      one_line / key_catalyst / key_risk / deciding_reason fields.
+
+      Verify that ALL Scenario Matrix cells (trigger, invalidation), executive_summary,
+      key_takeaways, metrics, structured tables, bullets, columns, and audit_claims
+      contain zero '##', zero '**', zero '[SOURCE:', zero '..', and zero '....'.
+    """
+    from app.main import app
+    from app.services.dossier_service import _clean_text, _concise
+
+    # Direct unit assertions on _clean_text and _concise
+    assert (
+        _clean_text("## THESIS\n- **NVDA** accelerates Blackwell ramp [SOURCE: Yahoo Finance]..")
+        == "NVDA accelerates Blackwell ramp."
+    )
+    assert _clean_text("* **Capex** up 14% YoY...") == "Capex up 14% YoY…"
+    assert _clean_text("- **Break** below $190.00..") == "Break below $190.00."
+    assert (
+        _clean_text("### Catalyst\n• __Unbalanced **bold on `NVDA` [SOURCE: SEC 10-Q]....")
+        == "Unbalanced bold on NVDA…"
+    )
+    assert (
+        _concise("## THESIS\n- **NVDA** accelerates `Blackwell` ramp [SOURCE: Yahoo Finance]..", 12)
+        == "NVDA accelerates Blackwell ramp"
+    )
+    # Negative percentage values must NOT be mangled by list-bullet stripping
+    assert _clean_text("-2.40%") == "-2.40%"
+
+    await agent_repo.ensure_builtin_agents(db)
+    agents = await agent_repo.list_agents(db)
+    by_name = {a.name: a.id for a in agents}
+
+    price_snapshot = [
+        {
+            "ticker": "NVDA",
+            "price": 196.40,
+            "pe_ratio": 31.4,
+            "market_cap": 4.82e12,
+            "change_1w_pct": -2.4,
+            "currency": "USD",
+        }
+    ]
+    tech_snapshot = [
+        {
+            "ticker": "NVDA",
+            "current_price": 196.40,
+            "sma_20": 194.83,
+            "sma_50": 192.10,
+            "support_level": 186.34,
+            "resistance_level": 207.20,
+            "rsi_14": 54.2,
+            "macd_signal": "bullish_turn",
+            "trend": "uptrend",
+        }
+    ]
+    sources = [
+        {
+            "id": "src-nvda-10q",
+            "url": "https://www.sec.gov/edgar/browse/?ticker=NVDA",
+            "title": "NVDA Form 10-Q (SEC EDGAR)",
+            "domain": "sec.gov",
+            "source_type": "sec_filing",
+            "section_path": "Part I > Item 2 — MD&A",
+            "page_number": 14,
+            "quote": "Data Center revenue expanded on Blackwell rack ramp.",
+            "retrieval_method": "page_index",
+            "verified": True,
+        },
+        {
+            "id": "src-nvda-yahoo",
+            "url": "https://finance.yahoo.com/quote/NVDA",
+            "title": "Yahoo Finance NVDA Snapshot",
+            "domain": "finance.yahoo.com",
+            "source_type": "web_news",
+            "quote": "NVDA trading at $196.40 above 50-day SMA $192.10.",
+            "retrieval_method": "hybrid_rrf",
+            "verified": True,
+        },
+    ]
+
+    noisy_specs = [
+        (
+            "Supply Chain Analyst",
+            "BULLISH",
+            5,
+            "## THESIS\n- **NVDA** accelerates Blackwell ramp [SOURCE: Yahoo Finance]..",
+            "* **Capex** up 14% YoY...",
+            "- **Break** below $190.00..",
+        ),
+        (
+            "Momentum Analyst",
+            "BULLISH",
+            4,
+            "### MOMENTUM\n- **Reclaimed** `20d SMA` with constructive MACD [SOURCE: Technicals]..",
+            "- **Volume** expansion on breakout [SOURCE: Yahoo Finance]...",
+            "* **Break** below $190.00....",
+        ),
+        (
+            "Value Analyst",
+            "NEUTRAL",
+            3,
+            "## SUMMARY\n• __31.4x__ trailing P/E prices in **strong** growth [SOURCE: SEC 10-Q]..",
+            "- **Gross margins** hold above 70%...",
+            "- **Margin** compression under `68%` [SOURCE: SEC 10-Q]..",
+        ),
+        (
+            "Risk Analyst",
+            "BEARISH",
+            3,
+            "## RISKS\n- **Export** licensing overhang caps upside [SOURCE: Reuters]....",
+            "* **10Y yields** weigh on multiples...",
+            "- **Policy** clarity removes overhang..",
+        ),
+    ]
+
+    for idx, (name, sig, conv, one_line, cat, risk) in enumerate(noisy_specs):
+        await signal_repo.create_signal_card(
+            db,
+            ticker="NVDA",
+            run_id=f"run-noisy-llm-{idx}",
+            agent_id=by_name[name],
+            signal=sig,  # type: ignore[arg-type]
+            conviction=conv,
+            one_line=one_line,
+            key_catalyst=cat,
+            key_risk=risk,
+            confidence=0.90,
+            signal_type="FUNDAMENTAL_SHIFT",
+            validation_score="PASSED",
+            numerical_claims=[
+                {
+                    "claim": "- **NVDA** spot price `$196.40` [SOURCE: Yahoo Finance]..",
+                    "verified": True,
+                    "source": "**Yahoo Finance** OHLCV..",
+                },
+            ],
+            sources=sources,
+            supply_chain_impact=[
+                {
+                    "ticker": "TSM",
+                    "direction": "▲",
+                    "reason": "- **CoWoS-L** wafer expansion [SOURCE: Reuters]..",
+                }
+            ]
+            if idx == 0
+            else [],
+            raw_pipeline_state={
+                "prices": price_snapshot,
+                "technicals": tech_snapshot,
+                "horizons": {
+                    "short": {
+                        "stance": "BUY" if sig == "BULLISH" else "HOLD",
+                        "conviction": conv,
+                        "why": one_line,
+                        "invalidated_if": risk,
+                    },
+                    "medium": {
+                        "stance": "BUY" if sig != "BEARISH" else "HOLD",
+                        "conviction": conv,
+                        "why": cat,
+                        "invalidated_if": risk,
+                    },
+                    "long": {
+                        "stance": "BUY" if sig != "BEARISH" else "HOLD",
+                        "conviction": conv,
+                        "why": "## OUTLOOK\n- **CUDA** moat compounds FCF [SOURCE: SEC 10-Q]..",
+                        "invalidated_if": risk,
+                    },
+                },
+            },
+            user_email=TEST_USER,
+        )
+
+    await verdict_repo.create(
+        db,
+        {
+            "ticker": "NVDA",
+            "user_email": TEST_USER,
+            "action": "BUY",
+            "conviction": 4,
+            "deciding_reason": "## VERDICT\n- **NVDA** Blackwell ramp and **Capex** growth outweigh risk [SOURCE: Yahoo Finance]..",
+            "summary": "## SUMMARY\n- **Constructive** multi-desk stance..",
+            "agreement": "mixed",
+            "dissent": "- **Risk Analyst** flags export rules [SOURCE: Reuters]...",
+            "risk_assessment": "* **Break** below `$190.00` invalidates..",
+            "analyst_count": 4,
+            "analyst_snapshot": [
+                {"agent_name": s[0], "signal": s[1], "conviction": s[2]} for s in noisy_specs
+            ],
+            "price_at_verdict": 196.40,
+            "horizon_days": 5,
+            "horizons": {
+                "short": {
+                    "stance": "BUY",
+                    "conviction": 4,
+                    "why": "- **Blackwell** order momentum [SOURCE: Yahoo Finance]..",
+                    "invalidated_if": "- **Break** below $190.00..",
+                },
+                "medium": {
+                    "stance": "BUY",
+                    "conviction": 4,
+                    "why": "* **Capex** up 14% YoY...",
+                    "invalidated_if": "- **Margins** below 68%..",
+                },
+                "long": {
+                    "stance": "BUY",
+                    "conviction": 4,
+                    "why": "## THESIS\n- **Full-stack** AI moat..",
+                    "invalidated_if": "* **Capex** slowdown....",
+                },
+            },
+        },
+    )
+
+    try:
+        async with _make_app_client(db) as client:
+            resp = await client.post("/api/v1/signals/dossier/NVDA")
+            assert resp.status_code == 200
+            dossier = resp.json()
+
+            def _assert_no_raw_markup(text: str, ctx: str) -> None:
+                assert "##" not in text, f"Raw '##' leaked into {ctx}: {text}"
+                assert "**" not in text, f"Raw '**' leaked into {ctx}: {text}"
+                assert "__" not in text, f"Raw '__' leaked into {ctx}: {text}"
+                assert "`" not in text, f"Raw backtick leaked into {ctx}: {text}"
+                assert "[SOURCE:" not in text.upper(), f"Raw '[SOURCE:' leaked into {ctx}: {text}"
+                assert "...." not in text, f"Runaway '....' leaked into {ctx}: {text}"
+                assert ".." not in text, f"Double '..' leaked into {ctx}: {text}"
+                assert "…." not in text, f"Broken '….' leaked into {ctx}: {text}"
+                assert not text.startswith(("- ", "* ", "• ")), f"Raw bullet prefix leaked into {ctx}: {text}"
+
+            _assert_no_raw_markup(dossier["executive_summary"], "executive_summary")
+
+            for sc in dossier["scenarios"]:
+                _assert_no_raw_markup(sc["trigger"], f"scenario.{sc['case']}.trigger")
+                _assert_no_raw_markup(sc["invalidation"], f"scenario.{sc['case']}.invalidation")
+
+            for claim in dossier["audit_claims"]:
+                for field in ("claim", "claimed_value", "observed_value", "delta", "tolerance_rule", "source"):
+                    _assert_no_raw_markup(claim[field], f"audit_claim.{field}")
+
+            for sec in dossier["sections"]:
+                _assert_no_raw_markup(sec["title"], f"{sec['id']}.title")
+                _assert_no_raw_markup(sec["summary"], f"{sec['id']}.summary")
+                _assert_no_raw_markup(sec["key_takeaway"], f"{sec['id']}.key_takeaway")
+                for m in sec["metrics"]:
+                    _assert_no_raw_markup(m["label"], f"{sec['id']}.metric.label")
+                    _assert_no_raw_markup(m["value"], f"{sec['id']}.metric.value")
+                    _assert_no_raw_markup(m["sub"], f"{sec['id']}.metric.sub")
+                for tbl in sec["tables"]:
+                    _assert_no_raw_markup(tbl["title"], f"{sec['id']}.table.title")
+                    for col in tbl["columns"]:
+                        _assert_no_raw_markup(col, f"{sec['id']}.table.col")
+                    for row in tbl["rows"]:
+                        for cell in row:
+                            _assert_no_raw_markup(cell, f"{sec['id']}.table.cell")
+                for b in sec["bullets"]:
+                    _assert_no_raw_markup(b["lead"], f"{sec['id']}.bullet.lead")
+                    _assert_no_raw_markup(b["detail"], f"{sec['id']}.bullet.detail")
+                for col_card in sec["columns"]:
+                    _assert_no_raw_markup(col_card["title"], f"{sec['id']}.col.title")
+                    for item in col_card["items"]:
+                        _assert_no_raw_markup(item, f"{sec['id']}.col.item")
+
+            # Also verify full_markdown never leaks [SOURCE:], ## THESIS, .., or ....
+            assert "[SOURCE:" not in dossier["full_markdown"].upper()
+            assert "## THESIS" not in dossier["full_markdown"]
+            assert ".." not in dossier["full_markdown"]
+            assert "...." not in dossier["full_markdown"]
+            # Sanity-check substantive content survived sanitization intact
+            assert "NVDA accelerates Blackwell ramp" in dossier["full_markdown"]
+            assert "Capex up 14% YoY" in dossier["full_markdown"]
+            assert "$190.00" in dossier["full_markdown"]
+    finally:
+        app.dependency_overrides.clear()

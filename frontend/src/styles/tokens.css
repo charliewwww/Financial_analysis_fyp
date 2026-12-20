@@ -191,6 +191,13 @@
     transform: translateY(-0.5px);
   }
 
+  .al-cite-pill[data-followed-by-punctuation="true"],
+  [data-followed-by-punctuation="true"] > .al-cite-pill {
+    margin-right: 0 !important;
+    padding-right: 4px;
+    gap: 0;
+  }
+
   .al-gold-gradient {
     background: linear-gradient(135deg, var(--al-gold) 0%, var(--al-gold-light) 100%);
     color: var(--al-gold-on);

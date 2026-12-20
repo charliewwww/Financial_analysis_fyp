@@ -1123,10 +1123,13 @@ const BENCHMARK_EVAL_32CELL = {
 
 type AuditablePerformanceCall = PerformanceCall & {
   signal?: string | null;
+  entry_price?: number | null;
+  exit_price_5d?: number | null;
   price_at_report?: number | null;
   price_1w_later?: number | null;
   actual_change_1w?: number | null;
   excess_return_5d?: number | null;
+  evaluated_at?: string | null;
 };
 
 interface AuditLedgerResolvedCall {
@@ -1192,12 +1195,87 @@ function buildPerformanceAuditLedger(
   };
 }
 
+function csvEscape(
+  value: string | number | boolean | null | undefined,
+): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "number" && !Number.isFinite(value)) return "";
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function buildPerformanceAuditCsv(
+  market: MarketId,
+  data: PerformanceReportWithHorizon,
+): string {
+  const activeMarket = market.trim().toLowerCase();
+  const header = [
+    "ticker",
+    "source",
+    "signal",
+    "entry_price",
+    "exit_price_5d",
+    "actual_change_5d_pct",
+    "excess_return_5d_pct",
+    "outcome",
+    "evaluated_at",
+  ].join(",");
+
+  const rows = (data.calls as AuditablePerformanceCall[])
+    .filter((call) => {
+      if (
+        activeMarket &&
+        call.market &&
+        call.market.trim().toLowerCase() !== activeMarket
+      ) {
+        return false;
+      }
+      const actualChange = call.actual_change_1w ?? call.change_pct ?? null;
+      return call.correct != null || actualChange != null;
+    })
+    .map((call) => {
+      const entryPrice = call.entry_price ?? call.price_at_report ?? null;
+      const exitPrice = call.exit_price_5d ?? call.price_1w_later ?? null;
+      const actualChange = call.actual_change_1w ?? call.change_pct ?? null;
+      const excessReturn =
+        call.excess_return_5d ?? call.excess_return_pct ?? null;
+      const outcome =
+        call.correct === true
+          ? "HIT"
+          : call.correct === false
+            ? "MISS"
+            : "NEUTRAL";
+      const evaluatedAt = call.evaluated_at ?? call.created_at ?? "";
+
+      return [
+        csvEscape(call.ticker),
+        csvEscape(call.source),
+        csvEscape(call.signal ?? call.direction ?? ""),
+        csvEscape(entryPrice),
+        csvEscape(exitPrice),
+        csvEscape(actualChange),
+        csvEscape(excessReturn),
+        csvEscape(outcome),
+        csvEscape(evaluatedAt),
+      ].join(",");
+    });
+
+  return [header, ...rows].join("\n");
+}
+
 function ZeroLookaheadBenchmarkProof({
   onExportAudit,
   auditExported,
+  onExportCsv,
+  csvExported,
 }: {
   onExportAudit: () => void;
   auditExported: boolean;
+  onExportCsv: () => void;
+  csvExported: boolean;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
 
@@ -1278,6 +1356,28 @@ function ZeroLookaheadBenchmarkProof({
               </>
             )}
           </button>
+          <button
+            type="button"
+            data-testid="performance-export-csv-btn"
+            onClick={onExportCsv}
+            className="al-chip-btn shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          >
+            {csvExported ? (
+              <>
+                <Check
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-green-fg)" }}
+                  aria-hidden="true"
+                />
+                <span>CSV saved</span>
+              </>
+            ) : (
+              <>
+                <Download className="size-3 shrink-0" aria-hidden="true" />
+                <span>Export CSV</span>
+              </>
+            )}
+          </button>
           <Link
             href="/plans"
             data-testid="benchmark-proof-plans-link"
@@ -1351,11 +1451,16 @@ export default function PerformancePage() {
   } | null>(null);
   const [auditExported, setAuditExported] = useState(false);
   const auditExportTimerRef = useRef<number | null>(null);
+  const [csvExported, setCsvExported] = useState(false);
+  const csvExportTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (auditExportTimerRef.current !== null) {
         window.clearTimeout(auditExportTimerRef.current);
+      }
+      if (csvExportTimerRef.current !== null) {
+        window.clearTimeout(csvExportTimerRef.current);
       }
     };
   }, []);
@@ -1479,6 +1584,35 @@ export default function PerformancePage() {
     }, 2000);
   };
 
+  const handleExportAuditCsv = () => {
+    const now = new Date();
+    const csv = buildPerformanceAuditCsv(market, data);
+    const blob = new Blob([csv], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const dateStamp = now.toISOString().slice(0, 10);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `marketpulse-audit-ledger-${market}-${dateStamp}.csv`;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    if (typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+
+    setCsvExported(true);
+    if (csvExportTimerRef.current !== null) {
+      window.clearTimeout(csvExportTimerRef.current);
+    }
+    csvExportTimerRef.current = window.setTimeout(() => {
+      setCsvExported(false);
+      csvExportTimerRef.current = null;
+    }, 2000);
+  };
+
   const activeFilterChips: ActiveFilterChip[] = [];
   if (trimmedAgent) {
     activeFilterChips.push({
@@ -1575,6 +1709,8 @@ export default function PerformancePage() {
       <ZeroLookaheadBenchmarkProof
         onExportAudit={handleExportAuditLedger}
         auditExported={auditExported}
+        onExportCsv={handleExportAuditCsv}
+        csvExported={csvExported}
       />
 
       <section

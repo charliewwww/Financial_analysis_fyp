@@ -16,6 +16,9 @@
  * - Track 21B: Instant `30s Read` Blitz Drawer integration (`list-row-30s-btn` ->
  *   `instant-brief-drawer`), Hands-Free Keyboard Triage (`J / K / I / Esc`), and
  *   Setup Cue Legend Popover (`list-setup-legend-btn` -> `list-setup-legend`).
+ * - Track 22A: Unified daily HKT Commute Review Triage (`R` key + `list-reviewed-check`
+ *   badges via shared `commute-review-store.ts`) on `/list`, and Conflicting-Sector
+ *   Empty-State Guard (`list-clear-sector-btn`) when `Setups` + sector yields 0 rows.
  */
 
 import React from "react";
@@ -23,6 +26,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getHktDateKey } from "@/lib/commute-review-store";
 import { MarketProvider } from "@/lib/market-context";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import {
@@ -1621,5 +1625,138 @@ describe("ListBoard 30s Blitz Drawer, Keyboard Triage (J/K/I/Esc) & Setup Cue Le
     fireEvent.click(legendBtn);
     expect(legendBtn).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByTestId("list-setup-legend")).not.toBeInTheDocument();
+  });
+
+  it("marks tickers reviewed in HKT localStorage via R shortcut inside /list 30s drawer, auto-advances across covered tickers, and shows list-reviewed-check badges (Track 22A)", async () => {
+    const { rowByTicker } = await setupTrack21BBoard();
+
+    const hktDateKey = getHktDateKey();
+    expect(hktDateKey).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const expectedStorageKey = `marketpulse-commute-reviewed:${hktDateKey}`;
+
+    // Initially no reviewed badges appear on /list rows
+    expect(screen.queryAllByTestId("list-reviewed-check")).toHaveLength(0);
+
+    // Open 30s Blitz Drawer from NVDA (covered queue: NVDA, AMD, LLY; skips uncovered PLTR)
+    fireEvent.click(within(rowByTicker("NVDA")).getByTestId("list-row-30s-btn"));
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    const stepper = within(drawer).getByTestId("instant-brief-stepper");
+
+    expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+    expect(within(stepper).getByTestId("instant-brief-stepper-position")).toHaveTextContent(
+      "1 / 3",
+    );
+    expect(within(stepper).getByTestId("instant-brief-mark-reviewed")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    // Press R -> marks NVDA reviewed in HKT localStorage, auto-advances to AMD, and renders ✓ on NVDA row
+    fireEvent.keyDown(document, { key: "r" });
+
+    await waitFor(() => {
+      expect(within(drawer).getByRole("heading", { name: "AMD" })).toBeInTheDocument();
+    });
+    expect(within(stepper).getByTestId("instant-brief-stepper-position")).toHaveTextContent(
+      "2 / 3",
+    );
+    expect(stepper).toHaveTextContent("Reviewed 1/3");
+    expect(
+      JSON.parse(window.localStorage.getItem(expectedStorageKey) ?? "[]"),
+    ).toEqual(["NVDA"]);
+
+    const nvdaCheck = within(rowByTicker("NVDA")).getByTestId("list-reviewed-check");
+    expect(nvdaCheck).toHaveTextContent("✓");
+    expect(nvdaCheck).toHaveAttribute("title", "Reviewed today");
+    expect(
+      within(rowByTicker("AMD")).queryByTestId("list-reviewed-check"),
+    ).not.toBeInTheDocument();
+
+    // Press R on AMD -> marks AMD reviewed, skips uncovered PLTR, and auto-advances to LLY (3 / 3)
+    fireEvent.keyDown(document, { key: "R" });
+
+    await waitFor(() => {
+      expect(within(drawer).getByRole("heading", { name: "LLY" })).toBeInTheDocument();
+    });
+    expect(within(stepper).getByTestId("instant-brief-stepper-position")).toHaveTextContent(
+      "3 / 3",
+    );
+    expect(stepper).toHaveTextContent("Reviewed 2/3");
+    expect(
+      JSON.parse(window.localStorage.getItem(expectedStorageKey) ?? "[]"),
+    ).toEqual(["NVDA", "AMD"]);
+
+    const amdCheck = within(rowByTicker("AMD")).getByTestId("list-reviewed-check");
+    expect(amdCheck).toHaveTextContent("✓");
+    expect(amdCheck).toHaveAttribute("title", "Reviewed today");
+    expect(
+      within(rowByTicker("PLTR")).queryByTestId("list-reviewed-check"),
+    ).not.toBeInTheDocument();
+
+    // Clicking Mark Reviewed on final stock (LLY) updates localStorage & badge without closing drawer
+    fireEvent.click(within(stepper).getByTestId("instant-brief-mark-reviewed"));
+    expect(stepper).toHaveTextContent("Reviewed 3/3");
+    expect(
+      JSON.parse(window.localStorage.getItem(expectedStorageKey) ?? "[]"),
+    ).toEqual(["NVDA", "AMD", "LLY"]);
+    expect(
+      within(rowByTicker("LLY")).getByTestId("list-reviewed-check"),
+    ).toHaveTextContent("✓");
+
+    // Close drawer -> all 3 reviewed badges remain visible on /list
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByTestId("list-reviewed-check")).toHaveLength(3);
+  });
+
+  it("renders Conflicting-Sector Empty-State Guard with Clear sector filter when Setups + sector returns 0 rows (Track 22A)", async () => {
+    await setupTrack21BBoard();
+
+    const getVisibleTickers = () =>
+      screen
+        .queryAllByTestId("list-quote-row")
+        .map((el) => el.getAttribute("data-ticker"));
+
+    // Activate Setups quick filter -> 3 setup rows visible (NVDA, AMD, LLY); Cloud & Software (PLTR) has 0 setups
+    const setupsToggle = screen.getByTestId("list-setups-only-toggle");
+    fireEvent.click(setupsToggle);
+    expect(setupsToggle).toHaveAttribute("aria-pressed", "true");
+    expect(getVisibleTickers()).toEqual(["NVDA", "AMD", "LLY"]);
+
+    // Filter by conflicting sector "Cloud & Software" -> 0 rows + empty-state guard
+    const sectorGroup = screen.getByRole("group", { name: /filter by sector/i });
+    const cloudSectorBtn = within(sectorGroup).getByRole("button", {
+      name: "Cloud & Software",
+    });
+    fireEvent.click(cloudSectorBtn);
+
+    expect(getVisibleTickers()).toEqual([]);
+    expect(
+      screen.getByText("No active setups in Cloud & Software right now."),
+    ).toBeInTheDocument();
+
+    const clearSectorBtn = screen.getByTestId("list-clear-sector-btn");
+    expect(clearSectorBtn).toHaveTextContent("Clear sector filter");
+    const showAllBtn = screen.getByRole("button", { name: "Show all stocks" });
+    expect(showAllBtn).toBeInTheDocument();
+
+    // Clicking Clear sector filter clears only the sector filter, keeping Setups active and revealing the 3 setups
+    fireEvent.click(clearSectorBtn);
+
+    expect(screen.queryByTestId("list-clear-sector-btn")).not.toBeInTheDocument();
+    expect(setupsToggle).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(sectorGroup).getByRole("button", { name: "All sectors" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(getVisibleTickers()).toEqual(["NVDA", "AMD", "LLY"]);
+
+    // Re-enter conflicting empty state and verify Show all stocks clears all filters
+    fireEvent.click(cloudSectorBtn);
+    expect(screen.getByTestId("list-clear-sector-btn")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show all stocks" }));
+    expect(setupsToggle).toHaveAttribute("aria-pressed", "false");
+    expect(getVisibleTickers()).toEqual(["NVDA", "AMD", "PLTR", "LLY"]);
   });
 });

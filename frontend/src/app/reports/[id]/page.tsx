@@ -679,9 +679,10 @@ function CitationPillWithPreview({
   return (
     <span
       ref={triggerRef}
+      data-followed-by-punctuation={followedByPunctuation ? "true" : undefined}
       className={cn(
         "relative inline-flex max-w-full align-baseline",
-        followedByPunctuation ? "mr-0" : "",
+        followedByPunctuation ? "mr-0 gap-0" : "",
       )}
       style={followedByPunctuation ? { marginRight: 0 } : undefined}
       onMouseEnter={openPopover}
@@ -702,10 +703,14 @@ function CitationPillWithPreview({
         data-lens-state={matchesLens ? "match" : dimmedByLens ? "dimmed" : "idle"}
         data-source-category={sourceCategory ?? "unknown"}
         data-followed-by-punctuation={followedByPunctuation ? "true" : undefined}
-        style={{ margin: 0 }}
+        style={
+          followedByPunctuation
+            ? { margin: 0, paddingRight: "4px", gap: 0 }
+            : { margin: 0 }
+        }
         className={cn(
           "al-cite-pill mx-0 max-w-full font-sans tracking-normal transition-all duration-150",
-          followedByPunctuation ? "mr-0 pr-1" : "",
+          followedByPunctuation ? "mr-0 gap-0 pr-1" : "",
           matchesLens
             ? "ring-2 ring-[var(--al-gold)]/70 shadow-sm -translate-y-[0.5px]"
             : dimmedByLens

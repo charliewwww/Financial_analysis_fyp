@@ -797,27 +797,34 @@ export default function PlansPage() {
         aria-label="Transparent membership plans"
         className="min-w-0 space-y-4"
       >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div className="min-w-0">
-            <div className="al-eyebrow">Transparent Plans</div>
-            <h2 className="mt-1 text-xl text-[var(--al-on-surface)]">
-              Choose how you run your desk
-            </h2>
-          </div>
+        <div className="min-w-0">
+          <div className="al-eyebrow">Transparent Plans</div>
+          <h2 className="mt-1 text-xl text-[var(--al-on-surface)]">
+            Choose how you run your desk
+          </h2>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+        <div
+          data-testid="plans-sticky-billing-bar"
+          className="sticky top-16 z-20 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2.5 shadow-sm"
+        >
+          <span className="hidden text-xs font-semibold text-[var(--al-on-surface-muted)] sm:inline-flex">
+            Billing &amp; currency
+          </span>
+
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 max-sm:w-full">
             {/* Monthly / Annual Toggle */}
             <div
               role="group"
               aria-label="Billing interval"
-              className="inline-flex rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-1"
+              className="inline-flex max-w-full rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] p-1"
             >
               <button
                 type="button"
                 aria-pressed={billing === "monthly"}
                 onClick={() => setBilling("monthly")}
                 className={cn(
-                  "cursor-pointer whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "cursor-pointer whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:px-3",
                   billing === "monthly"
                     ? "bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs ring-1 ring-[var(--al-outline)]"
                     : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
@@ -830,7 +837,7 @@ export default function PlansPage() {
                 aria-pressed={billing === "annual"}
                 onClick={() => setBilling("annual")}
                 className={cn(
-                  "cursor-pointer whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  "cursor-pointer whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:px-3",
                   billing === "annual"
                     ? "bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs ring-1 ring-[var(--al-outline)]"
                     : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
@@ -844,7 +851,7 @@ export default function PlansPage() {
             <div
               role="group"
               aria-label="Plan currency"
-              className="inline-flex rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-1"
+              className="inline-flex max-w-full rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] p-1"
             >
               {(["HKD", "USD"] as const).map((code) => (
                 <button
@@ -853,7 +860,7 @@ export default function PlansPage() {
                   aria-pressed={currency === code}
                   onClick={() => setCurrency(code)}
                   className={cn(
-                    "cursor-pointer whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    "cursor-pointer whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:px-3",
                     currency === code
                       ? "bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs ring-1 ring-[var(--al-outline)]"
                       : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",

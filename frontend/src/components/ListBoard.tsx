@@ -50,6 +50,7 @@ import {
   type OutcomeBadge,
   type QuoteRow,
 } from "@/lib/api";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { useMarket } from "@/lib/market-context";
 import { BatchProgress, batchStatusFor, useActiveBatch } from "@/components/BatchProgress";
 import { hasHorizonCall, HorizonBadges } from "@/components/HorizonCalls";
@@ -730,6 +731,7 @@ export function ListBoard() {
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const [legendOpen, setLegendOpen] = useState(false);
   const rowNodeRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+  const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
 
   const quotes = useQuery({
     queryKey: ["market-quotes", market],
@@ -1990,19 +1992,49 @@ export function ListBoard() {
               <p className="text-sm font-semibold">
                 {quickFilter === "favourites"
                   ? "No favourites in this market yet"
-                  : quickFilter === "setups"
-                    ? "No active setup cues right now"
-                    : "No tickers match this filter"}
+                  : quickFilter === "setups" && effectiveSector !== "all"
+                    ? `No active setups in ${effectiveSector} right now.`
+                    : quickFilter === "setups"
+                      ? "No active setup cues right now"
+                      : "No tickers match this filter"}
               </p>
               <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
                 {quickFilter === "favourites"
                   ? "Tap a heart on any row to pin a stock to your watchlist."
-                  : quickFilter === "setups"
-                    ? "Setup cues appear on bullish pullbacks or ≥80% evidence trends, bearish bounces or slides, and 2-vs-2 specialist splits."
-                    : "Try clearing the ticker search or switching back to all stocks."}
+                  : quickFilter === "setups" && effectiveSector !== "all"
+                    ? metrics.setups > 0
+                      ? `There ${metrics.setups === 1 ? "is" : "are"} ${metrics.setups} active ${metrics.setups === 1 ? "setup" : "setups"} in other sectors. Clear the sector filter to see them, or show all stocks.`
+                      : "Setup cues appear on bullish pullbacks or ≥80% evidence trends, bearish bounces or slides, and 2-vs-2 specialist splits."
+                    : quickFilter === "setups"
+                      ? "Setup cues appear on bullish pullbacks or ≥80% evidence trends, bearish bounces or slides, and 2-vs-2 specialist splits."
+                      : "Try clearing the ticker search or switching back to all stocks."}
               </p>
             </div>
-            {hasActiveFilters ? (
+            {quickFilter === "setups" && effectiveSector !== "all" ? (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  data-testid="list-clear-sector-btn"
+                  data-active="true"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  onClick={() => setSector("all")}
+                >
+                  Clear sector filter
+                </button>
+                <button
+                  type="button"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  onClick={() => {
+                    setQuery("");
+                    setSector("all");
+                    setQuickFilter("all");
+                    setInvestorLens("all");
+                  }}
+                >
+                  Show all stocks
+                </button>
+              </div>
+            ) : hasActiveFilters ? (
               <button
                 type="button"
                 className="al-chip-btn active:scale-[0.985]"
@@ -2035,6 +2067,7 @@ export function ListBoard() {
                   setupCue={setupCue}
                   outcome={outcomes.data?.latest?.[row.ticker] ?? outcomes.data?.latest?.[tickerKey]}
                   favourite={favourites.has(tickerKey)}
+                  reviewed={reviewedTickers.has(tickerKey)}
                   onToggleFavourite={() => toggleFavourite.mutate(row.ticker)}
                   scanning={
                     batchStatusFor(batch.data, row.ticker) === "running" ||
@@ -2062,6 +2095,8 @@ export function ListBoard() {
         cards={quickBriefTicker ? (cardsByTicker.get(quickBriefTicker) ?? []) : []}
         agentNames={agentNameById.size > 0 ? agentNameById : undefined}
         tickerQueue={coveredVisibleTickers}
+        reviewedTickers={reviewedTickers}
+        onToggleReviewed={toggleReviewed}
         onNavigateTicker={handleNavigateBriefTicker}
         onClose={() => setQuickBriefTicker(null)}
       />
@@ -2661,6 +2696,7 @@ function QuoteLine({
   setupCue,
   outcome,
   favourite,
+  reviewed = false,
   onToggleFavourite,
   scanning,
   onScan,
@@ -2676,6 +2712,7 @@ function QuoteLine({
   setupCue?: WeeklySetupCue | null;
   outcome?: OutcomeBadge;
   favourite: boolean;
+  reviewed?: boolean;
   onToggleFavourite: () => void;
   scanning: boolean;
   onScan: () => void;
@@ -2703,11 +2740,21 @@ function QuoteLine({
         className="group block min-w-0 flex-1 py-2.5 pl-3 pr-1 sm:pl-3.5 md:pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50"
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 md:flex-nowrap md:gap-3">
-          <span className="order-1 flex min-w-0 flex-1 items-center gap-2 md:order-1 md:w-28 md:flex-none md:shrink-0 md:gap-2.5 lg:w-36">
+          <span className="order-1 flex min-w-0 flex-1 items-center gap-1.5 md:order-1 md:w-28 md:flex-none md:shrink-0 md:gap-2 lg:w-36">
             <CompanyLogo ticker={row.ticker} />
             <span className="truncate font-mono text-sm font-bold tracking-tight text-[var(--al-on-surface)] transition-colors duration-150 group-hover:text-[var(--al-gold)]">
               {row.ticker}
             </span>
+            {reviewed ? (
+              <span
+                data-testid="list-reviewed-check"
+                title="Reviewed today"
+                aria-label={`${row.ticker} reviewed today`}
+                className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+              >
+                ✓
+              </span>
+            ) : null}
             {batchStatus === "running" || batchStatus === "queued" ? (
               <span
                 className="shrink-0 rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)]/60 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"

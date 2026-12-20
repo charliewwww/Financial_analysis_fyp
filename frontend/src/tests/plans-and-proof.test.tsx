@@ -6,7 +6,8 @@
  * 4. Honest Pro Access Preview modal open/close (button + Escape, zero fake card inputs).
  * 5. 3-Persona Workflow Showcase on `/plans` with direct workflow links.
  * 6. Home `/` Verified Rationale Strip linking cleanly to `/plans`.
- * 7. Verifiable `Export Audit (.json)` download & confirmation on `/performance`.
+ * 7. Verifiable `Export Audit (.json)` & RFC-4180 `Export CSV` downloads & confirmations on `/performance`.
+ * 8. Sticky compact billing/currency selector bar on `/plans`.
  */
 
 import React from "react";
@@ -335,6 +336,64 @@ describe("PlansPage (/plans)", () => {
 
     // Switch back to HKD Monthly
     fireEvent.click(within(currencyGroup).getByRole("button", { name: "HKD" }));
+    expect(screen.getByTestId("tier-price-pro")).toHaveTextContent("HK$198");
+    expect(screen.getByTestId("tier-price-desk")).toHaveTextContent("HK$688");
+  });
+
+  it("renders the sticky billing & currency bar with solid surface classes and working Monthly/Annual + HKD/USD toggles", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const { default: PlansPage } = await import("@/app/plans/page");
+    renderWithProviders(<PlansPage />);
+
+    const stickyBar = screen.getByTestId("plans-sticky-billing-bar");
+    expect(stickyBar).toBeInTheDocument();
+    expect(stickyBar).toHaveClass(
+      "sticky",
+      "top-16",
+      "z-20",
+      "rounded-xl",
+      "border",
+      "border-[var(--al-outline)]",
+      "bg-[var(--al-surface-elevated)]",
+      "px-3",
+      "py-2.5",
+      "shadow-sm",
+    );
+    expect(stickyBar.className).not.toContain("backdrop-blur");
+
+    const billingGroup = within(stickyBar).getByRole("group", {
+      name: /billing interval/i,
+    });
+    const currencyGroup = within(stickyBar).getByRole("group", {
+      name: /plan currency/i,
+    });
+
+    const monthlyBtn = within(billingGroup).getByRole("button", {
+      name: "Monthly",
+    });
+    const annualBtn = within(billingGroup).getByRole("button", {
+      name: "Annual (Save 20%)",
+    });
+    const hkdBtn = within(currencyGroup).getByRole("button", { name: "HKD" });
+    const usdBtn = within(currencyGroup).getByRole("button", { name: "USD" });
+
+    expect(monthlyBtn).toHaveAttribute("aria-pressed", "true");
+    expect(hkdBtn).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(annualBtn);
+    expect(annualBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("tier-price-pro")).toHaveTextContent("HK$158");
+    expect(screen.getByTestId("tier-price-desk")).toHaveTextContent("HK$550");
+
+    fireEvent.click(usdBtn);
+    expect(usdBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("tier-price-pro")).toHaveTextContent("$20");
+    expect(screen.getByTestId("tier-price-desk")).toHaveTextContent("$70");
+
+    fireEvent.click(monthlyBtn);
+    fireEvent.click(hkdBtn);
     expect(screen.getByTestId("tier-price-pro")).toHaveTextContent("HK$198");
     expect(screen.getByTestId("tier-price-desk")).toHaveTextContent("HK$688");
   });
@@ -701,6 +760,164 @@ describe("PerformancePage Export Audit Ledger (.json)", () => {
         vi.advanceTimersByTime(2050);
       });
       expect(exportBtn).toHaveTextContent("Export Audit (.json)");
+    } finally {
+      vi.useRealTimers();
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
+});
+
+describe("PerformancePage Export Audit Ledger (.csv)", () => {
+  it("exports an RFC-4180 text/csv Blob with exact header and resolved rows, downloads marketpulse-audit-ledger-us-YYYY-MM-DD.csv, and flips to CSV saved", async () => {
+    const api = await import("@/lib/api");
+    type ExtendedCall = PerformanceReport["calls"][number] & {
+      price_at_report?: number | null;
+      price_1w_later?: number | null;
+    };
+    const calls: ExtendedCall[] = [
+      {
+        id: 201,
+        source: "analyst",
+        ticker: "NVDA",
+        agent_name: "Supply Chain Analyst",
+        direction: "BULLISH",
+        conviction: 4,
+        price_at_report: 138.5,
+        price_1w_later: 144.45,
+        change_pct: 4.3,
+        excess_return_pct: 2.1,
+        correct: true,
+        created_at: "2026-12-10",
+        signal_card_id: 601,
+        market: "us",
+      },
+      {
+        id: 202,
+        source: 'house, "chief"',
+        ticker: "MSFT",
+        agent_name: null,
+        direction: "SELL",
+        conviction: 3,
+        change_pct: 2.5,
+        excess_return_pct: -1.2,
+        correct: false,
+        created_at: "2026-12-11",
+        signal_card_id: null,
+        verdict_id: 91,
+        market: "us",
+      },
+      {
+        id: 203,
+        source: "house",
+        ticker: "AAPL",
+        agent_name: null,
+        direction: "HOLD",
+        conviction: 2,
+        change_pct: 0.4,
+        excess_return_pct: -0.3,
+        correct: null,
+        created_at: "2026-12-12",
+        signal_card_id: null,
+        verdict_id: 92,
+        market: "us",
+      },
+      {
+        id: 204,
+        source: "analyst",
+        ticker: "LLY",
+        agent_name: "Value Analyst",
+        direction: "BULLISH",
+        conviction: 4,
+        change_pct: null,
+        excess_return_pct: null,
+        correct: null,
+        created_at: "2026-12-19",
+        signal_card_id: 604,
+        market: "us",
+      },
+    ];
+
+    vi.mocked(api.fetchPerformance).mockResolvedValue(
+      makePerformance({
+        counts: {
+          calls: 4,
+          scored: 2,
+          pending: 1,
+          correct: 1,
+          directional_scored: 2,
+          directional_correct: 1,
+        },
+        hit_rate: 0.5,
+        calls,
+      }),
+    );
+
+    let capturedBlob: Blob | null = null;
+    let capturedDownloadFilename = "";
+
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        capturedBlob = obj as Blob;
+        return "blob:mock-audit-ledger-csv";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        capturedDownloadFilename = this.download;
+      });
+
+    try {
+      const { default: PerformancePage } = await import(
+        "@/app/performance/page"
+      );
+      renderWithProviders(<PerformancePage />);
+
+      const csvBtn = await screen.findByTestId("performance-export-csv-btn");
+      expect(csvBtn).toHaveTextContent("Export CSV");
+
+      vi.useFakeTimers();
+      fireEvent.click(csvBtn);
+
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith(
+        "blob:mock-audit-ledger-csv",
+      );
+      expect(capturedDownloadFilename).toMatch(
+        /^marketpulse-audit-ledger-us-\d{4}-\d{2}-\d{2}\.csv$/,
+      );
+      expect(csvBtn).toHaveTextContent("CSV saved");
+
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      expect(capturedBlob!.type).toBe("text/csv;charset=utf-8");
+
+      const csvText = await readBlobText(capturedBlob!);
+      const lines = csvText.split(/\r?\n/);
+
+      expect(lines).toHaveLength(4);
+      expect(lines[0]).toBe(
+        "ticker,source,signal,entry_price,exit_price_5d,actual_change_5d_pct,excess_return_5d_pct,outcome,evaluated_at",
+      );
+      expect(lines[1]).toBe(
+        "NVDA,analyst,BULLISH,138.5,144.45,4.3,2.1,HIT,2026-12-10",
+      );
+      expect(lines[2]).toBe(
+        'MSFT,"house, ""chief""",SELL,,,2.5,-1.2,MISS,2026-12-11',
+      );
+      expect(lines[3]).toBe("AAPL,house,HOLD,,,0.4,-0.3,NEUTRAL,2026-12-12");
+      expect(csvText).not.toContain("LLY");
+
+      // Confirmation resets cleanly after 2 seconds
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(csvBtn).toHaveTextContent("Export CSV");
     } finally {
       vi.useRealTimers();
       createObjectUrlSpy.mockRestore();

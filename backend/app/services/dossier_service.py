@@ -88,6 +88,14 @@ _COMPANY_NAMES: dict[str, str] = {
 }
 
 _SOURCE_TAG_RE = re.compile(r"\s*\[SOURCE:\s*[^\]]+\]", re.IGNORECASE)
+_MD_HEADING_PREFIX_RE = re.compile(r"^\s*#{1,6}\s+")
+_MD_LIST_PREFIX_RE = re.compile(r"^\s*(?:>\s*|[-*•]\s+)+")
+_MD_STRAY_HASHES_RE = re.compile(r"(?<!\w)#{2,6}\s*")
+_BOILERPLATE_HEADING_RE = re.compile(
+    r"^(?:executive\s+summary|thesis|one[- ]line(?:\s+thesis)?|summary|key\s+catalyst|catalyst|"
+    r"key\s+risks?|risks?|invalidation|evidence|analysis|verdict|deciding\s+reason|outlook)\s*:?$",
+    re.IGNORECASE,
+)
 _NUM_PRICE_RE = re.compile(r"(?:HK|US)?\$([\d,]+(?:\.\d+)?)", re.IGNORECASE)
 _NUM_MULTIPLE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*x\b", re.IGNORECASE)
 _NUM_PCT_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*%")
@@ -105,10 +113,12 @@ def _normalize_prose_punctuation(text: str) -> str:
     """Collapse accidental double/runaway periods ('..', '....', '….') cleanly."""
     if not text:
         return ""
-    cleaned = re.sub(r"…\.+", "…", text)
+    cleaned = re.sub(r"\.+…", "…", text)
+    cleaned = re.sub(r"…\.+", "…", cleaned)
+    cleaned = re.sub(r"…{2,}", "…", cleaned)
     cleaned = re.sub(r"\.{3,}", "…", cleaned)
     cleaned = re.sub(r"\.{2}", ".", cleaned)
-    cleaned = re.sub(r"\.\s+\.", ".", cleaned)
+    cleaned = re.sub(r"(?:\.\s+)+\.", ".", cleaned)
     cleaned = re.sub(r"…\s+\.", "…", cleaned)
     return cleaned
 
@@ -116,7 +126,47 @@ def _normalize_prose_punctuation(text: str) -> str:
 def _clean_text(value: Any) -> str:
     if value is None:
         return ""
-    cleaned = _SOURCE_TAG_RE.sub("", str(value))
+    raw = str(value).replace("\r\n", "\n").replace("\r", "\n")
+    raw = _SOURCE_TAG_RE.sub("", raw)
+
+    # Strip line-level markdown heading hashes, blockquotes, fenced-code delimiters, and list bullets
+    raw_lines = [line.strip() for line in raw.split("\n") if line.strip()]
+    cleaned_lines: list[tuple[bool, str]] = []
+    for line in raw_lines:
+        if line.startswith("```"):
+            inner = line.lstrip("`").strip()
+            if not inner or re.fullmatch(r"[A-Za-z0-9_-]{1,20}", inner):
+                continue
+            line = inner
+        is_heading = bool(_MD_HEADING_PREFIX_RE.match(line))
+        if is_heading:
+            line = _MD_HEADING_PREFIX_RE.sub("", line).strip()
+        line = _MD_LIST_PREFIX_RE.sub("", line).strip()
+        if _MD_HEADING_PREFIX_RE.match(line):
+            is_heading = True
+            line = _MD_HEADING_PREFIX_RE.sub("", line).strip()
+        if line:
+            cleaned_lines.append((is_heading, line))
+
+    # Drop standalone boilerplate section headings (e.g. "## THESIS") when substantive content follows
+    if len(cleaned_lines) > 1:
+        non_boilerplate = [
+            text
+            for is_heading, text in cleaned_lines
+            if not (is_heading and _BOILERPLATE_HEADING_RE.match(text))
+        ]
+        joined = " ".join(non_boilerplate if non_boilerplate else [t for _, t in cleaned_lines])
+    else:
+        joined = " ".join(text for _, text in cleaned_lines)
+
+    # Strip stray inline markdown tokens: ##, backticks, and raw bold/underline markers (** / __)
+    cleaned = _MD_STRAY_HASHES_RE.sub("", joined)
+    cleaned = cleaned.replace("`", "")
+    cleaned = re.sub(r"\*{2,}", "", cleaned)
+    cleaned = re.sub(r"_{2,}", "", cleaned)
+    cleaned = _MD_HEADING_PREFIX_RE.sub("", cleaned)
+    cleaned = _MD_LIST_PREFIX_RE.sub("", cleaned)
+
     cleaned = re.sub(r"\s+([.,;:!?])", r"\1", cleaned)
     cleaned = _normalize_prose_punctuation(cleaned)
     return " ".join(cleaned.split()).strip()
@@ -145,7 +195,7 @@ def _concise(value: Any, max_words: int = 22) -> str:
     words = cleaned.split()
     if len(words) <= max_words:
         return cleaned
-    return " ".join(words[:max_words]).rstrip(".,;:- ") + "…"
+    return " ".join(words[:max_words]).rstrip(".,;:- …") + "…"
 
 
 def _signal_tone(signal: str) -> Literal["neutral", "bull", "bear"]:
@@ -425,9 +475,10 @@ def _extract_invalidation_level(
             str((card.horizons or {}).get("medium", {}).get("invalidated_if") or ""),
         ]
         for txt in texts:
-            if not txt:
+            cleaned_txt = _clean_text(txt)
+            if not cleaned_txt:
                 continue
-            for match in _INVALIDATION_PRICE_RE.finditer(txt):
+            for match in _INVALIDATION_PRICE_RE.finditer(cleaned_txt):
                 val = _as_float(match.group(1))
                 if val and 0 < val < spot and (spot - val) / spot <= 0.30:
                     candidates.append(val)
@@ -732,12 +783,12 @@ def _build_audit_claims(
 
     return [
         DossierAuditClaim(
-            claim=_normalize_prose_punctuation(c.claim),
-            claimed_value=_normalize_prose_punctuation(c.claimed_value),
-            observed_value=_normalize_prose_punctuation(c.observed_value),
-            delta=_normalize_prose_punctuation(c.delta),
-            tolerance_rule=_normalize_prose_punctuation(c.tolerance_rule),
-            source=_normalize_prose_punctuation(c.source),
+            claim=_clean_text(c.claim),
+            claimed_value=_clean_text(c.claimed_value),
+            observed_value=_clean_text(c.observed_value),
+            delta=_clean_text(c.delta),
+            tolerance_rule=_clean_text(c.tolerance_rule),
+            source=_clean_text(c.source),
             status=c.status,
         )
         for c in claims
@@ -1198,29 +1249,30 @@ def _render_section_markdown(
 
 
 def _sanitize_section(section: DossierSection) -> DossierSection:
-    """Normalize punctuation across every structured Tear-Sheet field and recompute word_count."""
+    """Sanitize raw LLM markdown noise & punctuation across structured Tear-Sheet fields."""
+    clean = _clean_text
     norm = _normalize_prose_punctuation
     clean_metrics = [
         DossierMetricItem(
-            label=norm(m.label).strip(),
-            value=norm(m.value).strip(),
-            sub=norm(m.sub).strip(),
+            label=clean(m.label),
+            value=clean(m.value),
+            sub=clean(m.sub),
             tone=m.tone,
         )
         for m in section.metrics
     ]
     clean_tables = [
         DossierTable(
-            title=norm(t.title).strip(),
-            columns=[norm(col).strip() for col in t.columns],
-            rows=[[norm(cell).strip() for cell in row] for row in t.rows],
+            title=clean(t.title),
+            columns=[clean(col) for col in t.columns],
+            rows=[[clean(cell) for cell in row] for row in t.rows],
         )
         for t in section.tables
     ]
     clean_bullets = [
         DossierBulletItem(
-            lead=norm(b.lead).strip(),
-            detail=norm(b.detail).strip(),
+            lead=clean(b.lead),
+            detail=clean(b.detail),
             citation_ids=list(b.citation_ids),
             tone=b.tone,
         )
@@ -1228,18 +1280,18 @@ def _sanitize_section(section: DossierSection) -> DossierSection:
     ]
     clean_columns = [
         DossierColumnCard(
-            title=norm(c.title).strip(),
+            title=clean(c.title),
             tone=c.tone,
-            items=[norm(it).strip() for it in c.items if norm(it).strip()],
+            items=[clean(it) for it in c.items if clean(it)],
         )
         for c in section.columns
     ]
-    clean_takeaway = norm(section.key_takeaway).strip()
-    clean_markdown = norm(section.markdown).strip()
+    clean_takeaway = clean(section.key_takeaway)
+    clean_markdown = norm(_SOURCE_TAG_RE.sub("", section.markdown)).strip()
     return DossierSection(
         id=section.id,
-        title=norm(section.title).strip(),
-        summary=norm(section.summary).strip(),
+        title=clean(section.title),
+        summary=clean(section.summary),
         markdown=clean_markdown,
         word_count=_word_count(clean_markdown),
         key_takeaway=clean_takeaway,
@@ -1398,17 +1450,17 @@ def _build_deterministic_sections(
     clean_reason = _strip_end_punct(verdict.deciding_reason) if verdict and verdict.deciding_reason else ""
     house_action = verdict.action if verdict else consensus_signal
     house_clause = (
-        f" House Verdict stands at **{verdict.action}** ({verdict.conviction}/5, {verdict.agreement}): {clean_reason}."
+        f" House Verdict stands at {verdict.action} ({verdict.conviction}/5, {verdict.agreement}): {clean_reason}."
         if verdict and clean_reason
         else ""
     )
     ev_clause = (
-        f" Probability-weighted EV maps to **{_fmt_price(prob_weighted_target, prefix)}** ({_fmt_pct(prob_weighted_ret)} vs spot {_fmt_price(spot, prefix)})."
+        f" Probability-weighted EV maps to {_fmt_price(prob_weighted_target, prefix)} ({_fmt_pct(prob_weighted_ret)} vs spot {_fmt_price(spot, prefix)})."
         if prob_weighted_target is not None and spot is not None
         else ""
     )
-    executive_summary = _normalize_prose_punctuation(
-        f"{company} ({ticker}) holds a **{consensus_signal}** consensus ({vote_split}; {avg_conviction:.1f}/5 conviction; {evidence_score_pct}% audited evidence across {verified_count}/{len(audit_claims)} verified claims)."
+    executive_summary = _clean_text(
+        f"{company} ({ticker}) holds a {consensus_signal} consensus ({vote_split}; {avg_conviction:.1f}/5 conviction; {evidence_score_pct}% audited evidence across {verified_count}/{len(audit_claims)} verified claims)."
         f"{house_clause}{ev_clause}"
     )
 
@@ -2714,7 +2766,7 @@ async def generate_ticker_dossier(
         )
         if enriched is not None:
             executive_summary, model_used = enriched
-            executive_summary = _normalize_prose_punctuation(executive_summary)
+            executive_summary = _clean_text(executive_summary)
 
     now = datetime.now(timezone.utc)
     generated_at_iso = now.isoformat().replace("+00:00", "Z")
