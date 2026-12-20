@@ -2,12 +2,18 @@
 
 import Link from "next/link";
 import {
+  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+import {
+  QueryClient,
+  QueryClientContext,
+  useQueries,
+} from "@tanstack/react-query";
 import {
   Bell,
   BellRing,
@@ -23,7 +29,7 @@ import {
   Zap,
 } from "lucide-react";
 
-import { createBatch } from "@/lib/api";
+import * as api from "@/lib/api";
 import { stripCitationTags } from "@/lib/citations";
 import { armTickerPlanAlerts, useLevelAlerts } from "@/lib/level-alerts-store";
 import { marketForTicker, type MarketId } from "@/lib/market-context";
@@ -769,30 +775,140 @@ function parseRawPipelineState(
   return { prices, technicals };
 }
 
+const NEWER_RUN_THRESHOLD_MS = 10 * 60 * 1000;
+const SESSION_COMPAT_WINDOW_MS = 6 * 60 * 60 * 1000;
+const SNAPSHOT_COMPAT_SPOT_DRIFT = 0.03;
+const MAX_HYDRATED_BRIEF_TICKERS = 8;
+
+interface CommuteRowLevelsView {
+  currencyPrefix: "$" | "HK$";
+  spotLabel: string;
+  stopLabel: string | null;
+  targetLabel: string | null;
+  rrLabel: string | null;
+  rrFavorable: boolean;
+}
+
 function normalizeCardTelemetry(card: SignalCard): SignalCard {
   const extended = card as SignalCardWithRawState;
-  const hasPriceRows =
-    (Array.isArray(card.price_snapshot) && card.price_snapshot.length > 0) ||
-    (Array.isArray(extended.prices_snapshot) &&
-      extended.prices_snapshot.length > 0);
-  const hasTechRows =
-    (Array.isArray(card.technical_snapshot) &&
-      card.technical_snapshot.length > 0) ||
-    (Array.isArray(extended.technicals_snapshot) &&
-      extended.technicals_snapshot.length > 0);
+  const existingPrices =
+    Array.isArray(card.price_snapshot) && card.price_snapshot.length > 0
+      ? card.price_snapshot
+      : Array.isArray(extended.prices_snapshot) &&
+          extended.prices_snapshot.length > 0
+        ? extended.prices_snapshot
+        : undefined;
+  const existingTech =
+    Array.isArray(card.technical_snapshot) && card.technical_snapshot.length > 0
+      ? card.technical_snapshot
+      : Array.isArray(extended.technicals_snapshot) &&
+          extended.technicals_snapshot.length > 0
+        ? extended.technicals_snapshot
+        : undefined;
 
-  if (hasPriceRows && hasTechRows) return card;
+  if (existingPrices && existingTech) {
+    if (
+      card.price_snapshot === existingPrices &&
+      card.technical_snapshot === existingTech
+    ) {
+      return card;
+    }
+    return {
+      ...card,
+      price_snapshot: existingPrices,
+      technical_snapshot: existingTech,
+    };
+  }
 
   const rawState = parseRawPipelineState(extended.raw_pipeline_state);
-  if (!rawState) return card;
+  const nextPrices = existingPrices ?? rawState?.prices;
+  const nextTech = existingTech ?? rawState?.technicals;
+  if (
+    nextPrices === card.price_snapshot &&
+    nextTech === card.technical_snapshot
+  ) {
+    return card;
+  }
 
   return {
     ...card,
-    price_snapshot: hasPriceRows ? card.price_snapshot : rawState.prices,
-    technical_snapshot: hasTechRows
-      ? card.technical_snapshot
-      : rawState.technicals,
+    price_snapshot: nextPrices,
+    technical_snapshot: nextTech,
   };
+}
+
+function telemetryRichnessScore(card: SignalCard): number {
+  const normalized = normalizeCardTelemetry(card) as SignalCardWithRawState;
+  const hasPrices =
+    (Array.isArray(normalized.price_snapshot) &&
+      normalized.price_snapshot.length > 0) ||
+    (Array.isArray(normalized.prices_snapshot) &&
+      normalized.prices_snapshot.length > 0);
+  const hasTech =
+    (Array.isArray(normalized.technical_snapshot) &&
+      normalized.technical_snapshot.length > 0) ||
+    (Array.isArray(normalized.technicals_snapshot) &&
+      normalized.technicals_snapshot.length > 0);
+  return (hasPrices ? 2 : 0) + (hasTech ? 2 : 0);
+}
+
+function isCompatibleCardTime(anchorMs: number, candidateMs: number): boolean {
+  if (!Number.isFinite(anchorMs) || !Number.isFinite(candidateMs)) return true;
+  return Math.abs(anchorMs - candidateMs) <= SESSION_COMPAT_WINDOW_MS;
+}
+
+function isCompatibleSpot(anchorSpot: number, candidateSpot: number): boolean {
+  return (
+    Math.abs(candidateSpot - anchorSpot) / anchorSpot <=
+    SNAPSHOT_COMPAT_SPOT_DRIFT
+  );
+}
+
+function selectHydrationCardId(
+  cards: readonly SignalCard[] | undefined,
+): number | null {
+  if (!cards || cards.length === 0) return null;
+  const leadCard = cards[0];
+  let newestCard = leadCard;
+  let newestMs = Date.parse(leadCard.created_at);
+
+  for (let i = 1; i < cards.length; i += 1) {
+    const candidate = cards[i];
+    const candidateMs = Date.parse(candidate.created_at);
+    const isNewer =
+      Number.isFinite(candidateMs) && Number.isFinite(newestMs)
+        ? candidateMs > newestMs ||
+          (candidateMs === newestMs && candidate.id > newestCard.id)
+        : candidate.id > newestCard.id;
+    if (isNewer) {
+      newestCard = candidate;
+      newestMs = candidateMs;
+    }
+  }
+
+  const leadMs = Date.parse(leadCard.created_at);
+  if (
+    newestCard.id !== leadCard.id &&
+    Number.isFinite(newestMs) &&
+    Number.isFinite(leadMs) &&
+    newestMs - leadMs > NEWER_RUN_THRESHOLD_MS
+  ) {
+    return newestCard.id;
+  }
+
+  return leadCard.id;
+}
+
+function hasCompletePriceLevels(levels: ExtractedPriceLevels): boolean {
+  if (!isPositiveFinite(levels.spotPrice)) return false;
+  const spot = levels.spotPrice;
+  const hasStop =
+    (isPositiveFinite(levels.supportPrice) && levels.supportPrice < spot) ||
+    (isPositiveFinite(levels.invalidationPrice) &&
+      levels.invalidationPrice < spot);
+  const hasResistance =
+    isPositiveFinite(levels.resistancePrice) && levels.resistancePrice > spot;
+  return hasStop && hasResistance;
 }
 
 function resolveRowPriceLevels(
@@ -815,23 +931,93 @@ function resolveRowPriceLevels(
 
   if (!cards || cards.length === 0) return merged;
 
-  const orderedCards = consensusSignal
+  const baseOrdered = consensusSignal
     ? [
         ...cards.filter((c) => normalizeSignal(c.signal) === consensusSignal),
         ...cards.filter((c) => normalizeSignal(c.signal) !== consensusSignal),
       ]
     : [...cards];
 
-  const normalized = orderedCards.map(normalizeCardTelemetry);
-  const extracted = normalized.map((card) => ({
-    card,
-    levels: extractPriceLevels(card),
-  }));
+  // Prioritize structured price/technical snapshots first; among snapshot cards
+  // from distinct runs (>10m apart), prefer the newest so Spot/Stop/Target stay coherent.
+  const entries = baseOrdered
+    .map((rawCard, index) => {
+      const card = normalizeCardTelemetry(rawCard);
+      const score = telemetryRichnessScore(card);
+      const createdAtMs = Date.parse(card.created_at);
+      const levels = extractPriceLevels(card);
+      return { card, score, createdAtMs, index, levels };
+    })
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (
+        a.score > 0 &&
+        Number.isFinite(a.createdAtMs) &&
+        Number.isFinite(b.createdAtMs) &&
+        Math.abs(b.createdAtMs - a.createdAtMs) > NEWER_RUN_THRESHOLD_MS
+      ) {
+        return b.createdAtMs - a.createdAtMs;
+      }
+      return a.index - b.index;
+    });
 
-  for (const { levels } of extracted) {
+  const snapshotAnchor =
+    entries.find(
+      (entry) => entry.score > 0 && isPositiveFinite(entry.levels.spotPrice),
+    ) ?? null;
+
+  let anchorSpot: number | null = null;
+  let anchorMs = Number.NaN;
+  const hasSnapshotAnchor = snapshotAnchor != null;
+
+  if (snapshotAnchor) {
+    const { levels } = snapshotAnchor;
+    anchorSpot = levels.spotPrice;
+    anchorMs = snapshotAnchor.createdAtMs;
+    if (levels.currency === "HKD") merged.currency = "HKD";
+    merged.spotPrice = levels.spotPrice;
+    if (isPositiveFinite(levels.sma20)) merged.sma20 = levels.sma20;
+    if (isPositiveFinite(levels.sma50)) merged.sma50 = levels.sma50;
+    if (isPositiveFinite(levels.supportPrice)) {
+      merged.supportPrice = levels.supportPrice;
+    }
+    if (isPositiveFinite(levels.invalidationPrice)) {
+      merged.invalidationPrice = levels.invalidationPrice;
+    }
+    if (isPositiveFinite(levels.resistancePrice)) {
+      merged.resistancePrice = levels.resistancePrice;
+    }
+    if (isPositiveFinite(levels.week52Low)) merged.week52Low = levels.week52Low;
+    if (isPositiveFinite(levels.week52High)) {
+      merged.week52High = levels.week52High;
+    }
+  }
+
+  for (const entry of entries) {
+    if (snapshotAnchor && entry === snapshotAnchor) continue;
+    const { levels } = entry;
+
+    if (anchorSpot != null) {
+      if (
+        isPositiveFinite(levels.spotPrice) &&
+        !isCompatibleSpot(anchorSpot, levels.spotPrice)
+      ) {
+        continue;
+      }
+      if (
+        hasSnapshotAnchor &&
+        entry.score === 0 &&
+        !isCompatibleCardTime(anchorMs, entry.createdAtMs)
+      ) {
+        continue;
+      }
+    }
+
     if (levels.currency === "HKD") merged.currency = "HKD";
     if (merged.spotPrice == null && isPositiveFinite(levels.spotPrice)) {
       merged.spotPrice = levels.spotPrice;
+      anchorSpot = levels.spotPrice;
+      anchorMs = entry.createdAtMs;
     }
     if (merged.sma20 == null && isPositiveFinite(levels.sma20)) {
       merged.sma20 = levels.sma20;
@@ -840,7 +1026,9 @@ function resolveRowPriceLevels(
       merged.sma50 = levels.sma50;
     }
     if (merged.supportPrice == null && isPositiveFinite(levels.supportPrice)) {
-      merged.supportPrice = levels.supportPrice;
+      if (anchorSpot == null || levels.supportPrice < anchorSpot) {
+        merged.supportPrice = levels.supportPrice;
+      }
     }
     if (
       merged.invalidationPrice == null &&
@@ -852,7 +1040,9 @@ function resolveRowPriceLevels(
       merged.resistancePrice == null &&
       isPositiveFinite(levels.resistancePrice)
     ) {
-      merged.resistancePrice = levels.resistancePrice;
+      if (anchorSpot == null || levels.resistancePrice > anchorSpot) {
+        merged.resistancePrice = levels.resistancePrice;
+      }
     }
     if (merged.week52Low == null && isPositiveFinite(levels.week52Low)) {
       merged.week52Low = levels.week52Low;
@@ -862,20 +1052,26 @@ function resolveRowPriceLevels(
     }
   }
 
-  // Secondary pass when spot resides on one desk card and support/resistance text on another.
+  // Secondary pass when spot resides on one desk card and support/resistance text on another same-session card.
   if (
     merged.spotPrice != null &&
     (merged.supportPrice == null ||
       merged.resistancePrice == null ||
       merged.invalidationPrice == null)
   ) {
-    for (const { card, levels } of extracted) {
-      if (levels.spotPrice != null) continue;
+    for (const entry of entries) {
+      if (entry.levels.spotPrice != null) continue;
+      if (
+        hasSnapshotAnchor &&
+        !isCompatibleCardTime(anchorMs, entry.createdAtMs)
+      ) {
+        continue;
+      }
       const supplemented = extractPriceLevels({
-        ...card,
+        ...entry.card,
         price_snapshot: [
           {
-            ticker: card.ticker || normalizedTicker,
+            ticker: entry.card.ticker || normalizedTicker,
             price: merged.spotPrice,
             currency: merged.currency,
           },
@@ -903,6 +1099,58 @@ function resolveRowPriceLevels(
   }
 
   return merged;
+}
+
+function buildCommuteRowLevelsView(
+  row: CommuteBriefRow,
+): CommuteRowLevelsView | null {
+  const levels = resolveRowPriceLevels(
+    row.cards,
+    row.ticker,
+    row.consensusSignal,
+  );
+  if (!isPositiveFinite(levels.spotPrice)) return null;
+
+  const spot = levels.spotPrice;
+  const stop =
+    (isPositiveFinite(levels.supportPrice) && levels.supportPrice < spot
+      ? levels.supportPrice
+      : null) ??
+    (isPositiveFinite(levels.invalidationPrice) &&
+    levels.invalidationPrice < spot
+      ? levels.invalidationPrice
+      : null);
+  const target =
+    isPositiveFinite(levels.resistancePrice) && levels.resistancePrice > spot
+      ? levels.resistancePrice
+      : null;
+
+  if (stop == null && target == null) return null;
+
+  const currencyPrefix: "$" | "HK$" =
+    levels.currency === "HKD" || row.market === "hk" ? "HK$" : "$";
+
+  let rrLabel: string | null = null;
+  let rrFavorable = false;
+  if (stop != null && target != null && spot > stop && target > spot) {
+    const risk = spot - stop;
+    const reward = target - spot;
+    const ratio = risk > 0 ? reward / risk : NaN;
+    if (Number.isFinite(ratio) && ratio > 0) {
+      rrLabel = `${ratio.toFixed(1)}:1`;
+      rrFavorable = ratio >= 2.0;
+    }
+  }
+
+  return {
+    currencyPrefix,
+    spotLabel: formatLevelPrice(spot, currencyPrefix),
+    stopLabel: stop != null ? formatLevelPrice(stop, currencyPrefix) : null,
+    targetLabel:
+      target != null ? formatLevelPrice(target, currencyPrefix) : null,
+    rrLabel,
+    rrFavorable,
+  };
 }
 
 function formatLevelPrice(value: number, prefix: string): string {
@@ -1253,18 +1501,115 @@ export function CommuteBriefPanel({
     [routine],
   );
 
+  const ambientQueryClient = useContext(QueryClientContext);
+  const [fallbackQueryClient] = useState<QueryClient | undefined>(() =>
+    ambientQueryClient
+      ? undefined
+      : new QueryClient({
+          defaultOptions: { queries: { retry: false } },
+        }),
+  );
+  const resolvedQueryClient = ambientQueryClient ?? fallbackQueryClient;
+
   const allRows = useMemo(
     () => buildCommuteBriefRows(cards, activeMarket, watchlistTickers),
     [cards, activeMarket, watchlistTickers],
   );
 
-  const rows = useMemo(
+  const scopedBaseRows = useMemo(
     () =>
       marketScope === "combined"
         ? allRows
         : allRows.filter((row) => row.market === activeMarket),
     [allRows, marketScope, activeMarket],
   );
+
+  // Lazy lead-card telemetry hydration for Action / Review (first) & Watch Levels rows
+  // whose lightweight list payloads omitted price_snapshot / technical_snapshot.
+  const hydrationTargets = useMemo(() => {
+    if (isLoading || typeof api.fetchSignalCard !== "function") return [];
+    const candidates: Array<{ ticker: string; cardId: number }> = [];
+    const seenCardIds = new Set<number>();
+
+    for (const bucket of ["action", "watch"] as const) {
+      for (const row of scopedBaseRows) {
+        if (row.bucket !== bucket) continue;
+        if (candidates.length >= MAX_HYDRATED_BRIEF_TICKERS) break;
+        const baseLevels = resolveRowPriceLevels(
+          row.cards,
+          row.ticker,
+          row.consensusSignal,
+        );
+        if (hasCompletePriceLevels(baseLevels)) continue;
+        const cardId = selectHydrationCardId(row.cards);
+        if (cardId == null || seenCardIds.has(cardId)) continue;
+        seenCardIds.add(cardId);
+        candidates.push({ ticker: row.ticker, cardId });
+      }
+      if (candidates.length >= MAX_HYDRATED_BRIEF_TICKERS) break;
+    }
+
+    return candidates;
+  }, [isLoading, scopedBaseRows]);
+
+  const hydratedCards = useQueries(
+    {
+      queries: hydrationTargets.map((target) => ({
+        queryKey: ["signal-detail-levels", target.cardId] as const,
+        queryFn: async (): Promise<SignalCard | null> => {
+          if (typeof api.fetchSignalCard !== "function") return null;
+          try {
+            return (await api.fetchSignalCard(target.cardId)) ?? null;
+          } catch {
+            return null;
+          }
+        },
+        staleTime: 60_000,
+        retry: false,
+      })),
+      combine: (results) =>
+        results
+          .map((result) => result.data)
+          .filter((card): card is SignalCard => card != null),
+    },
+    resolvedQueryClient,
+  );
+
+  const rows = useMemo(() => {
+    if (hydratedCards.length === 0) return scopedBaseRows;
+    const byId = new Map<number, SignalCard>();
+    for (const card of hydratedCards) {
+      if (typeof card.id === "number") {
+        byId.set(card.id, normalizeCardTelemetry(card));
+      }
+    }
+    if (byId.size === 0) return scopedBaseRows;
+
+    return scopedBaseRows.map((row) => {
+      if (!row.cards || row.cards.length === 0) return row;
+      let changed = false;
+      const nextCards = row.cards.map((card) => {
+        const hydrated = byId.get(card.id);
+        if (
+          !hydrated ||
+          hydrated.ticker.trim().toUpperCase() !== row.ticker
+        ) {
+          return card;
+        }
+        changed = true;
+        return {
+          ...card,
+          price_snapshot: card.price_snapshot?.length
+            ? card.price_snapshot
+            : hydrated.price_snapshot,
+          technical_snapshot: card.technical_snapshot?.length
+            ? card.technical_snapshot
+            : hydrated.technical_snapshot,
+        };
+      });
+      return changed ? { ...row, cards: nextCards } : row;
+    });
+  }, [scopedBaseRows, hydratedCards]);
 
   const counts = useMemo(() => {
     let action = 0;
@@ -1470,7 +1815,7 @@ export function CommuteBriefPanel({
       noticeTimerRef.current = null;
     }, 4000);
     try {
-      await createBatch({
+      await api.createBatch({
         tickers: refreshTargets,
         skip_if_recent_hours: 0,
       });
@@ -1726,6 +2071,10 @@ export function CommuteBriefPanel({
               {visibleRows.map((row) => {
                 const splitText = `${row.bullish}B · ${row.neutral}H · ${row.bearish}S`;
                 const isReviewed = normalizedReviewed.has(row.ticker);
+                const rowLevels =
+                  row.bucket === "action"
+                    ? buildCommuteRowLevelsView(row)
+                    : null;
                 return (
                   <li
                     key={row.ticker}
@@ -1808,6 +2157,64 @@ export function CommuteBriefPanel({
                       >
                         {row.bottomLine}
                       </p>
+                      {rowLevels ? (
+                        <div
+                          data-testid={`commute-row-levels-${row.ticker}`}
+                          aria-label={`${row.ticker} key price levels`}
+                          className="mt-1 flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] leading-4 tabular-nums text-[var(--al-on-surface-muted)]"
+                        >
+                          <span className="whitespace-nowrap">
+                            Spot{" "}
+                            <span className="font-medium text-[var(--al-on-surface)]">
+                              {rowLevels.spotLabel}
+                            </span>
+                          </span>
+                          {rowLevels.stopLabel ? (
+                            <>
+                              <span aria-hidden="true">{" · "}</span>
+                              <span className="whitespace-nowrap">
+                                Stop{" "}
+                                <span className="font-medium text-[var(--al-on-surface)]">
+                                  {rowLevels.stopLabel}
+                                </span>
+                              </span>
+                            </>
+                          ) : null}
+                          {rowLevels.targetLabel ? (
+                            <>
+                              <span aria-hidden="true">{" · "}</span>
+                              <span className="whitespace-nowrap">
+                                Target{" "}
+                                <span className="font-medium text-[var(--al-on-surface)]">
+                                  {rowLevels.targetLabel}
+                                </span>
+                              </span>
+                            </>
+                          ) : null}
+                          {rowLevels.rrLabel ? (
+                            <>
+                              <span aria-hidden="true">{" · "}</span>
+                              <span className="whitespace-nowrap">
+                                R:R{" "}
+                                <span
+                                  className={cn(
+                                    "font-semibold",
+                                    !rowLevels.rrFavorable &&
+                                      "text-[var(--al-on-surface)]",
+                                  )}
+                                  style={
+                                    rowLevels.rrFavorable
+                                      ? { color: "var(--al-green-fg)" }
+                                      : undefined
+                                  }
+                                >
+                                  {rowLevels.rrLabel}
+                                </span>
+                              </span>
+                            </>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
 
                     {/* Action */}

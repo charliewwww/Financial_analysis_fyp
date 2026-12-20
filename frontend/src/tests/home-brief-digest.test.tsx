@@ -2206,4 +2206,251 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       clearAllLevelAlerts();
     }
   });
+
+  it("lazily hydrates lightweight list cards via fetchSignalCard to render Action row levels strip, Arm Action Alerts (2), and Morning Packet (.md) with real HK$ levels", async () => {
+    const api = await import("@/lib/api");
+
+    async function readBlobText(blob: Blob): Promise<string> {
+      if (typeof blob.text === "function") {
+        return blob.text();
+      }
+      return new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () =>
+          reject(reader.error ?? new Error("FileReader failed"));
+        reader.readAsText(blob);
+      });
+    }
+
+    // Simulate real GET /api/v1/signals lightweight list payload: NO price_snapshot / technical_snapshot.
+    // 0700.HK has an older high-conviction card (#13) with stale regex claims alongside newer card (#30)
+    // to verify coherent snapshot hydration from the newest run without mixing across dates.
+    const tencentNewest = makeCard("0700.HK", 1, "BULLISH", 4, {
+      id: 30,
+      confidence: 0.88,
+      created_at: "2026-06-15T10:00:00Z",
+      one_line:
+        "Tencent evergreen gaming and AI ad load expand operating margin [SOURCE: HKEX].",
+      key_catalyst: "HK$100B buyback pace and Video Accounts monetization.",
+      price_snapshot: undefined,
+      technical_snapshot: undefined,
+    });
+    const tencentOlder = makeCard("0700.HK", 2, "BULLISH", 5, {
+      id: 13,
+      confidence: 0.9,
+      created_at: "2026-06-10T10:00:00Z",
+      numerical_claims: [
+        {
+          claim: "0700.HK current price HK$388.40 and 50-day SMA HK$374.20",
+          verified: true,
+          source: "Market",
+        },
+      ],
+      price_snapshot: undefined,
+      technical_snapshot: undefined,
+    });
+    const babaLead = makeCard("9988.HK", 1, "BULLISH", 4, {
+      id: 41,
+      confidence: 0.86,
+      created_at: "2026-06-15T09:30:00Z",
+      one_line: "Alibaba Cloud AI demand and buyback yield anchor re-rating.",
+      key_catalyst: "Cloud Intelligence margin inflection and Southbound flows.",
+      price_snapshot: undefined,
+      technical_snapshot: undefined,
+    });
+
+    const listCards: SignalCard[] = [
+      tencentNewest,
+      tencentOlder,
+      makeCard("0700.HK", 3, "BULLISH", 4, {
+        id: 14,
+        confidence: 0.86,
+        created_at: "2026-06-10T10:01:00Z",
+      }),
+      makeCard("0700.HK", 4, "NEUTRAL", 3, {
+        id: 15,
+        confidence: 0.8,
+        created_at: "2026-06-10T10:02:00Z",
+      }),
+      babaLead,
+      makeCard("9988.HK", 2, "BULLISH", 4, {
+        id: 42,
+        confidence: 0.84,
+        created_at: "2026-06-15T09:31:00Z",
+      }),
+      makeCard("9988.HK", 3, "BULLISH", 3, {
+        id: 43,
+        confidence: 0.8,
+        created_at: "2026-06-15T09:32:00Z",
+      }),
+      makeCard("9988.HK", 4, "NEUTRAL", 3, {
+        id: 44,
+        confidence: 0.78,
+        created_at: "2026-06-15T09:33:00Z",
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: listCards,
+      total: listCards.length,
+      page: 1,
+      page_size: 80,
+    });
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchSignalCard).mockImplementation(async (id: number) => {
+      if (id === 30) {
+        return {
+          ...tencentNewest,
+          price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+          technical_snapshot: [
+            {
+              ticker: "0700.HK",
+              current_price: 341.0,
+              support_level: 334.4,
+              resistance_level: 359.2,
+            },
+          ],
+        };
+      }
+      if (id === 41) {
+        return {
+          ...babaLead,
+          price_snapshot: [{ ticker: "9988.HK", price: 92.5, currency: "HKD" }],
+          technical_snapshot: [
+            {
+              ticker: "9988.HK",
+              current_price: 92.5,
+              support_level: 89.72,
+              resistance_level: 100.33,
+            },
+          ],
+        };
+      }
+      return null as unknown as SignalCard;
+    });
+
+    let capturedBlob: Blob | null = null;
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        capturedBlob = obj as Blob;
+        return "blob:mock-hydrated-morning-packet";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      const { default: HomePage } = await import("@/app/page");
+      renderHomePage(<HomePage />);
+
+      const briefSection = await screen.findByRole("region", {
+        name: /60-second commute brief/i,
+      });
+
+      // Hydrates newest card (#30 for 0700.HK, #41 for 9988.HK) via fetchSignalCard
+      await waitFor(() => {
+        expect(api.fetchSignalCard).toHaveBeenCalledWith(30);
+        expect(api.fetchSignalCard).toHaveBeenCalledWith(41);
+      });
+
+      // 1. Compact 3-second level strips render coherent hydrated HK$ levels + R:R
+      const hkLevels = await within(briefSection).findByTestId(
+        "commute-row-levels-0700.HK",
+      );
+      expect(hkLevels).toHaveTextContent("Spot HK$341.00");
+      expect(hkLevels).toHaveTextContent("Stop HK$334.40");
+      expect(hkLevels).toHaveTextContent("Target HK$359.20");
+      expect(hkLevels).toHaveTextContent("R:R 2.8:1");
+      expect(hkLevels).not.toHaveTextContent("388.40");
+
+      const babaLevels = await within(briefSection).findByTestId(
+        "commute-row-levels-9988.HK",
+      );
+      expect(babaLevels).toHaveTextContent("Spot HK$92.50");
+      expect(babaLevels).toHaveTextContent("Stop HK$89.72");
+      expect(babaLevels).toHaveTextContent("Target HK$100.33");
+      expect(babaLevels).toHaveTextContent("R:R 2.8:1");
+
+      // 2. Arm Action Alerts (2) appears and arms 6 HK$ rules into localStorage
+      const armBtn = await within(briefSection).findByTestId(
+        "commute-arm-active-alerts-btn",
+      );
+      expect(armBtn).toHaveTextContent("Arm Action Alerts (2)");
+      fireEvent.click(armBtn);
+
+      expect(armBtn).toHaveTextContent("Action Alerts Armed (2)");
+      expect(armBtn).toHaveAttribute("aria-pressed", "true");
+
+      const stored = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+      ) as LevelAlertRule[];
+      expect(stored).toHaveLength(6);
+      expect(stored.find((r) => r.id === "0700.HK:stop")).toMatchObject({
+        ticker: "0700.HK",
+        kind: "stop",
+        price: 334.4,
+        currencyPrefix: "HK$",
+        armedSpot: 341,
+      });
+      expect(stored.find((r) => r.id === "0700.HK:target")).toMatchObject({
+        ticker: "0700.HK",
+        kind: "target",
+        price: 359.2,
+        currencyPrefix: "HK$",
+        armedSpot: 341,
+      });
+      expect(stored.find((r) => r.id === "9988.HK:stop")).toMatchObject({
+        ticker: "9988.HK",
+        kind: "stop",
+        price: 89.72,
+        currencyPrefix: "HK$",
+        armedSpot: 92.5,
+      });
+      expect(stored.find((r) => r.id === "9988.HK:target")).toMatchObject({
+        ticker: "9988.HK",
+        kind: "target",
+        price: 100.33,
+        currencyPrefix: "HK$",
+        armedSpot: 92.5,
+      });
+
+      // 3. Morning Packet (.md) downloads with hydrated HK$ levels (NOT "—")
+      fireEvent.click(
+        within(briefSection).getByTestId("commute-download-packet-btn"),
+      );
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      const markdown = await readBlobText(capturedBlob!);
+      expect(markdown).toContain("HK$341.00 / HK$334.40 / HK$359.20");
+      expect(markdown).toContain("HK$92.50 / HK$89.72 / HK$100.33");
+      expect(markdown).not.toMatch(/\| 0700\.HK [^|]*\|[^|]*\|[^|]*\|[^|]*\| — \|/);
+      expect(markdown).not.toMatch(/\| 9988\.HK [^|]*\|[^|]*\|[^|]*\|[^|]*\| — \|/);
+
+      // 4. Standalone render without QueryClientProvider also hydrates cleanly without crashing
+      cleanup();
+      const { CommuteBriefPanel } = await import(
+        "@/components/CommuteBriefPanel"
+      );
+      render(
+        <CommuteBriefPanel cards={listCards} activeMarket="hk" />,
+      );
+      expect(
+        await screen.findByTestId("commute-row-levels-0700.HK"),
+      ).toHaveTextContent("Spot HK$341.00");
+    } finally {
+      cleanup();
+      act(() => {
+        clearAllLevelAlerts();
+      });
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
 });

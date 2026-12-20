@@ -17,6 +17,7 @@ import {
   ArrowLeftRight,
   ArrowUpDown,
   Briefcase,
+  Calculator,
   Download,
   Heart,
   Info,
@@ -57,6 +58,10 @@ import { useMarket } from "@/lib/market-context";
 import { BatchProgress, batchStatusFor, useActiveBatch } from "@/components/BatchProgress";
 import { hasHorizonCall, HorizonBadges } from "@/components/HorizonCalls";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
+import {
+  PortfolioRiskAllocator,
+  type AllocatorWatchlistRow,
+} from "@/components/PortfolioRiskAllocator";
 import { WatchlistRiskGuard, type WatchlistRiskRow } from "@/components/WatchlistRiskGuard";
 import { KpiCard, Pill, type PillVariant } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
@@ -875,6 +880,7 @@ export function ListBoard() {
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const [legendOpen, setLegendOpen] = useState(false);
   const [selectedCompareTickers, setSelectedCompareTickers] = useState<string[]>([]);
+  const [allocatorOpen, setAllocatorOpen] = useState(false);
   const [exportedPacket, setExportedPacket] = useState(false);
   const exportTimerRef = useRef<number | null>(null);
   const rowNodeRefs = useRef<Map<string, HTMLLIElement>>(new Map());
@@ -1442,6 +1448,26 @@ export function ListBoard() {
     });
   }, [rows, favourites, quickFilter, deskByTicker]);
 
+  const allocatorRows = useMemo<AllocatorWatchlistRow[]>(() => {
+    const out: AllocatorWatchlistRow[] = [];
+    for (const row of visible) {
+      const key = row.ticker.trim().toUpperCase();
+      const desk = deskByTicker.get(key);
+      if (!desk) continue;
+      out.push({
+        ticker: key,
+        name: TICKER_COMPANY_NAMES[key] ?? row.sectors[0] ?? key,
+        signal: desk.consensus,
+        conviction: desk.avgConviction,
+        confidencePct: desk.avgEvidencePct,
+        leadCardId: desk.latestCard?.id ?? desk.cards[0]?.id ?? null,
+        cards: desk.cards,
+        quotePrice: row.price,
+      });
+    }
+    return out;
+  }, [visible, deskByTicker]);
+
   function toggleSpectrumFilter(target: "bullish" | "mixed" | "neutral" | "bearish") {
     setQuickFilter((prev) => (prev === target ? "all" : target));
   }
@@ -1889,6 +1915,26 @@ export function ListBoard() {
               </span>
               <button
                 type="button"
+                data-testid="list-open-allocator-btn"
+                aria-pressed={allocatorOpen}
+                data-active={allocatorOpen ? "true" : "false"}
+                onClick={() => setAllocatorOpen((prev) => !prev)}
+                disabled={allocatorRows.length === 0}
+                title={
+                  allocatorRows.length === 0
+                    ? "Scan stocks first to size setups"
+                    : "Size multiple covered setups within your 5% Sleep-Well heat cap"
+                }
+                className={cn(
+                  "al-chip-btn shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  "disabled:cursor-not-allowed disabled:opacity-50",
+                )}
+              >
+                <Calculator className="size-3 shrink-0" aria-hidden />
+                <span>Size Top Setups</span>
+              </button>
+              <button
+                type="button"
                 data-testid="list-export-packet-btn"
                 onClick={handleExportWatchlistPacket}
                 disabled={visible.length === 0}
@@ -2176,6 +2222,14 @@ export function ListBoard() {
           </div>
         ) : null}
       </section>
+
+      {allocatorOpen ? (
+        <PortfolioRiskAllocator
+          rows={allocatorRows}
+          market={market === "hk" ? "hk" : "us"}
+          onClose={() => setAllocatorOpen(false)}
+        />
+      ) : null}
 
       {quotes.isError ? (
         <div className="al-glass flex flex-col items-start justify-between gap-3 p-5 sm:flex-row sm:items-center">

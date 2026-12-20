@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -9,11 +9,13 @@ import {
   Briefcase,
   Check,
   Clock,
+  Copy,
   Cpu,
   FileSearch,
   Layers,
   Lock,
   Minus,
+  Printer,
   Scale,
   ShieldCheck,
   Sunrise,
@@ -22,6 +24,7 @@ import {
 } from "lucide-react";
 
 import { fetchPerformance } from "@/lib/api";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 import { Pill } from "@/components/primitives";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -278,12 +281,119 @@ function formatHours(hours: number): string {
     : `${rounded.toFixed(1)} hrs/mo`;
 }
 
+function formatSignedPct(value: number | null | undefined, digits = 2): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const rounded = Number(value.toFixed(digits));
+  const sign = rounded > 0 ? "+" : "";
+  return `${sign}${rounded.toFixed(digits)}%`;
+}
+
+interface ExecutiveBriefInput {
+  currency: CurrencyCode;
+  billing: BillingCycle;
+  stocks: StockPreset;
+  hourlyValue: number;
+  hoursReclaimed: number;
+  impliedMonthlyValue: number;
+  roiMultiple: number;
+  activeProMonthly: number;
+  activeDeskMonthly: number;
+  proAnnualMonthly: number;
+  proAnnualTotal: number;
+  deskAnnualMonthly: number;
+  deskAnnualTotal: number;
+  liveDirectional: {
+    pct: string;
+    correct: number;
+    scored: number;
+  } | null;
+  liveAvgReturnPct: number | null;
+  liveExcessReturnPct: number | null;
+  snapshotDate: string;
+}
+
+function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
+  const cadenceLabel =
+    input.billing === "annual" ? "Annual (Save 20%)" : "Monthly";
+  const starterZero = input.currency === "HKD" ? "HK$0/mo" : "$0/mo";
+  const proBillingNote =
+    input.billing === "annual"
+      ? `Billed annually (${formatMoney(input.proAnnualTotal, input.currency)}/yr · save 20%)`
+      : `Billed monthly (or ${formatMoney(input.proAnnualMonthly, input.currency)}/mo billed annually)`;
+  const deskBillingNote =
+    input.billing === "annual"
+      ? `Billed annually (${formatMoney(input.deskAnnualTotal, input.currency)}/yr · save 20%)`
+      : `Billed monthly (or ${formatMoney(input.deskAnnualMonthly, input.currency)}/mo billed annually)`;
+
+  const liveReturnParts: string[] = [];
+  const avgReturnText = formatSignedPct(input.liveAvgReturnPct);
+  if (avgReturnText) {
+    liveReturnParts.push(`Avg Followed Return: ${avgReturnText}`);
+  }
+  const excessText = formatSignedPct(input.liveExcessReturnPct);
+  if (excessText) {
+    liveReturnParts.push(`Excess vs SPY/^HSI: ${excessText}`);
+  }
+
+  const lines: string[] = [
+    "# MarketPulse — Executive Overview & Plans",
+    "",
+    `**Snapshot:** ${input.snapshotDate} · **Currency:** ${input.currency} · **Billing:** ${cadenceLabel}`,
+    "",
+    "## Verified Proof & Live Track Record",
+    `- **Zero-Lookahead 32-Cell US+HKEX Eval:** ${VERIFIED_EVAL_BASELINE.directionalHitPct} directional hit rate (p = 0.0139) · ${VERIFIED_EVAL_BASELINE.lookaheadLeaks} lookahead leaks`,
+    `- **Filing Provenance & Compression:** ${VERIFIED_EVAL_BASELINE.citationGroundingPct} PageIndex SEC/HKEX citation grounding · ${VERIFIED_EVAL_BASELINE.compression} research compression`,
+  ];
+
+  if (input.liveDirectional) {
+    const returnSuffix =
+      liveReturnParts.length > 0 ? ` · ${liveReturnParts.join(" · ")}` : "";
+    lines.push(
+      `- **Live Workspace 5d Ledger (US+HK):** ${input.liveDirectional.pct}% directional hit (${input.liveDirectional.correct}/${input.liveDirectional.scored})${returnSuffix}`,
+    );
+  }
+
+  lines.push(
+    "",
+    "## Core HK & US Investor Capabilities",
+    "- **60-Second Commute Brief:** Unified 08:15 HKT US + HKEX Action / Watch / Ignore triage with J/K/I/R keyboard blitz.",
+    "- **HKEX Board-Lot Sizer & 5% Heat Guard:** Authentic HKEX board-lot rounding (0700.HK 100 sh/lot, 1299.HK 200, 0005.HK 400), ≤ 5% Sleep-Well overnight heat cap, and 1-click Entry / Stop / Target level alerts.",
+    "- **4-Desk Citation-Audited Consensus + Stage-2 Initiation Dossier:** Parallel Supply Chain, Momentum, Value, and Risk desks with dissent capture, click-through SEC/HKEX PageIndex quotes, and 1-click PDF/Markdown tear-sheet export.",
+    "- **Zero-Cost Local Ollama Option + Honest Methodology Disclosure:** Auto-detected local models (`qwen3.5:9b`, $0.00/board) or BYO Gemini/OpenRouter keys, public 5d CSV/JSON audit ledgers, and zero vendor lock-in.",
+    "",
+    `## Membership Tiers (${input.currency} · ${cadenceLabel})`,
+    "| Tier | Price | Billing | Highlights |",
+    "| --- | --- | --- | --- |",
+    `| Starter | Free (${starterZero}) | Self-hosted / BYO key | Core 4-desk runs via local Ollama / Gemini key, 3-stock Commute Brief, Track Record access |`,
+    `| Pro Commuter | ${formatMoney(input.activeProMonthly, input.currency)}/mo | ${proBillingNote} | Unlimited US+HKEX Commute Briefs, Stage-2 Dossiers, Concentration Guard, Managed Cloud Credits |`,
+    `| Research Desk | ${formatMoney(input.activeDeskMonthly, input.currency)}/mo | ${deskBillingNote} | Custom analyst weighting, 100-ticker batch nightly scans, JSON/CSV audit ledger, Private Ollama guide |`,
+    "",
+    "## Time Economics Snapshot",
+    `- **Watchlist:** ${input.stocks} stocks @ ${formatMoney(input.hourlyValue, input.currency)}/hr · **Hours Reclaimed:** ${formatHours(input.hoursReclaimed)} · **Implied Value:** ${formatMoney(input.impliedMonthlyValue, input.currency)}/mo (${input.roiMultiple}× time ROI vs ${formatMoney(input.activeProMonthly, input.currency)}/mo Pro)`,
+    "",
+    "> Honest Methodology Disclosure: Decision-support research only — never blind signals or financial advice. Every directional thesis is timestamped with strict point-in-time cutoffs and audited on 5-day forward returns vs SPY and ^HSI.",
+  );
+
+  return lines.join("\n");
+}
+
 export default function PlansPage() {
   const [stocks, setStocks] = useState<StockPreset>(15);
   const [currency, setCurrency] = useState<CurrencyCode>("HKD");
   const [hourlyIndex, setHourlyIndex] = useState<HourlyTierIndex>(1);
   const [billing, setBilling] = useState<BillingCycle>("monthly");
   const [proModalOpen, setProModalOpen] = useState(false);
+  const [copiedBrief, setCopiedBrief] = useState(false);
+  const copyBriefTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyBriefTimerRef.current !== null) {
+        window.clearTimeout(copyBriefTimerRef.current);
+      }
+    },
+    [],
+  );
 
   const perfQuery = useQuery({
     queryKey: ["plans", "performance", "5d"],
@@ -340,9 +450,99 @@ export default function PlansPage() {
   const activeDeskMonthly =
     billing === "annual" ? deskPriceObj.annualMonthly : deskPriceObj.monthly;
   const roiMultiple = Math.max(1, Math.round(impliedMonthlyValue / activeProMonthly));
+  const cadenceLabel = billing === "annual" ? "Annual" : "Monthly";
+  const snapshotDate = new Date().toISOString().slice(0, 10);
+
+  async function handleCopyExecutiveBrief() {
+    const markdown = buildPlansExecutiveBriefMarkdown({
+      currency,
+      billing,
+      stocks,
+      hourlyValue,
+      hoursReclaimed,
+      impliedMonthlyValue,
+      roiMultiple,
+      activeProMonthly,
+      activeDeskMonthly,
+      proAnnualMonthly: proPriceObj.annualMonthly,
+      proAnnualTotal: proPriceObj.annualTotal,
+      deskAnnualMonthly: deskPriceObj.annualMonthly,
+      deskAnnualTotal: deskPriceObj.annualTotal,
+      liveDirectional: liveWorkspaceDirectional,
+      liveAvgReturnPct: perfQuery.data?.avg_followed_return_pct ?? null,
+      liveExcessReturnPct: perfQuery.data?.avg_excess_followed_pct ?? null,
+      snapshotDate,
+    });
+    const copied = await copyTextToClipboard(markdown);
+    if (copied) {
+      setCopiedBrief(true);
+      if (copyBriefTimerRef.current !== null) {
+        window.clearTimeout(copyBriefTimerRef.current);
+      }
+      copyBriefTimerRef.current = window.setTimeout(() => {
+        setCopiedBrief(false);
+        copyBriefTimerRef.current = null;
+      }, 2000);
+    }
+  }
+
+  function handlePrintPlans() {
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  }
 
   return (
     <div className="min-w-0 space-y-8 sm:space-y-10">
+      {/* Print-only Institutional Executive Summary Header (uses <section> so @media print preserves it) */}
+      <section
+        data-testid="plans-print-header"
+        aria-label="Product overview and plans print header"
+        className="al-print-block hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 print:block"
+      >
+        <div
+          aria-hidden="true"
+          className="mb-2 h-[2px] w-full"
+          style={{ backgroundColor: "var(--al-gold)" }}
+        />
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            MarketPulse · Product Overview &amp; Plans · {currency} ({cadenceLabel})
+          </h2>
+          <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+            Snapshot: {snapshotDate}
+          </span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">Starter:</strong> Free
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">Pro Commuter:</strong>{" "}
+            {formatMoney(activeProMonthly, currency)}/mo
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">Research Desk:</strong>{" "}
+            {formatMoney(activeDeskMonthly, currency)}/mo
+          </span>
+          {liveWorkspaceDirectional ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="font-semibold text-[var(--al-on-surface)]">Live 5d:</strong>{" "}
+                {liveWorkspaceDirectional.pct}% ({liveWorkspaceDirectional.correct}/
+                {liveWorkspaceDirectional.scored})
+              </span>
+            </>
+          ) : null}
+        </div>
+        <p className="mt-1 text-[10px] leading-4 text-[var(--al-on-surface-muted)]">
+          Decision-support research overview · Zero-lookahead methodology · Not financial advice.
+        </p>
+      </section>
+
       {/* Section 1 — Hero & Live Verification Proof Strip */}
       <section
         aria-label="Rationale and verified methodology proof"
@@ -387,7 +587,7 @@ export default function PlansPage() {
             </span>
             <Link
               href="/performance"
-              className="inline-flex items-center gap-1 font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className="al-print-hide inline-flex items-center gap-1 font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
               style={{ color: "var(--al-gold)" }}
             >
               <span>Audit every call in Track Record</span>
@@ -658,7 +858,7 @@ export default function PlansPage() {
           </div>
           <span
             data-testid="plans-comparison-scroll-hint"
-            className="inline-flex shrink-0 items-center text-[11px] font-medium text-[var(--al-on-surface-muted)] md:hidden"
+            className="al-print-hide inline-flex shrink-0 items-center text-[11px] font-medium text-[var(--al-on-surface-muted)] md:hidden print:hidden"
           >
             Scroll table →
           </span>
@@ -774,7 +974,7 @@ export default function PlansPage() {
           <div
             aria-hidden="true"
             data-testid="plans-comparison-scroll-fade"
-            className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-[var(--al-surface-elevated)]/90 via-[var(--al-surface-elevated)]/45 to-transparent md:hidden"
+            className="al-print-hide pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-[var(--al-surface-elevated)]/90 via-[var(--al-surface-elevated)]/45 to-transparent md:hidden print:hidden"
           />
         </div>
       </section>
@@ -967,13 +1167,13 @@ export default function PlansPage() {
 
         <div
           data-testid="plans-sticky-billing-bar"
-          className="sticky top-16 z-20 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2.5 shadow-sm"
+          className="al-print-hide sticky top-16 z-20 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2.5 shadow-sm print:hidden"
         >
-          <span className="hidden text-xs font-semibold text-[var(--al-on-surface-muted)] sm:inline-flex">
-            Billing &amp; currency
-          </span>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between">
+            <span className="hidden text-xs font-semibold text-[var(--al-on-surface-muted)] lg:inline-flex">
+              Billing &amp; currency
+            </span>
 
-          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 max-sm:w-full">
             {/* Monthly / Annual Toggle */}
             <div
               role="group"
@@ -1031,6 +1231,53 @@ export default function PlansPage() {
                 </button>
               ))}
             </div>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Share executive overview"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            <button
+              type="button"
+              data-testid="plans-copy-pitch-btn"
+              onClick={handleCopyExecutiveBrief}
+              title="Copy structured Markdown executive overview"
+              className="al-chip-btn shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              style={
+                copiedBrief
+                  ? {
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                    }
+                  : undefined
+              }
+            >
+              {copiedBrief ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copied brief</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copy Executive Brief</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="plans-print-btn"
+              onClick={handlePrintPlans}
+              title="Print or save MarketPulse overview and plans as PDF"
+              className="al-chip-btn shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            >
+              <Printer className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Print / PDF</span>
+            </button>
           </div>
         </div>
 
@@ -1298,7 +1545,7 @@ export default function PlansPage() {
       {/* Honest Pro Access Preview Modal (zero fake credit card forms) */}
       {proModalOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="al-print-hide fixed inset-0 z-50 flex items-center justify-center p-4 print:hidden"
           role="dialog"
           aria-modal="true"
           aria-labelledby="pro-preview-modal-title"

@@ -289,30 +289,102 @@ function parseRawPipelineState(
   return { prices, technicals };
 }
 
+const NEWER_RUN_THRESHOLD_MS = 10 * 60 * 1000;
+const SESSION_COMPAT_WINDOW_MS = 6 * 60 * 60 * 1000;
+const SNAPSHOT_COMPAT_SPOT_DRIFT = 0.03;
+
 function normalizeCardTelemetry(card: SignalCard): SignalCard {
   const extended = card as SignalCardWithTelemetryAliases;
-  const hasPriceRows =
-    (Array.isArray(card.price_snapshot) && card.price_snapshot.length > 0) ||
-    (Array.isArray(extended.prices_snapshot) &&
-      extended.prices_snapshot.length > 0);
-  const hasTechRows =
-    (Array.isArray(card.technical_snapshot) &&
-      card.technical_snapshot.length > 0) ||
-    (Array.isArray(extended.technicals_snapshot) &&
-      extended.technicals_snapshot.length > 0);
+  const existingPrices =
+    Array.isArray(card.price_snapshot) && card.price_snapshot.length > 0
+      ? card.price_snapshot
+      : Array.isArray(extended.prices_snapshot) &&
+          extended.prices_snapshot.length > 0
+        ? extended.prices_snapshot
+        : undefined;
+  const existingTech =
+    Array.isArray(card.technical_snapshot) && card.technical_snapshot.length > 0
+      ? card.technical_snapshot
+      : Array.isArray(extended.technicals_snapshot) &&
+          extended.technicals_snapshot.length > 0
+        ? extended.technicals_snapshot
+        : undefined;
 
-  if (hasPriceRows && hasTechRows) return card;
+  if (existingPrices && existingTech) {
+    if (
+      card.price_snapshot === existingPrices &&
+      card.technical_snapshot === existingTech
+    ) {
+      return card;
+    }
+    return {
+      ...card,
+      price_snapshot: existingPrices,
+      technical_snapshot: existingTech,
+    };
+  }
 
   const rawState = parseRawPipelineState(extended.raw_pipeline_state);
-  if (!rawState) return card;
+  const nextPrices = existingPrices ?? rawState?.prices;
+  const nextTech = existingTech ?? rawState?.technicals;
+  if (
+    nextPrices === card.price_snapshot &&
+    nextTech === card.technical_snapshot
+  ) {
+    return card;
+  }
 
   return {
     ...card,
-    price_snapshot: hasPriceRows ? card.price_snapshot : rawState.prices,
-    technical_snapshot: hasTechRows
-      ? card.technical_snapshot
-      : rawState.technicals,
+    price_snapshot: nextPrices,
+    technical_snapshot: nextTech,
   };
+}
+
+function isCompatibleCardTime(anchorMs: number, candidateMs: number): boolean {
+  if (!Number.isFinite(anchorMs) || !Number.isFinite(candidateMs)) return true;
+  return Math.abs(anchorMs - candidateMs) <= SESSION_COMPAT_WINDOW_MS;
+}
+
+function isCompatibleSpot(anchorSpot: number, candidateSpot: number): boolean {
+  return (
+    Math.abs(candidateSpot - anchorSpot) / anchorSpot <=
+    SNAPSHOT_COMPAT_SPOT_DRIFT
+  );
+}
+
+function selectHydrationCardId(
+  cards: readonly SignalCard[],
+  leadCard: SignalCard | null,
+): number | null {
+  if (!leadCard) return null;
+  let newestCard = leadCard;
+  let newestMs = Date.parse(leadCard.created_at);
+
+  for (const candidate of cards) {
+    const candidateMs = Date.parse(candidate.created_at);
+    const isNewer =
+      Number.isFinite(candidateMs) && Number.isFinite(newestMs)
+        ? candidateMs > newestMs ||
+          (candidateMs === newestMs && candidate.id > newestCard.id)
+        : candidate.id > newestCard.id;
+    if (isNewer) {
+      newestCard = candidate;
+      newestMs = candidateMs;
+    }
+  }
+
+  const leadMs = Date.parse(leadCard.created_at);
+  if (
+    newestCard.id !== leadCard.id &&
+    Number.isFinite(newestMs) &&
+    Number.isFinite(leadMs) &&
+    newestMs - leadMs > NEWER_RUN_THRESHOLD_MS
+  ) {
+    return newestCard.id;
+  }
+
+  return leadCard.id;
 }
 
 function telemetryRichnessScore(card: SignalCard): number {
@@ -380,15 +452,28 @@ function extractLegPriceLevels(
     };
   }
 
-  // Prioritize cards with embedded price/technical snapshots first, preserving card priority on ties.
-  const orderedCards = prioritizedCards
-    .map((card, index) => ({
-      card: normalizeCardTelemetry(card),
-      score: telemetryRichnessScore(card),
-      index,
-    }))
-    .sort((a, b) => b.score - a.score || a.index - b.index)
-    .map((entry) => entry.card);
+  // Prioritize cards with embedded price/technical snapshots first; among snapshot cards
+  // from distinct runs (>10m apart), prefer the newest so Spot/Stop/Resistance stay coherent.
+  const entries = prioritizedCards
+    .map((rawCard, index) => {
+      const card = normalizeCardTelemetry(rawCard);
+      const score = telemetryRichnessScore(card);
+      const createdAtMs = Date.parse(card.created_at);
+      const levels = extractPriceLevels(card);
+      return { card, score, createdAtMs, index, levels };
+    })
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (
+        a.score > 0 &&
+        Number.isFinite(a.createdAtMs) &&
+        Number.isFinite(b.createdAtMs) &&
+        Math.abs(b.createdAtMs - a.createdAtMs) > NEWER_RUN_THRESHOLD_MS
+      ) {
+        return b.createdAtMs - a.createdAtMs;
+      }
+      return a.index - b.index;
+    });
 
   const merged: ExtractedPriceLevels = {
     currency: normalizedTicker.endsWith(".HK") ? "HKD" : "USD",
@@ -402,11 +487,59 @@ function extractLegPriceLevels(
     week52High: null,
   };
 
-  for (const card of orderedCards) {
-    const levels = extractPriceLevels(card);
+  const snapshotAnchor =
+    entries.find(
+      (entry) => entry.score > 0 && isPositiveFinite(entry.levels.spotPrice),
+    ) ?? null;
+
+  let anchorSpot: number | null = null;
+  let anchorMs = Number.NaN;
+  const hasSnapshotAnchor = snapshotAnchor != null;
+
+  if (snapshotAnchor) {
+    const { levels } = snapshotAnchor;
+    anchorSpot = levels.spotPrice;
+    anchorMs = snapshotAnchor.createdAtMs;
+    if (levels.currency === "HKD") merged.currency = "HKD";
+    merged.spotPrice = levels.spotPrice;
+    if (isPositiveFinite(levels.sma20)) merged.sma20 = levels.sma20;
+    if (isPositiveFinite(levels.sma50)) merged.sma50 = levels.sma50;
+    if (isPositiveFinite(levels.supportPrice)) {
+      merged.supportPrice = levels.supportPrice;
+    }
+    if (isPositiveFinite(levels.invalidationPrice)) {
+      merged.invalidationPrice = levels.invalidationPrice;
+    }
+    if (isPositiveFinite(levels.resistancePrice)) {
+      merged.resistancePrice = levels.resistancePrice;
+    }
+  }
+
+  for (const entry of entries) {
+    if (snapshotAnchor && entry === snapshotAnchor) continue;
+    const { levels } = entry;
+
+    if (anchorSpot != null) {
+      if (
+        isPositiveFinite(levels.spotPrice) &&
+        !isCompatibleSpot(anchorSpot, levels.spotPrice)
+      ) {
+        continue;
+      }
+      if (
+        hasSnapshotAnchor &&
+        entry.score === 0 &&
+        !isCompatibleCardTime(anchorMs, entry.createdAtMs)
+      ) {
+        continue;
+      }
+    }
+
     if (levels.currency === "HKD") merged.currency = "HKD";
     if (merged.spotPrice == null && isPositiveFinite(levels.spotPrice)) {
       merged.spotPrice = levels.spotPrice;
+      anchorSpot = levels.spotPrice;
+      anchorMs = entry.createdAtMs;
     }
     if (merged.sma20 == null && isPositiveFinite(levels.sma20)) {
       merged.sma20 = levels.sma20;
@@ -415,7 +548,9 @@ function extractLegPriceLevels(
       merged.sma50 = levels.sma50;
     }
     if (merged.supportPrice == null && isPositiveFinite(levels.supportPrice)) {
-      merged.supportPrice = levels.supportPrice;
+      if (anchorSpot == null || levels.supportPrice < anchorSpot) {
+        merged.supportPrice = levels.supportPrice;
+      }
     }
     if (
       merged.invalidationPrice == null &&
@@ -427,7 +562,9 @@ function extractLegPriceLevels(
       merged.resistancePrice == null &&
       isPositiveFinite(levels.resistancePrice)
     ) {
-      merged.resistancePrice = levels.resistancePrice;
+      if (anchorSpot == null || levels.resistancePrice > anchorSpot) {
+        merged.resistancePrice = levels.resistancePrice;
+      }
     }
   }
 
@@ -1597,14 +1734,25 @@ export function TickerComparePanel({
     [peerTicker, peerRawCards, agents],
   );
 
-  const primaryLeadId = primaryBaseMetrics.leadCard?.id ?? null;
-  const peerLeadId = peerBaseMetrics.leadCard?.id ?? null;
+  const primaryLeadId = selectHydrationCardId(
+    primaryBaseMetrics.cards,
+    primaryBaseMetrics.leadCard,
+  );
+  const peerLeadId = selectHydrationCardId(
+    peerBaseMetrics.cards,
+    peerBaseMetrics.leadCard,
+  );
   const primaryNeedsHydration =
-    primaryLeadId != null && !isPositiveFinite(primaryBaseMetrics.spot);
+    primaryLeadId != null &&
+    (!isPositiveFinite(primaryBaseMetrics.spot) ||
+      !isPositiveFinite(primaryBaseMetrics.support) ||
+      !isPositiveFinite(primaryBaseMetrics.resistance));
   const peerNeedsHydration =
     peerLeadId != null &&
     !peerSignalsQuery.isLoading &&
-    !isPositiveFinite(peerBaseMetrics.spot);
+    (!isPositiveFinite(peerBaseMetrics.spot) ||
+      !isPositiveFinite(peerBaseMetrics.support) ||
+      !isPositiveFinite(peerBaseMetrics.resistance));
 
   // Hydrate full price/technical snapshots when list payloads omitted raw_pipeline_state;
   // shares queryKey with TickerBoard's leadDetail for instant cache hits on the primary leg.

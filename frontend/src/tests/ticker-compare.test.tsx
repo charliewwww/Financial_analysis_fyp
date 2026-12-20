@@ -1369,4 +1369,148 @@ describe("TickerComparePanel Live Price Levels & Trade Plan Bridges", () => {
       plannerEl.remove();
     }
   });
+
+  it("still calls fetchSignalCard when regex-parsed spot & sma50 exist without resistance, hydrating coherent HK$ Support, Resistance, and Spot R:R", async () => {
+    const api = await import("@/lib/api");
+
+    // 0700.HK list cards have spot & sma50 parsed from numerical_claims (NO price_snapshot/technical_snapshot),
+    // leaving resistance missing. Newer card (#730) hydrates a coherent HK$341 / HK$334.40 / HK$359.20 snapshot
+    // without mixing stale HK$388.40 / HK$374.20 from older card (#713).
+    const HK_REGEX_ONLY_PRIMARY: SignalCard[] = [
+      makeCard({
+        id: 713,
+        ticker: "0700.HK",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 5,
+        confidence: 0.9,
+        created_at: "2026-06-10T10:00:00Z",
+        numerical_claims: [
+          {
+            claim: "0700.HK spot price HK$388.40 with 50-day SMA HK$374.20",
+            verified: true,
+            source: "Market",
+          },
+        ],
+        price_snapshot: undefined,
+        technical_snapshot: undefined,
+      }),
+      makeCard({
+        id: 730,
+        ticker: "0700.HK",
+        agent_id: 2,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.86,
+        created_at: "2026-06-15T10:00:00Z",
+        price_snapshot: undefined,
+        technical_snapshot: undefined,
+      }),
+    ];
+
+    // Peer 9988.HK list card also has regex-parsed spot & sma50 without resistance
+    const BABA_REGEX_ONLY_PEER: SignalCard[] = [
+      makeCard({
+        id: 801,
+        ticker: "9988.HK",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.84,
+        created_at: "2026-06-15T10:00:00Z",
+        numerical_claims: [
+          {
+            claim: "9988.HK current price HK$92.50 above 50-day SMA HK$89.72",
+            verified: true,
+            source: "Market",
+          },
+        ],
+        price_snapshot: undefined,
+        technical_snapshot: undefined,
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) => {
+      if (params?.ticker === "9988.HK") {
+        return {
+          items: BABA_REGEX_ONLY_PEER,
+          total: BABA_REGEX_ONLY_PEER.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    vi.mocked(api.fetchSignalCard).mockImplementation(async (id: number) => {
+      if (id === 730) {
+        return {
+          ...HK_REGEX_ONLY_PRIMARY[1],
+          price_snapshot: [{ ticker: "0700.HK", price: 341.0, currency: "HKD" }],
+          technical_snapshot: [
+            {
+              ticker: "0700.HK",
+              current_price: 341.0,
+              support_level: 334.4,
+              resistance_level: 359.2,
+            },
+          ],
+        };
+      }
+      if (id === 801) {
+        return {
+          ...BABA_REGEX_ONLY_PEER[0],
+          price_snapshot: [{ ticker: "9988.HK", price: 92.5, currency: "HKD" }],
+          technical_snapshot: [
+            {
+              ticker: "9988.HK",
+              current_price: 92.5,
+              support_level: 89.72,
+              resistance_level: 100.33,
+            },
+          ],
+        };
+      }
+      return null as unknown as SignalCard;
+    });
+
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+    renderWithProviders(
+      <TickerComparePanel
+        primaryTicker="0700.HK"
+        primaryCards={HK_REGEX_ONLY_PRIMARY}
+        agents={CORE_AGENTS}
+        initialPeerTicker="9988.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(api.fetchSignalCard).toHaveBeenCalledWith(730);
+      expect(api.fetchSignalCard).toHaveBeenCalledWith(801);
+    });
+
+    // Primary 0700.HK hydrates coherent HK$341.00 / HK$334.40 / HK$359.20 -> R:R = 18.2 / 6.6 = 2.76:1
+    const hkLevels = await screen.findByTestId("compare-levels-0700.HK");
+    await waitFor(() => {
+      expect(hkLevels).toHaveTextContent("HK$341.00");
+      expect(hkLevels).toHaveTextContent("HK$334.40");
+      expect(hkLevels).toHaveTextContent("HK$359.20");
+      expect(hkLevels).toHaveTextContent("2.76:1");
+    });
+    expect(hkLevels).not.toHaveTextContent("388.40");
+    expect(hkLevels).not.toHaveTextContent("374.20");
+
+    // Peer 9988.HK hydrates HK$92.50 / HK$89.72 / HK$100.33 -> R:R = 7.83 / 2.78 = 2.82:1
+    const babaLevels = await screen.findByTestId("compare-levels-9988.HK");
+    await waitFor(() => {
+      expect(babaLevels).toHaveTextContent("HK$92.50");
+      expect(babaLevels).toHaveTextContent("HK$89.72");
+      expect(babaLevels).toHaveTextContent("HK$100.33");
+      expect(babaLevels).toHaveTextContent("2.82:1");
+    });
+  });
 });

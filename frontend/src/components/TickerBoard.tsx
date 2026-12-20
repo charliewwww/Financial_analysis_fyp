@@ -588,9 +588,16 @@ function asNumber(value: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function fmtMoney(value: unknown): string {
+export function fmtMoney(
+  value: unknown,
+  currencyOrTicker?: string | null,
+): string {
   const n = asNumber(value);
-  return n == null ? "-" : `$${n.toFixed(2)}`;
+  if (n == null) return "-";
+  const hint = asText(currencyOrTicker).toUpperCase();
+  const prefix =
+    hint === "HKD" || hint === "HK$" || hint.endsWith(".HK") ? "HK$" : "$";
+  return `${prefix}${n.toFixed(2)}`;
 }
 
 function fmtCompact(value: unknown): string {
@@ -694,6 +701,32 @@ function MarketNewsPanel({ ticker, cards }: { ticker: string; cards: SignalCard[
 
   if (!hasPrice && !hasTechnical && !hasNews) return null;
 
+  const isHkCurrency =
+    asText(price?.currency).toUpperCase() === "HKD" ||
+    asText(technical?.currency).toUpperCase() === "HKD" ||
+    normalizeTicker(ticker).endsWith(".HK");
+  const moneyContext = isHkCurrency
+    ? "HKD"
+    : asText(price?.currency) || asText(technical?.currency) || ticker;
+  const priceValue = price?.price ?? price?.current_price;
+  const sma50Value = technical?.sma_50 ?? technical?.sma50;
+  const rsiValue =
+    asNumber(technical?.rsi) ??
+    asNumber(technical?.rsi_14) ??
+    asNumber(technical?.rsi14);
+  const week52Low =
+    asNumber(technical?.["52w_low"]) ??
+    asNumber(technical?.week_52_low) ??
+    asNumber(price?.["52w_low"]) ??
+    asNumber(price?.week_52_low);
+  const week52High =
+    asNumber(technical?.["52w_high"]) ??
+    asNumber(technical?.week_52_high) ??
+    asNumber(price?.["52w_high"]) ??
+    asNumber(price?.week_52_high);
+  const hasWeek52Range =
+    week52Low != null && week52High != null && week52High > week52Low;
+
   return (
     <section className="al-glass p-5 space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -710,10 +743,28 @@ function MarketNewsPanel({ ticker, cards }: { ticker: string; cards: SignalCard[
             <TrendingUp className="size-3.5" aria-hidden /> Price action
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <MetricChip label="Price" value={fmtMoney(price?.price)} className="min-w-full" />
+            <MetricChip
+              label="Price"
+              value={fmtMoney(priceValue, moneyContext)}
+              sub={
+                hasWeek52Range
+                  ? `52w ${fmtMoney(week52Low, moneyContext)}–${fmtMoney(week52High, moneyContext)}`
+                  : undefined
+              }
+              className="min-w-full"
+            />
             <MetricChip label="1-day" value={<ChangePct value={price?.change_1d_pct} />} className="min-w-full" />
             <MetricChip label="1-week" value={<ChangePct value={price?.change_1w_pct} />} className="min-w-full" />
-            <MetricChip label="Volume" value={fmtCompact(price?.volume)} sub={asNumber(price?.market_cap) != null ? `${fmtCompact(price?.market_cap)} mkt cap` : undefined} className="min-w-full" />
+            <MetricChip
+              label="Volume"
+              value={fmtCompact(price?.volume)}
+              sub={
+                asNumber(price?.market_cap) != null
+                  ? `${isHkCurrency ? "HK$" : "$"}${fmtCompact(price?.market_cap)} mkt cap`
+                  : undefined
+              }
+              className="min-w-full"
+            />
           </div>
         </div>
       ) : null}
@@ -725,9 +776,9 @@ function MarketNewsPanel({ ticker, cards }: { ticker: string; cards: SignalCard[
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <MetricChip label="Trend" value={asText(technical?.trend) || "-"} className="min-w-full" />
-            <MetricChip label="RSI" value={asNumber(technical?.rsi) != null ? asNumber(technical?.rsi)!.toFixed(0) : "-"} sub="14-day" className="min-w-full" />
+            <MetricChip label="RSI" value={rsiValue != null ? rsiValue.toFixed(0) : "-"} sub="14-day" className="min-w-full" />
             <MetricChip label="MACD" value={asText(technical?.macd_signal) || "-"} className="min-w-full" />
-            <MetricChip label="50-day SMA" value={fmtMoney(technical?.sma_50)} className="min-w-full" />
+            <MetricChip label="50-day SMA" value={fmtMoney(sma50Value, moneyContext)} className="min-w-full" />
           </div>
         </div>
       ) : null}

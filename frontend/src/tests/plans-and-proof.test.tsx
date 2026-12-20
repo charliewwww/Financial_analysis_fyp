@@ -671,6 +671,140 @@ describe("PlansPage (/plans)", () => {
     expect(hkexRow!).toHaveTextContent("Partial (enterprise setup)");
     expect(hkexRow!).toHaveTextContent("Exact lots + 5% heat cap");
   });
+
+  it("copies a live Markdown executive brief reflecting active currency/cadence and proof metrics with 2s confirmation, and triggers window.print() via Print / PDF", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockResolvedValue(
+      makePerformance({
+        counts: {
+          calls: 32,
+          scored: 32,
+          pending: 0,
+          correct: 24,
+          directional_scored: 22,
+          directional_correct: 17,
+        },
+        directional_hit_rate: 17 / 22,
+        avg_followed_return_pct: 2.4,
+        avg_excess_followed_pct: 1.5,
+      }),
+    );
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      renderWithProviders(<PlansPage />);
+
+      // Wait for live 5d workspace metrics to populate before enabling fake timers
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("proof-live-workspace-5d"),
+        ).toHaveTextContent("Live US+HK 5d: 77.3% (17/22)");
+      });
+
+      const stickyBar = screen.getByTestId("plans-sticky-billing-bar");
+      expect(stickyBar).toHaveClass("print:hidden");
+
+      const copyBtn = within(stickyBar).getByTestId("plans-copy-pitch-btn");
+      const printBtn = within(stickyBar).getByTestId("plans-print-btn");
+      expect(copyBtn).toHaveClass("al-chip-btn");
+      expect(copyBtn).toHaveTextContent("Copy Executive Brief");
+      expect(printBtn).toHaveClass("al-chip-btn");
+      expect(printBtn).toHaveTextContent("Print / PDF");
+
+      const printHeader = screen.getByTestId("plans-print-header");
+      expect(printHeader).toHaveClass("hidden", "print:block");
+      expect(printHeader).toHaveTextContent(
+        "MarketPulse · Product Overview & Plans · HKD (Monthly)",
+      );
+
+      vi.useFakeTimers();
+
+      // Copy in default HKD + Monthly state
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const hkdMonthlyMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(hkdMonthlyMd).toContain("# MarketPulse — Executive Overview & Plans");
+      expect(hkdMonthlyMd).toContain("Currency:** HKD");
+      expect(hkdMonthlyMd).toContain("Billing:** Monthly");
+      expect(hkdMonthlyMd).toContain("Free (HK$0/mo)");
+      expect(hkdMonthlyMd).toContain("HK$198/mo");
+      expect(hkdMonthlyMd).toContain("HK$688/mo");
+      expect(hkdMonthlyMd).toContain("80.0%");
+      expect(hkdMonthlyMd).toContain("98.8%");
+      expect(hkdMonthlyMd).toContain("0 / 32");
+      expect(hkdMonthlyMd).toContain("77.3% directional hit (17/22)");
+      expect(hkdMonthlyMd).toContain("+2.40%");
+      expect(hkdMonthlyMd).toContain("+1.50%");
+      expect(hkdMonthlyMd).toContain("60-Second Commute Brief");
+      expect(hkdMonthlyMd).toContain("HKEX Board-Lot Sizer & 5% Heat Guard");
+      expect(hkdMonthlyMd).toContain("Stage-2 Initiation Dossier");
+      expect(hkdMonthlyMd).toContain("Local Ollama");
+      expect(hkdMonthlyMd).toContain("Honest Methodology Disclosure");
+
+      // Emerald confirmation displays for 2s then resets
+      expect(copyBtn).toHaveTextContent("Copied brief");
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Executive Brief");
+
+      // Toggle Annual (Save 20%) + USD and verify Markdown & print header update dynamically
+      const billingGroup = within(stickyBar).getByRole("group", {
+        name: /billing interval/i,
+      });
+      const currencyGroup = within(stickyBar).getByRole("group", {
+        name: /plan currency/i,
+      });
+      fireEvent.click(
+        within(billingGroup).getByRole("button", { name: "Annual (Save 20%)" }),
+      );
+      fireEvent.click(within(currencyGroup).getByRole("button", { name: "USD" }));
+
+      expect(printHeader).toHaveTextContent(
+        "MarketPulse · Product Overview & Plans · USD (Annual)",
+      );
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(2);
+      const usdAnnualMd = String(writeTextMock.mock.calls[1]?.[0] ?? "");
+      expect(usdAnnualMd).toContain("Currency:** USD");
+      expect(usdAnnualMd).toContain("Billing:** Annual (Save 20%)");
+      expect(usdAnnualMd).toContain("Free ($0/mo)");
+      expect(usdAnnualMd).toContain("$20/mo");
+      expect(usdAnnualMd).toContain("$240/yr");
+      expect(usdAnnualMd).toContain("$70/mo");
+      expect(usdAnnualMd).toContain("$840/yr");
+      expect(usdAnnualMd).not.toContain("HK$198");
+      expect(copyBtn).toHaveTextContent("Copied brief");
+
+      // Print / PDF invokes window.print()
+      fireEvent.click(printBtn);
+      expect(printSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      printSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
 });
 
 describe("HomePage Verified Rationale Strip", () => {

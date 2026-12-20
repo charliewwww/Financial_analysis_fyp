@@ -17,6 +17,7 @@ import {
   Gavel,
   Globe2,
   LineChart,
+  Printer,
   RotateCcw,
   ShieldCheck,
   X,
@@ -292,7 +293,7 @@ function BreakdownTable({
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <h2 className="text-lg">{title}</h2>
         {isInteractive ? (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <div className="al-print-hide flex flex-wrap items-center gap-1.5 text-[11px] print:hidden">
             <span style={{ color: "var(--al-on-surface-muted)" }}>
               Click any row to cross-filter
             </span>
@@ -756,7 +757,7 @@ function ActiveFilterBanner({
       role="region"
       aria-label="Active filters"
       data-testid="active-filters-banner"
-      className="al-glass flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5"
+      className="al-glass al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 print:hidden"
       style={{
         borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
       }}
@@ -849,7 +850,7 @@ function PerTickerAttribution({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="al-print-hide flex flex-wrap items-center gap-2 print:hidden">
           {selectedTicker ? (
             <button
               type="button"
@@ -1021,7 +1022,7 @@ function PerTickerAttribution({
                 <Link
                   href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
                   title={`Open ${row.ticker} on Decision Desk`}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  className="al-print-hide inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
                   style={{
                     borderColor: "var(--al-outline)",
                     backgroundColor: "var(--al-surface-elevated)",
@@ -1271,11 +1272,13 @@ function ZeroLookaheadBenchmarkProof({
   auditExported,
   onExportCsv,
   csvExported,
+  onPrintReport,
 }: {
   onExportAudit: () => void;
   auditExported: boolean;
   onExportCsv: () => void;
   csvExported: boolean;
+  onPrintReport: () => void;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
 
@@ -1283,7 +1286,7 @@ function ZeroLookaheadBenchmarkProof({
     <section
       data-testid="benchmark-proof-card"
       aria-label="Zero-Lookahead Benchmark Proof"
-      className="al-glass relative min-w-0 max-w-full overflow-hidden p-4 sm:p-5"
+      className="al-glass al-print-block relative min-w-0 max-w-full overflow-hidden p-4 sm:p-5"
     >
       <div
         aria-hidden="true"
@@ -1319,7 +1322,7 @@ function ZeroLookaheadBenchmarkProof({
           </h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
           <button
             type="button"
             onClick={() => setDetailsOpen((prev) => !prev)}
@@ -1377,6 +1380,16 @@ function ZeroLookaheadBenchmarkProof({
                 <span>Export CSV</span>
               </>
             )}
+          </button>
+          <button
+            type="button"
+            data-testid="performance-print-btn"
+            onClick={onPrintReport}
+            title="Print or save verified track record audit as PDF"
+            className="al-chip-btn shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          >
+            <Printer className="size-3 shrink-0" aria-hidden="true" />
+            <span>Print / PDF</span>
           </button>
           <Link
             href="/plans"
@@ -1655,6 +1668,25 @@ export default function PerformancePage() {
     }, 2000);
   };
 
+  const handlePrintReport = () => {
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  };
+
+  const snapshotDate = new Date().toISOString().slice(0, 10);
+  const marketDisplayLabel = market === "hk" ? "HKEX" : "US";
+  const benchmarkSymbol = market === "hk" ? "^HSI" : "SPY";
+  const horizonDisplayLabel =
+    horizon === "all" ? "All horizons" : horizonChipLabel(horizon);
+  const analystDisplayLabel = trimmedAgent || "All analysts";
+  const displayedHitRate = pct(data.directional_hit_rate ?? data.hit_rate);
+  const displayedAvgReturn = points(data.avg_followed_return_pct);
+  const displayedBenchmark =
+    data.baselines.benchmark_avg_pct != null
+      ? `${benchmarkSymbol} (${points(data.baselines.benchmark_avg_pct)})`
+      : benchmarkSymbol;
+
   const activeFilterChips: ActiveFilterChip[] = [];
   if (trimmedAgent) {
     activeFilterChips.push({
@@ -1716,7 +1748,103 @@ export default function PerformancePage() {
 
   return (
     <div className="min-w-0 max-w-full space-y-6">
-      <HubSubNav items={PERFORMANCE_SUB_NAV} ariaLabel="Performance navigation" />
+      {/* Print-only Institutional Audit Header (uses <section> so @media print preserves it) */}
+      <section
+        data-testid="performance-print-header"
+        aria-label="Track record audit print header"
+        className="al-print-block hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3.5 print:block"
+      >
+        <div
+          aria-hidden="true"
+          className="mb-2.5 h-[2px] w-full"
+          style={{ backgroundColor: "var(--al-gold)" }}
+        />
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-lg font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            MarketPulse · Verified Track Record Audit
+          </h2>
+          <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+            Snapshot Date: {snapshotDate}
+          </span>
+        </div>
+
+        <div
+          data-testid="performance-print-filters"
+          className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-[var(--al-on-surface-muted)]"
+        >
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">Market:</strong>{" "}
+            {marketDisplayLabel}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">Horizon:</strong>{" "}
+            {horizonDisplayLabel}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">Analyst:</strong>{" "}
+            {analystDisplayLabel}
+          </span>
+          {source !== "all" ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="font-semibold text-[var(--al-on-surface)]">Desk:</strong>{" "}
+                {source === "house" ? "House" : "Analyst"}
+              </span>
+            </>
+          ) : null}
+          {selectedTicker ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="font-semibold text-[var(--al-on-surface)]">Ticker:</strong>{" "}
+                {selectedTicker}
+              </span>
+            </>
+          ) : null}
+          {dateFrom || dateTo ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="font-semibold text-[var(--al-on-surface)]">Window:</strong>{" "}
+                {dateFrom || "Start"} → {dateTo || "Present"}
+              </span>
+            </>
+          ) : null}
+        </div>
+
+        <div
+          data-testid="performance-print-summary"
+          className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-[var(--al-outline)] pt-2 font-mono text-xs tabular-nums text-[var(--al-on-surface)]"
+        >
+          <span>
+            <strong>Hit Rate:</strong> {displayedHitRate}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong>Avg Return:</strong> {displayedAvgReturn}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong>Scored Signals:</strong> {data.counts.scored}
+            {data.counts.pending ? ` (${data.counts.pending} pending)` : ""}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong>Benchmark:</strong> {displayedBenchmark}
+          </span>
+        </div>
+
+        <p className="mt-1.5 text-[10px] leading-4 text-[var(--al-on-surface-muted)]">
+          Zero-lookahead directional audit · Past simulated results do not guarantee future performance.
+        </p>
+      </section>
+
+      <div className="al-print-hide print:hidden">
+        <HubSubNav items={PERFORMANCE_SUB_NAV} ariaLabel="Performance navigation" />
+      </div>
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div className="min-w-0">
           <div className="al-eyebrow">Accountability · Verify Our Accuracy</div>
@@ -1738,7 +1866,7 @@ export default function PerformancePage() {
           type="button"
           onClick={() => resolve.mutate()}
           disabled={resolve.isPending}
-          className="al-gold-gradient shrink-0 self-start rounded-full px-5 py-2 text-sm font-semibold disabled:opacity-60 md:self-auto"
+          className="al-gold-gradient al-print-hide shrink-0 self-start rounded-full px-5 py-2 text-sm font-semibold disabled:opacity-60 md:self-auto print:hidden"
         >
           {resolve.isPending ? "Scoring…" : "Resolve now"}
         </button>
@@ -1758,11 +1886,12 @@ export default function PerformancePage() {
         auditExported={auditExported}
         onExportCsv={handleExportAuditCsv}
         csvExported={csvExported}
+        onPrintReport={handlePrintReport}
       />
 
       <section
         aria-label="Performance filters"
-        className="al-glass flex min-w-0 max-w-full flex-col gap-3 p-3.5"
+        className="al-glass al-print-hide flex min-w-0 max-w-full flex-col gap-3 p-3.5 print:hidden"
       >
         <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-2.5">
           {/* Horizon filter group */}
@@ -2173,7 +2302,7 @@ export default function PerformancePage() {
                         }}
                         aria-label={`Inspect ${call.ticker} call`}
                         title={`Quick inspect ${call.ticker} thesis & citations`}
-                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        className="al-print-hide inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
                         style={{
                           borderColor: "var(--al-outline)",
                           backgroundColor: "var(--al-surface-elevated)",
@@ -2196,7 +2325,7 @@ export default function PerformancePage() {
                         }}
                         aria-label={`Inspect ${call.ticker} house verdict`}
                         title={`Inspect ${call.ticker} Chief Strategist house verdict`}
-                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        className="al-print-hide inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
                         style={{
                           borderColor:
                             "color-mix(in srgb, var(--al-gold) 48%, var(--al-outline))",

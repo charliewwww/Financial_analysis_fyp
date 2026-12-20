@@ -40,7 +40,14 @@ import {
 } from "@/components/WatchlistRiskGuard";
 import { FloatingEvidenceChat } from "@/components/FloatingEvidenceChat";
 import { ListBoard } from "@/components/ListBoard";
-import { resolveBoardTrustBadge } from "@/components/TickerBoard";
+import {
+  PortfolioRiskAllocator,
+  buildPortfolioOrderTicketText,
+  clearPortfolioAllocatorCache,
+  computePortfolioAllocation,
+  type AllocatorWatchlistRow,
+} from "@/components/PortfolioRiskAllocator";
+import { fmtMoney, resolveBoardTrustBadge } from "@/components/TickerBoard";
 import PerformancePage from "@/app/performance/page";
 import type { MarketQuotesResponse, PerformanceReport } from "@/lib/api";
 import type { AgentSummary, SignalCard } from "@/types/api";
@@ -83,6 +90,7 @@ beforeEach(() => {
   window.localStorage.clear();
   window.history.replaceState({}, "", "/list");
   document.body.style.overflow = "";
+  clearPortfolioAllocatorCache();
 });
 
 afterEach(() => {
@@ -2411,5 +2419,480 @@ describe("ListBoard 1-Click Watchlist Packet Export (.md) & Partial-Evidence Lab
       usableCount: 0,
       thinCount: 0,
     });
+  });
+});
+
+describe("Track 33B — TickerBoard HKEX currency formatting & PortfolioRiskAllocator", () => {
+  it("formats HKD and .HK tickers with HK$ prefix while keeping $ for USD tickers in fmtMoney", () => {
+    expect(fmtMoney(388.4, "HKD")).toBe("HK$388.40");
+    expect(fmtMoney(388.4, "0700.HK")).toBe("HK$388.40");
+    expect(fmtMoney(341, "0700.HK")).toBe("HK$341.00");
+    expect(fmtMoney(388.4, "HK$")).toBe("HK$388.40");
+    expect(fmtMoney(196.4, "USD")).toBe("$196.40");
+    expect(fmtMoney(196.4, "NVDA")).toBe("$196.40");
+    expect(fmtMoney(196.4)).toBe("$196.40");
+    expect(fmtMoney(null, "0700.HK")).toBe("-");
+    expect(fmtMoney(undefined, "NVDA")).toBe("-");
+  });
+
+  it("computes US multi-stock allocation within 5% heat cap and auto-scales when 6 setups × 1% exceed 5%", () => {
+    // 2 setups (NVDA + MSFT) at 1% risk each on $25,000 -> 2.0% heat (no scaling)
+    const twoStock = computePortfolioAllocation({
+      market: "us",
+      accountSize: 25_000,
+      riskPerTradePct: 1,
+      candidates: [
+        {
+          ticker: "NVDA",
+          name: "NVIDIA",
+          signal: "BULLISH",
+          spot: 200,
+          stop: 190,
+          stopBasis: "Support",
+        },
+        {
+          ticker: "MSFT",
+          name: "Microsoft",
+          signal: "BULLISH",
+          spot: 450,
+          stop: 425,
+          stopBasis: "50d SMA",
+        },
+      ],
+    });
+
+    expect(twoStock.wasHeatScaled).toBe(false);
+    expect(twoStock.effectiveRiskPerTradePct).toBe(1);
+    expect(twoStock.sizedCount).toBe(2);
+    expect(twoStock.rows[0].shares).toBe(25);
+    expect(twoStock.rows[0].notional).toBe(5_000);
+    expect(twoStock.rows[0].maxRisk).toBe(250);
+    expect(twoStock.rows[1].shares).toBe(10);
+    expect(twoStock.rows[1].notional).toBe(4_500);
+    expect(twoStock.rows[1].maxRisk).toBe(250);
+    expect(twoStock.totalDeployed).toBe(9_500);
+    expect(twoStock.combinedRiskDollars).toBe(500);
+    expect(twoStock.combinedHeatPct).toBe(2);
+
+    // 6 directional setups × 1% = 6% > 5% Sleep-Well ceiling -> auto-scales strictly under 5.0%
+    // (on $100,000 cash so risk-budget scaling governs without hitting cash cap)
+    const sixSetups = computePortfolioAllocation({
+      market: "us",
+      accountSize: 100_000,
+      riskPerTradePct: 1,
+      candidates: [
+        { ticker: "NVDA", signal: "BULLISH", spot: 200, stop: 185, stopBasis: "Support" },
+        { ticker: "MSFT", signal: "BULLISH", spot: 450, stop: 415, stopBasis: "Support" },
+        { ticker: "AAPL", signal: "BULLISH", spot: 220, stop: 200, stopBasis: "Support" },
+        { ticker: "AMZN", signal: "BULLISH", spot: 210, stop: 192, stopBasis: "Support" },
+        { ticker: "META", signal: "BULLISH", spot: 600, stop: 550, stopBasis: "Support" },
+        { ticker: "LLY", signal: "BEARISH", spot: 780, stop: 830, stopBasis: "Resistance" },
+      ],
+    });
+
+    expect(sixSetups.wasHeatScaled).toBe(true);
+    expect(sixSetups.rawCombinedHeatPct).toBe(6);
+    expect(sixSetups.effectiveRiskPerTradePct).toBeCloseTo(0.83, 2);
+    expect(sixSetups.sizedCount).toBe(6);
+    expect(sixSetups.combinedHeatPct).toBeLessThanOrEqual(5);
+    expect(sixSetups.combinedRiskDollars).toBeLessThanOrEqual(5_000);
+    expect(sixSetups.totalDeployed).toBeLessThanOrEqual(100_000);
+    // Bearish row uses Short / Hedge geometry (stop > spot): floor(833.33 / 50) = 16
+    const llyRow = sixSetups.rows.find((r) => r.ticker === "LLY");
+    expect(llyRow?.side).toBe("SHORT");
+    expect(llyRow?.riskPerShare).toBe(50);
+    expect(llyRow?.shares).toBe(16);
+    expect(llyRow?.isCapitalCapped).toBe(false);
+
+    // Tight stops on $50,000 cash: water-filling cash cap prevents exceeding 100% cash
+    const cashCapped = computePortfolioAllocation({
+      market: "us",
+      accountSize: 50_000,
+      riskPerTradePct: 1,
+      candidates: [
+        { ticker: "NVDA", signal: "BULLISH", spot: 200, stop: 190, stopBasis: "Support" },
+        { ticker: "MSFT", signal: "BULLISH", spot: 450, stop: 430, stopBasis: "Support" },
+        { ticker: "AAPL", signal: "BULLISH", spot: 220, stop: 210, stopBasis: "Support" },
+        { ticker: "AMZN", signal: "BULLISH", spot: 210, stop: 200, stopBasis: "Support" },
+        { ticker: "META", signal: "BULLISH", spot: 600, stop: 575, stopBasis: "Support" },
+        { ticker: "LLY", signal: "BEARISH", spot: 780, stop: 805, stopBasis: "Resistance" },
+      ],
+    });
+
+    expect(cashCapped.wasHeatScaled).toBe(true);
+    expect(cashCapped.totalDeployed).toBeLessThanOrEqual(50_000);
+    expect(cashCapped.combinedHeatPct).toBeLessThanOrEqual(5);
+    const cappedLly = cashCapped.rows.find((r) => r.ticker === "LLY");
+    expect(cappedLly?.isCapitalCapped).toBe(true);
+    expect(cappedLly?.shares).toBe(10);
+  });
+
+  it("floors HKEX positions to authentic board lots (0700.HK 100, 9988.HK 100, 1299.HK 200) and flags Below 1 lot when budget < 1 lot risk", () => {
+    const hkSized = computePortfolioAllocation({
+      market: "hk",
+      accountSize: 250_000,
+      riskPerTradePct: 1, // HK$2,500 budget per trade
+      candidates: [
+        {
+          ticker: "0700.HK",
+          name: "Tencent 騰訊",
+          signal: "BULLISH",
+          spot: 388.4,
+          stop: 368.4, // risk/sh = 20 -> 1 lot (100 sh) risks HK$2,000 -> 1 lot
+          stopBasis: "Support",
+        },
+        {
+          ticker: "9988.HK",
+          name: "Alibaba 阿里巴巴",
+          signal: "BULLISH",
+          spot: 112,
+          stop: 104, // risk/sh = 8 -> raw 312 sh -> 3 lots (300 sh), risks HK$2,400
+          stopBasis: "50d SMA",
+        },
+        {
+          ticker: "1299.HK",
+          name: "AIA 友邦",
+          signal: "BULLISH",
+          spot: 64,
+          stop: 56, // lot=200, risk/sh = 8 -> raw 312 sh -> 1 lot (200 sh), risks HK$1,600
+          stopBasis: "Support",
+        },
+      ],
+    });
+
+    expect(hkSized.currencyPrefix).toBe("HK$");
+    expect(hkSized.wasHeatScaled).toBe(false);
+    expect(hkSized.sizedCount).toBe(3);
+
+    const tencent = hkSized.rows.find((r) => r.ticker === "0700.HK")!;
+    expect(tencent.boardLotSize).toBe(100);
+    expect(tencent.lots).toBe(1);
+    expect(tencent.shares).toBe(100);
+    expect(tencent.notional).toBe(38_840);
+    expect(tencent.maxRisk).toBe(2_000);
+
+    const alibaba = hkSized.rows.find((r) => r.ticker === "9988.HK")!;
+    expect(alibaba.boardLotSize).toBe(100);
+    expect(alibaba.lots).toBe(3);
+    expect(alibaba.shares).toBe(300);
+    expect(alibaba.notional).toBe(33_600);
+    expect(alibaba.maxRisk).toBe(2_400);
+
+    const aia = hkSized.rows.find((r) => r.ticker === "1299.HK")!;
+    expect(aia.boardLotSize).toBe(200);
+    expect(aia.lots).toBe(1);
+    expect(aia.shares).toBe(200);
+    expect(aia.notional).toBe(12_800);
+    expect(aia.maxRisk).toBe(1_600);
+
+    // Order ticket includes authentic lot counts and disclaimer
+    const ticket = buildPortfolioOrderTicketText(hkSized, new Date("2026-06-12T00:00:00Z"));
+    expect(ticket).toContain("HKEX (2026-06-12)");
+    expect(ticket).toContain("100 sh (1 lot)");
+    expect(ticket).toContain("300 sh (3 lots)");
+    expect(ticket).toContain("200 sh (1 lot)");
+    expect(ticket).toContain("not financial advice");
+
+    // Below 1 lot warning when 1-lot risk (100 * 30 = HK$3,000) exceeds HK$1,000 budget (1% of HK$100k)
+    const smallHk = computePortfolioAllocation({
+      market: "hk",
+      accountSize: 100_000,
+      riskPerTradePct: 1,
+      candidates: [
+        {
+          ticker: "0700.HK",
+          name: "Tencent 騰訊",
+          signal: "BULLISH",
+          spot: 388.4,
+          stop: 358.4,
+          stopBasis: "Support",
+        },
+        {
+          ticker: "0005.HK",
+          name: "HSBC 滙豐",
+          signal: "BULLISH",
+          spot: 72,
+          stop: null, // missing stop -> never invented!
+        },
+      ],
+    });
+
+    expect(smallHk.belowOneLotCount).toBe(1);
+    expect(smallHk.missingLevelsCount).toBe(1);
+    expect(smallHk.sizedCount).toBe(0);
+    expect(smallHk.rows[0].status).toBe("below_one_lot");
+    expect(smallHk.rows[0].lots).toBe(0);
+    expect(smallHk.rows[0].shares).toBe(0);
+    expect(smallHk.rows[0].oneLotCost).toBe(38_840);
+    expect(smallHk.rows[0].oneLotRisk).toBe(3_000);
+    expect(smallHk.rows[1].status).toBe("missing_levels");
+    expect(smallHk.rows[1].stop).toBeNull();
+  });
+
+  it("renders HKEX Below 1 lot & Run desk for stop cues cleanly in PortfolioRiskAllocator", () => {
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 25_000, accountHkd: 100_000, riskPct: 1 }),
+    );
+    const hkRows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "0700.HK",
+        name: "Tencent 騰訊",
+        signal: "BULLISH",
+        conviction: 4,
+        confidencePct: 88,
+        leadCardId: 700,
+        cards: [
+          {
+            id: 700,
+            ticker: "0700.HK",
+            run_id: "r-700",
+            agent_id: 1,
+            signal: "BULLISH",
+            conviction: 4,
+            one_line: "Gaming momentum.",
+            key_catalyst: "New launches",
+            key_risk: "Support at HK$358.40",
+            confidence: 0.88,
+            signal_type: "momentum",
+            conviction_stated: true,
+            validation_score: "PASSED",
+            supply_chain_impact: [],
+            sources: [],
+            numerical_claims: [],
+            sector_context: null,
+            price_snapshot: [{ ticker: "0700.HK", price: 388.4, currency: "HKD" }],
+            technical_snapshot: [{ ticker: "0700.HK", support_level: 358.4 }],
+            created_at: "2026-06-12T08:00:00Z",
+            status: "active",
+          },
+        ],
+      },
+      {
+        ticker: "0005.HK",
+        name: "HSBC 滙豐",
+        signal: "BULLISH",
+        conviction: 3,
+        confidencePct: 76,
+        leadCardId: null,
+        cards: [],
+        quotePrice: 72,
+      },
+    ];
+
+    render(<PortfolioRiskAllocator rows={hkRows} market="hk" />);
+
+    const desktop = screen.getByTestId("allocator-desktop-table");
+    expect(within(desktop).getByTestId("allocator-row-0700.HK")).toHaveTextContent(
+      "Below 1 lot (min HK$38,840)",
+    );
+    expect(within(desktop).getByTestId("allocator-row-0005.HK")).toHaveTextContent(
+      "Run desk for stop",
+    );
+  });
+
+  it("integrates with ListBoard: lazily hydrates lead cards on open, displays sized setups & combined heat, copies ticket, and closes cleanly", async () => {
+    const api = await import("@/lib/api");
+
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 3,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 200,
+          change_1d_pct: 2.2,
+          change_1w_pct: 4.5,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 450,
+          change_1d_pct: 1.1,
+          change_1w_pct: 2.0,
+          volume: 21_000_000,
+          error: null,
+        },
+        {
+          ticker: "AAPL",
+          sectors: ["Consumer Tech"],
+          price: 220,
+          change_1d_pct: 0.2,
+          change_1w_pct: 0.4,
+          volume: 30_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    const makeCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 101,
+      ticker: "NVDA",
+      run_id: "run-101",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      one_line: "Demand check.",
+      key_catalyst: "Orders",
+      key_risk: "Macro slowdown",
+      confidence: 0.88,
+      signal_type: "supply_chain",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-06-12T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    // List endpoint returns lightweight summary cards WITHOUT price_snapshot / technical_snapshot
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({ id: 101, ticker: "NVDA", signal: "BULLISH", confidence: 0.91 }),
+        makeCard({ id: 102, ticker: "MSFT", signal: "BULLISH", confidence: 0.85 }),
+        makeCard({ id: 103, ticker: "AAPL", signal: "NEUTRAL", confidence: 0.78 }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 100,
+    });
+
+    vi.mocked(api.fetchSignalCard).mockImplementation(async (cardId: number) => {
+      if (cardId === 101) {
+        return makeCard({
+          id: 101,
+          ticker: "NVDA",
+          signal: "BULLISH",
+          price_snapshot: [{ ticker: "NVDA", price: 200, currency: "USD" }],
+          technical_snapshot: [{ ticker: "NVDA", support_level: 190, sma_50: 185 }],
+        });
+      }
+      if (cardId === 102) {
+        return makeCard({
+          id: 102,
+          ticker: "MSFT",
+          signal: "BULLISH",
+          price_snapshot: [{ ticker: "MSFT", price: 450, currency: "USD" }],
+          technical_snapshot: [{ ticker: "MSFT", support_level: 425 }],
+        });
+      }
+      return makeCard({
+        id: 103,
+        ticker: "AAPL",
+        signal: "NEUTRAL",
+        price_snapshot: [{ ticker: "AAPL", price: 220, currency: "USD" }],
+        technical_snapshot: [{ ticker: "AAPL", support_level: 205 }],
+      });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const openBtn = await screen.findByTestId("list-open-allocator-btn");
+    await waitFor(() => expect(openBtn).not.toBeDisabled());
+    expect(openBtn.className).toContain("al-chip-btn");
+    expect(openBtn).toHaveTextContent("Size Top Setups");
+
+    // Lazy hydration guard: panel is closed initially and fetchSignalCard has NOT been called
+    expect(screen.queryByTestId("portfolio-risk-allocator")).not.toBeInTheDocument();
+    expect(api.fetchSignalCard).not.toHaveBeenCalled();
+
+    // Open PortfolioRiskAllocator -> lazily fetches lead cards for directional setups (101, 102)
+    fireEvent.click(openBtn);
+    const allocator = await screen.findByTestId("portfolio-risk-allocator");
+    expect(allocator).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(api.fetchSignalCard).toHaveBeenCalledWith(101);
+      expect(api.fetchSignalCard).toHaveBeenCalledWith(102);
+    });
+
+    const desktopTable = within(allocator).getByTestId("allocator-desktop-table");
+    await waitFor(() => {
+      expect(within(desktopTable).getByTestId("allocator-row-NVDA")).toHaveTextContent(
+        "25 sh",
+      );
+      expect(within(desktopTable).getByTestId("allocator-row-MSFT")).toHaveTextContent(
+        "10 sh",
+      );
+    });
+
+    // Ticker links directly to #trade-discipline-planner
+    const nvdaLink = within(
+      within(desktopTable).getByTestId("allocator-row-NVDA"),
+    ).getByRole("link");
+    expect(nvdaLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA#trade-discipline-planner",
+    );
+
+    // Combined Heat KPI displays 2.00% / 5.0% cap and -$500
+    const heatKpi = within(allocator).getByTestId("allocator-kpi-heat");
+    expect(heatKpi).toHaveTextContent("2.00%");
+    expect(heatKpi).toHaveTextContent("/ 5.0% cap");
+    expect(heatKpi).toHaveTextContent("-$500");
+
+    // Copy Order Ticket copies text and flips to ✓ Copied ticket
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    try {
+      const copyBtn = within(allocator).getByTestId("allocator-copy-ticket-btn");
+      expect(copyBtn).toHaveTextContent("Copy Order Ticket");
+      fireEvent.click(copyBtn);
+
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledTimes(1);
+        expect(copyBtn).toHaveTextContent("✓ Copied ticket");
+      });
+
+      const copiedText = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(copiedText).toContain("MARKETPULSE PORTFOLIO ORDER TICKET — US");
+      expect(copiedText).toContain("| NVDA | LONG | $200.00 | $190.00 (Support) | 25 sh |");
+      expect(copiedText).toContain("| MSFT | LONG | $450.00 | $425.00 (Support) | 10 sh |");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+
+    // Close cleanly via close button
+    fireEvent.click(within(allocator).getByTestId("allocator-close-btn"));
+    expect(screen.queryByTestId("portfolio-risk-allocator")).not.toBeInTheDocument();
   });
 });

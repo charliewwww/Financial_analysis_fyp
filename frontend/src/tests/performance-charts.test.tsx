@@ -1,5 +1,13 @@
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -10,10 +18,27 @@ import {
   formatPaperEquityValue,
   OutcomeStreakRibbon,
 } from "@/components/PerformanceCharts";
-import type { PerformanceCall } from "@/lib/api";
+import { MarketProvider } from "@/lib/market-context";
+import type { PerformanceCall, PerformanceReport } from "@/lib/api";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn() }),
+  usePathname: () => "/performance",
+}));
+
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    fetchPerformance: vi.fn(),
+    resolveOutcomes: vi.fn(),
+  };
+});
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
+  vi.clearAllMocks();
 });
 
 // ── formatChartDate ──────────────────────────────────────────────────────────
@@ -510,6 +535,163 @@ describe("OutcomeStreakRibbon", () => {
       expect(errorSpy).not.toHaveBeenCalled();
     } finally {
       errorSpy.mockRestore();
+    }
+  });
+});
+
+// ── 5. PerformancePage Printable Audit Report ────────────────────────────────
+
+function makePerformanceReport(
+  overrides: Partial<PerformanceReport> = {},
+): PerformanceReport {
+  return {
+    horizon_trading_days: 5,
+    meaningful_min: 30,
+    meaningful: false,
+    counts: {
+      calls: 24,
+      scored: 20,
+      pending: 4,
+      correct: 16,
+      directional_scored: 18,
+      directional_correct: 15,
+    },
+    hit_rate: 0.8,
+    directional_hit_rate: 15 / 18,
+    directional_p_value: 0.004,
+    wilson_low: 0.61,
+    wilson_high: 0.94,
+    p_value_vs_coin: 0.004,
+    significant: true,
+    avg_followed_return_pct: 3.25,
+    median_followed_return_pct: 2.4,
+    avg_excess_followed_pct: 1.9,
+    baselines: {
+      coin_flip: 0.5,
+      always_up: 0.54,
+      momentum: 0.51,
+      benchmark_avg_pct: 1.35,
+    },
+    brier_score: 0.17,
+    information_coefficient: 0.24,
+    calibration: [],
+    by_agent: [],
+    by_source: [],
+    by_market: [],
+    equity_curve: [
+      { date: null, equity: 1.0 },
+      { date: "2026-12-11", equity: 1.064 },
+    ],
+    max_drawdown_pct: -1.4,
+    sharpe: 1.65,
+    turnover: 18,
+    cost_per_correct_usd: null,
+    estimated_cost_usd: null,
+    alerts: [],
+    latest: {},
+    calls: [makeCall()],
+    ...overrides,
+  };
+}
+
+describe("PerformancePage Printable Track Record Audit", () => {
+  it("renders Print / PDF beside Export CSV, triggers window.print(), and shows active market/horizon context in the print audit header", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+    try {
+      const { default: PerformancePage } = await import(
+        "@/app/performance/page"
+      );
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      const { unmount } = render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <PerformancePage />
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+
+      // Print / PDF button renders immediately beside Export CSV
+      const csvBtn = await screen.findByTestId("performance-export-csv-btn");
+      const printBtn = screen.getByTestId("performance-print-btn");
+      expect(printBtn).toHaveClass("al-chip-btn");
+      expect(printBtn).toHaveTextContent("Print / PDF");
+      expect(csvBtn.nextElementSibling).toBe(printBtn);
+
+      // Clicking Print / PDF calls window.print()
+      fireEvent.click(printBtn);
+      expect(printSpy).toHaveBeenCalledTimes(1);
+
+      // Print audit header is hidden on screen and shown in print with active filters & metrics
+      const printHeader = screen.getByTestId("performance-print-header");
+      expect(printHeader).toHaveClass("hidden", "print:block");
+      expect(printHeader).toHaveTextContent(
+        "MarketPulse · Verified Track Record Audit",
+      );
+      expect(printHeader).toHaveTextContent("Market: US");
+      expect(printHeader).toHaveTextContent("Horizon: All horizons");
+      expect(printHeader).toHaveTextContent("Analyst: All analysts");
+      expect(printHeader).toHaveTextContent(/Snapshot Date:\s*\d{4}-\d{2}-\d{2}/);
+      expect(printHeader).toHaveTextContent("Hit Rate: 83.3%");
+      expect(printHeader).toHaveTextContent("Avg Return: +3.25%");
+      expect(printHeader).toHaveTextContent("Scored Signals: 20 (4 pending)");
+      expect(printHeader).toHaveTextContent("Benchmark: SPY (+1.35%)");
+      expect(printHeader).toHaveTextContent(
+        "Zero-lookahead directional audit · Past simulated results do not guarantee future performance.",
+      );
+
+      // Interactive filter toolbar is cleanly hidden in print
+      const filterRegion = screen.getByRole("region", {
+        name: "Performance filters",
+      });
+      expect(filterRegion).toHaveClass("print:hidden");
+
+      // Changing horizon & analyst updates the print header context live
+      fireEvent.click(
+        within(filterRegion).getByRole("button", { name: "Short · 5d" }),
+      );
+      fireEvent.change(
+        within(filterRegion).getByRole("textbox", {
+          name: "Filter by analyst name",
+        }),
+        { target: { value: "Supply Chain Analyst" } },
+      );
+
+      await waitFor(() => {
+        expect(printHeader).toHaveTextContent("Horizon: Short · 5d");
+        expect(printHeader).toHaveTextContent("Analyst: Supply Chain Analyst");
+      });
+
+      unmount();
+
+      // Re-mount in HKEX market mode and verify HKEX + ^HSI print context
+      window.localStorage.setItem("marketpulse-market", "hk");
+      const hkQc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={hkQc}>
+          <MarketProvider>
+            <PerformancePage />
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+
+      const hkPrintHeader = await screen.findByTestId(
+        "performance-print-header",
+      );
+      await waitFor(() => {
+        expect(hkPrintHeader).toHaveTextContent("Market: HKEX");
+        expect(hkPrintHeader).toHaveTextContent("Benchmark: ^HSI (+1.35%)");
+      });
+    } finally {
+      printSpy.mockRestore();
     }
   });
 });
