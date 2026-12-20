@@ -110,16 +110,21 @@ _INVALIDATION_PRICE_RE = re.compile(
 # ── Small value & formatting helpers ──────────────────────────────
 
 def _normalize_prose_punctuation(text: str) -> str:
-    """Collapse accidental double/runaway periods ('..', '....', '….') cleanly."""
+    """Collapse accidental double/runaway periods ('..', '....', '….', '!.') cleanly."""
     if not text:
         return ""
-    cleaned = re.sub(r"\.+…", "…", text)
-    cleaned = re.sub(r"…\.+", "…", cleaned)
-    cleaned = re.sub(r"…{2,}", "…", cleaned)
-    cleaned = re.sub(r"\.{3,}", "…", cleaned)
-    cleaned = re.sub(r"\.{2}", ".", cleaned)
-    cleaned = re.sub(r"(?:\.\s+)+\.", ".", cleaned)
-    cleaned = re.sub(r"…\s+\.", "…", cleaned)
+    cleaned = text
+    for _ in range(3):
+        prev = cleaned
+        cleaned = re.sub(r"\.{3,}", "…", cleaned)
+        cleaned = re.sub(r"\.+\s*…", "…", cleaned)
+        cleaned = re.sub(r"…\s*\.+", "…", cleaned)
+        cleaned = re.sub(r"…{2,}", "…", cleaned)
+        cleaned = re.sub(r"\.{2,}", ".", cleaned)
+        cleaned = re.sub(r"(?:\.\s+)+\.", ".", cleaned)
+        cleaned = re.sub(r"([!?])\s*\.+", r"\1", cleaned)
+        if cleaned == prev:
+            break
     return cleaned
 
 
@@ -179,7 +184,7 @@ def _strip_end_punct(value: Any) -> str:
 
 def _ensure_sentence(value: Any) -> str:
     """Normalize punctuation and guarantee clean single terminal punctuation."""
-    cleaned = _clean_text(value)
+    cleaned = _normalize_prose_punctuation(_clean_text(value))
     if not cleaned:
         return ""
     if cleaned[-1] in ".!?…":
@@ -194,8 +199,8 @@ def _concise(value: Any, max_words: int = 22) -> str:
         return ""
     words = cleaned.split()
     if len(words) <= max_words:
-        return cleaned
-    return " ".join(words[:max_words]).rstrip(".,;:- …") + "…"
+        return _normalize_prose_punctuation(cleaned)
+    return _normalize_prose_punctuation(" ".join(words[:max_words]).rstrip(".,;:- …") + "…")
 
 
 def _signal_tone(signal: str) -> Literal["neutral", "bull", "bear"]:
@@ -946,12 +951,16 @@ def _build_scenarios(
             probability_pct=probs[0],
             target_price=bull_target,
             expected_return_pct=_ret(bull_target),
-            trigger=_ensure_sentence(
-                f"Sustained breakout above resistance ({res_str}) driven by upward earnings revisions: "
-                f"{bull_catalyst or 'accelerating core segment execution'}"
+            trigger=_normalize_prose_punctuation(
+                _ensure_sentence(
+                    f"Sustained breakout above resistance ({res_str}) driven by upward earnings revisions: "
+                    f"{bull_catalyst or 'accelerating core segment execution'}"
+                )
             ),
-            invalidation=_ensure_sentence(
-                f"Failed breakout back below {_fmt_price(sma_50 or spot, prefix)} or stalling order visibility"
+            invalidation=_normalize_prose_punctuation(
+                _ensure_sentence(
+                    f"Failed breakout back below {_fmt_price(sma_50 or spot, prefix)} or stalling order visibility"
+                )
             ),
         ),
         DossierScenario(
@@ -959,12 +968,16 @@ def _build_scenarios(
             probability_pct=probs[1],
             target_price=base_target,
             expected_return_pct=_ret(base_target),
-            trigger=_ensure_sentence(
-                f"In-line quarterly delivery within current multiple regime: "
-                f"{base_driver or 'balanced margin execution and steady institutional sponsorship'}"
+            trigger=_normalize_prose_punctuation(
+                _ensure_sentence(
+                    f"In-line quarterly delivery within current multiple regime: "
+                    f"{base_driver or 'balanced margin execution and steady institutional sponsorship'}"
+                )
             ),
-            invalidation=_ensure_sentence(
-                f"Decisive weekly break below {sup_str} or gross-margin guidance miss"
+            invalidation=_normalize_prose_punctuation(
+                _ensure_sentence(
+                    f"Decisive weekly break below {sup_str} or gross-margin guidance miss"
+                )
             ),
         ),
         DossierScenario(
@@ -972,12 +985,16 @@ def _build_scenarios(
             probability_pct=probs[2],
             target_price=bear_target,
             expected_return_pct=_ret(bear_target),
-            trigger=_ensure_sentence(
-                f"Breakdown beneath support ({sup_str}) as downside risks materialize: "
-                f"{bear_trigger or 'multiple compression and macro headwinds'}"
+            trigger=_normalize_prose_punctuation(
+                _ensure_sentence(
+                    f"Breakdown beneath support ({sup_str}) as downside risks materialize: "
+                    f"{bear_trigger or 'multiple compression and macro headwinds'}"
+                )
             ),
-            invalidation=_ensure_sentence(
-                bear_invalidation or f"High-volume reclaim above resistance ({res_str})"
+            invalidation=_normalize_prose_punctuation(
+                _ensure_sentence(
+                    bear_invalidation or f"High-volume reclaim above resistance ({res_str})"
+                )
             ),
         ),
     ]
@@ -1286,12 +1303,12 @@ def _sanitize_section(section: DossierSection) -> DossierSection:
         )
         for c in section.columns
     ]
-    clean_takeaway = clean(section.key_takeaway)
+    clean_takeaway = norm(clean(section.key_takeaway))
     clean_markdown = norm(_SOURCE_TAG_RE.sub("", section.markdown)).strip()
     return DossierSection(
         id=section.id,
-        title=clean(section.title),
-        summary=clean(section.summary),
+        title=norm(clean(section.title)),
+        summary=norm(clean(section.summary)),
         markdown=clean_markdown,
         word_count=_word_count(clean_markdown),
         key_takeaway=clean_takeaway,
@@ -1450,18 +1467,26 @@ def _build_deterministic_sections(
     clean_reason = _strip_end_punct(verdict.deciding_reason) if verdict and verdict.deciding_reason else ""
     house_action = verdict.action if verdict else consensus_signal
     house_clause = (
-        f" House Verdict stands at {verdict.action} ({verdict.conviction}/5, {verdict.agreement}): {clean_reason}."
+        " "
+        + _ensure_sentence(
+            f"House Verdict stands at {verdict.action} ({verdict.conviction}/5, {verdict.agreement}): {clean_reason}"
+        )
         if verdict and clean_reason
         else ""
     )
     ev_clause = (
-        f" Probability-weighted EV maps to {_fmt_price(prob_weighted_target, prefix)} ({_fmt_pct(prob_weighted_ret)} vs spot {_fmt_price(spot, prefix)})."
+        " "
+        + _ensure_sentence(
+            f"Probability-weighted EV maps to {_fmt_price(prob_weighted_target, prefix)} ({_fmt_pct(prob_weighted_ret)} vs spot {_fmt_price(spot, prefix)})"
+        )
         if prob_weighted_target is not None and spot is not None
         else ""
     )
-    executive_summary = _clean_text(
-        f"{company} ({ticker}) holds a {consensus_signal} consensus ({vote_split}; {avg_conviction:.1f}/5 conviction; {evidence_score_pct}% audited evidence across {verified_count}/{len(audit_claims)} verified claims)."
-        f"{house_clause}{ev_clause}"
+    executive_summary = _normalize_prose_punctuation(
+        _ensure_sentence(
+            f"{company} ({ticker}) holds a {consensus_signal} consensus ({vote_split}; {avg_conviction:.1f}/5 conviction; {evidence_score_pct}% audited evidence across {verified_count}/{len(audit_claims)} verified claims)."
+            f"{house_clause}{ev_clause}"
+        )
     )
 
     # Shared desk attributes
@@ -2766,7 +2791,9 @@ async def generate_ticker_dossier(
         )
         if enriched is not None:
             executive_summary, model_used = enriched
-            executive_summary = _clean_text(executive_summary)
+            executive_summary = _normalize_prose_punctuation(_clean_text(executive_summary))
+
+    executive_summary = _normalize_prose_punctuation(executive_summary)
 
     now = datetime.now(timezone.utc)
     generated_at_iso = now.isoformat().replace("+00:00", "Z")

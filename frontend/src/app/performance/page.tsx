@@ -1961,8 +1961,10 @@ export default function PerformancePage() {
             </p>
           </div>
           <EquityCurveChart
+            key={market}
             points={data.equity_curve}
             maxDrawdownPct={data.max_drawdown_pct}
+            market={market}
           />
         </section>
       </div>

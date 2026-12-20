@@ -1133,3 +1133,83 @@ async def test_dossier_sanitizes_noisy_live_llm_markdown_across_scenarios_and_te
             assert "$190.00" in dossier["full_markdown"]
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_dossier_eliminates_trailing_four_dots_in_executive_bottom_line(
+    db: AsyncConnection,
+) -> None:
+    """
+    Cycle 30A regression test:
+      Feeding 'beyond the current range....' (plus '..' and '….') through
+      verdict.deciding_reason, specialist cards, and punctuation helpers must NEVER
+      produce '....', '..', '….', '!. ', or '?.' in executive_summary, key_takeaway,
+      summary, bullets, scenarios, or full_markdown.
+    """
+    from app.main import app
+    from app.services.dossier_service import (
+        _concise,
+        _ensure_sentence,
+        _normalize_prose_punctuation,
+    )
+
+    assert _normalize_prose_punctuation("beyond the current range....") == "beyond the current range…"
+    assert _normalize_prose_punctuation("beyond the current range…. next..") == "beyond the current range… next."
+    assert _normalize_prose_punctuation("beyond the current range. ...") == "beyond the current range…"
+    assert _normalize_prose_punctuation("confirmed breakout!.") == "confirmed breakout!"
+    assert _ensure_sentence("beyond the current range....") == "beyond the current range…"
+    assert _ensure_sentence("Is upside beyond the current range?") == "Is upside beyond the current range?"
+    assert _concise("Momentum extends beyond the current range....", 12) == "Momentum extends beyond the current range…"
+
+    await _seed_nvda_stage1_board(db)
+    # Seed a newer House Verdict whose deciding_reason ends with 'beyond the current range....'
+    await verdict_repo.create(
+        db,
+        {
+            "ticker": "NVDA",
+            "user_email": TEST_USER,
+            "action": "BUY",
+            "conviction": 4,
+            "deciding_reason": "Blackwell ramp and CoWoS demand push upside beyond the current range....",
+            "summary": "Constructive thesis extending beyond the current range....",
+            "agreement": "mixed",
+            "dissent": "Risk desk flags export rules beyond the current range….",
+            "risk_assessment": "Invalidated on weekly close below $190.00..",
+            "analyst_count": 4,
+            "analyst_snapshot": [],
+            "price_at_verdict": 196.40,
+            "horizon_days": 5,
+        },
+    )
+
+    try:
+        async with _make_app_client(db) as client:
+            resp = await client.post("/api/v1/signals/dossier/NVDA")
+            assert resp.status_code == 200
+            dossier = resp.json()
+
+            def _assert_spotless_punct(text: str, ctx: str) -> None:
+                assert "...." not in text, f"Found '....' in {ctx}: {text}"
+                assert ".." not in text, f"Found '..' in {ctx}: {text}"
+                assert "…." not in text, f"Found '….' in {ctx}: {text}"
+                assert "!." not in text, f"Found '!.' in {ctx}: {text}"
+                assert "?." not in text, f"Found '?.' in {ctx}: {text}"
+
+            exec_summary = dossier["executive_summary"]
+            assert "beyond the current range…" in exec_summary
+            _assert_spotless_punct(exec_summary, "executive_summary")
+            _assert_spotless_punct(dossier["full_markdown"], "full_markdown")
+
+            for sc in dossier["scenarios"]:
+                _assert_spotless_punct(sc["trigger"], f"scenario.{sc['case']}.trigger")
+                _assert_spotless_punct(sc["invalidation"], f"scenario.{sc['case']}.invalidation")
+
+            for sec in dossier["sections"]:
+                _assert_spotless_punct(sec["summary"], f"{sec['id']}.summary")
+                _assert_spotless_punct(sec["key_takeaway"], f"{sec['id']}.key_takeaway")
+                _assert_spotless_punct(sec["markdown"], f"{sec['id']}.markdown")
+                for b in sec["bullets"]:
+                    _assert_spotless_punct(b["lead"], f"{sec['id']}.bullet.lead")
+                    _assert_spotless_punct(b["detail"], f"{sec['id']}.bullet.detail")
+    finally:
+        app.dependency_overrides.clear()

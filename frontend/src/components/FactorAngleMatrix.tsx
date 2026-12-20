@@ -42,6 +42,7 @@ export type FactorTensionMode = "split" | "aligned" | "caution";
 export interface FactorTensionSummary {
   mode: FactorTensionMode;
   badge: string;
+  comparison: string;
   headline: string;
   strongest: FactorAngleRow;
   weakest: FactorAngleRow;
@@ -682,7 +683,7 @@ const SHORT_ANGLE_LABEL: Record<FactorAngleId, string> = {
   "valuation-margin": "Valuation",
   "risk-invalidation": "Risk",
   "filing-citations": "Filings",
-  "evidence-audit": "Evidence Audit",
+  "evidence-audit": "Evidence",
 };
 
 function shortAngleName(row: FactorAngleRow): string {
@@ -770,6 +771,7 @@ export function summarizeFactorTension(
     return {
       mode: "split",
       badge: "Desk Tension",
+      comparison: `${shortAngleName(strongest)} vs ${shortAngleName(weakest)}`,
       headline: `Sharpest tension: Bullish ${bullPair} vs Bearish ${bearPair} — ${cue}`,
       strongest,
       weakest,
@@ -790,6 +792,7 @@ export function summarizeFactorTension(
     return {
       mode: "split",
       badge: "Factor Tension",
+      comparison: `${shortAngleName(strongest)} vs ${shortAngleName(weakest)}`,
       headline: `Sharpest tension: Constructive ${shortAngleName(strongest)} (${strongest.grade}) vs weak ${shortAngleName(weakest)} (${weakest.grade}) — ${cue}`,
       strongest,
       weakest,
@@ -805,6 +808,7 @@ export function summarizeFactorTension(
     return {
       mode: "caution",
       badge: "Risk Caution",
+      comparison: `${bearPair} drag`,
       headline: `Defensive setup: Bearish ${bearPair} (${weakest.grade}) with no bullish desk offset — defend stop levels before sizing.`,
       strongest,
       weakest,
@@ -830,6 +834,7 @@ export function summarizeFactorTension(
     return {
       mode: "aligned",
       badge: "High Alignment",
+      comparison: `${shortAngleName(strongest)} leads · ${shortAngleName(weakest)} watch`,
       headline,
       strongest,
       weakest,
@@ -843,6 +848,7 @@ export function summarizeFactorTension(
   return {
     mode: "aligned",
     badge: "Balanced Read",
+    comparison: `${shortAngleName(strongest)} vs ${shortAngleName(weakest)}`,
     headline: `Balanced setup: ${shortAngleName(strongest)} (${strongest.grade}) leads while ${shortAngleName(weakest)} (${weakest.grade}) lags — await a decisive catalyst.`,
     strongest,
     weakest,
@@ -995,10 +1001,11 @@ export function FactorAngleMatrix({
                 ·
               </span>
               <span
-                className="font-mono text-[10px] tabular-nums"
+                data-testid="factor-matrix-tension-comparison"
+                className="font-mono text-[10px] font-medium"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                {tension.strongest.grade} vs {tension.weakest.grade}
+                {tension.comparison}
               </span>
             </div>
             <p className="min-w-0 break-words text-xs font-medium leading-5 text-foreground [overflow-wrap:anywhere]">

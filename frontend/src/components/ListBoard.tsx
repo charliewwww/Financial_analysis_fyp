@@ -14,6 +14,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowUpDown,
   Briefcase,
   Heart,
@@ -730,8 +731,33 @@ export function ListBoard() {
   const [quickBriefTicker, setQuickBriefTicker] = useState<string | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const [legendOpen, setLegendOpen] = useState(false);
+  const [selectedCompareTickers, setSelectedCompareTickers] = useState<string[]>([]);
   const rowNodeRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+
+  const toggleCompareTicker = useCallback((rawTicker: string) => {
+    const normalized = rawTicker.trim().toUpperCase();
+    if (!normalized) return;
+    setSelectedCompareTickers((prev) => {
+      if (prev.includes(normalized)) {
+        return prev.filter((item) => item !== normalized);
+      }
+      if (prev.length >= 2) {
+        return [prev[1], normalized];
+      }
+      return [...prev, normalized];
+    });
+  }, []);
+
+  const swapCompareTickers = useCallback(() => {
+    setSelectedCompareTickers((prev) =>
+      prev.length === 2 ? [prev[1], prev[0]] : prev,
+    );
+  }, []);
+
+  const clearCompareTickers = useCallback(() => {
+    setSelectedCompareTickers([]);
+  }, []);
 
   const quotes = useQuery({
     queryKey: ["market-quotes", market],
@@ -1024,7 +1050,9 @@ export function ListBoard() {
     [visible],
   );
 
-  // Hands-free desktop keyboard triage: J/K move rows, I opens 30s brief on covered rows, Esc clears focus.
+  const hasSelectedCompare = selectedCompareTickers.length > 0;
+
+  // Hands-free desktop keyboard triage: J/K move rows, I opens 30s brief on covered rows, Esc clears focus or compare selection.
   useEffect(() => {
     if (quickBriefTicker != null || confirmScanAll) return;
 
@@ -1042,6 +1070,9 @@ export function ListBoard() {
           event.preventDefault();
           setFocusedIndex(null);
           setLegendOpen(false);
+        } else if (hasSelectedCompare) {
+          event.preventDefault();
+          setSelectedCompareTickers([]);
         }
         return;
       }
@@ -1082,6 +1113,7 @@ export function ListBoard() {
     confirmScanAll,
     clampedFocusedIndex,
     legendOpen,
+    hasSelectedCompare,
     visible,
     cardsByTicker,
     scrollRowIntoView,
@@ -1956,7 +1988,7 @@ export function ListBoard() {
           <span className="hidden w-16 text-right lg:block">1W</span>
           <span className="hidden w-14 text-right xl:block">Vol</span>
           <span className="w-[11.5rem] text-right lg:w-[14.5rem]">Desk Signal</span>
-          <span className="w-[9rem] text-right lg:w-[10rem]">Actions</span>
+          <span className="w-[10.75rem] text-right lg:w-[12.25rem]">Actions</span>
         </div>
         {quotes.isLoading ? (
           <div className="divide-y divide-[var(--al-outline)] p-3" aria-busy="true">
@@ -2068,6 +2100,8 @@ export function ListBoard() {
                   outcome={outcomes.data?.latest?.[row.ticker] ?? outcomes.data?.latest?.[tickerKey]}
                   favourite={favourites.has(tickerKey)}
                   reviewed={reviewedTickers.has(tickerKey)}
+                  compareSelected={selectedCompareTickers.includes(tickerKey)}
+                  onToggleCompare={() => toggleCompareTicker(tickerKey)}
                   onToggleFavourite={() => toggleFavourite.mutate(row.ticker)}
                   scanning={
                     batchStatusFor(batch.data, row.ticker) === "running" ||
@@ -2085,6 +2119,68 @@ export function ListBoard() {
           </ul>
         )}
       </div>
+
+      {/* 100% Solid Opaque Floating Quick-Compare Action Bar */}
+      {selectedCompareTickers.length > 0 ? (
+        <div
+          data-testid="list-compare-floating-bar"
+          role="region"
+          aria-label="Quick compare selection"
+          className="fixed bottom-16 left-1/2 z-40 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-white px-3.5 py-2 shadow-xl dark:bg-[#161e2e] sm:bottom-5 sm:gap-2"
+        >
+          {selectedCompareTickers.length === 1 ? (
+            <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-[var(--al-on-surface)]">
+              <Scale
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span className="truncate">
+                Compare{" "}
+                <span className="font-mono font-bold">{selectedCompareTickers[0]}</span>{" "}
+                <span style={{ color: "var(--al-on-surface-muted)" }}>
+                  · pick 1 more stock
+                </span>
+              </span>
+            </span>
+          ) : (
+            <>
+              <Link
+                data-testid="list-compare-launch-link"
+                href={`/tickers?ticker=${encodeURIComponent(selectedCompareTickers[0])}&compare=${encodeURIComponent(selectedCompareTickers[1])}`}
+                className="al-gold-gradient inline-flex min-w-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap text-[var(--al-gold-on)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                <Scale className="size-3.5 shrink-0" aria-hidden />
+                <span className="truncate font-mono">
+                  Compare {selectedCompareTickers[0]} vs {selectedCompareTickers[1]} →
+                </span>
+              </Link>
+              <button
+                type="button"
+                data-testid="list-compare-swap-btn"
+                onClick={swapCompareTickers}
+                aria-label={`Swap ${selectedCompareTickers[0]} and ${selectedCompareTickers[1]}`}
+                title="Swap comparison order"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-slate-100 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+              >
+                <ArrowLeftRight className="size-3.5 shrink-0" aria-hidden />
+                <span>Swap</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            data-testid="list-compare-clear-btn"
+            onClick={clearCompareTickers}
+            aria-label="Clear compare selection"
+            title="Clear compare selection (Esc)"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[var(--al-outline)] bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-slate-100 hover:text-[var(--al-on-surface)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
+          >
+            <X className="size-3.5 shrink-0" aria-hidden />
+            <span>Clear</span>
+          </button>
+        </div>
+      ) : null}
 
       {/* 30-Second Instant Brief Slide-Over Drawer (0ms cached specialist desk read) */}
       <InstantThesisPulseModal
@@ -2580,6 +2676,8 @@ function RowActions({
   ticker,
   covered,
   onOpenQuickBrief,
+  compareSelected,
+  onToggleCompare,
   favourite,
   onToggleFavourite,
   scanning,
@@ -2588,13 +2686,17 @@ function RowActions({
   ticker: string;
   covered: boolean;
   onOpenQuickBrief?: () => void;
+  compareSelected: boolean;
+  onToggleCompare: () => void;
   favourite: boolean;
   onToggleFavourite: () => void;
   scanning: boolean;
   onScan: () => void;
 }) {
+  const tickerKey = ticker.trim().toUpperCase();
+
   return (
-    <span className="flex w-[5.5rem] shrink-0 flex-wrap items-center justify-end gap-0.5 sm:w-[9rem] sm:flex-nowrap lg:w-[10rem] lg:gap-1">
+    <span className="flex w-[5.75rem] shrink-0 flex-wrap items-center justify-end gap-0.5 sm:w-[10.75rem] sm:flex-nowrap lg:w-[12.25rem] lg:gap-1">
       {covered && onOpenQuickBrief ? (
         <button
           type="button"
@@ -2643,6 +2745,30 @@ function RowActions({
           <MessageSquareText className="size-3.5 lg:size-4" aria-hidden />
         </button>
       ) : null}
+      <button
+        type="button"
+        data-testid={`list-compare-select-${tickerKey}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onToggleCompare();
+        }}
+        aria-pressed={compareSelected}
+        aria-label={`Select ${tickerKey} to compare`}
+        title={
+          compareSelected
+            ? `Remove ${tickerKey} from comparison`
+            : `Select ${tickerKey} to compare`
+        }
+        className={cn(
+          "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-all duration-150 active:scale-[0.985] lg:size-8",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+          compareSelected
+            ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
+            : "border-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:bg-[var(--al-surface-elevated)] hover:text-[var(--al-on-surface)]",
+        )}
+      >
+        <Scale className="size-3.5 lg:size-4" aria-hidden />
+      </button>
       <button
         type="button"
         onClick={onToggleFavourite}
@@ -2697,6 +2823,8 @@ function QuoteLine({
   outcome,
   favourite,
   reviewed = false,
+  compareSelected = false,
+  onToggleCompare,
   onToggleFavourite,
   scanning,
   onScan,
@@ -2713,6 +2841,8 @@ function QuoteLine({
   outcome?: OutcomeBadge;
   favourite: boolean;
   reviewed?: boolean;
+  compareSelected?: boolean;
+  onToggleCompare: () => void;
   onToggleFavourite: () => void;
   scanning: boolean;
   onScan: () => void;
@@ -2824,6 +2954,8 @@ function QuoteLine({
         ticker={row.ticker}
         covered={Boolean(desk)}
         onOpenQuickBrief={onOpenQuickBrief}
+        compareSelected={compareSelected}
+        onToggleCompare={onToggleCompare}
         favourite={favourite}
         onToggleFavourite={onToggleFavourite}
         scanning={scanning}

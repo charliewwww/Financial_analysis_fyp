@@ -533,12 +533,19 @@ describe("FactorAngleMatrix", () => {
     expect(auditRow).not.toHaveTextContent(/16/);
   });
 
-  it("renders split-debate tension spotlight and dispatches marketpulse-open-chat with tailored debate prompt", () => {
+  it("renders split-debate tension spotlight with real factor names (never literal A vs B) and dispatches marketpulse-open-chat with tailored debate prompt", () => {
     renderMatrix();
 
     const strip = screen.getByTestId("factor-matrix-tension-strip");
     expect(strip).toBeInTheDocument();
     expect(strip).toHaveAttribute("data-tension-mode", "split");
+    expect(strip).toHaveTextContent("Desk Tension");
+
+    const comparison = screen.getByTestId("factor-matrix-tension-comparison");
+    expect(comparison).toHaveTextContent("Supply Chain vs Risk");
+    expect(strip.textContent).not.toContain("A vs B");
+    expect(strip.textContent).not.toMatch(/\b[A-D][+-]?\s+vs\s+[A-D][+-]?\b/);
+
     expect(strip).toHaveTextContent(
       /Sharpest tension: Bullish Supply Chain & Momentum vs Bearish Risk — verify stop discipline before sizing\./i,
     );
@@ -634,8 +641,63 @@ describe("FactorAngleMatrix", () => {
     );
 
     expect(cautionSummary?.mode).toBe("caution");
+    expect(cautionSummary?.comparison).toBe("Supply Chain & Risk drag");
     expect(cautionSummary?.headline).toMatch(/Defensive setup: Bearish Supply Chain & Risk/i);
     expect(cautionSummary?.prompt).toMatch(/Audit the bearish setup on NVDA/i);
+  });
+
+  it("renders actual factor names (Momentum vs Risk / Supply Chain vs Valuation) in the tension pill and never literal A vs B", () => {
+    const momentumLeadsCards = makeSampleCards().map((card) => {
+      if (card.agent_id === 1) {
+        return { ...card, signal: "NEUTRAL" as const, conviction: 3, supply_chain_impact: [] };
+      }
+      if (card.agent_id === 2) {
+        return { ...card, signal: "BULLISH" as const, conviction: 5 };
+      }
+      return card;
+    });
+
+    renderMatrix({ cards: momentumLeadsCards });
+
+    const strip = screen.getByTestId("factor-matrix-tension-strip");
+    expect(strip).toHaveAttribute("data-tension-mode", "split");
+    expect(strip).toHaveTextContent("Desk Tension");
+    expect(screen.getByTestId("factor-matrix-tension-comparison")).toHaveTextContent(
+      "Momentum vs Risk",
+    );
+    expect(strip.textContent).not.toContain("A vs B");
+    expect(strip.textContent).not.toMatch(/\b[A-D][+-]?\s+vs\s+[A-D][+-]?\b/);
+
+    // Direct helper check for constructive-vs-drag Factor Tension (Supply Chain vs Valuation)
+    const factorTension = summarizeFactorTension(
+      [
+        {
+          id: "supply-chain",
+          label: "Supply Chain & Moat",
+          grade: "A",
+          score: 92,
+          read: "BULLISH 5/5 · 2 ripples",
+          targetIds: [],
+          cardId: 101,
+          signal: "BULLISH",
+        },
+        {
+          id: "valuation-margin",
+          label: "Valuation Margin",
+          grade: "C",
+          score: 50,
+          read: "NEUTRAL 2/5 · 58.0x trailing P/E",
+          targetIds: [],
+          cardId: 103,
+          signal: "NEUTRAL",
+        },
+      ],
+      "NVDA",
+    );
+    expect(factorTension?.mode).toBe("split");
+    expect(factorTension?.badge).toBe("Factor Tension");
+    expect(factorTension?.comparison).toBe("Supply Chain vs Valuation");
+    expect(factorTension?.comparison).not.toBe("A vs C");
   });
 });
 

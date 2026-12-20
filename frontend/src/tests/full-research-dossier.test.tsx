@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildDossierExecMemo,
+  cleanDossierProse,
   FullResearchDossierPanel,
 } from "@/components/FullResearchDossierPanel";
 import * as api from "@/lib/api";
@@ -866,5 +867,64 @@ describe("FullResearchDossierPanel", () => {
 
     // Unmounting while the 2s copied timer is pending should clean up cleanly with no warnings
     unmount();
+  });
+
+  it("cleans runaway trailing periods ('beyond the current range....', '..', '….') in Executive Bottom Line and cached dossier prose", async () => {
+    expect(cleanDossierProse("Momentum extends beyond the current range....")).toBe(
+      "Momentum extends beyond the current range…",
+    );
+    expect(cleanDossierProse("Range breakout.. Watch close…. Verified!.")).toBe(
+      "Range breakout. Watch close… Verified!",
+    );
+
+    const dirtyCachedDossier = makeSampleDossier({
+      executive_summary:
+        "NVIDIA Corporation (NVDA) carries a **BULLISH** consensus with upside extending beyond the current range....",
+      sections: [
+        {
+          ...makeSampleDossier().sections[0],
+          key_takeaway:
+            "Desk consensus points beyond the current range…. while holding $192.10 support..",
+          bullets: [
+            {
+              lead: "Range Breakout",
+              detail: "Momentum push extends beyond the current range....",
+              citation_ids: [1],
+              tone: "bull",
+            },
+          ],
+        },
+      ],
+      scenarios: [
+        {
+          case: "Bull",
+          probability_pct: 35,
+          target_price: 222.74,
+          expected_return_pct: 13.41,
+          trigger: "Sustained expansion beyond the current range....",
+          invalidation: "Failed breakout back below $192.10..",
+        },
+      ],
+    });
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(dirtyCachedDossier);
+
+    renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+
+    const execLine = await screen.findByTestId("dossier-executive-bottom-line");
+    expect(execLine.className).not.toContain("line-clamp-2");
+    expect(execLine.textContent).toContain("beyond the current range…");
+    expect(execLine.textContent).not.toContain("....");
+    expect(execLine.textContent).not.toContain("..");
+    expect(execLine.textContent).not.toContain("….");
+
+    const reportPanel = screen.getByRole("tabpanel", { name: /Full Research Report/i });
+    expect(reportPanel.textContent).not.toContain("....");
+    expect(reportPanel.textContent).not.toContain("..");
+    expect(reportPanel.textContent).not.toContain("….");
+
+    const memo = buildDossierExecMemo(dirtyCachedDossier);
+    expect(memo).not.toContain("....");
+    expect(memo).not.toContain("..");
+    expect(memo).not.toContain("….");
   });
 });

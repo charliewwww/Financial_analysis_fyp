@@ -737,14 +737,13 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
               role="dialog"
               aria-label="Price level alerts"
               data-testid="nav-alerts-popover"
-              className="fixed z-[70] w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xl"
+              className="fixed z-[70] w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-slate-200 bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e]"
               style={{
                 position: "fixed",
                 top: popoverPos.top,
                 ...(popoverPos.left != null
                   ? { left: popoverPos.left }
                   : { right: popoverPos.right ?? 16 }),
-                backgroundColor: "var(--al-surface-elevated)",
                 opacity: 1,
                 isolation: "isolate",
               }}
@@ -760,10 +759,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
               />
 
               {/* Header */}
-              <div
-                className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5"
-                style={{ borderColor: "var(--al-outline)" }}
-              >
+              <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-700 dark:bg-[#161e2e]">
                 <div className="min-w-0">
                   <div className="text-xs font-bold leading-4 text-[var(--al-on-surface)]">
                     Price Level Alerts
@@ -789,7 +785,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                       clearAllLevelAlerts();
                       setQuotesBusy(false);
                     }}
-                    className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/60 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-800"
                   >
                     Clear all
                   </button>
@@ -798,7 +794,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
 
               {/* Body */}
               {evaluatedAlerts.items.length === 0 ? (
-                <div className="space-y-2.5 px-3.5 py-4">
+                <div className="space-y-2.5 bg-white px-3.5 py-4 dark:bg-[#161e2e]">
                   <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
                     No price alerts armed yet. Open any stock&apos;s Sleep-Well Trade Plan to arm Entry, Stop, and Target alerts in one click.
                   </p>
@@ -813,8 +809,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
               ) : (
                 <ul
                   aria-label="Armed price level alerts"
-                  className="max-h-80 divide-y overflow-y-auto"
-                  style={{ borderColor: "var(--al-outline)" }}
+                  className="max-h-80 divide-y divide-slate-200 overflow-y-auto bg-white dark:divide-slate-700 dark:bg-[#161e2e]"
                 >
                   {evaluatedAlerts.items.map((alert) => {
                     const statusMeta = alertStatusMeta(alert);
@@ -824,7 +819,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                       <li
                         key={alert.id}
                         data-testid={`nav-alert-row-${alert.id}`}
-                        className="flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors hover:bg-[var(--al-hover)]"
+                        className="flex items-center justify-between gap-2 bg-slate-50 px-3.5 py-2.5 transition-colors hover:bg-slate-100 dark:bg-[#1e293b] dark:hover:bg-[#263348]"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -863,7 +858,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
                             data-testid={`nav-alert-dismiss-${alert.id}`}
                             aria-label={`Dismiss ${alert.ticker} ${kindLabel} alert`}
                             onClick={() => removeLevelAlert(alert.id)}
-                            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-muted/70 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:hover:bg-slate-700"
                           >
                             <X className="size-3.5" aria-hidden />
                           </button>

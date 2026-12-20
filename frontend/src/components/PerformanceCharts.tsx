@@ -73,6 +73,8 @@ function formatSignedPct(value: number, digits = 1): string {
 
 // ── 1. EquityCurveChart ──────────────────────────────────────────────────────
 
+export type EquityPaperMarket = "us" | "hk";
+
 export interface EquityCurvePoint {
   date: string | null;
   equity: number;
@@ -81,12 +83,95 @@ export interface EquityCurvePoint {
 export interface EquityCurveChartProps {
   points: EquityCurvePoint[];
   maxDrawdownPct?: number;
+  market?: EquityPaperMarket;
   className?: string;
+}
+
+export interface FormattedPaperEquityValue {
+  primary: string;
+  deltaLabel: string;
+}
+
+const PAPER_CAPITAL_PRESETS: Record<
+  EquityPaperMarket,
+  readonly { amount: number; label: string; testId: string }[]
+> = {
+  us: [
+    { amount: 10_000, label: "$10k", testId: "equity-capital-10000" },
+    { amount: 25_000, label: "$25k", testId: "equity-capital-25000" },
+  ],
+  hk: [
+    { amount: 100_000, label: "HK$100k", testId: "equity-capital-100000" },
+    { amount: 250_000, label: "HK$250k", testId: "equity-capital-250000" },
+  ],
+};
+
+/**
+ * Pure helper formatting a simulated paper portfolio balance and signed P&L
+ * for an equity multiplier under a selected starting capital preset, or
+ * falling back to the raw `1.00×` multiplier readout when `startingCapital == null`.
+ */
+export function formatPaperEquityValue(
+  equityMultiplier: number,
+  startingCapital: number | null,
+  market: EquityPaperMarket = "us",
+): FormattedPaperEquityValue {
+  const safeMultiplier = Number.isFinite(equityMultiplier) ? equityMultiplier : 1;
+  const signedPct = formatSignedPct((safeMultiplier - 1) * 100, 1);
+
+  if (
+    startingCapital == null ||
+    !Number.isFinite(startingCapital) ||
+    startingCapital <= 0
+  ) {
+    return {
+      primary: `${safeMultiplier.toFixed(2)}×`,
+      deltaLabel: signedPct,
+    };
+  }
+
+  const prefix = market === "hk" ? "HK$" : "$";
+  const ending = Math.round(safeMultiplier * startingCapital);
+  const pnl = ending - startingCapital;
+  const formatWhole = (value: number) =>
+    Math.abs(Math.round(value)).toLocaleString("en-US");
+
+  const primary =
+    ending < 0 ? `-${prefix}${formatWhole(ending)}` : `${prefix}${formatWhole(ending)}`;
+  const pnlLabel =
+    pnl > 0
+      ? `+${prefix}${formatWhole(pnl)}`
+      : pnl < 0
+        ? `-${prefix}${formatWhole(pnl)}`
+        : `${prefix}0`;
+
+  return {
+    primary,
+    deltaLabel: `${pnlLabel} · ${signedPct}`,
+  };
+}
+
+function formatPaperAxisTick(
+  equityMultiplier: number,
+  startingCapital: number,
+  market: EquityPaperMarket,
+): string {
+  const prefix = market === "hk" ? "HK$" : "$";
+  const amount = equityMultiplier * startingCapital;
+  const abs = Math.abs(amount);
+  const sign = amount < 0 ? "-" : "";
+  if (abs >= 1_000_000) {
+    return `${sign}${prefix}${(abs / 1_000_000).toFixed(2)}M`;
+  }
+  if (abs >= 1_000) {
+    return `${sign}${prefix}${(abs / 1_000).toFixed(1)}k`;
+  }
+  return `${sign}${prefix}${Math.round(abs).toLocaleString("en-US")}`;
 }
 
 const EQ_VIEW_W = 640;
 const EQ_VIEW_H = 180;
-const EQ_PAD_LEFT = 52;
+const EQ_PAD_LEFT = 58;
 const EQ_PAD_RIGHT = 18;
 const EQ_PAD_TOP = 18;
 const EQ_PAD_BOTTOM = 28;
@@ -96,15 +181,28 @@ const EQ_PLOT_H = EQ_VIEW_H - EQ_PAD_TOP - EQ_PAD_BOTTOM;
 /**
  * EquityCurveChart — Responsive SVG line + gradient area curve for the house
  * paper portfolio, anchored on a dashed 1.00× breakeven line with interactive
- * point hover inspection.
+ * point hover inspection and an optional simulated paper capital lens.
  */
 export function EquityCurveChart({
   points,
   maxDrawdownPct,
+  market = "us",
   className,
 }: EquityCurveChartProps) {
   const gradientId = React.useId().replace(/:/g, "");
   const [hoveredIndex, setHoveredIndex] = React.useState<number | null>(null);
+  const [capitalSelection, setCapitalSelection] = React.useState<{
+    market: EquityPaperMarket;
+    amount: number;
+  } | null>(null);
+
+  const presets = PAPER_CAPITAL_PRESETS[market];
+  const startingCapital =
+    capitalSelection &&
+    capitalSelection.market === market &&
+    presets.some((preset) => preset.amount === capitalSelection.amount)
+      ? capitalSelection.amount
+      : null;
 
   const validPoints = React.useMemo(
     () => points.filter((p) => typeof p.equity === "number" && Number.isFinite(p.equity)),
@@ -189,11 +287,27 @@ export function EquityCurveChart({
       ? hoveredIndex
       : lastIndex;
   const activeCoord = coords[activeIdx];
+  const activeDateLabel = formatChartDate(activeCoord.point.date);
   const activeCumRet = (activeCoord.point.equity - 1) * 100;
-  const activeReadout = `${formatChartDate(activeCoord.point.date)} · ${formatSignedPct(activeCumRet, 1)} · ${activeCoord.point.equity.toFixed(3)}×`;
+  const activeReadout = `${activeDateLabel} · ${formatSignedPct(activeCumRet, 1)} · ${activeCoord.point.equity.toFixed(3)}×`;
+  const activePaper =
+    startingCapital != null
+      ? formatPaperEquityValue(activeCoord.point.equity, startingCapital, market)
+      : null;
+  const endingPaper =
+    startingCapital != null
+      ? formatPaperEquityValue(lastPoint.equity, startingCapital, market)
+      : null;
+  const activeDeltaColor =
+    activeCoord.point.equity > 1
+      ? "var(--al-green-fg)"
+      : activeCoord.point.equity < 1
+        ? "var(--al-red-fg)"
+        : "var(--al-on-surface-muted)";
 
   const showTopLabel = Math.abs(EQ_PAD_TOP - breakevenY) >= 16;
   const showBottomLabel = Math.abs(plotBottomY - breakevenY) >= 16;
+  const yAxisFontSize = startingCapital != null && market === "hk" ? "9" : "10";
 
   const midIndex = validPoints.length >= 5 ? Math.floor(lastIndex / 2) : null;
   const xTickIndices =
@@ -210,21 +324,102 @@ export function EquityCurveChart({
     setHoveredIndex(Math.round(clamped * lastIndex));
   };
 
+  const floatingEdgePad = startingCapital != null ? 24 : 18;
   const floatingLeftPct = Math.max(
-    18,
-    Math.min(82, (activeCoord.x / EQ_VIEW_W) * 100),
+    floatingEdgePad,
+    Math.min(100 - floatingEdgePad, (activeCoord.x / EQ_VIEW_W) * 100),
   );
 
   const endingReturnLabel = formatSignedPct((lastPoint.equity - 1) * 100, 1);
 
   return (
     <div
-      className={cn("space-y-2.5", className)}
+      className={cn("min-w-0 max-w-full space-y-2.5", className)}
       data-testid="equity-curve-chart"
       data-polarity={isPositive ? "positive" : "negative"}
     >
+      {/* Compact segmented Paper Capital Lens selector */}
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <span
+          className="text-[10px] font-bold uppercase tracking-[0.08em]"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
+          Paper capital lens
+        </span>
+        <div
+          role="group"
+          aria-label="Simulated paper capital lens"
+          data-testid="equity-capital-toggle"
+          className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-full border p-0.5"
+          style={{
+            borderColor: "var(--al-outline)",
+            backgroundColor: "var(--al-surface)",
+          }}
+        >
+          <button
+            type="button"
+            data-testid="equity-capital-multiplier"
+            aria-pressed={startingCapital === null}
+            data-active={startingCapital === null}
+            onClick={() => setCapitalSelection(null)}
+            className={cn(
+              "cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              startingCapital === null
+                ? "text-[var(--al-on-surface)]"
+                : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+            )}
+            style={
+              startingCapital === null
+                ? {
+                    backgroundColor:
+                      "color-mix(in srgb, var(--al-gold) 18%, var(--al-surface-elevated))",
+                    boxShadow:
+                      "inset 0 0 0 1px color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                  }
+                : undefined
+            }
+          >
+            <span>1.00</span>
+            <span>×</span>
+          </button>
+          {presets.map((preset) => {
+            const isActive = startingCapital === preset.amount;
+            return (
+              <button
+                key={preset.amount}
+                type="button"
+                data-testid={preset.testId}
+                aria-pressed={isActive}
+                data-active={isActive}
+                onClick={() =>
+                  setCapitalSelection({ market, amount: preset.amount })
+                }
+                className={cn(
+                  "cursor-pointer rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  isActive
+                    ? "text-[var(--al-on-surface)]"
+                    : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                )}
+                style={
+                  isActive
+                    ? {
+                        backgroundColor:
+                          "color-mix(in srgb, var(--al-gold) 18%, var(--al-surface-elevated))",
+                        boxShadow:
+                          "inset 0 0 0 1px color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                      }
+                    : undefined
+                }
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Live status bar: ending return or hovered inspection readout + max drawdown */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex min-w-0 items-center gap-2">
           <span
             aria-hidden="true"
@@ -237,9 +432,24 @@ export function EquityCurveChart({
           <span
             data-testid="equity-curve-readout"
             aria-live="polite"
-            className="truncate tabular-nums font-mono font-semibold text-[var(--al-on-surface)]"
+            className={cn(
+              "min-w-0 tabular-nums font-mono font-semibold text-[var(--al-on-surface)]",
+              activePaper == null ? "truncate" : "break-words",
+            )}
           >
-            {activeReadout}
+            {activePaper != null ? (
+              <>
+                <span>{activeDateLabel} · </span>
+                <span data-testid="equity-paper-balance">
+                  {activePaper.primary}{" "}
+                  <span style={{ color: activeDeltaColor }}>
+                    ({activePaper.deltaLabel})
+                  </span>
+                </span>
+              </>
+            ) : (
+              activeReadout
+            )}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -283,7 +493,7 @@ export function EquityCurveChart({
           <div
             data-testid="equity-floating-readout"
             aria-hidden="true"
-            className="pointer-events-none absolute top-2 z-10 -translate-x-1/2 whitespace-nowrap rounded-lg border px-2.5 py-1 tabular-nums font-mono text-[11px] font-semibold shadow-sm"
+            className="pointer-events-none absolute top-2 z-10 max-w-[calc(100%-1rem)] -translate-x-1/2 truncate whitespace-nowrap rounded-lg border px-2.5 py-1 tabular-nums font-mono text-[11px] font-semibold shadow-sm"
             style={{
               left: `${floatingLeftPct}%`,
               backgroundColor: "var(--al-surface-elevated)",
@@ -291,14 +501,28 @@ export function EquityCurveChart({
               color: "var(--al-on-surface)",
             }}
           >
-            {activeReadout}
+            {activePaper != null ? (
+              <>
+                <span>{activeDateLabel} · </span>
+                <span>{activePaper.primary} </span>
+                <span style={{ color: activeDeltaColor }}>
+                  ({activePaper.deltaLabel})
+                </span>
+              </>
+            ) : (
+              activeReadout
+            )}
           </div>
         ) : null}
 
         <svg
           viewBox={`0 0 ${EQ_VIEW_W} ${EQ_VIEW_H}`}
           role="img"
-          aria-label={`House paper equity curve across ${validPoints.length} points, ending at ${lastPoint.equity.toFixed(3)}x (${endingReturnLabel})`}
+          aria-label={
+            endingPaper != null
+              ? `House paper equity curve across ${validPoints.length} points, simulated paper balance ${endingPaper.primary} (${endingPaper.deltaLabel})`
+              : `House paper equity curve across ${validPoints.length} points, ending at ${lastPoint.equity.toFixed(3)}x (${endingReturnLabel})`
+          }
           className="h-44 w-full select-none overflow-visible"
           onPointerMove={handleSvgPointerMove}
           onMouseMove={handleSvgPointerMove}
@@ -351,34 +575,40 @@ export function EquityCurveChart({
               x={EQ_PAD_LEFT - 7}
               y={EQ_PAD_TOP + 3.5}
               textAnchor="end"
-              fontSize="10"
+              fontSize={yAxisFontSize}
               fontFamily="var(--font-mono)"
               fill="var(--al-on-surface-muted)"
             >
-              {yMax.toFixed(2)}×
+              {startingCapital != null
+                ? formatPaperAxisTick(yMax, startingCapital, market)
+                : `${yMax.toFixed(2)}×`}
             </text>
           ) : null}
           <text
             x={EQ_PAD_LEFT - 7}
             y={breakevenY + 3.5}
             textAnchor="end"
-            fontSize="10"
+            fontSize={yAxisFontSize}
             fontWeight={700}
             fontFamily="var(--font-mono)"
             fill="var(--al-gold)"
           >
-            1.00×
+            {startingCapital != null
+              ? formatPaperAxisTick(1, startingCapital, market)
+              : "1.00×"}
           </text>
           {showBottomLabel ? (
             <text
               x={EQ_PAD_LEFT - 7}
               y={plotBottomY + 3.5}
               textAnchor="end"
-              fontSize="10"
+              fontSize={yAxisFontSize}
               fontFamily="var(--font-mono)"
               fill="var(--al-on-surface-muted)"
             >
-              {yMin.toFixed(2)}×
+              {startingCapital != null
+                ? formatPaperAxisTick(yMin, startingCapital, market)
+                : `${yMin.toFixed(2)}×`}
             </text>
           ) : null}
 
@@ -483,7 +713,14 @@ export function EquityCurveChart({
               Math.max(12, sliceW),
             );
             const ptRet = (coord.point.equity - 1) * 100;
-            const ptLabel = `${formatChartDate(coord.point.date)}: ${formatSignedPct(ptRet, 1)} (${coord.point.equity.toFixed(3)}x)`;
+            const ptPaper =
+              startingCapital != null
+                ? formatPaperEquityValue(coord.point.equity, startingCapital, market)
+                : null;
+            const ptLabel =
+              ptPaper != null
+                ? `${formatChartDate(coord.point.date)}: ${ptPaper.primary} (${ptPaper.deltaLabel})`
+                : `${formatChartDate(coord.point.date)}: ${formatSignedPct(ptRet, 1)} (${coord.point.equity.toFixed(3)}x)`;
             return (
               <rect
                 key={`hit-${coord.index}`}
@@ -505,6 +742,15 @@ export function EquityCurveChart({
           })}
         </svg>
       </div>
+
+      {startingCapital != null ? (
+        <p
+          data-testid="equity-paper-disclaimer"
+          className="text-[11px] leading-4 text-[var(--al-on-surface-muted)]"
+        >
+          Hypothetical equal-weight paper simulation on resolved calls · excludes commissions &amp; slippage · not financial advice.
+        </p>
+      ) : null}
     </div>
   );
 }

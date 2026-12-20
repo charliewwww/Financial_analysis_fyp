@@ -451,8 +451,10 @@ describe("AppNav quiet Level Alerts bell & solid-surface popover", () => {
     expect(popover).toBeInTheDocument();
     expect(popover.parentElement).toBe(document.body);
     expect(popover.className).toContain("fixed");
-    expect(popover.className).toContain("bg-[var(--al-surface-elevated)]");
-    expect(popover.style.backgroundColor).toBe("var(--al-surface-elevated)");
+    expect(popover.className).toContain("bg-white");
+    expect(popover.className).toContain("dark:bg-[#161e2e]");
+    expect(popover.className).toContain("opacity-100");
+    expect(popover.className).not.toContain("al-surface-card");
     expect(popover.className).not.toContain("backdrop-blur");
     expect(popover.className).not.toContain("al-glass");
 
@@ -631,9 +633,21 @@ describe("AppNav quiet Level Alerts bell & solid-surface popover", () => {
     const popover = screen.getByTestId("nav-alerts-popover");
     expect(popover.parentElement).toBe(document.body);
     expect(popover.style.position).toBe("fixed");
-    expect(popover.style.backgroundColor).toBe("var(--al-surface-elevated)");
-    expect(popover.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(popover.className).toContain("bg-white");
+    expect(popover.className).toContain("dark:bg-[#161e2e]");
+    expect(popover.className).toContain("opacity-100");
+    expect(popover.className).not.toContain("al-surface-card");
     expect(popover.className).not.toContain("backdrop-blur");
+    expect(popover.className).not.toContain("al-glass");
+
+    // Inner alert rows also use 100% solid opaque hex surfaces (never translucent al-surface-card)
+    const entryRow = screen.getByTestId("nav-alert-row-NVDA:entry");
+    expect(entryRow.className).toContain("bg-slate-50");
+    expect(entryRow.className).toContain("dark:bg-[#1e293b]");
+    expect(entryRow.className).not.toContain("al-surface-card");
+    expect(entryRow.className).not.toContain("backdrop-blur");
+    expect(popover.innerHTML).not.toContain("al-surface-card");
+    expect(popover.innerHTML).not.toContain("backdrop-blur");
 
     await waitFor(() => {
       expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");

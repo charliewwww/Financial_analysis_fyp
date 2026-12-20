@@ -7,6 +7,7 @@ import {
   CalibrationPlot,
   EquityCurveChart,
   formatChartDate,
+  formatPaperEquityValue,
   OutcomeStreakRibbon,
 } from "@/components/PerformanceCharts";
 import type { PerformanceCall } from "@/lib/api";
@@ -115,6 +116,155 @@ describe("EquityCurveChart", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Start · 0.0% · 1.000×");
     expect(screen.getByRole("status")).toHaveTextContent(
       /Awaiting additional scored house calls/i,
+    );
+  });
+
+  it("defaults to 1.00× multiplier without paper balance or disclaimer until a capital lens is selected", () => {
+    render(<EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} />);
+
+    const toggle = screen.getByTestId("equity-capital-toggle");
+    expect(toggle).toBeInTheDocument();
+    expect(screen.getByTestId("equity-capital-multiplier")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("equity-capital-multiplier")).toHaveTextContent("1.00×");
+    expect(screen.getByTestId("equity-capital-10000")).toHaveTextContent("$10k");
+    expect(screen.getByTestId("equity-capital-25000")).toHaveTextContent("$25k");
+    expect(screen.queryByTestId("equity-paper-balance")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("equity-paper-disclaimer")).not.toBeInTheDocument();
+    expect(screen.getByTestId("equity-curve-readout")).toHaveTextContent(
+      "Dec 11, 2026 · +8.4% · 1.084×",
+    );
+  });
+
+  it("simulates US $10k and $25k paper balances, live hover tooltip P&L, and transparent disclaimer", () => {
+    render(<EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="us" />);
+
+    const svg = screen.getByRole("img");
+    const btn10k = screen.getByTestId("equity-capital-10000");
+    const btn25k = screen.getByTestId("equity-capital-25000");
+    const btnMult = screen.getByTestId("equity-capital-multiplier");
+
+    fireEvent.click(btn10k);
+    expect(btn10k).toHaveAttribute("aria-pressed", "true");
+    expect(btnMult).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("equity-paper-balance")).toHaveTextContent(
+      "$10,840 (+$840 · +8.4%)",
+    );
+    expect(screen.getByTestId("equity-paper-disclaimer")).toHaveTextContent(
+      "Hypothetical equal-weight paper simulation on resolved calls · excludes commissions & slippage · not financial advice.",
+    );
+
+    // Hovering an earlier point updates both top paper balance and SVG floating tooltip
+    fireEvent.mouseEnter(screen.getByTestId("equity-point-1"));
+    expect(screen.getByTestId("equity-paper-balance")).toHaveTextContent(
+      "$10,320 (+$320 · +3.2%)",
+    );
+    expect(screen.getByTestId("equity-floating-readout")).toHaveTextContent(
+      "Dec 4, 2026 · $10,320 (+$320 · +3.2%)",
+    );
+    fireEvent.mouseLeave(svg);
+    expect(screen.getByTestId("equity-paper-balance")).toHaveTextContent(
+      "$10,840 (+$840 · +8.4%)",
+    );
+
+    // Switching to $25k recalculates exact ending balance and P&L
+    fireEvent.click(btn25k);
+    expect(btn25k).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("equity-paper-balance")).toHaveTextContent(
+      "$27,100 (+$2,100 · +8.4%)",
+    );
+    expect(screen.getByTestId("equity-paper-disclaimer")).toBeInTheDocument();
+
+    // Returning to 1.00× restores default multiplier readout and hides disclaimer
+    fireEvent.click(btnMult);
+    expect(btnMult).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByTestId("equity-paper-balance")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("equity-paper-disclaimer")).not.toBeInTheDocument();
+    expect(screen.getByTestId("equity-curve-readout")).toHaveTextContent(
+      "Dec 11, 2026 · +8.4% · 1.084×",
+    );
+  });
+
+  it("renders HK$100k and HK$250k presets in market='hk', computes HK$ paper balances, and resets on market switch", () => {
+    const { rerender } = render(
+      <EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="hk" />,
+    );
+
+    const btn100k = screen.getByTestId("equity-capital-100000");
+    const btn250k = screen.getByTestId("equity-capital-250000");
+    expect(btn100k).toHaveTextContent("HK$100k");
+    expect(btn250k).toHaveTextContent("HK$250k");
+    expect(screen.queryByTestId("equity-capital-10000")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("equity-capital-25000")).not.toBeInTheDocument();
+
+    fireEvent.click(btn100k);
+    expect(screen.getByTestId("equity-paper-balance")).toHaveTextContent(
+      "HK$108,400 (+HK$8,400 · +8.4%)",
+    );
+    expect(screen.getByTestId("equity-paper-disclaimer")).toBeInTheDocument();
+
+    fireEvent.click(btn250k);
+    expect(screen.getByTestId("equity-paper-balance")).toHaveTextContent(
+      "HK$271,000 (+HK$21,000 · +8.4%)",
+    );
+
+    // Hovering updates floating tooltip in HK$
+    fireEvent.mouseEnter(screen.getByTestId("equity-point-1"));
+    expect(screen.getByTestId("equity-floating-readout")).toHaveTextContent(
+      "Dec 4, 2026 · HK$258,000 (+HK$8,000 · +3.2%)",
+    );
+
+    // Switching market to US smoothly resets back to 1.00× default with US presets
+    rerender(
+      <EquityCurveChart points={risingPoints} maxDrawdownPct={2.4} market="us" />,
+    );
+    expect(screen.getByTestId("equity-capital-multiplier")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("equity-capital-10000")).toBeInTheDocument();
+    expect(screen.queryByTestId("equity-paper-balance")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("equity-paper-disclaimer")).not.toBeInTheDocument();
+  });
+
+  it("formats negative paper P&L accurately under formatPaperEquityValue and drawdown curves", () => {
+    expect(formatPaperEquityValue(1.043, null, "us")).toEqual({
+      primary: "1.04×",
+      deltaLabel: "+4.3%",
+    });
+    expect(formatPaperEquityValue(1.043, 10_000, "us")).toEqual({
+      primary: "$10,430",
+      deltaLabel: "+$430 · +4.3%",
+    });
+    expect(formatPaperEquityValue(1.043, 100_000, "hk")).toEqual({
+      primary: "HK$104,300",
+      deltaLabel: "+HK$4,300 · +4.3%",
+    });
+    expect(formatPaperEquityValue(0.945, 10_000, "us")).toEqual({
+      primary: "$9,450",
+      deltaLabel: "-$550 · -5.5%",
+    });
+    expect(formatPaperEquityValue(1.0, 100_000, "hk")).toEqual({
+      primary: "HK$100,000",
+      deltaLabel: "HK$0 · 0.0%",
+    });
+
+    render(
+      <EquityCurveChart
+        points={[
+          { date: null, equity: 1.0 },
+          { date: "2026-12-11", equity: 0.945 },
+        ]}
+        maxDrawdownPct={5.5}
+        market="hk"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("equity-capital-100000"));
+    expect(screen.getByTestId("equity-paper-balance")).toHaveTextContent(
+      "HK$94,500 (-HK$5,500 · -5.5%)",
     );
   });
 });

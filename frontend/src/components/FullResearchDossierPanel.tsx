@@ -196,8 +196,26 @@ function dossierFilename(ticker: string): string {
   return `${slug || "TICKER"}-research-dossier.md`;
 }
 
+export function cleanDossierProse(text: string | null | undefined): string {
+  if (!text) return "";
+  let cleaned = text;
+  for (let i = 0; i < 3; i += 1) {
+    const prev = cleaned;
+    cleaned = cleaned
+      .replace(/\.{3,}/g, "…")
+      .replace(/\.+\s*…/g, "…")
+      .replace(/…\s*\.+/g, "…")
+      .replace(/…{2,}/g, "…")
+      .replace(/\.{2,}/g, ".")
+      .replace(/(?:\.\s+)+\./g, ".")
+      .replace(/([!?])\s*\.+/g, "$1");
+    if (cleaned === prev) break;
+  }
+  return cleaned.trim();
+}
+
 function formatCitationsMarkdown(markdown: string): string {
-  const linked = linkifyCitations(markdown, buildInteractiveCitationHref, {
+  const linked = linkifyCitations(cleanDossierProse(markdown), buildInteractiveCitationHref, {
     includeNumeric: true,
   });
   return linked
@@ -326,13 +344,15 @@ const KNOWN_COMPANY_NAMES: Readonly<Record<string, string>> = {
 
 function cleanExecMemoText(raw: string | null | undefined): string {
   if (!raw) return "";
-  return raw
-    .replace(/[ \t]*\[SOURCE:\s*[^\]]+\]/gi, "")
-    .replace(/[ \t]*\[\d{1,2}\]/g, "")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/[ \t]+([.,;:!?])/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
+  return cleanDossierProse(
+    raw
+      .replace(/[ \t]*\[SOURCE:\s*[^\]]+\]/gi, "")
+      .replace(/[ \t]*\[\d{1,2}\]/g, "")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/[ \t]+([.,;:!?])/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
 }
 
 function escapeMemoCell(raw: string | null | undefined): string {
@@ -667,14 +687,15 @@ const InlineCitedText = memo(function InlineCitedText({
   allowBold?: boolean;
 }) {
   const parts = useMemo(() => {
-    if (!text) return [] as Array<{ type: "text" | "bold" | "cite"; value: string }>;
+    const normalizedText = cleanDossierProse(text);
+    if (!normalizedText) return [] as Array<{ type: "text" | "bold" | "cite"; value: string }>;
     const tokenRe = allowBold ? /(\*\*[^*]+\*\*|\[\d{1,2}\])/g : /(\[\d{1,2}\])/g;
     const out: Array<{ type: "text" | "bold" | "cite"; value: string }> = [];
     let lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = tokenRe.exec(text)) !== null) {
+    while ((match = tokenRe.exec(normalizedText)) !== null) {
       if (match.index > lastIndex) {
-        out.push({ type: "text", value: text.slice(lastIndex, match.index) });
+        out.push({ type: "text", value: normalizedText.slice(lastIndex, match.index) });
       }
       const token = match[0];
       if (token.startsWith("**") && token.endsWith("**")) {
@@ -684,8 +705,8 @@ const InlineCitedText = memo(function InlineCitedText({
       }
       lastIndex = tokenRe.lastIndex;
     }
-    if (lastIndex < text.length) {
-      out.push({ type: "text", value: text.slice(lastIndex) });
+    if (lastIndex < normalizedText.length) {
+      out.push({ type: "text", value: normalizedText.slice(lastIndex) });
     }
     return out;
   }, [text, allowBold]);
@@ -1194,14 +1215,14 @@ function ScenarioMatrixTable({
               <div className="space-y-1.5 text-xs leading-5">
                 <div className="break-words [overflow-wrap:anywhere]">
                   <span className="font-semibold text-foreground">Trigger: </span>
-                  <span className="text-foreground">{sc.trigger}</span>
+                  <span className="text-foreground">{cleanDossierProse(sc.trigger)}</span>
                 </div>
                 <div
                   className="break-words [overflow-wrap:anywhere]"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
                   <span className="font-semibold">Invalidation: </span>
-                  <span>{sc.invalidation}</span>
+                  <span>{cleanDossierProse(sc.invalidation)}</span>
                 </div>
               </div>
             </div>
@@ -1253,13 +1274,13 @@ function ScenarioMatrixTable({
                     {fmtSignedPct(sc.expected_return_pct)}
                   </td>
                   <td className="max-w-[260px] px-3 py-3 leading-5 text-foreground">
-                    {sc.trigger}
+                    {cleanDossierProse(sc.trigger)}
                   </td>
                   <td
                     className="max-w-[240px] px-4 py-3 leading-5"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    {sc.invalidation}
+                    {cleanDossierProse(sc.invalidation)}
                   </td>
                 </tr>
               );
@@ -2268,9 +2289,12 @@ export function FullResearchDossierPanel({
             <div className="al-eyebrow mb-0.5" style={{ color: "var(--al-gold)" }}>
               Executive Bottom Line
             </div>
-            <p className="line-clamp-2 text-xs leading-5 text-foreground">
+            <p
+              data-testid="dossier-executive-bottom-line"
+              className="break-words text-xs leading-5 text-foreground"
+            >
               <InlineCitedText
-                text={dossier.executive_summary}
+                text={cleanDossierProse(dossier.executive_summary)}
                 richSources={richSources}
                 onCitationClick={handleCitationClick}
                 allowBold

@@ -19,6 +19,9 @@
  * - Track 22A: Unified daily HKT Commute Review Triage (`R` key + `list-reviewed-check`
  *   badges via shared `commute-review-store.ts`) on `/list`, and Conflicting-Sector
  *   Empty-State Guard (`list-clear-sector-btn`) when `Setups` + sector yields 0 rows.
+ * - Track 30B: 2-Row Quick-Compare Selection (`list-compare-select-{TICKER}`,
+ *   100% solid opaque `list-compare-floating-bar`, launch link, swap, 3rd-ticker shift,
+ *   clear, and non-conflicting Escape handling).
  */
 
 import React from "react";
@@ -1920,5 +1923,194 @@ describe("ListBoard 30s Blitz Drawer, Keyboard Triage (J/K/I/Esc) & Setup Cue Le
     fireEvent.click(screen.getByRole("button", { name: "Show all stocks" }));
     expect(setupsToggle).toHaveAttribute("aria-pressed", "false");
     expect(getVisibleTickers()).toEqual(["NVDA", "AMD", "PLTR", "LLY"]);
+  });
+});
+
+describe("ListBoard 2-Row Quick-Compare Selection (Track 30B)", () => {
+  it("selects NVDA and MSFT into the solid opaque floating compare bar, swaps order, shifts on a 3rd ticker, clears cleanly, and handles Escape without conflict", async () => {
+    const api = await import("@/lib/api");
+
+    const quotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 4,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 2.8,
+          change_1w_pct: 4.9,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 1.4,
+          change_1w_pct: 2.3,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "LLY",
+          sectors: ["Healthcare"],
+          price: 785.0,
+          change_1d_pct: -1.1,
+          change_1w_pct: -2.4,
+          volume: 4_100_000,
+          error: null,
+        },
+        {
+          ticker: "PLTR",
+          sectors: ["Cloud & Software"],
+          price: 94.0,
+          change_1d_pct: 0.6,
+          change_1w_pct: 1.2,
+          volume: 52_000_000,
+          error: null,
+        },
+      ],
+    };
+
+    const makeCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 1,
+      ticker: "NVDA",
+      run_id: "run-1",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      one_line: "Demand check.",
+      key_catalyst: "Orders",
+      key_risk: "Supply",
+      confidence: 0.88,
+      signal_type: "supply_chain",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-06-10T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(quotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({ id: 1, ticker: "NVDA", signal: "BULLISH", confidence: 0.91 }),
+        makeCard({ id: 2, ticker: "MSFT", signal: "BULLISH", confidence: 0.85 }),
+        makeCard({ id: 3, ticker: "LLY", signal: "BEARISH", confidence: 0.84 }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const nvdaCompareBtn = await screen.findByTestId("list-compare-select-NVDA");
+    const msftCompareBtn = screen.getByTestId("list-compare-select-MSFT");
+    const llyCompareBtn = screen.getByTestId("list-compare-select-LLY");
+    const pltrCompareBtn = screen.getByTestId("list-compare-select-PLTR");
+
+    // Zero clutter at rest: floating bar does not render until a stock is selected
+    expect(screen.queryByTestId("list-compare-floating-bar")).not.toBeInTheDocument();
+    expect(nvdaCompareBtn).toHaveAttribute("aria-pressed", "false");
+    expect(nvdaCompareBtn).toHaveAttribute("aria-label", "Select NVDA to compare");
+    expect(pltrCompareBtn).toHaveAttribute("aria-label", "Select PLTR to compare");
+
+    // 1. Clicking NVDA opens the 100% solid opaque floating bar prompting to pick 1 more stock
+    fireEvent.click(nvdaCompareBtn);
+    expect(nvdaCompareBtn).toHaveAttribute("aria-pressed", "true");
+    expect(nvdaCompareBtn.className).toContain("border-[var(--al-gold)]");
+    expect(nvdaCompareBtn.className).toContain("bg-[var(--al-gold-container)]");
+    expect(nvdaCompareBtn.className).toContain("text-[var(--al-gold)]");
+
+    const floatingBar = screen.getByTestId("list-compare-floating-bar");
+    expect(floatingBar.className).toContain("bg-white");
+    expect(floatingBar.className).toContain("dark:bg-[#161e2e]");
+    expect(floatingBar.className).toContain("bottom-16");
+    expect(floatingBar.className).toContain("sm:bottom-5");
+    expect(floatingBar.className).toContain("max-w-[calc(100vw-1.5rem)]");
+    expect(floatingBar.className).not.toContain("backdrop-blur");
+    expect(floatingBar.className).not.toContain("al-glass");
+    expect(floatingBar).toHaveTextContent(/Compare NVDA\s*·\s*pick 1 more stock/i);
+    expect(within(floatingBar).queryByTestId("list-compare-launch-link")).not.toBeInTheDocument();
+    expect(within(floatingBar).getByTestId("list-compare-clear-btn")).toBeInTheDocument();
+
+    // 2. Clicking MSFT renders list-compare-launch-link pointing to /tickers?ticker=NVDA&compare=MSFT
+    fireEvent.click(msftCompareBtn);
+    expect(msftCompareBtn).toHaveAttribute("aria-pressed", "true");
+
+    const launchLink = within(floatingBar).getByTestId("list-compare-launch-link");
+    expect(launchLink).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=MSFT");
+    expect(launchLink).toHaveTextContent("Compare NVDA vs MSFT →");
+    expect(launchLink.className).toContain("al-gold-gradient");
+
+    // 3. Clicking Swap reverses the pair to /tickers?ticker=MSFT&compare=NVDA
+    fireEvent.click(within(floatingBar).getByTestId("list-compare-swap-btn"));
+    expect(launchLink).toHaveAttribute("href", "/tickers?ticker=MSFT&compare=NVDA");
+    expect(launchLink).toHaveTextContent("Compare MSFT vs NVDA →");
+
+    // 4. Clicking a 3rd ticker (LLY) shifts [prev[1], next] -> [NVDA, LLY]
+    fireEvent.click(llyCompareBtn);
+    expect(msftCompareBtn).toHaveAttribute("aria-pressed", "false");
+    expect(nvdaCompareBtn).toHaveAttribute("aria-pressed", "true");
+    expect(llyCompareBtn).toHaveAttribute("aria-pressed", "true");
+    expect(launchLink).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=LLY");
+    expect(launchLink).toHaveTextContent("Compare NVDA vs LLY →");
+
+    // 5. Clicking Clear dismisses the floating bar cleanly and resets selection state
+    fireEvent.click(within(floatingBar).getByTestId("list-compare-clear-btn"));
+    expect(screen.queryByTestId("list-compare-floating-bar")).not.toBeInTheDocument();
+    expect(nvdaCompareBtn).toHaveAttribute("aria-pressed", "false");
+    expect(llyCompareBtn).toHaveAttribute("aria-pressed", "false");
+
+    // 6. Non-conflicting Escape: keyboard-focused row consumes Escape first, second Escape clears compare bar
+    fireEvent.click(nvdaCompareBtn);
+    expect(screen.getByTestId("list-compare-floating-bar")).toBeInTheDocument();
+
+    const rows = screen.getAllByTestId("list-quote-row");
+    for (const row of rows) {
+      row.scrollIntoView = vi.fn();
+    }
+    fireEvent.keyDown(window, { key: "j" });
+    expect(rows[0]).toHaveAttribute("data-keyboard-focused", "true");
+
+    // First Escape clears keyboard focus without clearing compare selection
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(rows[0]).not.toHaveAttribute("data-keyboard-focused");
+    expect(screen.getByTestId("list-compare-floating-bar")).toBeInTheDocument();
+
+    // Second Escape clears compare selection cleanly
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("list-compare-floating-bar")).not.toBeInTheDocument();
+    expect(nvdaCompareBtn).toHaveAttribute("aria-pressed", "false");
   });
 });
