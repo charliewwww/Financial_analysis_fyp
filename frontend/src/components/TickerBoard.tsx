@@ -60,7 +60,12 @@ import { BatchProgress, useActiveBatch } from "@/components/BatchProgress";
 import { useOvernight, OVERNIGHT_DEFAULT_CYCLE_DELAY_MS } from "@/components/overnight/OvernightContext";
 import { sortAgents } from "@/lib/agent-catalog";
 import { isAdminRole } from "@/lib/admin";
-import { stripCitationTags } from "@/lib/citations";
+import {
+  normalizeSupplyChainRipple,
+  stripInlineMarkupAndSourceTags,
+  type SupplyChainRippleDirection,
+} from "@/lib/citations";
+import { NOISY_SUPPLY_CHAIN_ENTITIES } from "@/components/SignalCard";
 import { extractPriceLevels, hasRenderablePriceLevels } from "@/lib/price-levels";
 import {
   buildDeskTearSheetMarkdown,
@@ -1275,22 +1280,28 @@ function ChiefVerdictPanel({
           {data.deciding_reason ? (
             <div className="rounded-xl border p-4" style={{ borderColor: "var(--al-outline)" }}>
               <div className="al-eyebrow">Deciding reason</div>
-              <p className="mt-1 text-sm font-semibold leading-6">{data.deciding_reason}</p>
+              <p className="mt-1 text-sm font-semibold leading-6">
+                {stripInlineMarkupAndSourceTags(data.deciding_reason)}
+              </p>
             </div>
           ) : null}
           {data.summary ? (
-            <p className="text-sm leading-6" style={{ color: "var(--al-on-surface)" }}>{data.summary}</p>
+            <p className="text-sm leading-6" style={{ color: "var(--al-on-surface)" }}>
+              {stripInlineMarkupAndSourceTags(data.summary)}
+            </p>
           ) : null}
           {data.risk_assessment ? (
             <div className="rounded-xl border p-4" style={{ borderColor: "var(--al-outline)", background: "var(--al-surface-2)" }}>
               <div className="al-eyebrow">Probability-weighted risk</div>
-              <p className="mt-1 text-sm leading-6" style={{ color: "var(--al-on-surface)" }}>{data.risk_assessment}</p>
+              <p className="mt-1 text-sm leading-6" style={{ color: "var(--al-on-surface)" }}>
+                {stripInlineMarkupAndSourceTags(data.risk_assessment)}
+              </p>
             </div>
           ) : null}
           {data.dissent ? (
             <p className="text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
               <span className="font-semibold text-foreground">Strongest dissent: </span>
-              {data.dissent}
+              {stripInlineMarkupAndSourceTags(data.dissent)}
             </p>
           ) : null}
         </div>
@@ -1607,9 +1618,9 @@ function DecisionHero({
   const showInlineRefresh =
     Boolean(onRefreshNow) &&
     (trust.state !== "actionable" || !recommendationOpen || freshnessStale);
-  const summary = stripCitationTags(firstMeaningful(liveCards, (card) => card.one_line)) || null;
-  const catalyst = stripCitationTags(firstMeaningful(liveCards, (card) => card.key_catalyst)) || null;
-  const risk = stripCitationTags(firstMeaningful(liveCards, (card) => card.key_risk)) || null;
+  const summary = stripInlineMarkupAndSourceTags(firstMeaningful(liveCards, (card) => card.one_line)) || null;
+  const catalyst = stripInlineMarkupAndSourceTags(firstMeaningful(liveCards, (card) => card.key_catalyst)) || null;
+  const risk = stripInlineMarkupAndSourceTags(firstMeaningful(liveCards, (card) => card.key_risk)) || null;
   const actions = unlockActions(trust);
   const decisionStatus = decisionStatusLabel(trust);
   const trustBadge = resolveBoardTrustBadge(trust, liveCards);
@@ -1829,11 +1840,21 @@ function DecisionBrief({
   trust: ReturnType<typeof buildTickerTrustSummary>;
 }) {
   const latest = trust.latestCard;
-  const catalyst = stripCitationTags(firstMeaningful(cards, (card) => card.key_catalyst)) || null;
-  const risk = stripCitationTags(firstMeaningful(cards, (card) => card.key_risk)) || null;
-  const summary = stripCitationTags(firstMeaningful(cards, (card) => card.one_line)) || null;
+  const catalyst = stripInlineMarkupAndSourceTags(firstMeaningful(cards, (card) => card.key_catalyst)) || null;
+  const risk = stripInlineMarkupAndSourceTags(firstMeaningful(cards, (card) => card.key_risk)) || null;
+  const summary = stripInlineMarkupAndSourceTags(firstMeaningful(cards, (card) => card.one_line)) || null;
   const domains = sourceDomains(cards);
-  const ripple = latest?.supply_chain_impact?.slice(0, 4) ?? [];
+  const seenBriefRipples = new Set<string>();
+  const ripple = (latest?.supply_chain_impact ?? [])
+    .map((impact) => normalizeSupplyChainRipple(impact))
+    .filter((impact) => {
+      if (!impact.ticker || isNoisySupplyChainEntity(impact.ticker)) return false;
+      const key = `${impact.ticker.toUpperCase()}|${impact.direction}`;
+      if (seenBriefRipples.has(key)) return false;
+      seenBriefRipples.add(key);
+      return true;
+    })
+    .slice(0, 4);
   const trustBadge = resolveBoardTrustBadge(trust, cards);
   const headline = mode === "recommendation" && trust.recommendationAllowed
     ? recommendationLabel(trust.posture)
@@ -1873,7 +1894,7 @@ function DecisionBrief({
             <div className="mt-3 flex flex-wrap gap-2">
               {ripple.map((impact) => (
                 <Pill key={`${latest?.id ?? latest?.run_id}-${impact.ticker}-${impact.direction}`} variant="gray">
-                  {impact.direction} {impact.ticker}
+                  {SUPPLY_CHAIN_DIRECTION_GLYPH[impact.direction]} {impact.ticker}
                 </Pill>
               ))}
             </div>
@@ -1900,8 +1921,35 @@ function DecisionBrief({
   );
 }
 
+const SUPPLY_CHAIN_DIRECTION_GLYPH: Record<SupplyChainRippleDirection, string> = {
+  positive: "▲",
+  negative: "▼",
+  neutral: "◆",
+};
+
+function isNoisySupplyChainEntity(ticker: string | null | undefined): boolean {
+  const sym = ticker?.trim().toUpperCase() ?? "";
+  if (!sym) return true;
+  if (NOISY_SUPPLY_CHAIN_ENTITIES.has(sym)) return true;
+  if (sym.includes(".") && NOISY_SUPPLY_CHAIN_ENTITIES.has(sym.replace(/\./g, ""))) {
+    return true;
+  }
+  return false;
+}
+
 function SecondOrderTakeaway({ impacts }: { impacts?: SupplyChainImpact[] | null }) {
-  const items = (impacts ?? []).filter((i) => i?.ticker && isMeaningfulText(i?.reason)).slice(0, 2);
+  const seen = new Set<string>();
+  const items = (impacts ?? [])
+    .map((impact) => normalizeSupplyChainRipple(impact))
+    .filter((impact) => {
+      if (!impact.ticker || isNoisySupplyChainEntity(impact.ticker)) return false;
+      if (!isMeaningfulText(impact.reason)) return false;
+      const key = `${impact.ticker.toUpperCase()}|${impact.direction}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 2);
   if (!items.length) return null;
   return (
     <div className="mt-4 rounded-xl border p-3" style={{ borderColor: "var(--al-outline)" }}>
@@ -1909,7 +1957,9 @@ function SecondOrderTakeaway({ impacts }: { impacts?: SupplyChainImpact[] | null
       <ul className="mt-2 space-y-1.5">
         {items.map((impact) => (
           <li key={`${impact.ticker}-${impact.direction}`} className="text-xs leading-5">
-            <span className="font-semibold">{impact.direction} {impact.ticker}</span>
+            <span className="font-semibold">
+              {SUPPLY_CHAIN_DIRECTION_GLYPH[impact.direction]} {impact.ticker}
+            </span>
             <span style={{ color: "var(--al-on-surface-muted)" }}> — {impact.reason}</span>
           </li>
         ))}
@@ -2034,7 +2084,10 @@ function AgentLane({
       ) : null}
 
       <p className="mt-5 line-clamp-4 text-sm leading-6">
-        {evaluation.hasSummary ? card.one_line : "This analyst did not produce an investor-readable signal summary."}
+        {evaluation.hasSummary
+          ? stripInlineMarkupAndSourceTags(card.one_line) ||
+            "This analyst did not produce an investor-readable signal summary."
+          : "This analyst did not produce an investor-readable signal summary."}
       </p>
 
       <SecondOrderTakeaway impacts={card.supply_chain_impact} />
@@ -3649,7 +3702,9 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                         agent_name: agent.name,
                         signal: card.signal,
                         conviction: card.conviction_stated === false ? null : card.conviction,
-                        one_line: card.one_line,
+                        one_line: card.one_line
+                          ? stripInlineMarkupAndSourceTags(card.one_line)
+                          : card.one_line,
                         card_id: card.id,
                       };
                     })

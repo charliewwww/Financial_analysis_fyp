@@ -6,6 +6,11 @@ import Link from "next/link";
 import { Layers, MessageSquare } from "lucide-react";
 
 import { openEvidenceChat, type OpenEvidenceChatDetail } from "@/lib/chat-events";
+import {
+  normalizeSupplyChainRipple,
+  type SupplyChainRippleDirection,
+} from "@/lib/citations";
+import { NOISY_SUPPLY_CHAIN_ENTITIES } from "@/components/SignalCard";
 import type { ExtractedPriceLevels } from "@/lib/price-levels";
 import {
   isMeaningfulText,
@@ -95,6 +100,22 @@ export function getCuratedEcosystemPeers(ticker: string): string[] {
 }
 
 type DeskRole = "supply_chain" | "momentum" | "value" | "risk";
+
+const RIPPLE_DIRECTION_GLYPH: Record<SupplyChainRippleDirection, "▲" | "▼" | "◆"> = {
+  positive: "▲",
+  negative: "▼",
+  neutral: "◆",
+};
+
+function isNoisySupplyChainEntity(ticker: string | null | undefined): boolean {
+  const sym = ticker?.trim().toUpperCase() ?? "";
+  if (!sym) return true;
+  if (NOISY_SUPPLY_CHAIN_ENTITIES.has(sym)) return true;
+  if (sym.includes(".") && NOISY_SUPPLY_CHAIN_ENTITIES.has(sym.replace(/\./g, ""))) {
+    return true;
+  }
+  return false;
+}
 
 function clampScore(value: number): number {
   if (!Number.isFinite(value)) return 50;
@@ -356,18 +377,38 @@ export function computeFactorAngleMatrix(input: {
 
   // 1. Supply Chain & Moat
   const seenRipples = new Set<string>();
-  const ripples: Array<{ ticker: string; direction: string }> = [];
+  const ripples: Array<{
+    ticker: string;
+    direction: "▲" | "▼" | "◆";
+    polarity: SupplyChainRippleDirection;
+    reason: string;
+  }> = [];
   for (const card of cards) {
     for (const imp of card.supply_chain_impact ?? []) {
-      const cleanTicker = (imp.ticker ?? "").trim().toUpperCase();
-      if (!cleanTicker || cleanTicker === symbol) continue;
-      const key = `${cleanTicker}|${imp.direction}`.toUpperCase();
+      const normalized = normalizeSupplyChainRipple(imp);
+      const rawTicker = normalized.ticker;
+      const upperTicker = rawTicker.toUpperCase();
+      if (!rawTicker || upperTicker === symbol || isNoisySupplyChainEntity(rawTicker)) {
+        continue;
+      }
+      const displayTicker = /^[a-z0-9.-]+$/.test(rawTicker) ? upperTicker : rawTicker;
+      const key = `${upperTicker}|${normalized.direction}`;
       if (seenRipples.has(key)) continue;
       seenRipples.add(key);
-      ripples.push({ ticker: cleanTicker, direction: imp.direction });
+      ripples.push({
+        ticker: displayTicker,
+        direction: RIPPLE_DIRECTION_GLYPH[normalized.direction],
+        polarity: normalized.direction,
+        reason: normalized.reason,
+      });
     }
   }
-  const explicitPeerTickers = Array.from(new Set(ripples.map((r) => r.ticker)));
+  const explicitPeerMap = new Map<string, string>();
+  for (const r of ripples) {
+    const upper = r.ticker.toUpperCase();
+    if (!explicitPeerMap.has(upper)) explicitPeerMap.set(upper, r.ticker);
+  }
+  const explicitPeerTickers = Array.from(explicitPeerMap.values());
   const propPeers = (input.ecosystemPeers ?? [])
     .map((peer) => peer.trim().toUpperCase())
     .filter((peer) => Boolean(peer) && peer !== symbol);
@@ -375,12 +416,15 @@ export function computeFactorAngleMatrix(input: {
     explicitPeerTickers.length === 0 && propPeers.length === 0
       ? (CURATED_ECOSYSTEM_PEERS[symbol] ?? []).filter((peer) => peer !== symbol)
       : [];
-  const mergedPeers = Array.from(
-    new Set<string>([...explicitPeerTickers, ...propPeers, ...fallbackPeers]),
-  );
+  const mergedPeersMap = new Map<string, string>();
+  for (const peer of [...explicitPeerTickers, ...propPeers, ...fallbackPeers]) {
+    const upper = peer.toUpperCase();
+    if (!mergedPeersMap.has(upper)) mergedPeersMap.set(upper, peer);
+  }
+  const mergedPeers = Array.from(mergedPeersMap.values());
 
-  const tailwindCount = ripples.filter((r) => r.direction === "▲").length;
-  const headwindCount = ripples.filter((r) => r.direction === "▼").length;
+  const tailwindCount = ripples.filter((r) => r.polarity === "positive").length;
+  const headwindCount = ripples.filter((r) => r.polarity === "negative").length;
   const supplyConv = statedConviction(supplyCard);
   const supplyRaw = supplyCard
     ? signalBaseScore(supplyCard.signal, supplyConv) +

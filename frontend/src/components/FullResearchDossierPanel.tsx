@@ -49,6 +49,8 @@ import {
   linkifyCitations,
   parseInteractiveCitationHref,
   resolveCitationEntry,
+  stripCitationTags,
+  stripInlineMarkupAndSourceTags,
 } from "@/lib/citations";
 import {
   copyTextToClipboard,
@@ -687,7 +689,10 @@ const InlineCitedText = memo(function InlineCitedText({
   allowBold?: boolean;
 }) {
   const parts = useMemo(() => {
-    const normalizedText = cleanDossierProse(text);
+    const sanitized = allowBold
+      ? stripCitationTags(text).replace(/\s*\[SOURCE:\s*[^\]]*$/gi, "").trim()
+      : stripInlineMarkupAndSourceTags(text);
+    const normalizedText = cleanDossierProse(sanitized);
     if (!normalizedText) return [] as Array<{ type: "text" | "bold" | "cite"; value: string }>;
     const tokenRe = allowBold ? /(\*\*[^*]+\*\*|\[\d{1,2}\])/g : /(\[\d{1,2}\])/g;
     const out: Array<{ type: "text" | "bold" | "cite"; value: string }> = [];
@@ -740,6 +745,52 @@ const InlineCitedText = memo(function InlineCitedText({
     </>
   );
 });
+
+function sanitizeDossierTableCell(raw: string): string {
+  const cleaned = stripInlineMarkupAndSourceTags(raw);
+  if (!cleaned) return "";
+  if (classifyTableBadge(cleaned)) {
+    return cleaned;
+  }
+  return cleaned
+    .replace(/^\s*[▼▲◆]+[\s—–\-:·•|]*/g, "")
+    .replace(/\s*[▼▲◆]+\s*/g, " ")
+    .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * Defensively normalize legacy persisted DossierTable rows (especially
+ * Section 02 Supply-Chain Matrix rows) so split entities (`SK` + `Hynix ...`)
+ * merge cleanly into `SK Hynix`, residual `[SOURCE: ...]` / `**...**` /
+ * stray directional arrows are stripped, and clickable `[1]` citation pills
+ * remain intact.
+ */
+export function normalizeDossierTableRow(row: string[]): string[] {
+  const cells = row.map((cell) => sanitizeDossierTableCell(cell ?? ""));
+  if (cells.length >= 2 && cells[0].toUpperCase() === "SK") {
+    const impactIdx =
+      classifyTableBadge(cells[1]) && cells.length >= 3 ? 2 : 1;
+    const impactCell = cells[impactIdx] ?? "";
+    if (/^Hynix\b/i.test(impactCell)) {
+      cells[0] = "SK Hynix";
+      cells[impactIdx] = impactCell
+        .replace(/^Hynix\b[\s—–\-:·•|▼▲◆]*/i, "")
+        .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+    } else if (/^Telecom\b/i.test(impactCell)) {
+      cells[0] = "SK Telecom";
+      cells[impactIdx] = impactCell
+        .replace(/^Telecom\b[\s—–\-:·•|▼▲◆]*/i, "")
+        .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
+        .replace(/\s{2,}/g, " ")
+        .trim();
+    }
+  }
+  return cells;
+}
 
 function TearSheetTable({
   table,
@@ -795,10 +846,12 @@ function TearSheetTable({
             </tr>
           </thead>
           <tbody className="divide-y" style={{ borderColor: "var(--al-outline)" }}>
-            {table.rows.map((row, rowIdx) => (
+            {table.rows.map((row, rowIdx) => {
+              const normalizedRow = normalizeDossierTableRow(row);
+              return (
               <tr key={rowIdx} className="align-top">
                 {table.columns.map((_col, colIdx) => {
-                  const rawCell = row[colIdx] ?? "";
+                  const rawCell = normalizedRow[colIdx] ?? "";
                   const trimmed = rawCell.trim();
                   const padCls =
                     colIdx === 0
@@ -874,7 +927,8 @@ function TearSheetTable({
                   );
                 })}
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -1215,14 +1269,18 @@ function ScenarioMatrixTable({
               <div className="space-y-1.5 text-xs leading-5">
                 <div className="break-words [overflow-wrap:anywhere]">
                   <span className="font-semibold text-foreground">Trigger: </span>
-                  <span className="text-foreground">{cleanDossierProse(sc.trigger)}</span>
+                  <span className="text-foreground">
+                    {cleanDossierProse(stripInlineMarkupAndSourceTags(sc.trigger))}
+                  </span>
                 </div>
                 <div
                   className="break-words [overflow-wrap:anywhere]"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
                   <span className="font-semibold">Invalidation: </span>
-                  <span>{cleanDossierProse(sc.invalidation)}</span>
+                  <span>
+                    {cleanDossierProse(stripInlineMarkupAndSourceTags(sc.invalidation))}
+                  </span>
                 </div>
               </div>
             </div>
@@ -1274,13 +1332,13 @@ function ScenarioMatrixTable({
                     {fmtSignedPct(sc.expected_return_pct)}
                   </td>
                   <td className="max-w-[260px] px-3 py-3 leading-5 text-foreground">
-                    {cleanDossierProse(sc.trigger)}
+                    {cleanDossierProse(stripInlineMarkupAndSourceTags(sc.trigger))}
                   </td>
                   <td
                     className="max-w-[240px] px-4 py-3 leading-5"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    {cleanDossierProse(sc.invalidation)}
+                    {cleanDossierProse(stripInlineMarkupAndSourceTags(sc.invalidation))}
                   </td>
                 </tr>
               );

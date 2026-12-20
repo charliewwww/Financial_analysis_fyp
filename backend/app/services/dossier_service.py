@@ -87,7 +87,7 @@ _COMPANY_NAMES: dict[str, str] = {
     "1211.HK": "BYD Company Limited (比亞迪股份)",
 }
 
-_SOURCE_TAG_RE = re.compile(r"\s*\[SOURCE:\s*[^\]]+\]", re.IGNORECASE)
+_SOURCE_TAG_RE = re.compile(r"\s*\[SOURCE:\s*[^\]]*(?:\]|$)", re.IGNORECASE)
 _MD_HEADING_PREFIX_RE = re.compile(r"^\s*#{1,6}\s+")
 _MD_LIST_PREFIX_RE = re.compile(r"^\s*(?:>\s*|[-*•]\s+)+")
 _MD_STRAY_HASHES_RE = re.compile(r"(?<!\w)#{2,6}\s*")
@@ -103,6 +103,34 @@ _NUM_PLAIN_RE = re.compile(r"\b(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\b")
 _INVALIDATION_PRICE_RE = re.compile(
     r"(?:below|under|break(?:s|ing)?\s+below|close(?:s|d)?\s+below|loss\s+of|below\s+support\s+at)\s+"
     r"(?:[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)\)?",
+    re.IGNORECASE,
+)
+
+# Non-entity abbreviations/acronyms filtered out of supply-chain ripples (aligned with signal_extractor.py)
+_SUPPLY_CHAIN_STOPWORDS: frozenset[str] = frozenset({
+    # Geographic & market/regulator abbreviations
+    "NY", "NYC", "CA", "TX", "DC", "US", "USA", "UK", "EU", "HK", "CN", "JP", "KR", "TW",
+    "FED", "FOMC", "SEC", "SFC", "HKEX", "NYSE", "NASDAQ",
+    # Tech, semiconductor, and corporate acronyms
+    "AI", "IT", "EV", "CEO", "CFO", "CTO", "COO",
+    "GPU", "CPU", "TPU", "NPU", "HBM", "LLM", "RAG", "API", "SDK",
+    "DRAM", "NAND", "ASIC", "SAAS", "IAAS", "PAAS",
+    "PC", "VR", "AR", "XR", "IR", "PR", "HR", "QA", "RD", "ESG",
+    # Financial metrics, ratios, technicals, and currencies
+    "PE", "PB", "PS", "EPS", "EBIT", "EBITDA", "GDP", "CPI", "PPI", "PCE", "PMI",
+    "IPO", "ETF", "YOY", "QOQ", "MOM", "SMA", "EMA", "RSI", "MACD",
+    "ROI", "ROE", "ROIC", "FCF", "DCF", "WACC",
+    "FX", "USD", "HKD", "CNY", "RMB", "JPY", "EUR", "GBP",
+    "MNA", "ADR", "REIT", "ARR", "NRR", "GMV", "DAU", "MAU", "ARPU", "ASP",
+    "BOM", "CAPEX", "OPEX", "COGS", "CAGR", "BPS",
+    # Calendar, session, and timezone codes
+    "YTD", "MTD", "WTD", "EOD", "AH", "PM", "AM", "ET", "EST", "EDT", "HKT", "UTC", "GMT",
+    "Q1", "Q2", "Q3", "Q4", "FY", "CY", "H1", "H2",
+})
+_SUPPLY_CHAIN_ARROW_RE = re.compile(r"[▼▲◆]+")
+_SUPPLY_CHAIN_LEAD_SEP_RE = re.compile(r"^[\s—–\-:·•|▼▲◆]+")
+_SK_SPLIT_PREFIX_RE = re.compile(
+    r"^(hynix|telecom)\b[\s—–\-:·•|▼▲◆]*",
     re.IGNORECASE,
 )
 
@@ -171,8 +199,9 @@ def _clean_text(value: Any) -> str:
     cleaned = re.sub(r"_{2,}", "", cleaned)
     cleaned = _MD_HEADING_PREFIX_RE.sub("", cleaned)
     cleaned = _MD_LIST_PREFIX_RE.sub("", cleaned)
+    cleaned = re.sub(r"\(\s*\)", "", cleaned)
 
-    cleaned = re.sub(r"\s+([.,;:!?])", r"\1", cleaned)
+    cleaned = re.sub(r"\s+([.,;:!?…。，；：！？])", r"\1", cleaned)
     cleaned = _normalize_prose_punctuation(cleaned)
     return " ".join(cleaned.split()).strip()
 
@@ -201,6 +230,53 @@ def _concise(value: Any, max_words: int = 22) -> str:
     if len(words) <= max_words:
         return _normalize_prose_punctuation(cleaned)
     return _normalize_prose_punctuation(" ".join(words[:max_words]).rstrip(".,;:- …") + "…")
+
+
+def _normalize_supply_chain_entry(ticker: str, reason: str) -> tuple[str, str] | None:
+    """
+    Normalize a persisted Stage-1 supply-chain ripple ``(ticker, reason)`` pair.
+
+    - Uses ``_clean_text`` to strip ``[SOURCE: ...]`` tags, markdown ``**...**`` /
+      ``__...__``, and double/runaway punctuation.
+    - Promotes legacy split ``"SK"`` + ``"Hynix ..."`` / ``"Telecom ..."`` entries
+      to ``"SK Hynix"`` / ``"SK Telecom"`` and strips leading separators/arrows.
+    - Strips stray directional arrows (``▼``, ``▲``, ``◆``) inside ``reason`` and
+      capitalizes cleanly when lowercase.
+    - Filters out obvious non-entity stopwords (``NY``, ``AI``, ``US``, ``HK``,
+      ``EPS``, ``PE``, ``RSI``, ``SMA``, ``MACD``, etc.).
+    """
+    clean_ticker = _clean_text(ticker)
+    clean_ticker = _SUPPLY_CHAIN_ARROW_RE.sub("", clean_ticker)
+    clean_ticker = clean_ticker.strip(" \t\r\n—–-:·•|.,;")
+    if not clean_ticker:
+        return None
+
+    clean_reason = _clean_text(reason)
+    clean_reason = _SUPPLY_CHAIN_LEAD_SEP_RE.sub("", clean_reason).strip()
+
+    if clean_ticker.upper() == "SK":
+        m_sk = _SK_SPLIT_PREFIX_RE.match(clean_reason)
+        if m_sk:
+            suffix = "Hynix" if m_sk.group(1).lower() == "hynix" else "Telecom"
+            clean_ticker = f"SK {suffix}"
+            clean_reason = clean_reason[m_sk.end():].strip()
+
+    ticker_upper = clean_ticker.upper()
+    if ticker_upper in _SUPPLY_CHAIN_STOPWORDS:
+        return None
+    if "." in ticker_upper and ticker_upper.replace(".", "") in _SUPPLY_CHAIN_STOPWORDS:
+        return None
+
+    clean_reason = re.sub(r"\s*[▼▲◆]+\s*", " ", clean_reason)
+    clean_reason = _SUPPLY_CHAIN_LEAD_SEP_RE.sub("", clean_reason)
+    clean_reason = re.sub(r"\s+([.,;:!?…。，；：！？])", r"\1", clean_reason)
+    clean_reason = _normalize_prose_punctuation(" ".join(clean_reason.split()).strip())
+    if clean_reason and clean_reason[0].islower() and not (
+        len(clean_reason) > 1 and clean_reason[1].isupper()
+    ):
+        clean_reason = clean_reason[0].upper() + clean_reason[1:]
+
+    return clean_ticker, clean_reason
 
 
 def _signal_tone(signal: str) -> Literal["neutral", "bull", "bear"]:
@@ -509,7 +585,8 @@ def _build_unified_sources(
 
     for card in cards:
         for src in card.sources or []:
-            key = f"{(src.url or '').strip().lower()}|{(src.title or '').strip().lower()}"
+            clean_title = _clean_text(src.title)
+            key = f"{(src.url or '').strip().lower()}|{clean_title.lower()}"
             if not key.strip("|") or key in seen:
                 continue
             seen.add(key)
@@ -520,12 +597,12 @@ def _build_unified_sources(
             if not isinstance(art, dict):
                 continue
             url = str(art.get("link") or art.get("url") or "").strip()
-            title = str(art.get("title") or art.get("source") or f"Article {idx}").strip()
+            title = _clean_text(art.get("title") or art.get("source") or f"Article {idx}")
             key = f"{url.lower()}|{title.lower()}"
             if key in seen:
                 continue
             seen.add(key)
-            summary = str(art.get("condensed_summary") or art.get("raw_summary") or "").strip()
+            summary = _clean_text(art.get("condensed_summary") or art.get("raw_summary") or "")
             buckets["market_news"].append(
                 SignalSourceSchema(
                     id=f"art-{len(buckets['market_news']) + 1}",
@@ -549,7 +626,7 @@ def _build_unified_sources(
             if bucket_name not in first_index:
                 first_index[bucket_name] = len(ordered)
 
-    # Ensure every source carries a stable non-empty id
+    # Ensure every source carries a stable non-empty id and sanitized text fields
     normalized: list[SignalSourceSchema] = []
     for idx, src in enumerate(ordered, start=1):
         data = src.model_dump()
@@ -557,6 +634,12 @@ def _build_unified_sources(
             data["id"] = f"src-{idx}"
         if data.get("verified") is None:
             data["verified"] = True
+        data["title"] = _clean_text(data.get("title"))
+        data["summary"] = _clean_text(data.get("summary"))
+        if data.get("quote") is not None:
+            data["quote"] = _clean_text(data.get("quote")) or None
+        if data.get("section_path") is not None:
+            data["section_path"] = _clean_text(data.get("section_path")) or None
         normalized.append(SignalSourceSchema.model_validate(data))
 
     return normalized, first_index
@@ -1042,17 +1125,21 @@ def _build_raw_data_locker(
     filings: list[dict[str, Any]] = []
     news_macro: list[dict[str, Any]] = []
     for idx, src in enumerate(sources, start=1):
+        clean_title = _clean_text(src.title)
+        clean_summary = _clean_text(src.summary)
+        clean_quote = _clean_text(src.quote) or clean_summary
+        clean_section_path = _clean_text(src.section_path) or None if src.section_path else None
         entry = {
             "citation_index": idx,
             "id": src.id,
-            "title": src.title,
+            "title": clean_title,
             "domain": src.domain,
             "url": src.url,
             "source_type": src.source_type,
-            "section_path": src.section_path,
+            "section_path": clean_section_path,
             "page_number": src.page_number,
-            "quote": src.quote or src.summary,
-            "summary": src.summary,
+            "quote": clean_quote,
+            "summary": clean_summary,
             "retrieval_method": src.retrieval_method,
             "published": src.published,
             "verified": src.verified,
@@ -1767,20 +1854,34 @@ def _build_deterministic_sections(
     seen_ripples: set[str] = set()
     for card in cards:
         for imp in card.supply_chain_impact or []:
-            rk = f"{imp.ticker}|{imp.direction}|{imp.reason}".lower()
+            normalized_imp = _normalize_supply_chain_entry(imp.ticker, imp.reason)
+            if normalized_imp is None:
+                continue
+            norm_ticker, norm_reason = normalized_imp
+            eff_dir = imp.direction
+            if eff_dir == "◆":
+                raw_reason = str(imp.reason or "")
+                if "▲" in raw_reason and "▼" not in raw_reason:
+                    eff_dir = "▲"
+                elif "▼" in raw_reason and "▲" not in raw_reason:
+                    eff_dir = "▼"
+            rk = f"{norm_ticker}|{eff_dir}|{norm_reason}".lower()
             if rk in seen_ripples:
                 continue
             seen_ripples.add(rk)
             dir_label = (
                 "▲ TAILWIND"
-                if imp.direction == "▲"
-                else ("▼ HEADWIND" if imp.direction == "▼" else "◆ WATCH")
+                if eff_dir == "▲"
+                else ("▼ HEADWIND" if eff_dir == "▼" else "◆ WATCH")
             )
             ripple_rows.append(
                 [
-                    imp.ticker,
+                    norm_ticker,
                     dir_label,
-                    _with_cite(_concise(imp.reason, 20), "filing"),
+                    _with_cite(
+                        _concise(norm_reason or "Ripple identified in analyst signal card", 20),
+                        "filing",
+                    ),
                     filing_label,
                 ]
             )
@@ -2581,10 +2682,12 @@ def _compose_full_markdown(
         lines.append("## Grounded Source Ledger")
         lines.append("")
         for idx, src in enumerate(sources, start=1):
-            loc = f" — {src.section_path}" if src.section_path else ""
+            clean_title = _clean_text(src.title)
+            clean_sec = _clean_text(src.section_path) if src.section_path else ""
+            loc = f" — {clean_sec}" if clean_sec else ""
             pg = f" (p. {src.page_number})" if src.page_number is not None else ""
             url = f" — {src.url}" if src.url else ""
-            lines.append(f"- **[{idx}]** {src.title or src.domain}{loc}{pg}{url}")
+            lines.append(f"- **[{idx}]** {clean_title or src.domain}{loc}{pg}{url}")
         lines.append("")
 
     return _normalize_prose_punctuation("\n".join(lines).strip())

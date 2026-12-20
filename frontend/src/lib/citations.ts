@@ -185,3 +185,119 @@ export function stripCitationTags(text: string | null | undefined): string {
     .replace(/\s{2,}/g, " ")
     .trim();
 }
+
+/**
+ * Remove inline `[SOURCE: ...]` markers (including defensively truncated
+ * trailing `[SOURCE: ...` tags), unwrap markdown bold/italic formatting,
+ * strip stray `**` / bullet markers, collapse whitespace, and fix orphaned
+ * punctuation (`" ."` -> `"."`).
+ */
+export function stripInlineMarkupAndSourceTags(
+  raw: string | null | undefined,
+): string {
+  const base = stripCitationTags(raw);
+  if (!base) return "";
+  return base
+    .replace(/\s*\[SOURCE:\s*[^\]]*(?:\]|$)/gi, "")
+    .replace(/^\s*[*•]\s+/gm, "")
+    .replace(/\*\*([^*]+?)\*\*/g, "$1")
+    .replace(/(?<!\w)__([^_]+?)__(?!\w)/g, "$1")
+    .replace(/(?<!\*)\*(?!\s)([^*]+?)(?<!\s)\*(?!\*)/g, "$1")
+    .replace(/(?<!\w)_(?!\s)([^_]+?)(?<!\s)_(?!\w)/g, "$1")
+    .replace(/\*\*/g, "")
+    .replace(/(?:^\s*\*+\s+|\s+\*+$)/g, " ")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+export type SupplyChainRippleDirection = "positive" | "negative" | "neutral";
+
+export interface SupplyChainRippleInput {
+  ticker?: string | null;
+  direction?: string | null;
+  reason?: string | null;
+  detail?: string | null;
+}
+
+export interface NormalizedSupplyChainRipple {
+  ticker: string;
+  direction: SupplyChainRippleDirection;
+  reason: string;
+}
+
+function normalizeRippleDirection(
+  direction: string | null | undefined,
+): SupplyChainRippleDirection {
+  const raw = (direction ?? "").trim();
+  if (!raw) return "neutral";
+  if (raw.includes("▲")) return "positive";
+  if (raw.includes("▼")) return "negative";
+  if (raw.includes("◆")) return "neutral";
+  const lower = raw.toLowerCase();
+  if (
+    lower === "positive" ||
+    lower === "up" ||
+    lower === "bullish" ||
+    lower === "tailwind" ||
+    lower === "+"
+  ) {
+    return "positive";
+  }
+  if (
+    lower === "negative" ||
+    lower === "down" ||
+    lower === "bearish" ||
+    lower === "headwind" ||
+    lower === "-"
+  ) {
+    return "negative";
+  }
+  return "neutral";
+}
+
+/**
+ * Clean and normalize a supply-chain ripple entry so legacy persisted cards
+ * never split multi-word entities (`SK` + `Hynix` -> `SK Hynix`), duplicate
+ * directional arrows (`▼`), or leak raw `[SOURCE: ...]` / markdown markup.
+ */
+export function normalizeSupplyChainRipple(
+  item: SupplyChainRippleInput,
+): NormalizedSupplyChainRipple {
+  let ticker = stripInlineMarkupAndSourceTags(item.ticker)
+    .replace(/[▼▲◆]+/g, " ")
+    .replace(/^[\s—–\-:·•|]+|[\s—–\-:·•|]+$/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  const rawReason =
+    item.reason && item.reason.trim().length > 0
+      ? item.reason
+      : (item.detail ?? "");
+
+  let reason = stripInlineMarkupAndSourceTags(rawReason)
+    .replace(/^[\s—–\-:·•|▼▲◆]+/, "")
+    .trim();
+
+  if (ticker.toUpperCase() === "SK" && /^Hynix\b/i.test(reason)) {
+    ticker = "SK Hynix";
+    reason = reason.replace(/^Hynix\b[\s—–\-:·•|▼▲◆]*/i, "");
+  } else if (ticker.toUpperCase() === "SK" && /^Telecom\b/i.test(reason)) {
+    ticker = "SK Telecom";
+    reason = reason.replace(/^Telecom\b[\s—–\-:·•|▼▲◆]*/i, "");
+  }
+
+  reason = reason
+    .replace(/\s*[▼▲◆]+\s*/g, " ")
+    .replace(/^[\s—–\-:·•|]+/, "")
+    .replace(/\s+([.,;:!?。，；：！？])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  return {
+    ticker,
+    direction: normalizeRippleDirection(item.direction),
+    reason,
+  };
+}

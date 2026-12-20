@@ -699,6 +699,40 @@ describe("FactorAngleMatrix", () => {
     expect(factorTension?.comparison).toBe("Supply Chain vs Valuation");
     expect(factorTension?.comparison).not.toBe("A vs C");
   });
+
+  it("normalizes Card #32 legacy dirty supply-chain ripple (SK + Hynix ▼ ... [SOURCE: TIKR]) into '1 ripple (▼ SK Hynix)' with zero '▼ SK)' or '[SOURCE:' leaks", () => {
+    const legacyDirtyCards = makeSampleCards().map((card) => {
+      if (card.agent_id === 1) {
+        return {
+          ...card,
+          ticker: "0700.HK",
+          supply_chain_impact: [
+            {
+              ticker: "SK",
+              direction: "negative" as unknown as "▼",
+              reason: "Hynix ▼ order cuts from Tencent/Alibaba [SOURCE: TIKR]",
+            },
+          ],
+        };
+      }
+      return {
+        ...card,
+        ticker: "0700.HK",
+        supply_chain_impact: [],
+      };
+    });
+
+    renderMatrix({
+      ticker: "0700.HK",
+      cards: legacyDirtyCards,
+      currencyPrefix: "HK$",
+    });
+
+    const supplyRow = screen.getByTestId("factor-row-supply-chain");
+    expect(supplyRow).toHaveTextContent(/1 ripple \(▼ SK Hynix\)/);
+    expect(supplyRow.textContent).not.toContain("▼ SK)");
+    expect(supplyRow.textContent).not.toContain("[SOURCE:");
+  });
 });
 
 describe("DeskQuickJumpBar", () => {

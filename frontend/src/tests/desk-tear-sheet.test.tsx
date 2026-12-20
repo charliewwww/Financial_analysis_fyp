@@ -29,8 +29,17 @@ import {
   buildDeskTearSheetMarkdown,
   deskTearSheetFilename,
 } from "@/lib/tear-sheet";
+import {
+  normalizeSupplyChainRipple,
+  stripInlineMarkupAndSourceTags,
+} from "@/lib/citations";
+import {
+  FullResearchDossierPanel,
+  normalizeDossierTableRow,
+} from "@/components/FullResearchDossierPanel";
 import { MarketProvider } from "@/lib/market-context";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
+import type { TickerDossier } from "@/lib/api";
 import type { AgentSummary, ChiefVerdict, SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
@@ -55,6 +64,8 @@ vi.mock("@/lib/api", () => ({
   removeFromWatchlist: vi.fn(),
   createBatch: vi.fn(),
   fetchChiefVerdict: vi.fn(),
+  fetchTickerDossier: vi.fn(async () => null),
+  generateTickerDossier: vi.fn(),
   triggerBoardRun: vi.fn(),
   triggerSectorSynthesis: vi.fn(),
 }));
@@ -737,5 +748,278 @@ describe("tokens.css pill transition polish (Cycle 10 P2 fix)", () => {
     expect(goldMatch).not.toBeNull();
     const goldProps = parseTransitionProperties(goldMatch![0]);
     expect(goldProps).toEqual(["box-shadow", "transform", "filter"]);
+  });
+});
+
+// ── 4. Legacy Supply-Chain Ripple & Dossier Sanitization Regressions (Cycle 37A) ─
+
+describe("Supply-chain ripple normalization & legacy Card #32 sanitization", () => {
+  it("normalizes split SK Hynix / SK Telecom ripples, inline arrows, markdown markup, detail fallback, and [SOURCE:] tags", () => {
+    expect(
+      normalizeSupplyChainRipple({
+        ticker: "SK",
+        direction: "negative",
+        reason:
+          "Hynix ▼ order cuts from Tencent/Alibaba reducing memory demand exposure [SOURCE: TIKR]",
+      }),
+    ).toEqual({
+      ticker: "SK Hynix",
+      direction: "negative",
+      reason: "order cuts from Tencent/Alibaba reducing memory demand exposure",
+    });
+
+    expect(
+      normalizeSupplyChainRipple({
+        ticker: "**SK**",
+        direction: "bullish",
+        detail: "Telecom: ▲ **AI data center** expansion [SOURCE: Reuters",
+      }),
+    ).toEqual({
+      ticker: "SK Telecom",
+      direction: "positive",
+      reason: "AI data center expansion",
+    });
+
+    expect(
+      normalizeSupplyChainRipple({
+        ticker: "TSM",
+        direction: "▲",
+        reason: "▲ Wafer starts up [SOURCE: SEC 10-Q] .",
+      }),
+    ).toEqual({
+      ticker: "TSM",
+      direction: "positive",
+      reason: "Wafer starts up.",
+    });
+
+    expect(
+      normalizeSupplyChainRipple({
+        ticker: "AVGO",
+        direction: "unknown",
+        reason: "◆ Neutral channel check",
+      }),
+    ).toEqual({
+      ticker: "AVGO",
+      direction: "neutral",
+      reason: "Neutral channel check",
+    });
+
+    expect(
+      stripInlineMarkupAndSourceTags(
+        "**Bold** and __emph__ with stray ** [SOURCE: TIKR] .",
+      ),
+    ).toBe("Bold and emph with stray.");
+  });
+
+  it("renders clean SECOND-ORDER READ chip on TickerBoard for legacy Card #32 with zero SK — Hynix, duplicate ▼, or [SOURCE: TIKR]", async () => {
+    const api = await import("@/lib/api");
+    const dirtyCard32: SignalCard = {
+      ...HK_TENCENT_CARD,
+      id: 32,
+      ticker: "0700.HK",
+      one_line:
+        "Cloud AI demand expands while **legacy memory spend** moderates [SOURCE: TIKR].",
+      supply_chain_impact: [
+        {
+          ticker: "SK",
+          direction: "▼",
+          reason:
+            "Hynix ▼ order cuts from Tencent/Alibaba reducing memory demand exposure [SOURCE: TIKR]",
+        },
+      ],
+    };
+
+    vi.mocked(api.fetchMe).mockResolvedValue({
+      id: 1,
+      email: "pm@fund.io",
+      username: "PM",
+      saved_sectors: [],
+      preferences: {},
+      role: "user",
+      status: "active",
+      picture: null,
+      last_login_at: null,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(CORE_AGENTS);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [dirtyCard32],
+      total: 1,
+      page: 1,
+      page_size: 50,
+    });
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(dirtyCard32);
+    vi.mocked(api.fetchRuns).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 8,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchMarkets).mockResolvedValue([]);
+    vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+      market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+      sectors: [],
+    });
+    vi.mocked(api.fetchTickerDossier).mockResolvedValue(null);
+
+    const { TickerBoard } = await import("@/components/TickerBoard");
+    const { container } = renderWithProviders(
+      <TickerBoard initialTicker="0700.HK" />,
+    );
+
+    const secondOrderHeading = await screen.findByText(/Second-order read/i);
+    const secondOrderBox = secondOrderHeading.parentElement as HTMLElement;
+    expect(secondOrderBox).toBeTruthy();
+
+    expect(secondOrderBox.textContent).toContain("▼ SK Hynix");
+    expect(secondOrderBox.textContent).toContain(
+      "order cuts from Tencent/Alibaba reducing memory demand exposure",
+    );
+    expect(secondOrderBox.textContent).not.toContain("SK — Hynix");
+    expect(secondOrderBox.textContent).not.toContain("[SOURCE:");
+    expect(secondOrderBox.textContent).not.toContain("**");
+    // Exactly one ▼ glyph (no duplicate ▼)
+    const downArrowMatches = secondOrderBox.textContent?.match(/▼/g) ?? [];
+    expect(downArrowMatches).toHaveLength(1);
+
+    // Entire board must not leak raw [SOURCE: TIKR] or split SK — Hynix
+    expect(container.textContent).not.toContain("[SOURCE: TIKR]");
+    expect(container.textContent).not.toContain("SK — Hynix");
+  });
+
+  it("defensively normalizes legacy Section 02 Supply-Chain Matrix rows in FullResearchDossierPanel while preserving clickable [1] citations", async () => {
+    expect(
+      normalizeDossierTableRow(["SK", "Hynix ▼ order cuts [SOURCE: TIKR]"]),
+    ).toEqual(["SK Hynix", "order cuts"]);
+
+    expect(
+      normalizeDossierTableRow([
+        "SK",
+        "▼ HEADWIND",
+        "Hynix ▼ **order cuts** from Tencent/Alibaba [SOURCE: TIKR] [1]",
+        "HKEX Filing",
+      ]),
+    ).toEqual([
+      "SK Hynix",
+      "▼ HEADWIND",
+      "order cuts from Tencent/Alibaba [1]",
+      "HKEX Filing",
+    ]);
+
+    const legacyDossier: TickerDossier = {
+      id: 99,
+      ticker: "0700.HK",
+      consensus_signal: "BULLISH",
+      conviction: 4.0,
+      evidence_score_pct: 88,
+      executive_summary:
+        "Tencent Holdings (0700.HK) carries a **BULLISH** consensus.",
+      full_markdown: "# 0700.HK Dossier",
+      sections: [
+        {
+          id: "business-supply-chain",
+          title: "Business Model & Supply-Chain Deep Dive",
+          summary: "Supply-chain ripple matrix.",
+          markdown: "Supply chain check [1].",
+          word_count: 120,
+          key_takeaway: "Supply chain exposure stays manageable [1].",
+          tables: [
+            {
+              title: "Supply-Chain Matrix (2-col legacy)",
+              columns: ["Entity", "Impact"],
+              rows: [["SK", "Hynix ▼ order cuts [SOURCE: TIKR] [1]"]],
+            },
+            {
+              title: "Supply-Chain & Ecosystem Ripple Matrix",
+              columns: [
+                "Entity / Node",
+                "Impact Direction",
+                "Transmission Mechanism",
+                "Filing / Source",
+              ],
+              rows: [
+                [
+                  "SK",
+                  "▼ HEADWIND",
+                  "Hynix ▼ **order cuts** from Tencent/Alibaba [SOURCE: TIKR] [1]",
+                  "HKEX Interim Filing",
+                ],
+              ],
+            },
+          ],
+        },
+      ],
+      scenarios: [],
+      audit_claims: [],
+      evidence_math: [],
+      raw_data_locker: {
+        prices: [{ ticker: "0700.HK", price: 520.0, currency: "HKD" }],
+        technicals: [],
+        filings: [],
+        news_macro: [],
+      },
+      outcome_receipt: null,
+      sources: [
+        {
+          id: "hk-1",
+          url: "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/0520/doc.pdf",
+          title: "Tencent 0700.HK Q1 2026 Interim Report",
+          domain: "www1.hkexnews.hk",
+          source_type: "hkex_filing",
+          section_path: "MD&A",
+          page_number: 8,
+          quote: "Cloud infrastructure spending remains disciplined.",
+          retrieval_method: "page_index",
+          verified: true,
+        },
+      ],
+      source_card_ids: [32],
+      model_used: "deterministic-stage2-synthesis",
+      generated_at: "2026-06-15T12:00:00Z",
+    };
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(legacyDossier);
+
+    renderWithProviders(
+      <FullResearchDossierPanel ticker="0700.HK" hasStage1Cards />,
+    );
+
+    const legacyTableHeading = await screen.findByText(
+      "Supply-Chain Matrix (2-col legacy)",
+    );
+    const legacyTableBox = legacyTableHeading.parentElement
+      ?.parentElement as HTMLElement;
+    expect(legacyTableBox.textContent).toContain("SK Hynix");
+    expect(legacyTableBox.textContent).toContain("order cuts");
+    expect(legacyTableBox.textContent).not.toContain("Hynix ▼");
+    expect(legacyTableBox.textContent).not.toContain("[SOURCE:");
+
+    // Clickable [1] citation pill must remain interactive
+    const citeBtn = within(legacyTableBox).getByRole("button", {
+      name: /\[1\]/,
+    });
+    expect(citeBtn).toBeInTheDocument();
+
+    const fullTableHeading = screen.getByText(
+      "Supply-Chain & Ecosystem Ripple Matrix",
+    );
+    const fullTableBox = fullTableHeading.parentElement
+      ?.parentElement as HTMLElement;
+    expect(fullTableBox.textContent).toContain("SK Hynix");
+    expect(fullTableBox.textContent).toContain("▼ HEADWIND");
+    expect(fullTableBox.textContent).toContain(
+      "order cuts from Tencent/Alibaba",
+    );
+    expect(fullTableBox.textContent).not.toContain("Hynix ▼");
+    expect(fullTableBox.textContent).not.toContain("[SOURCE:");
+    expect(fullTableBox.textContent).not.toContain("**");
+    // Only the single ▼ inside the ▼ HEADWIND badge should appear in the 4-col table
+    expect(fullTableBox.textContent?.match(/▼/g) ?? []).toHaveLength(1);
+    expect(
+      within(fullTableBox).getByRole("button", { name: /\[1\]/ }),
+    ).toBeInTheDocument();
   });
 });

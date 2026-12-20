@@ -1213,3 +1213,251 @@ async def test_dossier_eliminates_trailing_four_dots_in_executive_bottom_line(
                     _assert_spotless_punct(b["detail"], f"{sec['id']}.bullet.detail")
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_dossier_normalizes_legacy_supply_chain_ripples_and_dirty_source_excerpts(
+    db: AsyncConnection,
+) -> None:
+    """
+    Cycle 37B regression test (0700.HK Card #32 live QA defect):
+      - Legacy split ripple `{ticker: "SK", reason: "Hynix ▼ order cuts from Tencent/Alibaba [SOURCE: TIKR]"}`
+        must promote cleanly to Entity `"SK Hynix"` and Impact `"Order cuts from Tencent/Alibaba"`
+        with ZERO split `"SK"` entity, ZERO `▼` inside Impact, ZERO `[SOURCE:`, and ZERO `**`.
+      - Non-entity stopwords (`NY`, `AI`, `US`, `HK`, `EPS`, `PE`, `RSI`, `SMA`, `MACD`) are filtered out.
+      - Dirty source excerpts (`"**Product Launch:** Super AI Office [SOURCE: 香港文匯報]."`) are
+        sanitized across Section 02, `dossier["sources"]`, and `raw_data_locker`.
+    """
+    from app.main import app
+    from app.services.dossier_service import _clean_text, _normalize_supply_chain_entry
+
+    # Direct unit checks on _normalize_supply_chain_entry and _clean_text
+    assert _normalize_supply_chain_entry(
+        "SK",
+        "Hynix ▼ order cuts from Tencent/Alibaba [SOURCE: TIKR]",
+    ) == ("SK Hynix", "Order cuts from Tencent/Alibaba")
+    assert _normalize_supply_chain_entry(
+        "SK",
+        "hynix — **memory** demand pressure ▼ [SOURCE: TIKR]..",
+    ) == ("SK Hynix", "Memory demand pressure.")
+    assert _normalize_supply_chain_entry(
+        "SK",
+        "Telecom: ▲ 5G network capex expansion [SOURCE: Reuters]....",
+    ) == ("SK Telecom", "5G network capex expansion…")
+    assert _normalize_supply_chain_entry(
+        "TSM",
+        "▲ __CoWoS__ wafer allocation ▼ tightens [SOURCE: DigiTimes]..",
+    ) == ("TSM", "CoWoS wafer allocation tightens.")
+    for stopword in ("NY", "AI", "US", "HK", "EPS", "PE", "RSI", "SMA", "MACD", "u.s."):
+        assert _normalize_supply_chain_entry(stopword, "spurious ripple") is None
+    assert (
+        _clean_text("**Product Launch:** Super AI Office [SOURCE: 香港文匯報].")
+        == "Product Launch: Super AI Office."
+    )
+
+    await agent_repo.ensure_builtin_agents(db)
+    agents = await agent_repo.list_agents(db)
+    by_name = {a.name: a.id for a in agents}
+    supply_agent_id = by_name.get("Supply Chain Analyst", agents[0].id)
+
+    dirty_excerpt = "**Product Launch:** Super AI Office [SOURCE: 香港文匯報]."
+    await signal_repo.create_signal_card(
+        db,
+        ticker="0700.HK",
+        run_id="run-cycle37b-0700hk",
+        agent_id=supply_agent_id,
+        signal="BULLISH",
+        conviction=4,
+        one_line="Tencent cloud AI monetization offsets hardware capex discipline.",
+        key_catalyst="Super AI Office enterprise adoption accelerates SaaS billings.",
+        key_risk="Close below HK$372.00 invalidates near-term range breakout.",
+        confidence=0.89,
+        signal_type="FUNDAMENTAL_SHIFT",
+        validation_score="PASSED",
+        numerical_claims=[
+            {
+                "claim": "0700.HK spot price HK$388.40 vs 50-day SMA HK$374.20",
+                "verified": True,
+                "source": "Yahoo Finance OHLCV",
+            },
+        ],
+        supply_chain_impact=[
+            {
+                "ticker": "SK",
+                "direction": "◆",
+                "reason": "Hynix ▼ order cuts from Tencent/Alibaba [SOURCE: TIKR]",
+            },
+            {
+                "ticker": "SK",
+                "direction": "▲",
+                "reason": "Telecom — **enterprise** AI cloud partnership [SOURCE: Yonhap]..",
+            },
+            {"ticker": "NY", "direction": "◆", "reason": "Session headline noise"},
+            {"ticker": "AI", "direction": "▲", "reason": "Generic acronym"},
+            {"ticker": "US", "direction": "▼", "reason": "Macro region"},
+            {"ticker": "HK", "direction": "◆", "reason": "Exchange code"},
+            {"ticker": "EPS", "direction": "▲", "reason": "Earnings metric"},
+            {"ticker": "PE", "direction": "◆", "reason": "Valuation multiple"},
+            {"ticker": "RSI", "direction": "◆", "reason": "Oscillator reading"},
+            {"ticker": "SMA", "direction": "◆", "reason": "Moving average"},
+            {"ticker": "MACD", "direction": "◆", "reason": "Momentum indicator"},
+        ],
+        sources=[
+            {
+                "id": "src-0700-hkex-dirty",
+                "url": "https://www1.hkexnews.hk/search/titlesearch.xhtml?stock=0700",
+                "title": "**0700.HK** Interim Filing [SOURCE: HKEX]",
+                "domain": "hkexnews.hk",
+                "source_type": "sec_filing",
+                "section_path": "**MD&A** > AI & Cloud [SOURCE: HKEX]",
+                "page_number": 9,
+                "quote": dirty_excerpt,
+                "summary": dirty_excerpt,
+                "retrieval_method": "page_index",
+                "verified": True,
+            },
+            {
+                "id": "src-0700-wenweipo-dirty",
+                "url": "https://www.wenweipo.com/a/202606/12/tencent-ai-office.html",
+                "title": "**Tencent** Enterprise AI Launch [SOURCE: 香港文匯報]",
+                "domain": "wenweipo.com",
+                "source_type": "web_news",
+                "quote": dirty_excerpt,
+                "summary": dirty_excerpt,
+                "retrieval_method": "hybrid_rrf",
+                "published": "2026-06-12",
+                "verified": True,
+            },
+        ],
+        raw_pipeline_state={
+            "prices": [
+                {
+                    "ticker": "0700.HK",
+                    "price": 388.40,
+                    "pe_ratio": 17.6,
+                    "market_cap": 3.61e12,
+                    "currency": "HKD",
+                }
+            ],
+            "technicals": [
+                {
+                    "ticker": "0700.HK",
+                    "current_price": 388.40,
+                    "sma_20": 385.29,
+                    "sma_50": 374.20,
+                    "support_level": 362.97,
+                    "resistance_level": 409.76,
+                    "rsi_14": 56.8,
+                }
+            ],
+            "articles": [
+                {
+                    "title": "**Super AI Office** Launch Coverage [SOURCE: 香港文匯報]",
+                    "source": "香港文匯報",
+                    "link": "https://www.wenweipo.com/a/202606/12/super-ai-office.html",
+                    "published": "2026-06-12",
+                    "condensed_summary": dirty_excerpt,
+                }
+            ],
+        },
+        user_email=TEST_USER,
+    )
+
+    try:
+        async with _make_app_client(db) as client:
+            resp = await client.post("/api/v1/signals/dossier/0700.HK")
+            assert resp.status_code == 200
+            dossier = resp.json()
+
+            # Locate Section 02: Business Model & Supply-Chain Deep Dive
+            sec2 = dossier["sections"][1]
+            assert sec2["id"] == "business-supply-chain"
+            ripple_table = sec2["tables"][0]
+            assert ripple_table["title"] == "Supply-Chain & Ecosystem Ripple Matrix"
+
+            entities = [row[0] for row in ripple_table["rows"]]
+            assert "SK Hynix" in entities
+            assert "SK Telecom" in entities
+            assert "SK" not in entities
+            for stopword in ("NY", "AI", "US", "HK", "EPS", "PE", "RSI", "SMA", "MACD"):
+                assert stopword not in [e.upper() for e in entities]
+
+            sk_hynix_row = next(row for row in ripple_table["rows"] if row[0] == "SK Hynix")
+            assert sk_hynix_row[1] == "▼ HEADWIND"
+            assert "Order cuts from Tencent/Alibaba" in sk_hynix_row[2]
+            assert "Hynix" not in sk_hynix_row[2]
+
+            # Every row's Impact / Transmission Mechanism column must contain ZERO stray arrows or markup
+            for row in ripple_table["rows"]:
+                impact_cell = row[2]
+                for arrow in ("▼", "▲", "◆"):
+                    assert arrow not in impact_cell, f"Stray arrow {arrow!r} in impact cell: {impact_cell}"
+                assert "[SOURCE:" not in impact_cell.upper()
+                assert "**" not in impact_cell
+                assert "__" not in impact_cell
+
+            # Section 02 structured fields & filing quote must be free of [SOURCE: and **
+            def _assert_clean_plain(value: str | None, ctx: str) -> None:
+                if not value:
+                    return
+                assert "[SOURCE:" not in value.upper(), f"Leaked [SOURCE: in {ctx}: {value}"
+                assert "**" not in value, f"Leaked ** in {ctx}: {value}"
+                assert "__" not in value, f"Leaked __ in {ctx}: {value}"
+
+            _assert_clean_plain(sec2["title"], "sec2.title")
+            _assert_clean_plain(sec2["summary"], "sec2.summary")
+            _assert_clean_plain(sec2["key_takeaway"], "sec2.key_takeaway")
+            for m in sec2["metrics"]:
+                _assert_clean_plain(m["label"], "sec2.metric.label")
+                _assert_clean_plain(m["value"], "sec2.metric.value")
+                _assert_clean_plain(m["sub"], "sec2.metric.sub")
+            for tbl in sec2["tables"]:
+                _assert_clean_plain(tbl["title"], "sec2.table.title")
+                for row in tbl["rows"]:
+                    for cell in row:
+                        _assert_clean_plain(cell, "sec2.table.cell")
+            for b in sec2["bullets"]:
+                _assert_clean_plain(b["lead"], "sec2.bullet.lead")
+                _assert_clean_plain(b["detail"], "sec2.bullet.detail")
+            for col_card in sec2["columns"]:
+                _assert_clean_plain(col_card["title"], "sec2.col.title")
+                for item in col_card["items"]:
+                    _assert_clean_plain(item, "sec2.col.item")
+
+            # Verify cleaned filing excerpt surfaced cleanly in Section 02
+            assert any(
+                "Product Launch: Super AI Office" in b["detail"] for b in sec2["bullets"]
+            )
+
+            # Verify dossier["sources"] and raw_data_locker sanitized all source summaries/quotes
+            assert len(dossier["sources"]) >= 2
+            for src in dossier["sources"]:
+                _assert_clean_plain(src.get("title"), "dossier.source.title")
+                _assert_clean_plain(src.get("summary"), "dossier.source.summary")
+                _assert_clean_plain(src.get("quote"), "dossier.source.quote")
+                _assert_clean_plain(src.get("section_path"), "dossier.source.section_path")
+            assert any(
+                src.get("summary") == "Product Launch: Super AI Office."
+                for src in dossier["sources"]
+            )
+
+            locker = dossier["raw_data_locker"]
+            for bucket in ("filings", "news_macro"):
+                assert len(locker[bucket]) >= 1
+                for item in locker[bucket]:
+                    _assert_clean_plain(item.get("title"), f"locker.{bucket}.title")
+                    _assert_clean_plain(item.get("summary"), f"locker.{bucket}.summary")
+                    _assert_clean_plain(item.get("quote"), f"locker.{bucket}.quote")
+                    _assert_clean_plain(item.get("section_path"), f"locker.{bucket}.section_path")
+                assert any(
+                    item.get("quote") == "Product Launch: Super AI Office."
+                    for item in locker[bucket]
+                )
+
+            # Verify full_markdown reflects SK Hynix cleanly with zero split SK or [SOURCE:
+            assert "| SK Hynix | ▼ HEADWIND | Order cuts from Tencent/Alibaba" in dossier["full_markdown"]
+            assert "| SK |" not in dossier["full_markdown"]
+            assert "[SOURCE:" not in dossier["full_markdown"].upper()
+            assert "**Product Launch:**" not in dossier["full_markdown"]
+    finally:
+        app.dependency_overrides.clear()

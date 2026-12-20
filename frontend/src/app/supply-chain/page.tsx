@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
+  Copy,
   Factory,
   Globe,
   Layers,
@@ -36,6 +37,7 @@ import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 import { useMarket, MARKET_LABELS, type MarketId } from "@/lib/market-context";
 
@@ -989,6 +991,202 @@ function CrossMarketBridgeStrip({ bridge }: { bridge: CrossMarketBridgeSpec }) {
   );
 }
 
+function escapeMarkdownCell(value: string): string {
+  return value.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+function formatCrossMarketBridgeLine(
+  market: MarketId,
+  chain: SupplyChainData,
+  bridge: CrossMarketBridgeSpec | null,
+): string {
+  const hkTickers =
+    market === "hk"
+      ? chain.companies.slice(0, 3).map((c) => c.ticker)
+      : bridge
+        ? bridge.counterparts.map((c) => c.ticker)
+        : HKEX_AI_SEMI_COUNTERPARTS.map((c) => c.ticker);
+  const usTickers =
+    market === "hk"
+      ? (bridge?.counterparts ?? US_TECH_COUNTERPARTS).map((c) => c.ticker)
+      : (() => {
+          const preferred = US_TECH_COUNTERPARTS.map((c) => c.ticker).filter(
+            (sym) =>
+              chain.companies.some(
+                (c) => c.ticker.trim().toUpperCase() === sym,
+              ),
+          );
+          const fallback = chain.companies.slice(0, 3).map((c) => c.ticker);
+          return preferred.length >= 2 ? preferred : fallback;
+        })();
+
+  const left = (
+    hkTickers.length > 0 ? hkTickers : ["0700.HK", "9988.HK", "0981.HK"]
+  ).join(" / ");
+  const right = (
+    usTickers.length > 0 ? usTickers : ["NVDA", "TSM", "MSFT"]
+  ).join(" / ");
+  const noteSuffix = bridge?.note ? ` — ${bridge.note}` : "";
+  return `Cross-Market Asia / HKEX Bridge: ${left} ↔ ${right}${noteSuffix}`;
+}
+
+function buildSupplyChainShockMarkdown(params: {
+  scenario: ShockScenarioId;
+  activeMeta: ShockScenarioMeta;
+  chain: SupplyChainData;
+  market: MarketId;
+  signalMap: Map<string, LiveSignalSummary>;
+  simulation: RippleSimulationResult;
+  coveredPressured: CoveredExposureItem[];
+  coveredBeneficiaries: CoveredExposureItem[];
+  bridge: CrossMarketBridgeSpec | null;
+  snapshotDate: string;
+}): string {
+  const {
+    scenario,
+    activeMeta,
+    chain,
+    market,
+    signalMap,
+    simulation,
+    coveredPressured,
+    coveredBeneficiaries,
+    bridge,
+    snapshotDate,
+  } = params;
+
+  const coveredCount = chain.companies.filter((company) =>
+    Boolean(getSignalForTicker(signalMap, company.ticker)),
+  ).length;
+
+  const exposureSummary =
+    scenario === "baseline"
+      ? `Sector: ${chain.name} · Covered exposure: ${coveredCount}/${chain.companies.length} desk-covered · ${activeMeta.shortHint}`
+      : `Sector: ${chain.name} · Covered exposure: ${coveredCount}/${chain.companies.length} desk-covered (${coveredPressured.length} pressured, ${coveredBeneficiaries.length} ${
+          scenario === "export_tariff"
+            ? "shielded"
+            : pluralize(coveredBeneficiaries.length, "beneficiary", "beneficiaries")
+        }) · ${activeMeta.shortHint}`;
+
+  const groupedByLayer = new Map<string, SupplyChainCompany[]>();
+  const layerNameSet = new Set(
+    chain.chain_layers.map((l) => l.name.trim().toLowerCase()),
+  );
+  const unmappedCompanies: SupplyChainCompany[] = [];
+
+  for (const company of chain.companies) {
+    const key = (company.layer ?? "").trim().toLowerCase();
+    if (key && layerNameSet.has(key)) {
+      const list = groupedByLayer.get(key);
+      if (list) list.push(company);
+      else groupedByLayer.set(key, [company]);
+    } else {
+      unmappedCompanies.push(company);
+    }
+  }
+
+  const allStages = [
+    ...chain.chain_layers.map((layer) => ({
+      name: layer.name,
+      companies: groupedByLayer.get(layer.name.trim().toLowerCase()) ?? [],
+    })),
+    ...(unmappedCompanies.length > 0
+      ? [{ name: "Other ecosystem nodes", companies: unmappedCompanies }]
+      : []),
+  ];
+
+  const populatedStages = allStages.filter((stage) => stage.companies.length > 0);
+  const stagesToRender =
+    populatedStages.length > 0 ? populatedStages : allStages;
+
+  const lines: string[] = [
+    `# MarketPulse Supply-Chain Shock Matrix — ${activeMeta.label} (${snapshotDate})`,
+    "",
+    exposureSummary,
+    "",
+    "| Value-Chain Stage | Shock Direction | Key Equities & Covered Stance | Transmission Mechanism |",
+    "| --- | --- | --- | --- |",
+  ];
+
+  for (const stage of stagesToRender) {
+    const stageKeys = new Set(
+      stage.companies.map((company) => company.ticker.trim().toUpperCase()),
+    );
+
+    const impacts = stage.companies
+      .map((company) =>
+        simulation.impactsByTicker.get(company.ticker.trim().toUpperCase()),
+      )
+      .filter((imp): imp is RippleImpact => Boolean(imp));
+
+    const uniqueDirections = Array.from(
+      new Set(impacts.map((imp) => imp.label)),
+    );
+    const directionCell =
+      scenario === "baseline"
+        ? "Baseline (Live Consensus)"
+        : uniqueDirections.length > 0
+          ? uniqueDirections.join(" / ")
+          : "—";
+
+    const equitiesCell =
+      stage.companies.length > 0
+        ? stage.companies
+            .map((company) => {
+              const sig = getSignalForTicker(signalMap, company.ticker);
+              return sig
+                ? `${company.ticker} (${sig.signal})`
+                : `${company.ticker} (Uncovered)`;
+            })
+            .join(", ")
+        : "External inputs";
+
+    let mechanismCell: string;
+    if (scenario !== "baseline" && impacts.length > 0) {
+      mechanismCell = Array.from(new Set(impacts.map((imp) => imp.rationale))).join(
+        " ",
+      );
+    } else {
+      const stageFlows = chain.key_flows
+        .filter(
+          (flow) =>
+            stageKeys.has(flow.from.trim().toUpperCase()) ||
+            stageKeys.has(flow.to.trim().toUpperCase()),
+        )
+        .sort((a, b) => b.value - a.value)
+        .slice(0, 2);
+      if (stageFlows.length > 0) {
+        mechanismCell = stageFlows
+          .map((flow) =>
+            flow.label
+              ? `${flow.from} → ${flow.to} (${flow.label})`
+              : `${flow.from} → ${flow.to}`,
+          )
+          .join("; ");
+      } else {
+        const products = stage.companies.flatMap((c) => c.products).slice(0, 3);
+        mechanismCell =
+          products.length > 0
+            ? products.join(", ")
+            : "Structural value-chain stage.";
+      }
+    }
+
+    lines.push(
+      `| ${escapeMarkdownCell(stage.name)} | ${escapeMarkdownCell(directionCell)} | ${escapeMarkdownCell(equitiesCell)} | ${escapeMarkdownCell(mechanismCell)} |`,
+    );
+  }
+
+  lines.push("");
+  lines.push(formatCrossMarketBridgeLine(market, chain, bridge));
+  lines.push("");
+  lines.push(
+    "> Generated by MarketPulse · Supply-chain shock mapping · Not financial advice.",
+  );
+
+  return lines.join("\n");
+}
+
 function RippleImpactSimulator({
   scenario,
   onSelectScenario,
@@ -1011,6 +1209,17 @@ function RippleImpactSimulator({
   const activeMeta =
     SHOCK_SCENARIOS.find((s) => s.id === scenario) ?? SHOCK_SCENARIOS[0];
   const isShockActive = scenario !== "baseline";
+  const [copiedTable, setCopiedTable] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    },
+    [],
+  );
 
   const { coveredPressured, coveredBeneficiaries } = useMemo(() => {
     if (!isShockActive) {
@@ -1053,6 +1262,42 @@ function RippleImpactSimulator({
     [market, chain, scenario],
   );
 
+  const handleSelectScenario = (next: ShockScenarioId) => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopiedTable(false);
+    onSelectScenario(next);
+  };
+
+  const handleCopyShockTable = async () => {
+    const snapshotDate = new Date().toISOString().slice(0, 10);
+    const markdown = buildSupplyChainShockMarkdown({
+      scenario,
+      activeMeta,
+      chain,
+      market,
+      signalMap,
+      simulation,
+      coveredPressured,
+      coveredBeneficiaries,
+      bridge: crossMarketBridge,
+      snapshotDate,
+    });
+    const copied = await copyTextToClipboard(markdown);
+    if (copied) {
+      setCopiedTable(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedTable(false);
+        copyTimerRef.current = null;
+      }, 2000);
+    }
+  };
+
   return (
     <section
       aria-label="Supply chain shock simulator"
@@ -1089,26 +1334,54 @@ function RippleImpactSimulator({
           </p>
         </div>
 
-        <div
-          role="group"
-          aria-label="Tactical shock scenarios"
-          className="flex flex-wrap items-center gap-2"
-        >
-          {SHOCK_SCENARIOS.map((item) => {
-            const isPressed = scenario === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-pressed={isPressed}
-                data-active={isPressed}
-                onClick={() => onSelectScenario(item.id)}
-                className="al-chip-btn max-w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
-              >
-                {item.label}
-              </button>
-            );
-          })}
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Tactical shock scenarios"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+          >
+            {SHOCK_SCENARIOS.map((item) => {
+              const isPressed = scenario === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={isPressed}
+                  data-active={isPressed}
+                  onClick={() => handleSelectScenario(item.id)}
+                  className="al-chip-btn max-w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            data-testid="supply-chain-copy-shock-btn"
+            onClick={handleCopyShockTable}
+            title={`Copy ${activeMeta.label} supply-chain shock matrix as Markdown`}
+            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+            style={
+              copiedTable
+                ? {
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                  }
+                : undefined
+            }
+          >
+            {copiedTable ? (
+              <span>✓ Copied table</span>
+            ) : (
+              <>
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copy Shock Table</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
