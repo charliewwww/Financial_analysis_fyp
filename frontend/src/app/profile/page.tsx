@@ -1,22 +1,234 @@
 "use client";
 
-import { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { fetchMe, updateMe } from "@/lib/api";
-import type { UserUpdateRequest } from "@/types/api";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Skeleton } from "@/components/ui/skeleton";
+import Link from "next/link";
+import { useMemo, useState, useSyncExternalStore } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowUpRight,
+  Bookmark,
+  Check,
+  Compass,
+  Cpu,
+  Globe,
+  Moon,
+  Pencil,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sun,
+  Target,
+  Users,
+  X,
+} from "lucide-react";
+
+import {
+  fetchAgents,
+  fetchAuthConfig,
+  fetchMe,
+  fetchPerformance,
+  fetchSignals,
+  fetchWatchlist,
+  updateMe,
+} from "@/lib/api";
+import {
+  EMPTY_LLM_CREDS,
+  LLM_CREDS_STORAGE_KEY,
+  readLlmCreds,
+  type LlmCreds,
+} from "@/lib/llm-creds";
+import { marketForTicker, useMarket } from "@/lib/market-context";
+import {
+  applyTheme,
+  getServerThemeSnapshot,
+  getThemeSnapshot,
+  subscribeTheme,
+} from "@/lib/theme";
+import { cn } from "@/lib/utils";
+import type { Signal, UserUpdateRequest } from "@/types/api";
+import { Pill } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+
+const HKEX_SHORT_LABELS: Record<string, string> = {
+  "0700.HK": "Tencent 騰訊",
+  "9988.HK": "Alibaba 阿里巴巴",
+  "1299.HK": "AIA 友邦",
+  "0005.HK": "HSBC 滙豐",
+  "3690.HK": "Meituan 美團",
+  "1810.HK": "Xiaomi 小米",
+  "9618.HK": "JD.com 京東",
+  "0981.HK": "SMIC 中芯國際",
+  "1211.HK": "BYD 比亞迪",
+  "9888.HK": "Baidu 百度",
+  "0388.HK": "HKEX 港交所",
+  "0941.HK": "China Mobile 中移動",
+  "2318.HK": "Ping An 中國平安",
+  "9999.HK": "NetEase 網易",
+  "2020.HK": "ANTA 安踏",
+};
+
+function subscribeLlmCreds(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === LLM_CREDS_STORAGE_KEY) {
+      listener();
+    }
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
+function getLlmCredsSnapshot(): string {
+  if (typeof window === "undefined") return "";
+  const creds = readLlmCreds();
+  if (!creds.apiKey.trim() && !creds.baseUrl.trim() && !creds.model.trim()) {
+    return "";
+  }
+  return JSON.stringify(creds);
+}
+
+function getServerLlmCredsSnapshot(): string {
+  return "";
+}
+
+function formatHost(baseUrl: string): string {
+  const trimmed = baseUrl.trim();
+  if (!trimmed) return "Custom API";
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.host || trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
+function buildMonogram(username: string | null | undefined, email: string): string {
+  const name = (username ?? "").trim();
+  if (name) {
+    const parts = name.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    }
+    return name.slice(0, 2).toUpperCase();
+  }
+  const local = email.split("@")[0]?.trim() ?? "";
+  return (local.slice(0, 2) || "MP").toUpperCase();
+}
+
+function formatMemberSince(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function resolveRoleLabel(role: string | null | undefined): string {
+  const normalized = (role ?? "").trim().toLowerCase();
+  if (normalized === "admin") return "Admin";
+  if (!normalized || normalized === "user") return "Researcher";
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+}
+
+function resolveAuthLabel(
+  email: string,
+  devLoginAvailable?: boolean,
+): "Local Dev" | "Cloudflare Access" {
+  const normalized = email.trim().toLowerCase();
+  if (
+    devLoginAvailable === true ||
+    normalized === "test@example.com" ||
+    normalized.endsWith("@local") ||
+    normalized.endsWith("@localhost")
+  ) {
+    return "Local Dev";
+  }
+  return "Cloudflare Access";
+}
+
+function signalDotClass(signal: Signal | undefined): string {
+  if (signal === "BULLISH") return "bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]";
+  if (signal === "BEARISH") return "bg-rose-500 shadow-[0_0_0_3px_rgba(244,63,94,0.18)]";
+  if (signal === "NEUTRAL") return "bg-amber-500 shadow-[0_0_0_3px_rgba(245,158,11,0.2)]";
+  return "bg-slate-400/70 dark:bg-slate-500/70";
+}
 
 export default function ProfilePage() {
   const qc = useQueryClient();
+  const { market, setMarket } = useMarket();
+
+  const theme = useSyncExternalStore(
+    subscribeTheme,
+    getThemeSnapshot,
+    getServerThemeSnapshot,
+  );
+
+  const rawCreds = useSyncExternalStore(
+    subscribeLlmCreds,
+    getLlmCredsSnapshot,
+    getServerLlmCredsSnapshot,
+  );
+
+  const savedCreds = useMemo<LlmCreds>(() => {
+    if (!rawCreds) return EMPTY_LLM_CREDS;
+    try {
+      const parsed = JSON.parse(rawCreds) as Partial<LlmCreds>;
+      return {
+        apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
+        baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl : "",
+        model: typeof parsed.model === "string" ? parsed.model : "",
+      };
+    } catch {
+      return readLlmCreds();
+    }
+  }, [rawCreds]);
+
+  const byoActive = Boolean(
+    savedCreds.apiKey.trim() || savedCreds.baseUrl.trim() || savedCreds.model.trim(),
+  );
 
   const {
     data: profile,
     isLoading,
     isError,
   } = useQuery({ queryKey: ["me"], queryFn: fetchMe, staleTime: 60_000 });
+
+  const authConfigQuery = useQuery({
+    queryKey: ["auth-config"],
+    queryFn: fetchAuthConfig,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+
+  const watchlistQuery = useQuery({
+    queryKey: ["watchlist"],
+    queryFn: fetchWatchlist,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const agentsQuery = useQuery({
+    queryKey: ["agents"],
+    queryFn: fetchAgents,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const perfQuery = useQuery({
+    queryKey: ["performance", "profile-5d"],
+    queryFn: () => fetchPerformance({ horizon: "5" }),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const recentSignalsQuery = useQuery({
+    queryKey: ["signals", "profile-watchlist-dots"],
+    queryFn: () => fetchSignals({ page: 1, page_size: 40 }),
+    staleTime: 60_000,
+    retry: false,
+  });
 
   const [username, setUsername] = useState<string>("");
   const [usernameEditing, setUsernameEditing] = useState(false);
@@ -26,121 +238,604 @@ export default function ProfilePage() {
     mutationFn: (body: UserUpdateRequest) => updateMe(body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["me"] });
+      qc.invalidateQueries({ queryKey: ["users", "me"] });
       setUsernameEditing(false);
       setSaveError(null);
     },
     onError: (err: Error) => {
-      setSaveError(err.message);
+      setSaveError(err.message || "Could not update display name.");
     },
   });
 
+  const latestSignalByTicker = useMemo(() => {
+    const map = new Map<string, { signal: Signal; conviction: number | null }>();
+    for (const card of recentSignalsQuery.data?.items ?? []) {
+      const key = card.ticker.trim().toUpperCase();
+      if (!key || map.has(key)) continue;
+      map.set(key, {
+        signal: card.signal,
+        conviction:
+          card.conviction_stated !== false &&
+          typeof card.conviction === "number" &&
+          Number.isFinite(card.conviction)
+            ? card.conviction
+            : null,
+      });
+    }
+    return map;
+  }, [recentSignalsQuery.data?.items]);
+
   if (isLoading) {
     return (
-      <div className="space-y-6 max-w-2xl">
-        <Skeleton className="h-8 w-48" />
-        <Skeleton className="h-40 w-full" />
-        <Skeleton className="h-64 w-full" />
+      <div className="mx-auto w-full max-w-4xl min-w-0 space-y-6">
+        <div className="space-y-2">
+          <Skeleton className="h-4 w-36" />
+          <Skeleton className="h-9 w-64 max-w-full" />
+        </div>
+        <Skeleton className="h-40 w-full rounded-2xl" />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Skeleton className="h-28 w-full rounded-2xl" />
+          <Skeleton className="h-28 w-full rounded-2xl" />
+          <Skeleton className="h-28 w-full rounded-2xl" />
+        </div>
+        <Skeleton className="h-36 w-full rounded-2xl" />
+        <Skeleton className="h-52 w-full rounded-2xl" />
       </div>
     );
   }
 
   if (isError || !profile) {
     return (
-      <p className="text-destructive">
-        Failed to load profile. Make sure you are authenticated.
-      </p>
+      <div className="mx-auto w-full max-w-4xl min-w-0">
+        <section className="al-glass p-6">
+          <p className="text-sm font-medium text-destructive" role="alert">
+            Failed to load profile. Make sure you are authenticated.
+          </p>
+        </section>
+      </div>
     );
+  }
+
+  const watchlist = watchlistQuery.data ?? [];
+  const agents = agentsQuery.data ?? [];
+  const customAgentCount = agents.filter((agent) => !agent.is_builtin).length;
+  const builtinAgentCount = agents.length - customAgentCount;
+
+  const perf = perfQuery.data;
+  const hitRate = perf?.directional_hit_rate ?? perf?.hit_rate ?? null;
+  const scoredCalls = perf?.counts?.scored ?? 0;
+  const hitRateDisplay =
+    perfQuery.isLoading || hitRate == null || Number.isNaN(hitRate)
+      ? "—"
+      : `${(hitRate * 100).toFixed(1)}%`;
+
+  const monogram = buildMonogram(profile.username, profile.email);
+  const roleLabel = resolveRoleLabel(profile.role);
+  const authLabel = resolveAuthLabel(
+    profile.email,
+    authConfigQuery.data?.dev_login_available,
+  );
+  const memberSince = formatMemberSince(profile.created_at);
+
+  function startEditingName() {
+    setUsername(profile?.username ?? "");
+    setSaveError(null);
+    setUsernameEditing(true);
+  }
+
+  function cancelEditingName() {
+    setUsernameEditing(false);
+    setSaveError(null);
   }
 
   function handleUsernameSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!username.trim()) return;
-    mutation.mutate({ username: username.trim() });
+    const trimmed = username.trim();
+    if (!trimmed) {
+      setSaveError("Display name cannot be empty.");
+      return;
+    }
+    setSaveError(null);
+    mutation.mutate({ username: trimmed });
   }
 
   return (
-    <div className="space-y-8 max-w-2xl">
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl font-semibold">Profile</h1>
-        <p className="text-muted-foreground text-sm mt-1">{profile.email}</p>
-      </div>
+    <div className="mx-auto w-full max-w-4xl min-w-0 space-y-6">
+      <header className="space-y-1">
+        <div className="al-eyebrow">Researcher workspace</div>
+        <h1 className="text-2xl sm:text-3xl">Profile &amp; Workspace Hub</h1>
+        <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
+          Identity, live desk snapshot, pinned watchlist tickers, and environment preferences.
+        </p>
+      </header>
 
-      {/* Identity card */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Display name</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {usernameEditing ? (
-            <form onSubmit={handleUsernameSubmit} className="flex gap-2">
-              <input
-                autoFocus
-                className="flex-1 rounded-md border border-input bg-background px-3 py-1.5 text-sm"
-                defaultValue={profile.username ?? ""}
-                maxLength={64}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="Enter display name…"
-              />
-              <Button type="submit" size="sm" disabled={mutation.isPending}>
-                Save
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setUsernameEditing(false)}
-              >
-                Cancel
-              </Button>
-            </form>
-          ) : (
-            <div className="flex items-center gap-3">
-              <span className="text-sm">
-                {profile.username ?? (
-                  <span className="text-muted-foreground italic">Not set</span>
-                )}
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setUsername(profile.username ?? "");
-                  setUsernameEditing(true);
-                }}
-              >
-                Edit
-              </Button>
+      {/* 1. Identity Hero Card */}
+      <section
+        aria-label="Researcher identity"
+        className="al-glass relative overflow-hidden p-5 sm:p-6"
+      >
+        <span
+          aria-hidden
+          className="absolute inset-x-0 top-0 h-[2px]"
+          style={{
+            background: "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+          }}
+        />
+
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex min-w-0 items-start gap-4">
+            <div
+              aria-hidden
+              className="flex size-12 shrink-0 items-center justify-center rounded-2xl text-base font-extrabold tracking-tight shadow-[var(--al-shadow-gold)]"
+              style={{
+                background:
+                  "linear-gradient(135deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+                color: "var(--al-gold-on)",
+              }}
+            >
+              {monogram}
             </div>
-          )}
-          {saveError && (
-            <p className="mt-2 text-xs text-destructive">{saveError}</p>
-          )}
-        </CardContent>
-      </Card>
 
-      {/* Account info */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Account</CardTitle>
-        </CardHeader>
-        <CardContent className="text-sm space-y-2 text-muted-foreground">
-          <div className="flex justify-between">
-            <span>Email</span>
-            <span className="text-foreground">{profile.email}</span>
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="al-eyebrow">Display name</span>
+                <Pill variant={profile.role === "admin" ? "gold" : "gray"} className="normal-case">
+                  {roleLabel}
+                </Pill>
+                <Pill
+                  variant={authLabel === "Local Dev" ? "amber" : "green"}
+                  className="normal-case"
+                >
+                  <ShieldCheck className="size-3 shrink-0" aria-hidden />
+                  {authLabel}
+                </Pill>
+              </div>
+
+              {usernameEditing ? (
+                <form
+                  onSubmit={handleUsernameSubmit}
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  <input
+                    autoFocus
+                    type="text"
+                    aria-label="Display name"
+                    value={username}
+                    maxLength={64}
+                    onChange={(e) => setUsername(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        cancelEditingName();
+                      }
+                    }}
+                    placeholder="Enter display name…"
+                    className={cn(
+                      "h-9 min-w-0 flex-1 basis-48 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 text-sm",
+                      "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
+                      "focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                    )}
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={mutation.isPending}
+                      className="al-gold-gradient rounded-full border-0 px-3.5 font-semibold text-[var(--al-gold-on)] hover:text-[var(--al-gold-on)]"
+                    >
+                      <Check data-icon="inline-start" className="size-3.5" aria-hidden />
+                      {mutation.isPending ? "Saving…" : "Save"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={cancelEditingName}
+                      disabled={mutation.isPending}
+                      className="rounded-full px-3"
+                    >
+                      <X data-icon="inline-start" className="size-3.5" aria-hidden />
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="min-w-0 truncate text-xl font-bold tracking-tight text-[var(--al-on-surface)]">
+                    {profile.username?.trim() ? (
+                      profile.username
+                    ) : (
+                      <span
+                        className="font-normal italic"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        Not set
+                      </span>
+                    )}
+                  </h2>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={startEditingName}
+                    className="h-7 rounded-full px-3 text-xs"
+                  >
+                    <Pencil data-icon="inline-start" className="size-3" aria-hidden />
+                    Edit
+                  </Button>
+                </div>
+              )}
+
+              {saveError ? (
+                <p className="text-xs font-medium text-destructive" role="alert">
+                  {saveError}
+                </p>
+              ) : null}
+
+              <div
+                className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                <span className="min-w-0 break-all font-medium text-[var(--al-on-surface)]">
+                  {profile.email}
+                </span>
+                <span aria-hidden className="hidden sm:inline">
+                  ·
+                </span>
+                <span>
+                  Member since{" "}
+                  <strong className="font-semibold text-[var(--al-on-surface)]">
+                    {memberSince}
+                  </strong>
+                </span>
+              </div>
+            </div>
           </div>
-          <div className="flex justify-between">
-            <span>Member since</span>
-            <span className="text-foreground">
-              {new Date(profile.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+        </div>
+      </section>
+
+      {/* 2. Live Workspace Snapshot Row */}
+      <section aria-label="Workspace snapshot" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <Link
+          href="/list"
+          className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between gap-2 p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="al-eyebrow">Saved Watchlist</span>
+            <span className="inline-flex items-center gap-1" style={{ color: "var(--al-gold)" }}>
+              <Bookmark className="size-4 shrink-0" aria-hidden />
+              <ArrowUpRight
+                className="size-3.5 shrink-0 opacity-60 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
+                aria-hidden
+              />
             </span>
           </div>
-          <div className="flex justify-between">
-            <span>Authentication</span>
-            <Badge variant="secondary">Cloudflare Access</Badge>
+          <div
+            className="font-heading text-2xl font-extrabold tracking-tight tabular-nums"
+            style={{ color: "var(--al-on-surface)" }}
+          >
+            {watchlistQuery.isLoading ? "—" : watchlist.length}
           </div>
-        </CardContent>
-      </Card>
+          <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+            {watchlistQuery.isLoading
+              ? "Loading saved tickers…"
+              : watchlist.length === 1
+                ? "1 pinned ticker · Open list"
+                : `${watchlist.length} pinned tickers · Open list`}
+          </div>
+        </Link>
+
+        <Link
+          href="/agents"
+          className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between gap-2 p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="al-eyebrow">Specialist Desks</span>
+            <span className="inline-flex items-center gap-1" style={{ color: "var(--al-gold)" }}>
+              <Users className="size-4 shrink-0" aria-hidden />
+              <ArrowUpRight
+                className="size-3.5 shrink-0 opacity-60 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
+                aria-hidden
+              />
+            </span>
+          </div>
+          <div
+            className="font-heading text-2xl font-extrabold tracking-tight tabular-nums"
+            style={{ color: "var(--al-on-surface)" }}
+          >
+            {agentsQuery.isLoading ? "—" : agents.length}
+          </div>
+          <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+            {agentsQuery.isLoading
+              ? "Loading analyst desks…"
+              : customAgentCount > 0
+                ? `${builtinAgentCount} core · ${customAgentCount} custom`
+                : `${agents.length} active research desks`}
+          </div>
+        </Link>
+
+        <Link
+          href="/performance"
+          className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between gap-2 p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="al-eyebrow">5d Track Record</span>
+            <span className="inline-flex items-center gap-1" style={{ color: "var(--al-gold)" }}>
+              <Target className="size-4 shrink-0" aria-hidden />
+              <ArrowUpRight
+                className="size-3.5 shrink-0 opacity-60 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
+                aria-hidden
+              />
+            </span>
+          </div>
+          <div
+            className="font-heading text-2xl font-extrabold tracking-tight tabular-nums"
+            style={{ color: "var(--al-on-surface)" }}
+          >
+            {hitRateDisplay}
+          </div>
+          <div className="truncate text-xs tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
+            {perfQuery.isLoading
+              ? "Loading 5d accuracy…"
+              : scoredCalls > 0
+                ? `${scoredCalls} scored ${scoredCalls === 1 ? "call" : "calls"} · 5d horizon`
+                : "No scored 5d calls yet"}
+          </div>
+        </Link>
+      </section>
+
+      {/* 3. Saved Watchlist Quick-Jump Strip */}
+      <section aria-label="Saved watchlist quick jump" className="al-glass space-y-3.5 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="al-eyebrow">Quick jump</div>
+            <h2 className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]">
+              Saved Watchlist Strip
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <Pill variant="gold" className="normal-case tabular-nums">
+              {watchlistQuery.isLoading ? "…" : `${watchlist.length} saved`}
+            </Pill>
+            <Link
+              href="/list"
+              className="text-xs font-semibold transition-colors hover:underline"
+              style={{ color: "var(--al-gold)" }}
+            >
+              Manage →
+            </Link>
+          </div>
+        </div>
+
+        {watchlistQuery.isLoading ? (
+          <div className="flex flex-wrap gap-2">
+            <Skeleton className="h-9 w-24 rounded-full" />
+            <Skeleton className="h-9 w-36 rounded-full" />
+            <Skeleton className="h-9 w-28 rounded-full" />
+          </div>
+        ) : watchlist.length > 0 ? (
+          <div className="flex flex-wrap gap-2">
+            {watchlist.map((item) => {
+              const normalized = item.ticker.trim().toUpperCase();
+              const latest = latestSignalByTicker.get(normalized);
+              const hkLabel = HKEX_SHORT_LABELS[normalized];
+              const signalTitle = latest
+                ? `${normalized}: ${latest.signal}${latest.conviction != null ? ` (${Math.round(latest.conviction)}/5)` : ""}`
+                : `${normalized}: No signal card yet`;
+
+              return (
+                <Link
+                  key={item.id ?? normalized}
+                  href={`/tickers?ticker=${encodeURIComponent(normalized)}`}
+                  onClick={() => setMarket(marketForTicker(normalized))}
+                  title={signalTitle}
+                  className={cn(
+                    "group inline-flex max-w-full items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium",
+                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface)]",
+                    "transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/30 active:scale-[0.98]",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  )}
+                >
+                  <span
+                    data-signal={latest?.signal ?? "NONE"}
+                    aria-label={latest ? `${latest.signal} signal` : "No signal"}
+                    className={cn("size-2 shrink-0 rounded-full", signalDotClass(latest?.signal))}
+                  />
+                  <span className="font-mono font-bold tracking-tight">{normalized}</span>
+                  {hkLabel ? (
+                    <span
+                      className="truncate text-[11px] font-normal"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {hkLabel}
+                    </span>
+                  ) : null}
+                  <ArrowUpRight
+                    className="size-3 shrink-0 opacity-45 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--al-gold)] group-hover:opacity-100"
+                    aria-hidden
+                  />
+                </Link>
+              );
+            })}
+          </div>
+        ) : (
+          <div
+            className="flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed p-4 sm:flex-row sm:items-center"
+            style={{ borderColor: "var(--al-outline)" }}
+          >
+            <div className="space-y-0.5">
+              <p className="text-sm font-semibold text-[var(--al-on-surface)]">
+                No tickers pinned yet
+              </p>
+              <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                Pin US or HKEX names to see live stance dots and jump straight into multi-analyst
+                verdicts.
+              </p>
+            </div>
+            <Link
+              href="/tickers"
+              className="al-gold-gradient inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
+              style={{ color: "var(--al-gold-on)" }}
+            >
+              <Compass className="size-3.5" aria-hidden />
+              Explore Decision Desk →
+            </Link>
+          </div>
+        )}
+      </section>
+
+      {/* 4. Workspace Preferences & Model Routing Card */}
+      <section aria-label="Workspace preferences and model routing" className="al-glass p-5 sm:p-6">
+        <div className="mb-4 flex items-center gap-2">
+          <SlidersHorizontal
+            className="size-4 shrink-0"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden
+          />
+          <div>
+            <div className="al-eyebrow">Preferences &amp; runtime</div>
+            <h2 className="text-base font-bold text-[var(--al-on-surface)]">
+              Workspace Preferences &amp; Model Routing
+            </h2>
+          </div>
+        </div>
+
+        <div className="divide-y divide-[var(--al-outline)]/75">
+          {/* Default Market */}
+          <div className="flex flex-col gap-3 py-4 first:pt-1 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
+                <Globe className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
+                Default Market
+              </div>
+              <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                Scopes quick-picks, sector boards, and benchmark comparisons across desks.
+              </p>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Default market"
+              className="inline-flex w-fit shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)]/80 p-1"
+            >
+              {(
+                [
+                  ["us", "US · USD"],
+                  ["hk", "HK · HKEX"],
+                ] as const
+              ).map(([id, label]) => {
+                const active = market === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setMarket(id)}
+                    className={cn(
+                      "cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-150",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      active
+                        ? "al-gold-gradient shadow-xs"
+                        : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                    )}
+                    style={active ? { color: "var(--al-gold-on)" } : undefined}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Appearance */}
+          <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
+                {theme === "dark" ? (
+                  <Moon className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
+                ) : (
+                  <Sun className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
+                )}
+                Appearance
+              </div>
+              <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                Instant zero-flash surface theme applied across all MarketPulse panels.
+              </p>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Appearance"
+              className="inline-flex w-fit shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)]/80 p-1"
+            >
+              {(
+                [
+                  ["light", "Light", Sun],
+                  ["dark", "Dark", Moon],
+                ] as const
+              ).map(([mode, label, Icon]) => {
+                const active = theme === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => applyTheme(mode)}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all duration-150",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                      active
+                        ? "al-gold-gradient shadow-xs"
+                        : "text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)]",
+                    )}
+                    style={active ? { color: "var(--al-gold-on)" } : undefined}
+                  >
+                    <Icon className="size-3.5 shrink-0" aria-hidden />
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Active Model Routing */}
+          <div className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--al-on-surface)]">
+                  <Cpu className="size-3.5 shrink-0" style={{ color: "var(--al-gold)" }} aria-hidden />
+                  Active Model Routing
+                </span>
+                {byoActive ? (
+                  <Pill variant="gold" className="max-w-full truncate normal-case">
+                    {formatHost(savedCreds.baseUrl)}
+                    {savedCreds.model.trim() ? ` · ${savedCreds.model.trim()}` : ""}
+                  </Pill>
+                ) : (
+                  <Pill variant="green" className="normal-case">
+                    Server Default
+                  </Pill>
+                )}
+              </div>
+              <p className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                {byoActive
+                  ? "Using browser-local BYO credentials for new analyst runs."
+                  : "Using MarketPulse managed provider & curated model routing."}
+              </p>
+            </div>
+
+            <Link
+              href="/settings"
+              className={cn(
+                "al-chip-btn w-fit shrink-0 px-4 py-2 text-xs font-semibold",
+                "text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60",
+              )}
+            >
+              Configure Model Routing →
+            </Link>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

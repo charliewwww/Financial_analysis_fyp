@@ -46,8 +46,10 @@ export default function RootLayout({
             __html: `
               try {
                 var t = localStorage.getItem('marketpulse-theme') || localStorage.getItem('alpha-lens-theme');
-                if (!t) t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-                if (t === 'dark') document.documentElement.classList.add('dark');
+                if (t !== 'dark' && t !== 'light') t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+                document.documentElement.classList.toggle('dark', t === 'dark');
+                document.documentElement.dataset.theme = t;
+                document.documentElement.style.colorScheme = t;
               } catch (e) {}
             `,
           }}

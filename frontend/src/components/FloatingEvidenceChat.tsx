@@ -2,18 +2,58 @@
 
 import type { FormEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { Maximize2, MessageSquareText, Minimize2, Minus, Search, X } from "lucide-react";
+import {
+  Maximize2,
+  MessageSquareText,
+  Minimize2,
+  Minus,
+  Search,
+  X,
+} from "lucide-react";
 import { usePathname } from "next/navigation";
 
-import { fetchLatestSignal, fetchSignalCard } from "@/lib/api";
+import {
+  fetchAgents,
+  fetchLatestSignal,
+  fetchSignalCard,
+  fetchSignals,
+} from "@/lib/api";
+import { sortAgents } from "@/lib/agent-catalog";
 import { SignalEvidenceChat } from "@/components/SignalEvidenceChat";
 import { Button } from "@/components/ui/button";
 import { Pill } from "@/components/primitives";
 import { cn } from "@/lib/utils";
+import type { AgentSummary, Signal, SignalCard } from "@/types/api";
+
+const VALID_TICKER_PATTERN = /^[A-Z0-9]{1,6}(?:\.[A-Z]{1,3})?$/;
+
+const DESK_ORDER: Record<string, number> = {
+  "Supply Chain": 0,
+  Momentum: 1,
+  Value: 2,
+  Risk: 3,
+};
+
+interface SpecialistOption {
+  key: string;
+  deskName: string;
+  card: SignalCard;
+  sortRank: number;
+  catalogRank: number;
+}
 
 function normalizeTicker(value: string): string {
   return value.trim().toUpperCase().replace(/\s+/g, "");
+}
+
+function readTickerFromLocation(): string | null {
+  if (typeof window === "undefined") return null;
+  const raw = new URLSearchParams(window.location.search).get("ticker");
+  if (!raw) return null;
+  const normalized = normalizeTicker(raw);
+  return VALID_TICKER_PATTERN.test(normalized) ? normalized : null;
 }
 
 function signalIdFromPath(pathname: string): number | null {
@@ -23,8 +63,113 @@ function signalIdFromPath(pathname: string): number | null {
   return Number.isFinite(id) ? id : null;
 }
 
+function shortDeskName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "Analyst";
+  const lower = trimmed.toLowerCase();
+  if (lower.includes("supply")) return "Supply Chain";
+  if (lower.includes("momentum")) return "Momentum";
+  if (lower.includes("value")) return "Value";
+  if (lower.includes("risk")) return "Risk";
+  return trimmed.replace(/\s+analyst$/i, "");
+}
+
+function isNewerCard(candidate: SignalCard, current: SignalCard): boolean {
+  if (candidate.created_at !== current.created_at) {
+    return candidate.created_at > current.created_at;
+  }
+  return candidate.id > current.id;
+}
+
+function stanceDotClass(signal: Signal): string {
+  if (signal === "BULLISH") return "bg-emerald-500";
+  if (signal === "BEARISH") return "bg-rose-500";
+  return "bg-amber-500";
+}
+
+function formatConviction(card: SignalCard): string | null {
+  if (
+    card.conviction_stated === false ||
+    typeof card.conviction !== "number" ||
+    !Number.isFinite(card.conviction)
+  ) {
+    return null;
+  }
+  return `${Math.round(card.conviction)}/5`;
+}
+
+function buildSpecialistOptions(
+  cards: SignalCard[],
+  agents: AgentSummary[],
+  targetTicker: string,
+  baseCard?: SignalCard,
+): SpecialistOption[] {
+  const sortedAgents = sortAgents(agents);
+  const agentInfoById = new Map<number, { deskName: string; catalogRank: number }>();
+  sortedAgents.forEach((agent, index) => {
+    agentInfoById.set(agent.id, {
+      deskName: shortDeskName(agent.name),
+      catalogRank: index,
+    });
+  });
+
+  const normalizedTarget = normalizeTicker(targetTicker);
+  const perSpecialist = new Map<string, SignalCard>();
+
+  const consider = (card: SignalCard) => {
+    const cardTicker = normalizeTicker(card.ticker);
+    if (normalizedTarget && cardTicker && cardTicker !== normalizedTarget) {
+      return;
+    }
+    const slotKey =
+      card.agent_id != null ? `agent:${card.agent_id}` : `card:${card.id}`;
+    const existing = perSpecialist.get(slotKey);
+    if (!existing || isNewerCard(card, existing)) {
+      perSpecialist.set(slotKey, card);
+    }
+  };
+
+  for (const card of cards) {
+    consider(card);
+  }
+  if (baseCard && perSpecialist.size > 0) {
+    const slotKey =
+      baseCard.agent_id != null ? `agent:${baseCard.agent_id}` : `card:${baseCard.id}`;
+    if (!perSpecialist.has(slotKey)) {
+      consider(baseCard);
+    }
+  }
+
+  const options: SpecialistOption[] = [];
+  for (const [key, card] of perSpecialist.entries()) {
+    const info = card.agent_id != null ? agentInfoById.get(card.agent_id) : undefined;
+    const deskName =
+      info?.deskName ??
+      (card.agent_id != null ? `Analyst #${card.agent_id}` : "Analyst");
+    const sortRank = DESK_ORDER[deskName] ?? 99;
+    const catalogRank = info?.catalogRank ?? 99;
+    options.push({
+      key,
+      deskName,
+      card,
+      sortRank,
+      catalogRank,
+    });
+  }
+
+  options.sort(
+    (a, b) =>
+      a.sortRank - b.sortRank ||
+      a.catalogRank - b.catalogRank ||
+      a.deskName.localeCompare(b.deskName) ||
+      a.card.id - b.card.id,
+  );
+
+  return options;
+}
+
 export function FloatingEvidenceChat() {
-  const pathname = usePathname();
+  const pathname = usePathname() || "/";
   const routeCardId = signalIdFromPath(pathname);
   const [open, setOpen] = useState(false);
   const [minimized, setMinimized] = useState(false);
@@ -32,9 +177,19 @@ export function FloatingEvidenceChat() {
   const [draftTicker, setDraftTicker] = useState("NVDA");
   const [ticker, setTicker] = useState("NVDA");
 
+  const selectionScope = routeCardId != null ? `route:${routeCardId}` : `ticker:${ticker}`;
+  const [selectedCardState, setSelectedCardState] = useState<{
+    scope: string;
+    cardId: number | null;
+  }>({ scope: selectionScope, cardId: null });
+
+  const selectedCardId =
+    selectedCardState.scope === selectionScope ? selectedCardState.cardId : null;
+
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
+  const lastSyncedUrlTickerRef = useRef<string | null>(null);
 
   // Move focus into the panel when it opens; restore focus to the trigger when
   // it closes (but not on the initial mount).
@@ -46,6 +201,31 @@ export function FloatingEvidenceChat() {
     }
     wasOpen.current = open;
   }, [open]);
+
+  // Auto-sync active ticker from ?ticker=... in window.location.search safely
+  // without bare useSearchParams() (avoids Next.js static prerender errors).
+  useEffect(() => {
+    if (routeCardId != null) return;
+    let cancelled = false;
+
+    const syncFromUrl = () => {
+      if (cancelled) return;
+      const urlTicker = readTickerFromLocation();
+      if (urlTicker && urlTicker !== lastSyncedUrlTickerRef.current) {
+        lastSyncedUrlTickerRef.current = urlTicker;
+        setTicker(urlTicker);
+        setDraftTicker(urlTicker);
+        setSelectedCardState({ scope: `ticker:${urlTicker}`, cardId: null });
+      }
+    };
+
+    queueMicrotask(syncFromUrl);
+    window.addEventListener("popstate", syncFromUrl);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("popstate", syncFromUrl);
+    };
+  }, [pathname, open, routeCardId]);
 
   // Escape closes the panel.
   useEffect(() => {
@@ -71,20 +251,123 @@ export function FloatingEvidenceChat() {
     retry: false,
   });
 
-  const card = routeCardId != null ? detailCard.data : latestCard.data;
-  const isLoading = routeCardId != null ? detailCard.isLoading : latestCard.isLoading;
-  const isError = routeCardId != null ? detailCard.isError : latestCard.isError;
-  const displayTicker = card?.ticker ?? (routeCardId != null ? "signal card" : ticker);
-  const title = useMemo(
-    () => (routeCardId != null ? `Signal #${routeCardId}` : `Latest ${displayTicker} card`),
-    [displayTicker, routeCardId],
+  const baseCard = routeCardId != null ? detailCard.data : latestCard.data;
+  const specialistLookupTicker =
+    routeCardId != null ? (detailCard.data?.ticker ?? "") : ticker;
+
+  const tickerSignals = useQuery({
+    queryKey: ["signals", "floating-chat", "specialists", specialistLookupTicker],
+    queryFn: async () =>
+      (await fetchSignals({ ticker: specialistLookupTicker, page: 1, page_size: 12 })) ?? {
+        items: [],
+        total: 0,
+        page: 1,
+        page_size: 12,
+      },
+    enabled: open && specialistLookupTicker.length > 0,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const agentsQuery = useQuery({
+    queryKey: ["agents"],
+    queryFn: async () => (await fetchAgents()) ?? [],
+    enabled: open,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const specialistOptions = useMemo(
+    () =>
+      buildSpecialistOptions(
+        tickerSignals.data?.items ?? [],
+        agentsQuery.data ?? [],
+        specialistLookupTicker,
+        baseCard,
+      ),
+    [tickerSignals.data?.items, agentsQuery.data, specialistLookupTicker, baseCard],
   );
+
+  const activeCard = useMemo(() => {
+    if (selectedCardId != null) {
+      const matched = specialistOptions.find((opt) => opt.card.id === selectedCardId);
+      if (matched) return matched.card;
+    }
+    return baseCard ?? specialistOptions[0]?.card;
+  }, [selectedCardId, specialistOptions, baseCard]);
+
+  const activeSpecialist = useMemo(() => {
+    if (!activeCard) return null;
+    const byId = specialistOptions.find((opt) => opt.card.id === activeCard.id);
+    if (byId) return byId;
+    if (activeCard.agent_id != null) {
+      const matchedAgent = (agentsQuery.data ?? []).find(
+        (agent) => agent.id === activeCard.agent_id,
+      );
+      if (matchedAgent) {
+        return {
+          key: `agent:${matchedAgent.id}`,
+          deskName: shortDeskName(matchedAgent.name),
+          card: activeCard,
+          sortRank: 0,
+          catalogRank: 0,
+        };
+      }
+    }
+    return null;
+  }, [activeCard, specialistOptions, agentsQuery.data]);
+
+  const isLoading =
+    routeCardId != null
+      ? detailCard.isLoading
+      : latestCard.isLoading && !activeCard;
+  const isError =
+    !activeCard &&
+    !isLoading &&
+    (routeCardId != null ? detailCard.isError : latestCard.isError);
+
+  const displayTicker =
+    activeCard?.ticker ?? (routeCardId != null ? "signal card" : ticker);
+
+  const title = useMemo(
+    () =>
+      routeCardId != null
+        ? `Signal #${activeCard?.id ?? routeCardId}`
+        : `Latest ${displayTicker} card`,
+    [activeCard?.id, displayTicker, routeCardId],
+  );
+
+  const activeMemoSubtitle = useMemo(() => {
+    if (!activeCard) return null;
+    const conviction = formatConviction(activeCard);
+    const parts: string[] = [];
+    if (activeSpecialist?.deskName) parts.push(activeSpecialist.deskName);
+    parts.push(activeCard.ticker);
+    parts.push(conviction ? `${activeCard.signal} ${conviction}` : activeCard.signal);
+    return parts.join(" · ");
+  }, [activeCard, activeSpecialist]);
+
+  function openPanel() {
+    if (routeCardId == null) {
+      const urlTicker = readTickerFromLocation();
+      if (urlTicker && urlTicker !== lastSyncedUrlTickerRef.current) {
+        lastSyncedUrlTickerRef.current = urlTicker;
+        setTicker(urlTicker);
+        setDraftTicker(urlTicker);
+        setSelectedCardState({ scope: `ticker:${urlTicker}`, cardId: null });
+      }
+    }
+    setOpen(true);
+    setMinimized(false);
+  }
 
   function submitTicker(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const next = normalizeTicker(draftTicker);
     if (!next) return;
     setTicker(next);
+    setDraftTicker(next);
+    setSelectedCardState({ scope: `ticker:${next}`, cardId: null });
   }
 
   if (!open) {
@@ -92,10 +375,7 @@ export function FloatingEvidenceChat() {
       <button
         type="button"
         ref={triggerRef}
-        onClick={() => {
-          setOpen(true);
-          setMinimized(false);
-        }}
+        onClick={openPanel}
         className={cn(
           "al-gold-gradient fixed bottom-4 right-4 z-50 inline-flex size-11 cursor-pointer items-center justify-center gap-2 rounded-full border-0 p-0 text-sm font-bold tracking-tight",
           "sm:bottom-5 sm:right-5 sm:size-auto sm:px-4 sm:py-2.5",
@@ -122,13 +402,19 @@ export function FloatingEvidenceChat() {
         "fixed bottom-4 right-3 z-50 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border outline-none sm:right-5",
         "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] shadow-2xl backdrop-blur-xl",
       )}
-      style={{ width: expanded ? "min(640px, calc(100vw - 1.5rem))" : "min(392px, calc(100vw - 1.5rem))" }}
+      style={{
+        width: expanded
+          ? "min(640px, calc(100vw - 1.5rem))"
+          : "min(392px, calc(100vw - 1.5rem))",
+      }}
     >
       {/* Signature 2px warm-gold top hairline */}
       <div
         aria-hidden
         className="h-[2px] w-full"
-        style={{ background: "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)" }}
+        style={{
+          background: "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+        }}
       />
 
       <div className="flex h-11 items-center justify-between gap-3 bg-slate-950 px-3.5 text-slate-50 dark:bg-slate-900">
@@ -138,7 +424,11 @@ export function FloatingEvidenceChat() {
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-sm font-semibold tracking-tight"
           aria-label={minimized ? "Expand evidence chat" : "Minimize evidence chat"}
         >
-          <MessageSquareText className="size-4 shrink-0" style={{ color: "var(--al-gold-light)" }} aria-hidden />
+          <MessageSquareText
+            className="size-4 shrink-0"
+            style={{ color: "var(--al-gold-light)" }}
+            aria-hidden
+          />
           <span className="truncate">MarketPulse Chat</span>
         </button>
         <div className="flex items-center gap-1">
@@ -148,7 +438,11 @@ export function FloatingEvidenceChat() {
             className="cursor-pointer rounded-lg p-1.5 text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95]"
             aria-label={minimized ? "Expand evidence chat" : "Minimize evidence chat"}
           >
-            {minimized ? <Maximize2 className="size-3.5" aria-hidden /> : <Minus className="size-3.5" aria-hidden />}
+            {minimized ? (
+              <Maximize2 className="size-3.5" aria-hidden />
+            ) : (
+              <Minus className="size-3.5" aria-hidden />
+            )}
           </button>
           <button
             type="button"
@@ -159,7 +453,11 @@ export function FloatingEvidenceChat() {
             className="cursor-pointer rounded-lg p-1.5 text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95]"
             aria-label={expanded ? "Shrink evidence chat" : "Expand evidence chat"}
           >
-            {expanded ? <Minimize2 className="size-3.5" aria-hidden /> : <Maximize2 className="size-3.5" aria-hidden />}
+            {expanded ? (
+              <Minimize2 className="size-3.5" aria-hidden />
+            ) : (
+              <Maximize2 className="size-3.5" aria-hidden />
+            )}
           </button>
           <button
             type="button"
@@ -180,16 +478,45 @@ export function FloatingEvidenceChat() {
         )}
       >
         <div className="space-y-3 border-b border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
               <div className="al-eyebrow">Evidence target</div>
-              <div className="mt-0.5 truncate text-sm font-bold text-[var(--al-on-surface)]">{title}</div>
+              <div className="mt-0.5 truncate text-sm font-bold text-[var(--al-on-surface)]">
+                {title}
+              </div>
+              {activeCard && activeMemoSubtitle ? (
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                  <span
+                    className="truncate font-medium"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {activeMemoSubtitle}
+                  </span>
+                  <Link
+                    href={`/signals/${activeCard.id}`}
+                    className="inline-flex shrink-0 items-center gap-0.5 font-semibold transition-opacity hover:underline"
+                    style={{ color: "var(--al-gold)" }}
+                  >
+                    Open memo ↗
+                  </Link>
+                </div>
+              ) : null}
             </div>
             <Pill
-              variant={card ? (card.status === "needs_review" ? "amber" : "gold") : "gray"}
+              variant={
+                activeCard
+                  ? activeCard.status === "needs_review"
+                    ? "amber"
+                    : "gold"
+                  : "gray"
+              }
               className="normal-case"
             >
-              {card?.status === "needs_review" ? "Needs review" : card ? "Evidence ready" : "No card"}
+              {activeCard?.status === "needs_review"
+                ? "Needs review"
+                : activeCard
+                  ? "Evidence ready"
+                  : "No card"}
             </Pill>
           </div>
 
@@ -206,27 +533,92 @@ export function FloatingEvidenceChat() {
                 aria-label="Chat ticker"
                 placeholder="NVDA"
               />
-              <Button type="submit" variant="outline" size="lg" className="rounded-full px-3.5 active:scale-[0.985]">
+              <Button
+                type="submit"
+                variant="outline"
+                size="lg"
+                className="rounded-full px-3.5 active:scale-[0.985]"
+              >
                 <Search data-icon="inline-start" className="size-3.5" aria-hidden />
                 Load
               </Button>
             </form>
           ) : null}
 
+          {specialistOptions.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className="al-eyebrow">Specialist desks</div>
+              <div
+                role="group"
+                aria-label="Switch specialist desk"
+                className="flex flex-wrap gap-1.5"
+              >
+                {specialistOptions.map((option) => {
+                  const isActive = activeCard != null && option.card.id === activeCard.id;
+                  const conviction = formatConviction(option.card);
+                  return (
+                    <button
+                      key={option.key}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() =>
+                        setSelectedCardState({
+                          scope: selectionScope,
+                          cardId: option.card.id,
+                        })
+                      }
+                      title={`${option.deskName} · ${option.card.signal}${conviction ? ` ${conviction}` : ""}`}
+                      className={cn(
+                        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] leading-tight transition-all duration-150 active:scale-[0.97]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        isActive
+                          ? "border-[var(--al-gold)] bg-[var(--al-gold-container)]/50 font-semibold text-[var(--al-on-surface)] shadow-2xs"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+                      )}
+                    >
+                      <span
+                        data-signal={option.card.signal}
+                        aria-hidden
+                        className={cn(
+                          "size-2 shrink-0 rounded-full",
+                          stanceDotClass(option.card.signal),
+                        )}
+                      />
+                      <span>{option.deskName}</span>
+                      {conviction ? (
+                        <>
+                          {" "}
+                          <span className="font-mono text-[10px] opacity-80">
+                            {conviction}
+                          </span>
+                        </>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
           {isLoading ? (
-            <p className="text-xs" aria-live="polite" style={{ color: "var(--al-on-surface-muted)" }}>
+            <p
+              className="text-xs"
+              aria-live="polite"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
               Loading evidence…
             </p>
           ) : null}
           {isError ? (
             <p className="text-xs text-amber-700 dark:text-amber-300" role="status">
-              No signal card found for this target yet. Run the analyst board, then ask from the published evidence.
+              No signal card found for this target yet. Run the analyst board, then ask from the
+              published evidence.
             </p>
           ) : null}
         </div>
 
         <SignalEvidenceChat
-          cardId={card?.id}
+          cardId={activeCard?.id}
           ticker={displayTicker}
           compact={!expanded}
           showHeader={false}

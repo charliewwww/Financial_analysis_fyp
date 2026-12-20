@@ -205,7 +205,7 @@ function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) 
         href={`/signals/${line.id}`}
         className="group flex items-start justify-between gap-3 px-4 py-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50"
       >
-        <div className="min-w-0 space-y-1">
+        <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-sm font-bold tracking-tight text-[var(--al-on-surface)] transition-colors duration-150 group-hover:text-[var(--al-gold)]">
               {line.ticker}
@@ -300,12 +300,22 @@ export function SpendBoard() {
   );
 
   const now = new Date();
-  const todayLines = summary?.lines.filter((line) => line.recorded && isSameDay(line.createdAt, now)) ?? [];
+  const recordedLines = summary?.lines.filter((line) => line.recorded) ?? [];
+  const todayLines = recordedLines.filter((line) => isSameDay(line.createdAt, now));
   const todayCost = sumCost(todayLines);
   const avgCostPerRun =
     summary && summary.recordedRuns > 0 ? summary.estimatedCostUsd / summary.recordedRuns : null;
   const allZeroCost =
     Boolean(summary && summary.recordedRuns > 0 && summary.estimatedCostUsd === 0 && !summary.hasUnknownPrice);
+  const zeroCostRunCount = recordedLines.filter((line) => line.estimatedCostUsd === 0).length;
+  const pricedCloudRunCount = recordedLines.filter(
+    (line) => line.estimatedCostUsd != null && line.estimatedCostUsd > 0,
+  ).length;
+  const hasMixedLocalAndCloud = zeroCostRunCount > 0 && pricedCloudRunCount > 0;
+  const localZeroCostPct =
+    hasMixedLocalAndCloud && recordedLines.length > 0
+      ? Math.max(1, Math.round((zeroCostRunCount / recordedLines.length) * 100))
+      : 0;
   const promptPct =
     summary && summary.totalTokens > 0
       ? Math.round((summary.promptTokens / summary.totalTokens) * 100)
@@ -345,9 +355,9 @@ export function SpendBoard() {
             </div>
             <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Run spend</h1>
             <p className="mt-1.5 max-w-2xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
-              Estimated model cost for each finished analysis. DeepSeek Flash is priced at the published
-              cache-miss off-peak rate ($0.15 / 1M input, $0.60 / 1M output); local Ollama models show as
-              zero-cost. Figures are operational estimates rather than provider invoices.
+              Estimated model cost for each finished analysis across Gemini, OpenRouter, and
+              DeepSeek list rates; self-hosted local Ollama models run at zero marginal cost.
+              Figures are operational estimates rather than provider invoices.
             </p>
           </div>
         </div>
@@ -465,15 +475,25 @@ export function SpendBoard() {
                   <h2 className="mt-0.5 text-lg">Token &amp; cost distribution</h2>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {summary.estimatedCostUsd === 0 ? (
+                  {allZeroCost ? (
                     <Pill variant="green" className="normal-case">
                       <Sparkles className="size-3 shrink-0" aria-hidden />
                       Zero-cost local / sandbox
                     </Pill>
-                  ) : avgCostPerRun != null ? (
+                  ) : avgCostPerRun != null && pricedCloudRunCount > 0 ? (
                     <Pill variant="gold" className="normal-case tabular-nums">
                       <Coins className="size-3 shrink-0" aria-hidden />
                       Avg {formatEfficiencyCost(avgCostPerRun)} / run
+                    </Pill>
+                  ) : null}
+                  {hasMixedLocalAndCloud ? (
+                    <Pill
+                      variant="green"
+                      className="normal-case tabular-nums"
+                      title={`${zeroCostRunCount.toLocaleString("en-US")} of ${recordedLines.length.toLocaleString("en-US")} recorded runs executed on zero-cost local models`}
+                    >
+                      <Sparkles className="size-3 shrink-0" aria-hidden />
+                      {localZeroCostPct}% zero-cost local
                     </Pill>
                   ) : null}
                   <Pill variant="gray" className="normal-case tabular-nums">

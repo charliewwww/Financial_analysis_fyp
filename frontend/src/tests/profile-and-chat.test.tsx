@@ -1,0 +1,499 @@
+/**
+ * Unit tests for Cycle 7B:
+ * - /profile Researcher Profile & Workspace Hub (identity, inline edit, snapshot KPIs,
+ *   saved watchlist quick-jump chips with signal dots & bilingual HKEX labels,
+ *   market & appearance toggles, BYO model routing status).
+ * - FloatingEvidenceChat (URL ?ticker=... auto-sync without useSearchParams,
+ *   4-specialist quick-switch pills, deduplication, subtitle + Open memo link,
+ *   and switching active cardId for askSignalEvidence).
+ */
+
+import React from "react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { MarketProvider } from "@/lib/market-context";
+import { LLM_CREDS_STORAGE_KEY } from "@/lib/llm-creds";
+import { THEME_STORAGE_KEY } from "@/lib/theme";
+import type {
+  AgentSummary,
+  SignalCard,
+  UserDetail,
+  WatchlistItem,
+} from "@/types/api";
+import type { PerformanceReport } from "@/lib/api";
+
+let mockedPathname = "/profile";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => mockedPathname,
+}));
+
+vi.mock("@/lib/api", () => ({
+  askSignalEvidence: vi.fn(),
+  fetchAgents: vi.fn(),
+  fetchAuthConfig: vi.fn(),
+  fetchLatestSignal: vi.fn(),
+  fetchMe: vi.fn(),
+  fetchPerformance: vi.fn(),
+  fetchSignalCard: vi.fn(),
+  fetchSignals: vi.fn(),
+  fetchWatchlist: vi.fn(),
+  updateMe: vi.fn(),
+}));
+
+function renderWithProviders(ui: React.ReactElement) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MarketProvider>{ui}</MarketProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function makeProfile(overrides: Partial<UserDetail> = {}): UserDetail {
+  return {
+    id: 1,
+    email: "alice@fund.io",
+    username: "Alice Chen",
+    saved_sectors: ["ai_semiconductors"],
+    preferences: {},
+    role: "admin",
+    status: "active",
+    picture: null,
+    last_login_at: "2026-06-09T12:00:00Z",
+    created_at: "2026-01-15T08:00:00Z",
+    updated_at: "2026-06-09T12:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeAgent(overrides: Partial<AgentSummary> = {}): AgentSummary {
+  return {
+    id: 1,
+    name: "Supply Chain Analyst",
+    description: "Supply chain lens",
+    is_builtin: true,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+    ...overrides,
+  };
+}
+
+function makeCard(overrides: Partial<SignalCard> = {}): SignalCard {
+  return {
+    id: 101,
+    ticker: "NVDA",
+    run_id: "run-101",
+    agent_id: 1,
+    signal: "BULLISH",
+    conviction: 4,
+    one_line: "CoWoS checks confirm hyperscaler demand.",
+    key_catalyst: "Blackwell rack shipments accelerating",
+    key_risk: "Export control tightening",
+    confidence: 0.84,
+    signal_type: "supply_chain",
+    conviction_stated: true,
+    validation_score: "9/10",
+    supply_chain_impact: [],
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    created_at: "2026-06-10T10:00:00Z",
+    status: "active",
+    ...overrides,
+  };
+}
+
+function makePerformance(overrides: Partial<PerformanceReport> = {}): PerformanceReport {
+  return {
+    horizon_trading_days: 5,
+    meaningful_min: 30,
+    meaningful: false,
+    counts: {
+      calls: 18,
+      scored: 12,
+      pending: 6,
+      correct: 8,
+      directional_scored: 10,
+      directional_correct: 7,
+      neutral_scored: 2,
+      neutral_correct: 1,
+      abstained: 0,
+    },
+    hit_rate: 8 / 12,
+    directional_hit_rate: 0.7,
+    wilson_low: 0.4,
+    wilson_high: 0.89,
+    p_value_vs_coin: 0.17,
+    significant: false,
+    avg_followed_return_pct: 2.1,
+    median_followed_return_pct: 1.8,
+    avg_excess_followed_pct: 1.2,
+    baselines: {
+      coin_flip: 0.5,
+      always_up: 0.55,
+      momentum: 0.52,
+      benchmark_avg_pct: 0.9,
+    },
+    brier_score: 0.21,
+    information_coefficient: 0.14,
+    calibration: [],
+    by_agent: [],
+    by_source: [],
+    by_market: [],
+    equity_curve: [],
+    max_drawdown_pct: -3.2,
+    sharpe: 1.1,
+    turnover: 10,
+    cost_per_correct_usd: null,
+    estimated_cost_usd: null,
+    alerts: [],
+    latest: {},
+    calls: [],
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  document.documentElement.classList.remove("dark");
+  window.history.replaceState({}, "", "/");
+  mockedPathname = "/profile";
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+// ── ProfilePage (Researcher Profile & Workspace Hub) ─────────────────────────
+
+describe("ProfilePage (Researcher Profile & Workspace Hub)", () => {
+  it("renders identity, live KPI snapshot, watchlist chips with signal dots & HKEX labels, toggles, and Server Default routing", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMe).mockResolvedValue(makeProfile());
+    vi.mocked(api.fetchAuthConfig).mockResolvedValue({
+      google_configured: true,
+      dev_login_available: false,
+    });
+    const watchlist: WatchlistItem[] = [
+      { id: 1, ticker: "NVDA", notes: null, sector_id: "ai", added_at: "2026-06-01T00:00:00Z" },
+      { id: 2, ticker: "0700.HK", notes: null, sector_id: "hk_tech", added_at: "2026-06-02T00:00:00Z" },
+      { id: 3, ticker: "9988.HK", notes: null, sector_id: "hk_tech", added_at: "2026-06-03T00:00:00Z" },
+    ];
+    vi.mocked(api.fetchWatchlist).mockResolvedValue(watchlist);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst", is_builtin: true }),
+      makeAgent({ id: 2, name: "Momentum Analyst", is_builtin: true }),
+      makeAgent({ id: 3, name: "Value Analyst", is_builtin: true }),
+      makeAgent({ id: 4, name: "Risk Analyst", is_builtin: true }),
+      makeAgent({ id: 5, name: "HK Flows Desk", is_builtin: false }),
+    ]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({ id: 1, ticker: "NVDA", signal: "BULLISH" }),
+        makeCard({ id: 2, ticker: "0700.HK", signal: "BEARISH" }),
+        makeCard({ id: 3, ticker: "9988.HK", signal: "NEUTRAL" }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 40,
+    });
+    vi.mocked(api.updateMe).mockResolvedValue(makeProfile({ username: "Alice C." }));
+
+    const { default: ProfilePage } = await import("@/app/profile/page");
+    renderWithProviders(<ProfilePage />);
+
+    // Identity hero card
+    expect(await screen.findByText("Alice Chen")).toBeInTheDocument();
+    expect(screen.getByText("alice@fund.io")).toBeInTheDocument();
+    expect(screen.getByText("Admin")).toBeInTheDocument();
+    expect(screen.getByText("Cloudflare Access")).toBeInTheDocument();
+
+    // Workspace Snapshot KPIs + routes
+    const watchlistKpi = screen.getByRole("link", { name: /saved watchlist/i });
+    expect(watchlistKpi).toHaveAttribute("href", "/list");
+    expect(watchlistKpi).toHaveTextContent("3");
+
+    const desksKpi = screen.getByRole("link", { name: /specialist desks/i });
+    expect(desksKpi).toHaveAttribute("href", "/agents");
+    expect(desksKpi).toHaveTextContent("5");
+    expect(desksKpi).toHaveTextContent("4 core · 1 custom");
+
+    const trackRecordKpi = screen.getByRole("link", { name: /5d track record/i });
+    expect(trackRecordKpi).toHaveAttribute("href", "/performance");
+    expect(trackRecordKpi).toHaveTextContent("70.0%");
+    expect(trackRecordKpi).toHaveTextContent("12 scored calls");
+
+    // Saved Watchlist Quick-Jump Strip with live colored dots + bilingual HKEX labels
+    const nvdaChip = screen.getByRole("link", { name: /NVDA/i });
+    expect(nvdaChip).toHaveAttribute("href", "/tickers?ticker=NVDA");
+    expect(nvdaChip.querySelector('[data-signal="BULLISH"]')).toBeInTheDocument();
+
+    const tencentChip = screen.getByRole("link", { name: /0700\.HK/i });
+    expect(tencentChip).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+    expect(tencentChip).toHaveTextContent("Tencent 騰訊");
+    expect(tencentChip.querySelector('[data-signal="BEARISH"]')).toBeInTheDocument();
+
+    const babaChip = screen.getByRole("link", { name: /9988\.HK/i });
+    expect(babaChip).toHaveTextContent("Alibaba 阿里巴巴");
+    expect(babaChip.querySelector('[data-signal="NEUTRAL"]')).toBeInTheDocument();
+
+    // Default Market toggle
+    const hkBtn = screen.getByRole("button", { name: "HK · HKEX" });
+    const usBtn = screen.getByRole("button", { name: "US · USD" });
+    expect(usBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(hkBtn);
+    expect(hkBtn).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem("marketpulse-market")).toBe("hk");
+
+    // Appearance toggle wired to @/lib/theme
+    const darkBtn = screen.getByRole("button", { name: "Dark" });
+    const lightBtn = screen.getByRole("button", { name: "Light" });
+    expect(lightBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(darkBtn);
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
+    expect(darkBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Active Model Routing: Server Default + link to /settings
+    expect(screen.getByText("Server Default")).toBeInTheDocument();
+    const configLink = screen.getByRole("link", { name: /configure model routing/i });
+    expect(configLink).toHaveAttribute("href", "/settings");
+
+    // Inline display name Edit / Save
+    fireEvent.click(screen.getByRole("button", { name: /edit/i }));
+    const nameInput = screen.getByLabelText("Display name");
+    fireEvent.change(nameInput, { target: { value: "Alice C." } });
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    await waitFor(() => {
+      expect(api.updateMe).toHaveBeenCalledWith({ username: "Alice C." });
+    });
+  });
+
+  it("displays BYO Model Routing pill, Local Dev auth badge, and empty watchlist CTA", async () => {
+    window.localStorage.setItem(
+      LLM_CREDS_STORAGE_KEY,
+      JSON.stringify({
+        apiKey: "sk-or-test-123",
+        baseUrl: "https://openrouter.ai/api/v1",
+        model: "google/gemini-2.5-flash",
+      }),
+    );
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMe).mockResolvedValue(
+      makeProfile({ email: "test@example.com", username: null, role: "user" }),
+    );
+    vi.mocked(api.fetchAuthConfig).mockResolvedValue({
+      google_configured: false,
+      dev_login_available: true,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(
+      makePerformance({
+        hit_rate: null,
+        directional_hit_rate: null,
+        counts: { calls: 0, scored: 0, pending: 0, correct: 0 },
+      }),
+    );
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: ProfilePage } = await import("@/app/profile/page");
+    renderWithProviders(<ProfilePage />);
+
+    expect(await screen.findByText("Not set")).toBeInTheDocument();
+    expect(screen.getByText("Local Dev")).toBeInTheDocument();
+    expect(screen.getByText("Researcher")).toBeInTheDocument();
+    expect(screen.getByText("openrouter.ai · google/gemini-2.5-flash")).toBeInTheDocument();
+    expect(screen.queryByText("Server Default")).not.toBeInTheDocument();
+
+    // Empty watchlist CTA to /tickers
+    const exploreLink = screen.getByRole("link", { name: /explore decision desk/i });
+    expect(exploreLink).toHaveAttribute("href", "/tickers");
+
+    // Empty 5d track record gracefully renders em-dash
+    const trackRecordKpi = screen.getByRole("link", { name: /5d track record/i });
+    expect(trackRecordKpi).toHaveTextContent("—");
+
+    // Keyboard Escape cancels inline display name editing cleanly
+    fireEvent.click(screen.getByRole("button", { name: /edit/i }));
+    const editInput = screen.getByLabelText("Display name");
+    fireEvent.change(editInput, { target: { value: "Temporary Name" } });
+    fireEvent.keyDown(editInput, { key: "Escape" });
+    expect(screen.queryByLabelText("Display name")).not.toBeInTheDocument();
+    expect(screen.getByText("Not set")).toBeInTheDocument();
+  });
+});
+
+// ── FloatingEvidenceChat (4-Specialist Quick-Switch & URL Auto-Sync) ─────────
+
+describe("FloatingEvidenceChat (specialist switcher & URL ticker sync)", () => {
+  it("renders deduplicated specialist switcher pills and switches active cardId from Supply Chain to Risk", async () => {
+    mockedPathname = "/tickers";
+    const api = await import("@/lib/api");
+
+    const agents: AgentSummary[] = [
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+      makeAgent({ id: 2, name: "Momentum Analyst" }),
+      makeAgent({ id: 3, name: "Value Analyst" }),
+      makeAgent({ id: 4, name: "Risk Analyst" }),
+    ];
+
+    const supplyOlder = makeCard({
+      id: 95,
+      ticker: "NVDA",
+      agent_id: 1,
+      signal: "NEUTRAL",
+      conviction: 2,
+      created_at: "2026-06-08T10:00:00Z",
+    });
+    const supplyLatest = makeCard({
+      id: 101,
+      ticker: "NVDA",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      created_at: "2026-06-10T10:00:00Z",
+    });
+    const momentumCard = makeCard({
+      id: 102,
+      ticker: "NVDA",
+      agent_id: 2,
+      signal: "BULLISH",
+      conviction: 5,
+      created_at: "2026-06-10T10:01:00Z",
+    });
+    const valueCard = makeCard({
+      id: 103,
+      ticker: "NVDA",
+      agent_id: 3,
+      signal: "NEUTRAL",
+      conviction: 3,
+      created_at: "2026-06-10T10:02:00Z",
+    });
+    const riskCard = makeCard({
+      id: 104,
+      ticker: "NVDA",
+      agent_id: 4,
+      signal: "BEARISH",
+      conviction: 3,
+      created_at: "2026-06-10T10:03:00Z",
+    });
+
+    vi.mocked(api.fetchAgents).mockResolvedValue(agents);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(supplyLatest);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [supplyOlder, supplyLatest, momentumCard, valueCard, riskCard],
+      total: 5,
+      page: 1,
+      page_size: 12,
+    });
+    vi.mocked(api.askSignalEvidence).mockResolvedValue({
+      answer: "Customer concentration and export limits are the primary downside risks.",
+      citations: [],
+      limitations: [],
+      grounded: true,
+      suggested_questions: [],
+    });
+
+    const { FloatingEvidenceChat } = await import("@/components/FloatingEvidenceChat");
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open evidence chat/i }));
+
+    // All 4 specialist pills rendered in desk order (older Supply Chain card deduplicated)
+    const supplyPill = await screen.findByRole("button", { name: /Supply Chain 4\/5/i });
+    const momentumPill = screen.getByRole("button", { name: /Momentum 5\/5/i });
+    const valuePill = screen.getByRole("button", { name: /Value 3\/5/i });
+    const riskPill = screen.getByRole("button", { name: /Risk 3\/5/i });
+
+    expect(supplyPill).toHaveAttribute("aria-pressed", "true");
+    expect(momentumPill).toHaveAttribute("aria-pressed", "false");
+    expect(valuePill).toHaveAttribute("aria-pressed", "false");
+    expect(riskPill).toHaveAttribute("aria-pressed", "false");
+
+    // Subtitle & Open memo link reflect Supply Chain (#101)
+    expect(screen.getByText("Supply Chain · NVDA · BULLISH 4/5")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /open memo/i })).toHaveAttribute(
+      "href",
+      "/signals/101",
+    );
+
+    // Switch to Risk specialist (#104)
+    fireEvent.click(riskPill);
+
+    expect(riskPill).toHaveAttribute("aria-pressed", "true");
+    expect(supplyPill).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText("Risk · NVDA · BEARISH 3/5")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /open memo/i })).toHaveAttribute(
+      "href",
+      "/signals/104",
+    );
+
+    // Asking a question posts against cardId 104 (Risk)
+    fireEvent.click(screen.getByRole("button", { name: "What changed?" }));
+    await waitFor(() => {
+      expect(api.askSignalEvidence).toHaveBeenCalledWith(
+        104,
+        expect.objectContaining({ question: "What changed?" }),
+      );
+    });
+    expect(
+      await screen.findByText(
+        "Customer concentration and export limits are the primary downside risks.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("auto-syncs active ticker from window.location.search ?ticker=0700.HK without useSearchParams", async () => {
+    mockedPathname = "/tickers";
+    window.history.replaceState({}, "", "/tickers?ticker=0700.HK");
+
+    const api = await import("@/lib/api");
+    const hkCard = makeCard({
+      id: 205,
+      ticker: "0700.HK",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(hkCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [hkCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { FloatingEvidenceChat } = await import("@/components/FloatingEvidenceChat");
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open evidence chat/i }));
+
+    await waitFor(() => {
+      expect(api.fetchLatestSignal).toHaveBeenCalledWith("0700.HK");
+      expect(api.fetchSignals).toHaveBeenCalledWith({
+        ticker: "0700.HK",
+        page: 1,
+        page_size: 12,
+      });
+    });
+    expect(await screen.findByText("Latest 0700.HK card")).toBeInTheDocument();
+    expect(screen.getByLabelText("Chat ticker")).toHaveValue("0700.HK");
+  });
+});

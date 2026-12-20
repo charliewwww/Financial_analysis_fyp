@@ -90,13 +90,14 @@ def _row_to_signal_card(r: Any, *, include_rich_state: bool = True) -> SignalCar
         d["reasoning_scores"] = raw_state.get("reasoning_scores") or {}
         d["confidence_breakdown"] = raw_state.get("confidence_breakdown") or {}
         d["rag_metadata"] = raw_state.get("rag_metadata") or {}
-        d["llm_prompt_tokens"] = int(raw_state.get("total_llm_prompt_tokens") or 0)
-        d["llm_completion_tokens"] = int(raw_state.get("total_llm_completion_tokens") or 0)
-        d["llm_model"] = str(raw_state.get("llm_model") or "")
     # Legacy rows lack this flag → default True (treat their conviction as stated).
     d["conviction_stated"] = bool(raw_state.get("conviction_stated", True))
     horizons = raw_state.get("horizons")
     d["horizons"] = horizons if isinstance(horizons, dict) else {}
+    # Lightweight LLM token & model accounting is required on list payloads (e.g. /spend).
+    d["llm_prompt_tokens"] = int(raw_state.get("total_llm_prompt_tokens") or 0)
+    d["llm_completion_tokens"] = int(raw_state.get("total_llm_completion_tokens") or 0)
+    d["llm_model"] = str(raw_state.get("llm_model") or "")
 
     # Deserialize JSONB → typed sub-schemas
     d["numerical_claims"] = [
@@ -501,8 +502,9 @@ async def list_signal_cards(
         agent_id    → "show me signals from the Supply Chain Analyst agent"
         market      → "show me only HK (or US) tickers" (hk = '*.HK' suffix)
     """
-    # Select raw_pipeline_state solely to extract lightweight horizons &
-    # conviction_stated metadata; heavy blobs remain omitted on list payloads.
+    # Select raw_pipeline_state solely to extract lightweight horizons,
+    # conviction_stated, and LLM token/model accounting; heavy blobs remain
+    # omitted on list payloads.
     list_cols = [
         signal_cards.c.id,
         signal_cards.c.ticker,

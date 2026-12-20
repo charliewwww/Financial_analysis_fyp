@@ -3,8 +3,40 @@ export type Theme = "light" | "dark";
 export const THEME_STORAGE_KEY = "marketpulse-theme";
 const LEGACY_THEME_STORAGE_KEY = "alpha-lens-theme";
 const THEME_CHANGE_EVENT = "marketpulse-theme-change";
+const THEME_SWITCH_FALLBACK_MS = 60;
 
 let pendingSwitchRaf: number | null = null;
+let pendingSwitchTimeout: number | null = null;
+
+function clearPendingSwitchHandles(): void {
+  if (
+    pendingSwitchRaf !== null &&
+    typeof window !== "undefined" &&
+    typeof window.cancelAnimationFrame === "function"
+  ) {
+    window.cancelAnimationFrame(pendingSwitchRaf);
+  }
+  pendingSwitchRaf = null;
+
+  if (
+    pendingSwitchTimeout !== null &&
+    typeof window !== "undefined" &&
+    typeof window.clearTimeout === "function"
+  ) {
+    window.clearTimeout(pendingSwitchTimeout);
+  }
+  pendingSwitchTimeout = null;
+}
+
+export function syncDocumentThemeAttrs(theme: Theme): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  const root = document.documentElement;
+  root.classList.toggle("dark", theme === "dark");
+  root.dataset.theme = theme;
+  root.style.colorScheme = theme;
+}
 
 function readStoredTheme(): Theme | null {
   if (typeof window === "undefined") return null;
@@ -38,16 +70,10 @@ export function applyTheme(next: Theme): void {
   }
 
   const root = document.documentElement;
-  if (
-    pendingSwitchRaf !== null &&
-    typeof window.cancelAnimationFrame === "function"
-  ) {
-    window.cancelAnimationFrame(pendingSwitchRaf);
-    pendingSwitchRaf = null;
-  }
+  clearPendingSwitchHandles();
 
   root.classList.add("al-theme-switching");
-  root.classList.toggle("dark", next === "dark");
+  syncDocumentThemeAttrs(next);
 
   try {
     window.localStorage.setItem(THEME_STORAGE_KEY, next);
@@ -63,13 +89,33 @@ export function applyTheme(next: Theme): void {
     new CustomEvent<Theme>(THEME_CHANGE_EVENT, { detail: next }),
   );
 
-  if (typeof window.requestAnimationFrame === "function") {
-    pendingSwitchRaf = window.requestAnimationFrame(() => {
-      root.classList.remove("al-theme-switching");
-      pendingSwitchRaf = null;
-    });
-  } else {
+  const hasRaf = typeof window.requestAnimationFrame === "function";
+  const hasTimeout = typeof window.setTimeout === "function";
+
+  if (!hasRaf && !hasTimeout) {
     root.classList.remove("al-theme-switching");
+    return;
+  }
+
+  let finished = false;
+  const finishSwitch = () => {
+    if (finished) return;
+    finished = true;
+    clearPendingSwitchHandles();
+    root.classList.remove("al-theme-switching");
+  };
+
+  if (hasRaf) {
+    pendingSwitchRaf = window.requestAnimationFrame(() => {
+      pendingSwitchRaf = null;
+      finishSwitch();
+    });
+  }
+  if (!finished && hasTimeout) {
+    pendingSwitchTimeout = window.setTimeout(() => {
+      pendingSwitchTimeout = null;
+      finishSwitch();
+    }, THEME_SWITCH_FALLBACK_MS);
   }
 }
 
@@ -106,7 +152,7 @@ export function subscribeTheme(listener: () => void): () => void {
           window.matchMedia("(prefers-color-scheme: dark)").matches
             ? "dark"
             : "light");
-        document.documentElement.classList.toggle("dark", resolved === "dark");
+        syncDocumentThemeAttrs(resolved);
       }
       listener();
     }

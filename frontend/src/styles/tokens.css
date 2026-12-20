@@ -3,6 +3,7 @@
    the same visual hierarchy as the original Streamlit app. */
 
 :root {
+  color-scheme: light;
   --al-gold: #b8860b;
   --al-gold-light: #d4af37;
   --al-gold-container: #fef3c7;
@@ -49,6 +50,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --al-gold: #d4af37;
   --al-gold-light: #e8c84a;
   --al-gold-container: #3d2e06;
@@ -436,6 +438,7 @@
 
 /* Synchronous zero-flash theme snap: suppress all CSS transitions during the
    single frame where .dark is toggled on <html>. */
+html.al-theme-switching,
 html.al-theme-switching *,
 html.al-theme-switching *::before,
 html.al-theme-switching *::after {

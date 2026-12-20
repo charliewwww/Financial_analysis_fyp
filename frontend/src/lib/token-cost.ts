@@ -46,6 +46,8 @@ const MODEL_PRICES: Array<[match: string, price: ModelPrice]> = [
   ["claude-3.5-sonnet", { inputPerM: 3, outputPerM: 15 }],
   ["claude", { inputPerM: 3, outputPerM: 15 }],
   // Google.
+  ["gemini-2.5-pro", { inputPerM: 1.25, outputPerM: 10 }],
+  ["gemini-2.5-flash", { inputPerM: 0.15, outputPerM: 0.6 }],
   ["gemini-2.0-flash", { inputPerM: 0.1, outputPerM: 0.4 }],
   ["gemini-1.5-flash", { inputPerM: 0.075, outputPerM: 0.3 }],
   ["gemini-1.5-pro", { inputPerM: 1.25, outputPerM: 5 }],

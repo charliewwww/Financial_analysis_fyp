@@ -54,6 +54,58 @@ from app.services.performance import build_performance  # noqa: E402
 
 DEMO_PREFIX = "demo-seed-"
 
+# Cost-optimized multi-model specialist routing (zero paid DeepSeek models):
+# - Supply Chain & Risk run on Gemini 2.5 Flash for deep filing & risk synthesis.
+# - Momentum runs on Gemini 2.0 Flash for fast technical/flow evaluation.
+# - Value runs on self-hosted local Ollama (Qwen 2.5 14B) at zero marginal cost.
+SPECIALIST_MODEL_ROUTING: dict[str, str] = {
+    "Supply Chain Analyst": "gemini-2.5-flash",
+    "Momentum Analyst": "gemini-2.0-flash",
+    "Value Analyst": "ollama/qwen2.5:14b",
+    "Risk Analyst": "gemini-2.5-flash",
+}
+
+# Per-1M-token USD estimates aligned with frontend/src/lib/token-cost.ts
+DEMO_MODEL_PRICES_PER_M: dict[str, tuple[float, float]] = {
+    "gemini-2.5-flash": (0.15, 0.60),
+    "gemini-2.0-flash": (0.10, 0.40),
+    "ollama/qwen2.5:14b": (0.0, 0.0),
+}
+
+# Base (prompt, completion) token budgets per specialist analyst
+_SPECIALIST_BASE_TOKENS: dict[str, tuple[int, int]] = {
+    "Supply Chain Analyst": (6250, 1320),
+    "Momentum Analyst": (5450, 1140),
+    "Value Analyst": (4850, 980),
+    "Risk Analyst": (5600, 1180),
+}
+
+# Deterministic per-ticker (prompt_delta, completion_delta) reflecting news/filing density
+_TICKER_TOKEN_DELTAS: tuple[tuple[int, int], ...] = (
+    (1100, 260),   # NVDA — heavy hyperscaler/supply-chain coverage
+    (650, 160),    # MSFT — dense cloud/enterprise disclosures
+    (250, 70),     # LLY — clinical + capacity filings
+    (850, 210),    # 0700.HK — bilingual HKEX + second-hop retrieval
+    (400, 110),    # 9988.HK — bilingual HKEX + e-commerce checks
+    (-350, -90),   # 1299.HK — concise regional insurance filings
+)
+
+
+def _demo_run_telemetry(t_idx: int, agent_name: str) -> tuple[str, int, int, float]:
+    """Return (model, prompt_tokens, completion_tokens, estimated_cost_usd) for a demo run."""
+    model = SPECIALIST_MODEL_ROUTING.get(agent_name, "gemini-2.5-flash")
+    base_prompt, base_completion = _SPECIALIST_BASE_TOKENS.get(agent_name, (5400, 1120))
+    d_prompt, d_completion = _TICKER_TOKEN_DELTAS[t_idx % len(_TICKER_TOKEN_DELTAS)]
+    prompt_tokens = base_prompt + d_prompt
+    completion_tokens = base_completion + d_completion
+    in_rate, out_rate = DEMO_MODEL_PRICES_PER_M.get(model, (0.0, 0.0))
+    cost_usd = (
+        0.0
+        if in_rate == 0.0 and out_rate == 0.0
+        else round((prompt_tokens / 1_000_000) * in_rate + (completion_tokens / 1_000_000) * out_rate, 6)
+    )
+    return model, prompt_tokens, completion_tokens, cost_usd
+
 
 # Six liquid US & HK names with varied outcomes (hits, misses, holds) so the
 # track-record dashboard demonstrates honest evaluation rather than cherry-picking.
@@ -804,6 +856,9 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                     prob_up = 0.66 if signal == "BULLISH" else (0.34 if signal == "BEARISH" else 0.50)
                     exp_move = 2.6 if signal == "BULLISH" else (-2.4 if signal == "BEARISH" else 0.3)
 
+                    specialist_model, prompt_tokens, completion_tokens, run_cost_usd = (
+                        _demo_run_telemetry(t_idx, agent_name)
+                    )
                     demo_sources = _make_demo_sources(ticker, item, catalyst, agent_name)
                     demo_claims = _make_demo_numerical_claims(ticker, item)
                     is_hk = ticker.endswith(".HK")
@@ -861,9 +916,9 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                             "source_diversity": 0.75,
                             "validation": 2.0,
                         },
-                        "total_llm_prompt_tokens": 5200 + a_idx * 450,
-                        "total_llm_completion_tokens": 980 + a_idx * 120,
-                        "llm_model": "demo-seeded",
+                        "total_llm_prompt_tokens": prompt_tokens,
+                        "total_llm_completion_tokens": completion_tokens,
+                        "llm_model": specialist_model,
                         "conviction_stated": True,
                     }
 
@@ -916,9 +971,9 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                                 {"node": "save", "status": "completed"},
                             ],
                             user_email=user_email,
-                            llm_prompt_tokens=raw_state["total_llm_prompt_tokens"],
-                            llm_completion_tokens=raw_state["total_llm_completion_tokens"],
-                            llm_model="demo-seeded",
+                            llm_prompt_tokens=prompt_tokens,
+                            llm_completion_tokens=completion_tokens,
+                            llm_model=specialist_model,
                         )
                     )
 
@@ -941,7 +996,7 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                             probability_up=prob_up,
                             expected_move_pct=exp_move,
                             horizon_days=5,
-                            model="demo-seeded",
+                            model=specialist_model,
                             prompt_version="v2-grounded",
                             benchmark_ticker=item["benchmark"],
                             benchmark_return_5d=item["bench_ret"],
@@ -952,12 +1007,18 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                         )
                     )
 
-                    # Observability per-stage metrics + run_stats
+                    # Observability per-stage metrics + run_stats (sums match run totals)
+                    sum_p = round(prompt_tokens * 0.23)
+                    val_p = round(prompt_tokens * 0.16)
+                    ana_p = prompt_tokens - sum_p - val_p
+                    sum_c = round(completion_tokens * 0.24)
+                    val_c = round(completion_tokens * 0.17)
+                    ana_c = completion_tokens - sum_c - val_c
                     for s_node, dur, p_tok, c_tok in (
                         ("fetch", 3.4, 0, 0),
-                        ("summarize", 2.8, 1200, 260),
-                        ("analyze", 12.5, 3200, 620),
-                        ("validate", 4.1, 800, 180),
+                        ("summarize", 2.8, sum_p, sum_c),
+                        ("analyze", 12.5, ana_p, ana_c),
+                        ("validate", 4.1, val_p, val_c),
                         ("score", 0.1, 0, 0),
                     ):
                         await conn.execute(
@@ -971,7 +1032,7 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                                 prompt_tokens=p_tok,
                                 completion_tokens=c_tok,
                                 retries=0,
-                                model="demo-seeded" if p_tok else "",
+                                model=specialist_model if p_tok else "",
                                 outcome="ok",
                             )
                         )
@@ -989,7 +1050,7 @@ async def seed_demo(user_email: str = "dev@local", reset: bool = False) -> dict[
                             validation_status="PASSED",
                             signal=signal,
                             duration_seconds=22.9,
-                            cost_usd=0.0,
+                            cost_usd=run_cost_usd,
                             created_at=created_at.isoformat(),
                         )
                     )

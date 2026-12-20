@@ -100,7 +100,7 @@ import { cn } from "@/lib/utils";
 
 const QUICK_TICKERS_FALLBACK: Record<"us" | "hk", string[]> = {
   us: ["NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "TSLA", "AMD"],
-  hk: ["0700.HK", "9988.HK", "3690.HK", "9618.HK", "1810.HK", "1398.HK"],
+  hk: ["0700.HK", "9988.HK", "1299.HK", "3690.HK", "9618.HK", "1810.HK", "1398.HK", "0005.HK"],
 };
 const DEFAULT_TICKER_BY_MARKET: Record<"us" | "hk", string> = {
   us: "NVDA",
@@ -1437,6 +1437,7 @@ function BoardControlPanel({
   totalDocs,
   enabledCount,
   totalAgents,
+  agentsLoading = false,
 }: {
   models: { id: string; label: string; provider: string }[];
   defaultModelLabel: string | null;
@@ -1446,6 +1447,7 @@ function BoardControlPanel({
   totalDocs: number | null;
   enabledCount: number;
   totalAgents: number;
+  agentsLoading?: boolean;
 }) {
   return (
     <div className="grid gap-4 rounded-xl border border-border bg-background/70 p-3 md:grid-cols-3">
@@ -1494,7 +1496,14 @@ function BoardControlPanel({
         </div>
         <div className="rounded-lg border border-border p-2.5">
           <div className="text-2xl font-semibold tabular-nums">
-            {enabledCount}<span className="text-base text-muted-foreground">/{totalAgents}</span>
+            {agentsLoading ? (
+              <span className="text-muted-foreground">—/—</span>
+            ) : (
+              <>
+                {enabledCount}
+                <span className="text-base text-muted-foreground">/{totalAgents}</span>
+              </>
+            )}
           </div>
           <div className="text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
             analysts enabled · toggle each on its card
@@ -1630,21 +1639,50 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
     : pickFocusTicker(selectedSector);
   const visibleTicker = scope === "ticker" ? ticker : effectiveSectorFocusTicker;
 
-  // Curated coverage universe for the active market: the union of every
-  // sector's constituents plus the market quick-picks. We use this to warn the
-  // user — without blocking them — when they analyse a name that sits outside
-  // the desk's curated universe, where filings depth, supply-chain mapping and
-  // RAG history are typically much thinner.
+  const activeTickerSymbol = normalizeTicker(visibleTicker);
+  const activeTickerMarket = marketForTicker(activeTickerSymbol);
+  const activeTickerSectorCatalog = useQuery({
+    queryKey: ["sector-catalog", activeTickerMarket],
+    queryFn: () => fetchMarketSectorCatalog(activeTickerMarket),
+    enabled:
+      scope === "ticker" &&
+      activeTickerSymbol.length > 0 &&
+      activeTickerMarket !== market,
+    retry: false,
+    staleTime: 5 * 60_000,
+  });
+  const activeTickerCatalogSectors = useMemo(
+    () =>
+      activeTickerMarket === market
+        ? catalogSectors
+        : (activeTickerSectorCatalog.data?.sectors ?? []),
+    [activeTickerMarket, market, catalogSectors, activeTickerSectorCatalog.data]
+  );
+
+  // Curated coverage universe across the active market and the active ticker's
+  // own market (including fallback flagship lists, API quick-picks, and sector
+  // catalog constituents). We use this to warn the user — without blocking them
+  // — when they analyse a name outside the desk's curated universe, without
+  // falsely flagging valid HKEX names while transitioning from US → HK.
   const coveredTickers = useMemo(() => {
     const set = new Set<string>();
     for (const sector of catalogSectors) {
       for (const constituent of sector.constituents) set.add(normalizeTicker(constituent));
     }
+    for (const sector of activeTickerCatalogSectors) {
+      for (const constituent of sector.constituents) set.add(normalizeTicker(constituent));
+    }
     for (const symbol of quickPicks) set.add(normalizeTicker(symbol));
+    for (const symbol of QUICK_TICKERS_FALLBACK.us) set.add(normalizeTicker(symbol));
+    for (const symbol of QUICK_TICKERS_FALLBACK.hk) set.add(normalizeTicker(symbol));
+    for (const marketEntry of markets.data ?? []) {
+      for (const symbol of marketEntry.quick_picks ?? []) {
+        set.add(normalizeTicker(symbol));
+      }
+    }
     return set;
-  }, [catalogSectors, quickPicks]);
-  const activeTickerSymbol = normalizeTicker(visibleTicker);
-  const coverageKnown = catalogSectors.length > 0;
+  }, [catalogSectors, activeTickerCatalogSectors, quickPicks, markets.data]);
+  const coverageKnown = activeTickerCatalogSectors.length > 0;
   const isOutOfCoverage =
     scope === "ticker" &&
     coverageKnown &&
@@ -1954,7 +1992,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-14 sm:pb-0">
       <header className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
         <div>
           <div className="al-eyebrow">Evidence-gated stock view</div>
@@ -1986,6 +2024,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
             totalDocs={vectorStats.data?.total_docs ?? null}
             enabledCount={agentItems.filter((agent) => !disabledAgentIds.has(agent.id)).length}
             totalAgents={agentItems.length}
+            agentsLoading={agents.isLoading || (agentItems.length === 0 && agents.isPending)}
           />
 
           <div className="flex w-full flex-col gap-2 min-[560px]:flex-row min-[560px]:items-center">
@@ -2068,7 +2107,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
           <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-500" aria-hidden />
           <p style={{ color: "var(--al-on-surface-muted)" }}>
             <span className="font-semibold text-foreground">
-              {activeTickerSymbol} is outside MarketPulse&apos;s curated coverage.
+              {`${activeTickerSymbol} is outside MarketPulse's curated coverage.`}
             </span>{" "}
             The desk is tuned for its tracked sectors (AI &amp; semiconductors, optical, space and
             their supply chains). You can still run a board on this name, but filings depth,
