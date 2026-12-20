@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
   Activity,
+  ArrowLeftRight,
   ArrowUpRight,
   Compass,
   CornerDownLeft,
@@ -40,8 +41,13 @@ export interface CommandPaletteProps {
   className?: string;
 }
 
-type CommandGroupId = "workspaces" | "tickers" | "actions";
+type CommandGroupId = "compare" | "workspaces" | "tickers" | "actions";
 type PaletteActionId = "switch-market" | "toggle-theme";
+
+export interface PairCompareQuery {
+  left: string;
+  right: string;
+}
 
 interface SignalSnapshot {
   signal: Signal;
@@ -56,6 +62,7 @@ interface BaseCommandItem {
   subtitle?: string;
   badge?: string;
   tickerSymbol?: string;
+  comparePair?: readonly [string, string];
   keywords: string[];
   icon: LucideIcon;
   highlight?: boolean;
@@ -159,12 +166,13 @@ const WORKSPACE_ITEMS: Omit<LinkCommandItem, "kind">[] = [
 ];
 
 const GROUP_LABELS: Record<CommandGroupId, string> = {
+  compare: "Head-to-Head Compare",
   workspaces: "Workspaces",
   tickers: "Quick Tickers (US & HKEX)",
   actions: "Quick Actions",
 };
 
-const GROUP_ORDER: CommandGroupId[] = ["workspaces", "tickers", "actions"];
+const GROUP_ORDER: CommandGroupId[] = ["compare", "workspaces", "tickers", "actions"];
 
 const TICKER_PATTERN = /^[A-Z0-9]{1,6}(?:\.[A-Z]{1,3})?$/;
 
@@ -266,6 +274,63 @@ function normalizeCustomTicker(raw: string): string | null {
   if (!cleaned || cleaned.includes(" ")) return null;
   if (!TICKER_PATTERN.test(cleaned)) return null;
   return cleaned;
+}
+
+export function parsePairCompareQuery(raw: string): PairCompareQuery | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const hasComparePrefix = /^compare\s+/i.test(trimmed);
+  const body = hasComparePrefix
+    ? trimmed.replace(/^compare\s+/i, "").trim()
+    : trimmed;
+  if (!body) return null;
+
+  let leftRaw: string | null = null;
+  let rightRaw: string | null = null;
+
+  // Explicit separators: "vs", "vs.", "v", "v.", or "/"
+  const separatorMatch = body.match(
+    /^([^\s/]+)(?:\s+vs?\.?\s+|\s*\/\s*)([^\s/]+)$/i,
+  );
+  if (separatorMatch) {
+    leftRaw = separatorMatch[1];
+    rightRaw = separatorMatch[2];
+  } else if (hasComparePrefix) {
+    // Natural "compare LEFT RIGHT" or "compare LEFT, RIGHT"
+    const spaceMatch = body.match(/^([^\s,]+)(?:\s*,\s*|\s+)([^\s,]+)$/);
+    if (spaceMatch) {
+      const candidateLeft = spaceMatch[1];
+      const candidateRight = spaceMatch[2];
+      const isConnector = (token: string) =>
+        /^(?:vs?\.?|and|&|\/|compare)$/i.test(token);
+      if (!isConnector(candidateLeft) && !isConnector(candidateRight)) {
+        leftRaw = candidateLeft;
+        rightRaw = candidateRight;
+      }
+    }
+  }
+
+  if (!leftRaw || !rightRaw) return null;
+
+  const left = leftRaw.trim().toUpperCase();
+  const right = rightRaw.trim().toUpperCase();
+  if (!TICKER_PATTERN.test(left) || !TICKER_PATTERN.test(right)) return null;
+  if (left === right) return null;
+
+  return { left, right };
+}
+
+export function defaultComparePeer(ticker: string): string {
+  const upper = ticker.trim().toUpperCase();
+  if (marketForTicker(upper) === "hk") {
+    return upper === "0700.HK" ? "9988.HK" : "0700.HK";
+  }
+  return upper === "NVDA" ? "MSFT" : "NVDA";
+}
+
+function buildCompareHref(left: string, right: string): string {
+  return `/tickers?ticker=${encodeURIComponent(left)}&compare=${encodeURIComponent(right)}`;
 }
 
 function matchesQuery(item: CommandItem, normalizedQuery: string): boolean {
@@ -414,6 +479,30 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     const nextMarketLabel = market === "us" ? "HK (HKEX)" : "US";
     const actionEntries: CommandItem[] = [
       {
+        id: "action-compare-featured",
+        kind: "link",
+        group: "actions",
+        label: "Head-to-Head Compare (NVDA vs 0700.HK)",
+        subtitle: "Side-by-side 4-desk consensus, compass & catalysts",
+        badge: "Compare",
+        comparePair: ["NVDA", "0700.HK"],
+        href: buildCompareHref("NVDA", "0700.HK"),
+        keywords: [
+          "compare",
+          "head-to-head",
+          "pair",
+          "versus",
+          "vs",
+          "nvda",
+          "0700.hk",
+          "nvidia",
+          "tencent",
+        ],
+        icon: ArrowLeftRight,
+        highlight: true,
+        targetMarket: marketForTicker("NVDA"),
+      },
+      {
         id: "action-switch-market",
         kind: "action",
         group: "actions",
@@ -466,13 +555,61 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     const normalized = query.trim().toLowerCase();
     const matched = allItems.filter((item) => matchesQuery(item, normalized));
 
-    const customTicker = normalizeCustomTicker(query);
-    const hasExactTicker =
-      customTicker != null &&
-      QUICK_TICKERS.some((t) => t.symbol.toUpperCase() === customTicker);
+    const pairQuery = parsePairCompareQuery(query);
+    if (pairQuery) {
+      const pairHref = buildCompareHref(pairQuery.left, pairQuery.right);
+      const pairEntry: LinkCommandItem = {
+        id: `pair-compare-${pairQuery.left}-${pairQuery.right}`,
+        kind: "link",
+        group: "compare",
+        label: `Compare ${pairQuery.left} vs ${pairQuery.right} on Decision Desk →`,
+        subtitle: "Side-by-side 4-desk consensus, compass & catalysts",
+        badge: "Compare",
+        comparePair: [pairQuery.left, pairQuery.right],
+        href: pairHref,
+        keywords: [pairQuery.left, pairQuery.right, "compare", "vs"],
+        icon: ArrowLeftRight,
+        highlight: true,
+        targetMarket: marketForTicker(pairQuery.left),
+      };
 
-    if (customTicker && !hasExactTicker) {
+      const dedupedMatched = matched.filter(
+        (item) => !(item.kind === "link" && item.href === pairHref),
+      );
+      return [pairEntry, ...dedupedMatched];
+    }
+
+    const customTicker = normalizeCustomTicker(query);
+    if (customTicker) {
       const inferredMarket = marketForTicker(customTicker);
+      const peer = defaultComparePeer(customTicker);
+      const quickCompareEntry: LinkCommandItem = {
+        id: `quick-compare-${customTicker}-${peer}`,
+        kind: "link",
+        group: "tickers",
+        label: `Compare ${customTicker} vs ${peer} →`,
+        subtitle: "Side-by-side 4-desk consensus, compass & catalysts",
+        badge: "Compare",
+        comparePair: [customTicker, peer],
+        href: buildCompareHref(customTicker, peer),
+        keywords: [customTicker, peer, "compare", "vs"],
+        icon: ArrowLeftRight,
+        highlight: true,
+        targetMarket: inferredMarket,
+      };
+
+      const exactTickerIdx = matched.findIndex(
+        (item) => item.group === "tickers" && item.tickerSymbol === customTicker,
+      );
+
+      if (exactTickerIdx >= 0) {
+        return [
+          ...matched.slice(0, exactTickerIdx + 1),
+          quickCompareEntry,
+          ...matched.slice(exactTickerIdx + 1),
+        ];
+      }
+
       const customEntry: LinkCommandItem = {
         id: `custom-ticker-${customTicker}`,
         kind: "link",
@@ -493,10 +630,11 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         return [
           ...matched.slice(0, firstTickerIdx),
           customEntry,
+          quickCompareEntry,
           ...matched.slice(firstTickerIdx),
         ];
       }
-      return [customEntry, ...matched];
+      return [customEntry, quickCompareEntry, ...matched];
     }
 
     return matched;
@@ -656,7 +794,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                     setActiveIndex(0);
                   }}
                   onKeyDown={handleInputKeyDown}
-                  placeholder="Jump to workspace, ticker (NVDA, 0700.HK, AVGO), or action…"
+                  placeholder="Jump to workspace, ticker (NVDA, 0700.HK), or pair (NVDA vs MSFT)…"
                   aria-label="Search commands and tickers"
                   aria-controls="command-palette-listbox"
                   aria-activedescendant={activeItemId ? `cmd-opt-${activeItemId}` : undefined}
@@ -715,9 +853,9 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                       No matching commands or tickers
                     </p>
                     <p className="text-xs text-[var(--al-on-surface-muted)]">
-                      Try a hub name like &ldquo;Performance&rdquo; or any symbol like{" "}
-                      <span className="font-mono font-semibold text-[var(--al-gold)]">AMD</span> or{" "}
-                      <span className="font-mono font-semibold text-[var(--al-gold)]">1810.HK</span>.
+                      Try a hub name like &ldquo;Performance&rdquo;, a symbol like{" "}
+                      <span className="font-mono font-semibold text-[var(--al-gold)]">AMD</span>, or a pair like{" "}
+                      <span className="font-mono font-semibold text-[var(--al-gold)]">NVDA vs MSFT</span>.
                     </p>
                   </div>
                 ) : (
@@ -737,6 +875,19 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                               ? signalBadgeStyle(liveSnapshot.signal)
                               : null;
                             const LiveSignalIcon = liveBadgeMeta?.icon ?? null;
+                            const pairSnapshots = item.comparePair
+                              ? item.comparePair
+                                  .map((symbol) => {
+                                    const snapshot = signalSnapshots.get(symbol);
+                                    return snapshot ? { symbol, snapshot } : null;
+                                  })
+                                  .filter(
+                                    (
+                                      entry,
+                                    ): entry is { symbol: string; snapshot: SignalSnapshot } =>
+                                      entry !== null,
+                                  )
+                              : [];
 
                             const rowClasses = cn(
                               "group flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left",
@@ -778,7 +929,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                         <span
                                           className={cn(
                                             "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider",
-                                            item.badge === "HKEX"
+                                            item.badge === "HKEX" || item.badge === "Compare"
                                               ? "border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
                                               : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
                                           )}
@@ -809,6 +960,37 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                           ) : null}
                                         </span>
                                       )}
+                                      {pairSnapshots.map(({ symbol, snapshot }) => {
+                                        const pairMeta = signalBadgeStyle(snapshot.signal);
+                                        const PairIcon = pairMeta.icon;
+                                        return (
+                                          <span
+                                            key={symbol}
+                                            data-testid={`cmd-pair-signal-${symbol}`}
+                                            title={
+                                              snapshot.confidence != null
+                                                ? `${symbol} latest signal: ${snapshot.signal}${snapshot.conviction != null ? ` · Conviction ${Math.round(snapshot.conviction)}/5` : ""} · ${Math.round(snapshot.confidence <= 1 ? snapshot.confidence * 100 : snapshot.confidence)}% evidence`
+                                                : `${symbol} latest signal: ${snapshot.signal}`
+                                            }
+                                            className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold uppercase leading-none tracking-wider"
+                                            style={{
+                                              backgroundColor: pairMeta.bg,
+                                              color: pairMeta.fg,
+                                              borderColor: pairMeta.border,
+                                            }}
+                                          >
+                                            <PairIcon className="size-2.5 shrink-0" aria-hidden />
+                                            <span>
+                                              {symbol} {snapshot.signal}
+                                            </span>
+                                            {snapshot.conviction != null ? (
+                                              <span className="tabular-nums opacity-85">
+                                                · {Math.round(snapshot.conviction)}/5
+                                              </span>
+                                            ) : null}
+                                          </span>
+                                        );
+                                      })}
                                     </div>
                                     {item.subtitle && (
                                       <p className="truncate text-xs text-[var(--al-on-surface-muted)]">
@@ -916,9 +1098,13 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                     ·
                   </span>
                   <span className="hidden sm:inline">
-                    Type any symbol like{" "}
+                    Try{" "}
                     <span className="font-mono font-semibold text-[var(--al-gold)]">
-                      AVGO or 0700.HK
+                      AVGO
+                    </span>{" "}
+                    or{" "}
+                    <span className="font-mono font-semibold text-[var(--al-gold)]">
+                      NVDA vs MSFT
                     </span>
                   </span>
                 </div>

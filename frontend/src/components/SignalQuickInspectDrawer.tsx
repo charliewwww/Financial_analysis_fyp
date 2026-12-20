@@ -1,0 +1,750 @@
+"use client";
+
+import * as React from "react";
+import { createPortal } from "react-dom";
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import {
+  BookOpen,
+  Check,
+  Copy,
+  ExternalLink,
+  FileText,
+  MessageSquareText,
+  RefreshCw,
+  X,
+} from "lucide-react";
+
+import * as api from "@/lib/api";
+import { openEvidenceChat } from "@/lib/chat-events";
+import { stripCitationTags } from "@/lib/citations";
+import { extractThesis } from "@/lib/parse-analysis";
+import {
+  buildSignalTearSheetMarkdown,
+  copyTextToClipboard,
+} from "@/lib/tear-sheet";
+import { hasHorizonCall, HorizonBadges, stanceLabel } from "@/components/HorizonCalls";
+import { CatalystRiskBalance, ConvictionPips } from "@/components/IntuitionSignals";
+import { Pill, ThesisBanner, type PillVariant } from "@/components/primitives";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
+import type { HorizonMap, Signal, SignalCard } from "@/types/api";
+
+export interface SignalQuickInspectOutcomeContext {
+  label: string;
+  variant: "green" | "red" | "gray";
+  returnPct?: number | null;
+  benchmarkTicker?: string | null;
+  excessPct?: number | null;
+}
+
+export interface SignalQuickInspectDrawerProps {
+  cardId: number | null;
+  onClose: () => void;
+  outcomeContext?: SignalQuickInspectOutcomeContext | null;
+}
+
+interface QuickInspectCitation {
+  key: string;
+  title: string;
+  domain: string;
+  url: string | null;
+  pageNumber: number | null;
+  sectionPath: string | null;
+  quote: string | null;
+}
+
+const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
+  BULLISH: "green",
+  BEARISH: "red",
+  NEUTRAL: "gray",
+};
+
+const HORIZON_ORDER: Array<{
+  key: keyof HorizonMap;
+  code: string;
+  windowLabel: string;
+}> = [
+  { key: "short", code: "S", windowLabel: "5d" },
+  { key: "medium", code: "M", windowLabel: "1–3m" },
+  { key: "long", code: "L", windowLabel: "6–12m" },
+];
+
+const emptySubscribe = () => () => {};
+
+function useIsClient(): boolean {
+  return React.useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
+}
+
+function asText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function isValidHttpUrl(url: string | null | undefined): url is string {
+  return typeof url === "string" && /^https?:\/\//i.test(url.trim());
+}
+
+function normalizeEvidencePct(confidence: number | null | undefined): number | null {
+  if (typeof confidence !== "number" || !Number.isFinite(confidence)) return null;
+  if (confidence <= 1) return Math.round(Math.max(0, confidence) * 100);
+  if (confidence <= 10) return Math.round(Math.max(0, confidence) * 10);
+  return Math.round(Math.max(0, Math.min(100, confidence)));
+}
+
+function formatSignedPct(value: number, digits = 2): string {
+  const rounded = Number(value.toFixed(digits));
+  const sign = rounded > 0 ? "+" : "";
+  return `${sign}${rounded.toFixed(digits)}%`;
+}
+
+function formatOutcomeBadge(ctx: SignalQuickInspectOutcomeContext): string {
+  const base = ctx.label.trim().toUpperCase() || "PENDING";
+  if (typeof ctx.returnPct === "number" && Number.isFinite(ctx.returnPct)) {
+    return `${base} ${formatSignedPct(ctx.returnPct, 2)}`;
+  }
+  return base;
+}
+
+function formatSignalDate(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function horizonStanceVariant(stance: string | undefined): PillVariant {
+  if (stance === "BUY") return "green";
+  if (stance === "AVOID") return "red";
+  if (stance === "HOLD") return "amber";
+  return "gray";
+}
+
+function extractTopCitations(card: SignalCard, limit = 3): QuickInspectCitation[] {
+  const items: QuickInspectCitation[] = [];
+  const seen = new Set<string>();
+
+  for (const [idx, src] of (card.sources ?? []).entries()) {
+    const title = asText(src.title) || asText(src.domain) || `Source ${idx + 1}`;
+    const urlRaw = asText(src.url);
+    const domain = asText(src.domain);
+    const dedupeKey = `${asText(src.id)}|${urlRaw}|${title}`.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const quoteRaw = asText(src.quote) || asText(src.summary);
+    items.push({
+      key: `src-${idx}-${dedupeKey}`,
+      title,
+      domain,
+      url: isValidHttpUrl(urlRaw) ? urlRaw : null,
+      pageNumber:
+        typeof src.page_number === "number" && Number.isFinite(src.page_number)
+          ? Math.trunc(src.page_number)
+          : null,
+      sectionPath: asText(src.section_path) || null,
+      quote: quoteRaw ? collapseWhitespace(stripCitationTags(quoteRaw)) : null,
+    });
+    if (items.length >= limit) return items;
+  }
+
+  for (const [idx, art] of (card.article_evidence ?? []).entries()) {
+    const urlRaw = asText(art.link) || asText(art.url);
+    const title = asText(art.title) || asText(art.source) || `Article ${idx + 1}`;
+    const domain = asText(art.source) || asText(art.domain);
+    const dedupeKey = `|${urlRaw}|${title}`.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const quoteRaw = asText(art.condensed_summary) || asText(art.raw_summary);
+    items.push({
+      key: `art-${idx}-${dedupeKey}`,
+      title,
+      domain,
+      url: isValidHttpUrl(urlRaw) ? urlRaw : null,
+      pageNumber: null,
+      sectionPath: null,
+      quote: quoteRaw ? collapseWhitespace(stripCitationTags(quoteRaw)) : null,
+    });
+    if (items.length >= limit) return items;
+  }
+
+  return items;
+}
+
+export function SignalQuickInspectDrawer({
+  cardId,
+  onClose,
+  outcomeContext = null,
+}: SignalQuickInspectDrawerProps) {
+  const isClient = useIsClient();
+  const open = cardId != null;
+  const [copiedCardId, setCopiedCardId] = React.useState<number | null>(null);
+  const copyTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const query = useQuery({
+    queryKey: ["signal-card", cardId],
+    queryFn: () => {
+      if (typeof api.fetchSignalCard !== "function") {
+        return Promise.reject(new Error("Signal lookup is unavailable."));
+      }
+      return api.fetchSignalCard(cardId as number);
+    },
+    enabled: open,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  // Lock body scroll and listen for Escape while open.
+  React.useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open, onClose]);
+
+  const card = query.data ?? null;
+
+  const cleanThesis = React.useMemo(() => {
+    if (!card) return "";
+    const raw = extractThesis(card.analysis_text ?? "") || card.one_line || "";
+    return stripCitationTags(raw);
+  }, [card]);
+
+  const topCitations = React.useMemo(
+    () => (card ? extractTopCitations(card, 3) : []),
+    [card],
+  );
+
+  const horizonRows = React.useMemo(() => {
+    if (!card || !hasHorizonCall(card.horizons)) return [];
+    return HORIZON_ORDER.flatMap((entry) => {
+      const call = card.horizons?.[entry.key];
+      if (!call?.stance) return [];
+      const why = stripCitationTags(call.why);
+      const invalidation = stripCitationTags(call.invalidated_if);
+      return [
+        {
+          ...entry,
+          call,
+          summary: why || (invalidation ? `Invalidated if ${invalidation}` : ""),
+        },
+      ];
+    });
+  }, [card]);
+
+  if (!open || !isClient) return null;
+
+  const evidencePct = card ? normalizeEvidencePct(card.confidence) : null;
+  const isCopied = Boolean(card && copiedCardId === card.id);
+  const outcomeBadgeText = outcomeContext ? formatOutcomeBadge(outcomeContext) : null;
+  const hasExcessPct =
+    outcomeContext != null &&
+    typeof outcomeContext.excessPct === "number" &&
+    Number.isFinite(outcomeContext.excessPct);
+  const signalDate = card ? formatSignalDate(card.created_at) : "";
+
+  async function handleCopyBrief() {
+    if (!card) return;
+    const markdown = buildSignalTearSheetMarkdown(card);
+    const ok = await copyTextToClipboard(markdown);
+    if (ok) {
+      const targetId = card.id;
+      setCopiedCardId(targetId);
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedCardId((current) => (current === targetId ? null : current));
+        copyTimerRef.current = null;
+      }, 1800);
+    }
+  }
+
+  function handleAskChat() {
+    if (!card) return;
+    openEvidenceChat({ ticker: card.ticker, cardId: card.id });
+  }
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-sm dark:bg-black/65"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label="Signal quick inspect"
+        data-testid="signal-quick-inspect-drawer"
+        className={cn(
+          "al-glass relative flex h-full w-full max-w-full flex-col overflow-x-hidden rounded-none border-y-0 border-r-0 border-l",
+          "bg-[var(--al-surface-elevated)]/95 text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)]",
+          "sm:max-w-lg sm:rounded-l-2xl",
+        )}
+      >
+        {/* Top warm-gold hairline */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[2px]"
+          style={{
+            background:
+              "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+          }}
+        />
+
+        {/* Header */}
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--al-outline)] px-4 pb-3.5 pt-4 sm:px-5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="al-eyebrow">Quick Inspect</span>
+              <span
+                className="font-mono text-[11px] font-semibold tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Signal #{cardId}
+              </span>
+            </div>
+            <h2 className="mt-0.5 truncate font-heading text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+              {card ? `${card.ticker} Pre-Close Thesis & Outcome` : "Inspecting Signal Memo"}
+            </h2>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close signal quick inspect"
+            className={cn(
+              "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border",
+              "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+              "transition-all duration-150 hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+              "active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            )}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5">
+          {query.isLoading ? (
+            <div className="space-y-4" aria-busy="true" data-testid="quick-inspect-skeleton">
+              <div className="space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <Skeleton className="h-7 w-24 rounded-lg" />
+                  <Skeleton className="h-6 w-28 rounded-full" />
+                </div>
+                <div className="flex items-center gap-3">
+                  <Skeleton className="h-4 w-32 rounded-full" />
+                  <Skeleton className="h-4 w-24 rounded-full" />
+                </div>
+              </div>
+              <Skeleton className="h-24 w-full rounded-xl" />
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <Skeleton className="h-24 w-full rounded-xl" />
+                <Skeleton className="h-24 w-full rounded-xl" />
+              </div>
+              <Skeleton className="h-32 w-full rounded-xl" />
+            </div>
+          ) : query.isError || !card ? (
+            <div
+              role="alert"
+              data-testid="quick-inspect-error"
+              className="space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4"
+            >
+              <div className="text-sm font-semibold text-[var(--al-on-surface)]">
+                Could not load Signal #{cardId}
+              </div>
+              <p
+                className="text-xs leading-relaxed"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {query.error instanceof Error
+                  ? query.error.message
+                  : "The memo details could not be retrieved right now. You can retry or open the full memo page directly."}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void query.refetch()}
+                  className="al-chip-btn"
+                >
+                  <RefreshCw className="size-3" aria-hidden="true" />
+                  Retry
+                </button>
+                <Link
+                  href={`/signals/${cardId}`}
+                  onClick={onClose}
+                  className="al-gold-gradient inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold"
+                >
+                  Open Full Memo →
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Identity, Signal, Realized Outcome, Conviction & Evidence */}
+              <section
+                aria-label="Signal summary and outcome"
+                className="min-w-0 space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 sm:p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="font-mono text-xl font-extrabold tracking-tight text-[var(--al-on-surface)]">
+                      {card.ticker}
+                    </span>
+                    <Pill variant={SIGNAL_VARIANT[card.signal] ?? "gray"} className="uppercase">
+                      {card.signal}
+                    </Pill>
+                  </div>
+
+                  {outcomeContext && outcomeBadgeText ? (
+                    <div
+                      data-testid="quick-inspect-outcome-ribbon"
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      <Pill
+                        variant={outcomeContext.variant}
+                        className="normal-case font-mono tracking-wide"
+                      >
+                        {outcomeBadgeText}
+                      </Pill>
+                      {hasExcessPct ? (
+                        <span
+                          className="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums"
+                          style={{
+                            borderColor: "var(--al-outline)",
+                            backgroundColor: "var(--al-surface-elevated)",
+                            color: "var(--al-on-surface-muted)",
+                          }}
+                        >
+                          vs {outcomeContext.benchmarkTicker || "SPY"}{" "}
+                          {formatSignedPct(outcomeContext.excessPct as number, 2)}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div
+                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t pt-2.5"
+                  style={{ borderColor: "var(--al-outline)" }}
+                >
+                  <ConvictionPips
+                    conviction={card.conviction}
+                    stated={card.conviction_stated}
+                    signal={card.signal}
+                    size="sm"
+                  />
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {evidencePct != null ? (
+                      <span
+                        data-testid="quick-inspect-evidence-score"
+                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums"
+                        style={{
+                          borderColor:
+                            "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
+                          backgroundColor:
+                            "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-elevated))",
+                          color: "var(--al-on-surface)",
+                        }}
+                      >
+                        Evidence {evidencePct}%
+                      </span>
+                    ) : null}
+                    {signalDate ? (
+                      <span
+                        className="text-[11px] tabular-nums"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {signalDate}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              </section>
+
+              {/* Executive Thesis Banner */}
+              <ThesisBanner
+                label="Executive Thesis"
+                className="min-w-0 max-w-full px-4 py-3.5"
+              >
+                <p className="break-words text-sm font-semibold leading-6 text-[var(--al-on-surface)] sm:text-[15px]">
+                  {cleanThesis || "No executive thesis recorded on this signal card."}
+                </p>
+              </ThesisBanner>
+
+              {/* Catalyst vs Invalidation Risk */}
+              <CatalystRiskBalance
+                catalyst={card.key_catalyst}
+                risk={card.key_risk}
+                compact
+              />
+
+              {/* 3-Horizon Trajectory */}
+              {horizonRows.length > 0 ? (
+                <section
+                  aria-label="Multi-horizon stances"
+                  className="min-w-0 space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="al-eyebrow">3-Horizon Trajectory</span>
+                    <HorizonBadges horizons={card.horizons} />
+                  </div>
+                  <div className="space-y-2">
+                    {horizonRows.map((entry) => (
+                      <div
+                        key={entry.key}
+                        className="min-w-0 rounded-lg border border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/80 px-3 py-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs">
+                            <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                              {entry.code}
+                            </span>
+                            <span style={{ color: "var(--al-on-surface-muted)" }}>
+                              {entry.call.window || entry.windowLabel}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Pill
+                              variant={horizonStanceVariant(entry.call.stance)}
+                              className="normal-case"
+                            >
+                              {stanceLabel(entry.call.stance)}
+                            </Pill>
+                            {typeof entry.call.conviction === "number" &&
+                            Number.isFinite(entry.call.conviction) ? (
+                              <span
+                                className="font-mono text-[11px] font-semibold tabular-nums"
+                                style={{ color: "var(--al-on-surface-muted)" }}
+                              >
+                                {Math.round(entry.call.conviction)}/5
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                        {entry.summary ? (
+                          <p
+                            className="mt-1 line-clamp-2 break-words text-xs leading-relaxed"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            {entry.summary}
+                          </p>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+
+              {/* Top 3 Grounded Citations */}
+              <section
+                aria-label="Grounded citations"
+                className="min-w-0 space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <BookOpen
+                      className="size-3.5 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span className="al-eyebrow">Grounded Citations</span>
+                  </div>
+                  <span
+                    className="font-mono text-[11px] tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {topCitations.length > 0
+                      ? `Top ${topCitations.length} of ${(card.sources?.length || card.article_evidence?.length || topCitations.length)}`
+                      : "0 attached"}
+                  </span>
+                </div>
+
+                {topCitations.length === 0 ? (
+                  <p
+                    className="text-xs italic leading-relaxed"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    No grounded citations attached to this signal card.
+                  </p>
+                ) : (
+                  <ul className="space-y-2">
+                    {topCitations.map((citation, idx) => (
+                      <li
+                        key={citation.key}
+                        className="min-w-0 space-y-1.5 rounded-lg border border-[var(--al-outline)]/85 bg-[var(--al-surface-elevated)]/85 p-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <FileText
+                                className="size-3 shrink-0"
+                                style={{ color: "var(--al-gold)" }}
+                                aria-hidden="true"
+                              />
+                              {citation.url ? (
+                                <a
+                                  href={citation.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex min-w-0 items-center gap-1 text-xs font-semibold text-[var(--al-on-surface)] hover:text-[var(--al-gold)] hover:underline"
+                                >
+                                  <span className="truncate">{citation.title}</span>
+                                  <ExternalLink className="size-3 shrink-0 opacity-70" aria-hidden="true" />
+                                </a>
+                              ) : (
+                                <span className="truncate text-xs font-semibold text-[var(--al-on-surface)]">
+                                  {citation.title}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                              <span
+                                className="font-mono font-semibold"
+                                style={{ color: "var(--al-on-surface-muted)" }}
+                              >
+                                [{idx + 1}]
+                              </span>
+                              {citation.domain ? (
+                                <span
+                                  className="truncate"
+                                  style={{ color: "var(--al-on-surface-muted)" }}
+                                >
+                                  {citation.domain}
+                                </span>
+                              ) : null}
+                              {citation.sectionPath ? (
+                                <span
+                                  className="max-w-full truncate rounded border px-1.5 py-0.5 font-mono"
+                                  style={{
+                                    borderColor: "var(--al-outline)",
+                                    color: "var(--al-on-surface-muted)",
+                                  }}
+                                >
+                                  {citation.sectionPath}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          {citation.pageNumber != null ? (
+                            <span
+                              className="shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums"
+                              style={{
+                                borderColor:
+                                  "color-mix(in srgb, var(--al-gold) 45%, transparent)",
+                                backgroundColor:
+                                  "color-mix(in srgb, var(--al-gold) 14%, transparent)",
+                                color: "var(--al-gold)",
+                              }}
+                            >
+                              p. {citation.pageNumber}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {citation.quote ? (
+                          <blockquote
+                            className="line-clamp-3 break-words border-l-2 pl-2.5 text-xs italic leading-relaxed"
+                            style={{
+                              borderColor:
+                                "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                              color: "var(--al-on-surface-muted)",
+                            }}
+                          >
+                            &ldquo;{citation.quote}&rdquo;
+                          </blockquote>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </>
+          )}
+        </div>
+
+        {/* Sticky Action Footer */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/95 px-4 py-3 sm:px-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyBrief()}
+              disabled={!card}
+              className="al-chip-btn disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {isCopied ? (
+                <Check
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-bullish)" }}
+                  aria-hidden="true"
+                />
+              ) : (
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{isCopied ? "Copied" : "Copy Brief"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleAskChat}
+              disabled={!card}
+              className="al-chip-btn disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <MessageSquareText
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span>Ask Chat</span>
+            </button>
+          </div>
+
+          <Link
+            href={`/signals/${card?.id ?? cardId}`}
+            onClick={onClose}
+            className="al-gold-gradient inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold"
+          >
+            Open Full Memo →
+          </Link>
+        </div>
+      </aside>
+    </div>,
+    document.body,
+  );
+}

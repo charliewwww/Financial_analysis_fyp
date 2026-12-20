@@ -2,7 +2,7 @@ import { stripCitationTags } from "@/lib/citations";
 import { extractThesis } from "@/lib/parse-analysis";
 import { extractPriceLevels, type ExtractedPriceLevels } from "@/lib/price-levels";
 import { friendlyValidationStatus } from "@/components/primitives";
-import type { HorizonCall, HorizonMap, SignalCard } from "@/types/api";
+import type { ChiefVerdict, HorizonCall, HorizonMap, SignalCard } from "@/types/api";
 
 export interface TearSheetOptions {
   agentName?: string | null;
@@ -15,6 +15,19 @@ export interface TearSheetSourceItem {
   sectionPath: string | null;
   pageNumber: number | null;
   quote: string | null;
+}
+
+export interface DeskTearSheetInput {
+  ticker: string;
+  companyName?: string | null;
+  postureLabel: string;
+  trustScorePct?: number | null;
+  avgEvidencePct?: number | null;
+  avgConviction?: number | null;
+  readinessPassed?: number | null;
+  readinessTotal?: number | null;
+  cards: Array<{ agentName: string; card: SignalCard }>;
+  verdict?: ChiefVerdict | null;
 }
 
 interface ComputedTearSheetRR {
@@ -200,6 +213,120 @@ function formatHorizonRationale(call: HorizonCall): string {
   return "—";
 }
 
+function slugifyTicker(ticker: string, fallback = "SIGNAL"): string {
+  return (
+    asText(ticker)
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || fallback
+  );
+}
+
+function getActiveHorizonRows(horizons: HorizonMap | null | undefined): Array<{
+  label: string;
+  call: HorizonCall;
+}> {
+  return HORIZON_ROWS.flatMap(({ key, label }) => {
+    const call = horizons?.[key];
+    if (!call?.stance) return [];
+    return [{ label, call }];
+  });
+}
+
+function renderMultiHorizonSection(horizons: HorizonMap | null | undefined): string[] {
+  const activeHorizons = getActiveHorizonRows(horizons);
+  if (activeHorizons.length === 0) return [];
+  const out: string[] = [];
+  out.push("## Multi-Horizon Trajectory");
+  out.push("");
+  out.push("| Horizon | Stance | Conviction | Rationale |");
+  out.push("| --- | --- | --- | --- |");
+  for (const { label, call } of activeHorizons) {
+    const conv =
+      typeof call.conviction === "number" && Number.isFinite(call.conviction)
+        ? `${Math.round(call.conviction)}/5`
+        : "—";
+    const rationale = escapeTableCell(formatHorizonRationale(call));
+    out.push(
+      `| ${label} | ${escapeTableCell(call.stance)} | ${conv} | ${rationale} |`,
+    );
+  }
+  out.push("");
+  return out;
+}
+
+function renderPriceLevelSection(
+  levels: ExtractedPriceLevels,
+  signal: SignalCard["signal"],
+): string[] {
+  const levelEntries: Array<{ label: string; value: number }> = [];
+  if (levels.spotPrice != null) levelEntries.push({ label: "Spot", value: levels.spotPrice });
+  if (levels.sma20 != null) levelEntries.push({ label: "20d SMA", value: levels.sma20 });
+  if (levels.sma50 != null) levelEntries.push({ label: "50d SMA", value: levels.sma50 });
+  if (levels.supportPrice != null) {
+    levelEntries.push({ label: "Support", value: levels.supportPrice });
+  }
+  if (levels.invalidationPrice != null) {
+    levelEntries.push({ label: "Invalidation", value: levels.invalidationPrice });
+  }
+  if (levels.resistancePrice != null) {
+    levelEntries.push({ label: "Resistance", value: levels.resistancePrice });
+  }
+
+  if (levelEntries.length === 0) return [];
+
+  const rr = computeRiskRewardForBrief(levels, signal);
+  const out: string[] = [];
+  out.push("## Price-Level Geometry & R:R");
+  out.push("");
+  out.push("| Level | Value | Context |");
+  out.push("| --- | --- | --- |");
+  for (const entry of levelEntries) {
+    const priceText = formatCurrency(entry.value, levels.currency);
+    let context = "—";
+    if (entry.label === "Spot") {
+      context = "Reference price";
+    } else if (levels.spotPrice != null && levels.spotPrice > 0) {
+      const pct = ((entry.value - levels.spotPrice) / levels.spotPrice) * 100;
+      context = `${formatSignedPct(pct)} vs Spot`;
+    }
+    out.push(`| ${entry.label} | ${priceText} | ${context} |`);
+  }
+  if (
+    levels.week52Low != null &&
+    levels.week52High != null &&
+    levels.week52High > levels.week52Low
+  ) {
+    out.push(
+      `| 52-Week Range | ${formatCurrency(levels.week52Low, levels.currency)} – ${formatCurrency(levels.week52High, levels.currency)} | Trailing range |`,
+    );
+  }
+  if (rr != null) {
+    out.push(
+      `| Reward/Risk Ratio | ${rr.ratio.toFixed(1)}:1 | +${rr.upsidePct.toFixed(1)}% to ${rr.targetLabel} vs -${rr.downsidePct.toFixed(1)}% to ${rr.stopLabel} |`,
+    );
+  }
+  out.push("");
+  return out;
+}
+
+function formatSourceLine(src: TearSheetSourceItem, index: number): string {
+  const parts: string[] = [`[${index + 1}] ${src.title}`];
+  const locParts: string[] = [];
+  if (src.sectionPath) locParts.push(src.sectionPath);
+  if (src.pageNumber != null) locParts.push(`(p. ${src.pageNumber})`);
+  if (locParts.length > 0) {
+    parts.push(locParts.join(" "));
+  }
+  if (src.quote) {
+    parts.push(`"${src.quote}"`);
+  }
+  if (src.url && /^https?:\/\//i.test(src.url)) {
+    parts.push(src.url);
+  }
+  return parts.join(" — ");
+}
+
 /**
  * Generate a safe, filesystem-friendly Markdown filename for a signal card tear sheet.
  * Examples:
@@ -207,13 +334,20 @@ function formatHorizonRationale(call: HorizonCall): string {
  * - { ticker: "0700.HK", id: 125 } -> "0700-HK-signal-125.md"
  */
 export function tearSheetFilename(card: Pick<SignalCard, "ticker" | "id">): string {
-  const slug =
-    asText(card.ticker)
-      .toUpperCase()
-      .replace(/[^A-Z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "SIGNAL";
+  const slug = slugifyTicker(card.ticker, "SIGNAL");
   const safeId = Number.isFinite(card.id) ? Math.trunc(card.id) : 0;
   return `${slug}-signal-${safeId}.md`;
+}
+
+/**
+ * Generate a safe, filesystem-friendly Markdown filename for a Decision Desk executive brief.
+ * Examples:
+ * - "NVDA" -> "NVDA-decision-desk-brief.md"
+ * - "0700.HK" -> "0700-HK-decision-desk-brief.md"
+ */
+export function deskTearSheetFilename(ticker: string): string {
+  const slug = slugifyTicker(ticker, "DESK");
+  return `${slug}-decision-desk-brief.md`;
 }
 
 /**
@@ -282,78 +416,11 @@ export function buildSignalTearSheetMarkdown(
   lines.push("");
 
   // Multi-Horizon Trajectory (when card.horizons has at least one active stance)
-  const activeHorizons = HORIZON_ROWS.flatMap(({ key, label }) => {
-    const call = card.horizons?.[key];
-    if (!call?.stance) return [];
-    return [{ label, call }];
-  });
-  if (activeHorizons.length > 0) {
-    lines.push("## Multi-Horizon Trajectory");
-    lines.push("");
-    lines.push("| Horizon | Stance | Conviction | Rationale |");
-    lines.push("| --- | --- | --- | --- |");
-    for (const { label, call } of activeHorizons) {
-      const conv =
-        typeof call.conviction === "number" && Number.isFinite(call.conviction)
-          ? `${Math.round(call.conviction)}/5`
-          : "—";
-      const rationale = escapeTableCell(formatHorizonRationale(call));
-      lines.push(
-        `| ${label} | ${escapeTableCell(call.stance)} | ${conv} | ${rationale} |`,
-      );
-    }
-    lines.push("");
-  }
+  lines.push(...renderMultiHorizonSection(card.horizons));
 
   // Price-Level Geometry & R:R
   const levels = extractPriceLevels(card);
-  const levelEntries: Array<{ label: string; value: number }> = [];
-  if (levels.spotPrice != null) levelEntries.push({ label: "Spot", value: levels.spotPrice });
-  if (levels.sma20 != null) levelEntries.push({ label: "20d SMA", value: levels.sma20 });
-  if (levels.sma50 != null) levelEntries.push({ label: "50d SMA", value: levels.sma50 });
-  if (levels.supportPrice != null) {
-    levelEntries.push({ label: "Support", value: levels.supportPrice });
-  }
-  if (levels.invalidationPrice != null) {
-    levelEntries.push({ label: "Invalidation", value: levels.invalidationPrice });
-  }
-  if (levels.resistancePrice != null) {
-    levelEntries.push({ label: "Resistance", value: levels.resistancePrice });
-  }
-
-  const rr = computeRiskRewardForBrief(levels, signal);
-  if (levelEntries.length > 0) {
-    lines.push("## Price-Level Geometry & R:R");
-    lines.push("");
-    lines.push("| Level | Value | Context |");
-    lines.push("| --- | --- | --- |");
-    for (const entry of levelEntries) {
-      const priceText = formatCurrency(entry.value, levels.currency);
-      let context = "—";
-      if (entry.label === "Spot") {
-        context = "Reference price";
-      } else if (levels.spotPrice != null && levels.spotPrice > 0) {
-        const pct = ((entry.value - levels.spotPrice) / levels.spotPrice) * 100;
-        context = `${formatSignedPct(pct)} vs Spot`;
-      }
-      lines.push(`| ${entry.label} | ${priceText} | ${context} |`);
-    }
-    if (
-      levels.week52Low != null &&
-      levels.week52High != null &&
-      levels.week52High > levels.week52Low
-    ) {
-      lines.push(
-        `| 52-Week Range | ${formatCurrency(levels.week52Low, levels.currency)} – ${formatCurrency(levels.week52High, levels.currency)} | Trailing range |`,
-      );
-    }
-    if (rr != null) {
-      lines.push(
-        `| Reward/Risk Ratio | ${rr.ratio.toFixed(1)}:1 | +${rr.upsidePct.toFixed(1)}% to ${rr.targetLabel} vs -${rr.downsidePct.toFixed(1)}% to ${rr.stopLabel} |`,
-      );
-    }
-    lines.push("");
-  }
+  lines.push(...renderPriceLevelSection(levels, signal));
 
   // Numerical Claim Verification
   const claims = card.numerical_claims ?? [];
@@ -380,20 +447,7 @@ export function buildSignalTearSheetMarkdown(
   lines.push("");
   if (sources.length > 0) {
     sources.forEach((src, idx) => {
-      const parts: string[] = [`[${idx + 1}] ${src.title}`];
-      const locParts: string[] = [];
-      if (src.sectionPath) locParts.push(src.sectionPath);
-      if (src.pageNumber != null) locParts.push(`(p. ${src.pageNumber})`);
-      if (locParts.length > 0) {
-        parts.push(locParts.join(" "));
-      }
-      if (src.quote) {
-        parts.push(`"${src.quote}"`);
-      }
-      if (src.url && /^https?:\/\//i.test(src.url)) {
-        parts.push(src.url);
-      }
-      lines.push(parts.join(" — "));
+      lines.push(formatSourceLine(src, idx));
     });
   } else {
     lines.push("_No grounded citations attached._");
@@ -401,6 +455,454 @@ export function buildSignalTearSheetMarkdown(
   lines.push("");
 
   // Footer disclaimer
+  lines.push(
+    "> Not financial advice. Generated by MarketPulse for research & educational use.",
+  );
+
+  return lines.join("\n");
+}
+
+function inferDeskSignal(
+  postureLabel: string,
+  cards: SignalCard[],
+): SignalCard["signal"] {
+  const lower = postureLabel.toLowerCase();
+  if (lower.includes("bearish")) return "BEARISH";
+  if (lower.includes("bullish")) return "BULLISH";
+  if (lower.includes("neutral")) return "NEUTRAL";
+  return cards[0]?.signal ?? "NEUTRAL";
+}
+
+function mergeDeskPriceLevels(
+  cards: SignalCard[],
+  ticker: string,
+  deskSignal: SignalCard["signal"],
+): ExtractedPriceLevels {
+  const merged: ExtractedPriceLevels = {
+    currency: ticker.toUpperCase().endsWith(".HK") ? "HKD" : "USD",
+    spotPrice: null,
+    sma20: null,
+    sma50: null,
+    supportPrice: null,
+    resistancePrice: null,
+    invalidationPrice: null,
+    week52Low: null,
+    week52High: null,
+  };
+
+  if (cards.length === 0) return merged;
+
+  // Prefer cards aligned with the desk posture first when resolving directional invalidation.
+  const orderedCards = [
+    ...cards.filter((c) => c.signal === deskSignal),
+    ...cards.filter((c) => c.signal !== deskSignal),
+  ];
+
+  const extracted = orderedCards.map((card) => ({
+    card,
+    levels: extractPriceLevels(card),
+  }));
+
+  for (const { levels } of extracted) {
+    if (levels.currency === "HKD") merged.currency = "HKD";
+    if (merged.spotPrice == null && levels.spotPrice != null) merged.spotPrice = levels.spotPrice;
+    if (merged.sma20 == null && levels.sma20 != null) merged.sma20 = levels.sma20;
+    if (merged.sma50 == null && levels.sma50 != null) merged.sma50 = levels.sma50;
+    if (merged.supportPrice == null && levels.supportPrice != null) {
+      merged.supportPrice = levels.supportPrice;
+    }
+    if (merged.invalidationPrice == null && levels.invalidationPrice != null) {
+      merged.invalidationPrice = levels.invalidationPrice;
+    }
+    if (merged.resistancePrice == null && levels.resistancePrice != null) {
+      merged.resistancePrice = levels.resistancePrice;
+    }
+    if (merged.week52Low == null && levels.week52Low != null) {
+      merged.week52Low = levels.week52Low;
+    }
+    if (merged.week52High == null && levels.week52High != null) {
+      merged.week52High = levels.week52High;
+    }
+  }
+
+  // Secondary pass: if spotPrice was extracted from one card while invalidation/support/resistance
+  // lives in another card's text without an attached price_snapshot, re-evaluate with shared spot.
+  if (
+    merged.spotPrice != null &&
+    (merged.invalidationPrice == null ||
+      merged.supportPrice == null ||
+      merged.resistancePrice == null)
+  ) {
+    for (const { card, levels } of extracted) {
+      if (levels.spotPrice != null) continue;
+      const supplemented = extractPriceLevels({
+        ...card,
+        price_snapshot: [
+          {
+            ticker: card.ticker || ticker,
+            price: merged.spotPrice,
+            currency: merged.currency,
+          },
+        ],
+      });
+      if (merged.invalidationPrice == null && supplemented.invalidationPrice != null) {
+        merged.invalidationPrice = supplemented.invalidationPrice;
+      }
+      if (merged.supportPrice == null && supplemented.supportPrice != null) {
+        merged.supportPrice = supplemented.supportPrice;
+      }
+      if (merged.resistancePrice == null && supplemented.resistancePrice != null) {
+        merged.resistancePrice = supplemented.resistancePrice;
+      }
+    }
+  }
+
+  return merged;
+}
+
+function cardThesisText(card: SignalCard): string {
+  const raw = asText(card.one_line) || extractThesis(card.analysis_text ?? "");
+  return collapseWhitespace(stripCitationTags(raw));
+}
+
+function cardInvalidationText(card: SignalCard): string {
+  const raw = asText(card.key_risk) || asText(card.horizons?.short?.invalidated_if);
+  return collapseWhitespace(stripCitationTags(raw));
+}
+
+function pickStrongestCardBySignal(
+  entries: DeskTearSheetInput["cards"],
+  target: "BULLISH" | "BEARISH",
+): { agentName: string; card: SignalCard } | null {
+  const candidates = entries.filter((entry) => entry.card.signal === target);
+  if (candidates.length === 0) return null;
+
+  return [...candidates].sort((a, b) => {
+    const convA =
+      a.card.conviction_stated !== false &&
+      typeof a.card.conviction === "number" &&
+      Number.isFinite(a.card.conviction)
+        ? a.card.conviction
+        : -1;
+    const convB =
+      b.card.conviction_stated !== false &&
+      typeof b.card.conviction === "number" &&
+      Number.isFinite(b.card.conviction)
+        ? b.card.conviction
+        : -1;
+    if (convA !== convB) return convB - convA;
+
+    const confA = normalizeEvidencePct(a.card.confidence) ?? -1;
+    const confB = normalizeEvidencePct(b.card.confidence) ?? -1;
+    if (confA !== confB) return confB - confA;
+
+    const thesisA = cardThesisText(a.card) ? 1 : 0;
+    const thesisB = cardThesisText(b.card) ? 1 : 0;
+    if (thesisA !== thesisB) return thesisB - thesisA;
+
+    const tA = Date.parse(a.card.created_at);
+    const tB = Date.parse(b.card.created_at);
+    if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) return tB - tA;
+    return b.card.id - a.card.id;
+  })[0];
+}
+
+function latestDeskTimestampIso(
+  cards: SignalCard[],
+  verdict: ChiefVerdict | null | undefined,
+): string | null {
+  const candidates: Array<{ iso: string; ms: number }> = [];
+  const push = (iso: string | null | undefined) => {
+    const cleaned = asText(iso);
+    if (!cleaned) return;
+    const ms = Date.parse(cleaned);
+    if (Number.isFinite(ms)) {
+      candidates.push({ iso: cleaned, ms });
+    }
+  };
+
+  push(verdict?.generated_at);
+  for (const card of cards) push(card.created_at);
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.ms - a.ms);
+  return candidates[0].iso;
+}
+
+/** Deduplicate grounded citations across all specialist cards while preserving PageIndex paths & page numbers. */
+export function collectDeskTearSheetSources(cards: SignalCard[]): TearSheetSourceItem[] {
+  const out: TearSheetSourceItem[] = [];
+  const exactIndex = new Map<string, number>();
+  const urlToIndices = new Map<string, number[]>();
+
+  for (const card of cards) {
+    for (const src of collectTearSheetSources(card)) {
+      const normUrl = src.url.trim().toLowerCase().replace(/\/+$/, "");
+      const normTitle = collapseWhitespace(src.title).toLowerCase();
+      const normSection = src.sectionPath
+        ? collapseWhitespace(src.sectionPath).toLowerCase()
+        : "";
+      const pageKey = src.pageNumber != null ? String(src.pageNumber) : "";
+      const baseKey = normUrl || normTitle;
+      const exactKey = `${baseKey}|${normSection}|${pageKey}`;
+
+      const existingIdx = exactIndex.get(exactKey);
+      if (existingIdx !== undefined) {
+        const existing = out[existingIdx];
+        if (!existing.quote && src.quote) existing.quote = src.quote;
+        if (!existing.domain && src.domain) existing.domain = src.domain;
+        continue;
+      }
+
+      const isBare = !normSection && !pageKey;
+      if (normUrl && urlToIndices.has(normUrl)) {
+        const existingIndices = urlToIndices.get(normUrl)!;
+        if (isBare) {
+          const first = out[existingIndices[0]];
+          if (!first.quote && src.quote) first.quote = src.quote;
+          continue;
+        }
+        const bareIdx = existingIndices.find(
+          (i) => !out[i].sectionPath && out[i].pageNumber == null,
+        );
+        if (bareIdx !== undefined) {
+          const bare = out[bareIdx];
+          exactIndex.delete(`${normUrl}||`);
+          bare.sectionPath = src.sectionPath;
+          bare.pageNumber = src.pageNumber;
+          if (!bare.quote && src.quote) bare.quote = src.quote;
+          if (src.title && (!bare.title || bare.title === bare.domain)) {
+            bare.title = src.title;
+          }
+          exactIndex.set(exactKey, bareIdx);
+          continue;
+        }
+      }
+
+      const idx = out.length;
+      out.push({ ...src });
+      exactIndex.set(exactKey, idx);
+      if (normUrl) {
+        const list = urlToIndices.get(normUrl) ?? [];
+        list.push(idx);
+        urlToIndices.set(normUrl, list);
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Build a full-board institutional Decision Desk Executive Brief in Markdown across all
+ * specialist analyst cards and optional Chief Strategist verdict.
+ * Pure & deterministic: performs no network I/O and invents no figures.
+ */
+export function buildDeskTearSheetMarkdown(input: DeskTearSheetInput): string {
+  const ticker = asText(input.ticker).toUpperCase() || "UNKNOWN";
+  const companyName = asText(input.companyName);
+  const postureLabel = asText(input.postureLabel) || "Unknown";
+  const cardEntries = input.cards ?? [];
+  const rawCards = cardEntries.map((entry) => entry.card);
+
+  // Derived fallback metrics if caller omits them
+  const statedConvictions = rawCards
+    .filter(
+      (c) =>
+        c.conviction_stated !== false &&
+        typeof c.conviction === "number" &&
+        Number.isFinite(c.conviction),
+    )
+    .map((c) => c.conviction as number);
+  const avgConviction =
+    typeof input.avgConviction === "number" && Number.isFinite(input.avgConviction)
+      ? input.avgConviction
+      : statedConvictions.length > 0
+        ? statedConvictions.reduce((sum, v) => sum + v, 0) / statedConvictions.length
+        : null;
+
+  const evidenceValues = rawCards
+    .map((c) => normalizeEvidencePct(c.confidence))
+    .filter((v): v is number => v != null);
+  const avgEvidencePct =
+    typeof input.avgEvidencePct === "number" && Number.isFinite(input.avgEvidencePct)
+      ? Math.round(input.avgEvidencePct)
+      : evidenceValues.length > 0
+        ? Math.round(evidenceValues.reduce((sum, v) => sum + v, 0) / evidenceValues.length)
+        : null;
+
+  const trustScorePct =
+    typeof input.trustScorePct === "number" && Number.isFinite(input.trustScorePct)
+      ? Math.round(input.trustScorePct)
+      : null;
+
+  const hasReadiness =
+    typeof input.readinessPassed === "number" && Number.isFinite(input.readinessPassed);
+  const readinessTotal =
+    typeof input.readinessTotal === "number" &&
+    Number.isFinite(input.readinessTotal) &&
+    input.readinessTotal > 0
+      ? Math.round(input.readinessTotal)
+      : 5;
+
+  const latestTimestamp = formatUtcTimestamp(
+    latestDeskTimestampIso(rawCards, input.verdict),
+  );
+
+  const lines: string[] = [];
+
+  // 1. Header
+  lines.push(
+    `# ${ticker}${companyName ? ` (${companyName})` : ""} — Decision Desk Executive Brief`,
+  );
+  lines.push("");
+
+  // 2. Summary metrics line
+  const summaryParts: string[] = [`**Posture:** ${postureLabel}`];
+  summaryParts.push(
+    avgConviction != null
+      ? `**Avg Conviction:** ${avgConviction.toFixed(1)}/5`
+      : "**Avg Conviction:** Not stated",
+  );
+  if (avgEvidencePct != null) {
+    summaryParts.push(`**Avg Evidence:** ${avgEvidencePct}%`);
+  }
+  if (trustScorePct != null) {
+    summaryParts.push(`**Trust Score:** ${trustScorePct}%`);
+  }
+  if (hasReadiness) {
+    summaryParts.push(
+      `**Readiness Gate:** ${Math.round(input.readinessPassed as number)}/${readinessTotal}`,
+    );
+  }
+  summaryParts.push(`**Updated:** ${latestTimestamp}`);
+  lines.push(summaryParts.join(" · "));
+  lines.push("");
+
+  // 3. Price-Level Geometry & R:R
+  const deskSignal = inferDeskSignal(postureLabel, rawCards);
+  const mergedLevels = mergeDeskPriceLevels(rawCards, ticker, deskSignal);
+  lines.push(...renderPriceLevelSection(mergedLevels, deskSignal));
+
+  // 4. Bull vs Bear Clash (when both Bullish and Bearish cards are present)
+  const topBull = pickStrongestCardBySignal(cardEntries, "BULLISH");
+  const topBear = pickStrongestCardBySignal(cardEntries, "BEARISH");
+  if (topBull && topBear) {
+    const bullConv =
+      topBull.card.conviction_stated !== false &&
+      typeof topBull.card.conviction === "number" &&
+      Number.isFinite(topBull.card.conviction)
+        ? `${Math.round(topBull.card.conviction)}/5`
+        : null;
+    const bearConv =
+      topBear.card.conviction_stated !== false &&
+      typeof topBear.card.conviction === "number" &&
+      Number.isFinite(topBear.card.conviction)
+        ? `${Math.round(topBear.card.conviction)}/5`
+        : null;
+    const bullDesk = asText(topBull.agentName) || "Bull Desk";
+    const bearDesk = asText(topBear.agentName) || "Bear Desk";
+    const bullThesis = cardThesisText(topBull.card) || "No concise thesis stated.";
+    const bearThesis = cardThesisText(topBear.card) || "No concise thesis stated.";
+
+    lines.push("## Bull vs Bear Clash");
+    lines.push("");
+    lines.push(
+      `- **Strongest Bull Case (${bullDesk}${bullConv ? ` · ${bullConv}` : ""}):** ${bullThesis}`,
+    );
+    lines.push(
+      `- **Strongest Bear Case (${bearDesk}${bearConv ? ` · ${bearConv}` : ""}):** ${bearThesis}`,
+    );
+    lines.push("");
+  }
+
+  // 5. 4-Specialist Debate Matrix
+  lines.push("## 4-Specialist Debate Matrix");
+  lines.push("");
+  if (cardEntries.length > 0) {
+    lines.push("| Desk | Stance | Conviction | Evidence | 1-Line Thesis | Invalidation |");
+    lines.push("| --- | --- | --- | --- | --- | --- |");
+    for (const entry of cardEntries) {
+      const desk = escapeTableCell(asText(entry.agentName) || "Specialist");
+      const stance = escapeTableCell(entry.card.signal);
+      const conv =
+        entry.card.conviction_stated !== false &&
+        typeof entry.card.conviction === "number" &&
+        Number.isFinite(entry.card.conviction)
+          ? `${Math.round(entry.card.conviction)}/5`
+          : "—";
+      const evPct = normalizeEvidencePct(entry.card.confidence);
+      const evidence = evPct != null ? `${evPct}%` : "—";
+      const thesis = escapeTableCell(cardThesisText(entry.card) || "—");
+      const invalidation = escapeTableCell(cardInvalidationText(entry.card) || "—");
+      lines.push(
+        `| ${desk} | ${stance} | ${conv} | ${evidence} | ${thesis} | ${invalidation} |`,
+      );
+    }
+  } else {
+    lines.push("_No specialist cards published yet._");
+  }
+  lines.push("");
+
+  // 6. Multi-Horizon Trajectory (verdict horizons take precedence, else lead card horizons)
+  const deskHorizons =
+    getActiveHorizonRows(input.verdict?.horizons).length > 0
+      ? input.verdict?.horizons
+      : cardEntries.find((entry) => getActiveHorizonRows(entry.card.horizons).length > 0)?.card
+          .horizons;
+  lines.push(...renderMultiHorizonSection(deskHorizons));
+
+  // 7. Chief Strategist House Verdict (when verdict is present)
+  if (input.verdict) {
+    const verdict = input.verdict;
+    lines.push("## Chief Strategist House Verdict");
+    lines.push("");
+    const verdictMeta: string[] = [
+      `**Action:** ${verdict.action}`,
+      `**Conviction:** ${Math.round(verdict.conviction)}/5`,
+      `**Agreement:** ${verdict.agreement}`,
+    ];
+    if (asText(verdict.generated_at)) {
+      verdictMeta.push(`**Generated:** ${formatUtcTimestamp(verdict.generated_at)}`);
+    }
+    lines.push(verdictMeta.join(" · "));
+    lines.push("");
+    const decidingReason = collapseWhitespace(stripCitationTags(verdict.deciding_reason));
+    if (decidingReason) {
+      lines.push(`**Deciding Reason:** ${decidingReason}`);
+      lines.push("");
+    }
+    const summary = collapseWhitespace(stripCitationTags(verdict.summary));
+    if (summary) {
+      lines.push(`**Summary:** ${summary}`);
+      lines.push("");
+    }
+    const riskAssessment = collapseWhitespace(stripCitationTags(verdict.risk_assessment));
+    if (riskAssessment) {
+      lines.push(`**Risk Assessment:** ${riskAssessment}`);
+      lines.push("");
+    }
+    const dissent = collapseWhitespace(stripCitationTags(verdict.dissent));
+    if (dissent) {
+      lines.push(`**Strongest Dissent:** ${dissent}`);
+      lines.push("");
+    }
+  }
+
+  // 8. Deduplicated Grounded Citations
+  const deskSources = collectDeskTearSheetSources(rawCards);
+  lines.push("## Deduplicated Grounded Citations");
+  lines.push("");
+  if (deskSources.length > 0) {
+    deskSources.forEach((src, idx) => {
+      lines.push(formatSourceLine(src, idx));
+    });
+  } else {
+    lines.push("_No grounded citations attached._");
+  }
+  lines.push("");
+
+  // 9. Footer disclaimer
   lines.push(
     "> Not financial advice. Generated by MarketPulse for research & educational use.",
   );

@@ -276,7 +276,7 @@ interface WeightedVerdictResult {
   score: number;
   posture: SandboxPosture;
   compassSignal: Signal;
-  compassConviction: number;
+  weightedAvgConviction: number | null;
   avgConfidencePct: number | null;
   gaugeLabel: string;
   bullishCount: number;
@@ -290,6 +290,7 @@ function computeWeightedVerdict(
 ): WeightedVerdictResult {
   let weightedDirectionalSum = 0;
   let totalWeightedConviction = 0;
+  let totalWeight = 0;
   let confidenceWeightedSum = 0;
   let confidenceWeightTotal = 0;
   let bullishCount = 0;
@@ -314,6 +315,7 @@ function computeWeightedVerdict(
 
     weightedDirectionalSum += stanceSign(stance) * rawConv * weight;
     totalWeightedConviction += rawConv * weight;
+    totalWeight += weight;
 
     if (typeof card.confidence === "number" && Number.isFinite(card.confidence)) {
       const normalizedConf =
@@ -352,10 +354,13 @@ function computeWeightedVerdict(
         ? "BEARISH"
         : "NEUTRAL";
 
-  const compassConviction =
-    compassSignal === "NEUTRAL"
-      ? 0
-      : Math.max(1, Math.min(5, Number((Math.abs(score) / 20).toFixed(1))));
+  const weightedAvgConviction =
+    totalWeight > 0
+      ? Math.max(
+          1,
+          Math.min(5, Math.round((totalWeightedConviction / totalWeight) * 10) / 10),
+        )
+      : null;
 
   const gaugeLabel =
     posture === "BULLISH"
@@ -374,7 +379,7 @@ function computeWeightedVerdict(
     score,
     posture,
     compassSignal,
-    compassConviction,
+    weightedAvgConviction,
     avgConfidencePct:
       confidenceWeightTotal > 0
         ? Math.round(confidenceWeightedSum / confidenceWeightTotal)
@@ -780,7 +785,7 @@ export function AgentGallery() {
         <Link href="/tickers">
           <Button
             size="lg"
-            className="al-gold-gradient rounded-full border-0 px-5 font-semibold text-[var(--al-gold-on)] hover:text-[var(--al-gold-on)] active:scale-[0.985]"
+            className="al-gold-gradient rounded-full border-0 px-5 font-semibold text-[var(--al-gold-on)] transition-shadow hover:text-[var(--al-gold-on)] active:scale-[0.985]"
           >
             <PlayCircle data-icon="inline-start" className="size-4" aria-hidden />
             Test on ticker
@@ -789,7 +794,7 @@ export function AgentGallery() {
       </header>
 
       {agents.isLoading ? (
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2">
           {Array.from({ length: 4 }).map((_, index) => (
             <Skeleton key={index} className="h-48 rounded-2xl" />
           ))}
@@ -817,7 +822,10 @@ export function AgentGallery() {
           </p>
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2">
+        <div
+          data-testid="agent-cards-grid"
+          className="grid grid-cols-1 items-start gap-4 md:grid-cols-2"
+        >
           {items.map((agent) => {
             const role = agentRoleMeta(agent.name, agent.is_builtin);
             const RoleIcon = role.icon;
@@ -1135,7 +1143,7 @@ export function AgentGallery() {
                     onClick={() =>
                       setTickerSelection({ market, ticker: entry.ticker })
                     }
-                    className="al-chip-btn font-mono"
+                    className="al-chip-btn font-mono transition-shadow duration-150"
                   >
                     <span className="font-bold">{entry.ticker}</span>
                     <span
@@ -1180,7 +1188,7 @@ export function AgentGallery() {
                     aria-pressed={isActive}
                     data-active={isActive}
                     onClick={() => handlePresetSelect(preset.id)}
-                    className="al-chip-btn"
+                    className="al-chip-btn transition-shadow duration-150"
                   >
                     {preset.label}
                   </button>
@@ -1344,7 +1352,7 @@ export function AgentGallery() {
               <SignalCompassGauge
                 compact
                 signal={sandboxVerdicts.weighted.compassSignal}
-                conviction={sandboxVerdicts.weighted.compassConviction}
+                conviction={sandboxVerdicts.weighted.weightedAvgConviction}
                 confidencePct={sandboxVerdicts.weighted.avgConfidencePct}
                 label={sandboxVerdicts.weighted.gaugeLabel}
               />
@@ -1541,7 +1549,7 @@ export function AgentGallery() {
               <Button
                 type="submit"
                 size="lg"
-                className="al-gold-gradient self-start rounded-full border-0 px-5 font-semibold text-[var(--al-gold-on)] hover:text-[var(--al-gold-on)] active:scale-[0.985] sm:self-auto"
+                className="al-gold-gradient self-start rounded-full border-0 px-5 font-semibold text-[var(--al-gold-on)] transition-shadow hover:text-[var(--al-gold-on)] active:scale-[0.985] sm:self-auto"
                 disabled={!canCreate}
               >
                 <FilePenLine data-icon="inline-start" className="size-4" aria-hidden />

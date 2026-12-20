@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, BarChart3, CheckCircle2, Clock, Gavel, ShieldCheck, Target, XCircle } from "lucide-react";
+import { ArrowRight, BarChart3, CheckCircle2, Clock, Eye, Gavel, ShieldCheck, Target, XCircle } from "lucide-react";
 
 import { fetchAblation, fetchAccuracyStats, fetchChiefVerdictAccuracy, fetchReport, fetchReports, fetchSignals } from "@/lib/api";
 import type { ChiefVerdictRecord, Prediction, ReportDetail, Signal, SignalTypeBreakdown } from "@/types/api";
@@ -14,6 +14,10 @@ import { ConvictionPips } from "@/components/IntuitionSignals";
 import { HorizonBadges } from "@/components/HorizonCalls";
 import { HubSubNav } from "@/components/HubSubNav";
 import { PERFORMANCE_SUB_NAV } from "@/lib/hub-nav";
+import {
+  SignalQuickInspectDrawer,
+  type SignalQuickInspectOutcomeContext,
+} from "@/components/SignalQuickInspectDrawer";
 import { stripCitationTags } from "@/lib/citations";
 import { useMarket, marketForTicker, MARKET_LABELS } from "@/lib/market-context";
 
@@ -107,7 +111,33 @@ function reportAccuracy(report: ReportDetail) {
   };
 }
 
-function PredictionCard({ prediction }: { prediction: Prediction }) {
+function buildPredictionOutcomeContext(
+  prediction: Prediction,
+): SignalQuickInspectOutcomeContext {
+  const benchmarkTicker = marketForTicker(prediction.ticker) === "hk" ? "^HSI" : "SPY";
+  if (prediction.prediction_correct == null) {
+    return {
+      label: "PENDING",
+      variant: "gray",
+      returnPct: prediction.actual_change_1w,
+      benchmarkTicker,
+    };
+  }
+  return {
+    label: prediction.prediction_correct ? "HIT" : "MISS",
+    variant: prediction.prediction_correct ? "green" : "red",
+    returnPct: prediction.actual_change_1w,
+    benchmarkTicker,
+  };
+}
+
+function PredictionCard({
+  prediction,
+  onInspect,
+}: {
+  prediction: Prediction;
+  onInspect: (cardId: number, outcomeContext: SignalQuickInspectOutcomeContext) => void;
+}) {
   const direction = (prediction.ai_direction ?? "NEUTRAL").toUpperCase() as Signal;
   const result =
     prediction.prediction_correct == null
@@ -119,9 +149,10 @@ function PredictionCard({ prediction }: { prediction: Prediction }) {
   const actualChange = prediction.actual_change_1w;
   const cleanReasoning = stripCitationTags(prediction.ai_reasoning);
   const cleanRisk = stripCitationTags(prediction.ai_risk);
+  const signalCardId = prediction.signal_card_id;
 
   return (
-    <article className="min-w-0 rounded-xl border p-4" style={{ borderColor: "var(--al-outline)" }}>
+    <article className="flex min-w-0 flex-col rounded-xl border p-4" style={{ borderColor: "var(--al-outline)" }}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="font-mono text-lg font-bold">{prediction.ticker}</div>
@@ -167,6 +198,39 @@ function PredictionCard({ prediction }: { prediction: Prediction }) {
       ) : null}
       {cleanRisk ? (
         <p className="mt-2 line-clamp-2 text-xs text-amber-600 dark:text-amber-400">Risk: {cleanRisk}</p>
+      ) : null}
+
+      {signalCardId != null ? (
+        <div
+          className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs"
+          style={{ borderColor: "var(--al-outline)" }}
+        >
+          <Link
+            href={`/signals/${signalCardId}`}
+            className="inline-flex items-center gap-1 font-semibold hover:underline"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Full Memo
+            <ArrowRight className="size-3" aria-hidden />
+          </Link>
+          <button
+            type="button"
+            onClick={() =>
+              onInspect(signalCardId, buildPredictionOutcomeContext(prediction))
+            }
+            aria-label={`Inspect ${prediction.ticker} prediction`}
+            title={`Quick inspect ${prediction.ticker} thesis & citations`}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            style={{
+              borderColor: "var(--al-outline)",
+              backgroundColor: "var(--al-surface-elevated)",
+              color: "var(--al-on-surface)",
+            }}
+          >
+            <Eye className="size-3 shrink-0" aria-hidden="true" />
+            <span>Inspect</span>
+          </button>
+        </div>
       ) : null}
     </article>
   );
@@ -568,6 +632,10 @@ function HouseCallSection() {
 export default function AccuracyPage() {
   const { market } = useMarket();
   const [selectedReportId, setSelectedReportId] = useState<number | null>(null);
+  const [inspectedSignal, setInspectedSignal] = useState<{
+    cardId: number;
+    outcomeContext: SignalQuickInspectOutcomeContext;
+  } | null>(null);
 
   const stats = useQuery({ queryKey: ["accuracy"], queryFn: fetchAccuracyStats });
   const signals = useQuery({ queryKey: ["signals", { page_size: 50, market }], queryFn: () => fetchSignals({ page_size: 50, market }) });
@@ -678,7 +746,15 @@ export default function AccuracyPage() {
                 </div>
               </div>
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                {selectedReport.predictions.map((prediction) => <PredictionCard key={prediction.id} prediction={prediction} />)}
+                {selectedReport.predictions.map((prediction) => (
+                  <PredictionCard
+                    key={prediction.id}
+                    prediction={prediction}
+                    onInspect={(cardId, outcomeContext) =>
+                      setInspectedSignal({ cardId, outcomeContext })
+                    }
+                  />
+                ))}
               </div>
             </section>
           ) : (
@@ -701,19 +777,23 @@ export default function AccuracyPage() {
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
             {activeSignals.slice(0, 9).map((signal) => {
               const cleanOneLine = stripCitationTags(signal.one_line);
+              const benchmarkTicker =
+                marketForTicker(signal.ticker) === "hk" ? "^HSI" : "SPY";
               return (
-                <Link
+                <article
                   key={signal.id}
-                  href={`/signals/${signal.id}`}
                   className="al-card-interactive group flex min-w-0 flex-col gap-3 rounded-xl border bg-[var(--al-surface-elevated)]/70 p-4"
                   style={{ borderColor: "var(--al-outline)" }}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-base font-bold tracking-tight text-[var(--al-on-surface)]">
+                        <Link
+                          href={`/signals/${signal.id}`}
+                          className="font-mono text-base font-bold tracking-tight text-[var(--al-on-surface)] hover:text-[var(--al-gold)] hover:underline"
+                        >
                           {signal.ticker}
-                        </span>
+                        </Link>
                         {signal.signal_type ? (
                           <span
                             className="truncate rounded-md border px-1.5 py-0.5 text-[10px] font-semibold capitalize"
@@ -761,16 +841,42 @@ export default function AccuracyPage() {
                   )}
 
                   <div
-                    className="mt-auto flex items-center justify-between pt-1 text-xs"
+                    className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-1 text-xs"
                     style={{ color: "var(--al-on-surface-muted)" }}
                   >
-                    <span>Awaiting verification</span>
-                    <span className="inline-flex items-center gap-1 font-semibold transition-colors group-hover:text-[var(--al-gold)]">
-                      Inspect
+                    <Link
+                      href={`/signals/${signal.id}`}
+                      className="inline-flex items-center gap-1 font-medium transition-colors hover:text-[var(--al-gold)]"
+                    >
+                      <span>Full Memo</span>
                       <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" aria-hidden />
-                    </span>
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setInspectedSignal({
+                          cardId: signal.id,
+                          outcomeContext: {
+                            label: "PENDING",
+                            variant: "gray",
+                            benchmarkTicker,
+                          },
+                        })
+                      }
+                      aria-label={`Inspect ${signal.ticker} signal`}
+                      title={`Quick inspect ${signal.ticker} thesis & citations`}
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      style={{
+                        borderColor: "var(--al-outline)",
+                        backgroundColor: "var(--al-surface-card)",
+                        color: "var(--al-on-surface)",
+                      }}
+                    >
+                      <Eye className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Inspect</span>
+                    </button>
                   </div>
-                </Link>
+                </article>
               );
             })}
           </div>
@@ -780,6 +886,12 @@ export default function AccuracyPage() {
       </section>
 
       <AblationStudy />
+
+      <SignalQuickInspectDrawer
+        cardId={inspectedSignal?.cardId ?? null}
+        outcomeContext={inspectedSignal?.outcomeContext ?? null}
+        onClose={() => setInspectedSignal(null)}
+      />
     </div>
   );
 }

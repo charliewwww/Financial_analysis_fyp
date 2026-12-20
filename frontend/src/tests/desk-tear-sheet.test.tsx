@@ -1,0 +1,741 @@
+/**
+ * Unit tests for Cycle 11A:
+ * - buildDeskTearSheetMarkdown & deskTearSheetFilename (Header, summary metrics line,
+ *   Price-Level Geometry & R:R in USD & HKD, Bull vs Bear Clash, 4-Specialist Debate Matrix,
+ *   Multi-Horizon Trajectory, Chief Strategist House Verdict, Deduplicated Grounded Citations
+ *   with PageIndex section paths & p. N, disclaimer footer)
+ * - TickerBoard Executive Tear-Sheet export toolbar (hidden when 0 cards; shows Copy Desk Brief
+ *   with 2s emerald "Copied brief" confirmation, Download .md, and Print / PDF calling window.print()
+ *   when cards are loaded; print-hidden + flex-wrap mobile-safe)
+ * - CSS token regression check: .al-chip-btn avoids `transition: all` / color fade flash
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  buildDeskTearSheetMarkdown,
+  deskTearSheetFilename,
+} from "@/lib/tear-sheet";
+import { MarketProvider } from "@/lib/market-context";
+import { OvernightProvider } from "@/components/overnight/OvernightContext";
+import type { AgentSummary, ChiefVerdict, SignalCard } from "@/types/api";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/tickers",
+}));
+
+vi.mock("@/lib/api", () => ({
+  askSignalEvidence: vi.fn(),
+  fetchAgents: vi.fn(),
+  fetchLatestSignal: vi.fn(),
+  fetchSignalCard: vi.fn(),
+  fetchSignals: vi.fn(),
+  fetchRuns: vi.fn(),
+  fetchRun: vi.fn(),
+  fetchMe: vi.fn(),
+  fetchMarkets: vi.fn(),
+  fetchMarketSectorCatalog: vi.fn(),
+  fetchModelCatalog: vi.fn(),
+  fetchVectorDbStats: vi.fn(),
+  fetchWatchlist: vi.fn(),
+  addToWatchlist: vi.fn(),
+  removeFromWatchlist: vi.fn(),
+  createBatch: vi.fn(),
+  fetchChiefVerdict: vi.fn(),
+  triggerBoardRun: vi.fn(),
+  triggerSectorSynthesis: vi.fn(),
+}));
+
+const CORE_AGENTS: AgentSummary[] = [
+  {
+    id: 1,
+    name: "Supply Chain Analyst",
+    description: "Supply chain & semiconductor checks",
+    is_builtin: true,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 2,
+    name: "Momentum Analyst",
+    description: "Price trend & institutional positioning",
+    is_builtin: true,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 3,
+    name: "Value Analyst",
+    description: "Valuation multiples & margin durability",
+    is_builtin: true,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 4,
+    name: "Risk Analyst",
+    description: "Downside catalysts & concentration checks",
+    is_builtin: true,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+  },
+];
+
+const NVDA_SUPPLY_CHAIN_CARD: SignalCard = {
+  id: 201,
+  ticker: "NVDA",
+  run_id: "run-201",
+  agent_id: 1,
+  signal: "BULLISH",
+  conviction: 5,
+  one_line:
+    "Blackwell rack deliveries accelerate datacenter growth [SOURCE: SEC NVDA 10-Q].",
+  key_catalyst:
+    "Hyperscaler capex revisions rose 18% YoY alongside booked CoWoS wafers [SOURCE: Reuters].",
+  key_risk:
+    "Invalidated on a daily close below $180.00 if export controls tighten.",
+  confidence: 0.9,
+  signal_type: "FUNDAMENTAL_SHIFT",
+  conviction_stated: true,
+  validation_score: "PASSED",
+  supply_chain_impact: [
+    { ticker: "TSM", direction: "▲", reason: "CoWoS advanced packaging capacity expansion" },
+  ],
+  horizons: {
+    short: {
+      stance: "BUY",
+      conviction: 4,
+      why: "Momentum holds above 20d SMA ahead of datacenter shipment checks [SOURCE: Technicals].",
+      invalidated_if: "Daily close below $180.00",
+    },
+    medium: {
+      stance: "BUY",
+      conviction: 5,
+      why: "Blackwell gross-margin ramp expands earnings power through Q3.",
+    },
+    long: {
+      stance: "HOLD",
+      conviction: 3,
+      why: "Custom ASIC competition moderates multiple expansion over 12m.",
+    },
+  },
+  price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+  technical_snapshot: [
+    {
+      ticker: "NVDA",
+      current_price: 196.4,
+      sma_20: 188.2,
+      sma_50: 176.5,
+      support_level: 182.0,
+      resistance_level: 229.2,
+    },
+  ],
+  numerical_claims: [
+    {
+      claim: "Data Center revenue increased 42% YoY in Q1 FY2027.",
+      verified: true,
+      source: "NVIDIA Form 10-Q p. 14",
+    },
+  ],
+  sources: [
+    {
+      id: "src-1",
+      url: "https://www.sec.gov/Archives/edgar/data/1045810/nvda-10q.htm",
+      title: "NVIDIA Q1 FY2027 Form 10-Q",
+      domain: "sec.gov",
+      source_type: "sec_filing",
+      section_path: "Part I > Item 2 — MD&A > Data Center Revenue",
+      page_number: 14,
+      quote: "Data Center revenue increased 42% year-over-year driven by Blackwell architecture demand.",
+      retrieval_method: "page_index",
+      published: "2026-05-28",
+      verified: true,
+    },
+    {
+      id: "src-2",
+      url: "https://www.reuters.com/technology/nvda-cowos-2026",
+      title: "TSMC expands CoWoS packaging capacity",
+      domain: "reuters.com",
+      source_type: "web_news",
+      quote: "Foundry utilization remains fully booked through Q4.",
+      retrieval_method: "hybrid_rrf",
+      published: "2026-06-10",
+      verified: true,
+    },
+  ],
+  sector_context: "AI Semiconductors",
+  created_at: "2026-06-12T10:00:00Z",
+  status: "published",
+};
+
+const NVDA_MOMENTUM_CARD: SignalCard = {
+  ...NVDA_SUPPLY_CHAIN_CARD,
+  id: 202,
+  run_id: "run-202",
+  agent_id: 2,
+  signal: "BULLISH",
+  conviction: 4,
+  confidence: 0.86,
+  one_line: "Price holds cleanly above rising 20d and 50d moving averages.",
+  key_risk: "Breakdown below $182.00 support shifts near-term momentum neutral.",
+  sources: [
+    // Exact duplicate of SEC 10-Q p. 14 with different source id — must deduplicate
+    {
+      id: "src-dup-1",
+      url: "https://www.sec.gov/Archives/edgar/data/1045810/nvda-10q.htm",
+      title: "NVIDIA Q1 FY2027 Form 10-Q",
+      domain: "sec.gov",
+      source_type: "sec_filing",
+      section_path: "Part I > Item 2 — MD&A > Data Center Revenue",
+      page_number: 14,
+      quote: "Data Center revenue increased 42% year-over-year driven by Blackwell architecture demand.",
+      retrieval_method: "page_index",
+      verified: true,
+    },
+  ],
+  created_at: "2026-06-12T09:50:00Z",
+};
+
+const NVDA_VALUE_CARD: SignalCard = {
+  ...NVDA_SUPPLY_CHAIN_CARD,
+  id: 203,
+  run_id: "run-203",
+  agent_id: 3,
+  signal: "NEUTRAL",
+  conviction: 3,
+  confidence: 0.82,
+  one_line: "Forward multiple prices in near-term hyperscaler upside.",
+  key_risk: "Multiple compresses if gross margin slips under 70%.",
+  sources: [],
+  created_at: "2026-06-12T09:40:00Z",
+};
+
+const NVDA_RISK_CARD: SignalCard = {
+  ...NVDA_SUPPLY_CHAIN_CARD,
+  id: 204,
+  run_id: "run-204",
+  agent_id: 4,
+  signal: "BEARISH",
+  conviction: 4,
+  confidence: 0.84,
+  one_line:
+    "Customer concentration and export rules create pullback risk [SOURCE: SEC 10-Q].",
+  key_catalyst: "Sovereign AI delays could pause order momentum.",
+  key_risk: "Breakout above $220.00 invalidates near-term caution.",
+  sources: [
+    // Distinct PageIndex page (p. 29) from the same 10-Q — must be kept as a separate citation
+    {
+      id: "src-risk-1",
+      url: "https://www.sec.gov/Archives/edgar/data/1045810/nvda-10q.htm",
+      title: "NVIDIA Q1 FY2027 Form 10-Q",
+      domain: "sec.gov",
+      source_type: "sec_filing",
+      section_path: "Part II > Item 1A — Risk Factors > Export Controls",
+      page_number: 29,
+      quote: "Additional licensing requirements may restrict shipments to key regions.",
+      retrieval_method: "page_index",
+      verified: true,
+    },
+    // Duplicate Reuters URL — must deduplicate
+    {
+      id: "src-risk-2",
+      url: "https://www.reuters.com/technology/nvda-cowos-2026/",
+      title: "TSMC expands CoWoS packaging capacity",
+      domain: "reuters.com",
+      source_type: "web_news",
+      verified: true,
+    },
+  ],
+  created_at: "2026-06-12T09:30:00Z",
+};
+
+const NVDA_VERDICT: ChiefVerdict = {
+  ticker: "NVDA",
+  action: "BUY",
+  conviction: 4,
+  deciding_reason:
+    "Supply-chain CoWoS booking visibility outweighs near-term export headline risk [SOURCE: SEC 10-Q].",
+  summary:
+    "Two desks are firmly constructive on Blackwell ramp while Value stays balanced and Risk flags licensing concentration.",
+  agreement: "mixed",
+  dissent: "Risk Analyst warns of pullback exposure from export licensing rules.",
+  risk_assessment: "Probability-weighted upside stays favorable above $180.00 invalidation.",
+  analysts: [
+    {
+      agent_id: 1,
+      agent_name: "Supply Chain Analyst",
+      signal: "BULLISH",
+      conviction: 5,
+      one_line: "Blackwell rack deliveries accelerate datacenter growth.",
+    },
+    {
+      agent_id: 4,
+      agent_name: "Risk Analyst",
+      signal: "BEARISH",
+      conviction: 4,
+      one_line: "Customer concentration and export rules create pullback risk.",
+    },
+  ],
+  generated_at: "2026-06-12T10:15:00Z",
+  horizons: {
+    short: {
+      stance: "BUY",
+      conviction: 4,
+      why: "Near-term rack delivery checks support trend continuation.",
+      invalidated_if: "Daily close below $180.00",
+    },
+    medium: {
+      stance: "BUY",
+      conviction: 5,
+      why: "Gross-margin expansion through Q3 on full CoWoS allocation.",
+    },
+    long: {
+      stance: "HOLD",
+      conviction: 3,
+      why: "Hyperscaler custom silicon moderates long-term multiple expansion.",
+    },
+  },
+};
+
+const HK_TENCENT_CARD: SignalCard = {
+  ...NVDA_SUPPLY_CHAIN_CARD,
+  id: 301,
+  ticker: "0700.HK",
+  run_id: "run-301",
+  agent_id: 1,
+  signal: "BULLISH",
+  conviction: 5,
+  confidence: 0.91,
+  one_line: "WeChat AI monetization lifts ad take-rate across Video Accounts.",
+  key_catalyst: "Mini-shop GMV and cloud AI inference expansion accelerate.",
+  key_risk: "Breakdown below HK$490.00 breaks 50d trend structure.",
+  price_snapshot: [{ ticker: "0700.HK", price: 520.0, currency: "HKD" }],
+  technical_snapshot: [
+    {
+      ticker: "0700.HK",
+      current_price: 520.0,
+      sma_20: 508.5,
+      sma_50: 495.0,
+      support_level: 492.0,
+      resistance_level: 580.0,
+    },
+  ],
+  horizons: {
+    short: { stance: "BUY", conviction: 4, why: "Video Accounts ad load climbs steadily." },
+    medium: { stance: "BUY", conviction: 5, why: "Operating leverage widens net margin." },
+    long: { stance: "BUY", conviction: 4, why: "AI cloud adoption compounds recurring revenue." },
+  },
+  sources: [
+    {
+      id: "hk-1",
+      url: "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/0520/doc.pdf",
+      title: "Tencent 0700.HK Q1 2026 Interim Report",
+      domain: "www1.hkexnews.hk",
+      source_type: "hkex_filing",
+      section_path: "Management Discussion > AI Cloud",
+      page_number: 8,
+      quote: "Marketing services revenue expanded 20% YoY on AI-assisted targeting.",
+      retrieval_method: "page_index",
+      verified: true,
+    },
+  ],
+  created_at: "2026-06-12T08:00:00Z",
+};
+
+function renderWithProviders(ui: React.ReactElement) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MarketProvider>
+        <OvernightProvider>{ui}</OvernightProvider>
+      </MarketProvider>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.history.replaceState({}, "", "/tickers");
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+// ── 1. Pure Desk Tear-Sheet Markdown & Filename Helpers ───────────────────────
+
+describe("Decision Desk tear-sheet helpers", () => {
+  it("generates filesystem-safe Decision Desk Markdown filenames for US and HKEX tickers", () => {
+    expect(deskTearSheetFilename("NVDA")).toBe("NVDA-decision-desk-brief.md");
+    expect(deskTearSheetFilename("0700.HK")).toBe("0700-HK-decision-desk-brief.md");
+    expect(deskTearSheetFilename(" brk.b ")).toBe("BRK-B-decision-desk-brief.md");
+    expect(deskTearSheetFilename("")).toBe("DESK-decision-desk-brief.md");
+  });
+
+  it("formats a complete USD executive Decision Desk brief with all sections, R:R, clash, 4-specialist matrix, horizons, verdict, and deduplicated PageIndex citations", () => {
+    const md = buildDeskTearSheetMarkdown({
+      ticker: "NVDA",
+      companyName: "NVIDIA",
+      postureLabel: "Mixed board",
+      trustScorePct: 82,
+      avgEvidencePct: 86,
+      avgConviction: 4.0,
+      readinessPassed: 4,
+      readinessTotal: 5,
+      cards: [
+        { agentName: "Supply Chain Analyst", card: NVDA_SUPPLY_CHAIN_CARD },
+        { agentName: "Momentum Analyst", card: NVDA_MOMENTUM_CARD },
+        { agentName: "Value Analyst", card: NVDA_VALUE_CARD },
+        { agentName: "Risk Analyst", card: NVDA_RISK_CARD },
+      ],
+      verdict: NVDA_VERDICT,
+    });
+
+    // Header & summary metrics line
+    expect(md).toContain("# NVDA (NVIDIA) — Decision Desk Executive Brief");
+    expect(md).toContain(
+      "**Posture:** Mixed board · **Avg Conviction:** 4.0/5 · **Avg Evidence:** 86% · **Trust Score:** 82% · **Readiness Gate:** 4/5 · **Updated:** 2026-06-12 10:15 UTC",
+    );
+
+    // Price-Level Geometry & R:R (USD)
+    // Spot 196.40, Invalidation 180.00 (risk 16.40), Resistance 229.20 (reward 32.80) -> R:R = 2.0:1
+    expect(md).toContain("## Price-Level Geometry & R:R");
+    expect(md).toContain("| Spot | $196.40 | Reference price |");
+    expect(md).toContain("| 20d SMA | $188.20 |");
+    expect(md).toContain("| 50d SMA | $176.50 |");
+    expect(md).toContain("| Support | $182.00 |");
+    expect(md).toContain("| Invalidation | $180.00 |");
+    expect(md).toContain("| Resistance | $229.20 |");
+    expect(md).toContain("| Reward/Risk Ratio | 2.0:1 |");
+
+    // Bull vs Bear Clash (strongest Bullish vs strongest Bearish, [SOURCE:] stripped)
+    expect(md).toContain("## Bull vs Bear Clash");
+    expect(md).toContain(
+      "- **Strongest Bull Case (Supply Chain Analyst · 5/5):** Blackwell rack deliveries accelerate datacenter growth.",
+    );
+    expect(md).toContain(
+      "- **Strongest Bear Case (Risk Analyst · 4/5):** Customer concentration and export rules create pullback risk.",
+    );
+    expect(md).not.toContain("[SOURCE:");
+
+    // 4-Specialist Debate Matrix table
+    expect(md).toContain("## 4-Specialist Debate Matrix");
+    expect(md).toContain(
+      "| Desk | Stance | Conviction | Evidence | 1-Line Thesis | Invalidation |",
+    );
+    expect(md).toContain(
+      "| Supply Chain Analyst | BULLISH | 5/5 | 90% | Blackwell rack deliveries accelerate datacenter growth. | Invalidated on a daily close below $180.00 if export controls tighten. |",
+    );
+    expect(md).toContain(
+      "| Momentum Analyst | BULLISH | 4/5 | 86% | Price holds cleanly above rising 20d and 50d moving averages. | Breakdown below $182.00 support shifts near-term momentum neutral. |",
+    );
+    expect(md).toContain(
+      "| Value Analyst | NEUTRAL | 3/5 | 82% | Forward multiple prices in near-term hyperscaler upside. | Multiple compresses if gross margin slips under 70%. |",
+    );
+    expect(md).toContain(
+      "| Risk Analyst | BEARISH | 4/5 | 84% | Customer concentration and export rules create pullback risk. | Breakout above $220.00 invalidates near-term caution. |",
+    );
+
+    // Multi-Horizon Trajectory
+    expect(md).toContain("## Multi-Horizon Trajectory");
+    expect(md).toContain("| Short (5d) | BUY | 4/5 |");
+    expect(md).toContain("| Medium (1–3m) | BUY | 5/5 |");
+    expect(md).toContain("| Long (6–12m) | HOLD | 3/5 |");
+
+    // Chief Strategist House Verdict
+    expect(md).toContain("## Chief Strategist House Verdict");
+    expect(md).toContain("**Action:** BUY · **Conviction:** 4/5 · **Agreement:** mixed");
+    expect(md).toContain(
+      "**Deciding Reason:** Supply-chain CoWoS booking visibility outweighs near-term export headline risk.",
+    );
+    expect(md).toContain(
+      "**Summary:** Two desks are firmly constructive on Blackwell ramp while Value stays balanced and Risk flags licensing concentration.",
+    );
+
+    // Deduplicated Grounded Citations:
+    // SEC 10-Q p.14 duplicated on Supply Chain + Momentum -> collapsed to [1]
+    // Reuters URL duplicated with trailing slash on Risk -> collapsed to [2]
+    // SEC 10-Q p.29 distinct section/page on Risk -> preserved as [3]
+    expect(md).toContain("## Deduplicated Grounded Citations");
+    expect(md).toContain(
+      '[1] NVIDIA Q1 FY2027 Form 10-Q — Part I > Item 2 — MD&A > Data Center Revenue (p. 14) — "Data Center revenue increased 42% year-over-year driven by Blackwell architecture demand." — https://www.sec.gov/Archives/edgar/data/1045810/nvda-10q.htm',
+    );
+    expect(md).toContain(
+      '[2] TSMC expands CoWoS packaging capacity — "Foundry utilization remains fully booked through Q4." — https://www.reuters.com/technology/nvda-cowos-2026',
+    );
+    expect(md).toContain(
+      '[3] NVIDIA Q1 FY2027 Form 10-Q — Part II > Item 1A — Risk Factors > Export Controls (p. 29) — "Additional licensing requirements may restrict shipments to key regions." — https://www.sec.gov/Archives/edgar/data/1045810/nvda-10q.htm',
+    );
+    expect(md).not.toContain("[4]");
+
+    // Footer disclaimer
+    expect(md).toContain(
+      "> Not financial advice. Generated by MarketPulse for research & educational use.",
+    );
+  });
+
+  it("formats HKD price geometry accurately, falls back to lead-card horizons, and omits optional Clash/Verdict sections when absent", () => {
+    const md = buildDeskTearSheetMarkdown({
+      ticker: "0700.HK",
+      companyName: "Tencent 騰訊",
+      postureLabel: "Bullish consensus",
+      trustScorePct: 90,
+      avgEvidencePct: 91,
+      avgConviction: 5.0,
+      readinessPassed: 5,
+      readinessTotal: 5,
+      cards: [{ agentName: "Supply Chain Analyst", card: HK_TENCENT_CARD }],
+      verdict: null,
+    });
+
+    expect(md).toContain("# 0700.HK (Tencent 騰訊) — Decision Desk Executive Brief");
+    expect(md).toContain(
+      "**Posture:** Bullish consensus · **Avg Conviction:** 5.0/5 · **Avg Evidence:** 91% · **Trust Score:** 90% · **Readiness Gate:** 5/5 · **Updated:** 2026-06-12 08:00 UTC",
+    );
+    expect(md).toContain("| Spot | HK$520.00 | Reference price |");
+    expect(md).toContain("| 20d SMA | HK$508.50 |");
+    expect(md).toContain("| 50d SMA | HK$495.00 |");
+    expect(md).toContain("| Support | HK$492.00 |");
+    expect(md).toContain("| Invalidation | HK$490.00 |");
+    expect(md).toContain("| Resistance | HK$580.00 |");
+    // (580 - 520) / (520 - 490) = 60 / 30 = 2.0:1
+    expect(md).toContain("| Reward/Risk Ratio | 2.0:1 |");
+
+    // Unanimous bullish -> no clash; no verdict -> no verdict section
+    expect(md).not.toContain("## Bull vs Bear Clash");
+    expect(md).not.toContain("## Chief Strategist House Verdict");
+
+    // Lead card horizons used
+    expect(md).toContain("## Multi-Horizon Trajectory");
+    expect(md).toContain("| Short (5d) | BUY | 4/5 | Video Accounts ad load climbs steadily. |");
+    expect(md).toContain(
+      '[1] Tencent 0700.HK Q1 2026 Interim Report — Management Discussion > AI Cloud (p. 8) — "Marketing services revenue expanded 20% YoY on AI-assisted targeting." — https://www1.hkexnews.hk/listedco/listconews/sehk/2026/0520/doc.pdf',
+    );
+  });
+
+  it("omits companyName parentheses when omitted and remains deterministic across calls", () => {
+    const input = {
+      ticker: "NVDA",
+      postureLabel: "Bullish consensus",
+      cards: [{ agentName: "Supply Chain Analyst", card: NVDA_SUPPLY_CHAIN_CARD }],
+    };
+    const first = buildDeskTearSheetMarkdown(input);
+    const second = buildDeskTearSheetMarkdown(input);
+    expect(first).toBe(second);
+    expect(first).toContain("# NVDA — Decision Desk Executive Brief");
+    expect(first).not.toContain("# NVDA ()");
+  });
+});
+
+// ── 2. TickerBoard Executive Tear-Sheet Export Toolbar ────────────────────────
+
+describe("TickerBoard Decision Desk executive export toolbar", () => {
+  async function mockBoardApis(cards: SignalCard[]) {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMe).mockResolvedValue({
+      id: 1,
+      email: "pm@fund.io",
+      username: "PM",
+      saved_sectors: [],
+      preferences: {},
+      role: "user",
+      status: "active",
+      picture: null,
+      last_login_at: null,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(CORE_AGENTS);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 50,
+    });
+    vi.mocked(api.fetchSignalCard).mockImplementation(async (id: number) => {
+      return cards.find((c) => c.id === id) ?? cards[0];
+    });
+    vi.mocked(api.fetchRuns).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 8,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchMarkets).mockResolvedValue([]);
+    vi.mocked(api.fetchMarketSectorCatalog).mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      sectors: [],
+    });
+  }
+
+  it("hides the export toolbar when no specialist cards are published yet", async () => {
+    await mockBoardApis([]);
+
+    const { TickerBoard } = await import("@/components/TickerBoard");
+    renderWithProviders(<TickerBoard initialTicker="NVDA" />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Run the board to create an investor-readable market read/i)).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("group", { name: /export decision desk brief/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders Copy Desk Brief, Download .md, and Print / PDF when cards load, copies full Markdown with 2s emerald 'Copied brief' state, downloads .md, and calls window.print()", async () => {
+    await mockBoardApis([
+      NVDA_SUPPLY_CHAIN_CARD,
+      NVDA_MOMENTUM_CARD,
+      NVDA_VALUE_CARD,
+      NVDA_RISK_CARD,
+    ]);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+    const { TickerBoard } = await import("@/components/TickerBoard");
+    renderWithProviders(<TickerBoard initialTicker="NVDA" />);
+
+    const exportGroup = await screen.findByRole("group", {
+      name: /export decision desk brief/i,
+    });
+    expect(exportGroup.className).toContain("al-print-hide");
+    expect(exportGroup.className).toContain("print:hidden");
+    expect(exportGroup.className).toContain("flex-wrap");
+
+    const copyBtn = within(exportGroup).getByRole("button", {
+      name: /copy desk brief/i,
+    });
+    const downloadBtn = within(exportGroup).getByRole("button", {
+      name: /download \.md/i,
+    });
+    const printBtn = within(exportGroup).getByRole("button", {
+      name: /print \/ pdf/i,
+    });
+    expect(downloadBtn).toHaveAttribute("title", "Download NVDA-decision-desk-brief.md");
+
+    vi.useFakeTimers();
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedMd = writeText.mock.calls[0][0] as string;
+    expect(copiedMd).toContain("# NVDA (NVIDIA) — Decision Desk Executive Brief");
+    expect(copiedMd).toContain("## Price-Level Geometry & R:R");
+    expect(copiedMd).toContain("| Reward/Risk Ratio | 2.0:1 |");
+    expect(copiedMd).toContain("## Bull vs Bear Clash");
+    expect(copiedMd).toContain("## 4-Specialist Debate Matrix");
+    expect(copiedMd).toContain("Supply Chain Analyst");
+    expect(copiedMd).toContain("Risk Analyst");
+    expect(copiedMd).toContain("## Multi-Horizon Trajectory");
+    expect(copiedMd).toContain("## Deduplicated Grounded Citations");
+    expect(copiedMd).toContain("(p. 14)");
+    expect(copiedMd).toContain("(p. 29)");
+    expect(copiedMd).toContain(
+      "> Not financial advice. Generated by MarketPulse for research & educational use.",
+    );
+
+    // Emerald "Copied brief" state holds for 2s then reverts
+    const copiedButton = within(exportGroup).getByRole("button", {
+      name: /copied brief/i,
+    });
+    expect(copiedButton).toHaveTextContent("Copied brief");
+    expect(copiedButton.style.backgroundColor).toBe("var(--al-green-bg)");
+    expect(copiedButton.style.color).toBe("var(--al-green-fg)");
+
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(
+      within(exportGroup).getByRole("button", { name: /copied brief/i }),
+    ).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(
+      within(exportGroup).getByRole("button", { name: /copy desk brief/i }),
+    ).toBeInTheDocument();
+
+    // Print / PDF invokes window.print()
+    fireEvent.click(printBtn);
+    expect(printSpy).toHaveBeenCalledTimes(1);
+
+    // Download .md triggers Blob URL download & cleanup
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-desk-brief");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      fireEvent.click(downloadBtn);
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      act(() => {
+        vi.advanceTimersByTime(1100);
+      });
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-desk-brief");
+    } finally {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      printSpy.mockRestore();
+    }
+  });
+});
+
+// ── 3. CSS Pill Transition Polish Regression Guard ────────────────────────────
+
+describe("tokens.css pill transition polish (Cycle 10 P2 fix)", () => {
+  function parseTransitionProperties(rule: string): string[] {
+    const match = rule.match(/transition\s*:\s*([^;]+);/i);
+    if (!match) return [];
+    // Split on commas outside parentheses (e.g. cubic-bezier(...))
+    const segments = match[1].split(/,(?![^(]*\))/);
+    return segments.map((seg) => seg.trim().split(/\s+/)[0].toLowerCase());
+  }
+
+  it("transitions only border-color, box-shadow, and transform on .al-chip-btn (no transition: all or color fade)", () => {
+    const tokensPath = path.resolve(process.cwd(), "src/styles/tokens.css");
+    const css = fs.readFileSync(tokensPath, "utf8");
+
+    const chipMatch = css.match(/\.al-chip-btn\s*\{[^}]*\}/);
+    expect(chipMatch).not.toBeNull();
+    const chipProps = parseTransitionProperties(chipMatch![0]);
+    expect(chipProps).toEqual(["border-color", "box-shadow", "transform"]);
+
+    const goldMatch = css.match(/\.al-gold-gradient\s*\{[^}]*\}/);
+    expect(goldMatch).not.toBeNull();
+    const goldProps = parseTransitionProperties(goldMatch![0]);
+    expect(goldProps).toEqual(["box-shadow", "transform", "filter"]);
+  });
+});

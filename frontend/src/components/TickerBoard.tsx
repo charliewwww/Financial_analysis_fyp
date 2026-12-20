@@ -9,16 +9,21 @@ import {
   AlertCircle,
   ArrowRight,
   BarChart3,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Cpu,
   Database,
+  Download,
   ExternalLink,
+  FileText,
   Gavel,
   Lock,
   Minus,
   Moon,
   Newspaper,
+  Printer,
   Scale,
   Search,
   ShieldCheck,
@@ -56,6 +61,13 @@ import { sortAgents } from "@/lib/agent-catalog";
 import { isAdminRole } from "@/lib/admin";
 import { stripCitationTags } from "@/lib/citations";
 import { extractPriceLevels, hasRenderablePriceLevels } from "@/lib/price-levels";
+import {
+  buildDeskTearSheetMarkdown,
+  copyTextToClipboard,
+  deskTearSheetFilename,
+  downloadMarkdownFile,
+  type DeskTearSheetInput,
+} from "@/lib/tear-sheet";
 import { useMarket, marketForTicker } from "@/lib/market-context";
 import { hasHorizonCall, HorizonBadges, HorizonCard } from "@/components/HorizonCalls";
 import { AnalystDebateStrip } from "@/components/AnalystDebateStrip";
@@ -183,6 +195,44 @@ const DEFAULT_COMPARE_PEERS = [
   "9988.HK",
   "1299.HK",
 ] as const;
+
+const DESK_COMPANY_NAMES: Record<string, string> = {
+  NVDA: "NVIDIA",
+  MSFT: "Microsoft",
+  LLY: "Eli Lilly",
+  AAPL: "Apple",
+  AMZN: "Amazon",
+  GOOGL: "Alphabet",
+  META: "Meta Platforms",
+  TSLA: "Tesla",
+  AMD: "AMD",
+  TSM: "TSMC",
+  AVGO: "Broadcom",
+  ASML: "ASML",
+  "0700.HK": "Tencent 騰訊",
+  "9988.HK": "Alibaba 阿里巴巴",
+  "1299.HK": "AIA 友邦",
+  "0005.HK": "HSBC 滙豐",
+  "3690.HK": "Meituan 美團",
+  "1810.HK": "Xiaomi 小米",
+  "9618.HK": "JD.com 京東",
+  "0981.HK": "SMIC 中芯國際",
+  "1211.HK": "BYD 比亞迪",
+  "9888.HK": "Baidu 百度",
+  "0388.HK": "HKEX 港交所",
+  "0941.HK": "China Mobile 中移動",
+  "2318.HK": "Ping An 中國平安",
+  "9999.HK": "NetEase 網易",
+  "2020.HK": "ANTA 安踏",
+  "1398.HK": "ICBC 工商銀行",
+};
+
+function deskPostureLabel(posture: ConsensusSignal): string {
+  if (posture === "BULLISH") return "Bullish consensus";
+  if (posture === "BEARISH") return "Bearish consensus";
+  if (posture === "NEUTRAL") return "Neutral consensus";
+  return consensusLabel(posture);
+}
 
 function resolveComparePeer(primary: string, candidate?: string | null): string {
   const normPrimary = normalizeTicker(primary);
@@ -844,6 +894,103 @@ function averageStatedConviction(cards: SignalCard[]): number | null {
   return Number((values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(1));
 }
 
+function DeskExportToolbar({ input }: { input: DeskTearSheetInput }) {
+  const [copiedTicker, setCopiedTicker] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const copiedBrief = copiedTicker === input.ticker;
+  const filename = deskTearSheetFilename(input.ticker);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  async function handleCopyDeskBrief() {
+    const markdown = buildDeskTearSheetMarkdown(input);
+    const copied = await copyTextToClipboard(markdown);
+    if (copied) {
+      setCopiedTicker(input.ticker);
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedTicker(null);
+        copyTimerRef.current = null;
+      }, 2000);
+    }
+  }
+
+  function handleDownloadDeskBrief() {
+    const markdown = buildDeskTearSheetMarkdown(input);
+    downloadMarkdownFile(filename, markdown);
+  }
+
+  function handlePrintDeskBrief() {
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  }
+
+  return (
+    <div
+      role="group"
+      aria-label="Export decision desk brief"
+      className="al-print-hide flex min-w-0 flex-wrap items-center gap-1.5 print:hidden"
+    >
+      <button
+        type="button"
+        onClick={handleCopyDeskBrief}
+        title="Copy full Decision Desk Markdown brief"
+        className={
+          copiedBrief
+            ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-[border-color,box-shadow,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50"
+            : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+        }
+        style={
+          copiedBrief
+            ? {
+                borderColor: "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                backgroundColor: "var(--al-green-bg)",
+                color: "var(--al-green-fg)",
+              }
+            : undefined
+        }
+      >
+        {copiedBrief ? (
+          <Check className="size-3.5 shrink-0" aria-hidden />
+        ) : (
+          <Copy className="size-3.5 shrink-0" aria-hidden />
+        )}
+        <span>{copiedBrief ? "Copied brief" : "Copy Desk Brief"}</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={handleDownloadDeskBrief}
+        title={`Download ${filename}`}
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+      >
+        <Download className="size-3.5 shrink-0" aria-hidden />
+        <span>Download .md</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={handlePrintDeskBrief}
+        title="Print or save Decision Desk brief as PDF"
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,box-shadow,transform] duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+      >
+        <Printer className="size-3.5 shrink-0" aria-hidden />
+        <span>Print / PDF</span>
+      </button>
+    </div>
+  );
+}
+
 function DecisionHero({
   ticker,
   mode,
@@ -851,6 +998,7 @@ function DecisionHero({
   trust,
   liveCards,
   totalAgents,
+  exportInput,
 }: {
   ticker: string;
   mode: DecisionMode;
@@ -858,6 +1006,7 @@ function DecisionHero({
   trust: ReturnType<typeof buildTickerTrustSummary>;
   liveCards: SignalCard[];
   totalAgents: number;
+  exportInput?: DeskTearSheetInput | null;
 }) {
   const recommendationOpen = trust.recommendationAllowed;
   const summary = stripCitationTags(firstMeaningful(liveCards, (card) => card.one_line)) || null;
@@ -869,6 +1018,32 @@ function DecisionHero({
 
   return (
     <section className="al-glass overflow-hidden">
+      {liveCards.length > 0 && exportInput ? (
+        <div
+          className="al-print-hide flex min-w-0 flex-wrap items-center justify-between gap-2 border-b px-5 py-2.5 md:px-6 print:hidden"
+          style={{
+            borderColor: "var(--al-outline)",
+            background:
+              "color-mix(in srgb, var(--al-surface-elevated) 72%, var(--al-surface-card))",
+          }}
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <FileText
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden
+            />
+            <span className="al-eyebrow">Executive Tear Sheet</span>
+            <span
+              className="hidden text-xs sm:inline"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              · {liveCards.length} {liveCards.length === 1 ? "desk" : "desks"} ready
+            </span>
+          </div>
+          <DeskExportToolbar input={exportInput} />
+        </div>
+      ) : null}
       <div className="grid gap-0 lg:grid-cols-[1.15fr_0.85fr]">
         <div className="space-y-5 p-5 md:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1960,6 +2135,51 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
   const averageConfidence = liveCards.length
     ? Math.round(liveCards.reduce((sum, card) => sum + (normalizeConfidenceToPct(card.confidence) ?? 0), 0) / liveCards.length)
     : null;
+  const agentNameById = useMemo(
+    () => new Map(agentItems.map((agent) => [agent.id, agent.name] as const)),
+    [agentItems]
+  );
+  const readinessPassed = useMemo(
+    () => trust.checks.filter((check) => check.passed).length,
+    [trust.checks]
+  );
+  const avgStatedConviction = useMemo(
+    () => averageStatedConviction(liveCards),
+    [liveCards]
+  );
+  const deskExportInput = useMemo<DeskTearSheetInput | null>(() => {
+    if (liveCards.length === 0) return null;
+    const symbol = normalizeTicker(visibleTicker);
+    return {
+      ticker: symbol || visibleTicker,
+      companyName: DESK_COMPANY_NAMES[symbol] ?? null,
+      postureLabel: deskPostureLabel(trust.posture),
+      trustScorePct: trust.evidenceScore,
+      avgEvidencePct: averageConfidence,
+      avgConviction: avgStatedConviction,
+      readinessPassed,
+      readinessTotal: trust.checks.length,
+      cards: enrichedCards.map((card) => ({
+        agentName:
+          (card.agent_id != null ? agentNameById.get(card.agent_id) : undefined) ??
+          "Specialist Analyst",
+        card,
+      })),
+      verdict: activeVerdict ?? null,
+    };
+  }, [
+    activeVerdict,
+    agentNameById,
+    averageConfidence,
+    avgStatedConviction,
+    enrichedCards,
+    liveCards.length,
+    readinessPassed,
+    trust.checks.length,
+    trust.evidenceScore,
+    trust.posture,
+    visibleTicker,
+  ]);
   const boardLoading = agents.isLoading || signals.isLoading;
 
   // (First-run guide removed — empty decision panels now render greyed-out
@@ -2116,8 +2336,8 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
         <div className="flex w-full max-w-4xl flex-col gap-3 rounded-2xl border border-border bg-background/60 p-3">
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-full border-2 p-1" style={{ borderColor: "var(--al-gold)" }}>
-              <button type="button" className={cn("rounded-full px-4 py-1.5 text-sm font-semibold transition-colors", scope === "ticker" ? "al-gold-gradient text-white" : "text-muted-foreground hover:text-foreground")} onClick={() => setScope("ticker")}>Ticker</button>
-              <button type="button" className={cn("rounded-full px-4 py-1.5 text-sm font-semibold transition-colors", scope === "sector" ? "al-gold-gradient text-white" : "text-muted-foreground hover:text-foreground")} onClick={() => setScope("sector")}>Sector</button>
+              <button type="button" className={cn("rounded-full px-4 py-1.5 text-sm font-semibold", scope === "ticker" ? "al-gold-gradient" : "text-muted-foreground hover:text-foreground")} onClick={() => setScope("ticker")}>Ticker</button>
+              <button type="button" className={cn("rounded-full px-4 py-1.5 text-sm font-semibold", scope === "sector" ? "al-gold-gradient" : "text-muted-foreground hover:text-foreground")} onClick={() => setScope("sector")}>Sector</button>
             </div>
             <ModeSwitch mode={decisionMode} setMode={setDecisionMode} recommendationAllowed={trust.recommendationAllowed} />
           </div>
@@ -2164,7 +2384,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
                   {catalogSectors.map((sector) => <option key={sector.id} value={sector.id}>{sector.name}</option>)}
                 </select>
               )}
-              <Button type="submit" className="al-gold-gradient h-11 self-start rounded-full px-4 min-[560px]:self-auto">
+              <Button type="submit" className="al-gold-gradient h-11 self-start rounded-full px-4 transition-[box-shadow,transform,filter] min-[560px]:self-auto">
                 <Search data-icon="inline-start" className="size-4" aria-hidden />
                 {scope === "ticker" ? "View" : "Focus"}
               </Button>
@@ -2193,7 +2413,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
                   aria-pressed={compareOpen}
                   title={compareOpen ? "Hide head-to-head comparison" : "Compare side by side with a peer ticker"}
                   className={cn(
-                    "self-start rounded-full px-3 min-[560px]:self-auto",
+                    "self-start rounded-full px-3 transition-[border-color,box-shadow,transform,filter] min-[560px]:self-auto",
                     compareOpen && "al-gold-gradient border-transparent font-semibold",
                   )}
                   style={compareOpen ? { color: "var(--al-gold-on)" } : undefined}
@@ -2213,7 +2433,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
         type="button"
         onClick={runBoard}
         disabled={boardRun.isPending || agents.isLoading || !agentItems.length || (scope === "sector" && !selectedSector?.constituents?.length)}
-        className="al-gold-gradient h-14 w-full rounded-2xl text-base font-semibold"
+        className="al-gold-gradient h-14 w-full rounded-2xl text-base font-semibold transition-[box-shadow,transform,filter]"
       >
         <Activity data-icon="inline-start" className="size-5" aria-hidden />
         {boardRun.isPending
@@ -2500,6 +2720,7 @@ export function TickerBoard({ initialTicker }: { initialTicker?: string } = {}) 
                   trust={trust}
                   liveCards={prioritizedCards}
                   totalAgents={agentItems.length}
+                  exportInput={deskExportInput}
                 />
               </div>
             )}

@@ -1,0 +1,429 @@
+/**
+ * Unit tests for Cycle 11B:
+ * - CommandPalette: Instant Head-to-Head Pair Compare parsing & navigation
+ *   (NVDA vs MSFT, 0700.HK vs 9988.HK, compare NVDA LLY, NVDA / AMD), live
+ *   directional signal pills for both legs, single-ticker compare shortcuts,
+ *   idle featured compare quick action, and market sync on Enter/click.
+ * - AgentGallery: Cycle 10 P1 & P2 defect fixes —
+ *   P1: non-zero weighted average conviction inside SignalCompassGauge on MIXED
+ *       verdict (never Conv 0/5), with needle driven by weighted score posture.
+ *   P2: items-start on the 2-column specialist cards grid to prevent sibling
+ *       whitespace stretching on Playbook expand + transition-shadow on chips.
+ */
+
+import React from "react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { MarketProvider, useMarket } from "@/lib/market-context";
+import type { AgentSummary, SignalCard } from "@/types/api";
+import type { PerformanceReport } from "@/lib/api";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/agents",
+}));
+
+vi.mock("@/lib/api", () => ({
+  createAgentSkill: vi.fn(),
+  deleteAgent: vi.fn(),
+  fetchAgents: vi.fn(),
+  fetchPerformance: vi.fn(),
+  fetchSignals: vi.fn(),
+}));
+
+import * as api from "@/lib/api";
+import {
+  CommandPalette,
+  defaultComparePeer,
+  parsePairCompareQuery,
+} from "@/components/CommandPalette";
+import { AgentGallery } from "@/components/AgentGallery";
+
+function MarketObserver() {
+  const { market } = useMarket();
+  return <span data-testid="active-market">{market}</span>;
+}
+
+function renderWithProviders(ui: React.ReactElement) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MarketProvider>
+        <MarketObserver />
+        {ui}
+      </MarketProvider>
+    </QueryClientProvider>,
+  );
+}
+
+const BUILTIN_AGENTS: AgentSummary[] = [
+  {
+    id: 1,
+    name: "Supply Chain Analyst",
+    description: "Maps upstream bottlenecks and capex ripple effects.",
+    is_builtin: true,
+    created_at: "2026-04-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 2,
+    name: "Momentum Analyst",
+    description: "Tracks trend structure and breakout follow-through.",
+    is_builtin: true,
+    created_at: "2026-04-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 3,
+    name: "Value Analyst",
+    description: "Evaluates cash flow durability and valuation multiples.",
+    is_builtin: true,
+    created_at: "2026-04-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 4,
+    name: "Risk Analyst",
+    description: "Stress-tests downside asymmetry and invalidation triggers.",
+    is_builtin: true,
+    created_at: "2026-04-01T00:00:00Z",
+    updated_at: null,
+  },
+];
+
+function makeSignalCard(overrides: Partial<SignalCard> = {}): SignalCard {
+  return {
+    id: 1,
+    ticker: "NVDA",
+    run_id: "run-1",
+    agent_id: 1,
+    signal: "BULLISH",
+    conviction: 4,
+    one_line: "Strong hyperscaler demand across AI racks.",
+    key_catalyst: "Packaging expansion",
+    key_risk: "Export controls",
+    confidence: 0.85,
+    signal_type: "supply_chain",
+    conviction_stated: true,
+    validation_score: "PASSED",
+    supply_chain_impact: [],
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    created_at: "2026-12-15T10:00:00Z",
+    status: "active",
+    ...overrides,
+  };
+}
+
+function makePerformanceReport(): PerformanceReport {
+  return {
+    horizon_trading_days: 5,
+    meaningful_min: 30,
+    meaningful: false,
+    counts: {
+      calls: 8,
+      scored: 7,
+      pending: 1,
+      correct: 5,
+      directional_scored: 6,
+      directional_correct: 5,
+      neutral_scored: 1,
+      neutral_correct: 0,
+      abstained: 0,
+    },
+    hit_rate: 5 / 7,
+    directional_hit_rate: 5 / 6,
+    directional_wilson_low: 0.44,
+    directional_wilson_high: 0.97,
+    coverage_rate: 6 / 7,
+    wilson_low: 0.36,
+    wilson_high: 0.92,
+    p_value_vs_coin: 0.45,
+    significant: false,
+    avg_followed_return_pct: 1.79,
+    median_followed_return_pct: 2.6,
+    avg_excess_followed_pct: 0.66,
+    baselines: {
+      coin_flip: 0.5,
+      always_up: 0.7143,
+      momentum: 0.5714,
+      benchmark_avg_pct: 1.13,
+    },
+    brier_score: 0.19,
+    information_coefficient: 0.34,
+    calibration: [],
+    by_agent: [
+      { key: "Supply Chain Analyst", n: 10, correct: 9, hit_rate: 0.9 },
+      { key: "Momentum Analyst", n: 8, correct: 6, hit_rate: 0.75 },
+      { key: "Value Analyst", n: 6, correct: 3, hit_rate: 0.5 },
+      { key: "Risk Analyst", n: 4, correct: 1, hit_rate: 0.25 },
+    ],
+    by_source: [{ key: "analyst", n: 7, correct: 5, hit_rate: 5 / 7 }],
+    by_market: [{ key: "us", n: 7, correct: 5, hit_rate: 5 / 7 }],
+    equity_curve: [],
+    max_drawdown_pct: 1.4,
+    sharpe: 1.62,
+    turnover: 7,
+    cost_per_correct_usd: 0.018,
+    estimated_cost_usd: 0.09,
+    alerts: [],
+    latest: {},
+    calls: [],
+  };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+// ── Pure Pair Compare Helpers ────────────────────────────────────────────────
+
+describe("parsePairCompareQuery & defaultComparePeer", () => {
+  it("recognizes natural US, HKEX, slash, and compare-prefixed pair queries", () => {
+    expect(parsePairCompareQuery("NVDA vs MSFT")).toEqual({ left: "NVDA", right: "MSFT" });
+    expect(parsePairCompareQuery("nvda vs. msft")).toEqual({ left: "NVDA", right: "MSFT" });
+    expect(parsePairCompareQuery("NVDA v MSFT")).toEqual({ left: "NVDA", right: "MSFT" });
+    expect(parsePairCompareQuery("NVDA vs 0700.HK")).toEqual({ left: "NVDA", right: "0700.HK" });
+    expect(parsePairCompareQuery("0700.HK vs 9988.HK")).toEqual({
+      left: "0700.HK",
+      right: "9988.HK",
+    });
+    expect(parsePairCompareQuery("NVDA / AMD")).toEqual({ left: "NVDA", right: "AMD" });
+    expect(parsePairCompareQuery("NVDA/MSFT")).toEqual({ left: "NVDA", right: "MSFT" });
+    expect(parsePairCompareQuery("compare NVDA LLY")).toEqual({ left: "NVDA", right: "LLY" });
+    expect(parsePairCompareQuery("compare NVDA vs MSFT")).toEqual({
+      left: "NVDA",
+      right: "MSFT",
+    });
+  });
+
+  it("rejects identical tickers, invalid patterns, incomplete phrases, and normal commands", () => {
+    expect(parsePairCompareQuery("NVDA vs NVDA")).toBeNull();
+    expect(parsePairCompareQuery("NVDA vs TOOLONGTICKER")).toBeNull();
+    expect(parsePairCompareQuery("NVDA vs 0700.HKEX")).toBeNull();
+    expect(parsePairCompareQuery("compare NVDA vs")).toBeNull();
+    expect(parsePairCompareQuery("switch theme")).toBeNull();
+    expect(parsePairCompareQuery("open watchlist")).toBeNull();
+  });
+
+  it("picks smart market-aware default peers", () => {
+    expect(defaultComparePeer("NVDA")).toBe("MSFT");
+    expect(defaultComparePeer("LLY")).toBe("NVDA");
+    expect(defaultComparePeer("AVGO")).toBe("NVDA");
+    expect(defaultComparePeer("0700.HK")).toBe("9988.HK");
+    expect(defaultComparePeer("1299.HK")).toBe("0700.HK");
+  });
+});
+
+// ── CommandPalette Pair Compare Integration ──────────────────────────────────
+
+describe("CommandPalette instant head-to-head pair compare", () => {
+  it("parses pair queries, renders live signal pills for both legs, updates market on Enter, and offers single-ticker compare shortcuts", async () => {
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({ id: 101, ticker: "NVDA", signal: "BULLISH", conviction: 4, confidence: 0.88 }),
+        makeSignalCard({ id: 102, ticker: "MSFT", signal: "BEARISH", conviction: 3, confidence: 0.76 }),
+        makeSignalCard({ id: 103, ticker: "0700.HK", signal: "BULLISH", conviction: 4, confidence: 0.82 }),
+        makeSignalCard({ id: 104, ticker: "9988.HK", signal: "NEUTRAL", conviction: 3, confidence: 0.71 }),
+        makeSignalCard({ id: 105, ticker: "LLY", signal: "BULLISH", conviction: 5, confidence: 0.9 }),
+      ],
+      total: 5,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<CommandPalette />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // Updated placeholder & featured idle Quick Action
+    expect(input).toHaveAttribute(
+      "placeholder",
+      "Jump to workspace, ticker (NVDA, 0700.HK), or pair (NVDA vs MSFT)…",
+    );
+    const featuredCompare = within(dialog).getByRole("option", {
+      name: /Head-to-Head Compare \(NVDA vs 0700\.HK\)/i,
+    });
+    expect(featuredCompare).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=0700.HK");
+
+    // Wait for live signal snapshots to hydrate
+    await waitFor(() => {
+      expect(within(featuredCompare).getByTestId("cmd-pair-signal-NVDA")).toHaveTextContent(
+        /NVDA BULLISH/i,
+      );
+      expect(within(featuredCompare).getByTestId("cmd-pair-signal-0700.HK")).toHaveTextContent(
+        /0700\.HK BULLISH/i,
+      );
+    });
+
+    // 1. "NVDA vs MSFT" -> highlighted top-priority pair link with BOTH live directional pills
+    fireEvent.change(input, { target: { value: "NVDA vs MSFT" } });
+    const nvdaMsft = within(dialog).getByRole("option", {
+      name: /Compare NVDA vs MSFT on Decision Desk →/i,
+    });
+    expect(nvdaMsft).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=MSFT");
+    expect(nvdaMsft).toHaveAttribute("aria-selected", "true");
+    expect(nvdaMsft).toHaveTextContent("Side-by-side 4-desk consensus, compass & catalysts");
+    expect(within(nvdaMsft).getByText("Compare")).toBeInTheDocument();
+    expect(within(nvdaMsft).getByTestId("cmd-pair-signal-NVDA")).toHaveTextContent(
+      "NVDA BULLISH",
+    );
+    expect(within(nvdaMsft).getByTestId("cmd-pair-signal-MSFT")).toHaveTextContent(
+      "MSFT BEARISH",
+    );
+
+    // 2. "compare NVDA LLY"
+    fireEvent.change(input, { target: { value: "compare NVDA LLY" } });
+    const nvdaLly = within(dialog).getByRole("option", {
+      name: /Compare NVDA vs LLY on Decision Desk →/i,
+    });
+    expect(nvdaLly).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=LLY");
+
+    // 3. "NVDA / AMD"
+    fireEvent.change(input, { target: { value: "NVDA / AMD" } });
+    const nvdaAmd = within(dialog).getByRole("option", {
+      name: /Compare NVDA vs AMD on Decision Desk →/i,
+    });
+    expect(nvdaAmd).toHaveAttribute("href", "/tickers?ticker=NVDA&compare=AMD");
+
+    // 4. Single-ticker shortcut when typing "LLY" -> Compare LLY vs NVDA → directly below LLY
+    fireEvent.change(input, { target: { value: "LLY" } });
+    const llyOptions = within(dialog).getAllByRole("option");
+    expect(llyOptions[0]).toHaveAttribute("href", "/tickers?ticker=LLY");
+    expect(llyOptions[1]).toHaveTextContent("Compare LLY vs NVDA →");
+    expect(llyOptions[1]).toHaveAttribute("href", "/tickers?ticker=LLY&compare=NVDA");
+
+    // 5. "0700.HK vs 9988.HK" -> exact href + pressing Enter syncs market to HK
+    fireEvent.change(input, { target: { value: "0700.HK vs 9988.HK" } });
+    const hkPair = within(dialog).getByRole("option", {
+      name: /Compare 0700\.HK vs 9988\.HK on Decision Desk →/i,
+    });
+    expect(hkPair).toHaveAttribute("href", "/tickers?ticker=0700.HK&compare=9988.HK");
+    expect(within(hkPair).getByTestId("cmd-pair-signal-0700.HK")).toHaveTextContent(
+      "0700.HK BULLISH",
+    );
+    expect(within(hkPair).getByTestId("cmd-pair-signal-9988.HK")).toHaveTextContent(
+      "9988.HK NEUTRAL",
+    );
+
+    expect(screen.getByTestId("active-market")).toHaveTextContent("us");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByTestId("active-market")).toHaveTextContent("hk");
+    expect(screen.queryByRole("dialog", { name: /command palette/i })).not.toBeInTheDocument();
+  });
+});
+
+// ── AgentGallery Cycle 10 P1 & P2 Defect Fixes ───────────────────────────────
+
+describe("AgentGallery Cycle 10 P1 & P2 defect fixes", () => {
+  it("shows non-zero weighted conviction (never Conv 0/5) when Risk-First shifts NVDA to MIXED and applies items-start on the specialist grid", async () => {
+    vi.mocked(api.fetchAgents).mockResolvedValue(BUILTIN_AGENTS);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        // 4 desks for NVDA:
+        // Supply Chain BULLISH conv 4, Momentum BULLISH conv 3, Value NEUTRAL conv 3, Risk BEARISH conv 3
+        // Equal Weight: score = (+4 + 3 + 0 - 3) / 13 = +31 (BULLISH), weightedAvgConviction = 13/4 = 3.3
+        // Risk-First (Risk 2.0x): score = (+4 + 3 + 0 - 6) / 16 = +6 (MIXED), weightedAvgConviction = 16/5 = 3.2
+        makeSignalCard({
+          id: 201,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          confidence: 0.86,
+          created_at: "2026-12-15T12:00:00Z",
+        }),
+        makeSignalCard({
+          id: 202,
+          ticker: "NVDA",
+          agent_id: 2,
+          signal: "BULLISH",
+          conviction: 3,
+          confidence: 0.84,
+          created_at: "2026-12-15T12:01:00Z",
+        }),
+        makeSignalCard({
+          id: 203,
+          ticker: "NVDA",
+          agent_id: 3,
+          signal: "NEUTRAL",
+          conviction: 3,
+          confidence: 0.8,
+          created_at: "2026-12-15T12:02:00Z",
+        }),
+        makeSignalCard({
+          id: 204,
+          ticker: "NVDA",
+          agent_id: 4,
+          signal: "BEARISH",
+          conviction: 3,
+          confidence: 0.85,
+          created_at: "2026-12-15T12:03:00Z",
+        }),
+      ],
+      total: 4,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<AgentGallery />);
+
+    // P2: 2-column specialist cards grid includes items-start so expanding Playbook won't stretch sibling card
+    const cardsGrid = await screen.findByTestId("agent-cards-grid");
+    expect(cardsGrid).toHaveClass("grid-cols-1", "items-start", "md:grid-cols-2");
+
+    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+
+    // Equal Weight baseline: BULLISH, Conv 3.3/5, needle pointing bullish (> 0)
+    expect(within(sandbox).getByTestId("sandbox-posture-pill")).toHaveTextContent("BULLISH");
+    expect(within(sandbox).getByText(/Conv 3\.3\/5/i)).toBeInTheDocument();
+    expect(
+      Number(within(sandbox).getByTestId("signal-compass-needle").getAttribute("data-angle")),
+    ).toBeGreaterThan(0);
+
+    // Preset buttons and ticker chips use transition-shadow (never transition-all flash over gold gradient)
+    const riskFirstBtn = within(sandbox).getByRole("button", { name: "Risk-First" });
+    expect(riskFirstBtn).toHaveClass("al-chip-btn", "transition-shadow");
+    expect(riskFirstBtn.className).not.toContain("transition-all");
+
+    const equalWeightBtn = within(sandbox).getByRole("button", { name: "Equal Weight" });
+    expect(equalWeightBtn).toHaveClass("al-chip-btn", "transition-shadow");
+
+    const nvdaChip = within(
+      within(sandbox).getByRole("group", { name: /Covered tickers/i }),
+    ).getByRole("button", { name: /NVDA/i });
+    expect(nvdaChip).toHaveClass("al-chip-btn", "transition-shadow");
+
+    // P1: Click Risk-First -> switches NVDA to MIXED AND keeps non-zero weighted avg conviction (Conv 3.2/5)
+    fireEvent.click(riskFirstBtn);
+
+    expect(within(sandbox).getByTestId("sandbox-posture-pill")).toHaveTextContent("MIXED");
+    expect(within(sandbox).getByText("Mixed Consensus")).toBeInTheDocument();
+    expect(within(sandbox).getByText(/Conv 3\.2\/5/i)).toBeInTheDocument();
+    expect(within(sandbox).getByText(/84% ev\./i)).toBeInTheDocument();
+    expect(within(sandbox).queryByText(/Conv 0\/5/i)).toBeNull();
+    // Needle centers at 0 deg on MIXED consensus
+    expect(
+      within(sandbox).getByTestId("signal-compass-needle").getAttribute("data-angle"),
+    ).toBe("0");
+  });
+});

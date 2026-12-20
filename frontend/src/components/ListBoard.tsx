@@ -148,6 +148,77 @@ function deriveConsensus(bullish: number, bearish: number, neutral: number): Des
   return "NEUTRAL";
 }
 
+function pickDivergentComparePair(
+  rows: QuoteRow[],
+  deskByTicker: Map<string, TickerDeskSummary>,
+): [string, string] | null {
+  const seen = new Set<string>();
+  const covered: TickerDeskSummary[] = [];
+
+  for (const row of rows) {
+    const key = row.ticker.trim().toUpperCase();
+    if (!key || seen.has(key)) continue;
+    const desk = deskByTicker.get(key);
+    if (!desk) continue;
+    seen.add(key);
+    covered.push(desk);
+  }
+
+  if (covered.length < 2) return null;
+
+  const netScore = (desk: TickerDeskSummary) =>
+    (desk.bullish - desk.bearish) / Math.max(1, desk.votes.length);
+
+  const byBullishStrength = (a: TickerDeskSummary, b: TickerDeskSummary) => {
+    const scoreDiff = netScore(b) - netScore(a);
+    if (scoreDiff !== 0) return scoreDiff;
+    const convDiff = (b.avgConviction ?? 0) - (a.avgConviction ?? 0);
+    if (convDiff !== 0) return convDiff;
+    if (b.votes.length !== a.votes.length) return b.votes.length - a.votes.length;
+    return a.ticker.localeCompare(b.ticker);
+  };
+
+  const byBearishStrength = (a: TickerDeskSummary, b: TickerDeskSummary) => {
+    const scoreDiff = netScore(a) - netScore(b);
+    if (scoreDiff !== 0) return scoreDiff;
+    const convDiff = (b.avgConviction ?? 0) - (a.avgConviction ?? 0);
+    if (convDiff !== 0) return convDiff;
+    if (b.votes.length !== a.votes.length) return b.votes.length - a.votes.length;
+    return a.ticker.localeCompare(b.ticker);
+  };
+
+  const byCoverageStrength = (a: TickerDeskSummary, b: TickerDeskSummary) => {
+    const convDiff = (b.avgConviction ?? 0) - (a.avgConviction ?? 0);
+    if (convDiff !== 0) return convDiff;
+    if (b.votes.length !== a.votes.length) return b.votes.length - a.votes.length;
+    return a.ticker.localeCompare(b.ticker);
+  };
+
+  const bullish = covered.filter((d) => d.consensus === "BULLISH").sort(byBullishStrength);
+  const bearish = covered.filter((d) => d.consensus === "BEARISH").sort(byBearishStrength);
+  const mixed = covered.filter((d) => d.consensus === "MIXED").sort(byCoverageStrength);
+  const neutral = covered.filter((d) => d.consensus === "NEUTRAL").sort(byCoverageStrength);
+
+  if (bullish.length > 0 && bearish.length > 0) {
+    return [bullish[0].ticker, bearish[0].ticker];
+  }
+  if (bullish.length > 0 && mixed.length > 0) {
+    return [bullish[0].ticker, mixed[0].ticker];
+  }
+  if (bullish.length > 0 && neutral.length > 0) {
+    return [bullish[0].ticker, neutral[0].ticker];
+  }
+  if (bearish.length > 0 && mixed.length > 0) {
+    return [mixed[0].ticker, bearish[0].ticker];
+  }
+  if (bearish.length > 0 && neutral.length > 0) {
+    return [neutral[0].ticker, bearish[0].ticker];
+  }
+
+  const ranked = [...covered].sort(byCoverageStrength);
+  return [ranked[0].ticker, ranked[1].ticker];
+}
+
 function isNewerCard(candidate: SignalCard, current: SignalCard): boolean {
   if (candidate.created_at !== current.created_at) {
     return candidate.created_at > current.created_at;
@@ -706,6 +777,11 @@ export function ListBoard() {
     [metrics.bullishSignals, metrics.mixedSignals, metrics.neutralSignals, metrics.bearishSignals],
   );
 
+  const divergentComparePair = useMemo(
+    () => pickDivergentComparePair(rows, deskByTicker),
+    [rows, deskByTicker],
+  );
+
   function toggleSpectrumFilter(target: "bullish" | "mixed" | "neutral" | "bearish") {
     setQuickFilter((prev) => (prev === target ? "all" : target));
   }
@@ -919,7 +995,7 @@ export function ListBoard() {
       {metrics.covered > 0 ? (
         <section
           aria-label="Coverage stance spectrum"
-          className="al-glass min-w-0 space-y-2.5 p-3.5 sm:px-4"
+          className="al-glass min-w-0 max-w-full space-y-2.5 p-3.5 sm:px-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -931,49 +1007,78 @@ export function ListBoard() {
                 {metrics.covered} covered in {market.toUpperCase()}
               </span>
             </div>
-            <div
-              className="flex flex-wrap items-center gap-1.5"
-              role="group"
-              aria-label="Filter by desk stance"
-            >
-              {spectrumSegments
-                .filter((seg) => seg.filter !== "neutral" || seg.count > 0)
-                .map((seg) => {
-                  const active = quickFilter === seg.filter;
-                  return (
-                    <button
-                      key={seg.filter}
-                      type="button"
-                      onClick={() => toggleSpectrumFilter(seg.filter)}
-                      aria-pressed={active}
-                      data-active={active ? "true" : "false"}
-                      className={cn(
-                        "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-all duration-150",
-                        "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                        !active &&
-                          "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
-                      )}
-                      style={
-                        active
-                          ? {
-                              backgroundColor: seg.activeBg,
-                              borderColor: seg.barColor,
-                              color: seg.activeFg,
-                            }
-                          : undefined
-                      }
-                    >
-                      <span
-                        aria-hidden
-                        className="size-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: seg.barColor }}
-                      />
-                      <span>
-                        {seg.label} {seg.count}
-                      </span>
-                    </button>
-                  );
-                })}
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label="Filter by desk stance"
+              >
+                {spectrumSegments
+                  .filter((seg) => seg.filter !== "neutral" || seg.count > 0)
+                  .map((seg) => {
+                    const active = quickFilter === seg.filter;
+                    return (
+                      <button
+                        key={seg.filter}
+                        type="button"
+                        onClick={() => toggleSpectrumFilter(seg.filter)}
+                        aria-pressed={active}
+                        data-active={active ? "true" : "false"}
+                        className={cn(
+                          "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-all duration-150",
+                          "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          !active &&
+                            "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+                        )}
+                        style={
+                          active
+                            ? {
+                                backgroundColor: seg.activeBg,
+                                borderColor: seg.barColor,
+                                color: seg.activeFg,
+                              }
+                            : undefined
+                        }
+                      >
+                        <span
+                          aria-hidden
+                          className="size-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: seg.barColor }}
+                        />
+                        <span>
+                          {seg.label} {seg.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+
+              {divergentComparePair ? (
+                <Link
+                  href={`/tickers?ticker=${encodeURIComponent(divergentComparePair[0])}&compare=${encodeURIComponent(divergentComparePair[1])}`}
+                  data-testid="watchlist-compare-pair-cta"
+                  className={cn(
+                    "inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150",
+                    "hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  )}
+                  style={{
+                    backgroundColor:
+                      "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-gold) 48%, var(--al-outline))",
+                    color: "var(--al-on-surface)",
+                  }}
+                >
+                  <Scale
+                    className="size-3 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  <span className="truncate font-mono">
+                    Compare {divergentComparePair[0]} vs {divergentComparePair[1]} →
+                  </span>
+                </Link>
+              ) : null}
             </div>
           </div>
 

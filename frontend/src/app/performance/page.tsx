@@ -8,7 +8,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Filter, Globe2, LineChart, RotateCcw, X } from "lucide-react";
+import { Eye, Filter, Globe2, LineChart, RotateCcw, X } from "lucide-react";
 
 import {
   fetchPerformance,
@@ -29,6 +29,10 @@ import {
   OutcomeStreakRibbon,
 } from "@/components/PerformanceCharts";
 import { PERFORMANCE_SUB_NAV } from "@/lib/hub-nav";
+import {
+  SignalQuickInspectDrawer,
+  type SignalQuickInspectOutcomeContext,
+} from "@/components/SignalQuickInspectDrawer";
 import { Skeleton } from "@/components/ui/skeleton";
 
 type PerformanceReportWithHorizon = PerformanceReport & {
@@ -1025,6 +1029,28 @@ function resultPill(call: PerformanceCall): { label: string; variant: PillVarian
   return call.correct ? { label: "hit", variant: "green" } : { label: "miss", variant: "red" };
 }
 
+function buildCallOutcomeContext(
+  call: PerformanceCall,
+): SignalQuickInspectOutcomeContext {
+  const result = resultPill(call);
+  const isHk =
+    (call.ticker ?? "").trim().toUpperCase().endsWith(".HK") ||
+    call.market?.toLowerCase() === "hk";
+  const variant: "green" | "red" | "gray" =
+    result.variant === "green"
+      ? "green"
+      : result.variant === "red"
+        ? "red"
+        : "gray";
+  return {
+    label: result.label.toUpperCase(),
+    variant,
+    returnPct: call.change_pct,
+    benchmarkTicker: isHk ? "^HSI" : "SPY",
+    excessPct: call.excess_return_pct,
+  };
+}
+
 export default function PerformancePage() {
   const { market } = useMarket();
   const queryClient = useQueryClient();
@@ -1036,6 +1062,10 @@ export default function PerformancePage() {
   const [tickerSelection, setTickerSelection] = useState<{
     market: MarketId;
     symbol: string;
+  } | null>(null);
+  const [inspectedCall, setInspectedCall] = useState<{
+    cardId: number;
+    outcomeContext: SignalQuickInspectOutcomeContext;
   } | null>(null);
 
   const selectedTicker =
@@ -1562,51 +1592,88 @@ export default function PerformancePage() {
               const companyLabel =
                 TICKER_COMPANY_LABELS[(call.ticker ?? "").trim().toUpperCase()] ??
                 null;
-              const inner = (
+              const signalCardId = call.signal_card_id;
+              const identityBlock = (
+                <>
+                  <div className="flex min-w-0 items-baseline gap-2">
+                    <span className="shrink-0 font-mono text-sm font-semibold">
+                      {call.ticker}
+                    </span>
+                    {companyLabel ? (
+                      <span
+                        className="truncate text-xs"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {companyLabel}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                    {call.source === "house" ? "House" : call.agent_name || "Analyst"} · {call.direction}
+                    {call.created_at
+                      ? ` · ${formatChartDate(call.created_at)}`
+                      : ""}
+                  </div>
+                </>
+              );
+
+              return (
                 <div
-                  className="al-row-interactive grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl border px-3.5 py-2.5"
+                  key={rowKey}
+                  className="al-row-interactive flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl border px-3.5 py-2.5 sm:flex-nowrap"
                   style={{ borderColor: "var(--al-outline)" }}
                 >
-                  <div className="min-w-0">
-                    <div className="flex min-w-0 items-baseline gap-2">
-                      <span className="shrink-0 font-mono text-sm font-semibold">
-                        {call.ticker}
-                      </span>
-                      {companyLabel ? (
-                        <span
-                          className="truncate text-xs"
-                          style={{ color: "var(--al-on-surface-muted)" }}
-                        >
-                          {companyLabel}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                      {call.source === "house" ? "House" : call.agent_name || "Analyst"} · {call.direction}
-                      {call.created_at
-                        ? ` · ${formatChartDate(call.created_at)}`
-                        : ""}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  {signalCardId != null ? (
+                    <Link
+                      href={`/signals/${signalCardId}`}
+                      className="min-w-0 flex-1 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    >
+                      {identityBlock}
+                    </Link>
+                  ) : (
+                    <div className="min-w-0 flex-1">{identityBlock}</div>
+                  )}
+
+                  <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                     {call.change_pct != null ? (
                       <span className="text-xs tabular-nums">{points(call.change_pct, 1)}</span>
                     ) : null}
                     <Pill variant={result.variant}>{result.label}</Pill>
+                    {signalCardId != null ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInspectedCall({
+                            cardId: signalCardId,
+                            outcomeContext: buildCallOutcomeContext(call),
+                          })
+                        }
+                        aria-label={`Inspect ${call.ticker} call`}
+                        title={`Quick inspect ${call.ticker} thesis & citations`}
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                        style={{
+                          borderColor: "var(--al-outline)",
+                          backgroundColor: "var(--al-surface-elevated)",
+                          color: "var(--al-on-surface)",
+                        }}
+                      >
+                        <Eye className="size-3 shrink-0" aria-hidden="true" />
+                        <span>Inspect</span>
+                      </button>
+                    ) : null}
                   </div>
                 </div>
-              );
-              return call.signal_card_id ? (
-                <Link key={rowKey} href={`/signals/${call.signal_card_id}`} className="block min-w-0">
-                  {inner}
-                </Link>
-              ) : (
-                <div key={rowKey} className="min-w-0">{inner}</div>
               );
             })
           )}
         </div>
       </section>
+
+      <SignalQuickInspectDrawer
+        cardId={inspectedCall?.cardId ?? null}
+        outcomeContext={inspectedCall?.outcomeContext ?? null}
+        onClose={() => setInspectedCall(null)}
+      />
     </div>
   );
 }
