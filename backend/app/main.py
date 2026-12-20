@@ -16,14 +16,17 @@ Run locally:
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+import os
+from contextlib import asynccontextmanager, suppress
 from typing import AsyncIterator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
+from app.api.routes.markets import warm_market_caches_async
 from app.core.config import settings
 from app.db.engine import dispose_engine, init_engine
 from app.db.repositories import agents as agent_repo
@@ -91,9 +94,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # into verified outcomes.
     start_scheduler(app)
 
+    # Non-blocking cache pre-warm so the first visit to `/` hits warm macro
+    # regime & flagship catalyst caches without delaying server startup.
+    warmup_task: asyncio.Task[dict[str, int]] | None = None
+    if (
+        not os.environ.get("PYTEST_CURRENT_TEST")
+        and os.environ.get("SKIP_MARKET_WARMUP", "").strip().lower()
+        not in ("1", "true", "yes")
+    ):
+        logger.info("Scheduling non-blocking market cache warmup.")
+        warmup_task = asyncio.create_task(warm_market_caches_async())
+
     yield
 
     # ── shutdown ─────────────────────────────────────────────────
+    if warmup_task and not warmup_task.done():
+        warmup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await warmup_task
     stop_scheduler(app)
     logger.info("Disposing database engine.")
     await dispose_engine()

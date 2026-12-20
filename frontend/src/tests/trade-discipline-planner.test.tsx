@@ -34,6 +34,7 @@ import {
   clearPlannerCatalystCache,
   clearPlannerRegimeCache,
   computeTradePlan,
+  evaluatePreTradeFlightCheck,
   getHkexBoardLotSize,
   resolveUpcomingDividendDate,
   TradeDisciplinePlanner,
@@ -914,6 +915,249 @@ describe("TradeDisciplinePlanner", () => {
     expect(
       screen.queryByTestId("planner-regime-defensive-btn"),
     ).not.toBeInTheDocument();
+  });
+
+  it("evaluates Pre-Trade Flight Check via evaluatePreTradeFlightCheck across 4/4 Clear, Tight R:R, Earnings in 4d, Risk-Off VIX, and Below 1 HKEX lot", () => {
+    // 1. Calm 4/4 Clear setup
+    const clearResult = evaluatePreTradeFlightCheck({
+      hasValidStop: true,
+      stopDistancePct: 1.9,
+      rr: 2.8,
+      daysToEarnings: 42,
+      regime: "risk_on",
+      vixLevel: 16.4,
+    });
+    expect(clearResult).toEqual({
+      checks: [
+        { id: "stop", status: "pass", label: "Stop set (-1.9%)" },
+        { id: "rr", status: "pass", label: "R:R 2.8:1" },
+        { id: "earnings", status: "pass", label: "Earnings >14d" },
+        { id: "regime", status: "pass", label: "Risk-On" },
+      ],
+      passedCount: 4,
+      totalCount: 4,
+      cautionCount: 0,
+      verdict: "clear",
+    });
+
+    // 2. Tight R:R (< 1.5x) caution + Neutral regime pass
+    const tightRr = evaluatePreTradeFlightCheck({
+      hasValidStop: true,
+      stopDistancePct: 4.0,
+      rr: 1.2,
+      daysToEarnings: null,
+      regime: "neutral",
+      vixLevel: 18.2,
+    });
+    expect(tightRr.verdict).toBe("caution");
+    expect(tightRr.passedCount).toBe(2);
+    expect(tightRr.totalCount).toBe(3);
+    expect(tightRr.cautionCount).toBe(1);
+    expect(tightRr.checks).toEqual([
+      { id: "stop", status: "pass", label: "Stop set (-4.0%)" },
+      { id: "rr", status: "caution", label: "Tight R:R 1.2:1" },
+      { id: "regime", status: "pass", label: "Neutral" },
+    ]);
+
+    // 3. Imminent Earnings (4d) + Risk-Off VIX caution
+    const eventAndMacroCaution = evaluatePreTradeFlightCheck({
+      hasValidStop: true,
+      stopDistancePct: 3.5,
+      rr: 2.1,
+      daysToEarnings: 4,
+      regime: "risk_off",
+      vixLevel: 28.6,
+    });
+    expect(eventAndMacroCaution.verdict).toBe("caution");
+    expect(eventAndMacroCaution.passedCount).toBe(2);
+    expect(eventAndMacroCaution.totalCount).toBe(4);
+    expect(eventAndMacroCaution.cautionCount).toBe(2);
+    expect(eventAndMacroCaution.checks).toEqual([
+      { id: "stop", status: "pass", label: "Stop set (-3.5%)" },
+      { id: "rr", status: "pass", label: "R:R 2.1:1" },
+      { id: "earnings", status: "caution", label: "Earnings in 4d" },
+      { id: "regime", status: "caution", label: "Risk-Off · VIX 28.6" },
+    ]);
+
+    // 4. HKEX Below 1 lot floor prevents Clear verdict even when other checks pass
+    const belowOneLot = evaluatePreTradeFlightCheck({
+      hasValidStop: true,
+      stopDistancePct: 4.8,
+      rr: 2.0,
+      daysToEarnings: 60,
+      regime: "risk_on",
+      vixLevel: 17.0,
+      isBelowOneLot: true,
+    });
+    expect(belowOneLot.verdict).toBe("caution");
+    expect(belowOneLot.passedCount).toBe(4);
+    expect(belowOneLot.totalCount).toBe(5);
+    expect(belowOneLot.cautionCount).toBe(1);
+    expect(belowOneLot.checks[4]).toEqual({
+      id: "lot",
+      status: "caution",
+      label: "Below 1 HKEX lot",
+    });
+
+    // 5. Missing stop & pending target
+    const missingStop = evaluatePreTradeFlightCheck({
+      hasValidStop: false,
+      stopDistancePct: null,
+      rr: null,
+      daysToEarnings: null,
+      regime: null,
+      vixLevel: null,
+    });
+    expect(missingStop.verdict).toBe("caution");
+    expect(missingStop.passedCount).toBe(0);
+    expect(missingStop.totalCount).toBe(2);
+    expect(missingStop.cautionCount).toBe(1);
+    expect(missingStop.checks).toEqual([
+      { id: "stop", status: "caution", label: "Set hard stop" },
+      { id: "rr", status: "neutral", label: "Target pending" },
+    ]);
+  });
+
+  it("renders planner-flight-check strip as 4/4 Clear on calm Risk-On + >14d earnings and flips to Caution on <=14d earnings, Risk-Off, or HKEX below-1-lot", async () => {
+    const api = await import("@/lib/api");
+
+    // 1. Calm 4/4 Clear: Stop (-5.0%), R:R 2.0:1, Earnings >14d (66d), Risk-On
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2027-02-24",
+          days_to_earnings: 66,
+          is_earnings_estimate: true,
+          eps_estimate_avg: 2.87,
+          eps_estimate_low: 2.75,
+          eps_estimate_high: 3.0,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "clear",
+        },
+      ],
+    });
+    vi.mocked(api.fetchMarketRegime).mockResolvedValue({
+      as_of: "2026-12-20T12:00:00Z",
+      regime: "risk_on",
+      regime_label: "Risk-On",
+      regime_note: "Calm tape.",
+      vix_level: 16.5,
+      indices: [],
+    });
+
+    const clearView = renderPlanner();
+    const flightStrip = screen.getByTestId("planner-flight-check");
+    const verdict = screen.getByTestId("planner-flight-check-verdict");
+
+    await waitFor(() => {
+      expect(verdict).toHaveTextContent("Flight Check: 4/4 Clear");
+    });
+    expect(flightStrip).toHaveAttribute("data-verdict", "clear");
+    expect(verdict).toHaveAttribute("data-verdict", "clear");
+    expect(within(flightStrip).getByTestId("planner-flight-check-stop")).toHaveTextContent(
+      "✓ Stop set (-5.0%)",
+    );
+    expect(within(flightStrip).getByTestId("planner-flight-check-rr")).toHaveTextContent(
+      "✓ R:R 2.0:1",
+    );
+    expect(within(flightStrip).getByTestId("planner-flight-check-earnings")).toHaveTextContent(
+      "✓ Earnings >14d",
+    );
+    expect(within(flightStrip).getByTestId("planner-flight-check-regime")).toHaveTextContent(
+      "✓ Risk-On",
+    );
+    clearView.unmount();
+
+    // 2. Caution: Earnings in 4d + Risk-Off VIX 27.4
+    clearPlannerCatalystCache();
+    clearPlannerRegimeCache();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2026-12-24",
+          days_to_earnings: 4,
+          is_earnings_estimate: true,
+          eps_estimate_avg: 2.87,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+      ],
+    });
+    vi.mocked(api.fetchMarketRegime).mockResolvedValue({
+      as_of: "2026-12-20T12:05:00Z",
+      regime: "risk_off",
+      regime_label: "Risk-Off",
+      regime_note: "Elevated VIX.",
+      vix_level: 27.4,
+      indices: [],
+    });
+
+    const cautionView = renderPlanner();
+    const cautionStrip = screen.getByTestId("planner-flight-check");
+    const cautionVerdict = screen.getByTestId("planner-flight-check-verdict");
+
+    await waitFor(() => {
+      expect(cautionVerdict).toHaveTextContent("Flight Check: 2/4 · 2 Caution");
+    });
+    expect(cautionStrip).toHaveAttribute("data-verdict", "caution");
+    expect(
+      within(cautionStrip).getByTestId("planner-flight-check-earnings"),
+    ).toHaveTextContent("Earnings in 4d");
+    expect(
+      within(cautionStrip).getByTestId("planner-flight-check-regime"),
+    ).toHaveTextContent("Risk-Off · VIX 27.4");
+    cautionView.unmount();
+
+    // 3. HKEX Below 1 lot (0700.HK on HK$100k): never shows Clear while sizing 0 lots
+    clearPlannerCatalystCache();
+    clearPlannerRegimeCache();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T00:00:00Z",
+      items: [],
+    });
+    vi.mocked(api.fetchMarketRegime).mockResolvedValue({
+      as_of: "2026-12-20T12:00:00Z",
+      regime: "risk_on",
+      regime_label: "Risk-On",
+      regime_note: "Calm tape.",
+      vix_level: 16.5,
+      indices: [],
+    });
+
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 25_000, accountHkd: 100_000, riskPct: 1 }),
+    );
+    renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+    });
+
+    const hkVerdict = screen.getByTestId("planner-flight-check-verdict");
+    await waitFor(() => {
+      expect(hkVerdict).toHaveTextContent("Flight Check: 3/4 · 1 Caution");
+    });
+    expect(hkVerdict).toHaveAttribute("data-verdict", "caution");
+    expect(screen.getByTestId("planner-flight-check-lot")).toHaveTextContent(
+      "Below 1 HKEX lot",
+    );
   });
 });
 

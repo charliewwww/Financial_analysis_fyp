@@ -21,7 +21,7 @@ import {
 
 import { Pill } from "@/components/primitives";
 import * as api from "@/lib/api";
-import type { MarketCatalystItem } from "@/lib/api";
+import type { MarketCatalystItem, MarketRegimeLabel } from "@/lib/api";
 import {
   armTickerPlanAlerts,
   removeTickerAlerts,
@@ -38,6 +38,32 @@ export type TradeConsensusSignal = "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED";
 export type TradeEntryAnchor = "spot" | "sma20" | "sma50";
 export type TradeRiskPct = 0.25 | 0.5 | 1 | 2;
 export type GuardrailStatus = "pass" | "caution" | "flag";
+export type FlightCheckStatus = "pass" | "caution" | "neutral";
+export type FlightCheckId = "stop" | "rr" | "earnings" | "regime" | "lot";
+
+export interface FlightCheckItem {
+  id: FlightCheckId;
+  status: FlightCheckStatus;
+  label: string;
+}
+
+export interface PreTradeFlightCheckInput {
+  hasValidStop: boolean;
+  stopDistancePct: number | null;
+  rr: number | null;
+  daysToEarnings: number | null;
+  regime: MarketRegimeLabel | null;
+  vixLevel: number | null;
+  isBelowOneLot?: boolean;
+}
+
+export interface PreTradeFlightCheckResult {
+  checks: FlightCheckItem[];
+  passedCount: number;
+  totalCount: number;
+  cautionCount: number;
+  verdict: "clear" | "caution";
+}
 
 export interface TradeDisciplinePlannerProps {
   ticker: string;
@@ -576,6 +602,141 @@ function statusBadgeLabel(status: GuardrailStatus): string {
   if (status === "pass") return "Pass";
   if (status === "caution") return "Caution";
   return "Flag";
+}
+
+function flightCheckChipStyle(status: FlightCheckStatus): React.CSSProperties {
+  if (status === "pass") {
+    return {
+      backgroundColor: "var(--al-green-bg)",
+      color: "var(--al-green-fg)",
+      borderColor: "color-mix(in srgb, var(--al-bullish) 26%, transparent)",
+    };
+  }
+  if (status === "caution") {
+    return {
+      backgroundColor: "var(--al-amber-bg)",
+      color: "var(--al-amber-fg)",
+      borderColor: "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
+    };
+  }
+  return {
+    backgroundColor: "var(--al-gray-bg)",
+    color: "var(--al-gray-fg)",
+    borderColor: "var(--al-outline)",
+  };
+}
+
+export function evaluatePreTradeFlightCheck(
+  input: PreTradeFlightCheckInput,
+): PreTradeFlightCheckResult {
+  const checks: FlightCheckItem[] = [];
+
+  // 1. Hard Stop
+  if (input.hasValidStop) {
+    const hasFiniteStopPct =
+      typeof input.stopDistancePct === "number" &&
+      Number.isFinite(input.stopDistancePct);
+    checks.push({
+      id: "stop",
+      status: "pass",
+      label: hasFiniteStopPct
+        ? `Stop set (-${Math.abs(input.stopDistancePct as number).toFixed(1)}%)`
+        : "Stop set",
+    });
+  } else {
+    checks.push({
+      id: "stop",
+      status: "caution",
+      label: "Set hard stop",
+    });
+  }
+
+  // 2. R:R Edge
+  const hasFiniteRr = typeof input.rr === "number" && Number.isFinite(input.rr);
+  if (!hasFiniteRr) {
+    checks.push({
+      id: "rr",
+      status: "neutral",
+      label: "Target pending",
+    });
+  } else if ((input.rr as number) >= 1.5) {
+    checks.push({
+      id: "rr",
+      status: "pass",
+      label: `R:R ${(input.rr as number).toFixed(1)}:1`,
+    });
+  } else {
+    checks.push({
+      id: "rr",
+      status: "caution",
+      label: `Tight R:R ${(input.rr as number).toFixed(1)}:1`,
+    });
+  }
+
+  // 3. Event Risk (included when upcoming daysToEarnings != null)
+  if (
+    typeof input.daysToEarnings === "number" &&
+    Number.isFinite(input.daysToEarnings) &&
+    input.daysToEarnings >= 0
+  ) {
+    if (input.daysToEarnings > 14) {
+      checks.push({
+        id: "earnings",
+        status: "pass",
+        label: "Earnings >14d",
+      });
+    } else {
+      checks.push({
+        id: "earnings",
+        status: "caution",
+        label: `Earnings in ${Math.round(input.daysToEarnings)}d`,
+      });
+    }
+  }
+
+  // 4. Macro Tape (included when regime != null)
+  if (input.regime != null) {
+    if (input.regime === "risk_on" || input.regime === "neutral") {
+      checks.push({
+        id: "regime",
+        status: "pass",
+        label: PLANNER_REGIME_FALLBACK_LABELS[input.regime],
+      });
+    } else {
+      const regimeTitle = PLANNER_REGIME_FALLBACK_LABELS[input.regime];
+      const hasFiniteVix =
+        typeof input.vixLevel === "number" && Number.isFinite(input.vixLevel);
+      checks.push({
+        id: "regime",
+        status: "caution",
+        label: hasFiniteVix
+          ? `${regimeTitle} · VIX ${(input.vixLevel as number).toFixed(1)}`
+          : regimeTitle,
+      });
+    }
+  }
+
+  // 5. HKEX 1-lot floor guard
+  if (input.isBelowOneLot) {
+    checks.push({
+      id: "lot",
+      status: "caution",
+      label: "Below 1 HKEX lot",
+    });
+  }
+
+  const passedCount = checks.filter((c) => c.status === "pass").length;
+  const cautionCount = checks.filter((c) => c.status === "caution").length;
+  const totalCount = checks.length;
+  const verdict: "clear" | "caution" = cautionCount === 0 ? "clear" : "caution";
+
+  return {
+    checks,
+    passedCount,
+    totalCount,
+    cautionCount,
+    verdict,
+  };
 }
 
 export function computeTradePlan(input: {
@@ -1323,7 +1484,32 @@ export function TradeDisciplinePlanner({
     activeAnchor,
   ]);
 
-  if (!plan) return null;
+  const upcomingDaysToEarnings =
+    catalyst != null &&
+    typeof catalyst.days_to_earnings === "number" &&
+    Number.isFinite(catalyst.days_to_earnings) &&
+    catalyst.days_to_earnings >= 0
+      ? catalyst.days_to_earnings
+      : null;
+
+  const flightCheck = useMemo(() => {
+    if (!plan) return null;
+    const hasValidStop = !plan.isEntryInvalid && plan.stopPct > 0;
+    return evaluatePreTradeFlightCheck({
+      hasValidStop,
+      stopDistancePct: hasValidStop ? plan.stopPct : null,
+      rr:
+        !plan.isEntryInvalid && Number.isFinite(plan.rrBase)
+          ? plan.rrBase
+          : null,
+      daysToEarnings: upcomingDaysToEarnings,
+      regime: regimeData?.regime ?? null,
+      vixLevel: regimeVix,
+      isBelowOneLot: plan.isBelowOneLot,
+    });
+  }, [plan, upcomingDaysToEarnings, regimeData?.regime, regimeVix]);
+
+  if (!plan || !flightCheck) return null;
 
   const hasSma20 = isPositiveFinite(sma20);
   const hasSma50 = isPositiveFinite(sma50);
@@ -2212,6 +2398,73 @@ export function TradeDisciplinePlanner({
                   </tr>
                 </tbody>
               </table>
+            </div>
+          </div>
+
+          {/* 4-Point Pre-Trade Flight Check Strip */}
+          <div
+            data-testid="planner-flight-check"
+            data-verdict={flightCheck.verdict}
+            aria-label="Pre-Trade Flight Check"
+            className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2"
+            style={
+              flightCheck.verdict === "clear"
+                ? {
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 24%, var(--al-outline))",
+                    backgroundColor:
+                      "color-mix(in srgb, var(--al-green-bg) 42%, var(--al-surface-elevated))",
+                  }
+                : {
+                    borderColor:
+                      "color-mix(in srgb, var(--al-amber-bold) 28%, var(--al-outline))",
+                    backgroundColor:
+                      "color-mix(in srgb, var(--al-amber-bg) 45%, var(--al-surface-elevated))",
+                  }
+            }
+          >
+            <span
+              data-testid="planner-flight-check-verdict"
+              data-verdict={flightCheck.verdict}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums"
+              style={
+                flightCheck.verdict === "clear"
+                  ? statusPillStyle("pass")
+                  : statusPillStyle("caution")
+              }
+            >
+              {flightCheck.verdict === "clear" ? (
+                <CheckCircle2 className="size-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate">
+                {flightCheck.verdict === "clear"
+                  ? `Flight Check: ${flightCheck.passedCount}/${flightCheck.totalCount} Clear`
+                  : `Flight Check: ${flightCheck.passedCount}/${flightCheck.totalCount} · ${flightCheck.cautionCount} Caution`}
+              </span>
+            </span>
+
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+              {flightCheck.checks.map((check) => {
+                const prefix =
+                  check.status === "pass"
+                    ? "✓"
+                    : check.status === "caution"
+                      ? "!"
+                      : "·";
+                return (
+                  <span
+                    key={check.id}
+                    data-testid={`planner-flight-check-${check.id}`}
+                    data-status={check.status}
+                    className="inline-flex max-w-full items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-4 tabular-nums"
+                    style={flightCheckChipStyle(check.status)}
+                  >
+                    <span className="truncate">{`${prefix} ${check.label}`}</span>
+                  </span>
+                );
+              })}
             </div>
           </div>
 

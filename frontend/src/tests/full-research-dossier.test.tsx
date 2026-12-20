@@ -927,4 +927,36 @@ describe("FullResearchDossierPanel", () => {
     expect(memo).not.toContain("..");
     expect(memo).not.toContain("….");
   });
+
+  it("renders 1-click Trade Plan → bridge link in the Dossier header toolbar with print:hidden and smooth-scrolls to #trade-discipline-planner", async () => {
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(makeSampleDossier());
+
+    const scrollSpy = vi.fn();
+    const tradePlanAnchor = document.createElement("section");
+    tradePlanAnchor.id = "trade-discipline-planner";
+    tradePlanAnchor.scrollIntoView = scrollSpy;
+    document.body.appendChild(tradePlanAnchor);
+
+    try {
+      renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+
+      expect(
+        await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      const tradePlanBtn = screen.getByTestId("dossier-open-trade-plan-btn");
+      expect(tradePlanBtn).toHaveAttribute("href", "#trade-discipline-planner");
+      expect(tradePlanBtn).toHaveTextContent("Trade Plan →");
+      expect(tradePlanBtn.className).toContain("al-chip-btn");
+      expect(tradePlanBtn.className).toContain("print:hidden");
+
+      fireEvent.click(tradePlanBtn);
+      expect(scrollSpy).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "start",
+      });
+    } finally {
+      document.body.removeChild(tradePlanAnchor);
+    }
+  });
 });

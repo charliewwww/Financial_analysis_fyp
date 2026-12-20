@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
+import threading
+import time
 import types
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
@@ -12,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from app.api.routes import markets as markets_routes
 from app.api.routes.markets import (
+    FLAGSHIP_WARMUP_TICKERS,
     _build_index_row,
     _classify_market_regime,
     _load_yfinance_calendar,
@@ -19,6 +23,7 @@ from app.api.routes.markets import (
     _normalize_calendar_payload,
     clear_catalyst_cache,
     clear_regime_cache,
+    warm_market_caches_async,
 )
 
 EXPECTED_REGIME_KEYS = {
@@ -922,3 +927,245 @@ class TestMarketsRegimeEndpoint:
         r2 = client.get("/api/v1/markets/regime")
         assert r2.status_code == 200
         assert len(calls) == 8
+
+
+# ══════════════════════════════════════════════════════════════════
+# Startup cache pre-warm tests: warm_market_caches_async & lifespan
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestWarmMarketCachesAsync:
+    def test_populates_both_caches_concurrently_for_zero_upstream_http_hits(
+        self, client, monkeypatch
+    ):
+        assert FLAGSHIP_WARMUP_TICKERS == (
+            "NVDA",
+            "MSFT",
+            "LLY",
+            "0700.HK",
+            "9988.HK",
+            "1299.HK",
+        )
+
+        today = datetime.now(timezone.utc).date()
+        index_fixtures = {
+            "^GSPC": [7066.0, 7100.0, 7140.0, 7175.0, 7196.26, 7301.33],
+            "^NDX": [26313.72, 26500.0, 26900.0, 27100.0, 27407.42, 27826.76],
+            "^HSI": [22226.68, 22100.0, 22050.0, 21950.0, 21873.21, 22006.64],
+            "^VIX": [23.25, 22.10, 21.40, 20.90, 20.38, 17.39],
+        }
+        calendar_fixtures = {
+            sym: {
+                "Earnings Date": [today + timedelta(days=15)],
+                "Is Earnings Date Estimate": True,
+                "Earnings Average": 2.5,
+            }
+            for sym in FLAGSHIP_WARMUP_TICKERS
+        }
+
+        regime_calls: list[str] = []
+        catalyst_calls: list[str] = []
+        regime_started = threading.Event()
+        catalyst_started = threading.Event()
+        saw_concurrent_catalyst = False
+        saw_concurrent_regime = False
+
+        def _fake_index_loader(sym: str) -> list[float]:
+            nonlocal saw_concurrent_catalyst
+            regime_calls.append(sym)
+            regime_started.set()
+            if catalyst_started.wait(timeout=1.0):
+                saw_concurrent_catalyst = True
+            return index_fixtures[sym]
+
+        def _fake_calendar_loader(sym: str):
+            nonlocal saw_concurrent_regime
+            catalyst_calls.append(sym)
+            catalyst_started.set()
+            if regime_started.wait(timeout=1.0):
+                saw_concurrent_regime = True
+            return calendar_fixtures.get(sym)
+
+        monkeypatch.setattr(
+            markets_routes, "_load_yfinance_index_history", _fake_index_loader
+        )
+        monkeypatch.setattr(
+            markets_routes, "_load_yfinance_calendar", _fake_calendar_loader
+        )
+
+        summary = asyncio.run(warm_market_caches_async())
+
+        assert summary == {
+            "regime_indices": 4,
+            "catalysts": len(FLAGSHIP_WARMUP_TICKERS),
+        }
+        assert saw_concurrent_catalyst is True
+        assert saw_concurrent_regime is True
+        assert markets_routes._regime_cache is not None
+        assert set(markets_routes._catalyst_cache.keys()) == set(
+            FLAGSHIP_WARMUP_TICKERS
+        )
+        assert len(regime_calls) == 4
+        assert len(catalyst_calls) == len(FLAGSHIP_WARMUP_TICKERS)
+
+        # Subsequent HTTP requests must hit the warm caches with 0 extra upstream calls
+        r_regime = client.get("/api/v1/markets/regime")
+        assert r_regime.status_code == 200
+        assert r_regime.json()["regime"] == "risk_on"
+        assert len(regime_calls) == 4
+
+        r_catalysts = client.get("/api/v1/markets/catalysts?tickers=NVDA,0700.HK")
+        assert r_catalysts.status_code == 200
+        assert [row["ticker"] for row in r_catalysts.json()["items"]] == [
+            "NVDA",
+            "0700.HK",
+        ]
+        assert len(catalyst_calls) == len(FLAGSHIP_WARMUP_TICKERS)
+
+    def test_degrades_gracefully_when_loaders_or_handlers_raise(self, monkeypatch):
+        def _broken_index(_sym: str) -> list[float]:
+            raise RuntimeError("Yahoo index unavailable")
+
+        def _broken_calendar(_sym: str):
+            raise RuntimeError("Yahoo calendar unavailable")
+
+        monkeypatch.setattr(
+            markets_routes, "_load_yfinance_index_history", _broken_index
+        )
+        monkeypatch.setattr(
+            markets_routes, "_load_yfinance_calendar", _broken_calendar
+        )
+
+        summary = asyncio.run(warm_market_caches_async())
+        assert summary["regime_indices"] == 0
+        assert summary["catalysts"] == len(FLAGSHIP_WARMUP_TICKERS)
+        assert markets_routes._regime_cache is None
+        assert markets_routes._catalyst_cache == {}
+
+        # Also verify direct coroutine exceptions are swallowed via gather(return_exceptions=True)
+        async def _boom_regime():
+            raise RuntimeError("regime handler boom")
+
+        async def _boom_catalysts(tickers: str = ""):
+            raise RuntimeError("catalysts handler boom")
+
+        monkeypatch.setattr(markets_routes, "get_market_regime", _boom_regime)
+        monkeypatch.setattr(markets_routes, "get_market_catalysts", _boom_catalysts)
+
+        summary2 = asyncio.run(warm_market_caches_async())
+        assert summary2 == {"regime_indices": 0, "catalysts": 0}
+
+    def test_degrades_gracefully_on_partial_handler_failure(self, monkeypatch):
+        today = datetime.now(timezone.utc).date()
+
+        async def _boom_regime():
+            raise RuntimeError("regime handler boom")
+
+        monkeypatch.setattr(markets_routes, "get_market_regime", _boom_regime)
+        monkeypatch.setattr(
+            markets_routes,
+            "_load_yfinance_calendar",
+            lambda _sym: {"Earnings Date": [today + timedelta(days=12)]},
+        )
+
+        summary = asyncio.run(
+            warm_market_caches_async(tickers=("NVDA", "0700.HK"))
+        )
+        assert summary == {"regime_indices": 0, "catalysts": 2}
+        assert markets_routes._regime_cache is None
+        assert set(markets_routes._catalyst_cache.keys()) == {"NVDA", "0700.HK"}
+
+    async def test_degrades_gracefully_on_timeout(self, monkeypatch):
+        release = threading.Event()
+
+        def _slow_index(_sym: str) -> list[float]:
+            release.wait(timeout=2.0)
+            return [100.0, 101.0]
+
+        def _slow_calendar(_sym: str):
+            release.wait(timeout=2.0)
+            return {"Earnings Date": [date(2027, 1, 15)]}
+
+        monkeypatch.setattr(
+            markets_routes, "_load_yfinance_index_history", _slow_index
+        )
+        monkeypatch.setattr(
+            markets_routes, "_load_yfinance_calendar", _slow_calendar
+        )
+
+        started = time.perf_counter()
+        try:
+            summary = await warm_market_caches_async(timeout_seconds=0.01)
+            elapsed = time.perf_counter() - started
+        finally:
+            release.set()
+
+        assert summary == {"regime_indices": 0, "catalysts": 0}
+        assert elapsed < 0.5
+        assert markets_routes._regime_cache is None
+        assert markets_routes._catalyst_cache == {}
+
+    async def test_lifespan_gating_and_shutdown_cancellation(self, monkeypatch):
+        from contextlib import ExitStack
+
+        import app.main as app_main
+
+        def _lifespan_stack() -> ExitStack:
+            stack = ExitStack()
+            stack.enter_context(patch("app.main.init_engine", return_value=None))
+            stack.enter_context(
+                patch("app.main.create_all_tables", new_callable=AsyncMock)
+            )
+            stack.enter_context(
+                patch(
+                    "app.main.agent_repo.ensure_builtin_agents_for_engine",
+                    new_callable=AsyncMock,
+                )
+            )
+            stack.enter_context(
+                patch("app.main._reconcile_orphaned_runs", new_callable=AsyncMock)
+            )
+            stack.enter_context(
+                patch("app.main.dispose_engine", new_callable=AsyncMock)
+            )
+            stack.enter_context(patch("app.main.start_scheduler"))
+            stack.enter_context(patch("app.main.stop_scheduler"))
+            return stack
+
+        # 1. Under pytest (PYTEST_CURRENT_TEST set), warmup is skipped
+        mock_warmup = AsyncMock(return_value={"regime_indices": 4, "catalysts": 6})
+        monkeypatch.setattr(app_main, "warm_market_caches_async", mock_warmup)
+        with _lifespan_stack():
+            async with app_main.lifespan(app_main.app):
+                await asyncio.sleep(0)
+        assert mock_warmup.await_count == 0
+
+        # 2. Outside pytest but with SKIP_MARKET_WARMUP=true, warmup is skipped
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv("SKIP_MARKET_WARMUP", "true")
+        with _lifespan_stack():
+            async with app_main.lifespan(app_main.app):
+                await asyncio.sleep(0)
+        assert mock_warmup.await_count == 0
+
+        # 3. Normal server boot schedules non-blocking warmup and cancels on shutdown
+        monkeypatch.delenv("SKIP_MARKET_WARMUP", raising=False)
+        started = asyncio.Event()
+        cancelled = False
+
+        async def _blocking_warmup() -> dict[str, int]:
+            nonlocal cancelled
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            return {"regime_indices": 0, "catalysts": 0}
+
+        monkeypatch.setattr(app_main, "warm_market_caches_async", _blocking_warmup)
+        with _lifespan_stack():
+            async with app_main.lifespan(app_main.app):
+                await asyncio.wait_for(started.wait(), timeout=1.0)
+                assert cancelled is False
+        assert cancelled is True

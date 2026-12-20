@@ -19,6 +19,7 @@ short TTL because the underlying Yahoo Finance calls are slow.
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 import time
@@ -38,6 +39,7 @@ from data_sources.yahoo_finance import (  # type: ignore[import]
 )
 
 router = APIRouter(tags=["markets"])
+logger = logging.getLogger(__name__)
 
 # Simple in-process TTL cache for the (slow) sector snapshot aggregation.
 _SECTOR_CACHE: dict[str, tuple[float, list[dict]]] = {}
@@ -53,6 +55,14 @@ _REGIME_SYMBOLS: tuple[tuple[str, str, str], ...] = (
     ("^NDX", "Nasdaq 100", "us"),
     ("^HSI", "Hang Seng", "hk"),
     ("^VIX", "VIX", "vol"),
+)
+FLAGSHIP_WARMUP_TICKERS: tuple[str, ...] = (
+    "NVDA",
+    "MSFT",
+    "LLY",
+    "0700.HK",
+    "9988.HK",
+    "1299.HK",
 )
 
 _CATALYST_TICKER_RE = re.compile(r"^[A-Z0-9.\-^]{1,16}$")
@@ -794,3 +804,68 @@ async def get_market_regime() -> dict:
         _regime_cache = (time.time(), _clone_regime_payload(payload))
 
     return payload
+
+
+async def warm_market_caches_async(
+    tickers: tuple[str, ...] = FLAGSHIP_WARMUP_TICKERS,
+    timeout_seconds: float = 20.0,
+) -> dict[str, int]:
+    """Pre-warm regime and flagship catalyst caches concurrently without raising.
+
+    Scheduled as a non-blocking background task on FastAPI startup so the first
+    visit to `/` serves macro regime and flagship catalysts from warm cache.
+    """
+    started = time.perf_counter()
+    tickers_csv = ",".join(tickers)
+    try:
+        regime_res, catalysts_res = await asyncio.wait_for(
+            asyncio.gather(
+                get_market_regime(),
+                get_market_catalysts(tickers=tickers_csv),
+                return_exceptions=True,
+            ),
+            timeout=timeout_seconds,
+        )
+    except (asyncio.TimeoutError, TimeoutError):
+        logger.warning(
+            "Market cache warmup timed out after %.2fs; first requests will fetch lazily.",
+            timeout_seconds,
+        )
+        return {"regime_indices": 0, "catalysts": 0}
+    except asyncio.CancelledError:
+        logger.debug("Market cache warmup cancelled.")
+        raise
+    except Exception as exc:
+        logger.warning("Market cache warmup failed unexpectedly: %s", exc)
+        return {"regime_indices": 0, "catalysts": 0}
+
+    valid_index_count = 0
+    if isinstance(regime_res, BaseException):
+        logger.warning("Market regime warmup failed: %s", regime_res)
+    elif isinstance(regime_res, dict):
+        indices = regime_res.get("indices") or []
+        valid_index_count = sum(
+            1
+            for row in indices
+            if isinstance(row, dict) and row.get("last") is not None
+        )
+
+    catalyst_items: list[Any] = []
+    if isinstance(catalysts_res, BaseException):
+        logger.warning("Market catalysts warmup failed: %s", catalysts_res)
+    elif isinstance(catalysts_res, dict):
+        raw_items = catalysts_res.get("items")
+        if isinstance(raw_items, list):
+            catalyst_items = raw_items
+
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    logger.debug(
+        "Market cache warmup complete in %.0fms (regime_indices=%d, catalysts=%d).",
+        elapsed_ms,
+        valid_index_count,
+        len(catalyst_items),
+    )
+    return {
+        "regime_indices": valid_index_count,
+        "catalysts": len(catalyst_items),
+    }

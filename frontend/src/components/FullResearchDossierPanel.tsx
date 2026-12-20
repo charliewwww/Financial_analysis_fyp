@@ -2012,6 +2012,18 @@ export function FullResearchDossierPanel({
     }
   }, []);
 
+  const handleOpenTradePlanLink = useCallback(
+    (event: React.MouseEvent<HTMLAnchorElement>) => {
+      if (typeof document === "undefined") return;
+      const target = document.getElementById("trade-discipline-planner");
+      if (target && typeof target.scrollIntoView === "function") {
+        event.preventDefault();
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    },
+    [],
+  );
+
   const handleCopyMarkdown = useCallback(async () => {
     if (!dossier?.full_markdown) return;
     const ok = await copyTextToClipboard(dossier.full_markdown);
@@ -2324,6 +2336,22 @@ export function FullResearchDossierPanel({
               </>
             )}
           </button>
+          <a
+            href="#trade-discipline-planner"
+            data-testid="dossier-open-trade-plan-btn"
+            onClick={handleOpenTradePlanLink}
+            className="al-chip-btn al-print-hide text-xs no-underline print:hidden"
+            style={{
+              borderColor: "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
+              color: "var(--al-on-surface)",
+            }}
+            title={`Jump to Sleep-Well Trade Plan & Position Sizer for ${dossier.ticker}`}
+          >
+            <span>
+              Trade Plan{" "}
+              <span style={{ color: "var(--al-gold)" }}>→</span>
+            </span>
+          </a>
         </div>
       </div>
 
