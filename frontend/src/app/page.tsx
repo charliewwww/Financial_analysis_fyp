@@ -739,7 +739,7 @@ export default function HomePage() {
             <span className="rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 px-3 py-1">
               1. Instant 4-Desk Signal
             </span>
-            <span aria-hidden className="text-[var(--al-on-surface-muted)]/70">
+            <span aria-hidden className="hidden text-[var(--al-on-surface-muted)]/70 sm:inline">
               →
             </span>
             <span className="rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 px-3 py-1">

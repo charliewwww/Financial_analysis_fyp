@@ -513,3 +513,74 @@ async def test_dossier_hkex_currency_user_isolation_and_deepseek_block(
             assert bob_resp.json() == {"exists": False, "dossier": None}
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_dossier_outcome_receipt_prefers_house_verdict_and_no_double_periods(
+    db: AsyncConnection,
+) -> None:
+    """
+    Regression test for P1 Outcome Proof Receipt alignment & prose punctuation:
+      - When a newer bearish Risk Analyst prediction row (prediction_correct=False) exists
+        alongside a resolved bullish House Verdict (verdict_correct=True), the dossier's
+        outcome_receipt must reflect the canonical House Verdict HIT rather than the dissenting
+        specialist MISS.
+      - Synthesized executive_summary & sections must not contain stray '..' double periods.
+    """
+    from app.main import app
+    from app.db.tables import chief_verdicts
+    from sqlalchemy import update
+
+    card_ids = await _seed_nvda_stage1_board(db)
+    checked_at = datetime.now(timezone.utc)
+
+    # Insert a newer bearish Risk Analyst prediction (MISS on positive +4.30% move)
+    await db.execute(
+        insert(predictions).values(
+            signal_card_id=card_ids[-1],  # Risk Analyst (BEARISH)
+            ticker="NVDA",
+            price_at_report=196.40,
+            price_1w_later=204.85,
+            actual_change_1w=4.30,
+            checked_at=checked_at,
+            prediction_correct=False,
+            ai_direction="BEARISH",
+            horizon_days=5,
+            benchmark_ticker="SPY",
+            benchmark_return_5d=1.15,
+            excess_return_5d=3.15,
+            resolution_status="resolved",
+            user_email=TEST_USER,
+        )
+    )
+    # Mark the Chief Strategist House Verdict BUY row as resolved HIT (+4.30%)
+    await db.execute(
+        update(chief_verdicts)
+        .where(chief_verdicts.c.ticker == "NVDA")
+        .values(
+            price_1w_later=204.85,
+            actual_change_1w=4.30,
+            benchmark_ticker="SPY",
+            benchmark_return_5d=1.15,
+            excess_return_5d=3.15,
+            verdict_correct=True,
+            checked_at=checked_at,
+        )
+    )
+
+    try:
+        async with _make_app_client(db) as client:
+            resp = await client.post("/api/v1/signals/dossier/NVDA")
+            assert resp.status_code == 200
+            dossier = resp.json()
+
+            assert dossier["consensus_signal"] == "BULLISH"
+            assert dossier["outcome_receipt"] is not None
+            assert dossier["outcome_receipt"]["correct"] is True
+            assert dossier["outcome_receipt"]["actual_change_pct"] == pytest.approx(4.30)
+
+            assert ".." not in dossier["executive_summary"]
+            for sec in dossier["sections"]:
+                assert ".." not in sec["markdown"]
+    finally:
+        app.dependency_overrides.clear()

@@ -1149,7 +1149,9 @@ export default function SignalsPage() {
             status visible so old calls can be challenged later.
           </p>
         </div>
-        <Pill variant="gold">auditable cards</Pill>
+        <div className="shrink-0 self-start md:self-auto">
+          <Pill variant="gold">auditable cards</Pill>
+        </div>
       </header>
 
       {/* Live Signal Pulse Summary Strip */}

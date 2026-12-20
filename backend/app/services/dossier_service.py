@@ -813,12 +813,59 @@ async def _fetch_outcome_receipt(
     db: AsyncConnection,
     ticker: str,
     user_email: str | None,
+    *,
+    preferred_signal: str | None = None,
 ) -> DossierOutcomeReceipt | None:
-    """Read-only lookup of the latest resolved 5d outcome receipt for this ticker."""
+    """
+    Read-only lookup of the latest resolved 5d outcome receipt for this ticker.
+
+    Prioritizes the canonical Chief Strategist House Verdict (`chief_verdicts`) so
+    the receipt reflects the desk-wide consensus call rather than a single dissenting
+    specialist card. Falls back to resolved `predictions` rows, preferring one that
+    aligns with `preferred_signal` when available.
+    """
     symbol = ticker.upper()
     default_bench = "^HSI" if symbol.endswith(".HK") else "SPY"
 
-    # 1. Latest resolved prediction row joined with parent signal card timestamp
+    # 1. Canonical House Verdict row (most aligned with a ticker-wide dossier)
+    verdict_q = (
+        select(chief_verdicts)
+        .where(chief_verdicts.c.ticker == symbol)
+        .where(chief_verdicts.c.price_1w_later.isnot(None))
+        .order_by(chief_verdicts.c.checked_at.desc(), chief_verdicts.c.id.desc())
+        .limit(1)
+    )
+    if user_email:
+        verdict_q = verdict_q.where(
+            (chief_verdicts.c.user_email == user_email) | (chief_verdicts.c.user_email.is_(None))
+        )
+    v_row = (await db.execute(verdict_q)).mappings().first()
+    if v_row is not None:
+        published_ts = _iso_utc(v_row.get("price_at_verdict_at") or v_row.get("created_at"))
+        entry_px = _as_float(v_row.get("price_at_verdict"))
+        exit_px = _as_float(v_row.get("price_1w_later"))
+        actual_chg = _as_float(v_row.get("actual_change_1w"))
+        if actual_chg is None and entry_px and exit_px and entry_px > 0:
+            actual_chg = round(((exit_px - entry_px) / entry_px) * 100.0, 2)
+        bench_chg = _as_float(v_row.get("benchmark_return_5d"))
+        excess_ret = _as_float(v_row.get("excess_return_5d"))
+        if excess_ret is None and actual_chg is not None and bench_chg is not None:
+            excess_ret = round(actual_chg - bench_chg, 2)
+        raw_correct = v_row.get("verdict_correct")
+        return DossierOutcomeReceipt(
+            published_at=published_ts,
+            entry_price=entry_px,
+            exit_price=exit_px,
+            actual_change_pct=actual_chg,
+            benchmark_ticker=str(v_row.get("benchmark_ticker") or default_bench),
+            benchmark_change_pct=bench_chg,
+            excess_return_pct=excess_ret,
+            correct=bool(raw_correct) if raw_correct is not None else None,
+            horizon_days=int(v_row.get("horizon_days") or 5),
+            zero_lookahead_cutoff=published_ts,
+        )
+
+    # 2. Fallback: latest resolved specialist prediction row, preferring consensus match
     pred_q = (
         select(
             predictions.c.price_at_report,
@@ -828,9 +875,11 @@ async def _fetch_outcome_receipt(
             predictions.c.benchmark_return_5d,
             predictions.c.excess_return_5d,
             predictions.c.prediction_correct,
+            predictions.c.ai_direction,
             predictions.c.horizon_days,
             predictions.c.checked_at,
             signal_cards.c.created_at.label("card_created_at"),
+            signal_cards.c.signal.label("card_signal"),
         )
         .select_from(
             predictions.outerjoin(
@@ -841,15 +890,23 @@ async def _fetch_outcome_receipt(
         .where(predictions.c.ticker == symbol)
         .where(predictions.c.price_1w_later.isnot(None))
         .order_by(predictions.c.checked_at.desc(), predictions.c.id.desc())
-        .limit(1)
+        .limit(12)
     )
     if user_email:
         pred_q = pred_q.where(
             (predictions.c.user_email == user_email) | (predictions.c.user_email.is_(None))
         )
 
-    pred_row = (await db.execute(pred_q)).mappings().first()
-    if pred_row is not None:
+    pred_rows = (await db.execute(pred_q)).mappings().all()
+    if pred_rows:
+        target_sig = (preferred_signal or "").upper()
+        pred_row = pred_rows[0]
+        if target_sig in {"BULLISH", "BEARISH"}:
+            for candidate in pred_rows:
+                cand_sig = str(candidate.get("card_signal") or candidate.get("ai_direction") or "").upper()
+                if cand_sig == target_sig:
+                    pred_row = candidate
+                    break
         published_ts = _iso_utc(pred_row.get("card_created_at") or pred_row.get("checked_at"))
         entry_px = _as_float(pred_row.get("price_at_report"))
         exit_px = _as_float(pred_row.get("price_1w_later"))
@@ -874,43 +931,12 @@ async def _fetch_outcome_receipt(
             zero_lookahead_cutoff=published_ts,
         )
 
-    # 2. Fallback: latest resolved Chief Strategist house verdict row
-    verdict_q = (
-        select(chief_verdicts)
-        .where(chief_verdicts.c.ticker == symbol)
-        .where(chief_verdicts.c.price_1w_later.isnot(None))
-        .order_by(chief_verdicts.c.checked_at.desc(), chief_verdicts.c.id.desc())
-        .limit(1)
-    )
-    if user_email:
-        verdict_q = verdict_q.where(
-            (chief_verdicts.c.user_email == user_email) | (chief_verdicts.c.user_email.is_(None))
-        )
-    v_row = (await db.execute(verdict_q)).mappings().first()
-    if v_row is not None:
-        published_ts = _iso_utc(v_row.get("price_at_verdict_at") or v_row.get("created_at"))
-        entry_px = _as_float(v_row.get("price_at_verdict"))
-        exit_px = _as_float(v_row.get("price_1w_later"))
-        actual_chg = _as_float(v_row.get("actual_change_1w"))
-        bench_chg = _as_float(v_row.get("benchmark_return_5d"))
-        excess_ret = _as_float(v_row.get("excess_return_5d"))
-        if excess_ret is None and actual_chg is not None and bench_chg is not None:
-            excess_ret = round(actual_chg - bench_chg, 2)
-        raw_correct = v_row.get("verdict_correct")
-        return DossierOutcomeReceipt(
-            published_at=published_ts,
-            entry_price=entry_px,
-            exit_price=exit_px,
-            actual_change_pct=actual_chg,
-            benchmark_ticker=str(v_row.get("benchmark_ticker") or default_bench),
-            benchmark_change_pct=bench_chg,
-            excess_return_pct=excess_ret,
-            correct=bool(raw_correct) if raw_correct is not None else None,
-            horizon_days=int(v_row.get("horizon_days") or 5),
-            zero_lookahead_cutoff=published_ts,
-        )
-
     return None
+
+
+def _normalize_prose_punctuation(text: str) -> str:
+    """Collapse accidental double periods ('..') while preserving ellipses ('...')."""
+    return re.sub(r"(?<!\.)\.\.(?!\.)", ".", text)
 
 
 # ── Deterministic 6-Section Institutional Research Prose Builder ──
@@ -1036,9 +1062,11 @@ def _build_deterministic_sections(
     total_dims_earned = round(sum(d.earned for d in evidence_math), 2)
 
     # Executive Summary (concise lead paragraph stored in DB + hero callout)
+    clean_reason = _clean_text(verdict.deciding_reason).rstrip(".") if verdict and verdict.deciding_reason else ""
     house_clause = (
-        f" The Chief Strategist house call stands at **{verdict.action}** ({verdict.conviction}/5 conviction, {verdict.agreement} agreement): {_clean_text(verdict.deciding_reason)}."
-        if verdict and verdict.deciding_reason
+        f" The Chief Strategist house call stands at **{verdict.action}** "
+        f"({verdict.conviction}/5 conviction, {verdict.agreement} agreement): {clean_reason}."
+        if verdict and clean_reason
         else ""
     )
     ev_clause = (
@@ -1403,13 +1431,14 @@ def _build_deterministic_sections(
         ),
     ]
 
+    executive_summary = _normalize_prose_punctuation(executive_summary)
     sections = [
         DossierSection(
             id=sec_id,
             title=title,
-            summary=summary,
-            markdown=body,
-            word_count=_word_count(body),
+            summary=_normalize_prose_punctuation(summary),
+            markdown=_normalize_prose_punctuation(body),
+            word_count=_word_count(_normalize_prose_punctuation(body)),
         )
         for sec_id, title, summary, body in section_specs
     ]
@@ -1601,9 +1630,8 @@ async def generate_ticker_dossier(
         if role not in cards_by_role:
             cards_by_role[role] = card
 
-    # Read-only lookup of stored House Verdict and resolved 5d outcome receipt
+    # Read-only lookup of stored House Verdict
     verdict = await verdict_repo.latest_response_for_ticker(db, symbol, user_email=user_email)
-    outcome_receipt = await _fetch_outcome_receipt(db, symbol, user_email)
 
     # Consensus signal & mean conviction
     bull_weight = sum(float(c.conviction or 3) for c in rich_cards if c.signal == "BULLISH")
@@ -1618,6 +1646,10 @@ async def generate_ticker_dossier(
         consensus_signal = "MIXED"
     else:
         consensus_signal = "NEUTRAL"
+
+    outcome_receipt = await _fetch_outcome_receipt(
+        db, symbol, user_email, preferred_signal=consensus_signal
+    )
 
     convictions = [float(c.conviction) for c in rich_cards if c.conviction is not None]
     avg_conviction = round(sum(convictions) / len(convictions), 2) if convictions else 3.0

@@ -1176,7 +1176,7 @@ function ZeroLookaheadBenchmarkProof() {
             className="min-w-0 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
             style={{ borderColor: "var(--al-outline)" }}
           >
-            <div className="truncate text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+            <div className="text-[10px] font-bold uppercase leading-tight tracking-[0.05em] text-[var(--al-on-surface-muted)]">
               {item.label}
             </div>
             <div className="mt-0.5 truncate font-mono text-sm font-extrabold tabular-nums text-[var(--al-on-surface)] sm:text-base">
