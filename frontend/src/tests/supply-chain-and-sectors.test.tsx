@@ -1,0 +1,644 @@
+/**
+ * Unit tests for Cycle 10B:
+ * - /supply-chain: Interactive Supply-Chain Shock & Ripple Impact Simulator
+ *   (Baseline, Upstream Bottleneck, Capex Surge (+15%), Export / Tariff Shock),
+ *   directional ripple badges on Value-Chain Position Rail & company cards,
+ *   exact real node counts + live desk alignment readout, deterministic cross-sector
+ *   behavior, and 1-click Upstream vs Downstream Compare link.
+ * - /sectors: Live MarketPulse desk coverage dots on covered movers with clean
+ *   consensus tooltips, 1-click "Compare Leader vs Laggard →" pill link when
+ *   leader and laggard are distinct, and strict numeric return polarity styling.
+ */
+
+import React from "react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { MarketProvider } from "@/lib/market-context";
+import type {
+  MarketSectorsResponse,
+  SupplyChainData,
+  SupplyChainSummary,
+} from "@/lib/api";
+import type { SignalCard } from "@/types/api";
+
+let mockedPathname = "/supply-chain";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => mockedPathname,
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchMarketSectors: vi.fn(),
+  fetchReports: vi.fn(),
+  fetchSignals: vi.fn(),
+  fetchSupplyChain: vi.fn(),
+  fetchSupplyChainSectors: vi.fn(),
+}));
+
+function renderWithProviders(ui: React.ReactElement) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MarketProvider>{ui}</MarketProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function makeSignalCard(overrides: Partial<SignalCard> = {}): SignalCard {
+  return {
+    id: 1,
+    ticker: "NVDA",
+    run_id: "run-1",
+    agent_id: 1,
+    signal: "BULLISH",
+    conviction: 4,
+    one_line: "Demand remains supply constrained.",
+    key_catalyst: "CoWoS capacity ramp",
+    key_risk: "Export controls",
+    confidence: 0.85,
+    signal_type: "supply_chain",
+    conviction_stated: true,
+    validation_score: "PASSED",
+    supply_chain_impact: [],
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    created_at: "2026-06-15T10:00:00Z",
+    status: "active",
+    ...overrides,
+  };
+}
+
+const SECTORS_LIST: SupplyChainSummary[] = [
+  {
+    id: "ai_semiconductors",
+    name: "AI & Semiconductors",
+    description: "Chips → servers → cloud platforms → power",
+    market: "us",
+  },
+  {
+    id: "optical_communications",
+    name: "Optical & Light Communication",
+    description: "Test → optical components → DC networking",
+    market: "us",
+  },
+];
+
+const AI_CHAIN: SupplyChainData = {
+  id: "ai_semiconductors",
+  name: "AI & Semiconductors",
+  description: "Chips → servers → data centers → energy",
+  chain_layers: [
+    { name: "Raw Materials & IP", color: "#B0BEC5" },
+    { name: "Fabrication", color: "#90CAF9" },
+    { name: "Chip Design", color: "#81C784" },
+    { name: "Server Assembly", color: "#FFB74D" },
+    { name: "Cloud & AI Platforms", color: "#CE93D8" },
+    { name: "Energy Infrastructure", color: "#F06292" },
+  ],
+  companies: [
+    {
+      ticker: "TSM",
+      name: "Taiwan Semiconductor (TSMC)",
+      layer: "Fabrication",
+      products: ["N3E chips", "CoWoS packaging"],
+      supplies_to: ["NVDA", "SMCI"],
+      receives_from: ["ASML", "Shin-Etsu"],
+      revenue_segments: {
+        "Advanced Process (<=7nm)": { pct: 67, description: "AI/HPC nodes" },
+        "Mature Process": { pct: 33, description: "Auto and IoT" },
+      },
+      cost_inputs: {
+        "Photolithography Equipment": { pct: 22, source: "ASML (Netherlands)" },
+        "Labor & R&D": { pct: 18, source: "Taiwan engineers" },
+      },
+    },
+    {
+      ticker: "NVDA",
+      name: "NVIDIA",
+      layer: "Chip Design",
+      products: ["B200 GPU", "GB200 NVL72"],
+      supplies_to: ["SMCI", "MSFT", "GOOGL"],
+      receives_from: ["TSM"],
+      revenue_segments: {
+        "Data Center": { pct: 88, description: "AI GPUs and networking" },
+        Gaming: { pct: 12, description: "GeForce GPUs" },
+      },
+      cost_inputs: {
+        "Chip Fabrication": { pct: 35, source: "TSMC in Taiwan" },
+        "Memory (HBM)": { pct: 20, source: "SK Hynix" },
+      },
+    },
+    {
+      ticker: "SMCI",
+      name: "Super Micro Computer",
+      layer: "Server Assembly",
+      products: ["Liquid-cooled AI racks"],
+      supplies_to: ["MSFT", "GOOGL"],
+      receives_from: ["NVDA", "TSM"],
+      revenue_segments: {
+        "AI/GPU Server Systems": { pct: 65, description: "GPU clusters" },
+        Storage: { pct: 35, description: "Enterprise storage" },
+      },
+      cost_inputs: {
+        GPUs: { pct: 45, source: "NVIDIA / Taiwan & Netherlands assembly" },
+      },
+    },
+    {
+      ticker: "MSFT",
+      name: "Microsoft",
+      layer: "Cloud & AI Platforms",
+      products: ["Azure AI", "Copilot"],
+      supplies_to: ["end_users"],
+      receives_from: ["NVDA", "SMCI", "CEG"],
+      revenue_segments: {
+        "Intelligent Cloud": { pct: 44, description: "Azure AI services" },
+        Productivity: { pct: 56, description: "Office 365 & Windows" },
+      },
+      cost_inputs: {
+        "Data Center Capex": { pct: 30, source: "Servers & GPUs" },
+      },
+    },
+    {
+      ticker: "GOOGL",
+      name: "Alphabet (Google)",
+      layer: "Cloud & AI Platforms",
+      products: ["Gemini AI", "Google Cloud"],
+      supplies_to: ["end_users"],
+      receives_from: ["NVDA", "SMCI"],
+      revenue_segments: {
+        "Google Search": { pct: 57, description: "Search ads" },
+        "Google Cloud": { pct: 43, description: "GCP & YouTube" },
+      },
+      cost_inputs: {
+        "Data Center Capex": { pct: 28, source: "Custom TPUs & servers" },
+      },
+    },
+    {
+      ticker: "CEG",
+      name: "Constellation Energy",
+      layer: "Energy Infrastructure",
+      products: ["Nuclear PPAs"],
+      supplies_to: ["MSFT"],
+      receives_from: ["Cameco"],
+      revenue_segments: {
+        "Nuclear Generation": { pct: 55, description: "US nuclear fleet" },
+        "Power Marketing": { pct: 45, description: "Wholesale power" },
+      },
+      cost_inputs: {
+        "Operations & Maintenance": { pct: 35, source: "US plant workforce" },
+      },
+    },
+  ],
+  key_flows: [
+    { from: "ASML", to: "TSM", label: "EUV lithography", value: 22 },
+    { from: "TSM", to: "NVDA", label: "Chip fabrication", value: 35 },
+    { from: "TSM", to: "SMCI", label: "Subsystems", value: 15 },
+    { from: "NVDA", to: "SMCI", label: "GPUs", value: 45 },
+    { from: "SMCI", to: "MSFT", label: "AI servers", value: 30 },
+    { from: "SMCI", to: "GOOGL", label: "AI servers", value: 25 },
+    { from: "NVDA", to: "MSFT", label: "Direct GPU sales", value: 20 },
+    { from: "NVDA", to: "GOOGL", label: "Direct GPU sales", value: 15 },
+    { from: "CEG", to: "MSFT", label: "Nuclear PPA", value: 12 },
+  ],
+};
+
+const OPTICAL_CHAIN: SupplyChainData = {
+  id: "optical_communications",
+  name: "Optical & Light Communication",
+  description: "Test → optical components → DC networking",
+  chain_layers: [
+    { name: "Test & Measurement", color: "#B0BEC5" },
+    { name: "Optical Components", color: "#90CAF9" },
+    { name: "Data Center Networking", color: "#FFB74D" },
+  ],
+  companies: [
+    {
+      ticker: "KEYS",
+      name: "Keysight Technologies",
+      layer: "Test & Measurement",
+      products: ["Network Analyzers"],
+      supplies_to: ["LITE"],
+      receives_from: ["semiconductor_suppliers"],
+      revenue_segments: {
+        "Communications Solutions": { pct: 55, description: "5G/6G test" },
+      },
+      cost_inputs: {
+        "Precision Manufacturing": { pct: 20, source: "In-house calibration labs" },
+      },
+    },
+    {
+      ticker: "LITE",
+      name: "Lumentum Holdings",
+      layer: "Optical Components",
+      products: ["800G transceivers"],
+      supplies_to: ["ANET"],
+      receives_from: ["KEYS", "wafer_suppliers"],
+      revenue_segments: {
+        "Cloud & Networking": { pct: 60, description: "800G/1.6T transceivers" },
+      },
+      cost_inputs: {
+        "Precision Manufacturing": { pct: 20, source: "San Jose, Thailand fabs" },
+      },
+    },
+    {
+      ticker: "ANET",
+      name: "Arista Networks",
+      layer: "Data Center Networking",
+      products: ["7800R4 spine switches"],
+      supplies_to: ["MSFT", "META"],
+      receives_from: ["LITE"],
+      revenue_segments: {
+        "Product Revenue": { pct: 80, description: "400G/800G platforms" },
+      },
+      cost_inputs: {
+        "Optical Transceivers": { pct: 15, source: "Lumentum, Coherent" },
+      },
+    },
+  ],
+  key_flows: [
+    { from: "KEYS", to: "LITE", label: "Test equipment", value: 12 },
+    { from: "LITE", to: "ANET", label: "Optics modules", value: 25 },
+  ],
+};
+
+beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  mockedPathname = "/supply-chain";
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+// ── 1. /supply-chain — Ripple Impact Simulator ────────────────────────────────
+
+describe("SupplyChainPage Ripple Impact Simulator", () => {
+  it("switches across all 4 shock scenarios, renders directional impact badges on rail & company cards, displays real counts, and links Upstream vs Downstream compare", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockImplementation(async (sectorId) =>
+      sectorId === "optical_communications" ? OPTICAL_CHAIN : AI_CHAIN,
+    );
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({ id: 1, ticker: "TSM", agent_id: 1, signal: "BULLISH" }),
+        makeSignalCard({ id: 2, ticker: "NVDA", agent_id: 1, signal: "BULLISH" }),
+        makeSignalCard({ id: 3, ticker: "MSFT", agent_id: 1, signal: "BEARISH" }),
+        makeSignalCard({ id: 4, ticker: "GOOGL", agent_id: 1, signal: "NEUTRAL" }),
+      ],
+      total: 4,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+    renderWithProviders(<SupplyChainPage />);
+
+    // Wait for simulator toolbar to appear
+    const simulator = await screen.findByRole("region", {
+      name: /supply chain shock simulator/i,
+    });
+    expect(simulator).toBeInTheDocument();
+
+    const baselineBtn = within(simulator).getByRole("button", { name: /^baseline$/i });
+    const bottleneckBtn = within(simulator).getByRole("button", {
+      name: /upstream bottleneck/i,
+    });
+    const capexBtn = within(simulator).getByRole("button", {
+      name: /capex surge \(\+15%\)/i,
+    });
+    const tariffBtn = within(simulator).getByRole("button", {
+      name: /export \/ tariff shock/i,
+    });
+
+    // Default Baseline state: active, no readout banner, no ripple badges
+    expect(baselineBtn).toHaveAttribute("aria-pressed", "true");
+    expect(baselineBtn).toHaveAttribute("data-active", "true");
+    expect(screen.queryByTestId("ripple-readout-banner")).not.toBeInTheDocument();
+
+    const rail = screen.getByLabelText("Value-chain position rail");
+    const companyGrid = screen.getByLabelText("Supply chain company cards");
+    expect(within(rail).queryByText("Pricing Power")).not.toBeInTheDocument();
+
+    // 1) Switch to Upstream Bottleneck
+    fireEvent.click(bottleneckBtn);
+    expect(bottleneckBtn).toHaveAttribute("aria-pressed", "true");
+    expect(baselineBtn).toHaveAttribute("aria-pressed", "false");
+
+    const banner = screen.getByTestId("ripple-readout-banner");
+    expect(banner).toHaveTextContent(/Upstream Bottleneck:/i);
+    expect(banner).toHaveTextContent(/2 suppliers gain pricing power/i);
+    expect(banner).toHaveTextContent(/2 midstream squeeze/i);
+    expect(banner).toHaveTextContent(/2 downstream nodes face lead-time pressure/i);
+    expect(banner).toHaveTextContent(/1 bullish desk aligned/i);
+
+    const compareLink = within(banner).getByRole("link", {
+      name: /compare upstream vs downstream/i,
+    });
+    expect(compareLink).toHaveAttribute("href", "/tickers?ticker=TSM&compare=MSFT");
+
+    // Verify directional badges across BOTH Value-Chain Position Rail AND Company Cards
+    const railTsm = within(rail).getByRole("button", { name: /TSM/i });
+    const railNvda = within(rail).getByRole("button", { name: /NVDA/i });
+    const railMsft = within(rail).getByRole("button", { name: /MSFT/i });
+    expect(railTsm).toHaveAttribute("data-ripple-impact", "Pricing Power");
+    expect(railTsm).toHaveTextContent("Pricing Power");
+    expect(railNvda).toHaveAttribute("data-ripple-impact", "Margin Squeeze");
+    expect(railMsft).toHaveAttribute("data-ripple-impact", "Supply Constrained");
+
+    const cardCeg = within(companyGrid).getByRole("button", { name: /CEG/i });
+    const cardSmci = within(companyGrid).getByRole("button", { name: /SMCI/i });
+    const cardGoogl = within(companyGrid).getByRole("button", { name: /GOOGL/i });
+    expect(cardCeg).toHaveAttribute("data-ripple-impact", "Pricing Power");
+    expect(cardSmci).toHaveAttribute("data-ripple-impact", "Margin Squeeze");
+    expect(cardGoogl).toHaveAttribute("data-ripple-impact", "Supply Constrained");
+
+    // 2) Switch to Capex Surge (+15%)
+    fireEvent.click(capexBtn);
+    expect(capexBtn).toHaveAttribute("aria-pressed", "true");
+    expect(bottleneckBtn).toHaveAttribute("aria-pressed", "false");
+
+    const capexBanner = screen.getByTestId("ripple-readout-banner");
+    expect(capexBanner).toHaveTextContent(/Capex Surge \(\+15%\):/i);
+    expect(capexBanner).toHaveTextContent(/4 high-beta enablers/i);
+    expect(capexBanner).toHaveTextContent(/2 volume tailwind nodes/i);
+    expect(capexBanner).toHaveTextContent(/2 bullish desks aligned/i);
+    expect(within(rail).getByRole("button", { name: /TSM/i })).toHaveAttribute(
+      "data-ripple-impact",
+      "High-Beta Tailwind",
+    );
+    expect(within(rail).getByRole("button", { name: /NVDA/i })).toHaveAttribute(
+      "data-ripple-impact",
+      "High-Beta Tailwind",
+    );
+    expect(within(companyGrid).getByRole("button", { name: /MSFT/i })).toHaveAttribute(
+      "data-ripple-impact",
+      "Volume Tailwind",
+    );
+
+    // 3) Switch to Export / Tariff Shock
+    fireEvent.click(tariffBtn);
+    expect(tariffBtn).toHaveAttribute("aria-pressed", "true");
+
+    const tariffBanner = screen.getByTestId("ripple-readout-banner");
+    expect(tariffBanner).toHaveTextContent(/Export \/ Tariff Shock:/i);
+    expect(tariffBanner).toHaveTextContent(/5 nodes flagged for policy risk/i);
+    expect(tariffBanner).toHaveTextContent(/1 substitution watch/i);
+    expect(tariffBanner).toHaveTextContent(/1 bearish desk aligned/i);
+    expect(within(rail).getByRole("button", { name: /NVDA/i })).toHaveAttribute(
+      "data-ripple-impact",
+      "Policy Risk",
+    );
+    expect(within(companyGrid).getByRole("button", { name: /CEG/i })).toHaveAttribute(
+      "data-ripple-impact",
+      "Substitution Watch",
+    );
+
+    // 4) Switch sector to Optical & Light Communication while shock is active — deterministic recomputation
+    const sectorSelect = screen.getByRole("combobox");
+    fireEvent.change(sectorSelect, { target: { value: "optical_communications" } });
+
+    await waitFor(() => {
+      const optBanner = screen.getByTestId("ripple-readout-banner");
+      const optCompare = within(optBanner).getByRole("link", {
+        name: /compare upstream vs downstream/i,
+      });
+      expect(optCompare).toHaveAttribute("href", "/tickers?ticker=KEYS&compare=ANET");
+    });
+
+    const optRail = screen.getByLabelText("Value-chain position rail");
+    expect(within(optRail).getByRole("button", { name: /KEYS/i })).toHaveAttribute(
+      "data-ripple-impact",
+      "Substitution Watch",
+    );
+    expect(within(optRail).getByRole("button", { name: /ANET/i })).toHaveAttribute(
+      "data-ripple-impact",
+      "Policy Risk",
+    );
+
+    // Re-query buttons on the active Optical simulator & switch back to Upstream Bottleneck
+    const optSimulator = screen.getByRole("region", {
+      name: /supply chain shock simulator/i,
+    });
+    fireEvent.click(
+      within(optSimulator).getByRole("button", { name: /upstream bottleneck/i }),
+    );
+    expect(within(optRail).getByRole("button", { name: /KEYS/i })).toHaveAttribute(
+      "data-ripple-impact",
+      "Pricing Power",
+    );
+    expect(within(optRail).getByRole("button", { name: /LITE/i })).toHaveAttribute(
+      "data-ripple-impact",
+      "Margin Squeeze",
+    );
+    expect(within(optRail).getByRole("button", { name: /ANET/i })).toHaveAttribute(
+      "data-ripple-impact",
+      "Supply Constrained",
+    );
+
+    // 5) Reset to Baseline clears banner and badges
+    const optBaselineBtn = within(optSimulator).getByRole("button", {
+      name: /^baseline$/i,
+    });
+    fireEvent.click(optBaselineBtn);
+    expect(optBaselineBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByTestId("ripple-readout-banner")).not.toBeInTheDocument();
+    expect(within(optRail).getByRole("button", { name: /KEYS/i })).toHaveAttribute(
+      "data-ripple-impact",
+      "none",
+    );
+  });
+});
+
+// ── 2. /sectors — Live Desk Coverage Dots & Leader vs Laggard Compare ────────
+
+describe("SectorsPage live desk coverage and Leader vs Laggard compare", () => {
+  it("renders live desk consensus dots on covered movers, generates Leader vs Laggard compare links, and preserves strict numeric return polarity", async () => {
+    mockedPathname = "/sectors";
+    const api = await import("@/lib/api");
+
+    const sectorsResponse: MarketSectorsResponse = {
+      market: { id: "us", name: "United States", currency: "USD" },
+      sectors: [
+        {
+          id: "technology",
+          name: "Technology",
+          instrument: {
+            ticker: "XLK",
+            name: "Technology Select Sector SPDR",
+            price: 232.4,
+            change_1w_pct: 2.85,
+            change_1m_pct: 5.4,
+          },
+          cap_weighted_change_1w_pct: 3.1,
+          breadth: { advancers: 14, decliners: 4, total: 18 },
+          constituent_count: 18,
+          top_movers: [
+            { ticker: "NVDA", price: 145.2, change_1w_pct: 5.4, market_cap: 3_500_000_000_000 },
+            { ticker: "AVGO", price: 188.0, change_1w_pct: 2.1, market_cap: 880_000_000_000 },
+          ],
+          bottom_movers: [
+            { ticker: "INTC", price: 21.4, change_1w_pct: -4.2, market_cap: 92_000_000_000 },
+            { ticker: "AMD", price: 156.8, change_1w_pct: 0.65, market_cap: 254_000_000_000 },
+          ],
+        },
+        {
+          id: "energy",
+          name: "Energy",
+          instrument: {
+            ticker: "XLE",
+            name: "Energy Select Sector SPDR",
+            price: 91.2,
+            change_1w_pct: -1.15,
+            change_1m_pct: -2.0,
+          },
+          cap_weighted_change_1w_pct: -0.95,
+          breadth: { advancers: 3, decliners: 9, total: 12 },
+          constituent_count: 12,
+          top_movers: [
+            { ticker: "XOM", price: 118.5, change_1w_pct: 1.8, market_cap: 520_000_000_000 },
+          ],
+          bottom_movers: [
+            { ticker: "SLB", price: 42.1, change_1w_pct: -2.9, market_cap: 60_000_000_000 },
+          ],
+        },
+        {
+          id: "single_mover_sector",
+          name: "Utilities",
+          instrument: {
+            ticker: "XLU",
+            name: "Utilities Select Sector SPDR",
+            price: 76.0,
+            change_1w_pct: 0.4,
+            change_1m_pct: 1.1,
+          },
+          cap_weighted_change_1w_pct: 0.4,
+          breadth: { advancers: 1, decliners: 0, total: 1 },
+          constituent_count: 1,
+          top_movers: [
+            { ticker: "CEG", price: 240.0, change_1w_pct: 3.15, market_cap: 75_000_000_000 },
+          ],
+          bottom_movers: [
+            { ticker: "CEG", price: 240.0, change_1w_pct: 3.15, market_cap: 75_000_000_000 },
+          ],
+        },
+      ],
+    };
+
+    vi.mocked(api.fetchMarketSectors).mockResolvedValue(sectorsResponse);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        // NVDA: 2 BULLISH desks -> BULLISH consensus
+        makeSignalCard({ id: 10, ticker: "NVDA", agent_id: 1, signal: "BULLISH" }),
+        makeSignalCard({ id: 11, ticker: "NVDA", agent_id: 2, signal: "BULLISH" }),
+        // INTC: 2 BEARISH desks -> BEARISH consensus
+        makeSignalCard({ id: 12, ticker: "INTC", agent_id: 1, signal: "BEARISH" }),
+        makeSignalCard({ id: 13, ticker: "INTC", agent_id: 2, signal: "BEARISH" }),
+        // AMD: split 1 BULLISH + 1 BEARISH -> NEUTRAL consensus
+        makeSignalCard({ id: 14, ticker: "AMD", agent_id: 1, signal: "BULLISH" }),
+        makeSignalCard({ id: 15, ticker: "AMD", agent_id: 2, signal: "BEARISH" }),
+      ],
+      total: 6,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    renderWithProviders(<SectorsPage />);
+
+    // Live signals fetched for active market with page=1, page_size=40
+    await waitFor(() => {
+      expect(api.fetchSignals).toHaveBeenCalledWith({
+        market: "us",
+        page: 1,
+        page_size: 40,
+      });
+    });
+
+    const techCard = (await screen.findByRole("heading", { name: "Technology" })).closest(
+      "article",
+    ) as HTMLElement;
+    const energyCard = screen.getByRole("heading", { name: "Energy" }).closest(
+      "article",
+    ) as HTMLElement;
+    const utilitiesCard = screen.getByRole("heading", { name: "Utilities" }).closest(
+      "article",
+    ) as HTMLElement;
+
+    // Live colored desk coverage dots on covered movers with clean tooltips
+    const nvdaDot = await within(techCard).findByRole("img", {
+      name: "NVDA · BULLISH consensus",
+    });
+    expect(nvdaDot).toHaveAttribute("title", "NVDA · BULLISH consensus");
+    expect(nvdaDot).toHaveAttribute("data-consensus", "BULLISH");
+
+    const intcDot = within(techCard).getByRole("img", {
+      name: "INTC · BEARISH consensus",
+    });
+    expect(intcDot).toHaveAttribute("title", "INTC · BEARISH consensus");
+    expect(intcDot).toHaveAttribute("data-consensus", "BEARISH");
+
+    const amdDot = within(techCard).getByRole("img", {
+      name: "AMD · NEUTRAL consensus",
+    });
+    expect(amdDot).toHaveAttribute("title", "AMD · NEUTRAL consensus");
+    expect(amdDot).toHaveAttribute("data-consensus", "NEUTRAL");
+
+    // Uncovered mover (AVGO) has no desk coverage dot
+    expect(
+      within(techCard).queryByRole("img", { name: /AVGO ·/i }),
+    ).not.toBeInTheDocument();
+
+    // Leader vs Laggard compare link on Technology & Energy cards
+    const techCompare = within(techCard).getByRole("link", {
+      name: /compare leader vs laggard/i,
+    });
+    expect(techCompare).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA&compare=INTC",
+    );
+
+    const energyCompare = within(energyCard).getByRole("link", {
+      name: /compare leader vs laggard/i,
+    });
+    expect(energyCompare).toHaveAttribute(
+      "href",
+      "/tickers?ticker=XOM&compare=SLB",
+    );
+
+    // Distinctness guard: when top_movers[0] === bottom_movers[0], do NOT render self-compare link
+    expect(
+      within(utilitiesCard).queryByRole("link", {
+        name: /compare leader vs laggard/i,
+      }),
+    ).not.toBeInTheDocument();
+
+    // Numeric return polarity strictly accurate:
+    // +5.40% leader -> positive & green; -4.20% laggard -> negative & red; +0.65% relative laggard -> positive & NEVER red
+    const nvdaMoverLink = within(techCard).getByRole("link", { name: /NVDA.*\+5\.40%/i });
+    expect(nvdaMoverLink).toHaveAttribute("data-polarity", "positive");
+    expect(nvdaMoverLink).toHaveStyle({ color: "var(--al-bullish)" });
+
+    const intcMoverLink = within(techCard).getByRole("link", { name: /INTC.*-4\.20%/i });
+    expect(intcMoverLink).toHaveAttribute("data-polarity", "negative");
+    expect(intcMoverLink).toHaveStyle({ color: "var(--al-bearish)" });
+
+    const amdMoverLink = within(techCard).getByRole("link", { name: /AMD.*\+0\.65%/i });
+    expect(amdMoverLink).toHaveAttribute("data-polarity", "positive");
+    expect(amdMoverLink.style.color).not.toBe("var(--al-bearish)");
+  });
+});

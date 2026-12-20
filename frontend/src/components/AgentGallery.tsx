@@ -6,12 +6,16 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  ArrowLeftRight,
   ArrowRight,
+  BookOpen,
+  ChevronDown,
   Crown,
   FilePenLine,
   PlayCircle,
   Scale,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Workflow,
@@ -20,14 +24,145 @@ import {
 
 import * as api from "@/lib/api";
 import type { PerformanceBreakdown } from "@/lib/api";
+import type { AgentSummary, Signal, SignalCard } from "@/types/api";
 import { sortAgents } from "@/lib/agent-catalog";
-import { useMarket } from "@/lib/market-context";
+import { useMarket, type MarketId } from "@/lib/market-context";
+import { SignalCompassGauge } from "@/components/IntuitionSignals";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Pill } from "@/components/primitives";
+import { Pill, type PillVariant } from "@/components/primitives";
 import { cn } from "@/lib/utils";
 
 const MIN_INSTRUCTIONS_CHARS = 40;
+
+type DeskKey = "supply_chain" | "momentum" | "value" | "risk";
+type WeightPresetId = "equal" | "risk_first" | "accuracy" | "custom";
+type DeskWeights = Record<DeskKey, number>;
+type SandboxPosture = "BULLISH" | "MIXED" | "NEUTRAL" | "BEARISH";
+
+interface DeskConfig {
+  key: DeskKey;
+  shortLabel: string;
+  fullName: string;
+  icon: LucideIcon;
+  accent: string;
+}
+
+interface DeskPlaybook {
+  primaryBadge: string;
+  retrievalBadges: readonly string[];
+  decisionFocus: string;
+  horizonLens: string;
+}
+
+const SANDBOX_DESKS: readonly DeskConfig[] = [
+  {
+    key: "supply_chain",
+    shortLabel: "Supply Chain",
+    fullName: "Supply Chain Analyst",
+    icon: Workflow,
+    accent: "var(--al-sector-optical)",
+  },
+  {
+    key: "momentum",
+    shortLabel: "Momentum",
+    fullName: "Momentum Analyst",
+    icon: Activity,
+    accent: "var(--al-green-bold)",
+  },
+  {
+    key: "value",
+    shortLabel: "Value",
+    fullName: "Value Analyst",
+    icon: Scale,
+    accent: "var(--al-sector-ai)",
+  },
+  {
+    key: "risk",
+    shortLabel: "Risk",
+    fullName: "Risk Analyst",
+    icon: ShieldAlert,
+    accent: "var(--al-amber-bold)",
+  },
+] as const;
+
+const EQUAL_WEIGHTS: DeskWeights = {
+  supply_chain: 1.0,
+  momentum: 1.0,
+  value: 1.0,
+  risk: 1.0,
+};
+
+const RISK_FIRST_WEIGHTS: DeskWeights = {
+  supply_chain: 1.0,
+  momentum: 1.0,
+  value: 1.0,
+  risk: 2.0,
+};
+
+const PRIORITY_TICKERS_BY_MARKET: Record<MarketId, readonly string[]> = {
+  us: ["NVDA", "MSFT", "LLY"],
+  hk: ["0700.HK", "9988.HK", "1299.HK"],
+};
+
+const PLAYBOOKS_BY_DESK: Record<DeskKey, DeskPlaybook> = {
+  supply_chain: {
+    primaryBadge: "PageIndex Filings",
+    retrievalBadges: [
+      "PageIndex Filings",
+      "Hybrid RRF",
+      "Zero-Lookahead Memory",
+    ],
+    decisionFocus:
+      "Maps upstream wafer/packaging bottlenecks, customer concentration, capex guidance, and cross-company bill-of-materials ripple effects.",
+    horizonLens: "5d catalyst & 3m channel inventory inflections",
+  },
+  value: {
+    primaryBadge: "PageIndex Filings",
+    retrievalBadges: [
+      "PageIndex Filings",
+      "Hybrid RRF",
+      "Zero-Lookahead Memory",
+    ],
+    decisionFocus:
+      "Audits free cash flow yield, margin durability, valuation multiples versus peers, and balance-sheet resilience from primary filings.",
+    horizonLens: "3m–1y fundamental mispricing & earnings revisions",
+  },
+  momentum: {
+    primaryBadge: "Hybrid RRF",
+    retrievalBadges: [
+      "Hybrid RRF",
+      "Zero-Lookahead Memory",
+      "PageIndex Filings",
+    ],
+    decisionFocus:
+      "Tracks trend regime, SMA20/SMA50 structure, relative volume breakouts, and near-term catalyst velocity across news and tape.",
+    horizonLens: "5d directional follow-through & breakout confirmation",
+  },
+  risk: {
+    primaryBadge: "Zero-Lookahead Memory",
+    retrievalBadges: [
+      "Zero-Lookahead Memory",
+      "PageIndex Filings",
+      "Hybrid RRF",
+    ],
+    decisionFocus:
+      "Stress-tests downside asymmetry, regulatory or export exposure, positioning crowding, and thesis invalidation triggers without hindsight bias.",
+    horizonLens: "Cross-horizon capital preservation & invalidation guardrails",
+  },
+};
+
+const FALLBACK_BUILTIN_PLAYBOOK: DeskPlaybook = {
+  primaryBadge: "PageIndex Filings",
+  retrievalBadges: [
+    "PageIndex Filings",
+    "Hybrid RRF",
+    "Zero-Lookahead Memory",
+  ],
+  decisionFocus:
+    "Synthesizes primary filings, hybrid retrieval evidence, and zero-lookahead historical memory into a grounded directional view.",
+  horizonLens: "Multi-horizon evidence synthesis",
+};
 
 function getFetchPerformanceFn(): typeof api.fetchPerformance | null {
   try {
@@ -36,6 +171,229 @@ function getFetchPerformanceFn(): typeof api.fetchPerformance | null {
   } catch {
     return null;
   }
+}
+
+function getFetchSignalsFn(): typeof api.fetchSignals | null {
+  try {
+    const fn = api.fetchSignals;
+    return typeof fn === "function" ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
+function classifyDeskKey(raw: string | null | undefined): DeskKey | null {
+  const lower = (raw ?? "").trim().toLowerCase();
+  if (!lower) return null;
+  if (lower.includes("supply")) return "supply_chain";
+  if (lower.includes("momentum")) return "momentum";
+  if (lower.includes("value")) return "value";
+  if (lower.includes("risk")) return "risk";
+  return null;
+}
+
+function normalizeSignalStance(raw: string | null | undefined): Signal {
+  const upper = (raw ?? "").trim().toUpperCase();
+  if (upper === "BULLISH" || upper === "BUY" || upper === "STRONG_BUY") {
+    return "BULLISH";
+  }
+  if (
+    upper === "BEARISH" ||
+    upper === "SELL" ||
+    upper === "AVOID" ||
+    upper === "STRONG_SELL"
+  ) {
+    return "BEARISH";
+  }
+  return "NEUTRAL";
+}
+
+function stanceSign(signal: Signal): -1 | 0 | 1 {
+  if (signal === "BULLISH") return 1;
+  if (signal === "BEARISH") return -1;
+  return 0;
+}
+
+function stancePillVariant(signal: Signal | SandboxPosture): PillVariant {
+  if (signal === "BULLISH") return "green";
+  if (signal === "BEARISH") return "red";
+  if (signal === "MIXED") return "amber";
+  return "gray";
+}
+
+function clampWeight(value: number): number {
+  const clamped = Math.max(0.5, Math.min(2.0, value));
+  return Math.round(clamped * 4) / 4;
+}
+
+function parseTimestampMs(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function resolveDeskHitRate(
+  deskKey: DeskKey,
+  agents: AgentSummary[],
+  statsByAgent: Map<string, PerformanceBreakdown>,
+): number | null {
+  for (const agent of agents) {
+    if (classifyDeskKey(agent.name) !== deskKey) continue;
+    const stat = statsByAgent.get(agent.name.trim().toLowerCase());
+    const rate = resolveHitRate(stat);
+    if (rate != null) return rate;
+  }
+  for (const [key, stat] of statsByAgent.entries()) {
+    if (classifyDeskKey(key) !== deskKey) continue;
+    const rate = resolveHitRate(stat);
+    if (rate != null) return rate;
+  }
+  return null;
+}
+
+function computeAccuracyWeights(
+  agents: AgentSummary[],
+  statsByAgent: Map<string, PerformanceBreakdown>,
+): DeskWeights {
+  const next: DeskWeights = { ...EQUAL_WEIGHTS };
+  for (const desk of SANDBOX_DESKS) {
+    const rate = resolveDeskHitRate(desk.key, agents, statsByAgent);
+    if (rate != null) {
+      next[desk.key] = clampWeight(rate * 2);
+    }
+  }
+  return next;
+}
+
+interface CoveredTickerEntry {
+  ticker: string;
+  cardsByDesk: Partial<Record<DeskKey, SignalCard>>;
+  coveredCount: number;
+  latestMs: number;
+}
+
+interface WeightedVerdictResult {
+  score: number;
+  posture: SandboxPosture;
+  compassSignal: Signal;
+  compassConviction: number;
+  avgConfidencePct: number | null;
+  gaugeLabel: string;
+  bullishCount: number;
+  neutralCount: number;
+  bearishCount: number;
+}
+
+function computeWeightedVerdict(
+  cardsByDesk: Partial<Record<DeskKey, SignalCard>>,
+  weights: DeskWeights,
+): WeightedVerdictResult {
+  let weightedDirectionalSum = 0;
+  let totalWeightedConviction = 0;
+  let confidenceWeightedSum = 0;
+  let confidenceWeightTotal = 0;
+  let bullishCount = 0;
+  let neutralCount = 0;
+  let bearishCount = 0;
+
+  for (const desk of SANDBOX_DESKS) {
+    const card = cardsByDesk[desk.key];
+    if (!card) continue;
+    const stance = normalizeSignalStance(card.signal);
+    const weight = weights[desk.key] ?? 1.0;
+    const rawConv =
+      typeof card.conviction === "number" &&
+      Number.isFinite(card.conviction) &&
+      card.conviction > 0
+        ? Math.max(1, Math.min(5, card.conviction))
+        : 3;
+
+    if (stance === "BULLISH") bullishCount += 1;
+    else if (stance === "BEARISH") bearishCount += 1;
+    else neutralCount += 1;
+
+    weightedDirectionalSum += stanceSign(stance) * rawConv * weight;
+    totalWeightedConviction += rawConv * weight;
+
+    if (typeof card.confidence === "number" && Number.isFinite(card.confidence)) {
+      const normalizedConf =
+        card.confidence <= 1 ? card.confidence * 100 : card.confidence;
+      confidenceWeightedSum += Math.max(0, Math.min(100, normalizedConf)) * weight;
+      confidenceWeightTotal += weight;
+    }
+  }
+
+  const score =
+    totalWeightedConviction > 0
+      ? Math.max(
+          -100,
+          Math.min(
+            100,
+            Math.round((weightedDirectionalSum / totalWeightedConviction) * 100),
+          ),
+        )
+      : 0;
+
+  let posture: SandboxPosture;
+  if (score >= 15) {
+    posture = "BULLISH";
+  } else if (score <= -15) {
+    posture = "BEARISH";
+  } else if (bullishCount > 0 && bearishCount > 0) {
+    posture = "MIXED";
+  } else {
+    posture = "NEUTRAL";
+  }
+
+  const compassSignal: Signal =
+    posture === "BULLISH"
+      ? "BULLISH"
+      : posture === "BEARISH"
+        ? "BEARISH"
+        : "NEUTRAL";
+
+  const compassConviction =
+    compassSignal === "NEUTRAL"
+      ? 0
+      : Math.max(1, Math.min(5, Number((Math.abs(score) / 20).toFixed(1))));
+
+  const gaugeLabel =
+    posture === "BULLISH"
+      ? score >= 60
+        ? "Strong Bullish"
+        : "Constructive Bull"
+      : posture === "BEARISH"
+        ? score <= -60
+          ? "Strong Bearish"
+          : "Cautious Bear"
+        : posture === "MIXED"
+          ? "Mixed Consensus"
+          : "Neutral Balance";
+
+  return {
+    score,
+    posture,
+    compassSignal,
+    compassConviction,
+    avgConfidencePct:
+      confidenceWeightTotal > 0
+        ? Math.round(confidenceWeightedSum / confidenceWeightTotal)
+        : null,
+    gaugeLabel,
+    bullishCount,
+    neutralCount,
+    bearishCount,
+  };
+}
+
+function formatSignedScore(score: number): string {
+  if (score > 0) return `+${score}`;
+  return String(score);
+}
+
+function resolvePlaybook(agentName: string): DeskPlaybook {
+  const deskKey = classifyDeskKey(agentName);
+  return deskKey ? PLAYBOOKS_BY_DESK[deskKey] : FALLBACK_BUILTIN_PLAYBOOK;
 }
 
 function resolveHitRate(stat: PerformanceBreakdown | undefined): number | null {
@@ -107,6 +465,13 @@ export function AgentGallery() {
   const [description, setDescription] = useState("");
   const [skillContent, setSkillContent] = useState("");
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
+  const [expandedPlaybooks, setExpandedPlaybooks] = useState<Record<number, boolean>>({});
+  const [tickerSelection, setTickerSelection] = useState<{
+    market: MarketId;
+    ticker: string;
+  } | null>(null);
+  const [activePreset, setActivePreset] = useState<WeightPresetId>("equal");
+  const [customWeights, setCustomWeights] = useState<DeskWeights>(EQUAL_WEIGHTS);
 
   const agents = useQuery({
     queryKey: ["agents"],
@@ -116,6 +481,7 @@ export function AgentGallery() {
   });
 
   const fetchPerformanceFn = getFetchPerformanceFn();
+  const fetchSignalsFn = getFetchSignalsFn();
 
   const performance = useQuery({
     queryKey: ["agent-performance", market],
@@ -124,6 +490,22 @@ export function AgentGallery() {
         ? (await fetchPerformanceFn({ market, source: "analyst", horizon: "5" })) ?? null
         : null,
     enabled: fetchPerformanceFn !== null,
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const signals = useQuery({
+    queryKey: ["agent-sandbox-signals", market],
+    queryFn: async () => {
+      if (!fetchSignalsFn) return null;
+      try {
+        const res = await fetchSignalsFn({ market, page: 1, page_size: 40 });
+        return res ?? null;
+      } catch {
+        return null;
+      }
+    },
+    enabled: fetchSignalsFn !== null,
     retry: false,
     staleTime: 60_000,
   });
@@ -167,6 +549,121 @@ export function AgentGallery() {
     };
   }, [items, statsByAgent]);
 
+  const coveredTickers = useMemo<CoveredTickerEntry[]>(() => {
+    const rawCards = Array.isArray(signals.data?.items) ? signals.data.items : [];
+    if (rawCards.length === 0) return [];
+
+    const agentNameById = new Map<number, string>();
+    for (const agent of items) {
+      agentNameById.set(agent.id, agent.name);
+    }
+
+    const byTicker = new Map<
+      string,
+      { cardsByDesk: Partial<Record<DeskKey, SignalCard>>; latestMs: number }
+    >();
+
+    for (const card of rawCards) {
+      const ticker = (card.ticker ?? "").trim().toUpperCase();
+      if (!ticker) continue;
+
+      const agentName = card.agent_id != null ? agentNameById.get(card.agent_id) : undefined;
+      const deskKey = classifyDeskKey(agentName) ?? classifyDeskKey(card.signal_type);
+      if (!deskKey) continue;
+
+      let bucket = byTicker.get(ticker);
+      if (!bucket) {
+        bucket = { cardsByDesk: {}, latestMs: 0 };
+        byTicker.set(ticker, bucket);
+      }
+
+      const cardMs = parseTimestampMs(card.created_at);
+      const existing = bucket.cardsByDesk[deskKey];
+      const existingMs = existing ? parseTimestampMs(existing.created_at) : -1;
+
+      if (!existing || cardMs > existingMs || (cardMs === existingMs && card.id > existing.id)) {
+        bucket.cardsByDesk[deskKey] = card;
+      }
+      if (cardMs > bucket.latestMs) {
+        bucket.latestMs = cardMs;
+      }
+    }
+
+    const priorityList = PRIORITY_TICKERS_BY_MARKET[market];
+    const priorityRank = new Map<string, number>(
+      priorityList.map((symbol, idx) => [symbol, idx]),
+    );
+
+    const entries: CoveredTickerEntry[] = Array.from(byTicker.entries()).map(
+      ([ticker, bucket]) => ({
+        ticker,
+        cardsByDesk: bucket.cardsByDesk,
+        coveredCount: Object.keys(bucket.cardsByDesk).length,
+        latestMs: bucket.latestMs,
+      }),
+    );
+
+    entries.sort((a, b) => {
+      const rankA = priorityRank.get(a.ticker);
+      const rankB = priorityRank.get(b.ticker);
+      if (rankA != null && rankB != null) return rankA - rankB;
+      if (rankA != null) return -1;
+      if (rankB != null) return 1;
+      if (b.coveredCount !== a.coveredCount) return b.coveredCount - a.coveredCount;
+      if (b.latestMs !== a.latestMs) return b.latestMs - a.latestMs;
+      return a.ticker.localeCompare(b.ticker);
+    });
+
+    return entries;
+  }, [items, market, signals.data]);
+
+  const activeTickerEntry = useMemo(() => {
+    if (coveredTickers.length === 0) return null;
+    if (tickerSelection && tickerSelection.market === market) {
+      const matched = coveredTickers.find((entry) => entry.ticker === tickerSelection.ticker);
+      if (matched) return matched;
+    }
+    return coveredTickers[0];
+  }, [coveredTickers, market, tickerSelection]);
+
+  const accuracyWeights = useMemo(
+    () => computeAccuracyWeights(items, statsByAgent),
+    [items, statsByAgent],
+  );
+
+  const deskHitRates = useMemo(() => {
+    const rates: Record<DeskKey, number | null> = {
+      supply_chain: resolveDeskHitRate("supply_chain", items, statsByAgent),
+      momentum: resolveDeskHitRate("momentum", items, statsByAgent),
+      value: resolveDeskHitRate("value", items, statsByAgent),
+      risk: resolveDeskHitRate("risk", items, statsByAgent),
+    };
+    return rates;
+  }, [items, statsByAgent]);
+
+  const effectiveWeights: DeskWeights = useMemo(() => {
+    if (activePreset === "equal") return EQUAL_WEIGHTS;
+    if (activePreset === "risk_first") return RISK_FIRST_WEIGHTS;
+    if (activePreset === "accuracy") return accuracyWeights;
+    return customWeights;
+  }, [accuracyWeights, activePreset, customWeights]);
+
+  const sandboxVerdicts = useMemo(() => {
+    if (!activeTickerEntry) return null;
+    const equal = computeWeightedVerdict(activeTickerEntry.cardsByDesk, EQUAL_WEIGHTS);
+    const weighted = computeWeightedVerdict(activeTickerEntry.cardsByDesk, effectiveWeights);
+    const scoreDelta = weighted.score - equal.score;
+    const postureChanged = weighted.posture !== equal.posture;
+    const hasVerdictShift = postureChanged || Math.abs(scoreDelta) >= 5;
+    return {
+      equal,
+      weighted,
+      scoreDelta,
+      postureChanged,
+      hasVerdictShift,
+    };
+  }, [activeTickerEntry, effectiveWeights]);
+
   const counts = useMemo(() => {
     let builtin = 0;
     let custom = 0;
@@ -176,6 +673,29 @@ export function AgentGallery() {
     }
     return { builtin, custom };
   }, [items]);
+
+  function togglePlaybook(agentId: number) {
+    setExpandedPlaybooks((prev) => ({
+      ...prev,
+      [agentId]: !prev[agentId],
+    }));
+  }
+
+  function handlePresetSelect(preset: Exclude<WeightPresetId, "custom">) {
+    setActivePreset(preset);
+    if (preset === "equal") setCustomWeights(EQUAL_WEIGHTS);
+    else if (preset === "risk_first") setCustomWeights(RISK_FIRST_WEIGHTS);
+    else setCustomWeights(accuracyWeights);
+  }
+
+  function handleSliderChange(deskKey: DeskKey, nextValue: number) {
+    const snapped = clampWeight(nextValue);
+    setCustomWeights({
+      ...effectiveWeights,
+      [deskKey]: snapped,
+    });
+    setActivePreset("custom");
+  }
 
   const createSkill = useMutation({
     mutationFn: () => {
@@ -309,10 +829,13 @@ export function AgentGallery() {
             const palette = hitRate != null ? hitRatePalette(hitRate) : null;
             const isTopDesk = topDesks.ids.has(agent.id);
             const isUniqueTopDesk = isTopDesk && !topDesks.isTied;
+            const isPlaybookOpen = Boolean(expandedPlaybooks[agent.id]);
+            const playbook = agent.is_builtin ? resolvePlaybook(agent.name) : null;
 
             return (
               <article
                 key={agent.id}
+                data-testid={`agent-card-${agent.id}`}
                 className={cn(
                   "al-glass al-card-interactive group relative flex min-h-[228px] flex-col overflow-hidden p-5",
                   isTopDesk && "border-[var(--al-gold)]/45",
@@ -432,11 +955,92 @@ export function AgentGallery() {
                   )}
                 </div>
 
-                <div className="mt-auto flex items-center justify-between gap-3 border-t border-[var(--al-outline)]/70 pt-3.5">
+                {/* Expandable Built-in Specialist Playbook Mandate Drawer */}
+                {playbook && isPlaybookOpen ? (
+                  <div
+                    id={`agent-playbook-${agent.id}`}
+                    data-testid={`agent-playbook-${agent.id}`}
+                    className="mb-3.5 space-y-2.5 rounded-xl border border-[var(--al-gold)]/30 bg-[var(--al-surface-elevated)]/90 px-3 py-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-[10px] font-extrabold uppercase tracking-[0.1em] text-[var(--al-gold)]">
+                        Retrieval Priority & Mandate
+                      </span>
+                      <span
+                        className="text-[10px] font-medium"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {playbook.horizonLens}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {playbook.retrievalBadges.map((badge) => {
+                        const isPrimary = badge === playbook.primaryBadge;
+                        return (
+                          <span
+                            key={badge}
+                            className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-tight"
+                            style={
+                              isPrimary
+                                ? {
+                                    backgroundColor: "var(--al-gold-container)",
+                                    color: "var(--al-gold)",
+                                    borderColor:
+                                      "color-mix(in srgb, var(--al-gold) 42%, transparent)",
+                                  }
+                                : {
+                                    backgroundColor: "var(--al-surface-card)",
+                                    color: "var(--al-on-surface-muted)",
+                                    borderColor: "var(--al-outline)",
+                                  }
+                            }
+                          >
+                            {badge}
+                          </span>
+                        );
+                      })}
+                    </div>
+                    <p className="text-xs leading-5 text-[var(--al-on-surface)]">
+                      {playbook.decisionFocus}
+                    </p>
+                  </div>
+                ) : null}
+
+                <div className="mt-auto flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/70 pt-3.5">
                   <span className="font-mono text-xs tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>
                     Agent #{agent.id}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {playbook ? (
+                      <button
+                        type="button"
+                        onClick={() => togglePlaybook(agent.id)}
+                        aria-expanded={isPlaybookOpen}
+                        aria-controls={`agent-playbook-${agent.id}`}
+                        aria-label={
+                          isPlaybookOpen
+                            ? `Hide ${agent.name} playbook`
+                            : `View ${agent.name} playbook`
+                        }
+                        className={cn(
+                          "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                          isPlaybookOpen
+                            ? "border-[var(--al-gold)]/50 bg-[var(--al-gold-container)]/75 text-[var(--al-gold)]"
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+                        )}
+                      >
+                        <BookOpen className="size-3.5 shrink-0" aria-hidden />
+                        <span>Playbook</span>
+                        <ChevronDown
+                          className={cn(
+                            "size-3 shrink-0 transition-transform duration-150",
+                            isPlaybookOpen && "rotate-180",
+                          )}
+                          aria-hidden
+                        />
+                      </button>
+                    ) : null}
                     {!agent.is_builtin ? (
                       <button
                         type="button"
@@ -475,6 +1079,360 @@ export function AgentGallery() {
           })}
         </div>
       )}
+
+      {/* Live Specialist Desk Weighting & Consensus Sandbox */}
+      {activeTickerEntry && sandboxVerdicts ? (
+        <section
+          aria-label="Specialist desk weighting sandbox"
+          data-testid="desk-weighting-sandbox"
+          className="al-glass relative overflow-hidden p-5 sm:p-6"
+        >
+          <span
+            aria-hidden
+            className="absolute inset-x-0 top-0 h-[2px]"
+            style={{
+              background:
+                "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+            }}
+          />
+
+          {/* Sandbox Header + Covered Ticker Selector Chips */}
+          <div className="flex flex-col gap-3.5 lg:flex-row lg:items-start lg:justify-between">
+            <div className="flex items-start gap-3">
+              <span
+                className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/70"
+                style={{ color: "var(--al-gold)" }}
+              >
+                <SlidersHorizontal className="size-4" aria-hidden />
+              </span>
+              <div>
+                <div className="al-eyebrow">Consensus simulator</div>
+                <h2 className="al-section-title mt-0.5 text-base sm:text-lg">
+                  Desk Weighting &amp; Consensus Sandbox
+                </h2>
+                <p
+                  className="mt-0.5 text-xs leading-5 sm:text-sm"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Re-weight live specialist stances to stress-test consensus shifts before acting on the Decision Desk.
+                </p>
+              </div>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Covered tickers"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {coveredTickers.map((entry) => {
+                const isSelected = entry.ticker === activeTickerEntry.ticker;
+                return (
+                  <button
+                    key={entry.ticker}
+                    type="button"
+                    aria-pressed={isSelected}
+                    data-active={isSelected}
+                    onClick={() =>
+                      setTickerSelection({ market, ticker: entry.ticker })
+                    }
+                    className="al-chip-btn font-mono"
+                  >
+                    <span className="font-bold">{entry.ticker}</span>
+                    <span
+                      className={cn(
+                        "rounded-full px-1.5 py-0.5 text-[10px] tabular-nums",
+                        isSelected
+                          ? "bg-black/15 text-current"
+                          : "bg-[var(--al-bar-track)] text-[var(--al-on-surface-muted)]",
+                      )}
+                    >
+                      {entry.coveredCount}/4
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3 One-Click Weight Presets */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 border-y border-[var(--al-outline)]/70 py-3">
+            <div
+              role="group"
+              aria-label="Weight presets"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <span className="al-eyebrow mr-1 shrink-0">Presets</span>
+              {([
+                { id: "equal", label: "Equal Weight", hint: "1.0× across all desks" },
+                { id: "risk_first", label: "Risk-First", hint: "2.0× Risk desk, 1.0× others" },
+                {
+                  id: "accuracy",
+                  label: "Accuracy-Weighted",
+                  hint: "Scales weights from live 5d hit rates (0.5×–2.0×)",
+                },
+              ] as const).map((preset) => {
+                const isActive = activePreset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    title={preset.hint}
+                    aria-pressed={isActive}
+                    data-active={isActive}
+                    onClick={() => handlePresetSelect(preset.id)}
+                    className="al-chip-btn"
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+              {activePreset === "custom" ? (
+                <Pill variant="gold" className="normal-case">
+                  Custom mix
+                </Pill>
+              ) : null}
+            </div>
+            <span
+              className="font-mono text-[11px] tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {activeTickerEntry.ticker} · {activeTickerEntry.coveredCount}/4 desks active
+            </span>
+          </div>
+
+          {/* Sandbox Body: 4 Compact Sliders + Live Weighted Verdict Output */}
+          <div className="mt-5 grid gap-5 lg:grid-cols-[1.25fr_0.75fr]">
+            {/* Left: 4 Desk Weight Sliders */}
+            <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+              {SANDBOX_DESKS.map((desk) => {
+                const DeskIcon = desk.icon;
+                const card = activeTickerEntry.cardsByDesk[desk.key];
+                const stance = card ? normalizeSignalStance(card.signal) : null;
+                const conv =
+                  card &&
+                  typeof card.conviction === "number" &&
+                  Number.isFinite(card.conviction)
+                    ? Math.max(0, Math.min(5, Math.round(card.conviction)))
+                    : null;
+                const weight = effectiveWeights[desk.key];
+                const deskRate = deskHitRates[desk.key];
+
+                return (
+                  <div
+                    key={desk.key}
+                    data-testid={`sandbox-desk-${desk.key}`}
+                    className={cn(
+                      "flex min-w-0 flex-col justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/80 p-3.5 transition-colors",
+                      !card && "opacity-70",
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-card)]"
+                          style={{ color: desk.accent }}
+                        >
+                          <DeskIcon className="size-3.5" aria-hidden />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-[var(--al-on-surface)]">
+                            {desk.shortLabel}
+                          </div>
+                          <div
+                            className="flex items-center gap-1.5 font-mono text-[10px] tabular-nums"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            <span>{conv != null ? `Conv ${conv}/5` : "No call"}</span>
+                            {deskRate != null ? (
+                              <>
+                                <span aria-hidden>·</span>
+                                <span>5d {Math.round(deskRate * 100)}%</span>
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+                      {stance ? (
+                        <Pill
+                          variant={stancePillVariant(stance)}
+                          className="shrink-0 uppercase tracking-wider"
+                        >
+                          {stance}
+                        </Pill>
+                      ) : (
+                        <Pill variant="gray" className="shrink-0 normal-case">
+                          Unassigned
+                        </Pill>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <label
+                          htmlFor={`weight-slider-${desk.key}`}
+                          className="font-medium"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          Weight multiplier
+                        </label>
+                        <span
+                          data-testid={`sandbox-weight-${desk.key}`}
+                          className="font-mono font-bold tabular-nums text-[var(--al-on-surface)]"
+                        >
+                          {weight.toFixed(2)}×
+                        </span>
+                      </div>
+                      <input
+                        id={`weight-slider-${desk.key}`}
+                        type="range"
+                        min={0.5}
+                        max={2.0}
+                        step={0.25}
+                        value={weight}
+                        onChange={(event) =>
+                          handleSliderChange(desk.key, Number(event.target.value))
+                        }
+                        aria-label={`${desk.shortLabel} weight`}
+                        aria-valuetext={`${weight.toFixed(2)}x`}
+                        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-[var(--al-bar-track)] accent-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="flex justify-between font-mono text-[9px] tabular-nums"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        <span>0.5×</span>
+                        <span>1.0×</span>
+                        <span>2.0×</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Right: Live Weighted Verdict Output */}
+            <div className="flex min-w-0 flex-col items-center justify-between gap-3.5 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 p-4 text-center">
+              <div className="flex w-full flex-wrap items-center justify-between gap-1.5">
+                <span className="al-eyebrow">Weighted Verdict</span>
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  <Pill
+                    data-testid="sandbox-posture-pill"
+                    variant={stancePillVariant(sandboxVerdicts.weighted.posture)}
+                    className="uppercase tracking-wider"
+                  >
+                    {sandboxVerdicts.weighted.posture}
+                  </Pill>
+                  {sandboxVerdicts.hasVerdictShift ? (
+                    <span
+                      data-testid="sandbox-verdict-shift-badge"
+                      className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-tight"
+                      style={{
+                        backgroundColor: "var(--al-gold-container)",
+                        color: "var(--al-gold)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-gold) 45%, transparent)",
+                      }}
+                    >
+                      <ArrowLeftRight className="size-2.5 shrink-0" aria-hidden />
+                      Verdict shift
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              <SignalCompassGauge
+                compact
+                signal={sandboxVerdicts.weighted.compassSignal}
+                conviction={sandboxVerdicts.weighted.compassConviction}
+                confidencePct={sandboxVerdicts.weighted.avgConfidencePct}
+                label={sandboxVerdicts.weighted.gaugeLabel}
+              />
+
+              {/* Weighted Score Readout & Bipolar Meter */}
+              <div className="w-full space-y-1.5">
+                <div className="flex items-baseline justify-between gap-2 text-xs">
+                  <span style={{ color: "var(--al-on-surface-muted)" }}>
+                    Weighted score
+                  </span>
+                  <span
+                    data-testid="sandbox-weighted-score"
+                    className="font-mono text-sm font-extrabold tabular-nums"
+                    style={{
+                      color:
+                        sandboxVerdicts.weighted.score >= 15
+                          ? "var(--al-green-fg)"
+                          : sandboxVerdicts.weighted.score <= -15
+                            ? "var(--al-red-fg)"
+                            : "var(--al-amber-fg)",
+                    }}
+                  >
+                    {formatSignedScore(sandboxVerdicts.weighted.score)}
+                  </span>
+                </div>
+
+                {/* Bipolar -100 to +100 center-anchored meter */}
+                <div
+                  role="meter"
+                  aria-label="Weighted directional score"
+                  aria-valuemin={-100}
+                  aria-valuemax={100}
+                  aria-valuenow={sandboxVerdicts.weighted.score}
+                  className="relative h-2 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[var(--al-on-surface-muted)]/45"
+                  />
+                  {sandboxVerdicts.weighted.score !== 0 ? (
+                    <div
+                      className="al-bar-fill-smooth absolute inset-y-0 rounded-full"
+                      style={{
+                        left:
+                          sandboxVerdicts.weighted.score > 0
+                            ? "50%"
+                            : `${50 - Math.abs(sandboxVerdicts.weighted.score) / 2}%`,
+                        width: `${Math.abs(sandboxVerdicts.weighted.score) / 2}%`,
+                        backgroundColor:
+                          sandboxVerdicts.weighted.score > 0
+                            ? "var(--al-bullish)"
+                            : "var(--al-bearish)",
+                      }}
+                    />
+                  ) : null}
+                </div>
+
+                <div
+                  className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] tabular-nums"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  <span>
+                    Equal baseline: {formatSignedScore(sandboxVerdicts.equal.score)} (
+                    {sandboxVerdicts.equal.posture})
+                  </span>
+                  {sandboxVerdicts.scoreDelta !== 0 ? (
+                    <span className="font-bold text-[var(--al-gold)]">
+                      {sandboxVerdicts.scoreDelta > 0 ? "+" : ""}
+                      {sandboxVerdicts.scoreDelta} pts
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+
+              <Link
+                href={`/tickers?ticker=${encodeURIComponent(activeTickerEntry.ticker)}`}
+                className={cn(
+                  "al-gold-gradient inline-flex w-full items-center justify-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                )}
+              >
+                <span>Open on Decision Desk</span>
+                <ArrowRight className="size-3.5 shrink-0" aria-hidden />
+              </Link>
+            </div>
+          </div>
+        </section>
+      ) : null}
 
       {removeAgent.isError ? (
         <p

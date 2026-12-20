@@ -12,12 +12,16 @@ import {
   BarChart3,
   BookOpen,
   Brain,
+  Check,
   CheckCircle2,
   ChevronRight,
+  Copy,
+  Download,
   ExternalLink,
   FileText,
   Gauge,
   Newspaper,
+  Printer,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -26,7 +30,7 @@ import {
   Workflow,
 } from "lucide-react";
 
-import { fetchSignalCard, fetchSignalPredictions } from "@/lib/api";
+import * as api from "@/lib/api";
 import { extractThesis, splitNamedSections } from "@/lib/parse-analysis";
 import { confidenceToTen, formatScore } from "@/lib/format";
 import {
@@ -36,6 +40,13 @@ import {
   resolveCitationEntry,
 } from "@/lib/citations";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
+import { extractPriceLevels, hasRenderablePriceLevels } from "@/lib/price-levels";
+import {
+  buildSignalTearSheetMarkdown,
+  copyTextToClipboard,
+  downloadMarkdownFile,
+  tearSheetFilename,
+} from "@/lib/tear-sheet";
 import { sourceIdentity } from "@/lib/trust";
 import {
   computeTokenUsage,
@@ -43,7 +54,7 @@ import {
   formatTokens,
   hasTokenUsage,
 } from "@/lib/token-cost";
-import type { HorizonMap, Prediction, Signal, SignalCard } from "@/types/api";
+import type { AgentSummary, HorizonMap, Prediction, Signal, SignalCard } from "@/types/api";
 import { HorizonBadges, HorizonCard, hasHorizonCall } from "@/components/HorizonCalls";
 import {
   ConvictionPips,
@@ -149,346 +160,14 @@ function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-type SnapshotRow = Record<string, unknown>;
-type SignalCardWithSnapshotAliases = SignalCard & {
-  prices_snapshot?: SnapshotRow[];
-  technicals_snapshot?: SnapshotRow[];
-};
-
-interface ExtractedPriceLevels {
-  currency: "USD" | "HKD";
-  spotPrice: number | null;
-  sma20: number | null;
-  sma50: number | null;
-  supportPrice: number | null;
-  resistancePrice: number | null;
-  invalidationPrice: number | null;
-  week52Low: number | null;
-  week52High: number | null;
-}
-
-const SPOT_PRICE_RE =
-  /(?:spot|current)\s+price\s*[:=]?\s*(?:(?:at|of|is|near)\s+)?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/i;
-
-const SMA20_AFTER_RE =
-  /(?:20[-\s]?(?:day\s+|d\s+)?(?:SMA|MA|moving\s+average)|SMA\s*-?20)\s*(?:\(|[:=]\s*|(?:at|of|is|near)\s+)?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/i;
-
-const SMA20_BEFORE_RE =
-  /(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\s+(?:20[-\s]?(?:day\s+|d\s+)?(?:SMA|MA|moving\s+average)|SMA\s*-?20)\b/i;
-
-const SMA50_AFTER_RE =
-  /(?:50-?(?:day\s+)?SMA|SMA\s*-?50)\s*(?:\(|[:=]\s*|(?:at|of|is|near)\s+)?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/i;
-
-const SMA50_BEFORE_RE =
-  /(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\s+(?:50-?(?:day\s+)?SMA|SMA\s*-?50)\b/i;
-
-const SINGLE_PRICE_SCAN_RE =
-  /(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])/gi;
-
-const INVALIDATION_BELOW_RE =
-  /(?:\bbelow|\bunder|\bbreak(?:s|ing)?\s+below|\bdrop(?:s|ping)?\s+below|\bclose(?:s|d)?\s+below|\bloss\s+of|\blos(?:e|es|ing)\s+support\s+(?:at|near))\s+(?:(?!above\b|over\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?/i;
-
-const INVALIDATION_ABOVE_RE =
-  /(?:\babove|\bover|\bbreakout\s+above|\breclaim(?:s|ing)?(?:\s+of)?|\bmove(?:s|ing)?\s+above|\bclose(?:s|d)?\s+above|\brall(?:y|ies|ying)\s+above|\bsurge(?:s|ing)?\s+above)\s+(?:(?!below\b|under\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?/i;
-
-const SUPPORT_TEXT_RE =
-  /(?:(?:\bsupport\s+(?:at|near|around|level(?:\s+of)?)\s+|\bbreakdown\s+below\s+|\bbreak(?:s|ing)?\s+below\s+|\bclose(?:s|d)?\s+below\s+|\bloss\s+of\s+|\bbelow\s+|\bunder\s+)(?:(?!above\b|over\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?|(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\s+support\b)/gi;
-
-const RESISTANCE_TEXT_RE =
-  /(?:(?:\bresistance\s+(?:at|near|around|level(?:\s+of)?)\s+|\bbreakout\s+above\s+|\breclaim(?:s|ing)?(?:\s+of)?\s+|\bclose(?:s|d)?\s+above\s+|\bmove(?:s|ing)?\s+above\s+|\brall(?:y|ies|ying)\s+above\s+|\bsurge(?:s|ing)?\s+above\s+|\babove\s+|\bover\s+)(?:(?!below\b|under\b)[\w-]+\s+){0,3}\(?(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\)?|(?:HK|US)?\$([\d,]+(?:\.\d+)?)(?!(?:\s*(?:billion|million|trillion|bn|mn)\b)|[KMBTkmbt])\s+resistance\b)/gi;
-
-const SMA_PHRASE_RE =
-  /(?:20|50|200)[-\s]?(?:day|d)?\s*(?:SMA|MA|moving\s+average)|SMA\s*-?(?:20|50|200)\b/i;
-
-function parsePositiveNumber(value: unknown): number | null {
-  if (typeof value === "number") {
-    return Number.isFinite(value) && value > 0 ? value : null;
+async function fetchAgentsSafely(): Promise<AgentSummary[]> {
+  try {
+    const fn = (api as Partial<typeof api>).fetchAgents;
+    if (typeof fn !== "function") return [];
+    return (await fn()) ?? [];
+  } catch {
+    return [];
   }
-  if (typeof value === "string") {
-    const cleaned = value.trim().replaceAll(",", "");
-    if (!cleaned) return null;
-    const parsed = Number(cleaned);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-  }
-  return null;
-}
-
-function findMatchingSnapshotRow(rows: SnapshotRow[], targetTicker: string): SnapshotRow | null {
-  for (const row of rows) {
-    const rowTicker = (asText(row.ticker) || asText(row.symbol)).toUpperCase();
-    if (rowTicker && rowTicker === targetTicker) {
-      return row;
-    }
-  }
-  if (rows.length === 1) {
-    const row = rows[0];
-    if (!asText(row.ticker) && !asText(row.symbol)) {
-      return row;
-    }
-  }
-  return null;
-}
-
-function stripInlineCitations(rawText: string | null | undefined): string {
-  return asText(rawText)
-    .replace(/\[SOURCE:\s*[^\]]+\]/gi, "")
-    .replace(/\[\d+\]/g, "")
-    .trim();
-}
-
-function parseSma20FromText(text: string): number | null {
-  if (!text) return null;
-  const afterMatch = text.match(SMA20_AFTER_RE);
-  if (afterMatch) {
-    const n = parsePositiveNumber(afterMatch[1]);
-    if (n != null) return n;
-  }
-  const beforeMatch = text.match(SMA20_BEFORE_RE);
-  if (beforeMatch) {
-    const n = parsePositiveNumber(beforeMatch[1]);
-    if (n != null) return n;
-  }
-  return null;
-}
-
-function parseSma50FromText(text: string): number | null {
-  if (!text) return null;
-  const afterMatch = text.match(SMA50_AFTER_RE);
-  if (afterMatch) {
-    const n = parsePositiveNumber(afterMatch[1]);
-    if (n != null) return n;
-  }
-  const beforeMatch = text.match(SMA50_BEFORE_RE);
-  if (beforeMatch) {
-    const n = parsePositiveNumber(beforeMatch[1]);
-    if (n != null) return n;
-  }
-  return null;
-}
-
-function extractSupportFromText(
-  rawText: string | null | undefined,
-  spotPrice: number,
-): number | null {
-  const text = stripInlineCitations(rawText);
-  if (!text) return null;
-
-  for (const match of text.matchAll(SUPPORT_TEXT_RE)) {
-    if (SMA_PHRASE_RE.test(match[0])) continue;
-    const candidate = parsePositiveNumber(match[1] ?? match[2]);
-    if (
-      candidate != null &&
-      candidate < spotPrice &&
-      Math.abs(candidate - spotPrice) / spotPrice <= 0.35
-    ) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
-function extractResistanceFromText(
-  rawText: string | null | undefined,
-  spotPrice: number,
-): number | null {
-  const text = stripInlineCitations(rawText);
-  if (!text) return null;
-
-  for (const match of text.matchAll(RESISTANCE_TEXT_RE)) {
-    if (SMA_PHRASE_RE.test(match[0])) continue;
-    const candidate = parsePositiveNumber(match[1] ?? match[2]);
-    if (
-      candidate != null &&
-      candidate > spotPrice &&
-      Math.abs(candidate - spotPrice) / spotPrice <= 0.35
-    ) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
-function extractInvalidationFromText(
-  rawText: string | null | undefined,
-  signal: Signal,
-  spotPrice: number,
-): number | null {
-  const text = stripInlineCitations(rawText);
-  if (!text) return null;
-
-  // Only plot when an explicit single price trigger is named (avoid dual-sided ranges).
-  const distinctPrices = new Set<number>();
-  for (const match of text.matchAll(SINGLE_PRICE_SCAN_RE)) {
-    const n = parsePositiveNumber(match[1]);
-    if (n != null) distinctPrices.add(n);
-  }
-  if (distinctPrices.size !== 1) return null;
-
-  const belowMatch = text.match(INVALIDATION_BELOW_RE);
-  const aboveMatch = text.match(INVALIDATION_ABOVE_RE);
-  if (belowMatch && aboveMatch) return null;
-
-  const direction: "below" | "above" | null = belowMatch
-    ? "below"
-    : aboveMatch
-      ? "above"
-      : null;
-  const candidate = parsePositiveNumber(belowMatch?.[1] ?? aboveMatch?.[1]);
-  if (!direction || candidate == null) return null;
-
-  // Reject unrelated figures further than ±35% from spot.
-  if (Math.abs(candidate - spotPrice) / spotPrice > 0.35) return null;
-
-  // Validate directionally against the card's stance.
-  if (signal === "BULLISH") {
-    return direction === "below" && candidate < spotPrice ? candidate : null;
-  }
-  if (signal === "BEARISH") {
-    return direction === "above" && candidate > spotPrice ? candidate : null;
-  }
-  return (direction === "below" && candidate < spotPrice) ||
-    (direction === "above" && candidate > spotPrice)
-    ? candidate
-    : null;
-}
-
-/**
- * Pure helper extracting real numeric price levels from a SignalCard's snapshots,
- * numerical claims, and explicit invalidation text without inventing numbers.
- */
-function extractPriceLevels(card: SignalCard): ExtractedPriceLevels {
-  const targetTicker = card.ticker.trim().toUpperCase();
-  const extended = card as SignalCardWithSnapshotAliases;
-  const priceRows = card.price_snapshot?.length
-    ? card.price_snapshot
-    : (extended.prices_snapshot ?? []);
-  const technicalRows = card.technical_snapshot?.length
-    ? card.technical_snapshot
-    : (extended.technicals_snapshot ?? []);
-
-  const priceRow = findMatchingSnapshotRow(priceRows, targetTicker);
-  const techRow = findMatchingSnapshotRow(technicalRows, targetTicker);
-
-  const rawCurrency = asText(priceRow?.currency).toUpperCase();
-  const currency: "USD" | "HKD" =
-    rawCurrency === "HKD" || targetTicker.endsWith(".HK") ? "HKD" : "USD";
-
-  // Prioritize numerical claims explicitly mentioning this card's ticker.
-  const orderedClaims = [...(card.numerical_claims ?? [])].sort((a, b) => {
-    const aHas = a.claim.toUpperCase().includes(targetTicker) ? 1 : 0;
-    const bHas = b.claim.toUpperCase().includes(targetTicker) ? 1 : 0;
-    return bHas - aHas;
-  });
-
-  // 1. Spot price: price snapshot -> technical snapshot -> numerical claims.
-  let spotPrice =
-    parsePositiveNumber(priceRow?.price) ??
-    parsePositiveNumber(priceRow?.current_price) ??
-    parsePositiveNumber(techRow?.current_price) ??
-    parsePositiveNumber(techRow?.price);
-
-  if (spotPrice == null) {
-    for (const item of orderedClaims) {
-      const match = item.claim.match(SPOT_PRICE_RE);
-      const parsed = match ? parsePositiveNumber(match[1]) : null;
-      if (parsed != null) {
-        spotPrice = parsed;
-        break;
-      }
-    }
-  }
-
-  // 2. 20-day SMA: technical snapshot -> numerical claims -> risk / horizon / prose text.
-  let sma20 =
-    parsePositiveNumber(techRow?.sma_20) ??
-    parsePositiveNumber(techRow?.sma20);
-  if (sma20 == null) {
-    const sma20Candidates = [
-      ...orderedClaims.map((item) => item.claim),
-      card.key_risk,
-      card.horizons?.short?.invalidated_if,
-      card.horizons?.short?.why,
-      card.one_line,
-      card.analysis_text,
-    ];
-    for (const rawText of sma20Candidates) {
-      if (!rawText) continue;
-      const parsed = parseSma20FromText(rawText);
-      if (
-        parsed != null &&
-        (spotPrice == null || Math.abs(parsed - spotPrice) / spotPrice <= 0.5)
-      ) {
-        sma20 = parsed;
-        break;
-      }
-    }
-  }
-
-  // 3. 50-day SMA: technical snapshot -> numerical claims -> key_risk.
-  let sma50 = parsePositiveNumber(techRow?.sma_50);
-  if (sma50 == null) {
-    for (const item of orderedClaims) {
-      const parsed = parseSma50FromText(item.claim);
-      if (parsed != null) {
-        sma50 = parsed;
-        break;
-      }
-    }
-  }
-  if (sma50 == null && card.key_risk) {
-    sma50 = parseSma50FromText(card.key_risk);
-  }
-
-  // 4. Directional invalidation trigger validated against spot (±35%).
-  let invalidationPrice: number | null = null;
-  if (spotPrice != null) {
-    invalidationPrice =
-      extractInvalidationFromText(card.key_risk, card.signal, spotPrice) ??
-      extractInvalidationFromText(card.horizons?.short?.invalidated_if, card.signal, spotPrice);
-  }
-
-  // 5. Support & resistance: technical snapshot first, with regex fallback on
-  // key_risk / short-horizon invalidation (capturing bearish upside triggers
-  // like "above $1,260" and neutral range boundaries).
-  let supportPrice = parsePositiveNumber(techRow?.support_level);
-  let resistancePrice = parsePositiveNumber(techRow?.resistance_level);
-
-  if (spotPrice != null) {
-    if (supportPrice == null) {
-      supportPrice =
-        extractSupportFromText(card.key_risk, spotPrice) ??
-        extractSupportFromText(card.horizons?.short?.invalidated_if, spotPrice);
-    }
-    if (resistancePrice == null) {
-      resistancePrice =
-        extractResistanceFromText(card.key_risk, spotPrice) ??
-        extractResistanceFromText(card.horizons?.short?.invalidated_if, spotPrice);
-    }
-  }
-
-  // 6. Optional 52-week range context from technical/price snapshots.
-  const week52Low =
-    parsePositiveNumber(techRow?.["52w_low"]) ??
-    parsePositiveNumber(techRow?.week_52_low) ??
-    parsePositiveNumber(priceRow?.week_52_low) ??
-    parsePositiveNumber(priceRow?.["52w_low"]);
-  const week52High =
-    parsePositiveNumber(techRow?.["52w_high"]) ??
-    parsePositiveNumber(techRow?.week_52_high) ??
-    parsePositiveNumber(priceRow?.week_52_high) ??
-    parsePositiveNumber(priceRow?.["52w_high"]);
-
-  return {
-    currency,
-    spotPrice,
-    sma20,
-    sma50,
-    supportPrice,
-    resistancePrice,
-    invalidationPrice,
-    week52Low,
-    week52High,
-  };
 }
 
 function parseBreadcrumbSegments(sectionPath: string | null | undefined): string[] {
@@ -1532,18 +1211,42 @@ export default function SignalDetailPage() {
   const [activeLabel, setActiveLabel] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<string>("overview");
   const [activeLens, setActiveLens] = useState<ProvenanceCategory>("all");
+  const [copiedBrief, setCopiedBrief] = useState(false);
+  const copyBriefTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyBriefTimerRef.current != null) {
+        window.clearTimeout(copyBriefTimerRef.current);
+      }
+    };
+  }, []);
 
   const { data: card, isLoading, isError } = useQuery({
     queryKey: ["signal", cardId],
-    queryFn: () => fetchSignalCard(cardId),
+    queryFn: () => api.fetchSignalCard(cardId),
     enabled: !Number.isNaN(cardId),
   });
 
   const { data: predictions } = useQuery({
     queryKey: ["signal-predictions", cardId],
-    queryFn: () => fetchSignalPredictions(cardId),
+    queryFn: () => api.fetchSignalPredictions(cardId),
     enabled: !Number.isNaN(cardId),
   });
+
+  const { data: agents } = useQuery({
+    queryKey: ["agents"],
+    queryFn: fetchAgentsSafely,
+    enabled: card?.agent_id != null,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const agentName = useMemo(() => {
+    if (!card || card.agent_id == null) return null;
+    const matched = (agents ?? []).find((a) => a.id === card.agent_id);
+    return matched?.name ?? null;
+  }, [agents, card]);
 
   const parsed = useMemo(() => {
     const analysis = card?.analysis_text?.trim() ?? "";
@@ -1577,18 +1280,7 @@ export default function SignalDetailPage() {
     () => (card ? extractPriceLevels(card) : null),
     [card],
   );
-  const hasPriceLevels = Boolean(
-    priceLevels &&
-      priceLevels.spotPrice != null &&
-      (priceLevels.sma20 != null ||
-        priceLevels.sma50 != null ||
-        priceLevels.invalidationPrice != null ||
-        priceLevels.supportPrice != null ||
-        priceLevels.resistancePrice != null ||
-        (priceLevels.week52Low != null &&
-          priceLevels.week52High != null &&
-          priceLevels.week52High > priceLevels.week52Low)),
-  );
+  const hasPriceLevels = hasRenderablePriceLevels(priceLevels);
 
   const sections = useMemo(
     () =>
@@ -1710,9 +1402,39 @@ export default function SignalDetailPage() {
     }
   }
 
+  async function handleCopyBrief() {
+    if (!card) return;
+    const markdown = buildSignalTearSheetMarkdown(card, { agentName });
+    const copied = await copyTextToClipboard(markdown);
+    if (copied) {
+      setCopiedBrief(true);
+      if (copyBriefTimerRef.current != null) {
+        window.clearTimeout(copyBriefTimerRef.current);
+      }
+      copyBriefTimerRef.current = window.setTimeout(() => {
+        setCopiedBrief(false);
+        copyBriefTimerRef.current = null;
+      }, 2000);
+    }
+  }
+
+  function handleDownloadBrief() {
+    if (!card) return;
+    const markdown = buildSignalTearSheetMarkdown(card, { agentName });
+    downloadMarkdownFile(tearSheetFilename(card), markdown);
+  }
+
+  function handlePrintBrief() {
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  }
+
   return (
     <div className="min-w-0 max-w-full space-y-6 overflow-x-clip">
-      <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
+      <div className="al-print-hide print:hidden">
+        <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
+      </div>
 
       {/* Executive Signal Hero */}
       <header className="al-glass relative min-w-0 max-w-full overflow-hidden">
@@ -1723,20 +1445,82 @@ export default function SignalDetailPage() {
         />
 
         <div className="space-y-5 p-5 sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
             <Link
               href="/tickers"
-              className="inline-flex items-center gap-2 text-sm font-medium hover:underline"
+              className="al-print-hide inline-flex items-center gap-2 text-sm font-medium hover:underline print:hidden"
               style={{ color: "var(--al-gold)" }}
             >
               <ArrowLeft className="size-4" aria-hidden /> Back to Decision Desk
             </Link>
-            <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-              <span className="font-mono font-semibold">Card #{card.id}</span>
-              <span aria-hidden>·</span>
-              <span>{fmtDate(card.created_at)}</span>
-              <span aria-hidden>·</span>
-              <span className="font-semibold text-[var(--al-on-surface)]">{ageLabel(card.created_at)}</span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                {agentName ? (
+                  <>
+                    <span className="font-semibold text-[var(--al-on-surface)]">{agentName}</span>
+                    <span aria-hidden>·</span>
+                  </>
+                ) : null}
+                <span className="font-mono font-semibold">Card #{card.id}</span>
+                <span aria-hidden>·</span>
+                <span>{fmtDate(card.created_at)}</span>
+                <span aria-hidden>·</span>
+                <span className="font-semibold text-[var(--al-on-surface)]">{ageLabel(card.created_at)}</span>
+              </div>
+
+              {/* Compact Institutional Tear-Sheet Export Cluster */}
+              <div
+                role="group"
+                aria-label="Export tear sheet"
+                className="al-print-hide flex flex-wrap items-center gap-1.5 print:hidden"
+              >
+                <button
+                  type="button"
+                  onClick={handleCopyBrief}
+                  title="Copy institutional Markdown brief"
+                  className={
+                    copiedBrief
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-bullish)]/50"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  }
+                  style={
+                    copiedBrief
+                      ? {
+                          borderColor: "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                          backgroundColor: "var(--al-green-bg)",
+                          color: "var(--al-green-fg)",
+                        }
+                      : undefined
+                  }
+                >
+                  {copiedBrief ? (
+                    <Check className="size-3.5 shrink-0" aria-hidden />
+                  ) : (
+                    <Copy className="size-3.5 shrink-0" aria-hidden />
+                  )}
+                  <span>{copiedBrief ? "Copied brief" : "Copy Brief"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadBrief}
+                  title={`Download ${tearSheetFilename(card)}`}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  <Download className="size-3.5 shrink-0" aria-hidden />
+                  <span>Download .md</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handlePrintBrief}
+                  title="Print or save as PDF"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  <Printer className="size-3.5 shrink-0" aria-hidden />
+                  <span>Print / PDF</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1836,17 +1620,19 @@ export default function SignalDetailPage() {
       />
 
       {/* Interactive Evidence Provenance Lens */}
-      <EvidenceLensBar
-        counts={lensCounts}
-        activeLens={effectiveLens}
-        onChange={setActiveLens}
-      />
+      <div className="al-print-hide print:hidden">
+        <EvidenceLensBar
+          counts={lensCounts}
+          activeLens={effectiveLens}
+          onChange={setActiveLens}
+        />
+      </div>
 
       {/* Sticky Section Quick-Jump Navigation Pill Bar */}
       {quickJumpItems.length > 1 ? (
         <nav
           aria-label="Signal detail sections"
-          className="al-no-scrollbar al-scroll-fade-x sticky top-3 z-20 flex max-w-full items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/92 px-3 pr-8 py-2 shadow-sm backdrop-blur-md sm:pr-3"
+          className="al-no-scrollbar al-scroll-fade-x al-print-hide sticky top-3 z-20 flex max-w-full items-center gap-2 overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)]/92 px-3 pr-8 py-2 shadow-sm backdrop-blur-md sm:pr-3 print:hidden"
         >
           <span className="al-eyebrow hidden shrink-0 pr-1 sm:inline">Jump to</span>
           {quickJumpItems.map((item) => {
@@ -2057,7 +1843,7 @@ export default function SignalDetailPage() {
         onCitationClick={handleCitationClick}
       />
 
-      <div className="flex justify-end">
+      <div className="al-print-hide flex justify-end print:hidden">
         <Link href="/tickers">
           <Button variant="outline" className="rounded-full">
             <ArrowLeft data-icon="inline-start" className="size-4" aria-hidden />

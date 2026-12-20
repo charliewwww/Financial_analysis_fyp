@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
   Factory,
@@ -14,6 +15,7 @@ import {
   PackageOpen,
   Star,
   Workflow,
+  Zap,
 } from "lucide-react";
 
 import {
@@ -263,6 +265,676 @@ function firstCompany(chain: SupplyChainData | undefined): string | null {
   return chain?.companies[0]?.ticker ?? null;
 }
 
+type ShockScenarioId =
+  | "baseline"
+  | "upstream_bottleneck"
+  | "capex_surge"
+  | "export_tariff";
+
+type ChainTier = "upstream" | "midstream" | "downstream";
+
+type RippleTone =
+  | "pricing_power"
+  | "high_beta_tailwind"
+  | "volume_tailwind"
+  | "amber_warning"
+  | "crimson_risk";
+
+interface RippleImpact {
+  label:
+    | "Pricing Power"
+    | "Margin Squeeze"
+    | "Supply Constrained"
+    | "High-Beta Tailwind"
+    | "Volume Tailwind"
+    | "Policy Risk"
+    | "Substitution Watch";
+  tone: RippleTone;
+  polarity: "positive" | "caution" | "negative";
+  rationale: string;
+}
+
+interface RippleStyleSpec {
+  badgeBg: string;
+  badgeFg: string;
+  badgeBorder: string;
+  accentBorder: string;
+  surfaceTint: string;
+}
+
+const RIPPLE_STYLES: Record<RippleTone, RippleStyleSpec> = {
+  pricing_power: {
+    badgeBg:
+      "linear-gradient(135deg, var(--al-green-bg) 0%, color-mix(in srgb, var(--al-gold-container) 55%, var(--al-green-bg)) 100%)",
+    badgeFg: "var(--al-green-fg)",
+    badgeBorder: "color-mix(in srgb, var(--al-bullish) 45%, var(--al-gold))",
+    accentBorder: "color-mix(in srgb, var(--al-bullish) 58%, var(--al-gold))",
+    surfaceTint:
+      "color-mix(in srgb, var(--al-bullish) 7%, var(--al-surface-card))",
+  },
+  high_beta_tailwind: {
+    badgeBg: "var(--al-green-bg)",
+    badgeFg: "var(--al-green-fg)",
+    badgeBorder: "color-mix(in srgb, var(--al-bullish) 48%, transparent)",
+    accentBorder: "var(--al-bullish)",
+    surfaceTint:
+      "color-mix(in srgb, var(--al-bullish) 8%, var(--al-surface-card))",
+  },
+  volume_tailwind: {
+    badgeBg:
+      "color-mix(in srgb, var(--al-bullish) 10%, var(--al-gray-bg))",
+    badgeFg: "var(--al-green-fg)",
+    badgeBorder: "color-mix(in srgb, var(--al-bullish) 32%, var(--al-outline))",
+    accentBorder:
+      "color-mix(in srgb, var(--al-bullish) 45%, var(--al-neutral))",
+    surfaceTint:
+      "color-mix(in srgb, var(--al-bullish) 4%, var(--al-surface-card))",
+  },
+  amber_warning: {
+    badgeBg: "var(--al-amber-bg)",
+    badgeFg: "var(--al-amber-fg)",
+    badgeBorder: "color-mix(in srgb, var(--al-amber-bold) 48%, transparent)",
+    accentBorder: "var(--al-amber-bold)",
+    surfaceTint:
+      "color-mix(in srgb, var(--al-amber-bold) 7%, var(--al-surface-card))",
+  },
+  crimson_risk: {
+    badgeBg: "var(--al-red-bg)",
+    badgeFg: "var(--al-red-fg)",
+    badgeBorder: "color-mix(in srgb, var(--al-bearish) 48%, transparent)",
+    accentBorder: "var(--al-bearish)",
+    surfaceTint:
+      "color-mix(in srgb, var(--al-bearish) 7%, var(--al-surface-card))",
+  },
+};
+
+interface ShockScenarioMeta {
+  id: ShockScenarioId;
+  label: string;
+  accentColor: string;
+  shortHint: string;
+}
+
+const SHOCK_SCENARIOS: ShockScenarioMeta[] = [
+  {
+    id: "baseline",
+    label: "Baseline",
+    accentColor: "var(--al-gold)",
+    shortHint: "Live MarketPulse desk consensus only.",
+  },
+  {
+    id: "upstream_bottleneck",
+    label: "Upstream Bottleneck",
+    accentColor: "var(--al-amber-bold)",
+    shortHint:
+      "Tight upstream capacity lifts supplier pricing power while squeezing midstream margins and constraining downstream fulfillment.",
+  },
+  {
+    id: "capex_surge",
+    label: "Capex Surge (+15%)",
+    accentColor: "var(--al-bullish)",
+    shortHint:
+      "Accelerated infrastructure capex creates high-beta upside for upstream & bottleneck enablers and volume tailwinds downstream.",
+  },
+  {
+    id: "export_tariff",
+    label: "Export / Tariff Shock",
+    accentColor: "var(--al-bearish)",
+    shortHint:
+      "Trade controls and tariff barriers pressure cross-border & concentration-heavy nodes while putting domestic/upstream alternatives on substitution watch.",
+  },
+];
+
+const CROSS_BORDER_REGEX =
+  /taiwan|netherlands|japan|china|thailand|continents|international|global|tsmc|asml|sk hynix|kazatomprom|vsmpo/i;
+
+function hasCrossBorderExposure(company: SupplyChainCompany): boolean {
+  const parts: string[] = [company.name];
+  for (const input of Object.values(company.cost_inputs)) {
+    if (input.source) parts.push(input.source);
+  }
+  for (const seg of Object.values(company.revenue_segments)) {
+    if (seg.description) parts.push(seg.description);
+  }
+  return CROSS_BORDER_REGEX.test(parts.join(" "));
+}
+
+function topRevenueShare(company: SupplyChainCompany): number {
+  let maxPct = 0;
+  for (const seg of Object.values(company.revenue_segments)) {
+    if (typeof seg.pct === "number" && Number.isFinite(seg.pct) && seg.pct > maxPct) {
+      maxPct = seg.pct;
+    }
+  }
+  return maxPct;
+}
+
+interface ChainTopologyProfile {
+  tierByTicker: Map<string, ChainTier>;
+  trackedInByTicker: Map<string, number>;
+  trackedOutByTicker: Map<string, number>;
+  inFlowWeightByTicker: Map<string, number>;
+  outFlowWeightByTicker: Map<string, number>;
+}
+
+function buildChainTopologyProfile(chain: SupplyChainData): ChainTopologyProfile {
+  const trackedSet = new Set(
+    chain.companies.map((c) => c.ticker.trim().toUpperCase()),
+  );
+  const inNeighbors = new Map<string, Set<string>>();
+  const outNeighbors = new Map<string, Set<string>>();
+  const inFlowWeight = new Map<string, number>();
+  const outFlowWeight = new Map<string, number>();
+
+  for (const c of chain.companies) {
+    const key = c.ticker.trim().toUpperCase();
+    inNeighbors.set(key, new Set());
+    outNeighbors.set(key, new Set());
+    inFlowWeight.set(key, 0);
+    outFlowWeight.set(key, 0);
+  }
+
+  for (const c of chain.companies) {
+    const key = c.ticker.trim().toUpperCase();
+    for (const sup of c.receives_from) {
+      const supKey = sup.trim().toUpperCase();
+      if (supKey !== key && trackedSet.has(supKey)) {
+        inNeighbors.get(key)?.add(supKey);
+        outNeighbors.get(supKey)?.add(key);
+      }
+    }
+    for (const cust of c.supplies_to) {
+      const custKey = cust.trim().toUpperCase();
+      if (custKey !== key && trackedSet.has(custKey)) {
+        outNeighbors.get(key)?.add(custKey);
+        inNeighbors.get(custKey)?.add(key);
+      }
+    }
+  }
+
+  for (const flow of chain.key_flows) {
+    const fromKey = flow.from.trim().toUpperCase();
+    const toKey = flow.to.trim().toUpperCase();
+    const w = Number.isFinite(flow.value) ? Math.max(0, flow.value) : 0;
+    if (trackedSet.has(fromKey)) {
+      outFlowWeight.set(fromKey, (outFlowWeight.get(fromKey) ?? 0) + w);
+    }
+    if (trackedSet.has(toKey)) {
+      inFlowWeight.set(toKey, (inFlowWeight.get(toKey) ?? 0) + w);
+    }
+    if (fromKey !== toKey && trackedSet.has(fromKey) && trackedSet.has(toKey)) {
+      outNeighbors.get(fromKey)?.add(toKey);
+      inNeighbors.get(toKey)?.add(fromKey);
+    }
+  }
+
+  const layerIndexByName = new Map<string, number>();
+  chain.chain_layers.forEach((layer, idx) => {
+    layerIndexByName.set(layer.name.trim().toLowerCase(), idx);
+  });
+
+  const companyLayerIndices = new Map<string, number>();
+  const occupiedSet = new Set<number>();
+  for (const c of chain.companies) {
+    const key = c.ticker.trim().toUpperCase();
+    const idx = c.layer
+      ? (layerIndexByName.get(c.layer.trim().toLowerCase()) ?? -1)
+      : -1;
+    companyLayerIndices.set(key, idx);
+    if (idx >= 0) occupiedSet.add(idx);
+  }
+
+  const occupiedSorted = Array.from(occupiedSet).sort((a, b) => a - b);
+  const minOccupied = occupiedSorted[0] ?? -1;
+  const maxOccupied = occupiedSorted[occupiedSorted.length - 1] ?? -1;
+  const secondToLastOccupied =
+    occupiedSorted.length >= 2
+      ? occupiedSorted[occupiedSorted.length - 2]
+      : maxOccupied;
+
+  const tierByTicker = new Map<string, ChainTier>();
+  const trackedInByTicker = new Map<string, number>();
+  const trackedOutByTicker = new Map<string, number>();
+
+  chain.companies.forEach((c, idx) => {
+    const key = c.ticker.trim().toUpperCase();
+    const tIn = inNeighbors.get(key)?.size ?? 0;
+    const tOut = outNeighbors.get(key)?.size ?? 0;
+    trackedInByTicker.set(key, tIn);
+    trackedOutByTicker.set(key, tOut);
+
+    const layerIdx = companyLayerIndices.get(key) ?? -1;
+    let tier: ChainTier;
+
+    if (tIn === 0 && tOut > 0) {
+      tier = "upstream";
+    } else if (occupiedSorted.length >= 2 && layerIdx >= 0) {
+      if (layerIdx === minOccupied) {
+        tier = "upstream";
+      } else if (
+        tOut === 0 &&
+        (layerIdx === maxOccupied ||
+          (tIn >= 2 && layerIdx >= secondToLastOccupied))
+      ) {
+        tier = "downstream";
+      } else if (layerIdx === maxOccupied) {
+        tier = "downstream";
+      } else {
+        tier = "midstream";
+      }
+    } else if (tOut === 0 && tIn > 0) {
+      tier = "downstream";
+    } else if (chain.companies.length >= 2) {
+      const ratio = idx / (chain.companies.length - 1);
+      tier = ratio <= 0.33 ? "upstream" : ratio >= 0.67 ? "downstream" : "midstream";
+    } else {
+      tier = "upstream";
+    }
+
+    tierByTicker.set(key, tier);
+  });
+
+  return {
+    tierByTicker,
+    trackedInByTicker,
+    trackedOutByTicker,
+    inFlowWeightByTicker: inFlowWeight,
+    outFlowWeightByTicker: outFlowWeight,
+  };
+}
+
+interface RippleSimulationResult {
+  scenario: ShockScenarioId;
+  impactsByTicker: Map<string, RippleImpact>;
+  readoutText: string;
+  comparePair: { upstream: string; downstream: string } | null;
+}
+
+function pluralize(count: number, singular: string, plural?: string): string {
+  return count === 1 ? singular : (plural ?? `${singular}s`);
+}
+
+function buildRippleSimulation(
+  chain: SupplyChainData,
+  scenario: ShockScenarioId,
+  signalMap: Map<string, LiveSignalSummary>,
+): RippleSimulationResult {
+  const profile = buildChainTopologyProfile(chain);
+  const impactsByTicker = new Map<string, RippleImpact>();
+
+  // Select highest-relevance upstream and downstream tickers for 1-click compare.
+  const upstreamCandidates = chain.companies.filter(
+    (c) => profile.tierByTicker.get(c.ticker.trim().toUpperCase()) === "upstream",
+  );
+  const downstreamCandidates = chain.companies.filter(
+    (c) => profile.tierByTicker.get(c.ticker.trim().toUpperCase()) === "downstream",
+  );
+
+  const scoreUpstream = (c: SupplyChainCompany): number => {
+    const key = c.ticker.trim().toUpperCase();
+    const outW = profile.outFlowWeightByTicker.get(key) ?? 0;
+    const tOut = profile.trackedOutByTicker.get(key) ?? 0;
+    const coveredBonus = getSignalForTicker(signalMap, c.ticker) ? 25 : 0;
+    return outW + tOut * 18 + coveredBonus;
+  };
+
+  const scoreDownstream = (c: SupplyChainCompany): number => {
+    const key = c.ticker.trim().toUpperCase();
+    const inW = profile.inFlowWeightByTicker.get(key) ?? 0;
+    const tIn = profile.trackedInByTicker.get(key) ?? 0;
+    const coveredBonus = getSignalForTicker(signalMap, c.ticker) ? 25 : 0;
+    return inW + tIn * 18 + coveredBonus;
+  };
+
+  const bestUpstream =
+    [...(upstreamCandidates.length ? upstreamCandidates : chain.companies)].sort(
+      (a, b) => scoreUpstream(b) - scoreUpstream(a),
+    )[0]?.ticker ?? null;
+
+  const downstreamPool = (
+    downstreamCandidates.length ? downstreamCandidates : [...chain.companies].reverse()
+  ).filter(
+    (c) =>
+      !bestUpstream ||
+      c.ticker.trim().toUpperCase() !== bestUpstream.trim().toUpperCase(),
+  );
+
+  const bestDownstream =
+    [...downstreamPool].sort(
+      (a, b) => scoreDownstream(b) - scoreDownstream(a),
+    )[0]?.ticker ?? null;
+
+  const comparePair =
+    bestUpstream &&
+    bestDownstream &&
+    bestUpstream.trim().toUpperCase() !== bestDownstream.trim().toUpperCase()
+      ? { upstream: bestUpstream, downstream: bestDownstream }
+      : null;
+
+  if (scenario === "baseline") {
+    return {
+      scenario,
+      impactsByTicker,
+      readoutText: "",
+      comparePair,
+    };
+  }
+
+  for (const company of chain.companies) {
+    const key = company.ticker.trim().toUpperCase();
+    const tier = profile.tierByTicker.get(key) ?? "midstream";
+    const tOut = profile.trackedOutByTicker.get(key) ?? 0;
+
+    if (scenario === "upstream_bottleneck") {
+      if (tier === "upstream") {
+        impactsByTicker.set(key, {
+          label: "Pricing Power",
+          tone: "pricing_power",
+          polarity: "positive",
+          rationale:
+            "Earliest bottleneck supplier tier captures scarcity pricing and backlog leverage.",
+        });
+      } else if (tier === "midstream") {
+        impactsByTicker.set(key, {
+          label: "Margin Squeeze",
+          tone: "amber_warning",
+          polarity: "caution",
+          rationale:
+            "Midstream node absorbs elevated input costs while managing allocation bottlenecks.",
+        });
+      } else {
+        impactsByTicker.set(key, {
+          label: "Supply Constrained",
+          tone: "crimson_risk",
+          polarity: "negative",
+          rationale:
+            "Downstream platform faces extended lead times and delayed capacity deployment.",
+        });
+      }
+    } else if (scenario === "capex_surge") {
+      const isBottleneckEnabler = tier === "upstream" || (tier === "midstream" && tOut >= 2);
+      if (isBottleneckEnabler) {
+        impactsByTicker.set(key, {
+          label: "High-Beta Tailwind",
+          tone: "high_beta_tailwind",
+          polarity: "positive",
+          rationale:
+            "Upstream & bottleneck enabler captures outsized incremental order velocity from a +15% capex surge.",
+        });
+      } else {
+        impactsByTicker.set(key, {
+          label: "Volume Tailwind",
+          tone: "volume_tailwind",
+          polarity: "positive",
+          rationale:
+            "Midstream/downstream participant benefits from expanding ecosystem throughput and adoption.",
+        });
+      }
+    } else if (scenario === "export_tariff") {
+      const crossBorder = hasCrossBorderExposure(company);
+      const concentrated = topRevenueShare(company) >= 65;
+      const isPolicyRisk =
+        tier === "downstream" ||
+        (concentrated && crossBorder) ||
+        (tier === "midstream" && crossBorder && company.receives_from.length >= 2);
+
+      if (isPolicyRisk) {
+        impactsByTicker.set(key, {
+          label: "Policy Risk",
+          tone: "crimson_risk",
+          polarity: "negative",
+          rationale:
+            "Cross-border supply dependency, downstream exposure, or concentrated revenue elevates tariff & export-control sensitivity.",
+        });
+      } else {
+        impactsByTicker.set(key, {
+          label: "Substitution Watch",
+          tone: "amber_warning",
+          polarity: "caution",
+          rationale:
+            "Domestic or alternative upstream supplier stands to benefit from supply-chain re-routing and qualification.",
+        });
+      }
+    }
+  }
+
+  // Compute exact live counts from chain.companies & signalMap
+  let coveredInChain = 0;
+  for (const company of chain.companies) {
+    if (getSignalForTicker(signalMap, company.ticker)) {
+      coveredInChain += 1;
+    }
+  }
+
+  let readoutText = "";
+
+  if (scenario === "upstream_bottleneck") {
+    let pricingPower = 0;
+    let marginSqueeze = 0;
+    let constrained = 0;
+    let alignedBullish = 0;
+
+    for (const company of chain.companies) {
+      const key = company.ticker.trim().toUpperCase();
+      const impact = impactsByTicker.get(key);
+      const sig = getSignalForTicker(signalMap, company.ticker);
+      if (impact?.label === "Pricing Power") {
+        pricingPower += 1;
+        if (sig?.signal === "BULLISH") alignedBullish += 1;
+      } else if (impact?.label === "Margin Squeeze") {
+        marginSqueeze += 1;
+      } else if (impact?.label === "Supply Constrained") {
+        constrained += 1;
+      }
+    }
+
+    const deskClause =
+      alignedBullish > 0
+        ? `${alignedBullish} bullish ${pluralize(alignedBullish, "desk")} aligned`
+        : coveredInChain > 0
+          ? `${coveredInChain} live ${pluralize(coveredInChain, "desk")} tracked`
+          : "0 live desks covered";
+
+    const segments = [
+      `${pricingPower} ${pluralize(pricingPower, "supplier")} gain pricing power`,
+      ...(marginSqueeze > 0 ? [`${marginSqueeze} midstream squeeze`] : []),
+      `${constrained} downstream ${pluralize(constrained, "node")} face lead-time pressure`,
+      deskClause,
+    ];
+    readoutText = `Upstream Bottleneck: ${segments.join(" · ")}`;
+  } else if (scenario === "capex_surge") {
+    let highBeta = 0;
+    let volume = 0;
+    let alignedBullish = 0;
+
+    for (const company of chain.companies) {
+      const key = company.ticker.trim().toUpperCase();
+      const impact = impactsByTicker.get(key);
+      const sig = getSignalForTicker(signalMap, company.ticker);
+      if (impact?.label === "High-Beta Tailwind") {
+        highBeta += 1;
+        if (sig?.signal === "BULLISH") alignedBullish += 1;
+      } else if (impact?.label === "Volume Tailwind") {
+        volume += 1;
+        if (sig?.signal === "BULLISH") alignedBullish += 1;
+      }
+    }
+
+    const deskClause =
+      alignedBullish > 0
+        ? `${alignedBullish} bullish ${pluralize(alignedBullish, "desk")} aligned`
+        : coveredInChain > 0
+          ? `${coveredInChain} live ${pluralize(coveredInChain, "desk")} tracked`
+          : "0 live desks covered";
+
+    readoutText = `Capex Surge (+15%): ${highBeta} high-beta ${pluralize(highBeta, "enabler")} · ${volume} volume tailwind ${pluralize(volume, "node")} · ${deskClause}`;
+  } else if (scenario === "export_tariff") {
+    let policyRisk = 0;
+    let subWatch = 0;
+    let alignedBearish = 0;
+    let bullishAtRisk = 0;
+
+    for (const company of chain.companies) {
+      const key = company.ticker.trim().toUpperCase();
+      const impact = impactsByTicker.get(key);
+      const sig = getSignalForTicker(signalMap, company.ticker);
+      if (impact?.label === "Policy Risk") {
+        policyRisk += 1;
+        if (sig?.signal === "BEARISH") alignedBearish += 1;
+        else if (sig?.signal === "BULLISH") bullishAtRisk += 1;
+      } else if (impact?.label === "Substitution Watch") {
+        subWatch += 1;
+      }
+    }
+
+    const deskClause =
+      alignedBearish > 0
+        ? `${alignedBearish} bearish ${pluralize(alignedBearish, "desk")} aligned`
+        : bullishAtRisk > 0
+          ? `${bullishAtRisk} bullish ${pluralize(bullishAtRisk, "desk")} in policy-risk zone`
+          : coveredInChain > 0
+            ? `${coveredInChain} live ${pluralize(coveredInChain, "desk")} tracked`
+            : "0 live desks covered";
+
+    readoutText = `Export / Tariff Shock: ${policyRisk} ${pluralize(policyRisk, "node")} flagged for policy risk · ${subWatch} substitution watch · ${deskClause}`;
+  }
+
+  return {
+    scenario,
+    impactsByTicker,
+    readoutText,
+    comparePair,
+  };
+}
+
+function RippleBadge({
+  impact,
+  compact = false,
+}: {
+  impact: RippleImpact;
+  compact?: boolean;
+}) {
+  const styleSpec = RIPPLE_STYLES[impact.tone];
+  return (
+    <span
+      title={impact.rationale}
+      className={cn(
+        "inline-flex max-w-full items-center rounded-full border font-semibold leading-tight tracking-tight",
+        compact ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px]",
+      )}
+      style={{
+        background: styleSpec.badgeBg,
+        color: styleSpec.badgeFg,
+        borderColor: styleSpec.badgeBorder,
+      }}
+    >
+      <span className="truncate">{impact.label}</span>
+    </span>
+  );
+}
+
+function RippleImpactSimulator({
+  scenario,
+  onSelectScenario,
+  simulation,
+}: {
+  scenario: ShockScenarioId;
+  onSelectScenario: (next: ShockScenarioId) => void;
+  simulation: RippleSimulationResult;
+}) {
+  const activeMeta =
+    SHOCK_SCENARIOS.find((s) => s.id === scenario) ?? SHOCK_SCENARIOS[0];
+  const isShockActive = scenario !== "baseline";
+
+  return (
+    <section
+      aria-label="Supply chain shock simulator"
+      className="al-glass relative min-w-0 overflow-hidden p-4 sm:p-5 space-y-3.5"
+    >
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+        style={{
+          background: isShockActive
+            ? activeMeta.accentColor
+            : "linear-gradient(90deg, var(--al-gold), var(--al-gold-light), transparent)",
+        }}
+      />
+
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div className="min-w-0">
+          <div className="al-eyebrow inline-flex items-center gap-1.5">
+            <Zap
+              className="size-3.5 shrink-0"
+              aria-hidden
+              style={{ color: "var(--al-gold)" }}
+            />
+            Ripple impact simulator
+          </div>
+          <h2 className="mt-1 text-base sm:text-lg">
+            Stress-test shocks across the value chain
+          </h2>
+          <p
+            className="mt-0.5 text-xs leading-5"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {activeMeta.shortHint}
+          </p>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Tactical shock scenarios"
+          className="flex flex-wrap items-center gap-2"
+        >
+          {SHOCK_SCENARIOS.map((item) => {
+            const isPressed = scenario === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={isPressed}
+                data-active={isPressed}
+                onClick={() => onSelectScenario(item.id)}
+                className="al-chip-btn max-w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {isShockActive ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="ripple-readout-banner"
+          className="flex flex-col gap-3 rounded-xl border px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+          style={{
+            borderColor: `color-mix(in srgb, ${activeMeta.accentColor} 45%, var(--al-outline))`,
+            background: `color-mix(in srgb, ${activeMeta.accentColor} 9%, var(--al-surface-elevated))`,
+          }}
+        >
+          <p className="min-w-0 text-xs font-medium leading-5 text-[var(--al-on-surface)] sm:text-[13px]">
+            {simulation.readoutText}
+          </p>
+          {simulation.comparePair ? (
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(simulation.comparePair.upstream)}&compare=${encodeURIComponent(simulation.comparePair.downstream)}`}
+              title={`Compare ${simulation.comparePair.upstream} (Upstream) vs ${simulation.comparePair.downstream} (Downstream) in Head-to-Head Compare Cockpit`}
+              className="al-gold-gradient inline-flex w-fit max-w-full shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold tracking-tight sm:whitespace-nowrap sm:px-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+            >
+              <ArrowLeftRight className="size-3.5 shrink-0" aria-hidden />
+              <span>Compare Upstream vs Downstream →</span>
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 function SegmentBars({
   title,
   subtitle,
@@ -315,24 +987,68 @@ function SegmentBars({
 
 function ValueChainPositionRail({
   layers,
+  companies,
   activeLayer,
-  companyTicker,
+  activeTicker,
+  signalMap,
+  impactsByTicker,
+  onSelectCompany,
 }: {
   layers: SupplyChainData["chain_layers"];
+  companies: SupplyChainCompany[];
   activeLayer: string | null | undefined;
-  companyTicker: string;
+  activeTicker: string;
+  signalMap: Map<string, LiveSignalSummary>;
+  impactsByTicker: Map<string, RippleImpact>;
+  onSelectCompany: (ticker: string) => void;
 }) {
   if (layers.length === 0) return null;
 
   const normalizedActive = (activeLayer ?? "").trim().toLowerCase();
   const activeIndex = normalizedActive
-    ? layers.findIndex((layer) => layer.name.trim().toLowerCase() === normalizedActive)
+    ? layers.findIndex(
+        (layer) => layer.name.trim().toLowerCase() === normalizedActive,
+      )
     : -1;
+
+  const groupedByLayer = new Map<string, SupplyChainCompany[]>();
+  const layerNameSet = new Set(layers.map((l) => l.name.trim().toLowerCase()));
+  const unmappedCompanies: SupplyChainCompany[] = [];
+
+  for (const company of companies) {
+    const key = (company.layer ?? "").trim().toLowerCase();
+    if (key && layerNameSet.has(key)) {
+      const list = groupedByLayer.get(key);
+      if (list) list.push(company);
+      else groupedByLayer.set(key, [company]);
+    } else {
+      unmappedCompanies.push(company);
+    }
+  }
+
+  const displayLayers = [
+    ...layers.map((layer, index) => ({
+      name: layer.name,
+      color: layer.color ?? NODE_COLORS[index % NODE_COLORS.length],
+      companies: groupedByLayer.get(layer.name.trim().toLowerCase()) ?? [],
+      isStage: true,
+    })),
+    ...(unmappedCompanies.length > 0
+      ? [
+          {
+            name: "Other ecosystem nodes",
+            color: "#94a3b8",
+            companies: unmappedCompanies,
+            isStage: false,
+          },
+        ]
+      : []),
+  ];
 
   return (
     <div
       aria-label="Value-chain position rail"
-      className="rounded-xl border p-3.5 sm:p-4 space-y-2.5"
+      className="rounded-xl border p-3.5 sm:p-4 space-y-3"
       style={{
         borderColor: "var(--al-outline)",
         background: "color-mix(in srgb, var(--al-surface) 72%, transparent)",
@@ -362,82 +1078,143 @@ function ValueChainPositionRail({
         </span>
       </div>
 
-      <ol className="flex flex-wrap items-center gap-x-1.5 gap-y-2">
-        {layers.map((layer, index) => {
-          const isActive = index === activeIndex;
-          const isUpstream = activeIndex >= 0 && index < activeIndex;
-          const isDownstream = activeIndex >= 0 && index > activeIndex;
-          const isGoldConnector = index === activeIndex - 1 || index === activeIndex;
-          const stageColor = layer.color ?? NODE_COLORS[index % NODE_COLORS.length];
+      <ol className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+        {displayLayers.map((layer, index) => {
+          const isActiveLayer = index === activeIndex;
+          const stageImpacts = layer.companies
+            .map((c) => impactsByTicker.get(c.ticker.trim().toUpperCase()))
+            .filter((imp): imp is RippleImpact => Boolean(imp));
+          const stageDominantImpact = stageImpacts[0] ?? null;
+          const stageStyleSpec = stageDominantImpact
+            ? RIPPLE_STYLES[stageDominantImpact.tone]
+            : null;
 
           return (
-            <li key={layer.name} className="inline-flex max-w-full items-center gap-1.5">
-              <div
-                aria-current={isActive ? "step" : undefined}
-                title={
-                  isActive
-                    ? `${companyTicker} operates in ${layer.name}`
-                    : isUpstream
-                      ? `Upstream layer: ${layer.name}`
-                      : isDownstream
-                        ? `Downstream layer: ${layer.name}`
-                        : layer.name
-                }
-                className={cn(
-                  "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-all",
-                  isActive ? "font-bold" : "font-medium",
-                )}
-                style={
-                  isActive
-                    ? {
-                        borderColor: "var(--al-gold)",
-                        color: "var(--al-on-surface)",
-                        background:
-                          "linear-gradient(135deg, color-mix(in srgb, var(--al-gold) 18%, var(--al-surface-elevated)) 0%, color-mix(in srgb, var(--al-gold-light) 10%, var(--al-surface-elevated)) 100%)",
-                        boxShadow:
-                          "0 0 0 2px color-mix(in srgb, var(--al-gold) 16%, transparent), var(--al-shadow-gold)",
-                      }
-                    : {
-                        borderColor: "var(--al-outline)",
-                        color: "var(--al-on-surface-muted)",
-                        background: "var(--al-surface-card)",
-                      }
-                }
-              >
-                {isActive ? (
-                  <Star
-                    className="size-3 shrink-0 fill-current"
-                    aria-hidden
-                    style={{ color: "var(--al-gold)" }}
-                  />
-                ) : (
+            <li
+              key={layer.name}
+              aria-current={isActiveLayer ? "step" : undefined}
+              className="min-w-0 rounded-xl border p-3 space-y-2 transition-all"
+              style={
+                isActiveLayer
+                  ? {
+                      borderColor: stageStyleSpec
+                        ? stageStyleSpec.accentBorder
+                        : "var(--al-gold)",
+                      background: stageStyleSpec
+                        ? stageStyleSpec.surfaceTint
+                        : "linear-gradient(135deg, color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated)) 0%, color-mix(in srgb, var(--al-gold-light) 8%, var(--al-surface-elevated)) 100%)",
+                      boxShadow:
+                        "0 0 0 1.5px color-mix(in srgb, var(--al-gold) 28%, transparent)",
+                    }
+                  : {
+                      borderColor: stageStyleSpec
+                        ? stageStyleSpec.accentBorder
+                        : "var(--al-outline)",
+                      background: stageStyleSpec
+                        ? stageStyleSpec.surfaceTint
+                        : "var(--al-surface-card)",
+                    }
+              }
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {isActiveLayer ? (
+                    <Star
+                      className="size-3 shrink-0 fill-current"
+                      aria-hidden
+                      style={{ color: "var(--al-gold)" }}
+                    />
+                  ) : (
+                    <span
+                      aria-hidden
+                      className="inline-block size-2 shrink-0 rounded-full"
+                      style={{ background: layer.color, opacity: 0.85 }}
+                    />
+                  )}
                   <span
-                    aria-hidden
-                    className="inline-block size-2 shrink-0 rounded-full"
-                    style={{ background: stageColor, opacity: 0.8 }}
-                  />
-                )}
-                <span className="whitespace-normal text-left leading-snug">{layer.name}</span>
-                {isActive ? (
-                  <span
-                    className="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none"
-                    style={{ background: "var(--al-gold)", color: "var(--al-gold-on)" }}
+                    className={cn(
+                      "truncate text-xs",
+                      isActiveLayer
+                        ? "font-bold text-[var(--al-on-surface)]"
+                        : "font-semibold text-[var(--al-on-surface)]",
+                    )}
+                    title={layer.name}
                   >
-                    {companyTicker}
+                    {layer.name}
+                  </span>
+                </div>
+                {layer.isStage ? (
+                  <span
+                    className="shrink-0 font-mono text-[10px] tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {index + 1}/{layers.length}
                   </span>
                 ) : null}
               </div>
 
-              {index < layers.length - 1 ? (
-                <ArrowRight
-                  className="size-3.5 shrink-0"
-                  aria-hidden
-                  style={{
-                    color: isGoldConnector ? "var(--al-gold)" : "var(--al-on-surface-muted)",
-                    opacity: isGoldConnector ? 1 : 0.45,
-                  }}
-                />
-              ) : null}
+              {layer.companies.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {layer.companies.map((company) => {
+                    const key = company.ticker.trim().toUpperCase();
+                    const isSelectedCompany =
+                      key === activeTicker.trim().toUpperCase();
+                    const companySignal = getSignalForTicker(signalMap, company.ticker);
+                    const impact = impactsByTicker.get(key) ?? null;
+                    const impactStyle = impact ? RIPPLE_STYLES[impact.tone] : null;
+
+                    return (
+                      <button
+                        key={company.ticker}
+                        type="button"
+                        onClick={() => onSelectCompany(company.ticker)}
+                        aria-pressed={isSelectedCompany}
+                        data-ripple-impact={impact?.label ?? "none"}
+                        title={
+                          impact
+                            ? `${company.ticker} (${company.name}) · ${impact.label}: ${impact.rationale}`
+                            : `${company.ticker} — ${company.name}`
+                        }
+                        className="inline-flex max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1 text-left text-xs transition-all hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+                        style={{
+                          borderColor: impactStyle
+                            ? impactStyle.accentBorder
+                            : isSelectedCompany
+                              ? "var(--al-gold)"
+                              : "var(--al-outline)",
+                          background: impactStyle
+                            ? impactStyle.surfaceTint
+                            : isSelectedCompany
+                              ? "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))"
+                              : "var(--al-surface-elevated)",
+                          boxShadow: isSelectedCompany
+                            ? "0 0 0 1.5px color-mix(in srgb, var(--al-gold) 55%, transparent)"
+                            : undefined,
+                        }}
+                      >
+                        {companySignal ? (
+                          <LiveSignalDot
+                            ticker={company.ticker}
+                            summary={companySignal}
+                            size="xs"
+                          />
+                        ) : null}
+                        <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                          {company.ticker}
+                        </span>
+                        {impact ? <RippleBadge impact={impact} compact /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p
+                  className="text-[11px] leading-4"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  External raw inputs &amp; IP
+                </p>
+              )}
             </li>
           );
         })}
@@ -450,11 +1227,13 @@ function CompanyAtGlance({
   company,
   chain,
   signalMap,
+  impactsByTicker,
   onSelectCompany,
 }: {
   company: SupplyChainCompany;
   chain: SupplyChainData;
   signalMap: Map<string, LiveSignalSummary>;
+  impactsByTicker: Map<string, RippleImpact>;
   onSelectCompany: (ticker: string) => void;
 }) {
   const companyLookup = useMemo(
@@ -466,16 +1245,27 @@ function CompanyAtGlance({
   );
 
   const companySignal = getSignalForTicker(signalMap, company.ticker);
+  const companyImpact = impactsByTicker.get(company.ticker.trim().toUpperCase()) ?? null;
+  const companyImpactStyle = companyImpact ? RIPPLE_STYLES[companyImpact.tone] : null;
 
   return (
-    <section className="al-glass relative min-w-0 overflow-hidden p-4 sm:p-5 space-y-5">
+    <section
+      className="al-glass relative min-w-0 overflow-hidden p-4 sm:p-5 space-y-5"
+      style={
+        companyImpactStyle
+          ? { borderColor: companyImpactStyle.accentBorder }
+          : undefined
+      }
+    >
       <div
         aria-hidden
         className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
         style={{
-          background: companySignal
-            ? SIGNAL_DOT_COLOR[companySignal.signal]
-            : "var(--al-gold)",
+          background: companyImpactStyle
+            ? companyImpactStyle.accentBorder
+            : companySignal
+              ? SIGNAL_DOT_COLOR[companySignal.signal]
+              : "var(--al-gold)",
         }}
       />
 
@@ -495,6 +1285,7 @@ function CompanyAtGlance({
                 {companySignal.signal}
               </Pill>
             ) : null}
+            {companyImpact ? <RippleBadge impact={companyImpact} /> : null}
           </div>
           {company.layer ? (
             <p className="mt-1 text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -518,11 +1309,21 @@ function CompanyAtGlance({
         </div>
       </div>
 
-      <ValueChainPositionRail
-        layers={chain.chain_layers}
-        activeLayer={company.layer}
-        companyTicker={company.ticker}
-      />
+      {companyImpact && companyImpactStyle ? (
+        <div
+          className="rounded-xl border px-3.5 py-2.5 text-xs leading-5"
+          style={{
+            borderColor: companyImpactStyle.badgeBorder,
+            background: companyImpactStyle.surfaceTint,
+            color: "var(--al-on-surface)",
+          }}
+        >
+          <span className="font-semibold">{companyImpact.label}:</span>{" "}
+          <span style={{ color: "var(--al-on-surface-muted)" }}>
+            {companyImpact.rationale}
+          </span>
+        </div>
+      ) : null}
 
       <div className="grid gap-4 md:grid-cols-3">
         <div className="min-w-0">
@@ -799,6 +1600,7 @@ export default function SupplyChainPage() {
   });
 
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
+  const [shockScenario, setShockScenario] = useState<ShockScenarioId>("baseline");
   const activeTicker = selectedCompany ?? firstCompany(chain);
   const activeCompany = chain?.companies.find((company) => company.ticker === activeTicker) ?? chain?.companies[0] ?? null;
 
@@ -807,6 +1609,18 @@ export default function SupplyChainPage() {
     if (!chain || signalMap.size === 0) return 0;
     return chain.companies.filter((c) => getSignalForTicker(signalMap, c.ticker) != null).length;
   }, [chain, signalMap]);
+
+  const simulation = useMemo<RippleSimulationResult>(() => {
+    if (!chain) {
+      return {
+        scenario: shockScenario,
+        impactsByTicker: new Map(),
+        readoutText: "",
+        comparePair: null,
+      };
+    }
+    return buildRippleSimulation(chain, shockScenario, signalMap);
+  }, [chain, shockScenario, signalMap]);
 
   return (
     <div className="min-w-0 space-y-5">
@@ -859,17 +1673,17 @@ export default function SupplyChainPage() {
             <MetricChip label="Selected" value={activeCompany?.ticker ?? "-"} className="min-w-0" />
           </section>
 
-          {chain.key_flows.length ? (
-            <SupplyChainMap chain={chain} activeTicker={activeCompany?.ticker ?? null} onSelectCompany={setSelectedCompany} />
-          ) : null}
-
-          <NewsPulsePlaceholder chain={chain} />
+          <RippleImpactSimulator
+            scenario={shockScenario}
+            onSelectScenario={setShockScenario}
+            simulation={simulation}
+          />
 
           <section className="al-glass min-w-0 p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="al-eyebrow">Company deep dive</div>
-                <h2 className="mt-1 text-lg">Revenue, costs, and relationships</h2>
+                <div className="al-eyebrow">Ecosystem overview &amp; company deep dive</div>
+                <h2 className="mt-1 text-lg">Value-chain position, ripple exposure &amp; company cards</h2>
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 {signalMap.size > 0 ? (
@@ -909,27 +1723,59 @@ export default function SupplyChainPage() {
                 <Network className="size-5 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
               </div>
             </div>
-            <div className="al-no-scrollbar flex gap-2 overflow-x-auto pb-1">
+
+            <ValueChainPositionRail
+              layers={chain.chain_layers}
+              companies={chain.companies}
+              activeLayer={activeCompany?.layer}
+              activeTicker={activeCompany?.ticker ?? ""}
+              signalMap={signalMap}
+              impactsByTicker={simulation.impactsByTicker}
+              onSelectCompany={setSelectedCompany}
+            />
+
+            <div
+              aria-label="Supply chain company cards"
+              className="grid grid-cols-1 gap-2.5 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"
+            >
               {chain.companies.map((company) => {
                 const companySignal = getSignalForTicker(signalMap, company.ticker);
                 const isSelected = activeCompany?.ticker === company.ticker;
+                const impact =
+                  simulation.impactsByTicker.get(company.ticker.trim().toUpperCase()) ?? null;
+                const impactStyle = impact ? RIPPLE_STYLES[impact.tone] : null;
+
                 return (
                   <button
                     key={company.ticker}
                     type="button"
                     onClick={() => setSelectedCompany(company.ticker)}
                     aria-pressed={isSelected}
+                    data-ripple-impact={impact?.label ?? "none"}
                     className={cn(
-                      "al-card-interactive min-w-[160px] shrink-0 rounded-xl border px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      "al-card-interactive min-w-0 rounded-xl border px-3 py-2.5 text-left space-y-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                       isSelected && "shadow-sm",
                     )}
                     style={{
-                      borderColor: isSelected ? "var(--al-gold)" : "var(--al-outline)",
-                      background: isSelected ? "rgba(200,169,81,0.10)" : "transparent",
+                      borderColor: impactStyle
+                        ? impactStyle.accentBorder
+                        : isSelected
+                          ? "var(--al-gold)"
+                          : "var(--al-outline)",
+                      background: impactStyle
+                        ? impactStyle.surfaceTint
+                        : isSelected
+                          ? "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))"
+                          : "transparent",
+                      boxShadow: isSelected
+                        ? "0 0 0 1.5px color-mix(in srgb, var(--al-gold) 45%, transparent)"
+                        : undefined,
                     }}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-sm font-bold">{company.ticker}</span>
+                      <span className="font-mono text-sm font-bold text-[var(--al-on-surface)]">
+                        {company.ticker}
+                      </span>
                       {companySignal ? (
                         <LiveSignalDot ticker={company.ticker} summary={companySignal} size="xs" />
                       ) : null}
@@ -937,6 +1783,18 @@ export default function SupplyChainPage() {
                     <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
                       {company.name}
                     </div>
+                    {impact ? (
+                      <div className="pt-0.5">
+                        <RippleBadge impact={impact} compact />
+                      </div>
+                    ) : company.layer ? (
+                      <div
+                        className="truncate text-[10px] font-medium"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {company.layer}
+                      </div>
+                    ) : null}
                   </button>
                 );
               })}
@@ -949,6 +1807,7 @@ export default function SupplyChainPage() {
                 company={activeCompany}
                 chain={chain}
                 signalMap={signalMap}
+                impactsByTicker={simulation.impactsByTicker}
                 onSelectCompany={setSelectedCompany}
               />
               <section className="grid gap-5 lg:grid-cols-2">
@@ -967,6 +1826,12 @@ export default function SupplyChainPage() {
               </section>
             </>
           ) : null}
+
+          {chain.key_flows.length ? (
+            <SupplyChainMap chain={chain} activeTicker={activeCompany?.ticker ?? null} onSelectCompany={setSelectedCompany} />
+          ) : null}
+
+          <NewsPulsePlaceholder chain={chain} />
 
           <SectorComparison chain={chain} />
 

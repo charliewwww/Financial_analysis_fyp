@@ -16,6 +16,7 @@ import Link from "next/link";
 import {
   ArrowUpRight,
   BookOpen,
+  Eye,
   Minus,
   ShieldCheck,
   TrendingDown,
@@ -266,9 +267,10 @@ export function DeskConsensusStrip({
 interface SignalCardProps {
   card: SignalCard;
   deskSplit?: DeskSplit;
+  onQuickInspect?: (card: SignalCard) => void;
 }
 
-export function SignalCardItem({ card, deskSplit }: SignalCardProps) {
+export function SignalCardItem({ card, deskSplit, onQuickInspect }: SignalCardProps) {
   const colorClass = SIGNAL_COLORS[card.signal] ?? SIGNAL_COLORS["NEUTRAL"];
   const accentClass = SIGNAL_ACCENT[card.signal] ?? SIGNAL_ACCENT["NEUTRAL"];
   const SignalIcon = SIGNAL_ICON[card.signal] ?? Minus;
@@ -278,7 +280,14 @@ export function SignalCardItem({ card, deskSplit }: SignalCardProps) {
       ? Math.round(
           Math.max(
             0,
-            Math.min(100, card.confidence <= 1 ? card.confidence * 100 : card.confidence),
+            Math.min(
+              100,
+              card.confidence <= 1
+                ? card.confidence * 100
+                : card.confidence <= 10
+                  ? card.confidence * 10
+                  : card.confidence,
+            ),
           ),
         )
       : null;
@@ -473,6 +482,28 @@ export function SignalCardItem({ card, deskSplit }: SignalCardProps) {
               <span>{formatDateTime(card.created_at)}</span>
             </div>
           </div>
+
+          {onQuickInspect ? (
+            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+              <span className="font-mono text-[11px] text-muted-foreground">
+                #{card.id}
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onQuickInspect(card);
+                }}
+                aria-label={`Quick inspect ${card.ticker} signal #${card.id}`}
+                title={`Quick inspect ${card.ticker} signal #${card.id}`}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                <Eye className="size-3 shrink-0" aria-hidden="true" />
+                <span>Quick Inspect</span>
+              </button>
+            </div>
+          ) : null}
         </CardFooter>
       </Card>
     </Link>

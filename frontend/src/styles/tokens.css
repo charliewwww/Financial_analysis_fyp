@@ -469,3 +469,87 @@ html.al-theme-switching *::after {
     transform: none !important;
   }
 }
+
+/* Print / PDF institutional tear-sheet styling: hides interactive shell chrome
+   and renders crisp ink-on-white typography without glass backdrop-blur artifacts. */
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  html,
+  body,
+  .dark {
+    color-scheme: light !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    --background: #ffffff !important;
+    --foreground: #0f172a !important;
+    --card: #ffffff !important;
+    --card-foreground: #0f172a !important;
+    --al-surface: #ffffff !important;
+    --al-surface-card: #ffffff !important;
+    --al-surface-elevated: #ffffff !important;
+    --al-on-surface: #0f172a !important;
+    --al-on-surface-muted: #475569 !important;
+    --al-outline: #cbd5e1 !important;
+    --al-bar-track: #e2e8f0 !important;
+    --al-gold: #8a6400 !important;
+    --al-gold-light: #a67c00 !important;
+    --al-gold-container: #fef3c7 !important;
+    --al-green-bg: #dcfce7 !important;
+    --al-green-fg: #166534 !important;
+    --al-amber-bg: #fef3c7 !important;
+    --al-amber-fg: #78350f !important;
+    --al-red-bg: #fee2e2 !important;
+    --al-red-fg: #991b1b !important;
+    --al-gray-bg: #f1f5f9 !important;
+    --al-gray-fg: #475569 !important;
+  }
+
+  body {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  header.sticky,
+  footer,
+  button[aria-label="Open Evidence Chat"],
+  aside[aria-label="MarketPulse evidence chat"],
+  .al-print-hide {
+    display: none !important;
+  }
+
+  main {
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .al-glass,
+  .al-thesis-banner,
+  .al-metric-chip {
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+    border-color: #cbd5e1 !important;
+  }
+
+  .al-thesis-banner {
+    border-left: 4px solid #8a6400 !important;
+    background: #fffbeb !important;
+  }
+
+  section,
+  article {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    text-shadow: none !important;
+  }
+}

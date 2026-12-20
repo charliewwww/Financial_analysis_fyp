@@ -1,0 +1,559 @@
+/**
+ * Unit tests for Cycle 10A:
+ * - buildSignalTearSheetMarkdown & tearSheetFilename (Executive Thesis, 3-Horizon table,
+ *   Price-Level Geometry & R:R ratio, Claim Ledger X/Y verified summary, PageIndex citations,
+ *   HKD formatting & safe filename slugs)
+ * - SignalDetailPage (/signals/[id]) export cluster: Copy Brief (2s "Copied brief"),
+ *   Download .md Blob trigger, and Print / PDF (window.print())
+ * - SignalsPage (/signals) non-navigating Quick-Inspect Split Drawer (Cards & Compact views,
+ *   Prev/Next + ArrowLeft/ArrowRight/Escape shortcuts, Copy Brief, Ask Chat event dispatch,
+ *   and Open Full Memo link)
+ */
+
+import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  buildSignalTearSheetMarkdown,
+  tearSheetFilename,
+} from "@/lib/tear-sheet";
+import { OPEN_EVIDENCE_CHAT_EVENT, type OpenEvidenceChatDetail } from "@/lib/chat-events";
+import { MarketProvider } from "@/lib/market-context";
+import SignalDetailPage from "@/app/signals/[id]/page";
+import SignalsPage from "@/app/signals/page";
+import type { AgentSummary, SignalCard } from "@/types/api";
+
+const mockFetchSignalCard = vi.fn();
+const mockFetchSignalPredictions = vi.fn();
+const mockFetchSignals = vi.fn();
+const mockFetchAgents = vi.fn();
+
+let mockedPathname = "/signals/121";
+
+vi.mock("next/navigation", () => ({
+  useParams: () => ({ id: "121" }),
+  usePathname: () => mockedPathname,
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchSignalCard: (...args: unknown[]) => mockFetchSignalCard(...args),
+  fetchSignalPredictions: (...args: unknown[]) => mockFetchSignalPredictions(...args),
+  fetchSignals: (...args: unknown[]) => mockFetchSignals(...args),
+  fetchAgents: (...args: unknown[]) => mockFetchAgents(...args),
+}));
+
+const MOCK_AGENTS: AgentSummary[] = [
+  {
+    id: 1,
+    name: "Supply Chain Analyst",
+    description: "Supply chain & semiconductor checks",
+    is_builtin: true,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 2,
+    name: "Risk Analyst",
+    description: "Downside & concentration checks",
+    is_builtin: true,
+    created_at: "2026-05-01T00:00:00Z",
+    updated_at: null,
+  },
+];
+
+const NVDA_CARD: SignalCard = {
+  id: 121,
+  ticker: "NVDA",
+  run_id: "run-121",
+  agent_id: 1,
+  signal: "BULLISH",
+  conviction: 4,
+  one_line:
+    "Blackwell rack deliveries accelerate datacenter growth [SOURCE: SEC NVDA 10-Q].",
+  key_catalyst:
+    "Hyperscaler capex revisions rose 18% YoY alongside booked CoWoS wafers [SOURCE: Reuters].",
+  key_risk:
+    "Invalidated on a daily close below $180.00 if export controls tighten.",
+  confidence: 0.86,
+  signal_type: "FUNDAMENTAL_SHIFT",
+  conviction_stated: true,
+  validation_score: "PASSED",
+  supply_chain_impact: [
+    { ticker: "TSM", direction: "▲", reason: "CoWoS advanced packaging capacity expansion" },
+  ],
+  horizons: {
+    short: {
+      stance: "BUY",
+      conviction: 4,
+      why: "Momentum holds above 20d SMA ahead of datacenter shipment checks [SOURCE: Technicals].",
+      invalidated_if: "Daily close below $180.00",
+    },
+    medium: {
+      stance: "BUY",
+      conviction: 5,
+      why: "Blackwell gross-margin ramp expands earnings power through Q3.",
+    },
+    long: {
+      stance: "HOLD",
+      conviction: 3,
+      why: "Custom ASIC competition moderates multiple expansion over 12m.",
+    },
+  },
+  price_snapshot: [
+    { ticker: "NVDA", price: 196.4, currency: "USD" },
+  ],
+  technical_snapshot: [
+    {
+      ticker: "NVDA",
+      current_price: 196.4,
+      sma_20: 188.2,
+      sma_50: 176.5,
+      support_level: 182.0,
+      resistance_level: 229.2,
+    },
+  ],
+  numerical_claims: [
+    {
+      claim: "Data Center revenue increased 42% YoY in Q1 FY2027.",
+      verified: true,
+      source: "NVIDIA Form 10-Q p. 14",
+    },
+    {
+      claim: "NVDA spot price $196.40 sits above 50-day SMA $176.50.",
+      verified: true,
+      source: "Market Snapshot",
+    },
+    {
+      claim: "Channel whisper estimates 80k racks shipped in May.",
+      verified: false,
+      source: "Unverified blog",
+    },
+  ],
+  sources: [
+    {
+      id: "src-1",
+      url: "https://www.sec.gov/Archives/edgar/data/1045810/nvda-10q.htm",
+      title: "NVIDIA Q1 FY2027 Form 10-Q",
+      domain: "sec.gov",
+      source_type: "sec_filing",
+      section_path: "Part I > Item 2 — MD&A > Data Center Revenue",
+      page_number: 14,
+      quote: "Data Center revenue increased 42% year-over-year driven by Blackwell architecture demand.",
+      retrieval_method: "page_index",
+      published: "2026-05-28",
+      verified: true,
+    },
+    {
+      id: "src-2",
+      url: "https://www.reuters.com/technology/nvda-cowos-2026",
+      title: "TSMC expands CoWoS packaging capacity",
+      domain: "reuters.com",
+      source_type: "web_news",
+      quote: "Foundry utilization remains fully booked through Q4.",
+      retrieval_method: "hybrid_rrf",
+      published: "2026-06-10",
+      verified: true,
+    },
+  ],
+  sector_context: "AI Semiconductors",
+  analysis_text: [
+    "## THESIS",
+    "Blackwell rack deliveries accelerate datacenter growth [SOURCE: SEC NVDA 10-Q].",
+    "",
+    "## EVIDENCE",
+    "Form 10-Q confirms 42% YoY Data Center expansion [1].",
+  ].join("\n"),
+  rag_metadata: {
+    total_results: 2,
+    page_index_hits: 1,
+    hybrid_hits: 1,
+    memory_hits: 0,
+  },
+  created_at: "2026-06-12T10:00:00Z",
+  status: "published",
+};
+
+const NVDA_RISK_CARD: SignalCard = {
+  ...NVDA_CARD,
+  id: 122,
+  agent_id: 2,
+  signal: "BEARISH",
+  conviction: 3,
+  one_line: "Customer concentration and export rules create pullback risk.",
+  key_catalyst: "Sovereign AI delays could pause order momentum.",
+  key_risk: "Breakout above $220.00 invalidates near-term caution.",
+  analysis_text: undefined,
+  confidence: 0.78,
+  created_at: "2026-06-12T09:30:00Z",
+};
+
+const HK_CARD: SignalCard = {
+  ...NVDA_CARD,
+  id: 125,
+  ticker: "0700.HK",
+  agent_id: 1,
+  signal: "BULLISH",
+  conviction: 5,
+  one_line: "WeChat AI monetization lifts ad take-rate across Video Accounts.",
+  key_catalyst: "Mini-shop GMV and cloud AI inference expansion accelerate.",
+  key_risk: "Breakdown below HK$490.00 breaks 50d trend structure.",
+  analysis_text: undefined,
+  confidence: 0.91,
+  price_snapshot: [{ ticker: "0700.HK", price: 520.0, currency: "HKD" }],
+  technical_snapshot: [
+    {
+      ticker: "0700.HK",
+      current_price: 520.0,
+      sma_20: 508.5,
+      sma_50: 495.0,
+      support_level: 492.0,
+      resistance_level: 580.0,
+    },
+  ],
+  sources: [
+    {
+      id: "hk-1",
+      url: "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/0520/doc.pdf",
+      title: "Tencent 0700.HK Q1 2026 Interim Report",
+      domain: "www1.hkexnews.hk",
+      source_type: "hkex_filing",
+      section_path: "Management Discussion > AI Cloud",
+      page_number: 8,
+      quote: "Marketing services revenue expanded 20% YoY on AI-assisted targeting.",
+      retrieval_method: "page_index",
+      verified: true,
+    },
+  ],
+  created_at: "2026-06-12T08:00:00Z",
+};
+
+function renderWithQuery(ui: React.ReactElement) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MarketProvider>{ui}</MarketProvider>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  mockedPathname = "/signals/121";
+  mockFetchSignalCard.mockResolvedValue(NVDA_CARD);
+  mockFetchSignalPredictions.mockResolvedValue([]);
+  mockFetchAgents.mockResolvedValue(MOCK_AGENTS);
+  mockFetchSignals.mockResolvedValue({
+    items: [NVDA_CARD, NVDA_RISK_CARD, HK_CARD],
+    total: 3,
+    page: 1,
+    page_size: 12,
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+// ── 1. Pure Tear-Sheet Markdown & Filename Helpers ────────────────────────────
+
+describe("tear-sheet helpers", () => {
+  it("generates filesystem-safe Markdown filenames including HKEX tickers", () => {
+    expect(tearSheetFilename({ ticker: "NVDA", id: 121 })).toBe("NVDA-signal-121.md");
+    expect(tearSheetFilename({ ticker: "0700.HK", id: 125 })).toBe("0700-HK-signal-125.md");
+    expect(tearSheetFilename({ ticker: " brk.b ", id: 7 })).toBe("BRK-B-signal-7.md");
+  });
+
+  it("builds a complete institutional tear sheet with thesis, 3 horizons, price levels & R:R, claim ledger, and PageIndex citations", () => {
+    const md = buildSignalTearSheetMarkdown(NVDA_CARD, {
+      agentName: "Supply Chain Analyst",
+    });
+
+    // Title & metadata
+    expect(md).toContain("# NVDA — BULLISH (Conviction 4/5 · Evidence 86%)");
+    expect(md).toContain("**Analyst Desk:** Supply Chain Analyst");
+    expect(md).toContain("**Signal Date:** 2026-06-12 10:00 UTC");
+    expect(md).toContain("**Validation:** Verified (PASSED)");
+    expect(md).toContain("**Signal ID:** #121");
+
+    // Executive thesis, catalyst, risk (with [SOURCE: ...] stripped cleanly)
+    expect(md).toContain("## Executive Thesis");
+    expect(md).toContain("Blackwell rack deliveries accelerate datacenter growth.");
+    expect(md).not.toContain("[SOURCE:");
+    expect(md).toContain("## Key Catalyst");
+    expect(md).toContain("Hyperscaler capex revisions rose 18% YoY alongside booked CoWoS wafers.");
+    expect(md).toContain("## Invalidation Risk");
+    expect(md).toContain("Invalidated on a daily close below $180.00 if export controls tighten.");
+
+    // Multi-Horizon Trajectory table
+    expect(md).toContain("## Multi-Horizon Trajectory");
+    expect(md).toContain("| Short (5d) | BUY | 4/5 |");
+    expect(md).toContain("| Medium (1–3m) | BUY | 5/5 |");
+    expect(md).toContain("| Long (6–12m) | HOLD | 3/5 |");
+
+    // Price-Level Geometry & R:R table
+    // Spot 196.40, Invalidation 180.00 (risk 16.40), Resistance 229.20 (reward 32.80) -> R:R = 2.0:1
+    expect(md).toContain("## Price-Level Geometry & R:R");
+    expect(md).toContain("| Spot | $196.40 |");
+    expect(md).toContain("| 20d SMA | $188.20 |");
+    expect(md).toContain("| 50d SMA | $176.50 |");
+    expect(md).toContain("| Support | $182.00 |");
+    expect(md).toContain("| Invalidation | $180.00 |");
+    expect(md).toContain("| Resistance | $229.20 |");
+    expect(md).toContain("| Reward/Risk Ratio | 2.0:1 |");
+
+    // Numerical Claim Verification summary
+    expect(md).toContain("## Numerical Claim Verification");
+    expect(md).toContain("**2/3 verified** (67% pass rate)");
+
+    // Grounded Citations & Provenance numbered list
+    expect(md).toContain("## Grounded Citations & Provenance");
+    expect(md).toContain(
+      '[1] NVIDIA Q1 FY2027 Form 10-Q — Part I > Item 2 — MD&A > Data Center Revenue (p. 14) — "Data Center revenue increased 42% year-over-year driven by Blackwell architecture demand." — https://www.sec.gov/Archives/edgar/data/1045810/nvda-10q.htm',
+    );
+    expect(md).toContain(
+      '[2] TSMC expands CoWoS packaging capacity — "Foundry utilization remains fully booked through Q4." — https://www.reuters.com/technology/nvda-cowos-2026',
+    );
+
+    // Disclaimer footer
+    expect(md).toContain(
+      "> Not financial advice. Generated by MarketPulse for research & educational use.",
+    );
+  });
+
+  it("formats HKD price geometry accurately for HKEX tickers", () => {
+    const md = buildSignalTearSheetMarkdown(HK_CARD);
+    expect(md).toContain("# 0700.HK — BULLISH (Conviction 5/5 · Evidence 91%)");
+    expect(md).toContain("| Spot | HK$520.00 |");
+    expect(md).toContain("| Invalidation | HK$490.00 |");
+    expect(md).toContain("| Resistance | HK$580.00 |");
+    // (580 - 520) / (520 - 490) = 60 / 30 = 2.0:1
+    expect(md).toContain("| Reward/Risk Ratio | 2.0:1 |");
+    expect(md).toContain("(p. 8)");
+  });
+});
+
+// ── 2. SignalDetailPage (/signals/[id]) Export Cluster ────────────────────────
+
+describe("SignalDetailPage institutional tear-sheet export cluster", () => {
+  it("copies Markdown brief to clipboard with 2s emerald 'Copied brief' confirmation and triggers window.print()", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+
+    renderWithQuery(<SignalDetailPage />);
+
+    const exportGroup = await screen.findByRole("group", { name: /export tear sheet/i });
+    expect(exportGroup.className).toContain("print:hidden");
+
+    // Wait for agents lookup to settle so Supply Chain Analyst appears in metadata
+    await screen.findByText("Supply Chain Analyst");
+
+    const copyBtn = within(exportGroup).getByRole("button", { name: /copy brief/i });
+    vi.useFakeTimers();
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedMd = writeText.mock.calls[0][0] as string;
+    expect(copiedMd).toContain("# NVDA — BULLISH (Conviction 4/5 · Evidence 86%)");
+    expect(copiedMd).toContain("**Analyst Desk:** Supply Chain Analyst");
+    expect(copiedMd).toContain("## Price-Level Geometry & R:R");
+    expect(copiedMd).toContain("| Reward/Risk Ratio | 2.0:1 |");
+    expect(copiedMd).toContain("**2/3 verified**");
+
+    expect(
+      within(exportGroup).getByRole("button", { name: /copied brief/i }),
+    ).toHaveTextContent("Copied brief");
+
+    // Still showing "Copied brief" at 1.9s, then reverts at 2.0s
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(
+      within(exportGroup).getByRole("button", { name: /copied brief/i }),
+    ).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(
+      within(exportGroup).getByRole("button", { name: /copy brief/i }),
+    ).toBeInTheDocument();
+
+    // Print / PDF button triggers window.print()
+    const printBtn = within(exportGroup).getByRole("button", { name: /print \/ pdf/i });
+    fireEvent.click(printBtn);
+    expect(printSpy).toHaveBeenCalledTimes(1);
+
+    // Download .md button creates a Blob URL and clicks an anchor with safe filename
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-tear-sheet");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      const downloadBtn = within(exportGroup).getByRole("button", {
+        name: /download \.md/i,
+      });
+      fireEvent.click(downloadBtn);
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      act(() => {
+        vi.advanceTimersByTime(1100);
+      });
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-tear-sheet");
+    } finally {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      printSpy.mockRestore();
+    }
+  });
+});
+
+// ── 3. SignalsPage (/signals) Non-Navigating Quick-Inspect Split Drawer ───────
+
+describe("SignalsPage Quick-Inspect Split Drawer", () => {
+  it("opens preview drawer without navigating, steps Prev/Next & keyboard arrows, copies brief, and dispatches marketpulse-open-chat", async () => {
+    mockedPathname = "/signals";
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    renderWithQuery(<SignalsPage />);
+
+    // Wait for NVDA card #121 to appear
+    const inspectBtn = await screen.findByRole("button", {
+      name: "Quick inspect NVDA signal #121",
+    });
+
+    // Clicking Quick Inspect must prevent default link navigation on the enclosing anchor
+    const parentLink = inspectBtn.closest("a") as HTMLAnchorElement;
+    expect(parentLink).toBeTruthy();
+    expect(parentLink).toHaveAttribute("href", "/signals/121");
+
+    const cardClickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
+    const cardDefaultAllowed = fireEvent(inspectBtn, cardClickEvent);
+    expect(cardDefaultAllowed).toBe(false);
+    expect(cardClickEvent.defaultPrevented).toBe(true);
+
+    // Right-side Quick-Inspect dialog opens cleanly via portal
+    const dialog = await screen.findByRole("dialog", { name: /signal quick inspect/i });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(within(dialog).getByTestId("quick-inspect-position")).toHaveTextContent("1 / 3");
+    expect(within(dialog).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+    expect(within(dialog).getByText("86% evidence")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("desk-consensus-strip")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Blackwell rack deliveries accelerate datacenter growth."),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("Key Catalyst")).toBeInTheDocument();
+    expect(within(dialog).getByText("Invalidation Risk")).toBeInTheDocument();
+    expect(within(dialog).getByText("Multi-Horizon Trajectory")).toBeInTheDocument();
+    expect(within(dialog).getByText("p. 14")).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("link", { name: /open full memo/i }),
+    ).toHaveAttribute("href", "/signals/121");
+
+    // Copy Brief inside drawer writes Markdown and displays "Copied brief"
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: /copy brief/i }));
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0][0]).toContain("# NVDA — BULLISH");
+    expect(
+      within(dialog).getByRole("button", { name: /copied brief/i }),
+    ).toBeInTheDocument();
+
+    // Step Next (1/3 -> 2/3): updates card and resets "Copied brief" back to "Copy Brief"
+    fireEvent.click(within(dialog).getByRole("button", { name: /next signal/i }));
+    expect(within(dialog).getByTestId("quick-inspect-position")).toHaveTextContent("2 / 3");
+    expect(
+      within(dialog).getByText("Customer concentration and export rules create pullback risk."),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("link", { name: /open full memo/i }),
+    ).toHaveAttribute("href", "/signals/122");
+    expect(
+      within(dialog).getByRole("button", { name: /copy brief/i }),
+    ).toBeInTheDocument();
+
+    // Keyboard ArrowRight steps 2/3 -> 3/3 (0700.HK)
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(within(dialog).getByTestId("quick-inspect-position")).toHaveTextContent("3 / 3");
+    expect(within(dialog).getByRole("heading", { name: "0700.HK" })).toBeInTheDocument();
+    expect(within(dialog).getByText("p. 8")).toBeInTheDocument();
+
+    // Keyboard ArrowLeft steps back 3/3 -> 2/3
+    fireEvent.keyDown(document, { key: "ArrowLeft" });
+    expect(within(dialog).getByTestId("quick-inspect-position")).toHaveTextContent("2 / 3");
+
+    // Step Prev button returns 2/3 -> 1/3 (NVDA #121)
+    fireEvent.click(within(dialog).getByRole("button", { name: /previous signal/i }));
+    expect(within(dialog).getByTestId("quick-inspect-position")).toHaveTextContent("1 / 3");
+
+    // Ask Chat dispatches marketpulse-open-chat with { ticker: "NVDA", cardId: 121 }
+    const chatListener = vi.fn();
+    window.addEventListener(OPEN_EVIDENCE_CHAT_EVENT, chatListener);
+    try {
+      fireEvent.click(within(dialog).getByRole("button", { name: /ask chat/i }));
+      expect(chatListener).toHaveBeenCalledTimes(1);
+      const event = chatListener.mock.calls[0][0] as CustomEvent<OpenEvidenceChatDetail>;
+      expect(event.detail).toEqual({ ticker: "NVDA", cardId: 121 });
+    } finally {
+      window.removeEventListener(OPEN_EVIDENCE_CHAT_EVENT, chatListener);
+    }
+
+    // Drawer closes cleanly after launching chat; reopen from Compact view and close with Escape
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /signal quick inspect/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /compact/i }));
+    const compactInspectBtn = await screen.findByRole("button", {
+      name: "Quick inspect 0700.HK signal #125",
+    });
+    const compactClickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
+    const compactDefaultAllowed = fireEvent(compactInspectBtn, compactClickEvent);
+    expect(compactDefaultAllowed).toBe(false);
+    expect(compactClickEvent.defaultPrevented).toBe(true);
+
+    const compactDialog = await screen.findByRole("dialog", { name: /signal quick inspect/i });
+    expect(within(compactDialog).getByRole("heading", { name: "0700.HK" })).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /signal quick inspect/i }),
+      ).not.toBeInTheDocument();
+    });
+  });
+});

@@ -1,0 +1,580 @@
+/**
+ * Unit tests for Cycle 10C:
+ * - AgentGallery: Live Specialist Desk Weighting & Consensus Sandbox
+ *   (covered ticker chips US & HK, deduplication, Equal Weight / Risk-First /
+ *    Accuracy-Weighted presets, 4 range sliders, live weighted verdict score,
+ *    SignalCompassGauge, Posture pill, Verdict shift badge, Decision Desk link)
+ *   + expandable Playbook mandate drawer on built-in specialist cards.
+ * - PerformancePage: Balanced Market & Evaluation Snapshot beside Calibration
+ *   (By market hit-rate bars, 2x2 regime stats grid, Resolution Progress bar)
+ *   + tidy From / To pill containers wrapping native date filter inputs.
+ */
+
+import React from "react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { MarketProvider } from "@/lib/market-context";
+import type { AgentSummary, SignalCard } from "@/types/api";
+import type { PerformanceReport } from "@/lib/api";
+
+let mockedPathname = "/agents";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => mockedPathname,
+}));
+
+vi.mock("@/lib/api", () => ({
+  createAgentSkill: vi.fn(),
+  deleteAgent: vi.fn(),
+  fetchAgents: vi.fn(),
+  fetchPerformance: vi.fn(),
+  fetchSignals: vi.fn(),
+  resolveOutcomes: vi.fn(),
+}));
+
+import * as api from "@/lib/api";
+import { AgentGallery } from "@/components/AgentGallery";
+import PerformancePage from "@/app/performance/page";
+
+function renderWithProviders(ui: React.ReactElement) {
+  const qc = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={qc}>
+      <MarketProvider>{ui}</MarketProvider>
+    </QueryClientProvider>,
+  );
+}
+
+const BUILTIN_AGENTS: AgentSummary[] = [
+  {
+    id: 1,
+    name: "Supply Chain Analyst",
+    description: "Maps upstream bottlenecks and capex ripple effects.",
+    is_builtin: true,
+    created_at: "2026-04-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 2,
+    name: "Momentum Analyst",
+    description: "Tracks trend structure and breakout follow-through.",
+    is_builtin: true,
+    created_at: "2026-04-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 3,
+    name: "Value Analyst",
+    description: "Evaluates cash flow durability and valuation multiples.",
+    is_builtin: true,
+    created_at: "2026-04-01T00:00:00Z",
+    updated_at: null,
+  },
+  {
+    id: 4,
+    name: "Risk Analyst",
+    description: "Stress-tests downside asymmetry and invalidation triggers.",
+    is_builtin: true,
+    created_at: "2026-04-01T00:00:00Z",
+    updated_at: null,
+  },
+];
+
+function makeSignalCard(overrides: Partial<SignalCard> = {}): SignalCard {
+  return {
+    id: 1,
+    ticker: "NVDA",
+    run_id: "run-1",
+    agent_id: 1,
+    signal: "BULLISH",
+    conviction: 4,
+    one_line: "Strong hyperscaler demand across AI racks.",
+    key_catalyst: "Packaging expansion",
+    key_risk: "Export controls",
+    confidence: 0.84,
+    signal_type: "supply_chain",
+    conviction_stated: true,
+    validation_score: "PASSED",
+    supply_chain_impact: [],
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    created_at: "2026-12-15T10:00:00Z",
+    status: "active",
+    ...overrides,
+  };
+}
+
+function makePerformanceReport(
+  overrides: Partial<PerformanceReport> = {},
+): PerformanceReport {
+  return {
+    horizon_trading_days: 5,
+    meaningful_min: 30,
+    meaningful: false,
+    counts: {
+      calls: 8,
+      scored: 7,
+      pending: 1,
+      correct: 5,
+      directional_scored: 6,
+      directional_correct: 5,
+      neutral_scored: 1,
+      neutral_correct: 0,
+      abstained: 0,
+    },
+    hit_rate: 5 / 7,
+    directional_hit_rate: 5 / 6,
+    directional_wilson_low: 0.44,
+    directional_wilson_high: 0.97,
+    coverage_rate: 6 / 7,
+    wilson_low: 0.36,
+    wilson_high: 0.92,
+    p_value_vs_coin: 0.45,
+    significant: false,
+    avg_followed_return_pct: 1.79,
+    median_followed_return_pct: 2.6,
+    avg_excess_followed_pct: 0.66,
+    baselines: {
+      coin_flip: 0.5,
+      always_up: 0.7143,
+      momentum: 0.5714,
+      benchmark_avg_pct: 1.13,
+    },
+    brier_score: 0.19,
+    information_coefficient: 0.34,
+    calibration: [
+      { bucket: "0.4-0.7", n: 3, avg_predicted: 0.58, actual_up_rate: 0.67 },
+      { bucket: "0.7-1.0", n: 4, avg_predicted: 0.81, actual_up_rate: 0.75 },
+    ],
+    by_agent: [
+      { key: "Supply Chain Analyst", n: 10, correct: 9, hit_rate: 0.9 },
+      { key: "Momentum Analyst", n: 8, correct: 6, hit_rate: 0.75 },
+      { key: "Value Analyst", n: 6, correct: 3, hit_rate: 0.5 },
+      { key: "Risk Analyst", n: 4, correct: 1, hit_rate: 0.25 },
+    ],
+    by_source: [
+      { key: "analyst", n: 7, correct: 5, hit_rate: 5 / 7 },
+    ],
+    by_market: [
+      { key: "us", n: 7, correct: 5, hit_rate: 5 / 7 },
+    ],
+    equity_curve: [
+      { date: null, equity: 1.0 },
+      { date: "2026-12-12", equity: 1.064 },
+    ],
+    max_drawdown_pct: 1.4,
+    sharpe: 1.62,
+    turnover: 7,
+    cost_per_correct_usd: 0.018,
+    estimated_cost_usd: 0.09,
+    alerts: [],
+    latest: {},
+    calls: [],
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  mockedPathname = "/agents";
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+// ── AgentGallery: Desk Weighting Sandbox & Playbooks ──────────────────────────
+
+describe("AgentGallery Desk Weighting Sandbox & Playbooks", () => {
+  it("renders covered US ticker chips, shifts score/posture on Risk-First & Accuracy-Weighted presets, and responds to slider drags", async () => {
+    vi.mocked(api.fetchAgents).mockResolvedValue(BUILTIN_AGENTS);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        // Stale older NVDA Supply Chain card that must be superseded by id=11
+        makeSignalCard({
+          id: 1,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BEARISH",
+          conviction: 5,
+          created_at: "2026-12-10T09:00:00Z",
+        }),
+        // Latest deduplicated 4-desk set for NVDA:
+        // Supply Chain BULLISH 4 (+4), Momentum BULLISH 3 (+3), Value NEUTRAL 3 (0), Risk BEARISH 4 (-4)
+        // Equal Weight: (+4 + 3 + 0 - 4) / (4 + 3 + 3 + 4) = +3/14 = +21 (BULLISH)
+        // Risk-First (Risk 2.0x): (+4 + 3 + 0 - 8) / (4 + 3 + 3 + 8) = -1/18 = -6 (MIXED)
+        // Accuracy-Weighted (SC 1.75x, Mom 1.50x, Val 1.00x, Risk 0.50x):
+        //   (+7.0 + 4.5 + 0 - 2.0) / (7.0 + 4.5 + 3.0 + 2.0) = +9.5/16.5 = +58 (BULLISH, +37 pts)
+        makeSignalCard({
+          id: 11,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          confidence: 0.86,
+          created_at: "2026-12-15T12:00:00Z",
+        }),
+        makeSignalCard({
+          id: 12,
+          ticker: "NVDA",
+          agent_id: 2,
+          signal: "BULLISH",
+          conviction: 3,
+          confidence: 0.8,
+          created_at: "2026-12-15T12:01:00Z",
+        }),
+        makeSignalCard({
+          id: 13,
+          ticker: "NVDA",
+          agent_id: 3,
+          signal: "NEUTRAL",
+          conviction: 3,
+          confidence: 0.74,
+          created_at: "2026-12-15T12:02:00Z",
+        }),
+        makeSignalCard({
+          id: 14,
+          ticker: "NVDA",
+          agent_id: 4,
+          signal: "BEARISH",
+          conviction: 4,
+          confidence: 0.78,
+          created_at: "2026-12-15T12:03:00Z",
+        }),
+        // MSFT & LLY coverage so all 3 US featured chips appear in deterministic order
+        makeSignalCard({
+          id: 21,
+          ticker: "LLY",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          created_at: "2026-12-15T11:00:00Z",
+        }),
+        makeSignalCard({
+          id: 31,
+          ticker: "MSFT",
+          agent_id: 3,
+          signal: "BEARISH",
+          conviction: 4,
+          created_at: "2026-12-15T11:30:00Z",
+        }),
+      ],
+      total: 7,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<AgentGallery />);
+
+    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    expect(api.fetchSignals).toHaveBeenCalledWith({
+      market: "us",
+      page: 1,
+      page_size: 40,
+    });
+
+    // Covered ticker selector chips render in priority US order: NVDA, MSFT, LLY
+    const tickerGroup = within(sandbox).getByRole("group", {
+      name: /Covered tickers/i,
+    });
+    const tickerButtons = within(tickerGroup).getAllByRole("button");
+    expect(tickerButtons.map((btn) => btn.textContent)).toEqual([
+      expect.stringContaining("NVDA"),
+      expect.stringContaining("MSFT"),
+      expect.stringContaining("LLY"),
+    ]);
+
+    // Equal Weight baseline on NVDA: +21, BULLISH, no Verdict shift badge
+    expect(within(sandbox).getByTestId("sandbox-weighted-score")).toHaveTextContent(
+      "+21",
+    );
+    expect(within(sandbox).getByTestId("sandbox-posture-pill")).toHaveTextContent(
+      "BULLISH",
+    );
+    expect(
+      within(sandbox).queryByTestId("sandbox-verdict-shift-badge"),
+    ).not.toBeInTheDocument();
+
+    // SignalCompassGauge compact and Open on Decision Desk link render
+    expect(
+      within(sandbox).getByRole("img", { name: /Signal compass:/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(sandbox).getByRole("link", { name: /Open on Decision Desk/i }),
+    ).toHaveAttribute("href", "/tickers?ticker=NVDA");
+
+    // 1. Click "Risk-First" preset -> Risk becomes 2.00x, score shifts to -6 (MIXED) + Verdict shift badge
+    fireEvent.click(
+      within(sandbox).getByRole("button", { name: "Risk-First" }),
+    );
+    expect(within(sandbox).getByTestId("sandbox-weight-risk")).toHaveTextContent(
+      "2.00×",
+    );
+    expect(within(sandbox).getByTestId("sandbox-weighted-score")).toHaveTextContent(
+      "-6",
+    );
+    expect(within(sandbox).getByTestId("sandbox-posture-pill")).toHaveTextContent(
+      "MIXED",
+    );
+    expect(
+      within(sandbox).getByTestId("sandbox-verdict-shift-badge"),
+    ).toHaveTextContent("Verdict shift");
+
+    // 2. Click "Accuracy-Weighted" preset -> scales live 5d hit rates cleanly (0.50x to 2.00x)
+    fireEvent.click(
+      within(sandbox).getByRole("button", { name: "Accuracy-Weighted" }),
+    );
+    expect(
+      within(sandbox).getByTestId("sandbox-weight-supply_chain"),
+    ).toHaveTextContent("1.75×");
+    expect(
+      within(sandbox).getByTestId("sandbox-weight-momentum"),
+    ).toHaveTextContent("1.50×");
+    expect(within(sandbox).getByTestId("sandbox-weight-value")).toHaveTextContent(
+      "1.00×",
+    );
+    expect(within(sandbox).getByTestId("sandbox-weight-risk")).toHaveTextContent(
+      "0.50×",
+    );
+    expect(within(sandbox).getByTestId("sandbox-weighted-score")).toHaveTextContent(
+      "+58",
+    );
+    expect(within(sandbox).getByTestId("sandbox-posture-pill")).toHaveTextContent(
+      "BULLISH",
+    );
+    expect(
+      within(sandbox).getByTestId("sandbox-verdict-shift-badge"),
+    ).toBeInTheDocument();
+
+    // 3. Reset to "Equal Weight" -> returns to +21, removes Verdict shift badge
+    fireEvent.click(
+      within(sandbox).getByRole("button", { name: "Equal Weight" }),
+    );
+    expect(within(sandbox).getByTestId("sandbox-weighted-score")).toHaveTextContent(
+      "+21",
+    );
+    expect(
+      within(sandbox).queryByTestId("sandbox-verdict-shift-badge"),
+    ).not.toBeInTheDocument();
+
+    // 4. Drag Risk range slider directly -> updates multiplier, switches to Custom mix, shifts score/posture
+    const riskSlider = within(sandbox).getByRole("slider", {
+      name: "Risk weight",
+    });
+    fireEvent.change(riskSlider, { target: { value: "2" } });
+    expect(within(sandbox).getByTestId("sandbox-weight-risk")).toHaveTextContent(
+      "2.00×",
+    );
+    expect(within(sandbox).getByTestId("sandbox-weighted-score")).toHaveTextContent(
+      "-6",
+    );
+    expect(within(sandbox).getByTestId("sandbox-posture-pill")).toHaveTextContent(
+      "MIXED",
+    );
+    expect(within(sandbox).getByText("Custom mix")).toBeInTheDocument();
+    expect(
+      within(sandbox).getByTestId("sandbox-verdict-shift-badge"),
+    ).toBeInTheDocument();
+
+    // 5. Switch ticker chip to MSFT -> updates Decision Desk deep-link & score
+    fireEvent.click(
+      within(tickerGroup).getByRole("button", { name: /MSFT/i }),
+    );
+    expect(
+      within(sandbox).getByRole("link", { name: /Open on Decision Desk/i }),
+    ).toHaveAttribute("href", "/tickers?ticker=MSFT");
+    expect(within(sandbox).getByTestId("sandbox-posture-pill")).toHaveTextContent(
+      "BEARISH",
+    );
+  });
+
+  it("renders HK covered ticker chips (0700.HK, 9988.HK, 1299.HK) when market is hk", async () => {
+    localStorage.setItem("marketpulse-market", "hk");
+    vi.mocked(api.fetchAgents).mockResolvedValue(BUILTIN_AGENTS);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(
+      makePerformanceReport({ by_market: [{ key: "hk", n: 4, correct: 3, hit_rate: 0.75 }] }),
+    );
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({ id: 51, ticker: "1299.HK", agent_id: 3, signal: "NEUTRAL", conviction: 3 }),
+        makeSignalCard({ id: 52, ticker: "0700.HK", agent_id: 1, signal: "BULLISH", conviction: 4 }),
+        makeSignalCard({ id: 53, ticker: "9988.HK", agent_id: 4, signal: "BEARISH", conviction: 4 }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<AgentGallery />);
+
+    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const tickerGroup = within(sandbox).getByRole("group", {
+      name: /Covered tickers/i,
+    });
+    await waitFor(() => {
+      const labels = within(tickerGroup)
+        .getAllByRole("button")
+        .map((btn) => btn.textContent);
+      expect(labels).toEqual([
+        expect.stringContaining("0700.HK"),
+        expect.stringContaining("9988.HK"),
+        expect.stringContaining("1299.HK"),
+      ]);
+    });
+
+    expect(
+      within(sandbox).getByRole("link", { name: /Open on Decision Desk/i }),
+    ).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+  });
+
+  it("expands and collapses a built-in specialist desk's Playbook mandate drawer with retrieval badges", async () => {
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      ...BUILTIN_AGENTS,
+      {
+        id: 99,
+        name: "Custom Options Desk",
+        description: "User-defined options positioning analyst.",
+        is_builtin: false,
+        created_at: "2026-06-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<AgentGallery />);
+
+    const supplyCard = await screen.findByTestId("agent-card-1");
+    expect(screen.queryByTestId("agent-playbook-1")).not.toBeInTheDocument();
+
+    const playbookBtn = within(supplyCard).getByRole("button", {
+      name: /View Supply Chain Analyst playbook/i,
+    });
+    expect(playbookBtn).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(playbookBtn);
+
+    expect(playbookBtn).toHaveAttribute("aria-expanded", "true");
+    const drawer = within(supplyCard).getByTestId("agent-playbook-1");
+    expect(within(drawer).getByText("PageIndex Filings")).toBeInTheDocument();
+    expect(within(drawer).getByText("Hybrid RRF")).toBeInTheDocument();
+    expect(within(drawer).getByText("Zero-Lookahead Memory")).toBeInTheDocument();
+    expect(drawer).toHaveTextContent(/bottlenecks/i);
+
+    // Custom agent card does not render a built-in Playbook toggle
+    const customCard = screen.getByTestId("agent-card-99");
+    expect(
+      within(customCard).queryByRole("button", { name: /playbook/i }),
+    ).not.toBeInTheDocument();
+
+    // Clicking again collapses the drawer
+    fireEvent.click(playbookBtn);
+    expect(screen.queryByTestId("agent-playbook-1")).not.toBeInTheDocument();
+  });
+});
+
+// ── PerformancePage: Market & Evaluation Snapshot + Date Filter Wrappers ──────
+
+describe("PerformancePage Market & Evaluation Snapshot & Date Filter Polish", () => {
+  it("renders Market & Evaluation Snapshot with By market bars, 2x2 regime stats, Resolution Progress, and From/To date filter wrappers", async () => {
+    mockedPathname = "/performance";
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+
+    renderWithProviders(<PerformancePage />);
+
+    const snapshot = await screen.findByTestId("breakdown-by-market");
+    expect(
+      within(snapshot).getByRole("heading", {
+        name: /Market & Evaluation Snapshot/i,
+      }),
+    ).toBeInTheDocument();
+    expect(within(snapshot).getByText("By market")).toBeInTheDocument();
+    expect(within(snapshot).getByText("71.4%")).toBeInTheDocument();
+    expect(within(snapshot).getByText("(5/7)")).toBeInTheDocument();
+
+    // 2x2 Regime Stats Grid computed from report data
+    const statsGrid = within(snapshot).getByTestId("market-snapshot-stats");
+    expect(within(statsGrid).getByText("Active Benchmark")).toBeInTheDocument();
+    expect(within(statsGrid).getByText("SPY")).toBeInTheDocument();
+    expect(within(statsGrid).getByText("Active Coverage")).toBeInTheDocument();
+    expect(within(statsGrid).getByText("86%")).toBeInTheDocument();
+    expect(within(statsGrid).getByText("6 directional · 1 hold")).toBeInTheDocument();
+    expect(within(statsGrid).getByText("Mean Followed Return")).toBeInTheDocument();
+    expect(within(statsGrid).getByText("+1.79%")).toBeInTheDocument();
+    expect(within(statsGrid).getByText("Mean Excess Return")).toBeInTheDocument();
+    expect(within(statsGrid).getByText("+0.66%")).toBeInTheDocument();
+
+    // Resolution Progress Bar showing scored vs pending calls
+    const resolution = within(snapshot).getByTestId("resolution-progress");
+    expect(within(resolution).getByText("Resolution Progress")).toBeInTheDocument();
+    expect(within(resolution).getByText("7 scored · 1 pending")).toBeInTheDocument();
+    const resBar = within(resolution).getByRole("progressbar", {
+      name: /Resolution progress/i,
+    });
+    expect(resBar).toHaveAttribute("aria-valuenow", "7");
+    expect(resBar).toHaveAttribute("aria-valuemax", "8");
+
+    // Clean From / To pill containers wrapping date inputs with crisp micro-labels
+    const fromWrap = screen.getByTestId("date-filter-from");
+    const toWrap = screen.getByTestId("date-filter-to");
+    const fromLabel = within(fromWrap).getByText("From");
+    const toLabel = within(toWrap).getByText("To");
+    expect(fromLabel.className).toContain("text-[10px]");
+    expect(fromLabel.className).toContain("uppercase");
+    expect(toLabel.className).toContain("text-[10px]");
+    expect(toLabel.className).toContain("uppercase");
+
+    const startInput = within(fromWrap).getByLabelText("Start date");
+    const endInput = within(toWrap).getByLabelText("End date");
+    expect(startInput).toHaveAttribute("type", "date");
+    expect(endInput).toHaveAttribute("type", "date");
+
+    // Changing wrapped date inputs propagates into Active Filter chips
+    fireEvent.change(startInput, { target: { value: "2026-12-01" } });
+    fireEvent.change(endInput, { target: { value: "2026-12-15" } });
+    expect(screen.getByTestId("active-filter-chip-dateFrom")).toHaveTextContent(
+      "2026-12-01",
+    );
+    expect(screen.getByTestId("active-filter-chip-dateTo")).toHaveTextContent(
+      "2026-12-15",
+    );
+  });
+
+  it("displays ^HSI Active Benchmark and HK · HKD regime pill in HK market mode", async () => {
+    mockedPathname = "/performance";
+    localStorage.setItem("marketpulse-market", "hk");
+    vi.mocked(api.fetchPerformance).mockResolvedValue(
+      makePerformanceReport({
+        by_market: [{ key: "hk", n: 4, correct: 3, hit_rate: 0.75 }],
+      }),
+    );
+
+    renderWithProviders(<PerformancePage />);
+
+    const snapshot = await screen.findByTestId("breakdown-by-market");
+    await waitFor(() => {
+      expect(within(snapshot).getByText("^HSI")).toBeInTheDocument();
+    });
+    expect(within(snapshot).getByText("HK · HKD")).toBeInTheDocument();
+    expect(within(snapshot).getByText("Hong Kong")).toBeInTheDocument();
+  });
+});

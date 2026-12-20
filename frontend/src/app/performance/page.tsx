@@ -8,7 +8,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Filter, LineChart, RotateCcw, X } from "lucide-react";
+import { Filter, Globe2, LineChart, RotateCcw, X } from "lucide-react";
 
 import {
   fetchPerformance,
@@ -393,6 +393,320 @@ function BreakdownTable({
             </div>
           );
         })}
+      </div>
+    </section>
+  );
+}
+
+function MarketEvaluationSnapshot({
+  data,
+  market,
+  horizon,
+}: {
+  data: PerformanceReportWithHorizon;
+  market: MarketId;
+  horizon: string;
+}) {
+  const benchmarkSymbol = market === "hk" ? "^HSI" : "SPY";
+  const marketTag = market === "hk" ? "HK · HKD" : "US · USD";
+  const horizonLabel = horizon === "all" ? "All horizons" : horizonChipLabel(horizon);
+
+  const scored = Math.max(0, data.counts.scored ?? 0);
+  const pending = Math.max(0, data.counts.pending ?? 0);
+  const totalTracked = scored + pending;
+  const scoredPct = totalTracked > 0 ? (scored / totalTracked) * 100 : 0;
+  const pendingPct = totalTracked > 0 ? (pending / totalTracked) * 100 : 0;
+
+  const effectiveCoverage =
+    data.coverage_rate != null && Number.isFinite(data.coverage_rate)
+      ? data.coverage_rate
+      : data.counts.directional_scored != null && scored > 0
+        ? data.counts.directional_scored / scored
+        : null;
+
+  const directionalCount = data.counts.directional_scored ?? scored;
+  const holdCount = (data.counts.neutral_scored ?? 0) + (data.counts.abstained ?? 0);
+
+  return (
+    <section
+      data-testid="breakdown-by-market"
+      aria-label="Market & Evaluation Snapshot"
+      className="al-glass flex min-w-0 max-w-full flex-col justify-between gap-4 p-4 sm:p-5"
+    >
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="al-eyebrow inline-flex items-center gap-1.5">
+            <Globe2 className="size-3 shrink-0" aria-hidden style={{ color: "var(--al-gold)" }} />
+            Regime context
+          </div>
+          <h2 className="mt-0.5 text-lg">Market &amp; Evaluation Snapshot</h2>
+        </div>
+        <Pill variant="gold" className="shrink-0 uppercase tracking-wider">
+          {marketTag}
+        </Pill>
+      </div>
+
+      {/* By market hit-rate bars */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+            By market
+          </h3>
+          <span
+            className="font-mono text-[11px]"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {horizonLabel}
+          </span>
+        </div>
+
+        {data.by_market.length === 0 ? (
+          <div
+            role="status"
+            className="rounded-xl border border-dashed px-3.5 py-3 text-xs"
+            style={{
+              borderColor: "var(--al-outline)",
+              color: "var(--al-on-surface-muted)",
+            }}
+          >
+            No market breakdown rows in this filter yet.
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {data.by_market.map((row) => {
+              const pctValue =
+                row.hit_rate == null || !Number.isFinite(row.hit_rate)
+                  ? 0
+                  : Math.max(0, Math.min(100, row.hit_rate * 100));
+              const fillColor = hitRateBarColor(row.hit_rate);
+              const marketName =
+                row.key.trim().toLowerCase() === "hk"
+                  ? "Hong Kong"
+                  : row.key.trim().toLowerCase() === "us"
+                    ? "United States"
+                    : null;
+
+              return (
+                <div key={row.key} className="space-y-1.5 text-sm">
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-3">
+                    <div className="flex min-w-0 items-baseline gap-2">
+                      <span className="truncate font-mono font-semibold uppercase text-[var(--al-on-surface)]">
+                        {row.key}
+                      </span>
+                      {marketName ? (
+                        <span
+                          className="truncate text-xs"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {marketName}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="shrink-0 tabular-nums text-xs">
+                      <span
+                        className="font-semibold"
+                        style={{
+                          color:
+                            row.hit_rate == null
+                              ? "var(--al-on-surface-muted)"
+                              : "var(--al-on-surface)",
+                        }}
+                      >
+                        {row.hit_rate == null ? "—" : pct(row.hit_rate)}
+                      </span>{" "}
+                      <span style={{ color: "var(--al-on-surface-muted)" }}>
+                        ({row.correct}/{row.n})
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    className="bar-track"
+                    role="progressbar"
+                    aria-label={`${row.key} hit rate`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(pctValue)}
+                  >
+                    <div
+                      className="bar-fill al-bar-fill-smooth"
+                      style={{
+                        width: `${pctValue.toFixed(1)}%`,
+                        backgroundColor: fillColor,
+                      }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 2x2 Regime Stats Grid */}
+      <div
+        data-testid="market-snapshot-stats"
+        className="grid grid-cols-2 gap-2.5"
+      >
+        <div
+          className="space-y-1 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
+          style={{ borderColor: "var(--al-outline)" }}
+        >
+          <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+            Active Benchmark
+          </div>
+          <div className="font-mono text-base font-extrabold tabular-nums text-[var(--al-on-surface)]">
+            {benchmarkSymbol}
+          </div>
+          <div
+            className="truncate text-[11px] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {data.baselines.benchmark_avg_pct != null
+              ? `Avg move ${points(data.baselines.benchmark_avg_pct)}`
+              : market === "hk"
+                ? "Hang Seng Index"
+                : "S&P 500 ETF"}
+          </div>
+        </div>
+
+        <div
+          className="space-y-1 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
+          style={{ borderColor: "var(--al-outline)" }}
+        >
+          <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+            Active Coverage
+          </div>
+          <div className="font-mono text-base font-extrabold tabular-nums text-[var(--al-on-surface)]">
+            {pct(effectiveCoverage, 0)}
+          </div>
+          <div
+            className="truncate text-[11px] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {directionalCount} directional · {holdCount} hold
+          </div>
+        </div>
+
+        <div
+          className="space-y-1 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
+          style={{ borderColor: "var(--al-outline)" }}
+        >
+          <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+            Mean Followed Return
+          </div>
+          <div
+            className="font-mono text-base font-extrabold tabular-nums"
+            style={{ color: signedReturnColor(data.avg_followed_return_pct) }}
+          >
+            {points(data.avg_followed_return_pct)}
+          </div>
+          <div
+            className="truncate text-[11px] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {data.median_followed_return_pct != null
+              ? `Median ${points(data.median_followed_return_pct)}`
+              : "Long or short the call"}
+          </div>
+        </div>
+
+        <div
+          className="space-y-1 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3 py-2.5"
+          style={{ borderColor: "var(--al-outline)" }}
+        >
+          <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--al-on-surface-muted)]">
+            Mean Excess Return
+          </div>
+          <div
+            className="font-mono text-base font-extrabold tabular-nums"
+            style={{ color: signedReturnColor(data.avg_excess_followed_pct) }}
+          >
+            {points(data.avg_excess_followed_pct)}
+          </div>
+          <div
+            className="truncate text-[11px] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            vs {benchmarkSymbol}
+            {data.sharpe != null ? ` · Sharpe ${data.sharpe.toFixed(2)}` : ""}
+          </div>
+        </div>
+      </div>
+
+      {/* Resolution Progress Bar */}
+      <div
+        data-testid="resolution-progress"
+        className="space-y-2 rounded-xl border bg-[var(--al-surface-elevated)]/75 px-3.5 py-3"
+        style={{ borderColor: "var(--al-outline)" }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-[var(--al-on-surface)]">
+            Resolution Progress
+          </span>
+          <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)]">
+            {scored} scored · {pending} pending
+          </span>
+        </div>
+
+        <div
+          role="progressbar"
+          aria-label="Resolution progress"
+          aria-valuemin={0}
+          aria-valuemax={Math.max(totalTracked, 1)}
+          aria-valuenow={scored}
+          aria-valuetext={`${scored} scored, ${pending} pending (${scoredPct.toFixed(0)}%)`}
+          className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+        >
+          {scoredPct > 0 ? (
+            <div
+              className="al-bar-fill-smooth h-full"
+              style={{
+                width: `${scoredPct.toFixed(1)}%`,
+                backgroundColor: "var(--al-bullish)",
+              }}
+            />
+          ) : null}
+          {pendingPct > 0 ? (
+            <div
+              className="al-bar-fill-smooth h-full"
+              style={{
+                width: `${pendingPct.toFixed(1)}%`,
+                backgroundColor: "var(--al-amber-bold)",
+                opacity: 0.65,
+              }}
+            />
+          ) : null}
+        </div>
+
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
+          <div className="flex items-center gap-3 font-mono">
+            <span className="inline-flex items-center gap-1">
+              <span
+                aria-hidden="true"
+                className="size-1.5 rounded-full"
+                style={{ backgroundColor: "var(--al-bullish)" }}
+              />
+              {scoredPct.toFixed(0)}% resolved
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span
+                aria-hidden="true"
+                className="size-1.5 rounded-full"
+                style={{ backgroundColor: "var(--al-amber-bold)", opacity: 0.75 }}
+              />
+              {pendingPct.toFixed(0)}% pending
+            </span>
+          </div>
+          <span className="font-mono">
+            {data.meaningful
+              ? `Threshold met (${scored}/${data.meaningful_min}+)`
+              : `${scored}/${data.meaningful_min} toward significance`}
+          </span>
+        </div>
       </div>
     </section>
   );
@@ -975,25 +1289,43 @@ export default function PerformancePage() {
             onChange={(event) => setAgent(event.target.value)}
             placeholder="Analyst name"
             aria-label="Filter by analyst name"
-            className="min-w-0 max-w-full rounded-full border bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)]/55 focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+            className="h-8 min-w-0 max-w-full rounded-full border bg-[var(--al-surface-elevated)] px-3 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)]/55 focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
             style={{ borderColor: "var(--al-outline)" }}
           />
-          <input
-            type="date"
-            value={dateFrom}
-            onChange={(event) => setDateFrom(event.target.value)}
-            aria-label="Start date"
-            className="min-w-0 max-w-full rounded-full border bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs text-[var(--al-on-surface)] focus:border-[var(--al-gold)]/55 focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+          <div
+            data-testid="date-filter-from"
+            className="inline-flex h-8 min-w-0 max-w-full items-center gap-2 rounded-full border bg-[var(--al-surface-elevated)] px-3 transition-colors focus-within:border-[var(--al-gold)]/55 focus-within:ring-2 focus-within:ring-[var(--al-gold)]/25"
             style={{ borderColor: "var(--al-outline)" }}
-          />
-          <input
-            type="date"
-            value={dateTo}
-            onChange={(event) => setDateTo(event.target.value)}
-            aria-label="End date"
-            className="min-w-0 max-w-full rounded-full border bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs text-[var(--al-on-surface)] focus:border-[var(--al-gold)]/55 focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+          >
+            <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+              From
+            </span>
+            <input
+              type="date"
+              lang="en-US"
+              value={dateFrom}
+              onChange={(event) => setDateFrom(event.target.value)}
+              aria-label="Start date"
+              className="min-w-0 bg-transparent font-mono text-xs text-[var(--al-on-surface)] focus:outline-none"
+            />
+          </div>
+          <div
+            data-testid="date-filter-to"
+            className="inline-flex h-8 min-w-0 max-w-full items-center gap-2 rounded-full border bg-[var(--al-surface-elevated)] px-3 transition-colors focus-within:border-[var(--al-gold)]/55 focus-within:ring-2 focus-within:ring-[var(--al-gold)]/25"
             style={{ borderColor: "var(--al-outline)" }}
-          />
+          >
+            <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+              To
+            </span>
+            <input
+              type="date"
+              lang="en-US"
+              value={dateTo}
+              onChange={(event) => setDateTo(event.target.value)}
+              aria-label="End date"
+              className="min-w-0 bg-transparent font-mono text-xs text-[var(--al-on-surface)] focus:outline-none"
+            />
+          </div>
         </div>
       </section>
 
@@ -1092,7 +1424,13 @@ export default function PerformancePage() {
         </section>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div
+        className={
+          byHorizonRows.length > 0
+            ? "grid gap-4 lg:grid-cols-3"
+            : "grid gap-4 lg:grid-cols-2"
+        }
+      >
         <BreakdownTable
           title="By analyst"
           rows={data.by_agent}
@@ -1128,7 +1466,10 @@ export default function PerformancePage() {
             testId="breakdown-by-horizon"
           />
         ) : null}
-        <section className="al-glass min-w-0 max-w-full space-y-4 p-4 sm:p-5">
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <section className="al-glass flex min-w-0 max-w-full flex-col justify-between space-y-4 p-4 sm:p-5">
           <div className="space-y-1">
             <h2 className="text-lg">Calibration</h2>
             <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -1143,10 +1484,10 @@ export default function PerformancePage() {
             brierScore={data.brier_score}
           />
         </section>
-        <BreakdownTable
-          title="By market"
-          rows={data.by_market}
-          testId="breakdown-by-market"
+        <MarketEvaluationSnapshot
+          data={data}
+          market={market}
+          horizon={horizon}
         />
       </div>
 

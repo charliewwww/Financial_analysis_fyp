@@ -3,12 +3,14 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BarChart3, TrendingDown, TrendingUp } from "lucide-react";
+import { ArrowLeftRight, BarChart3, TrendingDown, TrendingUp } from "lucide-react";
 import {
   fetchMarketSectors,
   fetchReports,
+  fetchSignals,
   type SectorRead,
 } from "@/lib/api";
+import type { Signal, SignalCard } from "@/types/api";
 import { useMarket, MARKET_LABELS } from "@/lib/market-context";
 import { MetricChip, Pill } from "@/components/primitives";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
@@ -84,7 +86,128 @@ function ChangeValue({ value }: { value: number | null }) {
   );
 }
 
-function SectorRotationLeaderboard({ sectors }: { sectors: SectorRead[] }) {
+interface LiveSignalConsensus {
+  signal: Signal;
+  desks: number;
+  bullish: number;
+  neutral: number;
+  bearish: number;
+}
+
+const SIGNAL_DOT_COLOR: Record<Signal, string> = {
+  BULLISH: "var(--al-bullish)",
+  BEARISH: "var(--al-bearish)",
+  NEUTRAL: "var(--al-amber-bold)",
+};
+
+function normalizeSignal(raw: string | null | undefined): Signal {
+  const upper = (raw ?? "").trim().toUpperCase();
+  if (upper === "BULLISH" || upper === "BUY") return "BULLISH";
+  if (upper === "BEARISH" || upper === "SELL") return "BEARISH";
+  return "NEUTRAL";
+}
+
+function buildSignalConsensusMap(
+  items: SignalCard[] | undefined,
+): Map<string, LiveSignalConsensus> {
+  const grouped = new Map<string, SignalCard[]>();
+  for (const card of items ?? []) {
+    const key = card.ticker.trim().toUpperCase();
+    if (!key) continue;
+    const bucket = grouped.get(key);
+    if (bucket) bucket.push(card);
+    else grouped.set(key, [card]);
+  }
+
+  const map = new Map<string, LiveSignalConsensus>();
+  for (const [ticker, cards] of grouped.entries()) {
+    const sorted = [...cards].sort((a, b) => {
+      const tA = Date.parse(a.created_at);
+      const tB = Date.parse(b.created_at);
+      if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+        return tB - tA;
+      }
+      return b.id - a.id;
+    });
+
+    const seenAgents = new Set<number>();
+    const deskCards: SignalCard[] = [];
+    for (const card of sorted) {
+      if (card.agent_id != null) {
+        if (seenAgents.has(card.agent_id)) continue;
+        seenAgents.add(card.agent_id);
+      }
+      deskCards.push(card);
+    }
+
+    let bullish = 0;
+    let neutral = 0;
+    let bearish = 0;
+    for (const card of deskCards) {
+      const sig = normalizeSignal(card.signal);
+      if (sig === "BULLISH") bullish += 1;
+      else if (sig === "BEARISH") bearish += 1;
+      else neutral += 1;
+    }
+
+    const signal: Signal =
+      bullish > bearish && bullish >= neutral
+        ? "BULLISH"
+        : bearish > bullish && bearish >= neutral
+          ? "BEARISH"
+          : "NEUTRAL";
+
+    map.set(ticker, {
+      signal,
+      desks: deskCards.length,
+      bullish,
+      neutral,
+      bearish,
+    });
+  }
+
+  return map;
+}
+
+function getSignalConsensus(
+  signalMap: Map<string, LiveSignalConsensus>,
+  ticker: string,
+): LiveSignalConsensus | null {
+  const key = ticker.trim().toUpperCase();
+  return key ? (signalMap.get(key) ?? null) : null;
+}
+
+function LiveDeskDot({
+  ticker,
+  consensus,
+}: {
+  ticker: string;
+  consensus: LiveSignalConsensus;
+}) {
+  const color = SIGNAL_DOT_COLOR[consensus.signal];
+  const tooltip = `${ticker} · ${consensus.signal} consensus`;
+  return (
+    <span
+      role="img"
+      aria-label={tooltip}
+      title={tooltip}
+      data-consensus={consensus.signal}
+      className="inline-block size-2 shrink-0 rounded-full"
+      style={{
+        background: color,
+        boxShadow: `0 0 0 2px color-mix(in srgb, ${color} 22%, transparent)`,
+      }}
+    />
+  );
+}
+
+function SectorRotationLeaderboard({
+  sectors,
+  signalMap,
+}: {
+  sectors: SectorRead[];
+  signalMap: Map<string, LiveSignalConsensus>;
+}) {
   const rows = useMemo(
     () =>
       sectors.map((sector) => ({
@@ -104,6 +227,16 @@ function SectorRotationLeaderboard({ sectors }: { sectors: SectorRead[] }) {
 
   const leadingCount = rows.filter((r) => (r.momentum.value ?? 0) > 0).length;
   const laggingCount = rows.filter((r) => (r.momentum.value ?? 0) < 0).length;
+  const coveredMoverTickers = useMemo(() => {
+    const seen = new Set<string>();
+    for (const sector of sectors) {
+      for (const m of [...sector.top_movers, ...sector.bottom_movers]) {
+        const key = m.ticker.trim().toUpperCase();
+        if (key && signalMap.has(key)) seen.add(key);
+      }
+    }
+    return seen.size;
+  }, [sectors, signalMap]);
 
   return (
     <section
@@ -137,8 +270,48 @@ function SectorRotationLeaderboard({ sectors }: { sectors: SectorRead[] }) {
           {laggingCount > 0 ? (
             <Pill variant="red">{formatInt(laggingCount)} lagging</Pill>
           ) : null}
+          {coveredMoverTickers > 0 ? (
+            <Pill variant="gold">
+              {formatInt(coveredMoverTickers)} desk-covered
+            </Pill>
+          ) : null}
         </div>
       </div>
+
+      {coveredMoverTickers > 0 ? (
+        <div
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
+          <span className="text-[10px] font-semibold uppercase tracking-wider">
+            Live desk dots:
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span
+              className="inline-block size-2 rounded-full"
+              style={{ background: "var(--al-bullish)" }}
+              aria-hidden
+            />
+            Bullish
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span
+              className="inline-block size-2 rounded-full"
+              style={{ background: "var(--al-amber-bold)" }}
+              aria-hidden
+            />
+            Neutral
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span
+              className="inline-block size-2 rounded-full"
+              style={{ background: "var(--al-bearish)" }}
+              aria-hidden
+            />
+            Bearish
+          </span>
+        </div>
+      ) : null}
 
       {/* Zero-axis scale header */}
       <div className="hidden sm:grid sm:grid-cols-[minmax(0,200px)_1fr_minmax(0,156px)] sm:items-center sm:gap-3 px-2.5 text-[10px] font-mono uppercase tracking-wider text-[var(--al-on-surface-muted)]">
@@ -300,7 +473,13 @@ function SectorRotationLeaderboard({ sectors }: { sectors: SectorRead[] }) {
   );
 }
 
-function SectorPulseCard({ sector }: { sector: SectorRead }) {
+function SectorPulseCard({
+  sector,
+  signalMap,
+}: {
+  sector: SectorRead;
+  signalMap: Map<string, LiveSignalConsensus>;
+}) {
   const { advancers, decliners, total } = sector.breadth;
   const momentum = sectorMomentum(sector);
   const accentColor =
@@ -327,6 +506,13 @@ function SectorPulseCard({ sector }: { sector: SectorRead }) {
           : "var(--al-gold)";
 
   const hasMovers = sector.top_movers.length > 0 || sector.bottom_movers.length > 0;
+  const leader = sector.top_movers[0] ?? null;
+  const laggard = sector.bottom_movers[0] ?? null;
+  const canCompareLeaderLaggard = Boolean(
+    leader &&
+      laggard &&
+      leader.ticker.trim().toUpperCase() !== laggard.ticker.trim().toUpperCase(),
+  );
 
   return (
     <article
@@ -460,53 +646,96 @@ function SectorPulseCard({ sector }: { sector: SectorRead }) {
       </div>
 
       {hasMovers ? (
-        <div className="flex flex-wrap gap-2 pt-1 text-xs">
-          {[...sector.top_movers.map((m) => ({ ...m, slot: "top" as const })), ...sector.bottom_movers.map((m) => ({ ...m, slot: "bot" as const }))].map((m) => {
-            const val = m.change_1w_pct;
-            const isPositive = val != null && !Number.isNaN(val) && val > 0;
-            const isNegative = val != null && !Number.isNaN(val) && val < 0;
-            // Only paint red/down-arrow when the return is genuinely negative;
-            // positive stocks sitting in the relative laggards slot use a calm muted-positive style.
-            const isMutedPositiveLaggard = m.slot === "bot" && isPositive;
-            const toneColor = isNegative
-              ? "var(--al-bearish)"
-              : isPositive
-                ? isMutedPositiveLaggard
-                  ? "var(--al-on-surface-muted)"
-                  : "var(--al-bullish)"
-                : "var(--al-on-surface-muted)";
-            const borderColor = isNegative
-              ? "color-mix(in srgb, var(--al-bearish) 30%, var(--al-outline))"
-              : isPositive && !isMutedPositiveLaggard
-                ? "color-mix(in srgb, var(--al-bullish) 30%, var(--al-outline))"
-                : "var(--al-outline)";
-            const background = isNegative
-              ? "color-mix(in srgb, var(--al-bearish) 8%, var(--al-surface-card))"
-              : isPositive && !isMutedPositiveLaggard
-                ? "color-mix(in srgb, var(--al-bullish) 8%, var(--al-surface-card))"
-                : "var(--al-surface-card)";
-            return (
-              <Link
-                key={`${m.slot}-${m.ticker}`}
-                href={`/tickers?ticker=${encodeURIComponent(m.ticker)}`}
-                title={`Open ${m.ticker} on the Decision Desk (${pct(val)} 1W)`}
-                className="al-chip-btn px-2.5 py-1 font-mono tabular-nums hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-                style={{ color: toneColor, borderColor, background }}
+        <div className="space-y-3 pt-1">
+          <div className="flex flex-wrap gap-2 text-xs">
+            {[
+              ...sector.top_movers.map((m) => ({ ...m, slot: "top" as const })),
+              ...sector.bottom_movers.map((m) => ({ ...m, slot: "bot" as const })),
+            ].map((m) => {
+              const val = m.change_1w_pct;
+              const isPositive = val != null && !Number.isNaN(val) && val > 0;
+              const isNegative = val != null && !Number.isNaN(val) && val < 0;
+              // Only paint red/down-arrow when the return is genuinely negative;
+              // positive stocks sitting in the relative laggards slot use a calm muted-positive style.
+              const isMutedPositiveLaggard = m.slot === "bot" && isPositive;
+              const toneColor = isNegative
+                ? "var(--al-bearish)"
+                : isPositive
+                  ? isMutedPositiveLaggard
+                    ? "var(--al-on-surface-muted)"
+                    : "var(--al-bullish)"
+                  : "var(--al-on-surface-muted)";
+              const borderColor = isNegative
+                ? "color-mix(in srgb, var(--al-bearish) 30%, var(--al-outline))"
+                : isPositive && !isMutedPositiveLaggard
+                  ? "color-mix(in srgb, var(--al-bullish) 30%, var(--al-outline))"
+                  : "var(--al-outline)";
+              const background = isNegative
+                ? "color-mix(in srgb, var(--al-bearish) 8%, var(--al-surface-card))"
+                : isPositive && !isMutedPositiveLaggard
+                  ? "color-mix(in srgb, var(--al-bullish) 8%, var(--al-surface-card))"
+                  : "var(--al-surface-card)";
+              const coverage = getSignalConsensus(signalMap, m.ticker);
+              const polarity = isNegative ? "negative" : isPositive ? "positive" : "flat";
+
+              return (
+                <Link
+                  key={`${m.slot}-${m.ticker}`}
+                  href={`/tickers?ticker=${encodeURIComponent(m.ticker)}`}
+                  data-polarity={polarity}
+                  title={
+                    coverage
+                      ? `Open ${m.ticker} on the Decision Desk (${pct(val)} 1W) · ${m.ticker} · ${coverage.signal} consensus`
+                      : `Open ${m.ticker} on the Decision Desk (${pct(val)} 1W)`
+                  }
+                  className="al-chip-btn px-2.5 py-1 font-mono tabular-nums hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  style={{ color: toneColor, borderColor, background }}
+                >
+                  {coverage ? (
+                    <LiveDeskDot ticker={m.ticker} consensus={coverage} />
+                  ) : null}
+                  <span className="font-bold text-foreground">{m.ticker}</span>
+                  {isNegative ? (
+                    <TrendingDown className="size-3 shrink-0" aria-hidden />
+                  ) : isPositive ? (
+                    <TrendingUp
+                      className="size-3 shrink-0"
+                      style={{ color: "var(--al-bullish)" }}
+                      aria-hidden
+                    />
+                  ) : null}
+                  <span>{pct(val)}</span>
+                </Link>
+              );
+            })}
+          </div>
+
+          {canCompareLeaderLaggard && leader && laggard ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5"
+              style={{ borderColor: "var(--al-outline)" }}
+            >
+              <span
+                className="min-w-0 truncate font-mono text-[11px]"
+                style={{ color: "var(--al-on-surface-muted)" }}
               >
-                {isNegative ? (
-                  <TrendingDown className="size-3 shrink-0" aria-hidden />
-                ) : isPositive ? (
-                  <TrendingUp
-                    className="size-3 shrink-0"
-                    style={{ color: "var(--al-bullish)" }}
-                    aria-hidden
-                  />
-                ) : null}
-                <span className="font-bold text-foreground">{m.ticker}</span>
-                <span>{pct(val)}</span>
+                {leader.ticker} vs {laggard.ticker}
+              </span>
+              <Link
+                href={`/tickers?ticker=${encodeURIComponent(leader.ticker)}&compare=${encodeURIComponent(laggard.ticker)}`}
+                title={`Compare ${leader.ticker} vs ${laggard.ticker} in the Head-to-Head Compare Cockpit`}
+                className="al-chip-btn max-w-full shrink-0 sm:whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                style={{
+                  color: "var(--al-gold)",
+                  borderColor: "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
+                  background: "color-mix(in srgb, var(--al-gold) 9%, var(--al-surface-card))",
+                }}
+              >
+                <ArrowLeftRight className="size-3 shrink-0" aria-hidden />
+                <span>Compare Leader vs Laggard →</span>
               </Link>
-            );
-          })}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </article>
@@ -520,6 +749,18 @@ function SectorPulse() {
     queryFn: () => fetchMarketSectors(market),
     staleTime: 5 * 60 * 1000,
   });
+
+  const { data: liveSignals } = useQuery({
+    queryKey: ["sectors", "live-signals", market],
+    queryFn: () => fetchSignals({ market, page: 1, page_size: 40 }),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const signalMap = useMemo(
+    () => buildSignalConsensusMap(liveSignals?.items),
+    [liveSignals?.items],
+  );
 
   const sortedSectors = useMemo(() => {
     const raw = data?.sectors ?? [];
@@ -563,10 +804,10 @@ function SectorPulse() {
 
   return (
     <div className="space-y-5">
-      <SectorRotationLeaderboard sectors={sortedSectors} />
+      <SectorRotationLeaderboard sectors={sortedSectors} signalMap={signalMap} />
       <div className="grid gap-4 md:grid-cols-2">
         {sortedSectors.map((s) => (
-          <SectorPulseCard key={s.id} sector={s} />
+          <SectorPulseCard key={s.id} sector={s} signalMap={signalMap} />
         ))}
       </div>
     </div>

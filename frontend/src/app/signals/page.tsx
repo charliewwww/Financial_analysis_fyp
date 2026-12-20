@@ -1,15 +1,32 @@
 "use client";
 
-import { useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
+  ArrowRight,
   ArrowUpDown,
   ArrowUpRight,
+  BookOpen,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  Eye,
   FileCheck2,
   LayoutGrid,
   List,
+  MessageSquareText,
   Minus,
   Search,
   ShieldCheck,
@@ -18,18 +35,25 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { fetchSignals } from "@/lib/api";
-import type { Signal, SignalCard } from "@/types/api";
+import * as api from "@/lib/api";
+import type { AgentSummary, HorizonMap, Signal, SignalCard } from "@/types/api";
 import { useMarket, MARKET_LABELS, type MarketId } from "@/lib/market-context";
 import { DeskConsensusStrip, SignalCardItem, type DeskSplit } from "@/components/SignalCard";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
-import { ConvictionPips } from "@/components/IntuitionSignals";
-import { HorizonBadges } from "@/components/HorizonCalls";
+import { CatalystRiskBalance, ConvictionPips } from "@/components/IntuitionSignals";
+import { HorizonBadges, hasHorizonCall, stanceLabel } from "@/components/HorizonCalls";
+import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import { extractThesis } from "@/lib/parse-analysis";
+import {
+  buildSignalTearSheetMarkdown,
+  collectTearSheetSources,
+  copyTextToClipboard,
+} from "@/lib/tear-sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
-import { Pill, type PillVariant } from "@/components/primitives";
+import { Pill, friendlyValidationStatus, type PillVariant } from "@/components/primitives";
 import { formatClock, formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -114,8 +138,61 @@ function writeViewPreference(next: ViewMode): void {
 
 function normalizeEvidencePct(confidence: number | null | undefined): number | null {
   if (typeof confidence !== "number" || !Number.isFinite(confidence)) return null;
-  const pct = confidence <= 1 ? confidence * 100 : confidence;
+  const pct =
+    confidence <= 1
+      ? confidence * 100
+      : confidence <= 10
+        ? confidence * 10
+        : confidence;
   return Math.round(Math.max(0, Math.min(100, pct)));
+}
+
+const emptySubscribe = () => () => {};
+
+function useIsClient(): boolean {
+  return useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
+}
+
+async function fetchAgentsSafely(): Promise<AgentSummary[]> {
+  try {
+    const fn = (api as Partial<typeof api>).fetchAgents;
+    if (typeof fn !== "function") return [];
+    return (await fn()) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+const QUICK_INSPECT_HORIZONS: Array<{
+  key: keyof HorizonMap;
+  shortCode: string;
+  label: string;
+}> = [
+  { key: "short", shortCode: "S", label: "Short (5d)" },
+  { key: "medium", shortCode: "M", label: "Medium (1–3m)" },
+  { key: "long", shortCode: "L", label: "Long (6–12m)" },
+];
+
+function horizonStanceVariant(stance: string | undefined): PillVariant {
+  if (stance === "BUY") return "green";
+  if (stance === "AVOID") return "red";
+  if (stance === "HOLD") return "amber";
+  return "gray";
 }
 
 function isPageIndexBacked(card: SignalCard): boolean {
@@ -199,7 +276,15 @@ function CardSkeleton() {
 }
 
 /** Dense institutional row with stripped thesis, conviction pips, horizon badges & evidence score. */
-function SignalRow({ card, deskSplit }: { card: SignalCard; deskSplit?: DeskSplit }) {
+function SignalRow({
+  card,
+  deskSplit,
+  onQuickInspect,
+}: {
+  card: SignalCard;
+  deskSplit?: DeskSplit;
+  onQuickInspect?: (card: SignalCard) => void;
+}) {
   const Icon = SIGNAL_ICON[card.signal] ?? Minus;
   const stripeColor = SIGNAL_STRIPE_COLOR[card.signal] ?? "var(--al-amber-bold)";
   const cleanOneLine = stripCitationTags(card.one_line);
@@ -249,8 +334,8 @@ function SignalRow({ card, deskSplit }: { card: SignalCard; deskSplit?: DeskSpli
         </p>
       </div>
 
-      {/* Right intuition cluster: Desk split · Horizons · Conviction · Evidence % · Timestamp · Signal Pill */}
-      <div className="flex shrink-0 items-center gap-2.5">
+      {/* Right intuition cluster: Desk split · Horizons · Conviction · Evidence % · Timestamp · Signal Pill · Quick Inspect */}
+      <div className="flex shrink-0 items-center gap-2">
         {showDeskSplit ? (
           <div className="hidden lg:inline-flex">
             <DeskConsensusStrip deskSplit={deskSplit} compact />
@@ -292,6 +377,22 @@ function SignalRow({ card, deskSplit }: { card: SignalCard; deskSplit?: DeskSpli
           {card.signal.toLowerCase()}
         </Pill>
 
+        {onQuickInspect ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onQuickInspect(card);
+            }}
+            aria-label={`Quick inspect ${card.ticker} signal #${card.id}`}
+            title={`Quick inspect ${card.ticker} signal #${card.id}`}
+            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/55 hover:text-[var(--al-gold)] active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          >
+            <Eye className="size-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
+
         <ArrowUpRight
           className="hidden size-3.5 shrink-0 text-[var(--al-gold)] opacity-0 -translate-x-0.5 transition-all duration-150 group-hover:translate-x-0 group-hover:opacity-100 sm:inline"
           aria-hidden="true"
@@ -301,11 +402,469 @@ function SignalRow({ card, deskSplit }: { card: SignalCard; deskSplit?: DeskSpli
   );
 }
 
+interface SignalQuickInspectDrawerProps {
+  card: SignalCard | null;
+  index: number;
+  total: number;
+  deskSplit?: DeskSplit;
+  agentName?: string | null;
+  onClose: () => void;
+  onStep: (delta: -1 | 1) => void;
+}
+
+function SignalQuickInspectDrawer({
+  card,
+  index,
+  total,
+  deskSplit,
+  agentName,
+  onClose,
+  onStep,
+}: SignalQuickInspectDrawerProps) {
+  const isClient = useIsClient();
+  const [copiedCardId, setCopiedCardId] = useState<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const isOpen = card != null;
+
+  // Lock body scroll and wire Escape / ArrowLeft / ArrowRight shortcuts while open.
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (total <= 1 || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        onStep(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        onStep(1);
+      }
+    }
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen, total, onClose, onStep]);
+
+  const sources = useMemo(
+    () => (card ? collectTearSheetSources(card) : []),
+    [card],
+  );
+
+  if (!card || !isClient) return null;
+
+  const Icon = SIGNAL_ICON[card.signal] ?? Minus;
+  const evidencePct = normalizeEvidencePct(card.confidence);
+  const validation = friendlyValidationStatus(card.validation_score);
+  const thesis = stripCitationTags(
+    extractThesis(card.analysis_text ?? "") || card.one_line || "",
+  );
+  const showHorizons = hasHorizonCall(card.horizons);
+  const activeHorizons = QUICK_INSPECT_HORIZONS.flatMap((entry) => {
+    const call = card.horizons?.[entry.key];
+    if (!call?.stance) return [];
+    return [{ ...entry, call }];
+  });
+  const showDeskSplit =
+    deskSplit != null &&
+    deskSplit.bullish + deskSplit.neutral + deskSplit.bearish >= 2;
+  const isCopied = copiedCardId === card.id;
+  const visibleSources = sources.slice(0, 5);
+
+  async function handleCopyBrief() {
+    if (!card) return;
+    const targetId = card.id;
+    const markdown = buildSignalTearSheetMarkdown(card, { agentName });
+    const ok = await copyTextToClipboard(markdown);
+    if (ok) {
+      setCopiedCardId(targetId);
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedCardId((current) => (current === targetId ? null : current));
+        copyTimerRef.current = null;
+      }, 2000);
+    }
+  }
+
+  function handleAskChat() {
+    if (!card) return;
+    openEvidenceChat({ ticker: card.ticker, cardId: card.id });
+    onClose();
+  }
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex justify-end overflow-hidden bg-black/45 backdrop-blur-sm dark:bg-black/65"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label="Signal quick inspect"
+        className="flex h-full w-full max-w-xl flex-col overflow-hidden border-l border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-[var(--al-shadow-premium)]"
+      >
+        {/* Top warm-gold hairline */}
+        <div
+          aria-hidden="true"
+          className="h-[2px] w-full shrink-0"
+          style={{
+            background:
+              "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 70%, transparent 100%)",
+          }}
+        />
+
+        {/* Sticky Drawer Header */}
+        <div className="shrink-0 space-y-3 border-b border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-3.5 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-[var(--al-on-surface-muted)]">
+              <span className="al-eyebrow" style={{ color: "var(--al-gold)" }}>
+                Quick Inspect
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono font-semibold text-[var(--al-on-surface)]">
+                #{card.id}
+              </span>
+              {agentName ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="truncate font-medium text-[var(--al-on-surface)]">
+                    {agentName}
+                  </span>
+                </>
+              ) : null}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {total > 1 ? (
+                <div
+                  role="group"
+                  aria-label="Step through visible signals"
+                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-1 py-0.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onStep(-1)}
+                    aria-label="Previous signal"
+                    title="Previous signal (Left arrow)"
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-lg text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  >
+                    <ChevronLeft className="size-3.5" aria-hidden="true" />
+                  </button>
+                  <span
+                    data-testid="quick-inspect-position"
+                    className="px-1 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)]"
+                  >
+                    {index + 1} / {total}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onStep(1)}
+                    aria-label="Next signal"
+                    title="Next signal (Right arrow)"
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-lg text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  >
+                    <ChevronRight className="size-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close quick inspect drawer"
+                className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-all duration-150 hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* Ticker + Signal Pill + Validation + Desk Consensus */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <h2 className="font-mono text-2xl font-extrabold tracking-tight text-[var(--al-on-surface)]">
+                {card.ticker}
+              </h2>
+              <Pill variant={SIGNAL_VARIANT[card.signal] ?? "amber"}>
+                <Icon className="size-3" aria-hidden="true" />
+                {card.signal.toLowerCase()}
+              </Pill>
+              {validation ? (
+                <Pill variant={validation.variant}>{validation.label}</Pill>
+              ) : null}
+            </div>
+
+            {showDeskSplit ? <DeskConsensusStrip deskSplit={deskSplit} /> : null}
+          </div>
+
+          {/* Conviction + Evidence Score + Timestamp */}
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="al-eyebrow">Conviction</span>
+              <ConvictionPips
+                conviction={card.conviction}
+                stated={card.conviction_stated}
+                signal={card.signal}
+                size="sm"
+              />
+            </div>
+
+            {evidencePct != null ? (
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface)]">
+                <ShieldCheck
+                  className="size-3 shrink-0"
+                  style={{
+                    color: evidencePct >= 70 ? "var(--al-bullish)" : "var(--al-gold)",
+                  }}
+                  aria-hidden="true"
+                />
+                <span>{evidencePct}% evidence</span>
+              </div>
+            ) : null}
+
+            <span className="ml-auto text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+              {formatDateTime(card.created_at)}
+            </span>
+          </div>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5">
+          {/* Executive Thesis Banner */}
+          {thesis ? (
+            <section
+              aria-label="Executive thesis"
+              className="al-thesis-banner min-w-0 max-w-full rounded-r-xl px-4 py-3"
+            >
+              <div className="al-thesis-banner-label">Executive Thesis</div>
+              <p className="min-w-0 break-words [overflow-wrap:anywhere] text-sm font-semibold leading-relaxed text-[var(--al-on-surface)]">
+                {thesis}
+              </p>
+            </section>
+          ) : null}
+
+          {/* Key Catalyst vs Invalidation Risk */}
+          <CatalystRiskBalance
+            catalyst={card.key_catalyst}
+            risk={card.key_risk}
+            className="min-w-0 max-w-full"
+          />
+
+          {/* 3-Horizon Trajectory */}
+          {showHorizons && activeHorizons.length > 0 ? (
+            <section
+              aria-label="Multi-horizon trajectory"
+              className="min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="al-eyebrow">Multi-Horizon Trajectory</span>
+                <HorizonBadges horizons={card.horizons} />
+              </div>
+
+              <div className="space-y-2">
+                {activeHorizons.map(({ key, shortCode, label, call }) => {
+                  const cleanWhy = stripCitationTags(call.why);
+                  const hasConv =
+                    typeof call.conviction === "number" &&
+                    Number.isFinite(call.conviction);
+                  return (
+                    <div
+                      key={key}
+                      className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--al-on-surface)]">
+                          <span className="inline-flex size-5 items-center justify-center rounded border border-[var(--al-outline)] bg-[var(--al-surface-card)] font-mono text-[10px] font-bold">
+                            {shortCode}
+                          </span>
+                          <span>{label}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Pill variant={horizonStanceVariant(call.stance)}>
+                            {stanceLabel(call.stance)}
+                          </Pill>
+                          {hasConv ? (
+                            <span className="font-mono text-[11px] font-bold tabular-nums text-[var(--al-on-surface-muted)]">
+                              {Math.round(call.conviction as number)}/5
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      {cleanWhy ? (
+                        <p className="mt-1.5 break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-[var(--al-on-surface-muted)]">
+                          {cleanWhy}
+                        </p>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
+          {/* Top Grounded Citations */}
+          <section
+            aria-label="Grounded citations"
+            className="min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="al-eyebrow">Top Grounded Citations</span>
+              <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                {sources.length} {sources.length === 1 ? "source" : "sources"}
+              </span>
+            </div>
+
+            {visibleSources.length > 0 ? (
+              <ol className="space-y-2">
+                {visibleSources.map((src, idx) => {
+                  const hasUrl = Boolean(src.url && /^https?:\/\//i.test(src.url));
+                  return (
+                    <li
+                      key={`${src.title}-${src.url}-${idx}`}
+                      className="min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="inline-flex size-5 shrink-0 items-center justify-center rounded border border-[var(--al-outline)] bg-[var(--al-surface-card)] font-mono text-[10px] font-bold tabular-nums text-[var(--al-on-surface)]">
+                            {idx + 1}
+                          </span>
+                          <span className="min-w-0 break-words text-xs font-semibold text-[var(--al-on-surface)]">
+                            {src.title}
+                          </span>
+                          {src.pageNumber != null ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/65 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--al-gold)]">
+                              <BookOpen className="size-2.5 shrink-0" aria-hidden="true" />
+                              p. {src.pageNumber}
+                            </span>
+                          ) : null}
+                        </div>
+                        {hasUrl ? (
+                          <a
+                            href={src.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Open external source ${src.title}`}
+                            className="shrink-0 rounded-md p-1 text-[var(--al-gold)] transition-colors hover:bg-[var(--al-hover)]"
+                          >
+                            <ExternalLink className="size-3.5" aria-hidden="true" />
+                          </a>
+                        ) : null}
+                      </div>
+
+                      {src.sectionPath ? (
+                        <p
+                          className="mt-1 break-words text-[11px] font-medium"
+                          style={{ color: "var(--al-gold)" }}
+                        >
+                          {src.sectionPath}
+                        </p>
+                      ) : null}
+
+                      {src.quote ? (
+                        <blockquote className="mt-1.5 line-clamp-3 border-l-2 border-[var(--al-gold)]/45 pl-2.5 break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-[var(--al-on-surface-muted)]">
+                          &ldquo;{src.quote}&rdquo;
+                        </blockquote>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ol>
+            ) : (
+              <p className="text-xs italic text-[var(--al-on-surface-muted)]">
+                No grounded citations attached to this signal card.
+              </p>
+            )}
+          </section>
+        </div>
+
+        {/* Sticky Action Footer */}
+        <div className="shrink-0 border-t border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-3 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyBrief}
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-[0.98]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  !isCopied &&
+                    "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+                )}
+                style={
+                  isCopied
+                    ? {
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                      }
+                    : undefined
+                }
+              >
+                {isCopied ? (
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{isCopied ? "Copied brief" : "Copy Brief"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleAskChat}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                <MessageSquareText className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Ask Chat</span>
+              </button>
+            </div>
+
+            <Link
+              href={`/signals/${card.id}`}
+              className="al-gold-gradient inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold text-[var(--al-gold-on)] no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+            >
+              <span>Open Full Memo</span>
+              <ArrowRight className="size-3.5 shrink-0" aria-hidden="true" />
+            </Link>
+          </div>
+        </div>
+      </aside>
+    </div>,
+    document.body,
+  );
+}
+
 export default function SignalsPage() {
   const { market } = useMarket();
   const [ticker, setTicker] = useState("");
   const [signal, setSignal] = useState<DirectionFilter>("");
   const [sortBy, setSortBy] = useState<SortMode>("newest");
+  const [inspectedCardId, setInspectedCardId] = useState<number | null>(null);
   const [pageState, setPageState] = useState<{ market: MarketId; page: number }>({
     market,
     page: 1,
@@ -334,7 +893,7 @@ export default function SignalsPage() {
   const { data, isLoading, isError, error, refetch, dataUpdatedAt } = useQuery({
     queryKey: ["signals", { ticker, signal, page, market }],
     queryFn: () =>
-      fetchSignals({
+      api.fetchSignals({
         ticker: ticker || undefined,
         signal: signal || undefined,
         market,
@@ -347,13 +906,29 @@ export default function SignalsPage() {
   const { data: marketSignals } = useQuery({
     queryKey: ["signals-consensus", market],
     queryFn: () =>
-      fetchSignals({
+      api.fetchSignals({
         market,
         page: 1,
         page_size: 100,
       }),
     staleTime: 60_000,
   });
+
+  const { data: agents } = useQuery({
+    queryKey: ["agents"],
+    queryFn: fetchAgentsSafely,
+    enabled: inspectedCardId != null,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const agentNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const agent of agents ?? []) {
+      map.set(agent.id, agent.name);
+    }
+    return map;
+  }, [agents]);
 
   const marketItems = marketSignals?.items;
   const pageItems = data?.items;
@@ -438,6 +1013,33 @@ export default function SignalsPage() {
     [ticker || null, signal ? signal.toLowerCase() : null].filter(Boolean).join(" / ") ||
     "All signals";
   const hasFilters = Boolean(ticker || signal);
+
+  const inspectedIndex = useMemo(() => {
+    if (inspectedCardId == null) return -1;
+    return sortedItems.findIndex((item) => item.id === inspectedCardId);
+  }, [inspectedCardId, sortedItems]);
+
+  const inspectedCard = inspectedIndex >= 0 ? sortedItems[inspectedIndex] : null;
+
+  const handleQuickInspect = useCallback((card: SignalCard) => {
+    setInspectedCardId(card.id);
+  }, []);
+
+  const handleCloseQuickInspect = useCallback(() => {
+    setInspectedCardId(null);
+  }, []);
+
+  const handleStepQuickInspect = useCallback(
+    (delta: -1 | 1) => {
+      if (sortedItems.length <= 1 || inspectedIndex < 0) return;
+      const nextIdx = (inspectedIndex + delta + sortedItems.length) % sortedItems.length;
+      const nextCard = sortedItems[nextIdx];
+      if (nextCard) {
+        setInspectedCardId(nextCard.id);
+      }
+    },
+    [inspectedIndex, sortedItems],
+  );
 
   return (
     <div className="space-y-5">
@@ -837,6 +1439,7 @@ export default function SignalsPage() {
                   key={card.id}
                   card={card}
                   deskSplit={deskSplitByTicker.get(card.ticker.trim().toUpperCase())}
+                  onQuickInspect={handleQuickInspect}
                 />
               ))}
         </div>
@@ -849,10 +1452,29 @@ export default function SignalsPage() {
                   key={card.id}
                   card={card}
                   deskSplit={deskSplitByTicker.get(card.ticker.trim().toUpperCase())}
+                  onQuickInspect={handleQuickInspect}
                 />
               ))}
         </div>
       )}
+
+      <SignalQuickInspectDrawer
+        card={inspectedCard}
+        index={inspectedIndex}
+        total={sortedItems.length}
+        deskSplit={
+          inspectedCard
+            ? deskSplitByTicker.get(inspectedCard.ticker.trim().toUpperCase())
+            : undefined
+        }
+        agentName={
+          inspectedCard?.agent_id != null
+            ? (agentNameById.get(inspectedCard.agent_id) ?? null)
+            : null
+        }
+        onClose={handleCloseQuickInspect}
+        onStep={handleStepQuickInspect}
+      />
 
       {!isLoading && sortedItems.length === 0 && (
         <EmptyState
