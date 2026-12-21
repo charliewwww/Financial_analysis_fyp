@@ -10,11 +10,15 @@ import {
   ArrowLeft,
   ArrowUpRight,
   BarChart3,
+  Bell,
+  BellRing,
+  BookmarkPlus,
   BookOpen,
   Brain,
   Check,
   CheckCircle2,
   ChevronRight,
+  ClipboardCheck,
   Copy,
   Download,
   ExternalLink,
@@ -36,6 +40,15 @@ import * as api from "@/lib/api";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { extractThesis, splitNamedSections, type NamedSection } from "@/lib/parse-analysis";
 import { confidenceToTen, formatScore } from "@/lib/format";
+import {
+  armTickerPlanAlerts,
+  removeLevelAlert,
+  useLevelAlerts,
+} from "@/lib/level-alerts-store";
+import {
+  addTradeJournalEntry,
+  useTradeJournal,
+} from "@/lib/trade-journal-store";
 import {
   buildInteractiveCitationHref,
   linkifyCitations,
@@ -71,6 +84,10 @@ import type {
   SignalCard,
   SupplyChainImpact,
 } from "@/types/api";
+import {
+  computePulseTradePlanDraft,
+  readPulseTradeSizerPrefs,
+} from "@/components/InstantThesisPulseModal";
 import { NOISY_SUPPLY_CHAIN_ENTITIES } from "@/components/SignalCard";
 import { HorizonBadges, hasHorizonCall, stanceLabel } from "@/components/HorizonCalls";
 import {
@@ -168,6 +185,17 @@ const STANDALONE_HEADING_RE =
 
 const ABBREVIATION_DOT_RE =
   /\b(U\.S|U\.K|E\.U|Inc|Corp|Ltd|Co|vs|e\.g|i\.e|Mr|Mrs|Ms|Dr|Sr|Jr|St|No|p|pp|Jan|Feb|Mar|Apr|Aug|Sept|Oct|Nov|Dec)\./gi;
+
+const LOG_PLAN_CONFIRM_MS = 2500;
+
+function isPositiveFinite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function round2(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
 
 function fmtDate(iso: string | null | undefined): string {
   if (!iso) return "-";
@@ -2237,11 +2265,19 @@ export default function SignalDetailPage() {
   const [memoView, setMemoView] = useState<"compact" | "prose">("compact");
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
+  const [loggedPlanKey, setLoggedPlanKey] = useState<string | null>(null);
+  const logPlanTimerRef = useRef<number | null>(null);
+
+  const allLevelAlerts = useLevelAlerts();
+  const journalEntries = useTradeJournal();
 
   useEffect(() => {
     return () => {
       if (copyBriefTimerRef.current != null) {
         window.clearTimeout(copyBriefTimerRef.current);
+      }
+      if (logPlanTimerRef.current != null) {
+        window.clearTimeout(logPlanTimerRef.current);
       }
     };
   }, []);
@@ -2364,6 +2400,114 @@ export default function SignalDetailPage() {
       card ? buildTechnicalSnapshotMetrics(card, priceLevels, priceRows, technicalRows) : null,
     [card, priceLevels, priceRows, technicalRows],
   );
+
+  const normalizedTicker = card?.ticker?.trim().toUpperCase() ?? "";
+
+  const executionLevels = useMemo(() => {
+    if (!card || !normalizedTicker) return null;
+    const spot = isPositiveFinite(priceLevels?.spotPrice)
+      ? priceLevels.spotPrice
+      : isPositiveFinite(techSnapshot?.spot)
+        ? techSnapshot.spot
+        : null;
+    const sma20 = isPositiveFinite(priceLevels?.sma20)
+      ? priceLevels.sma20
+      : isPositiveFinite(techSnapshot?.sma20)
+        ? techSnapshot.sma20
+        : null;
+    const stop =
+      (isPositiveFinite(priceLevels?.invalidationPrice)
+        ? priceLevels.invalidationPrice
+        : null) ??
+      (isPositiveFinite(priceLevels?.supportPrice)
+        ? priceLevels.supportPrice
+        : null) ??
+      (isPositiveFinite(techSnapshot?.stopOrSupport)
+        ? techSnapshot.stopOrSupport
+        : null) ??
+      (isPositiveFinite(spot) &&
+      isPositiveFinite(priceLevels?.sma50) &&
+      priceLevels.sma50 < spot
+        ? priceLevels.sma50
+        : null);
+    const resistance = isPositiveFinite(priceLevels?.resistancePrice)
+      ? priceLevels.resistancePrice
+      : isPositiveFinite(techSnapshot?.resistance)
+        ? techSnapshot.resistance
+        : null;
+    const currency: "USD" | "HKD" =
+      priceLevels?.currency ??
+      techSnapshot?.currency ??
+      (normalizedTicker.endsWith(".HK") ? "HKD" : "USD");
+    const currencyPrefix = currency === "HKD" ? "HK$" : "$";
+    const entryPrice = isPositiveFinite(spot)
+      ? isPositiveFinite(sma20) && sma20 < spot
+        ? sma20
+        : round2(spot * 0.99)
+      : 0;
+    const entryLabel =
+      isPositiveFinite(spot) && isPositiveFinite(sma20) && sma20 < spot
+        ? "20d SMA"
+        : "Pullback -1%";
+
+    return {
+      currency,
+      currencyPrefix,
+      spot,
+      sma20,
+      stop,
+      resistance,
+      entryPrice,
+      entryLabel,
+    };
+  }, [card, normalizedTicker, priceLevels, techSnapshot]);
+
+  const tickerAlerts = useMemo(
+    () =>
+      normalizedTicker
+        ? allLevelAlerts.filter(
+            (rule) => rule.ticker.trim().toUpperCase() === normalizedTicker,
+          )
+        : [],
+    [allLevelAlerts, normalizedTicker],
+  );
+  const isAlertsArmed = tickerAlerts.length > 0;
+  const hasAlertableLevels = Boolean(
+    executionLevels &&
+      (isPositiveFinite(executionLevels.spot) ||
+        isPositiveFinite(executionLevels.stop) ||
+        isPositiveFinite(executionLevels.resistance)),
+  );
+
+  const activeTickerJournalCount = useMemo(() => {
+    if (!normalizedTicker) return 0;
+    let count = 0;
+    for (const entry of journalEntries) {
+      if (
+        entry.ticker.trim().toUpperCase() === normalizedTicker &&
+        (entry.status === "planned" || entry.status === "open")
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [journalEntries, normalizedTicker]);
+  const hasActiveJournalPlan = activeTickerJournalCount > 0;
+
+  const tradePlanDraft = useMemo(() => {
+    if (!card || !normalizedTicker || !executionLevels) return null;
+    return computePulseTradePlanDraft({
+      ticker: normalizedTicker,
+      consensusSignal: card.signal,
+      priceLevels: {
+        spot: executionLevels.spot,
+        stop: executionLevels.stop,
+        resistance: executionLevels.resistance,
+        currency: executionLevels.currency,
+      },
+      savedPrefs: readPulseTradeSizerPrefs(),
+    });
+  }, [card, normalizedTicker, executionLevels]);
 
   const structuredSections = useMemo(() => {
     const baseSections = parsed.sections.length
@@ -2538,6 +2682,97 @@ export default function SignalDetailPage() {
     downloadMarkdownFile(tearSheetFilename(card), markdown);
   }
 
+  const currentPlanKey = `${card.id}:${normalizedTicker}`;
+  const isJustLogged = loggedPlanKey === currentPlanKey;
+
+  const logPlanEntryLabel = tradePlanDraft
+    ? fmtPriceValue(tradePlanDraft.entryPrice, tradePlanDraft.currencyPrefix)
+    : null;
+  const logPlanStopLabel = tradePlanDraft
+    ? fmtPriceValue(tradePlanDraft.stopPrice, tradePlanDraft.currencyPrefix)
+    : null;
+  const logPlanTooltip =
+    tradePlanDraft && logPlanEntryLabel && logPlanStopLabel
+      ? isJustLogged
+        ? `Logged ${tradePlanDraft.sizeLabel} · Entry ${logPlanEntryLabel} · Stop ${logPlanStopLabel} to Trade Journal`
+        : hasActiveJournalPlan
+          ? `In Journal (${activeTickerJournalCount} active) · Click to log ${tradePlanDraft.sizeLabel} · Entry ${logPlanEntryLabel} · Stop ${logPlanStopLabel}`
+          : `Log ${tradePlanDraft.sizeLabel} · Entry ${logPlanEntryLabel} · Stop ${logPlanStopLabel} to Trade Journal`
+      : undefined;
+
+  function handleToggleAlerts() {
+    if (!normalizedTicker) return;
+    if (isAlertsArmed) {
+      for (const rule of tickerAlerts) {
+        removeLevelAlert(rule.id);
+      }
+      return;
+    }
+    if (!hasAlertableLevels || !executionLevels) return;
+    armTickerPlanAlerts({
+      ticker: normalizedTicker,
+      currencyPrefix: executionLevels.currencyPrefix,
+      entryPrice: executionLevels.entryPrice,
+      entryLabel: executionLevels.entryLabel,
+      stopPrice: isPositiveFinite(executionLevels.stop) ? executionLevels.stop : 0,
+      targetPrice: isPositiveFinite(executionLevels.resistance)
+        ? executionLevels.resistance
+        : 0,
+      armedSpot: isPositiveFinite(executionLevels.spot) ? executionLevels.spot : null,
+    });
+  }
+
+  function handleLogPlan() {
+    if (!card || !normalizedTicker || !tradePlanDraft || !executionLevels || isJustLogged) {
+      return;
+    }
+    const freshDraft =
+      computePulseTradePlanDraft({
+        ticker: normalizedTicker,
+        consensusSignal: card.signal,
+        priceLevels: {
+          spot: executionLevels.spot,
+          stop: executionLevels.stop,
+          resistance: executionLevels.resistance,
+          currency: executionLevels.currency,
+        },
+        savedPrefs: readPulseTradeSizerPrefs(),
+      }) ?? tradePlanDraft;
+
+    const memoPrefix = agentName
+      ? `${agentName} · Card #${card.id}`
+      : `Signal Card #${card.id}`;
+    const note = freshDraft.note.replace(/^30s Brief/, memoPrefix);
+
+    addTradeJournalEntry({
+      ticker: freshDraft.ticker,
+      currencyPrefix: freshDraft.currencyPrefix,
+      direction: freshDraft.direction,
+      stance: freshDraft.stance,
+      entryPrice: freshDraft.entryPrice,
+      stopPrice: freshDraft.stopPrice,
+      targetPrice: freshDraft.targetPrice,
+      plannedRr: freshDraft.plannedRr,
+      shares: freshDraft.shares,
+      lots: freshDraft.lots,
+      lotSize: freshDraft.boardLotSize,
+      notional: freshDraft.notional,
+      riskAmount: freshDraft.riskAmount,
+      riskPct: freshDraft.riskPct,
+      note,
+      status: "planned",
+    });
+
+    setLoggedPlanKey(currentPlanKey);
+    if (logPlanTimerRef.current != null) {
+      window.clearTimeout(logPlanTimerRef.current);
+    }
+    logPlanTimerRef.current = window.setTimeout(() => {
+      setLoggedPlanKey(null);
+      logPlanTimerRef.current = null;
+    }, LOG_PLAN_CONFIRM_MS);
+  }
+
   function handlePrintBrief() {
     if (typeof window !== "undefined" && typeof window.print === "function") {
       window.print();
@@ -2584,8 +2819,8 @@ export default function SignalDetailPage() {
 
         <div className="space-y-4 p-4 sm:p-5">
           {/* Navigation & Action Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="al-print-hide flex flex-wrap items-center gap-3 print:hidden">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5">
+            <div className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-3 print:hidden">
               <Link
                 href="/signals"
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground transition-colors hover:underline sm:text-sm"
@@ -2606,9 +2841,9 @@ export default function SignalDetailPage() {
               </Link>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
               <div
-                className="flex flex-wrap items-center gap-2 text-xs"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
                 {agentName ? (
@@ -2630,17 +2865,119 @@ export default function SignalDetailPage() {
                 type="button"
                 onClick={handleAskChat}
                 title={`Ask Evidence Chat about ${card.ticker} Card #${card.id}`}
-                className="al-print-hide inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
+                className="al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
               >
                 <MessageSquareText className="size-3.5 shrink-0" aria-hidden />
                 <span>Ask Chat</span>
               </button>
 
+              {hasAlertableLevels || isAlertsArmed ? (
+                <button
+                  type="button"
+                  data-testid="signal-detail-arm-alerts-btn"
+                  aria-pressed={isAlertsArmed}
+                  data-armed={isAlertsArmed ? "true" : "false"}
+                  onClick={handleToggleAlerts}
+                  title={
+                    isAlertsArmed
+                      ? `Disarm ${tickerAlerts.length} armed price ${tickerAlerts.length === 1 ? "alert" : "alerts"} for ${normalizedTicker}`
+                      : `Arm Entry, Stop & Target price alerts for ${normalizedTicker}`
+                  }
+                  className="al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
+                  style={
+                    isAlertsArmed
+                      ? {
+                          borderColor: "var(--al-gold)",
+                          backgroundColor: "var(--al-gold-container)",
+                          color: "var(--al-gold)",
+                        }
+                      : undefined
+                  }
+                >
+                  {isAlertsArmed ? (
+                    <>
+                      <BellRing className="size-3.5 shrink-0" aria-hidden />
+                      <span className="truncate">{`✓ Alerts Armed (${tickerAlerts.length})`}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bell
+                        className="size-3.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden
+                      />
+                      <span className="truncate">Arm Alerts</span>
+                    </>
+                  )}
+                </button>
+              ) : null}
+
+              {tradePlanDraft ? (
+                <button
+                  type="button"
+                  data-testid="signal-detail-log-plan-btn"
+                  data-logged={isJustLogged ? "true" : "false"}
+                  data-in-journal={isJustLogged || hasActiveJournalPlan ? "true" : "false"}
+                  disabled={isJustLogged}
+                  onClick={handleLogPlan}
+                  title={logPlanTooltip}
+                  aria-label={
+                    isJustLogged
+                      ? `Logged ${normalizedTicker} trade plan to journal`
+                      : hasActiveJournalPlan
+                        ? `In Journal (${activeTickerJournalCount} active) — log another ${normalizedTicker} plan (${tradePlanDraft.sizeLabel})`
+                        : `Log Plan for ${normalizedTicker} (${tradePlanDraft.sizeLabel}) to journal`
+                  }
+                  className="al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:cursor-default disabled:opacity-100 print:hidden"
+                  style={
+                    isJustLogged
+                      ? {
+                          borderColor: "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                          backgroundColor: "var(--al-green-bg)",
+                          color: "var(--al-green-fg)",
+                        }
+                      : hasActiveJournalPlan
+                        ? {
+                            borderColor:
+                              "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                            backgroundColor: "var(--al-gold-container)",
+                            color: "var(--al-on-surface)",
+                          }
+                        : undefined
+                  }
+                >
+                  {isJustLogged ? (
+                    <>
+                      <ClipboardCheck className="size-3.5 shrink-0" aria-hidden />
+                      <span className="truncate">✓ Logged</span>
+                    </>
+                  ) : hasActiveJournalPlan ? (
+                    <>
+                      <ClipboardCheck
+                        className="size-3.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden
+                      />
+                      <span className="truncate">In Journal</span>
+                    </>
+                  ) : (
+                    <>
+                      <BookmarkPlus
+                        className="size-3.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden
+                      />
+                      <span className="truncate">Log Plan</span>
+                    </>
+                  )}
+                </button>
+              ) : null}
+
               {/* Compact Institutional Tear-Sheet Export Cluster */}
               <div
                 role="group"
                 aria-label="Export tear sheet"
-                className="al-print-hide flex flex-wrap items-center gap-1.5 print:hidden"
+                className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
               >
                 <button
                   type="button"

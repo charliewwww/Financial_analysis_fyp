@@ -639,3 +639,336 @@ describe("PortfolioRiskAllocator Per-Stock Include / Exclude Checkboxes (Track 5
     );
   });
 });
+
+function makeCatalystItem(
+  overrides: Partial<api.MarketCatalystItem> & { ticker: string },
+): api.MarketCatalystItem {
+  return {
+    earnings_date: null,
+    days_to_earnings: null,
+    is_earnings_estimate: false,
+    eps_estimate_avg: null,
+    eps_estimate_low: null,
+    eps_estimate_high: null,
+    revenue_estimate_avg: null,
+    ex_dividend_date: null,
+    dividend_date: null,
+    days_to_dividend: null,
+    event_risk_level: "clear",
+    ...overrides,
+  };
+}
+
+describe("PortfolioRiskAllocator 1-Click Skip Earnings ≤14d Toggle (Track 63A)", () => {
+  it("hides allocator-skip-earnings-btn cleanly when zero stocks have imminent earnings (<= 14d)", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T09:00:00Z",
+      items: [
+        makeCatalystItem({
+          ticker: "NVDA",
+          earnings_date: "2027-01-04",
+          days_to_earnings: 15,
+          event_risk_level: "approaching",
+        }),
+        makeCatalystItem({
+          ticker: "MSFT",
+          earnings_date: null,
+          days_to_earnings: null,
+          dividend_date: "2026-12-23",
+          days_to_dividend: 3,
+          event_risk_level: "dividend_soon",
+        }),
+      ],
+    });
+
+    const view = render(
+      <PortfolioRiskAllocator
+        rows={[makeUsRow(), makeMsftRow()]}
+        market="us"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      await screen.findByTestId("allocator-dividend-badge-MSFT"),
+    ).toHaveTextContent("Div in 3d");
+    expect(
+      screen.queryByTestId("allocator-skip-earnings-btn"),
+    ).not.toBeInTheDocument();
+
+    // Empty catalyst items also hide the button with zero clutter
+    view.unmount();
+    clearPortfolioAllocatorCache();
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T09:00:00Z",
+      items: [],
+    });
+
+    render(
+      <PortfolioRiskAllocator
+        rows={[makeUsRow(), makeMsftRow()]}
+        market="us"
+      />,
+    );
+    await waitFor(() => {
+      expect(api.fetchMarketCatalysts).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      screen.queryByTestId("allocator-skip-earnings-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("excludes imminent-earnings NVDA in 1 click across KPIs, gap stress, stops, journal & Order Ticket, then re-includes NVDA cleanly on second click", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T09:00:00Z",
+      items: [
+        makeCatalystItem({
+          ticker: "NVDA",
+          earnings_date: "2026-12-25",
+          days_to_earnings: 5,
+          event_risk_level: "imminent",
+        }),
+        makeCatalystItem({
+          ticker: "MSFT",
+          earnings_date: "2027-01-29",
+          days_to_earnings: 40,
+          event_risk_level: "clear",
+        }),
+      ],
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    // Default US account = $25,000, risk = 1% ($250/trade):
+    // NVDA ($200/$190, rps $10) -> 25 sh, $5,000 notional, $250 risk (1.00%)
+    // MSFT ($450/$425, rps $25) -> 10 sh, $4,500 notional, $250 risk (1.00%)
+    render(
+      <PortfolioRiskAllocator
+        rows={[makeUsRow(), makeMsftRow()]}
+        market="us"
+      />,
+    );
+
+    const skipBtn = await screen.findByTestId("allocator-skip-earnings-btn");
+    expect(skipBtn).toHaveTextContent("Skip Earnings ≤14d (1)");
+    expect(skipBtn).toHaveAttribute("aria-pressed", "false");
+    expect(skipBtn).toHaveAttribute("data-skipped", "false");
+    expect(skipBtn.className).toContain("print:hidden");
+    expect(skipBtn.className).toContain("min-w-0");
+    expect(skipBtn.className).toContain("max-w-full");
+    expect(skipBtn.className).toContain("shrink-0");
+    expect(skipBtn.className).toContain("whitespace-nowrap");
+    expect(skipBtn.className).toContain("border-amber-500/35");
+    expect(skipBtn.className).toContain("bg-amber-500/10");
+    expect(skipBtn.querySelector("svg")).not.toBeNull();
+
+    const nvdaToggle = screen.getByTestId("allocator-toggle-NVDA");
+    const nvdaMobileToggle = screen.getByTestId("allocator-mobile-toggle-NVDA");
+    const msftToggle = screen.getByTestId("allocator-toggle-MSFT");
+
+    expect(nvdaToggle).toBeChecked();
+    expect(msftToggle).toBeChecked();
+    expect(screen.getByTestId("allocator-kpi-deployed")).toHaveTextContent(
+      "$9,500",
+    );
+    expect(screen.getByTestId("allocator-kpi-heat")).toHaveTextContent(
+      "2.00% / 5.0% cap",
+    );
+
+    // Click 1 -> excludes NVDA immediately across the entire allocator
+    fireEvent.click(skipBtn);
+
+    expect(nvdaToggle).not.toBeChecked();
+    expect(nvdaMobileToggle).not.toBeChecked();
+    expect(msftToggle).toBeChecked();
+    expect(screen.getByTestId("allocator-row-NVDA")).toHaveAttribute(
+      "data-excluded",
+      "true",
+    );
+
+    expect(skipBtn).toHaveTextContent("✓ Earnings Skipped (1)");
+    expect(skipBtn).toHaveAttribute("aria-pressed", "true");
+    expect(skipBtn).toHaveAttribute("data-skipped", "true");
+    expect(screen.getByTestId("allocator-select-all-btn")).toHaveTextContent(
+      "Select all (1 skipped)",
+    );
+
+    expect(screen.getByTestId("allocator-kpi-deployed")).toHaveTextContent(
+      "$4,500",
+    );
+    expect(screen.getByTestId("allocator-kpi-heat")).toHaveTextContent(
+      "1.00% / 5.0% cap",
+    );
+    expect(screen.getByTestId("allocator-kpi-heat")).toHaveTextContent("-$250");
+    expect(screen.getByTestId("allocator-kpi-sized")).toHaveTextContent(
+      "1 / 2 listed",
+    );
+
+    // Arm Sized Stops & Log Sized Plans act ONLY on MSFT (never NVDA)
+    const armBtn = screen.getByTestId("allocator-arm-stops-btn");
+    expect(armBtn).toHaveTextContent("Arm Sized Stops (1)");
+    fireEvent.click(armBtn);
+    const armedAlerts = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(armedAlerts.map((rule) => rule.ticker)).toEqual(["MSFT"]);
+
+    const logBtn = screen.getByTestId("allocator-log-journal-btn");
+    expect(logBtn).toHaveTextContent("Log Sized Plans (1)");
+    fireEvent.click(logBtn);
+    const journalEntries = JSON.parse(
+      window.localStorage.getItem(TRADE_JOURNAL_STORAGE_KEY) ?? "[]",
+    ) as TradeJournalEntry[];
+    expect(journalEntries.map((entry) => entry.ticker)).toEqual(["MSFT"]);
+
+    // Copy Order Ticket Markdown excludes NVDA completely
+    fireEvent.click(screen.getByTestId("allocator-copy-ticket-btn"));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    const skippedTicket = writeText.mock.calls[0][0] as string;
+    expect(skippedTicket).toContain("| MSFT |");
+    expect(skippedTicket).toContain("Deployed: $4,500");
+    expect(skippedTicket).toContain("Combined Heat: 1.00%");
+    expect(skippedTicket).not.toContain("NVDA");
+
+    // Overnight Gap Stress (-3%) excludes NVDA ($250 planned + $135 gap = $385 -> 1.54%)
+    fireEvent.click(screen.getByTestId("allocator-stress-3"));
+    expect(screen.getByTestId("allocator-kpi-heat")).toHaveTextContent(
+      "1.54% / 5.0% cap",
+    );
+    expect(screen.getByTestId("allocator-kpi-heat")).toHaveTextContent("-$385");
+
+    // Click 2 -> symmetrically re-includes NVDA cleanly
+    fireEvent.click(skipBtn);
+
+    expect(nvdaToggle).toBeChecked();
+    expect(nvdaMobileToggle).toBeChecked();
+    expect(msftToggle).toBeChecked();
+    expect(screen.getByTestId("allocator-row-NVDA")).toHaveAttribute(
+      "data-excluded",
+      "false",
+    );
+    expect(skipBtn).toHaveTextContent("Skip Earnings ≤14d (1)");
+    expect(skipBtn).toHaveAttribute("aria-pressed", "false");
+    expect(skipBtn).toHaveAttribute("data-skipped", "false");
+    expect(
+      screen.queryByTestId("allocator-select-all-btn"),
+    ).not.toBeInTheDocument();
+
+    expect(screen.getByTestId("allocator-kpi-deployed")).toHaveTextContent(
+      "$9,500",
+    );
+    expect(screen.getByTestId("allocator-kpi-sized")).toHaveTextContent(
+      "2 / 2 listed",
+    );
+    // Under active -3% gap shock, restored basket includes NVDA ($500 + $150 + $135 = $785 -> 3.14%)
+    expect(screen.getByTestId("allocator-kpi-heat")).toHaveTextContent(
+      "3.14% / 5.0% cap",
+    );
+    expect(screen.getByTestId("allocator-arm-stops-btn")).toHaveTextContent(
+      "Arm Sized Stops (2)",
+    );
+    expect(screen.getByTestId("allocator-log-journal-btn")).toHaveTextContent(
+      "Log Sized Plans (2)",
+    );
+
+    fireEvent.click(screen.getByTestId("allocator-copy-ticket-btn"));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(2);
+    });
+    const restoredTicket = writeText.mock.calls[1][0] as string;
+    expect(restoredTicket).toContain("| NVDA |");
+    expect(restoredTicket).toContain("| MSFT |");
+    expect(restoredTicket).toContain("Deployed: $9,500");
+  });
+
+  it("skips multiple imminent-earnings tickers (0d..14d), lifts 5.0% heat scaling, and preserves manual non-earnings exclusions on re-include", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 50_000, accountHkd: 250_000, riskPct: 2 }),
+    );
+    window.localStorage.setItem("mp_watchlist_risk_per_trade_pct_v1", "2");
+
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T09:00:00Z",
+      items: [
+        makeCatalystItem({
+          ticker: "NVDA",
+          earnings_date: "2026-12-25",
+          days_to_earnings: 5,
+          event_risk_level: "imminent",
+        }),
+        makeCatalystItem({
+          ticker: "LLY",
+          earnings_date: "2026-12-20",
+          days_to_earnings: 0,
+          event_risk_level: "imminent",
+        }),
+        makeCatalystItem({
+          ticker: "MSFT",
+          earnings_date: "2027-01-29",
+          days_to_earnings: 40,
+          event_risk_level: "clear",
+        }),
+      ],
+    });
+
+    render(
+      <PortfolioRiskAllocator
+        rows={[makeUsRow(), makeMsftRow(), makeLlyShortRow()]}
+        market="us"
+      />,
+    );
+
+    const skipBtn = await screen.findByTestId("allocator-skip-earnings-btn");
+    expect(skipBtn).toHaveTextContent("Skip Earnings ≤14d (2)");
+    expect(
+      screen.getByTestId("allocator-heat-scaled-badge"),
+    ).toBeInTheDocument();
+
+    // 1-click Skip excludes both NVDA (5d) and LLY (0d), lifting the 5.0% heat cap so MSFT sizes up to 40 sh (2.00%)
+    fireEvent.click(skipBtn);
+
+    expect(skipBtn).toHaveTextContent("✓ Earnings Skipped (2)");
+    expect(skipBtn).toHaveAttribute("aria-pressed", "true");
+    expect(skipBtn).toHaveAttribute("data-skipped", "true");
+    expect(screen.getByTestId("allocator-toggle-NVDA")).not.toBeChecked();
+    expect(screen.getByTestId("allocator-toggle-LLY")).not.toBeChecked();
+    expect(screen.getByTestId("allocator-toggle-MSFT")).toBeChecked();
+    expect(
+      screen.queryByTestId("allocator-heat-scaled-badge"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("allocator-row-MSFT")).toHaveTextContent("40 sh");
+    expect(screen.getByTestId("allocator-kpi-heat")).toHaveTextContent(
+      "2.00% / 5.0% cap",
+    );
+
+    // Manually exclude MSFT, then click Earnings Skipped -> re-includes ONLY NVDA & LLY while preserving MSFT exclusion
+    fireEvent.click(screen.getByTestId("allocator-toggle-MSFT"));
+    expect(screen.getByTestId("allocator-select-all-btn")).toHaveTextContent(
+      "Select all (3 skipped)",
+    );
+
+    fireEvent.click(skipBtn);
+
+    expect(skipBtn).toHaveTextContent("Skip Earnings ≤14d (2)");
+    expect(skipBtn).toHaveAttribute("aria-pressed", "false");
+    expect(skipBtn).toHaveAttribute("data-skipped", "false");
+    expect(screen.getByTestId("allocator-toggle-NVDA")).toBeChecked();
+    expect(screen.getByTestId("allocator-toggle-LLY")).toBeChecked();
+    expect(screen.getByTestId("allocator-toggle-MSFT")).not.toBeChecked();
+    expect(screen.getByTestId("allocator-select-all-btn")).toHaveTextContent(
+      "Select all (1 skipped)",
+    );
+  });
+});

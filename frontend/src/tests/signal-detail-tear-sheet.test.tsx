@@ -11,11 +11,23 @@
 
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import SignalDetailPage from "@/app/signals/[id]/page";
 import { OPEN_EVIDENCE_CHAT_EVENT, type OpenEvidenceChatDetail } from "@/lib/chat-events";
+import {
+  LEVEL_ALERTS_STORAGE_KEY,
+  armTickerPlanAlerts,
+  clearAllLevelAlerts,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
+import {
+  TRADE_JOURNAL_STORAGE_KEY,
+  addTradeJournalEntry,
+  clearTradeJournal,
+  readTradeJournal,
+} from "@/lib/trade-journal-store";
 import type { AgentSummary, Prediction, SignalCard } from "@/types/api";
 
 const mockFetchSignalCard = vi.fn();
@@ -607,5 +619,375 @@ describe("SignalDetailPage Institutional Tear-Sheet", () => {
       expect(mockFetchSignals).toHaveBeenCalledWith({ ticker: "NVDA", page_size: 16 });
     });
     expect(screen.queryByTestId("sibling-desk-stepper")).not.toBeInTheDocument();
+  });
+});
+
+describe("SignalDetailPage 1-click Arm Alerts & Log Plan execution parity", () => {
+  const HK_TEAR_SHEET_CARD: RawStateCard = {
+    ...TEAR_SHEET_CARD,
+    id: 88,
+    ticker: "0700.HK",
+    signal: "BULLISH",
+    key_risk: "Regulatory tightening on domestic gaming monetization.",
+    horizons: {
+      short: {
+        stance: "BUY",
+        conviction: 4,
+        why: "WeChat ad load expansion supports near-term earnings momentum.",
+        invalidated_if: "Sustained volume breakdown below HK$334.40",
+      },
+    },
+    raw_pipeline_state: {
+      prices: [{ ticker: "0700.HK", price: 341.0, change_1d_pct: 1.4, currency: "HKD" }],
+      technicals: [
+        {
+          ticker: "0700.HK",
+          current_price: 341.0,
+          support_level: 334.4,
+          resistance_level: 359.2,
+          rsi_14: 58.2,
+          trend: "Uptrend",
+        },
+      ],
+    },
+    numerical_claims: [],
+  };
+
+  beforeEach(() => {
+    clearAllLevelAlerts();
+    clearTradeJournal();
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    clearAllLevelAlerts();
+    clearTradeJournal();
+    window.localStorage.clear();
+  });
+
+  it("arms and disarms Entry/Stop/Target alerts cleanly on /signals/[id] for both USD ($) and HKEX (HK$) cards", async () => {
+    // Enforce Next.js 16 rule: page.tsx must expose strictly `export default` only
+    const pageModule = await import("@/app/signals/[id]/page");
+    expect(Object.keys(pageModule)).toEqual(["default"]);
+
+    // 1. USD card (NVDA: spot $196.40, 20d SMA $188.20, stop $180.00, resistance $229.20)
+    const usView = renderPage();
+    const armBtn = await screen.findByTestId("signal-detail-arm-alerts-btn");
+
+    expect(armBtn).toHaveAttribute("type", "button");
+    expect(armBtn).toHaveAttribute("aria-pressed", "false");
+    expect(armBtn).toHaveAttribute("data-armed", "false");
+    expect(armBtn).toHaveTextContent("Arm Alerts");
+    expect(armBtn.className).toContain("print:hidden");
+    expect(armBtn.className).toContain("al-print-hide");
+    expect(armBtn.className).toContain("min-w-0");
+    expect(armBtn.className).toContain("max-w-full");
+    expect(armBtn.parentElement?.className).toContain("flex-wrap");
+    expect(armBtn.parentElement?.className).toContain("min-w-0");
+    expect(armBtn.parentElement?.className).toContain("max-w-full");
+
+    // Click to arm USD alerts -> warm-gold active tint & 3 stored rules with $ prefix
+    fireEvent.click(armBtn);
+
+    expect(armBtn).toHaveAttribute("aria-pressed", "true");
+    expect(armBtn).toHaveAttribute("data-armed", "true");
+    expect(armBtn).toHaveTextContent("✓ Alerts Armed (3)");
+    expect(armBtn.style.backgroundColor).toBe("var(--al-gold-container)");
+    expect(armBtn.style.color).toBe("var(--al-gold)");
+    expect(armBtn.style.borderColor).toBe("var(--al-gold)");
+
+    const usdStored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(usdStored).toHaveLength(3);
+    expect(usdStored.find((r) => r.kind === "entry")).toMatchObject({
+      id: "NVDA:entry",
+      ticker: "NVDA",
+      label: "20d SMA",
+      price: 188.2,
+      direction: "below",
+      currencyPrefix: "$",
+      armedSpot: 196.4,
+    });
+    expect(usdStored.find((r) => r.kind === "stop")).toMatchObject({
+      id: "NVDA:stop",
+      ticker: "NVDA",
+      price: 180,
+      direction: "below",
+      currencyPrefix: "$",
+      armedSpot: 196.4,
+    });
+    expect(usdStored.find((r) => r.kind === "target")).toMatchObject({
+      id: "NVDA:target",
+      ticker: "NVDA",
+      price: 229.2,
+      direction: "above",
+      currencyPrefix: "$",
+      armedSpot: 196.4,
+    });
+
+    // Click again to disarm cleanly back to Arm Alerts
+    fireEvent.click(armBtn);
+    expect(armBtn).toHaveAttribute("aria-pressed", "false");
+    expect(armBtn).toHaveAttribute("data-armed", "false");
+    expect(armBtn).toHaveTextContent("Arm Alerts");
+    expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
+    usView.unmount();
+
+    // 2. HKEX card (0700.HK: spot HK$341.00, no 20d SMA -> -1% pullback HK$337.59, stop HK$334.40, resistance HK$359.20)
+    mockFetchSignalCard.mockResolvedValueOnce(HK_TEAR_SHEET_CARD);
+    mockFetchSignals.mockResolvedValueOnce({
+      items: [HK_TEAR_SHEET_CARD],
+      total: 1,
+      page: 1,
+      page_size: 16,
+    });
+
+    const hkView = renderPage();
+    const hkArmBtn = await screen.findByTestId("signal-detail-arm-alerts-btn");
+    expect(hkArmBtn).toHaveTextContent("Arm Alerts");
+
+    fireEvent.click(hkArmBtn);
+    expect(hkArmBtn).toHaveAttribute("aria-pressed", "true");
+    expect(hkArmBtn).toHaveAttribute("data-armed", "true");
+    expect(hkArmBtn).toHaveTextContent("✓ Alerts Armed (3)");
+
+    const hkStored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(hkStored).toHaveLength(3);
+    expect(hkStored.find((r) => r.kind === "entry")).toMatchObject({
+      id: "0700.HK:entry",
+      ticker: "0700.HK",
+      label: "Pullback -1%",
+      price: 337.59,
+      direction: "below",
+      currencyPrefix: "HK$",
+      armedSpot: 341,
+    });
+    expect(hkStored.find((r) => r.kind === "stop")).toMatchObject({
+      id: "0700.HK:stop",
+      ticker: "0700.HK",
+      price: 334.4,
+      direction: "below",
+      currencyPrefix: "HK$",
+      armedSpot: 341,
+    });
+    expect(hkStored.find((r) => r.kind === "target")).toMatchObject({
+      id: "0700.HK:target",
+      ticker: "0700.HK",
+      price: 359.2,
+      direction: "above",
+      currencyPrefix: "HK$",
+      armedSpot: 341,
+    });
+
+    fireEvent.click(hkArmBtn);
+    expect(hkArmBtn).toHaveAttribute("aria-pressed", "false");
+    expect(hkArmBtn).toHaveAttribute("data-armed", "false");
+    expect(hkArmBtn).toHaveTextContent("Arm Alerts");
+    expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
+    hkView.unmount();
+  });
+
+  it("logs an authentic sized plan via signal-detail-log-plan-btn (HKEX board lots + US integer shares), flips to emerald ✓ Logged for 2500ms, and shows In Journal for existing active entries", async () => {
+    // 1. HKEX card (0700.HK -> 100 sh/lot, default HK$250k @ 1% = 300 sh / 3 lots)
+    mockFetchSignalCard.mockResolvedValueOnce(HK_TEAR_SHEET_CARD);
+    mockFetchSignals.mockResolvedValueOnce({
+      items: [HK_TEAR_SHEET_CARD],
+      total: 1,
+      page: 1,
+      page_size: 16,
+    });
+
+    const hkView = renderPage();
+    const hkLogBtn = await screen.findByTestId("signal-detail-log-plan-btn");
+
+    expect(hkLogBtn).toHaveAttribute("type", "button");
+    expect(hkLogBtn).toHaveAttribute("data-logged", "false");
+    expect(hkLogBtn).toHaveAttribute("data-in-journal", "false");
+    expect(hkLogBtn).toHaveTextContent("Log Plan");
+    expect(hkLogBtn.className).toContain("print:hidden");
+    expect(hkLogBtn.className).toContain("al-print-hide");
+    expect(hkLogBtn.className).toContain("min-w-0");
+    expect(hkLogBtn.className).toContain("max-w-full");
+    expect(hkLogBtn).toHaveAttribute(
+      "title",
+      "Log 300 sh (3 lots) · Entry HK$341.00 · Stop HK$334.40 to Trade Journal",
+    );
+
+    vi.useFakeTimers();
+
+    fireEvent.click(hkLogBtn);
+
+    expect(hkLogBtn).toHaveAttribute("data-logged", "true");
+    expect(hkLogBtn).toHaveAttribute("data-in-journal", "true");
+    expect(hkLogBtn).toBeDisabled();
+    expect(hkLogBtn).toHaveTextContent("✓ Logged");
+    expect(hkLogBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+    expect(hkLogBtn.style.color).toBe("var(--al-green-fg)");
+
+    const loggedHkEntries = readTradeJournal();
+    expect(loggedHkEntries).toHaveLength(1);
+    expect(loggedHkEntries[0]).toMatchObject({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 341,
+      stopPrice: 334.4,
+      targetPrice: 359.2,
+      plannedRr: 2.76,
+      shares: 300,
+      lots: 3,
+      lotSize: 100,
+      notional: 102_300,
+      riskAmount: 1_980,
+      riskPct: 1,
+      status: "planned",
+    });
+    expect(window.localStorage.getItem(TRADE_JOURNAL_STORAGE_KEY)).not.toBeNull();
+
+    // Anti-double-click guard while confirming
+    fireEvent.click(hkLogBtn);
+    expect(readTradeJournal()).toHaveLength(1);
+
+    // Still emerald ✓ Logged at 2.4s, reverts to warm-gold In Journal after 2.5s
+    act(() => {
+      vi.advanceTimersByTime(2400);
+    });
+    expect(hkLogBtn).toHaveAttribute("data-logged", "true");
+    expect(hkLogBtn).toHaveTextContent("✓ Logged");
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(hkLogBtn).toHaveAttribute("data-logged", "false");
+    expect(hkLogBtn).toHaveAttribute("data-in-journal", "true");
+    expect(hkLogBtn).not.toBeDisabled();
+    expect(hkLogBtn).toHaveTextContent("In Journal");
+    expect(hkLogBtn.style.backgroundColor).toBe("var(--al-gold-container)");
+
+    vi.useRealTimers();
+    hkView.unmount();
+
+    // 2. US card (NVDA) with pre-existing active journal entry and saved sizer prefs
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 100_000, accountHkd: 250_000, riskPct: 2 }),
+    );
+    addTradeJournalEntry({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 190,
+      stopPrice: 178,
+      targetPrice: 220,
+      plannedRr: 2.5,
+      shares: 20,
+      notional: 3800,
+      riskAmount: 240,
+      riskPct: 1,
+      status: "open",
+    });
+
+    const usView = renderPage();
+    const usLogBtn = await screen.findByTestId("signal-detail-log-plan-btn");
+    expect(usLogBtn).toHaveAttribute("data-in-journal", "true");
+    expect(usLogBtn).toHaveAttribute("data-logged", "false");
+    expect(usLogBtn).toHaveTextContent("In Journal");
+    expect(usLogBtn.style.backgroundColor).toBe("var(--al-gold-container)");
+    expect(usLogBtn.getAttribute("title")).toContain("121 shares");
+
+    vi.useFakeTimers();
+    fireEvent.click(usLogBtn);
+    expect(usLogBtn).toHaveAttribute("data-logged", "true");
+    expect(usLogBtn).toHaveTextContent("✓ Logged");
+
+    const allEntries = readTradeJournal();
+    expect(allEntries[0]).toMatchObject({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 196.4,
+      stopPrice: 180,
+      targetPrice: 229.2,
+      plannedRr: 2,
+      shares: 121,
+      lots: null,
+      lotSize: null,
+      riskPct: 2,
+      status: "planned",
+    });
+
+    // Unmounting during the 2500ms confirmation window cleans up the timer safely
+    usView.unmount();
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+  });
+
+  it("omits both execution buttons cleanly when a card lacks extractable price levels, while still allowing disarming pre-existing ticker alerts", async () => {
+    const NO_LEVELS_CARD: RawStateCard = {
+      ...TEAR_SHEET_CARD,
+      id: 91,
+      ticker: "NVDA",
+      key_risk: "Export policy uncertainty may dampen near-term demand.",
+      horizons: {
+        short: {
+          stance: "HOLD",
+          conviction: 3,
+          why: "Awaiting clearer visibility on shipment cadence.",
+          invalidated_if: "Hyperscaler capex guidance cut materially",
+        },
+      },
+      raw_pipeline_state: undefined,
+      price_snapshot: undefined,
+      technical_snapshot: undefined,
+      numerical_claims: [],
+    };
+
+    mockFetchSignalCard.mockResolvedValue(NO_LEVELS_CARD);
+    mockFetchSignals.mockResolvedValue({
+      items: [NO_LEVELS_CARD],
+      total: 1,
+      page: 1,
+      page_size: 16,
+    });
+
+    const view = renderPage();
+    await screen.findByTestId("executive-summary-matrix");
+
+    expect(screen.queryByTestId("signal-detail-arm-alerts-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("signal-detail-log-plan-btn")).not.toBeInTheDocument();
+
+    // If alerts for this ticker are already armed externally, the disarm button appears with print:hidden
+    act(() => {
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 188.2,
+        stopPrice: 180,
+        targetPrice: 229.2,
+        armedSpot: 196.4,
+      });
+    });
+
+    const disarmBtn = await screen.findByTestId("signal-detail-arm-alerts-btn");
+    expect(disarmBtn.className).toContain("print:hidden");
+    expect(disarmBtn).toHaveAttribute("aria-pressed", "true");
+    expect(disarmBtn).toHaveAttribute("data-armed", "true");
+    expect(disarmBtn).toHaveTextContent("✓ Alerts Armed (3)");
+
+    // Disarming removes alerts and omits the button cleanly since the card has no extractable levels
+    fireEvent.click(disarmBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId("signal-detail-arm-alerts-btn")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("signal-detail-log-plan-btn")).not.toBeInTheDocument();
+    view.unmount();
   });
 });

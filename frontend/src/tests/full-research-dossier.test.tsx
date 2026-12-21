@@ -27,7 +27,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildDossierExecMemo,
   buildDossierSectionMarkdown,
+  buildDossierSectionTocItems,
   cleanDossierProse,
+  estimateDossierReadMinutes,
   FullResearchDossierPanel,
 } from "@/components/FullResearchDossierPanel";
 import * as api from "@/lib/api";
@@ -1202,5 +1204,158 @@ describe("FullResearchDossierPanel", () => {
         delete (document as { execCommand?: unknown }).execCommand;
       }
     }
+  });
+
+  it("estimateDossierReadMinutes and buildDossierSectionTocItems produce crisp scan times and 2-word jump labels", () => {
+    expect(estimateDossierReadMinutes(1800)).toBe(8);
+    expect(estimateDossierReadMinutes(1700)).toBe(7);
+    expect(estimateDossierReadMinutes(1480)).toBe(6);
+    expect(estimateDossierReadMinutes(480)).toBe(2);
+    expect(estimateDossierReadMinutes(240)).toBe(1);
+    expect(estimateDossierReadMinutes(120)).toBe(1);
+    expect(estimateDossierReadMinutes(0)).toBe(1);
+    expect(estimateDossierReadMinutes(-50)).toBe(1);
+    expect(estimateDossierReadMinutes(null)).toBe(1);
+    expect(estimateDossierReadMinutes(undefined)).toBe(1);
+    expect(estimateDossierReadMinutes(Number.NaN)).toBe(1);
+
+    // Maps the 6 persisted Stage-2 dossier sections cleanly
+    const sampleItems = buildDossierSectionTocItems(makeSampleDossier().sections);
+    expect(
+      sampleItems.map((item) => ({
+        id: item.id,
+        number: item.number,
+        label: item.label,
+      })),
+    ).toEqual([
+      { id: "executive-summary", number: "01", label: "01 Thesis" },
+      { id: "business-supply-chain", number: "02", label: "02 Supply Chain" },
+      { id: "financial-valuation", number: "03", label: "03 Valuation" },
+      { id: "scenario-framework", number: "04", label: "04 Scenarios" },
+      { id: "technical-geometry", number: "05", label: "05 Technicals" },
+      { id: "premortem-risks", number: "06", label: "06 Risks" },
+    ]);
+
+    // Maps compact tear-sheet section taxonomy & falls back cleanly for custom titles
+    const customSections: DossierSection[] = [
+      { id: "exec", title: "Executive Summary", summary: "", markdown: "", word_count: 300 },
+      { id: "biz", title: "Business & Quality", summary: "", markdown: "", word_count: 300 },
+      { id: "val", title: "Valuation & Outcomes", summary: "", markdown: "", word_count: 300 },
+      { id: "cat", title: "Catalysts", summary: "", markdown: "", word_count: 300 },
+      { id: "rsk", title: "Risks & Invalidation", summary: "", markdown: "", word_count: 300 },
+      { id: "act", title: "Action Plan", summary: "", markdown: "", word_count: 300 },
+      {
+        id: "moat",
+        title: "**Competitive Moat & Pricing Power** [SOURCE: SEC 10-K]",
+        summary: "",
+        markdown: "",
+        word_count: 200,
+      },
+      {
+        id: "esg",
+        title: "Section 08: ESG & Governance Overview",
+        summary: "",
+        markdown: "",
+        word_count: 150,
+      },
+    ];
+
+    const customItems = buildDossierSectionTocItems(customSections);
+    expect(customItems.map((item) => item.label)).toEqual([
+      "01 Thesis",
+      "02 Quality",
+      "03 Valuation",
+      "04 Catalysts",
+      "05 Risks",
+      "06 Action",
+      "07 Competitive Moat",
+      "08 ESG Governance",
+    ]);
+    expect(buildDossierSectionTocItems([])).toEqual([]);
+  });
+
+  it("renders dossier-section-toc and dossier-read-time-pill on the report tab, smooth-scrolls and marks active on click, hides on audit tab, and carries print:hidden", async () => {
+    const sample = makeSampleDossier();
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(sample);
+
+    renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+
+    expect(
+      await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+    ).toBeInTheDocument();
+
+    const toc = screen.getByTestId("dossier-section-toc");
+    expect(toc.className).toContain("print:hidden");
+    expect(toc.className).toContain("min-w-0");
+    expect(toc.className).toContain("max-w-full");
+    expect(toc.className).toContain("flex-wrap");
+    expect(toc.className).toContain("gap-1.5");
+    expect(within(toc).getByText("Jump to:")).toBeInTheDocument();
+
+    // Sample dossier sums to 1,480 words -> round(1480 / 240) = 6 min scan
+    const readTimePill = screen.getByTestId("dossier-read-time-pill");
+    expect(readTimePill).toHaveTextContent("~6 min scan");
+    expect(readTimePill.className).toContain("tabular-nums");
+    expect(readTimePill.className).toContain("print:hidden");
+
+    const thesisBtn = screen.getByTestId("dossier-toc-btn-executive-summary");
+    const valuationBtn = screen.getByTestId("dossier-toc-btn-financial-valuation");
+    const risksBtn = screen.getByTestId("dossier-toc-btn-premortem-risks");
+
+    expect(thesisBtn).toHaveTextContent("01 Thesis");
+    expect(valuationBtn).toHaveTextContent("03 Valuation");
+    expect(risksBtn).toHaveTextContent("06 Risks");
+    expect(thesisBtn.className).toContain("al-chip-btn");
+    expect(thesisBtn.className).toContain("print:hidden");
+    expect(valuationBtn.className).toContain("al-chip-btn");
+    expect(valuationBtn.className).toContain("print:hidden");
+
+    // Section 01 starts active; others inactive
+    expect(thesisBtn).toHaveAttribute("data-active", "true");
+    expect(thesisBtn).toHaveAttribute("aria-current", "location");
+    expect(valuationBtn).toHaveAttribute("data-active", "false");
+    expect(valuationBtn).not.toHaveAttribute("aria-current");
+
+    const valuationSection = document.getElementById("dossier-section-financial-valuation");
+    const risksSection = document.getElementById("dossier-section-premortem-risks");
+    expect(valuationSection).toBeTruthy();
+    expect(risksSection).toBeTruthy();
+
+    const valuationScrollSpy = vi.fn();
+    const risksScrollSpy = vi.fn();
+    (valuationSection as HTMLElement).scrollIntoView = valuationScrollSpy;
+    (risksSection as HTMLElement).scrollIntoView = risksScrollSpy;
+
+    // Clicking 03 Valuation scrolls smoothly to #dossier-section-financial-valuation & activates chip
+    fireEvent.click(valuationBtn);
+    expect(valuationScrollSpy).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "start",
+    });
+    expect(valuationBtn).toHaveAttribute("data-active", "true");
+    expect(valuationBtn).toHaveAttribute("aria-current", "location");
+    expect(thesisBtn).toHaveAttribute("data-active", "false");
+    expect(thesisBtn).not.toHaveAttribute("aria-current");
+
+    // Clicking 06 Risks scrolls smoothly to #dossier-section-premortem-risks & activates chip
+    fireEvent.click(risksBtn);
+    expect(risksScrollSpy).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "start",
+    });
+    expect(risksBtn).toHaveAttribute("data-active", "true");
+    expect(risksBtn).toHaveAttribute("aria-current", "location");
+    expect(valuationBtn).toHaveAttribute("data-active", "false");
+    expect(valuationBtn).not.toHaveAttribute("aria-current");
+
+    // Switching to Audit Proof & Raw Data tab hides TOC & read-time pill cleanly
+    fireEvent.click(screen.getByRole("tab", { name: /Audit Proof & Raw Data/i }));
+    expect(screen.queryByTestId("dossier-section-toc")).toBeNull();
+    expect(screen.queryByTestId("dossier-read-time-pill")).toBeNull();
+
+    // Returning to Full Research Report restores TOC & read-time pill
+    fireEvent.click(screen.getByRole("tab", { name: /Full Research Report/i }));
+    expect(screen.getByTestId("dossier-section-toc")).toBeInTheDocument();
+    expect(screen.getByTestId("dossier-read-time-pill")).toHaveTextContent("~6 min scan");
   });
 });

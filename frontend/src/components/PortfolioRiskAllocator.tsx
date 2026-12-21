@@ -332,11 +332,10 @@ function resolveAllocatorUpcomingDividendDate(
   return null;
 }
 
-function getImminentEarningsInfo(
-  row: AllocatedPositionRow,
+function getImminentEarningsDays(
   catalyst: api.MarketCatalystItem | undefined,
-): ImminentEarningsInfo | null {
-  if (row.status !== "sized" || !catalyst) return null;
+): number | null {
+  if (!catalyst) return null;
   const rawDays = catalyst.days_to_earnings;
   if (
     typeof rawDays !== "number" ||
@@ -346,9 +345,18 @@ function getImminentEarningsInfo(
   ) {
     return null;
   }
-  const days = Math.round(rawDays);
+  return Math.round(rawDays);
+}
+
+function getImminentEarningsInfo(
+  row: AllocatedPositionRow,
+  catalyst: api.MarketCatalystItem | undefined,
+): ImminentEarningsInfo | null {
+  if (row.status !== "sized") return null;
+  const days = getImminentEarningsDays(catalyst);
+  if (days == null) return null;
   const label = days === 0 ? "Earnings today" : `Earnings in ${days}d`;
-  const dateText = catalyst.earnings_date?.trim();
+  const dateText = catalyst?.earnings_date?.trim();
   const title = dateText
     ? `Earnings on ${dateText} — consider smaller size for overnight gap risk`
     : "Earnings within 14d — consider smaller size for overnight gap risk";
@@ -2230,13 +2238,34 @@ export function PortfolioRiskAllocator({
   }, [baseAllocation.rows, catalystsByTicker]);
   const imminentEarningsCount = imminentEarningsByTicker.size;
 
-  const imminentEarningsTickers = useMemo(
+  const sizedImminentEarningsTickers = useMemo(
     () => new Set(imminentEarningsByTicker.keys()),
     [imminentEarningsByTicker],
   );
 
+  // All selectable rows in the active basket reporting earnings within 14d
+  // (computed independently of excludedTickers so Skip <-> Re-include is symmetric).
+  const imminentEarningsTickers = useMemo(() => {
+    const tickers: string[] = [];
+    for (const candidate of candidateInputs) {
+      const catalyst =
+        catalystsByTicker[candidate.ticker] ??
+        allocatorCatalystCache.get(candidate.ticker);
+      if (getImminentEarningsDays(catalyst) != null) {
+        tickers.push(candidate.ticker);
+      }
+    }
+    return tickers;
+  }, [candidateInputs, catalystsByTicker]);
+
+  const allImminentExcluded =
+    imminentEarningsTickers.length > 0 &&
+    imminentEarningsTickers.every((ticker) =>
+      effectiveExcludedTickers.has(ticker),
+    );
+
   const allocation = useMemo(() => {
-    if (!halveEarningsRisk || imminentEarningsTickers.size === 0) {
+    if (!halveEarningsRisk || sizedImminentEarningsTickers.size === 0) {
       return baseAllocation;
     }
     return computePortfolioAllocation(
@@ -2247,11 +2276,11 @@ export function PortfolioRiskAllocator({
         market,
         maxPortfolioHeatPct: MAX_PORTFOLIO_HEAT_PCT,
       },
-      imminentEarningsTickers,
+      sizedImminentEarningsTickers,
     );
   }, [
     halveEarningsRisk,
-    imminentEarningsTickers,
+    sizedImminentEarningsTickers,
     baseAllocation,
     includedCandidateInputs,
     activeAccountSize,
@@ -2438,6 +2467,32 @@ export function PortfolioRiskAllocator({
   function handleSelectAllTickers() {
     clearBasketActionFeedback();
     setExcludedTickers(new Set());
+  }
+
+  function handleToggleSkipEarnings() {
+    if (imminentEarningsTickers.length === 0) return;
+    clearBasketActionFeedback();
+    setExcludedTickers((prev) => {
+      const next = new Set<string>();
+      for (const sym of prev) {
+        if (activeCandidateTickerSet.has(sym)) {
+          next.add(sym);
+        }
+      }
+      const currentlyAllExcluded = imminentEarningsTickers.every((ticker) =>
+        next.has(ticker),
+      );
+      if (currentlyAllExcluded) {
+        for (const ticker of imminentEarningsTickers) {
+          next.delete(ticker);
+        }
+      } else {
+        for (const ticker of imminentEarningsTickers) {
+          next.add(ticker);
+        }
+      }
+      return next;
+    });
   }
 
   async function handleCopyOrderTicket() {
@@ -2642,6 +2697,36 @@ export function PortfolioRiskAllocator({
               className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
             >
               {`Select all (${excludedCount} skipped)`}
+            </button>
+          ) : null}
+
+          {imminentEarningsTickers.length > 0 ? (
+            <button
+              type="button"
+              data-testid="allocator-skip-earnings-btn"
+              aria-pressed={allImminentExcluded}
+              data-skipped={allImminentExcluded ? "true" : "false"}
+              onClick={handleToggleSkipEarnings}
+              title={
+                allImminentExcluded
+                  ? `Re-include ${imminentEarningsTickers.length} imminent-earnings ${imminentEarningsTickers.length === 1 ? "setup" : "setups"} (≤14d) into basket sizing`
+                  : `Exclude ${imminentEarningsTickers.length} imminent-earnings ${imminentEarningsTickers.length === 1 ? "setup" : "setups"} (≤14d) from basket sizing`
+              }
+              className={cn(
+                "al-chip-btn print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                allImminentExcluded
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
+                  : "border-amber-500/35 bg-amber-500/10 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300",
+              )}
+            >
+              {allImminentExcluded ? (
+                <span>{`✓ Earnings Skipped (${imminentEarningsTickers.length})`}</span>
+              ) : (
+                <>
+                  <Calendar className="size-3 shrink-0" aria-hidden="true" />
+                  <span>{`Skip Earnings ≤14d (${imminentEarningsTickers.length})`}</span>
+                </>
+              )}
             </button>
           ) : null}
 

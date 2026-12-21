@@ -121,8 +121,8 @@ function setupDefaultApiMocks() {
             {
               id: "hk_tech",
               name: "Hang Seng TECH",
-              instrument: "^HSTECH",
-              instrument_name: "Hang Seng TECH Index",
+              instrument: "3033.HK",
+              instrument_name: "CSOP Hang Seng TECH ETF",
               constituents: ["0700.HK", "9988.HK", "3690.HK", "9618.HK", "1810.HK"],
             },
           ],

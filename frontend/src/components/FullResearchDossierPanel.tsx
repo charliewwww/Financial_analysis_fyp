@@ -9,6 +9,7 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Database,
   Download,
@@ -242,15 +243,80 @@ function buildDossierRichSources(dossier: TickerDossier): RichSource[] {
   }));
 }
 
-function shortJumpLabel(title: string, idx: number): string {
-  const lower = title.toLowerCase();
-  if (lower.includes("executive")) return `${idx + 1}. Thesis`;
-  if (lower.includes("supply")) return `${idx + 1}. Supply Chain`;
-  if (lower.includes("valuation") || lower.includes("financial")) return `${idx + 1}. Valuation`;
-  if (lower.includes("scenario")) return `${idx + 1}. Scenarios`;
-  if (lower.includes("technical")) return `${idx + 1}. Technicals`;
-  if (lower.includes("pre-mortem") || lower.includes("risk")) return `${idx + 1}. Pre-Mortem`;
-  return `${idx + 1}. ${title.split(" ").slice(0, 2).join(" ")}`;
+export interface DossierSectionTocItem {
+  id: string;
+  number: string;
+  shortTitle: string;
+  label: string;
+  title: string;
+}
+
+export function estimateDossierReadMinutes(
+  wordCount: number | null | undefined,
+): number {
+  if (wordCount == null || !Number.isFinite(wordCount) || wordCount <= 0) {
+    return 1;
+  }
+  return Math.max(1, Math.round(wordCount / 240));
+}
+
+function resolveDossierTocShortTitle(section: DossierSection): string {
+  const cleanTitle = cleanDossierProse(
+    stripInlineMarkupAndSourceTags(stripCitationTags(section.title || "")),
+  );
+  const lower = `${section.id || ""} ${cleanTitle}`.toLowerCase();
+
+  if (lower.includes("executive") || lower.includes("thesis")) return "Thesis";
+  if (lower.includes("valuation") || lower.includes("financial")) {
+    return "Valuation";
+  }
+  if (
+    lower.includes("pre-mortem") ||
+    lower.includes("premortem") ||
+    lower.includes("risk") ||
+    lower.includes("invalidation")
+  ) {
+    return "Risks";
+  }
+  if (lower.includes("action")) return "Action";
+  if (lower.includes("scenario")) return "Scenarios";
+  if (lower.includes("catalyst")) return "Catalysts";
+  if (lower.includes("technical")) return "Technicals";
+  if (lower.includes("supply")) return "Supply Chain";
+  if (lower.includes("quality") || lower.includes("business")) return "Quality";
+
+  const fallbackTokens = cleanTitle
+    .replace(/^(?:section\s*)?\d+\s*[:.)\-–—]\s*/i, "")
+    .split(/[\s/|—–:,]+/)
+    .map((tok) => tok.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ""))
+    .filter((tok) => tok.length > 0 && tok !== "&");
+
+  if (fallbackTokens.length > 0) {
+    return fallbackTokens.slice(0, 2).join(" ");
+  }
+  return "Section";
+}
+
+export function buildDossierSectionTocItems(
+  sections: readonly DossierSection[] | null | undefined,
+): DossierSectionTocItem[] {
+  if (!sections || sections.length === 0) return [];
+  return sections.map((section, idx) => {
+    const id = section.id || String(idx);
+    const number = String(idx + 1).padStart(2, "0");
+    const shortTitle = resolveDossierTocShortTitle(section);
+    const cleanTitle =
+      cleanDossierProse(
+        stripInlineMarkupAndSourceTags(stripCitationTags(section.title || "")),
+      ) || shortTitle;
+    return {
+      id,
+      number,
+      shortTitle,
+      label: `${number} ${shortTitle}`,
+      title: cleanTitle,
+    };
+  });
 }
 
 const DossierMarkdown = memo(function DossierMarkdown({
@@ -2185,6 +2251,21 @@ export function FullResearchDossierPanel({
     () => (dossier ? dossier.sections.reduce((acc, s) => acc + (s.word_count || 0), 0) : 0),
     [dossier],
   );
+  const readMinutes = useMemo(
+    () => estimateDossierReadMinutes(totalWords),
+    [totalWords],
+  );
+  const tocItems = useMemo(
+    () => buildDossierSectionTocItems(dossier?.sections),
+    [dossier?.sections],
+  );
+  const resolvedActiveSectionId = useMemo(() => {
+    if (!tocItems.length) return "";
+    if (tocItems.some((item) => item.id === activeSectionId)) {
+      return activeSectionId;
+    }
+    return tocItems[0].id;
+  }, [tocItems, activeSectionId]);
 
   const handleCitationClick = useCallback(
     (citeLabel: string) => {
@@ -2725,27 +2806,72 @@ export function FullResearchDossierPanel({
       {/* Tab 1: Full Research Report */}
       {activeTab === "report" ? (
         <div role="tabpanel" aria-label="Full Research Report" className="space-y-6">
-          {/* Sticky Horizontal Section Jump Strip */}
-          {dossier.sections.length > 0 ? (
+          {/* Sticky Horizontal Quick-Jump Section TOC Strip */}
+          {tocItems.length > 0 ? (
             <nav
+              data-testid="dossier-section-toc"
               aria-label="Dossier sections"
-              className="al-print-hide sticky top-2 z-10 flex flex-wrap gap-1.5 rounded-2xl border p-2 backdrop-blur-md print:hidden"
+              className="al-print-hide sticky top-2 z-10 flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border px-3 py-2 backdrop-blur-md print:hidden"
               style={{
                 borderColor: "var(--al-outline)",
                 background: "var(--al-surface-card)",
               }}
             >
-              {dossier.sections.map((sec, idx) => (
-                <button
-                  key={sec.id}
-                  type="button"
-                  data-active={activeSectionId === sec.id}
-                  onClick={() => handleJumpSection(sec.id)}
-                  className="al-chip-btn text-[11px] print:hidden"
-                >
-                  {shortJumpLabel(sec.title, idx)}
-                </button>
-              ))}
+              <span className="al-eyebrow mr-1 shrink-0 select-none">
+                Jump to:
+              </span>
+              {tocItems.map((item) => {
+                const isActive = resolvedActiveSectionId === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`dossier-toc-btn-${item.id}`}
+                    data-active={isActive ? "true" : "false"}
+                    aria-current={isActive ? "location" : undefined}
+                    onClick={() => handleJumpSection(item.id)}
+                    title={`Jump to Section ${item.number}: ${item.title}`}
+                    className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] print:hidden"
+                    style={
+                      isActive
+                        ? {
+                            borderColor:
+                              "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
+                            background:
+                              "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                            color: "var(--al-on-surface)",
+                            boxShadow: "none",
+                          }
+                        : undefined
+                    }
+                  >
+                    <span
+                      className="font-mono text-[10px] font-bold tabular-nums"
+                      style={{
+                        color: isActive
+                          ? "var(--al-gold)"
+                          : "var(--al-on-surface-muted)",
+                      }}
+                    >
+                      {item.number}
+                    </span>{" "}
+                    <span>{item.shortTitle}</span>
+                  </button>
+                );
+              })}
+              <span
+                data-testid="dossier-read-time-pill"
+                className="al-print-hide inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums sm:ml-auto print:hidden"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  background: "var(--al-surface)",
+                  color: "var(--al-on-surface-muted)",
+                }}
+                title={`Estimated institutional scan time (~240 words/min across ${totalWords.toLocaleString("en-US")} words)`}
+              >
+                <Clock className="size-3 shrink-0" aria-hidden />
+                <span>~{readMinutes} min scan</span>
+              </span>
             </nav>
           ) : null}
 
@@ -2770,7 +2896,7 @@ export function FullResearchDossierPanel({
               return (
                 <article
                   key={sectionKey}
-                  id={`dossier-section-${section.id}`}
+                  id={`dossier-section-${sectionKey}`}
                   className="al-print-block scroll-mt-24 rounded-2xl border p-5 md:p-6"
                   style={{
                     borderColor: "var(--al-outline)",
