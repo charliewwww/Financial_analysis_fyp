@@ -9,8 +9,10 @@ import {
   ArrowLeftRight,
   Bell,
   BellRing,
+  BookmarkPlus,
   Calendar,
   Check,
+  ClipboardCheck,
   Copy,
   MessageSquareText,
   Minus,
@@ -40,6 +42,10 @@ import {
 } from "@/lib/price-levels";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
+  addTradeJournalEntry,
+  useTradeJournal,
+} from "@/lib/trade-journal-store";
+import {
   buildTickerTrustSummary,
   consensusLabel,
   isMeaningfulText,
@@ -47,6 +53,10 @@ import {
   type ConsensusSignal,
 } from "@/lib/trust";
 import { HorizonBadges, hasHorizonCall } from "@/components/HorizonCalls";
+import {
+  computePulseTradePlanDraft,
+  readPulseTradeSizerPrefs,
+} from "@/components/InstantThesisPulseModal";
 import { SignalCompassGauge } from "@/components/IntuitionSignals";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
@@ -463,6 +473,159 @@ export function buildCompareCatalystPill(
     };
   }
 
+  return null;
+}
+
+const COMPARE_QUOTE_CACHE_TTL_MS = 2 * 60 * 1000;
+const COMPARE_GAP_THRESHOLD_PCT = 3.0;
+const COMPARE_LOG_CONFIRM_MS = 2500;
+
+interface CompareQuoteCacheEntry {
+  quotesByTicker: Map<string, number | null>;
+  fetchedAt: number;
+}
+
+const compareQuoteCache = new Map<string, CompareQuoteCacheEntry>();
+
+export function clearCompareQuoteCache(): void {
+  compareQuoteCache.clear();
+}
+
+function getFreshCompareQuoteEntry(
+  marketId: string,
+  nowMs: number = Date.now(),
+): CompareQuoteCacheEntry | undefined {
+  const key = marketId.trim().toLowerCase();
+  if (!key) return undefined;
+  const entry = compareQuoteCache.get(key);
+  if (!entry) return undefined;
+  if (nowMs - entry.fetchedAt > COMPARE_QUOTE_CACHE_TTL_MS) {
+    compareQuoteCache.delete(key);
+    return undefined;
+  }
+  return entry;
+}
+
+function readFreshCompareQuotesSnapshot(
+  nowMs: number = Date.now(),
+): Record<string, CompareQuoteCacheEntry> {
+  const snapshot: Record<string, CompareQuoteCacheEntry> = {};
+  for (const [marketId, entry] of compareQuoteCache.entries()) {
+    if (nowMs - entry.fetchedAt > COMPARE_QUOTE_CACHE_TTL_MS) {
+      compareQuoteCache.delete(marketId);
+    } else {
+      snapshot[marketId] = entry;
+    }
+  }
+  return snapshot;
+}
+
+export type CompareMove1dTone = "gap" | "up" | "down" | "flat";
+
+export interface CompareMove1dPill {
+  roundedPct: number;
+  isGap: boolean;
+  tone: CompareMove1dTone;
+  label: string;
+  title: string;
+}
+
+export function buildCompareMove1dPill(
+  change1dPct: number | null | undefined,
+): CompareMove1dPill | null {
+  if (change1dPct == null || !Number.isFinite(change1dPct)) return null;
+  const rounded1 =
+    (Math.sign(change1dPct) *
+      Math.round((Math.abs(change1dPct) + Number.EPSILON) * 10)) /
+    10;
+  const normalized = Math.abs(rounded1) < 0.05 ? 0 : rounded1;
+  const sign = normalized > 0 ? "+" : normalized < 0 ? "-" : "";
+  const absFixed = Math.abs(normalized).toFixed(1);
+  const isGap = Math.abs(normalized) >= COMPARE_GAP_THRESHOLD_PCT;
+  const tone: CompareMove1dTone = isGap
+    ? "gap"
+    : normalized > 0
+      ? "up"
+      : normalized < 0
+        ? "down"
+        : "flat";
+  const label = isGap ? `Gap ${sign}${absFixed}%` : `1D ${sign}${absFixed}%`;
+  const title = isGap
+    ? `Overnight gap ${sign}${absFixed}% (>=3.0% threshold)`
+    : `1-day move ${sign}${absFixed}%`;
+  return {
+    roundedPct: normalized,
+    isGap,
+    tone,
+    label,
+    title,
+  };
+}
+
+function parseFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function compareCardsNewestFirst(a: SignalCard, b: SignalCard): number {
+  const tA = Date.parse(a.created_at);
+  const tB = Date.parse(b.created_at);
+  if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+    return tB - tA;
+  }
+  if (a.created_at !== b.created_at) {
+    return a.created_at < b.created_at ? 1 : -1;
+  }
+  return b.id - a.id;
+}
+
+function extractLegFallbackChange1dPct(
+  cards: readonly SignalCard[],
+  ticker: string,
+): number | null {
+  const target = normalizeTicker(ticker);
+  if (!target || cards.length === 0) return null;
+  const matchingCards = cards
+    .filter((card) => !card.ticker || normalizeTicker(card.ticker) === target)
+    .sort(compareCardsNewestFirst);
+  for (const rawCard of matchingCards) {
+    const card = normalizeCardTelemetry(rawCard);
+    const rows = card.price_snapshot;
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+    const exactRow = rows.find((row) => {
+      if (!row || typeof row !== "object") return false;
+      const rawSym =
+        typeof row.ticker === "string"
+          ? row.ticker
+          : typeof row.symbol === "string"
+            ? row.symbol
+            : "";
+      return normalizeTicker(rawSym) === target;
+    });
+    const candidateRow =
+      exactRow ??
+      (() => {
+        const first = rows[0];
+        if (!first || typeof first !== "object") return null;
+        const rawSym =
+          typeof first.ticker === "string"
+            ? first.ticker
+            : typeof first.symbol === "string"
+              ? first.symbol
+              : "";
+        const firstTicker = normalizeTicker(rawSym);
+        return !firstTicker || firstTicker === target ? first : null;
+      })();
+    if (candidateRow) {
+      return parseFiniteNumber(candidateRow.change_1d_pct);
+    }
+  }
   return null;
 }
 
@@ -1936,11 +2099,36 @@ function buildLegAlertPlan(metrics: ColumnMetrics): LegAlertPlan | null {
   };
 }
 
+function resolveLegJournalStance(metrics: ColumnMetrics): Signal {
+  if (
+    metrics.posture === "BULLISH" ||
+    metrics.posture === "BEARISH" ||
+    metrics.posture === "NEUTRAL"
+  ) {
+    return metrics.posture;
+  }
+  if (
+    metrics.bullishCount > metrics.bearishCount &&
+    metrics.bullishCount >= metrics.neutralCount
+  ) {
+    return "BULLISH";
+  }
+  if (
+    metrics.bearishCount > metrics.bullishCount &&
+    metrics.bearishCount >= metrics.neutralCount
+  ) {
+    return "BEARISH";
+  }
+  return "NEUTRAL";
+}
+
 function CompareColumnCard({
   role,
   metrics,
   legAlerts,
+  activeJournalCount = 0,
   catalystPill = null,
+  move1dPill = null,
   loading = false,
   onSelectPrimary,
   onOpenTradePlan,
@@ -1948,7 +2136,9 @@ function CompareColumnCard({
   role: "primary" | "peer";
   metrics: ColumnMetrics;
   legAlerts: readonly LevelAlertRule[];
+  activeJournalCount?: number;
   catalystPill?: CompareCatalystPill | null;
+  move1dPill?: CompareMove1dPill | null;
   loading?: boolean;
   onSelectPrimary?: (ticker: string) => void;
   onOpenTradePlan: (
@@ -1970,6 +2160,63 @@ function CompareColumnCard({
   const isArmed = legAlerts.length > 0;
   const showArmAlerts = !loading && (alertPlan != null || isArmed);
 
+  const [loggedTicker, setLoggedTicker] = useState<string | null>(null);
+  const logTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (logTimerRef.current != null) {
+        clearTimeout(logTimerRef.current);
+        logTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const legCompanyName =
+    metrics.subtitle &&
+    metrics.subtitle !== "US Equity" &&
+    metrics.subtitle !== "HKEX Equity"
+      ? metrics.subtitle
+      : null;
+
+  const legJournalStance = resolveLegJournalStance(metrics);
+
+  const tradePlanDraft = useMemo(() => {
+    if (loading || !hasCards || !metrics.ticker) return null;
+    const savedPrefs = readPulseTradeSizerPrefs();
+    return computePulseTradePlanDraft({
+      ticker: metrics.ticker,
+      companyName: legCompanyName,
+      consensusSignal: legJournalStance,
+      priceLevels: {
+        spot: metrics.spot,
+        stop: metrics.support,
+        resistance: metrics.resistance,
+        spotRR: spotRr,
+        currency: currencyPrefix === "HK$" ? "HKD" : "USD",
+      },
+      savedPrefs,
+    });
+  }, [
+    loading,
+    hasCards,
+    metrics.ticker,
+    legCompanyName,
+    legJournalStance,
+    metrics.spot,
+    metrics.support,
+    metrics.resistance,
+    spotRr,
+    currencyPrefix,
+  ]);
+
+  const isJustLogged = loggedTicker === metrics.ticker;
+  const hasActiveJournalPlan = activeJournalCount > 0;
+  const showLogPlan = !loading && hasCards && tradePlanDraft != null;
+
   function handleToggleLegAlerts() {
     if (!metrics.ticker) return;
     if (isArmed) {
@@ -1989,6 +2236,72 @@ function CompareColumnCard({
       armedSpot: alertPlan.armedSpot,
     });
   }
+
+  function handleLogLegPlan() {
+    if (!metrics.ticker || !tradePlanDraft || isJustLogged) return;
+    const targetTicker = metrics.ticker;
+    const freshDraft =
+      computePulseTradePlanDraft({
+        ticker: targetTicker,
+        companyName: legCompanyName,
+        consensusSignal: legJournalStance,
+        priceLevels: {
+          spot: metrics.spot,
+          stop: metrics.support,
+          resistance: metrics.resistance,
+          spotRR: spotRr,
+          currency: currencyPrefix === "HK$" ? "HKD" : "USD",
+        },
+        savedPrefs: readPulseTradeSizerPrefs(),
+      }) ?? tradePlanDraft;
+
+    addTradeJournalEntry({
+      ticker: freshDraft.ticker,
+      currencyPrefix: freshDraft.currencyPrefix,
+      direction: freshDraft.direction,
+      stance: freshDraft.stance,
+      entryPrice: freshDraft.entryPrice,
+      stopPrice: freshDraft.stopPrice,
+      targetPrice: freshDraft.targetPrice,
+      plannedRr: freshDraft.plannedRr,
+      shares: freshDraft.shares,
+      lots: freshDraft.lots,
+      lotSize: freshDraft.boardLotSize,
+      notional: freshDraft.notional,
+      riskAmount: freshDraft.riskAmount,
+      riskPct: freshDraft.riskPct,
+      note: freshDraft.note.replace(/^30s Brief\b/, "Head-to-Head Compare"),
+      status: "planned",
+    });
+
+    setLoggedTicker(targetTicker);
+    if (logTimerRef.current != null) {
+      clearTimeout(logTimerRef.current);
+    }
+    logTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) {
+        setLoggedTicker((current) =>
+          current === targetTicker ? null : current,
+        );
+      }
+      logTimerRef.current = null;
+    }, COMPARE_LOG_CONFIRM_MS);
+  }
+
+  const logPlanEntryLabel = tradePlanDraft
+    ? formatComparePrice(tradePlanDraft.entryPrice, tradePlanDraft.currencyPrefix)
+    : null;
+  const logPlanStopLabel = tradePlanDraft
+    ? formatComparePrice(tradePlanDraft.stopPrice, tradePlanDraft.currencyPrefix)
+    : null;
+  const logPlanTooltip =
+    tradePlanDraft && logPlanEntryLabel && logPlanStopLabel
+      ? isJustLogged
+        ? `Logged ${tradePlanDraft.sizeLabel} · Entry ${logPlanEntryLabel} · Stop ${logPlanStopLabel} to Trade Journal`
+        : hasActiveJournalPlan
+          ? `In Journal (${activeJournalCount} active) · Click to log ${tradePlanDraft.sizeLabel} · Entry ${logPlanEntryLabel} · Stop ${logPlanStopLabel}`
+          : `Log ${tradePlanDraft.sizeLabel} · Entry ${logPlanEntryLabel} · Stop ${logPlanStopLabel} to Trade Journal`
+      : undefined;
 
   return (
     <article
@@ -2067,6 +2380,73 @@ function CompareColumnCard({
                     aria-hidden="true"
                   />
                   <span className="truncate">Arm Alerts</span>
+                </>
+              )}
+            </button>
+          ) : null}
+
+          {showLogPlan && tradePlanDraft ? (
+            <button
+              type="button"
+              data-testid={`compare-log-plan-${role}`}
+              data-logged={isJustLogged ? "true" : "false"}
+              data-in-journal={
+                isJustLogged || hasActiveJournalPlan ? "true" : "false"
+              }
+              disabled={isJustLogged}
+              onClick={handleLogLegPlan}
+              title={logPlanTooltip}
+              aria-label={
+                isJustLogged
+                  ? `Logged ${metrics.ticker} trade plan to journal`
+                  : hasActiveJournalPlan
+                    ? `Log another ${metrics.ticker} plan (${tradePlanDraft.sizeLabel}, ${activeJournalCount} active in journal)`
+                    : `Log ${metrics.ticker} trade plan (${tradePlanDraft.sizeLabel}) to journal`
+              }
+              className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-default disabled:opacity-100 print:hidden"
+              style={
+                isJustLogged
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                    }
+                  : hasActiveJournalPlan
+                    ? {
+                        borderColor:
+                          "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                        backgroundColor: "var(--al-gold-container)",
+                        color: "var(--al-on-surface)",
+                      }
+                    : undefined
+              }
+            >
+              {isJustLogged ? (
+                <>
+                  <ClipboardCheck
+                    className="size-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">✓ Logged</span>
+                </>
+              ) : hasActiveJournalPlan ? (
+                <>
+                  <ClipboardCheck
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">In Journal</span>
+                </>
+              ) : (
+                <>
+                  <BookmarkPlus
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">Log Plan</span>
                 </>
               )}
             </button>
@@ -2267,8 +2647,8 @@ function CompareColumnCard({
             </div>
           ) : null}
 
-          {/* Live Event-Risk Countdown & Min Ticket / HKEX Board-Lot Readout */}
-          {catalystPill || minTicketLabel ? (
+          {/* Live Event-Risk Countdown, 1D/Gap Move & Min Ticket / HKEX Board-Lot Readout */}
+          {catalystPill || move1dPill || minTicketLabel ? (
             <div
               data-testid={`compare-decision-signals-${metrics.ticker}`}
               className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
@@ -2298,6 +2678,36 @@ function CompareColumnCard({
                     aria-hidden
                   />
                   <span className="truncate">{catalystPill.label}</span>
+                </span>
+              ) : null}
+
+              {move1dPill ? (
+                <span
+                  data-testid={`compare-move-1d-${role}`}
+                  data-move-tone={move1dPill.tone}
+                  data-gap={move1dPill.isGap ? "true" : "false"}
+                  title={move1dPill.title}
+                  className={cn(
+                    "inline-flex min-w-0 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight tabular-nums",
+                    move1dPill.tone === "gap"
+                      ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                      : move1dPill.tone === "up"
+                        ? "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-green-fg)]"
+                        : move1dPill.tone === "down"
+                          ? "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-red-fg)]"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                  )}
+                  style={
+                    move1dPill.tone === "up"
+                      ? { color: "var(--al-green-fg)" }
+                      : move1dPill.tone === "down"
+                        ? { color: "var(--al-red-fg)" }
+                        : move1dPill.tone === "flat"
+                          ? { color: "var(--al-on-surface-muted)" }
+                          : undefined
+                  }
+                >
+                  {move1dPill.label}
                 </span>
               ) : null}
 
@@ -2801,6 +3211,121 @@ export function TickerComparePanel({
     };
   }, [catalystTargetKey]);
 
+  const [quotesByMarket, setQuotesByMarket] = useState<
+    Record<string, CompareQuoteCacheEntry>
+  >(() => readFreshCompareQuotesSnapshot());
+
+  const quoteMarketsKey = useMemo(() => {
+    const markets = Array.from(
+      new Set(
+        [normalizedPrimary, peerTicker]
+          .filter((t) => t.length > 0)
+          .map((t) => marketForTicker(t)),
+      ),
+    );
+    return markets.join(",");
+  }, [normalizedPrimary, peerTicker]);
+
+  useEffect(() => {
+    if (!quoteMarketsKey) return;
+    const markets = quoteMarketsKey.split(",").filter(Boolean);
+    const nowMs = Date.now();
+    const cachedUpdates: Record<string, CompareQuoteCacheEntry> = {};
+    const missingMarkets: string[] = [];
+
+    for (const mkt of markets) {
+      const cached = getFreshCompareQuoteEntry(mkt, nowMs);
+      if (cached !== undefined) {
+        cachedUpdates[mkt] = cached;
+      } else {
+        missingMarkets.push(mkt);
+      }
+    }
+
+    let cancelled = false;
+
+    if (Object.keys(cachedUpdates).length > 0) {
+      void Promise.resolve(cachedUpdates).then((entries) => {
+        if (cancelled) return;
+        setQuotesByMarket((prev) => {
+          let changed = false;
+          for (const [key, entry] of Object.entries(entries)) {
+            if (prev[key] !== entry) {
+              changed = true;
+              break;
+            }
+          }
+          return changed ? { ...prev, ...entries } : prev;
+        });
+      });
+    }
+
+    if (missingMarkets.length === 0) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let fetcher: typeof api.fetchMarketQuotes | undefined;
+    try {
+      if (
+        "fetchMarketQuotes" in api &&
+        typeof api.fetchMarketQuotes === "function"
+      ) {
+        fetcher = api.fetchMarketQuotes;
+      }
+    } catch {
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (!fetcher) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    for (const mkt of missingMarkets) {
+      let request: Promise<api.MarketQuotesResponse> | undefined;
+      try {
+        request = fetcher(mkt);
+      } catch {
+        continue;
+      }
+      if (!request || typeof request.then !== "function") continue;
+
+      void Promise.resolve(request)
+        .then((res) => {
+          if (cancelled || !res || !Array.isArray(res.rows)) return;
+          const quotesByTicker = new Map<string, number | null>();
+          for (const row of res.rows) {
+            if (!row || typeof row.ticker !== "string") continue;
+            const sym = normalizeTicker(row.ticker);
+            if (!sym) continue;
+            const pct =
+              typeof row.change_1d_pct === "number" &&
+              Number.isFinite(row.change_1d_pct)
+                ? row.change_1d_pct
+                : null;
+            quotesByTicker.set(sym, pct);
+          }
+          const entry: CompareQuoteCacheEntry = {
+            quotesByTicker,
+            fetchedAt: Date.now(),
+          };
+          compareQuoteCache.set(mkt, entry);
+          setQuotesByMarket((prev) => ({ ...prev, [mkt]: entry }));
+        })
+        .catch(() => {
+          /* fail silently — fall back to card snapshot or omit move pill cleanly */
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [quoteMarketsKey]);
+
   const allLevelAlerts = useLevelAlerts();
   const primaryAlerts = useMemo(
     () =>
@@ -2820,6 +3345,63 @@ export function TickerComparePanel({
         : [],
     [allLevelAlerts, peerTicker],
   );
+
+  const journalEntries = useTradeJournal();
+  const primaryActiveJournalCount = useMemo(() => {
+    if (!normalizedPrimary) return 0;
+    let count = 0;
+    for (const entry of journalEntries) {
+      if (
+        normalizeTicker(entry.ticker) === normalizedPrimary &&
+        (entry.status === "planned" || entry.status === "open")
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [journalEntries, normalizedPrimary]);
+
+  const peerActiveJournalCount = useMemo(() => {
+    if (!peerTicker) return 0;
+    let count = 0;
+    for (const entry of journalEntries) {
+      if (
+        normalizeTicker(entry.ticker) === peerTicker &&
+        (entry.status === "planned" || entry.status === "open")
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [journalEntries, peerTicker]);
+
+  const primaryMove1dPill = useMemo(() => {
+    if (!normalizedPrimary) return null;
+    const mkt = marketForTicker(normalizedPrimary);
+    const liveQuotes = quotesByMarket[mkt]?.quotesByTicker;
+    if (liveQuotes && liveQuotes.has(normalizedPrimary)) {
+      return buildCompareMove1dPill(liveQuotes.get(normalizedPrimary));
+    }
+    const fallbackPct = extractLegFallbackChange1dPct(
+      primaryMetrics.cards,
+      normalizedPrimary,
+    );
+    return buildCompareMove1dPill(fallbackPct);
+  }, [normalizedPrimary, quotesByMarket, primaryMetrics.cards]);
+
+  const peerMove1dPill = useMemo(() => {
+    if (!peerTicker) return null;
+    const mkt = marketForTicker(peerTicker);
+    const liveQuotes = quotesByMarket[mkt]?.quotesByTicker;
+    if (liveQuotes && liveQuotes.has(peerTicker)) {
+      return buildCompareMove1dPill(liveQuotes.get(peerTicker));
+    }
+    const fallbackPct = extractLegFallbackChange1dPct(
+      peerMetrics.cards,
+      peerTicker,
+    );
+    return buildCompareMove1dPill(fallbackPct);
+  }, [peerTicker, quotesByMarket, peerMetrics.cards]);
 
   const primaryCatalystPill = useMemo(() => {
     const entry = catalystsByTicker[normalizedPrimary];
@@ -3131,7 +3713,9 @@ export function TickerComparePanel({
           role="primary"
           metrics={primaryMetrics}
           legAlerts={primaryAlerts}
+          activeJournalCount={primaryActiveJournalCount}
           catalystPill={primaryCatalystPill}
+          move1dPill={primaryMove1dPill}
           loading={primaryLoading}
           onSelectPrimary={onSelectPrimary}
           onOpenTradePlan={handleOpenTradePlan}
@@ -3140,7 +3724,9 @@ export function TickerComparePanel({
           role="peer"
           metrics={peerMetrics}
           legAlerts={peerAlerts}
+          activeJournalCount={peerActiveJournalCount}
           catalystPill={peerCatalystPill}
+          move1dPill={peerMove1dPill}
           loading={peerSignalsQuery.isLoading}
           onSelectPrimary={onSelectPrimary}
           onOpenTradePlan={handleOpenTradePlan}

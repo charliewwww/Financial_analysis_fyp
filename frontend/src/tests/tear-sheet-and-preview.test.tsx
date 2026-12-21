@@ -42,7 +42,9 @@ import {
 import { MarketProvider } from "@/lib/market-context";
 import {
   InstantThesisPulseModal,
+  buildInstantPulseMove1dPill,
   clearInstantPulseCatalystCache,
+  clearInstantPulseQuoteCache,
   computePulseTradePlanDraft,
 } from "@/components/InstantThesisPulseModal";
 import { SignalCardItem } from "@/components/SignalCard";
@@ -55,6 +57,7 @@ const mockFetchSignalPredictions = vi.fn();
 const mockFetchSignals = vi.fn();
 const mockFetchAgents = vi.fn();
 const mockFetchMarketCatalysts = vi.fn();
+const mockFetchMarketQuotes = vi.fn();
 const mockFetchWatchlist = vi.fn();
 const mockAddToWatchlist = vi.fn();
 const mockRemoveFromWatchlist = vi.fn();
@@ -72,6 +75,7 @@ vi.mock("@/lib/api", () => ({
   fetchSignals: (...args: unknown[]) => mockFetchSignals(...args),
   fetchAgents: (...args: unknown[]) => mockFetchAgents(...args),
   fetchMarketCatalysts: (...args: unknown[]) => mockFetchMarketCatalysts(...args),
+  fetchMarketQuotes: (...args: unknown[]) => mockFetchMarketQuotes(...args),
   fetchWatchlist: (...args: unknown[]) => mockFetchWatchlist(...args),
   addToWatchlist: (...args: unknown[]) => mockAddToWatchlist(...args),
   removeFromWatchlist: (...args: unknown[]) => mockRemoveFromWatchlist(...args),
@@ -278,6 +282,7 @@ beforeEach(() => {
   clearAllLevelAlerts();
   clearTradeJournal();
   clearInstantPulseCatalystCache();
+  clearInstantPulseQuoteCache();
   mockedPathname = "/signals/121";
   mockFetchSignalCard.mockResolvedValue(NVDA_CARD);
   mockFetchSignalPredictions.mockResolvedValue([]);
@@ -285,6 +290,12 @@ beforeEach(() => {
   mockFetchMarketCatalysts.mockResolvedValue({
     as_of: "2026-12-20T12:00:00Z",
     items: [],
+  });
+  mockFetchMarketQuotes.mockResolvedValue({
+    market: { id: "us", name: "United States", currency: "USD" },
+    scanned_at: 1766232000,
+    count: 0,
+    rows: [],
   });
   mockFetchWatchlist.mockResolvedValue([]);
   mockAddToWatchlist.mockImplementation(async (body: { ticker: string }) => ({
@@ -309,6 +320,7 @@ afterEach(() => {
   clearAllLevelAlerts();
   clearTradeJournal();
   clearInstantPulseCatalystCache();
+  clearInstantPulseQuoteCache();
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -1937,6 +1949,436 @@ describe("InstantThesisPulseModal 1-click Watchlist Star Toggle", () => {
       removeView.unmount();
 
       expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+});
+
+// ── 8. InstantThesisPulseModal Live 1D % / Gap ±3.0% Pill (Cycle 67C) ─────────
+
+describe("InstantThesisPulseModal live 1D % / Gap ±3.0% pre-trade pill", () => {
+  const MSFT_CARD: SignalCard = {
+    ...NVDA_CARD,
+    id: 6701,
+    ticker: "MSFT",
+    one_line: "Azure AI workloads accelerate cloud operating leverage.",
+    price_snapshot: [{ ticker: "MSFT", price: 432.1, currency: "USD" }],
+    technical_snapshot: [
+      {
+        ticker: "MSFT",
+        current_price: 432.1,
+        sma_20: 420.0,
+        sma_50: 408.0,
+        support_level: 412.0,
+        resistance_level: 472.0,
+      },
+    ],
+  };
+
+  it("buildInstantPulseMove1dPill enforces exact symmetric ±3.0% 1-decimal half-away-from-zero rounding and neutralizes -0.0 / non-finite values", () => {
+    expect(buildInstantPulseMove1dPill(2.96)).toEqual({
+      roundedPct: 3,
+      isGap: true,
+      tone: "gap",
+      label: "Gap +3.0%",
+      title: "Overnight gap +3.0% (>=3.0% threshold)",
+    });
+
+    expect(buildInstantPulseMove1dPill(2.95)).toEqual({
+      roundedPct: 3,
+      isGap: true,
+      tone: "gap",
+      label: "Gap +3.0%",
+      title: "Overnight gap +3.0% (>=3.0% threshold)",
+    });
+
+    expect(buildInstantPulseMove1dPill(-2.95)).toEqual({
+      roundedPct: -3,
+      isGap: true,
+      tone: "gap",
+      label: "Gap -3.0%",
+      title: "Overnight gap -3.0% (>=3.0% threshold)",
+    });
+
+    expect(buildInstantPulseMove1dPill(2.94)).toEqual({
+      roundedPct: 2.9,
+      isGap: false,
+      tone: "up",
+      label: "1D +2.9%",
+      title: "1-day move +2.9%",
+    });
+
+    expect(buildInstantPulseMove1dPill(-2.94)).toEqual({
+      roundedPct: -2.9,
+      isGap: false,
+      tone: "down",
+      label: "1D -2.9%",
+      title: "1-day move -2.9%",
+    });
+
+    expect(buildInstantPulseMove1dPill(-0.3)).toEqual({
+      roundedPct: -0.3,
+      isGap: false,
+      tone: "down",
+      label: "1D -0.3%",
+      title: "1-day move -0.3%",
+    });
+
+    const zeroPill = buildInstantPulseMove1dPill(0);
+    expect(zeroPill).toEqual({
+      roundedPct: 0,
+      isGap: false,
+      tone: "flat",
+      label: "1D 0.0%",
+      title: "1-day move 0.0%",
+    });
+    expect(Object.is(zeroPill?.roundedPct, 0)).toBe(true);
+
+    const negTinyPill = buildInstantPulseMove1dPill(-0.01);
+    expect(negTinyPill).toEqual({
+      roundedPct: 0,
+      isGap: false,
+      tone: "flat",
+      label: "1D 0.0%",
+      title: "1-day move 0.0%",
+    });
+    expect(Object.is(negTinyPill?.roundedPct, 0)).toBe(true);
+
+    expect(buildInstantPulseMove1dPill(null)).toBeNull();
+    expect(buildInstantPulseMove1dPill(undefined)).toBeNull();
+    expect(buildInstantPulseMove1dPill(Number.NaN)).toBeNull();
+    expect(buildInstantPulseMove1dPill(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(buildInstantPulseMove1dPill(Number.NEGATIVE_INFINITY)).toBeNull();
+  });
+
+  it("renders amber Gap +3.0% on MSFT and calm 1D -0.3% on 0700.HK inside instant-brief-pretrade-pills, caches per market, and renders wrapper when only pulseMove1dPill is present", async () => {
+    mockFetchMarketCatalysts.mockImplementation(async (tickers: string[]) => {
+      if (tickers.includes("MSFT")) {
+        return {
+          as_of: "2026-12-20T12:00:00Z",
+          items: [
+            {
+              ticker: "MSFT",
+              earnings_date: "2026-12-24",
+              days_to_earnings: 4,
+              is_earnings_estimate: false,
+              eps_estimate_avg: null,
+              eps_estimate_low: null,
+              eps_estimate_high: null,
+              revenue_estimate_avg: null,
+              ex_dividend_date: null,
+              dividend_date: null,
+              days_to_dividend: null,
+              event_risk_level: "imminent",
+            },
+          ],
+        };
+      }
+      return { as_of: "2026-12-20T12:00:00Z", items: [] };
+    });
+
+    mockFetchMarketQuotes.mockImplementation(async (market: string) => {
+      if (market === "hk") {
+        return {
+          market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+          scanned_at: 1766232000,
+          count: 1,
+          rows: [
+            {
+              ticker: "0700.HK",
+              sectors: ["hk_tech"],
+              price: 520.0,
+              change_1d_pct: -0.3,
+              change_1w_pct: 1.1,
+              volume: 14000000,
+              error: null,
+            },
+          ],
+        };
+      }
+      return {
+        market: { id: "us", name: "United States", currency: "USD" },
+        scanned_at: 1766232000,
+        count: 3,
+        rows: [
+          {
+            ticker: "MSFT",
+            sectors: ["us_technology"],
+            price: 432.1,
+            change_1d_pct: 2.96,
+            change_1w_pct: 4.1,
+            volume: 21000000,
+            error: null,
+          },
+          {
+            ticker: "NVDA",
+            sectors: ["us_technology"],
+            price: 196.4,
+            change_1d_pct: 1.4,
+            change_1w_pct: 2.2,
+            volume: 42000000,
+            error: null,
+          },
+          {
+            ticker: "AMD",
+            sectors: ["us_technology"],
+            price: 158.0,
+            change_1d_pct: -0.01,
+            change_1w_pct: 0.2,
+            volume: 19000000,
+            error: null,
+          },
+        ],
+      };
+    });
+
+    // 1. MSFT (+2.96% -> amber Gap +3.0%) inside instant-brief-pretrade-pills beside catalyst & min-ticket pills
+    const msftView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="MSFT"
+        cards={[MSFT_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const msftDrawer = await screen.findByTestId("instant-brief-drawer");
+    const pretradeStrip = within(msftDrawer).getByTestId(
+      "instant-brief-pretrade-pills",
+    );
+    const msftPill = await within(pretradeStrip).findByTestId(
+      "pulse-move-1d-pill",
+    );
+    const catalystPill = await within(pretradeStrip).findByTestId(
+      "pulse-catalyst-pill",
+    );
+    const minTicketPill = within(pretradeStrip).getByTestId(
+      "pulse-min-ticket-pill",
+    );
+
+    expect(msftPill.parentElement).toBe(pretradeStrip);
+    expect(catalystPill.parentElement).toBe(pretradeStrip);
+    expect(minTicketPill.parentElement).toBe(pretradeStrip);
+    expect(msftPill).toHaveTextContent("Gap +3.0%");
+    expect(msftPill).toHaveAttribute("data-gap", "true");
+    expect(msftPill).toHaveAttribute("data-move-tone", "gap");
+    expect(msftPill).toHaveAttribute(
+      "title",
+      "Overnight gap +3.0% (>=3.0% threshold)",
+    );
+    expect(msftPill.className).toContain("border-amber-500/35");
+    expect(msftPill.className).toContain("bg-amber-500/12");
+    expect(msftPill.className).toContain("text-amber-700");
+    expect(msftPill.className).toContain("dark:text-amber-300");
+    expect(msftPill.className).toContain("min-w-0");
+    expect(msftPill.className).toContain("max-w-full");
+    expect(msftPill.className).toContain("shrink-0");
+    expect(msftPill.className).toContain("whitespace-nowrap");
+    expect(msftPill.className).toContain("tabular-nums");
+    expect(mockFetchMarketQuotes).toHaveBeenCalledTimes(1);
+    expect(mockFetchMarketQuotes).toHaveBeenNthCalledWith(1, "us");
+    msftView.unmount();
+
+    // 2. NVDA (+1.4% -> calm 1D +1.4% emerald text) reuses cached "us" quote board with 0 extra fetches
+    const nvdaView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="NVDA"
+        cards={[NVDA_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+    const nvdaDrawer = await screen.findByTestId("instant-brief-drawer");
+    const nvdaPill = within(nvdaDrawer).getByTestId("pulse-move-1d-pill");
+    expect(nvdaPill).toHaveTextContent("1D +1.4%");
+    expect(nvdaPill).toHaveAttribute("data-gap", "false");
+    expect(nvdaPill).toHaveAttribute("data-move-tone", "up");
+    expect(nvdaPill.className).toContain("border-[var(--al-outline)]");
+    expect(nvdaPill.className).toContain("bg-[var(--al-surface-card)]");
+    expect(nvdaPill.style.color).toBe("var(--al-green-fg)");
+    expect(mockFetchMarketQuotes).toHaveBeenCalledTimes(1);
+    nvdaView.unmount();
+
+    // 3. AMD (-0.01% -> calm 1D 0.0% muted text) renders pretrade wrapper even when ONLY pulseMove1dPill is present
+    const amdBareCard: SignalCard = {
+      ...NVDA_CARD,
+      id: 6702,
+      ticker: "AMD",
+      key_risk: "Margin pressure.",
+      numerical_claims: [],
+      price_snapshot: undefined,
+      technical_snapshot: undefined,
+    };
+    mockFetchSignalCard.mockResolvedValueOnce(null);
+
+    const amdView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="AMD"
+        cards={[amdBareCard]}
+        onClose={vi.fn()}
+      />,
+    );
+    const amdDrawer = await screen.findByTestId("instant-brief-drawer");
+    const amdStrip = within(amdDrawer).getByTestId("instant-brief-pretrade-pills");
+    const amdPill = within(amdStrip).getByTestId("pulse-move-1d-pill");
+    expect(amdPill).toHaveTextContent("1D 0.0%");
+    expect(amdPill).toHaveAttribute("data-gap", "false");
+    expect(amdPill).toHaveAttribute("data-move-tone", "flat");
+    expect(amdPill.style.color).toBe("var(--al-on-surface-muted)");
+    expect(
+      within(amdStrip).queryByTestId("pulse-catalyst-pill"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(amdStrip).queryByTestId("pulse-min-ticket-pill"),
+    ).not.toBeInTheDocument();
+    expect(mockFetchMarketQuotes).toHaveBeenCalledTimes(1);
+    amdView.unmount();
+
+    // 4. HKEX 0700.HK (-0.3% -> calm 1D -0.3% crimson text) fetches "hk" separately and caches it
+    const hkView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[HK_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+    const hkDrawer = await screen.findByTestId("instant-brief-drawer");
+    const hkStrip = within(hkDrawer).getByTestId("instant-brief-pretrade-pills");
+    const hkPill = await within(hkStrip).findByTestId("pulse-move-1d-pill");
+    expect(hkPill).toHaveTextContent("1D -0.3%");
+    expect(hkPill).toHaveAttribute("data-gap", "false");
+    expect(hkPill).toHaveAttribute("data-move-tone", "down");
+    expect(hkPill.className).toContain("border-[var(--al-outline)]");
+    expect(hkPill.className).toContain("bg-[var(--al-surface-card)]");
+    expect(hkPill.style.color).toBe("var(--al-red-fg)");
+    expect(within(hkStrip).getByTestId("pulse-min-ticket-pill")).toBeInTheDocument();
+    expect(mockFetchMarketQuotes).toHaveBeenCalledTimes(2);
+    expect(mockFetchMarketQuotes).toHaveBeenNthCalledWith(2, "hk");
+    hkView.unmount();
+
+    // Remounting 0700.HK hits the 2-minute "hk" cache with 0 extra fetches
+    const hkCachedView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="0700.HK"
+        cards={[HK_CARD]}
+        onClose={vi.fn()}
+      />,
+    );
+    const hkCachedPill = within(
+      await screen.findByTestId("instant-brief-drawer"),
+    ).getByTestId("pulse-move-1d-pill");
+    expect(hkCachedPill).toHaveTextContent("1D -0.3%");
+    expect(mockFetchMarketQuotes).toHaveBeenCalledTimes(2);
+    hkCachedView.unmount();
+  });
+
+  it("falls back to newest coherent card price_snapshot only when live quote board lacks ticker, and omits cleanly without errors when quote API rejects", async () => {
+    const olderPltrCard: SignalCard = {
+      ...NVDA_CARD,
+      id: 6710,
+      ticker: "PLTR",
+      agent_id: 1,
+      created_at: "2026-06-10T10:00:00Z",
+      price_snapshot: [
+        { ticker: "PLTR", price: 40.0, currency: "USD", change_1d_pct: 0.4 },
+      ],
+    };
+    const newerPltrCard: SignalCard = {
+      ...NVDA_CARD,
+      id: 6711,
+      ticker: "PLTR",
+      agent_id: 2,
+      created_at: "2026-06-15T10:00:00Z",
+      price_snapshot: [
+        { ticker: "PLTR", price: 42.5, currency: "USD", change_1d_pct: -2.95 },
+      ],
+    };
+    const msftWithStaleSnapshot: SignalCard = {
+      ...MSFT_CARD,
+      id: 6712,
+      price_snapshot: [
+        { ticker: "MSFT", price: 410.0, currency: "USD", change_1d_pct: 0.5 },
+      ],
+    };
+
+    mockFetchMarketQuotes.mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      scanned_at: 1766232000,
+      count: 1,
+      rows: [
+        {
+          ticker: "MSFT",
+          sectors: ["us_technology"],
+          price: 432.1,
+          change_1d_pct: 2.96,
+          change_1w_pct: 4.1,
+          volume: 21000000,
+          error: null,
+        },
+      ],
+    });
+
+    // 1. Non-universe ticker PLTR falls back to newest coherent card snapshot (-2.95% -> Gap -3.0%)
+    const pltrView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="PLTR"
+        cards={[olderPltrCard, newerPltrCard]}
+        onClose={vi.fn()}
+      />,
+    );
+    const pltrDrawer = await screen.findByTestId("instant-brief-drawer");
+    await waitFor(() => {
+      expect(mockFetchMarketQuotes).toHaveBeenCalledWith("us");
+    });
+    const pltrPill = within(pltrDrawer).getByTestId("pulse-move-1d-pill");
+    expect(pltrPill).toHaveTextContent("Gap -3.0%");
+    expect(pltrPill).toHaveAttribute("data-gap", "true");
+    expect(pltrPill).toHaveAttribute("data-move-tone", "gap");
+    pltrView.unmount();
+
+    // 2. Universe ticker MSFT prefers live quote (+2.96% -> Gap +3.0%) over stale card snapshot (0.5%)
+    const msftView = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="MSFT"
+        cards={[msftWithStaleSnapshot]}
+        onClose={vi.fn()}
+      />,
+    );
+    const msftDrawer = await screen.findByTestId("instant-brief-drawer");
+    const msftLivePill = within(msftDrawer).getByTestId("pulse-move-1d-pill");
+    expect(msftLivePill).toHaveTextContent("Gap +3.0%");
+    expect(msftLivePill).toHaveAttribute("data-gap", "true");
+    msftView.unmount();
+
+    // 3. Clearing cache + rejecting fetchMarketQuotes omits pulse-move-1d-pill cleanly with zero console errors
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      clearInstantPulseQuoteCache();
+      mockFetchMarketQuotes.mockClear();
+      mockFetchMarketQuotes.mockRejectedValueOnce(
+        new Error("Market quotes endpoint offline"),
+      );
+
+      const rejectView = renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="MSFT"
+          cards={[MSFT_CARD]}
+          onClose={vi.fn()}
+        />,
+      );
+      const rejectDrawer = await screen.findByTestId("instant-brief-drawer");
+      await waitFor(() => {
+        expect(mockFetchMarketQuotes).toHaveBeenCalledWith("us");
+      });
+      expect(
+        within(rejectDrawer).getByTestId("pulse-min-ticket-pill"),
+      ).toHaveTextContent("1 share: $432.10");
+      expect(
+        within(rejectDrawer).queryByTestId("pulse-move-1d-pill"),
+      ).not.toBeInTheDocument();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      rejectView.unmount();
     } finally {
       consoleErrorSpy.mockRestore();
     }

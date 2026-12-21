@@ -3280,3 +3280,824 @@ describe("TickerBoard Hero 1D Move & Gap ±3.0% Pill (Cycle 66A)", () => {
     }
   });
 });
+
+// ── 10. Compare 1D/Gap Move Pills & 1-Click Log Plan (Cycle 67A) ─────────────
+
+describe("TickerComparePanel Live 1D/Gap Move Pills & 1-Click Log Plan (Cycle 67A)", () => {
+  const fetchSignalsMock = vi.fn();
+  const fetchSignalCardMock = vi.fn();
+  const fetchMarketCatalystsMock = vi.fn();
+  const fetchMarketQuotesMock = vi.fn();
+
+  async function createIsolatedCompareWrapper() {
+    const { MarketProvider: FreshMarketProvider } = await import(
+      "@/lib/market-context"
+    );
+    const { OvernightProvider: FreshOvernightProvider } = await import(
+      "@/components/overnight/OvernightContext"
+    );
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    return function IsolatedCompareWrapper({
+      children,
+    }: {
+      children: React.ReactNode;
+    }) {
+      return (
+        <QueryClientProvider client={qc}>
+          <FreshMarketProvider>
+            <FreshOvernightProvider>{children}</FreshOvernightProvider>
+          </FreshMarketProvider>
+        </QueryClientProvider>
+      );
+    };
+  }
+
+  const MSFT_COMPARE_CARDS: SignalCard[] = [
+    makeCard({
+      id: 9801,
+      ticker: "MSFT",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      confidence: 0.92,
+      price_snapshot: [{ ticker: "MSFT", price: 432.1, currency: "USD" }],
+      technical_snapshot: [
+        {
+          ticker: "MSFT",
+          support_level: 418.0,
+          resistance_level: 460.0,
+        },
+      ],
+    }),
+    makeCard({
+      id: 9802,
+      ticker: "MSFT",
+      agent_id: 2,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.88,
+    }),
+  ];
+
+  const NVDA_LOG_CARDS: SignalCard[] = [
+    makeCard({
+      id: 9811,
+      ticker: "NVDA",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      confidence: 0.9,
+      price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+      technical_snapshot: [
+        {
+          ticker: "NVDA",
+          sma_20: 192.5,
+          support_level: 190.0,
+          resistance_level: 212.4,
+        },
+      ],
+    }),
+    makeCard({
+      id: 9812,
+      ticker: "NVDA",
+      agent_id: 2,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.86,
+    }),
+  ];
+
+  const TENCENT_LOG_CARDS: SignalCard[] = [
+    makeCard({
+      id: 9821,
+      ticker: "0700.HK",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.82,
+      price_snapshot: [{ ticker: "0700.HK", price: 485.6, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          support_level: 465.0,
+          resistance_level: 515.0,
+        },
+      ],
+    }),
+    makeCard({
+      id: 9822,
+      ticker: "0700.HK",
+      agent_id: 2,
+      signal: "NEUTRAL",
+      conviction: 3,
+      confidence: 0.76,
+    }),
+  ];
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchSignalsMock.mockReset();
+    fetchSignalCardMock.mockReset();
+    fetchMarketCatalystsMock.mockReset();
+    fetchMarketQuotesMock.mockReset();
+
+    vi.doMock("@/lib/api", () => ({
+      fetchSignals: fetchSignalsMock,
+      fetchSignalCard: fetchSignalCardMock,
+      fetchMarketCatalysts: fetchMarketCatalystsMock,
+      fetchMarketQuotes: fetchMarketQuotesMock,
+    }));
+  });
+
+  afterEach(async () => {
+    cleanup();
+    vi.useRealTimers();
+    try {
+      const mod = await import("@/components/TickerComparePanel");
+      mod.clearCompareQuoteCache();
+      mod.clearCompareCatalystCache();
+    } catch {
+      /* ignore */
+    }
+    try {
+      const journal = await import("@/lib/trade-journal-store");
+      journal.clearTradeJournal();
+    } catch {
+      /* ignore */
+    }
+    vi.doUnmock("@/lib/api");
+    vi.resetModules();
+  });
+
+  it("renders amber Gap +3.0% and calm 1D -0.3% move pills across US + HKEX dual-market pairs, caches per market, falls back to newest card snapshot only when absent, and omits silently on rejection", async () => {
+    const PLTR_FALLBACK_CARDS: SignalCard[] = [
+      makeCard({
+        id: 9831,
+        ticker: "PLTR",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.84,
+        created_at: "2026-06-10T10:00:00Z",
+        price_snapshot: [{ ticker: "PLTR", price: 40.0, change_1d_pct: 0.5 }],
+      }),
+      makeCard({
+        id: 9832,
+        ticker: "PLTR",
+        agent_id: 2,
+        signal: "BEARISH",
+        conviction: 4,
+        confidence: 0.86,
+        created_at: "2026-06-15T10:00:00Z",
+        price_snapshot: [{ ticker: "PLTR", price: 42.5, change_1d_pct: -2.95 }],
+      }),
+    ];
+
+    const MSFT_WITH_STALE_SNAPSHOT: SignalCard[] = [
+      makeCard({
+        ...MSFT_COMPARE_CARDS[0],
+        price_snapshot: [
+          { ticker: "MSFT", price: 432.1, currency: "USD", change_1d_pct: 0.5 },
+        ],
+      }),
+      MSFT_COMPARE_CARDS[1],
+    ];
+
+    fetchSignalCardMock.mockResolvedValue(null);
+    fetchSignalsMock.mockImplementation(async (params?: { ticker?: string }) => {
+      const sym = params?.ticker?.trim().toUpperCase() ?? "";
+      if (sym === "0700.HK") {
+        return {
+          items: TENCENT_LOG_CARDS,
+          total: TENCENT_LOG_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (sym === "NVDA") {
+        return {
+          items: NVDA_LOG_CARDS,
+          total: NVDA_LOG_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (sym === "PLTR") {
+        return {
+          items: PLTR_FALLBACK_CARDS,
+          total: PLTR_FALLBACK_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    fetchMarketCatalystsMock.mockResolvedValue({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "MSFT",
+          earnings_date: "2026-12-25",
+          days_to_earnings: 5,
+          is_earnings_estimate: false,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+        {
+          ticker: "0700.HK",
+          earnings_date: "2027-01-27",
+          days_to_earnings: 38,
+          is_earnings_estimate: true,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "clear",
+        },
+      ],
+    });
+
+    fetchMarketQuotesMock.mockImplementation(async (market: string) => {
+      if (market === "hk") {
+        return {
+          market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+          scanned_at: 1766232000,
+          count: 1,
+          rows: [
+            {
+              ticker: "0700.HK",
+              sectors: ["hk_tech"],
+              price: 485.6,
+              change_1d_pct: -0.3,
+              change_1w_pct: 1.1,
+              volume: 12000000,
+              error: null,
+            },
+          ],
+        };
+      }
+      return {
+        market: { id: "us", name: "United States", currency: "USD" },
+        scanned_at: 1766232000,
+        count: 2,
+        rows: [
+          {
+            ticker: "MSFT",
+            sectors: ["us_technology"],
+            price: 432.1,
+            change_1d_pct: 2.96,
+            change_1w_pct: 4.1,
+            volume: 21000000,
+            error: null,
+          },
+          {
+            ticker: "NVDA",
+            sectors: ["us_technology"],
+            price: 196.4,
+            change_1d_pct: 1.4,
+            change_1w_pct: 2.2,
+            volume: 42000000,
+            error: null,
+          },
+        ],
+      };
+    });
+
+    const {
+      TickerComparePanel,
+      buildCompareMove1dPill,
+      clearCompareQuoteCache,
+    } = await import("@/components/TickerComparePanel");
+    clearCompareQuoteCache();
+
+    // Pure symmetric 1-decimal ±3.0% parity check
+    expect(buildCompareMove1dPill(2.96)).toMatchObject({
+      roundedPct: 3,
+      isGap: true,
+      tone: "gap",
+      label: "Gap +3.0%",
+    });
+    expect(buildCompareMove1dPill(-2.95)).toMatchObject({
+      roundedPct: -3,
+      isGap: true,
+      tone: "gap",
+      label: "Gap -3.0%",
+    });
+    expect(buildCompareMove1dPill(-0.3)).toMatchObject({
+      roundedPct: -0.3,
+      isGap: false,
+      tone: "down",
+      label: "1D -0.3%",
+    });
+    expect(buildCompareMove1dPill(-0.01)).toMatchObject({
+      roundedPct: 0,
+      isGap: false,
+      tone: "flat",
+      label: "1D 0.0%",
+    });
+    expect(buildCompareMove1dPill(null)).toBeNull();
+    expect(buildCompareMove1dPill(Number.NaN)).toBeNull();
+
+    // 1. Dual-market MSFT (US, live +2.96% beats stale 0.5% snapshot -> Gap +3.0%) vs 0700.HK (HKEX, live -0.3% -> 1D -0.3%)
+    const Wrapper1 = await createIsolatedCompareWrapper();
+    render(
+      <TickerComparePanel
+        primaryTicker="MSFT"
+        primaryCards={MSFT_WITH_STALE_SNAPSHOT}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper1 },
+    );
+
+    const primaryMove = await screen.findByTestId("compare-move-1d-primary");
+    const peerMove = await screen.findByTestId("compare-move-1d-peer");
+
+    // Primary: amber Gap +3.0% right beside catalyst and min-ticket
+    expect(primaryMove).toHaveTextContent("Gap +3.0%");
+    expect(primaryMove).toHaveAttribute("data-gap", "true");
+    expect(primaryMove).toHaveAttribute("data-move-tone", "gap");
+    expect(primaryMove).toHaveAttribute(
+      "title",
+      "Overnight gap +3.0% (>=3.0% threshold)",
+    );
+    expect(primaryMove.className).toContain("border-amber-500/35");
+    expect(primaryMove.className).toContain("bg-amber-500/12");
+    expect(primaryMove.className).toContain("text-amber-700");
+    expect(primaryMove.className).toContain("dark:text-amber-300");
+    expect(primaryMove.className).toContain("min-w-0");
+    expect(primaryMove.className).toContain("max-w-full");
+    expect(primaryMove.className).toContain("shrink-0");
+    expect(primaryMove.className).toContain("whitespace-nowrap");
+    expect(primaryMove.className).toContain("tabular-nums");
+
+    const msftCatalyst = await screen.findByTestId("compare-catalyst-MSFT");
+    const msftMinTicket = screen.getByTestId("compare-min-ticket-MSFT");
+    expect(primaryMove.parentElement).toBe(msftCatalyst.parentElement);
+    expect(primaryMove.parentElement).toBe(msftMinTicket.parentElement);
+
+    // Peer: calm neutral surface 1D -0.3% right beside HK catalyst & min-ticket
+    expect(peerMove).toHaveTextContent("1D -0.3%");
+    expect(peerMove).toHaveAttribute("data-gap", "false");
+    expect(peerMove).toHaveAttribute("data-move-tone", "down");
+    expect(peerMove).toHaveAttribute("title", "1-day move -0.3%");
+    expect(peerMove.className).toContain("border-[var(--al-outline)]");
+    expect(peerMove.className).toContain("bg-[var(--al-surface-card)]");
+    expect(peerMove.style.color).toBe("var(--al-red-fg)");
+
+    const hkCatalyst = await screen.findByTestId("compare-catalyst-0700.HK");
+    const hkMinTicket = screen.getByTestId("compare-min-ticket-0700.HK");
+    expect(peerMove.parentElement).toBe(hkCatalyst.parentElement);
+    expect(peerMove.parentElement).toBe(hkMinTicket.parentElement);
+
+    expect(fetchMarketQuotesMock).toHaveBeenCalledTimes(2);
+    expect(fetchMarketQuotesMock).toHaveBeenCalledWith("us");
+    expect(fetchMarketQuotesMock).toHaveBeenCalledWith("hk");
+
+    // 2. Switch peer to NVDA (US) -> hits cached "us" market quotes with zero new API calls
+    fireEvent.click(screen.getByRole("button", { name: "NVDA" }));
+    await waitFor(() => {
+      const nvdaMove = screen.getByTestId("compare-move-1d-peer");
+      expect(nvdaMove).toHaveTextContent("1D +1.4%");
+      expect(nvdaMove).toHaveAttribute("data-gap", "false");
+      expect(nvdaMove).toHaveAttribute("data-move-tone", "up");
+      expect(nvdaMove.style.color).toBe("var(--al-green-fg)");
+    });
+    expect(fetchMarketQuotesMock).toHaveBeenCalledTimes(2);
+
+    // 3. Custom peer PLTR (not in live US quote board) falls back to newest card price_snapshot (-2.95% -> Gap -3.0%)
+    const customInput = screen.getByLabelText(/custom peer ticker/i);
+    fireEvent.change(customInput, { target: { value: "PLTR" } });
+    fireEvent.submit(customInput.closest("form")!);
+
+    await waitFor(() => {
+      const pltrMove = screen.getByTestId("compare-move-1d-peer");
+      expect(pltrMove).toHaveTextContent("Gap -3.0%");
+      expect(pltrMove).toHaveAttribute("data-gap", "true");
+      expect(pltrMove).toHaveAttribute("data-move-tone", "gap");
+    });
+    expect(fetchMarketQuotesMock).toHaveBeenCalledTimes(2);
+
+    // 4. Rejection fails silently with zero console errors and omits pills when cards lack snapshot change_1d_pct
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      cleanup();
+      clearCompareQuoteCache();
+      fetchMarketQuotesMock.mockRejectedValue(
+        new Error("Market quotes temporarily offline"),
+      );
+
+      const Wrapper2 = await createIsolatedCompareWrapper();
+      render(
+        <TickerComparePanel
+          primaryTicker="MSFT"
+          primaryCards={MSFT_COMPARE_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper2 },
+      );
+
+      await waitFor(() => {
+        expect(
+          within(screen.getByTestId("compare-col-peer")).getByText(
+            "Tencent 騰訊",
+          ),
+        ).toBeInTheDocument();
+      });
+      await waitFor(() => {
+        expect(fetchMarketQuotesMock).toHaveBeenCalledTimes(4);
+      });
+      expect(
+        screen.queryByTestId("compare-move-1d-primary"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("compare-move-1d-peer"),
+      ).not.toBeInTheDocument();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+      // 5. Absent fetchMarketQuotes on a partial @/lib/api mock omits cleanly without throwing or console errors
+      cleanup();
+      vi.resetModules();
+      vi.doMock("@/lib/api", () => ({
+        fetchSignals: fetchSignalsMock,
+        fetchSignalCard: fetchSignalCardMock,
+      }));
+      const { TickerComparePanel: IsolatedPanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper3 = await createIsolatedCompareWrapper();
+      render(
+        <IsolatedPanel
+          primaryTicker="MSFT"
+          primaryCards={MSFT_COMPARE_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper3 },
+      );
+      await waitFor(() => {
+        expect(
+          within(screen.getByTestId("compare-col-peer")).getByText(
+            "Tencent 騰訊",
+          ),
+        ).toBeInTheDocument();
+      });
+      expect(
+        screen.queryByTestId("compare-move-1d-primary"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("compare-move-1d-peer"),
+      ).not.toBeInTheDocument();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it("logs NVDA (USD integer shares) and 0700.HK (HKEX 100-share board lots) independently via compare-log-plan-primary/peer with per-leg emerald confirmation and unmount-safe timer cleanup", async () => {
+    const journalStore = await import("@/lib/trade-journal-store");
+    journalStore.clearTradeJournal();
+
+    fetchSignalCardMock.mockResolvedValue(null);
+    fetchSignalsMock.mockImplementation(async (params?: { ticker?: string }) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: TENCENT_LOG_CARDS,
+          total: TENCENT_LOG_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+    const Wrapper = await createIsolatedCompareWrapper();
+    const { unmount } = render(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_LOG_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    const peerBtn = await screen.findByTestId("compare-log-plan-peer");
+    const primaryBtn = screen.getByTestId("compare-log-plan-primary");
+    const primaryArmBtn = screen.getByTestId("compare-arm-alerts-primary");
+    const peerArmBtn = screen.getByTestId("compare-arm-alerts-peer");
+
+    // Placed cleanly beside Arm Alerts inside each leg's wrapping header action bar with print/mobile safety
+    expect(primaryBtn.parentElement).toBe(primaryArmBtn.parentElement);
+    expect(peerBtn.parentElement).toBe(peerArmBtn.parentElement);
+    for (const btn of [primaryBtn, peerBtn]) {
+      expect(btn).toHaveTextContent("Log Plan");
+      expect(btn).toHaveAttribute("data-logged", "false");
+      expect(btn).toHaveAttribute("data-in-journal", "false");
+      expect(btn).not.toBeDisabled();
+      expect(btn.className).toContain("al-chip-btn");
+      expect(btn.className).toContain("min-w-0");
+      expect(btn.className).toContain("max-w-full");
+      expect(btn.className).toContain("shrink-0");
+      expect(btn.className).toContain("whitespace-nowrap");
+      expect(btn.className).toContain("print:hidden");
+    }
+
+    vi.useFakeTimers();
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      // 1. Click Primary (NVDA -> USD integer shares, 39 sh at $196.40 / stop $190.00 / target $212.40)
+      fireEvent.click(primaryBtn);
+
+      expect(primaryBtn).toHaveTextContent("✓ Logged");
+      expect(primaryBtn).toHaveAttribute("data-logged", "true");
+      expect(primaryBtn).toHaveAttribute("data-in-journal", "true");
+      expect(primaryBtn).toBeDisabled();
+      expect(primaryBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(primaryBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Peer leg stays completely unaffected
+      expect(peerBtn).toHaveTextContent("Log Plan");
+      expect(peerBtn).toHaveAttribute("data-logged", "false");
+      expect(peerBtn).toHaveAttribute("data-in-journal", "false");
+      expect(peerBtn).not.toBeDisabled();
+
+      const afterNvda = journalStore.readTradeJournal();
+      expect(afterNvda).toHaveLength(1);
+      expect(afterNvda[0]).toMatchObject({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 196.4,
+        stopPrice: 190,
+        targetPrice: 212.4,
+        plannedRr: 2.5,
+        shares: 39,
+        lots: null,
+        lotSize: null,
+        notional: 7659.6,
+        riskAmount: 249.6,
+        riskPct: 1,
+        status: "planned",
+      });
+
+      // 2. Click Peer (0700.HK -> authentic HKEX 100-share board-lot multiple at HK$485.60 / stop HK$465.00 / target HK$515.00)
+      fireEvent.click(peerBtn);
+
+      expect(peerBtn).toHaveTextContent("✓ Logged");
+      expect(peerBtn).toHaveAttribute("data-logged", "true");
+      expect(peerBtn).toHaveAttribute("data-in-journal", "true");
+      expect(peerBtn).toBeDisabled();
+      expect(peerBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(peerBtn.style.color).toBe("var(--al-green-fg)");
+
+      const afterBoth = journalStore.readTradeJournal();
+      expect(afterBoth).toHaveLength(2);
+      const hkEntry = afterBoth.find((e) => e.ticker === "0700.HK");
+      expect(hkEntry).toMatchObject({
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        entryPrice: 485.6,
+        stopPrice: 465,
+        targetPrice: 515,
+        plannedRr: 1.43,
+        shares: 100,
+        lots: 1,
+        lotSize: 100,
+        notional: 48560,
+        riskAmount: 2060,
+        riskPct: 1,
+        status: "planned",
+      });
+      expect(hkEntry!.shares % 100).toBe(0);
+
+      // 3. After 2500ms confirmation, both buttons re-enable and transition smoothly to warm-gold In Journal
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+
+      for (const btn of [primaryBtn, peerBtn]) {
+        expect(btn).toHaveTextContent("In Journal");
+        expect(btn).toHaveAttribute("data-logged", "false");
+        expect(btn).toHaveAttribute("data-in-journal", "true");
+        expect(btn).not.toBeDisabled();
+        expect(btn.style.backgroundColor).toBe("var(--al-gold-container)");
+        expect(btn.style.color).toBe("var(--al-on-surface)");
+      }
+
+      // 4. Unmounting mid-confirmation cleans up per-leg timers safely with zero errors
+      fireEvent.click(primaryBtn);
+      expect(primaryBtn).toHaveAttribute("data-logged", "true");
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows subtle warm-gold In Journal on pre-existing active plans, ignores closed outcomes, respects saved sizer prefs, and omits cleanly when loading or levels are unavailable", async () => {
+    const journalStore = await import("@/lib/trade-journal-store");
+    journalStore.clearTradeJournal();
+
+    // Seed custom trade sizer prefs (USD $50,000 @ 2% risk -> $1,000 max risk -> 156 sh NVDA)
+    window.localStorage.setItem(
+      "marketpulse-trade-sizer",
+      JSON.stringify({ accountUsd: 50_000, accountHkd: 500_000, riskPct: 2 }),
+    );
+
+    // Pre-existing active "open" plan on NVDA -> should render "In Journal"
+    journalStore.addTradeJournalEntry({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 192.0,
+      stopPrice: 185.0,
+      targetPrice: 210.0,
+      plannedRr: 2.57,
+      shares: 25,
+      notional: 4800,
+      riskAmount: 175,
+      riskPct: 1,
+      status: "open",
+    });
+
+    // Closed "hit_target" entry ONLY on 0700.HK -> should NOT trigger "In Journal"
+    journalStore.addTradeJournalEntry({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 450.0,
+      stopPrice: 430.0,
+      targetPrice: 490.0,
+      plannedRr: 2.0,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 45000,
+      riskAmount: 2000,
+      riskPct: 1,
+      status: "hit_target",
+    });
+
+    fetchSignalCardMock.mockResolvedValue(null);
+    fetchSignalsMock.mockImplementation(async (params?: { ticker?: string }) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: TENCENT_LOG_CARDS,
+          total: TENCENT_LOG_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "MSFT") {
+        return {
+          items: MSFT_CARDS, // zero extractable price levels
+          total: MSFT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+    const Wrapper = await createIsolatedCompareWrapper();
+
+    // 1. Primary loading -> omits compare-log-plan-primary cleanly
+    const { rerender } = render(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_LOG_CARDS}
+        primaryLoading={true}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    const peerBtn = await screen.findByTestId("compare-log-plan-peer");
+    expect(
+      screen.queryByTestId("compare-log-plan-primary"),
+    ).not.toBeInTheDocument();
+    expect(peerBtn).toHaveTextContent("Log Plan");
+    expect(peerBtn).toHaveAttribute("data-in-journal", "false");
+
+    // 2. Primary loaded -> NVDA surfaces subtle warm-gold "In Journal" and respects custom $50k / 2% sizer prefs
+    rerender(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_LOG_CARDS}
+        primaryLoading={false}
+        agents={CORE_AGENTS}
+        initialPeerTicker="0700.HK"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const primaryBtn = screen.getByTestId("compare-log-plan-primary");
+    expect(primaryBtn).toHaveTextContent("In Journal");
+    expect(primaryBtn).toHaveAttribute("data-in-journal", "true");
+    expect(primaryBtn).toHaveAttribute("data-logged", "false");
+    expect(primaryBtn.style.backgroundColor).toBe("var(--al-gold-container)");
+    expect(primaryBtn.style.color).toBe("var(--al-on-surface)");
+
+    // Clicking peer (0700.HK) logs using custom HK$500k @ 2% risk -> HK$10,000 max risk / HK$20.60 = 485 sh -> 4 lots (400 sh)
+    fireEvent.click(peerBtn);
+    const loggedHk = journalStore
+      .readTradeJournal()
+      .find((entry) => entry.ticker === "0700.HK" && entry.status === "planned");
+    expect(loggedHk).toMatchObject({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      shares: 400,
+      lots: 4,
+      lotSize: 100,
+      riskPct: 2,
+      status: "planned",
+    });
+
+    // 3. Legs without valid stop/spot levels omit Log Plan cleanly (both zero-level and spot-only without stop)
+    const NVDA_NO_STOP_CARDS: SignalCard[] = [
+      makeCard({
+        id: 9851,
+        ticker: "NVDA",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.85,
+        price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+        technical_snapshot: [{ ticker: "NVDA", resistance_level: 212.4 }],
+      }),
+    ];
+
+    rerender(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_NO_STOP_CARDS}
+        primaryLoading={false}
+        agents={CORE_AGENTS}
+        initialPeerTicker="MSFT"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId("compare-col-peer")).getByText("Microsoft"),
+      ).toBeInTheDocument();
+      expect(fetchSignalCardMock).toHaveBeenCalledWith(9851);
+      expect(fetchSignalCardMock).toHaveBeenCalledWith(301);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      screen.queryByTestId("compare-log-plan-primary"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("compare-log-plan-peer"),
+    ).not.toBeInTheDocument();
+  });
+});

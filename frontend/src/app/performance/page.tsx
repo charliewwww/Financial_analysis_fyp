@@ -20,6 +20,7 @@ import {
   LineChart,
   Printer,
   RotateCcw,
+  Scale,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -759,7 +760,7 @@ function ActiveFilterBanner({
       role="region"
       aria-label="Active filters"
       data-testid="active-filters-banner"
-      className="al-glass al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 print:hidden"
+      className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 shadow-2xs print:hidden"
       style={{
         borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
       }}
@@ -813,6 +814,38 @@ function ActiveFilterBanner({
   );
 }
 
+function computeBestVsWorstPair(
+  rows: TickerAttributionRow[],
+): { top: TickerAttributionRow; bottom: TickerAttributionRow } | null {
+  const evaluated = rows.filter(
+    (row) => row.ticker.trim().length > 0 && row.scored > 0,
+  );
+  if (evaluated.length < 2) return null;
+
+  const ranked = [...evaluated].sort((a, b) => {
+    const hrA = a.hitRate ?? -1;
+    const hrB = b.hitRate ?? -1;
+    if (hrB !== hrA) return hrB - hrA;
+
+    const retA = a.avgReturnPct ?? Number.NEGATIVE_INFINITY;
+    const retB = b.avgReturnPct ?? Number.NEGATIVE_INFINITY;
+    if (retB !== retA) return retB - retA;
+
+    const exA = a.avgExcessPct ?? Number.NEGATIVE_INFINITY;
+    const exB = b.avgExcessPct ?? Number.NEGATIVE_INFINITY;
+    if (exB !== exA) return exB - exA;
+
+    if (b.scored !== a.scored) return b.scored - a.scored;
+    return a.ticker.localeCompare(b.ticker);
+  });
+
+  const top = ranked[0];
+  const bottom = ranked[ranked.length - 1];
+  if (!top || !bottom || top.ticker === bottom.ticker) return null;
+
+  return { top, bottom };
+}
+
 function PerTickerAttribution({
   rows,
   selectedTicker,
@@ -824,6 +857,8 @@ function PerTickerAttribution({
   onToggleTicker: (ticker: string) => void;
   onClearTicker: () => void;
 }) {
+  const bestVsWorstPair = computeBestVsWorstPair(rows);
+
   return (
     <section
       data-testid="ticker-attribution-section"
@@ -852,7 +887,24 @@ function PerTickerAttribution({
           </div>
         </div>
 
-        <div className="al-print-hide flex flex-wrap items-center gap-2 print:hidden">
+        <div className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
+          {bestVsWorstPair ? (
+            <Link
+              href={`/tickers?ticker=${encodeURIComponent(bestVsWorstPair.top.ticker)}&compare=${encodeURIComponent(bestVsWorstPair.bottom.ticker)}`}
+              data-testid="performance-best-vs-worst-link"
+              title={`Compare top performer ${bestVsWorstPair.top.ticker} vs bottom performer ${bestVsWorstPair.bottom.ticker} on Decision Desk`}
+              className="al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap text-[var(--al-on-surface)] no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+            >
+              <Scale
+                className="size-3 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span className="truncate">
+                Compare {bestVsWorstPair.top.ticker} vs {bestVsWorstPair.bottom.ticker}
+              </span>
+            </Link>
+          ) : null}
           {selectedTicker ? (
             <button
               type="button"

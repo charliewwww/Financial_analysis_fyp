@@ -68,6 +68,8 @@ export interface InstantThesisPulseModalProps {
 }
 
 const INSTANT_PULSE_CATALYST_TTL_MS = 10 * 60 * 1000;
+const INSTANT_PULSE_QUOTE_TTL_MS = 2 * 60 * 1000;
+const INSTANT_PULSE_GAP_THRESHOLD_PCT = 3.0;
 const PULSE_IMMINENT_EARNINGS_DAYS = 14;
 const PULSE_IMMINENT_DIVIDEND_DAYS = 14;
 const PULSE_UPCOMING_EARNINGS_DAYS = 90;
@@ -343,6 +345,75 @@ export function buildInstantPulseCatalystPill(
   }
 
   return null;
+}
+
+interface InstantPulseQuoteCacheEntry {
+  quotesByTicker: Map<string, number | null>;
+  fetchedAt: number;
+}
+
+const instantPulseQuoteCache = new Map<string, InstantPulseQuoteCacheEntry>();
+
+export function clearInstantPulseQuoteCache(): void {
+  instantPulseQuoteCache.clear();
+}
+
+function getFreshInstantPulseQuoteEntry(
+  marketId: string,
+): InstantPulseQuoteCacheEntry | undefined {
+  const key = marketId.trim().toLowerCase();
+  if (!key) return undefined;
+  const entry = instantPulseQuoteCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() - entry.fetchedAt > INSTANT_PULSE_QUOTE_TTL_MS) {
+    instantPulseQuoteCache.delete(key);
+    return undefined;
+  }
+  return entry;
+}
+
+export type InstantPulseMove1dTone = "gap" | "up" | "down" | "flat";
+
+export interface InstantPulseMove1dPill {
+  roundedPct: number;
+  isGap: boolean;
+  tone: InstantPulseMove1dTone;
+  label: string;
+  title: string;
+}
+
+export function buildInstantPulseMove1dPill(
+  change1dPct: number | null | undefined,
+): InstantPulseMove1dPill | null {
+  if (typeof change1dPct !== "number" || !Number.isFinite(change1dPct)) {
+    return null;
+  }
+  const rounded1 =
+    (Math.sign(change1dPct) *
+      Math.round((Math.abs(change1dPct) + Number.EPSILON) * 10)) /
+    10;
+  const normalized = Math.abs(rounded1) < 0.05 ? 0 : rounded1;
+  const sign = normalized > 0 ? "+" : normalized < 0 ? "-" : "";
+  const absFixed = Math.abs(normalized).toFixed(1);
+  const isGap = Math.abs(normalized) >= INSTANT_PULSE_GAP_THRESHOLD_PCT;
+  const tone: InstantPulseMove1dTone = isGap
+    ? "gap"
+    : normalized > 0
+      ? "up"
+      : normalized < 0
+        ? "down"
+        : "flat";
+  const label = isGap ? `Gap ${sign}${absFixed}%` : `1D ${sign}${absFixed}%`;
+  const title = isGap
+    ? `Overnight gap ${sign}${absFixed}% (>=3.0% threshold)`
+    : `1-day move ${sign}${absFixed}%`;
+  return {
+    roundedPct: normalized,
+    isGap,
+    tone,
+    label,
+    title,
+  };
 }
 
 const DEFAULT_DESK_LABELS: Record<number, string> = {
@@ -968,6 +1039,128 @@ function buildBriefPriceLevels(
     spotRRLabel: spotRR != null ? `${spotRR.toFixed(1)}:1` : "—",
     spotRRTone,
   };
+}
+
+function parseFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function extractCardSnapshotChange1dPct(
+  card: SignalCard,
+  targetTicker: string,
+): number | null {
+  const normalized = normalizeCardTelemetry(card) as SignalCardWithRawState;
+  const rows =
+    Array.isArray(normalized.price_snapshot) &&
+    normalized.price_snapshot.length > 0
+      ? normalized.price_snapshot
+      : Array.isArray(normalized.prices_snapshot) &&
+          normalized.prices_snapshot.length > 0
+        ? normalized.prices_snapshot
+        : null;
+  if (!rows) return null;
+
+  const exactRow = rows.find((row) => {
+    if (!row || typeof row !== "object") return false;
+    const rawSym =
+      typeof row.ticker === "string"
+        ? row.ticker
+        : typeof row.symbol === "string"
+          ? row.symbol
+          : "";
+    return rawSym.trim().toUpperCase() === targetTicker;
+  });
+
+  const candidateRow =
+    exactRow ??
+    (() => {
+      const first = rows[0];
+      if (!first || typeof first !== "object") return null;
+      const rawSym =
+        typeof first.ticker === "string"
+          ? first.ticker
+          : typeof first.symbol === "string"
+            ? first.symbol
+            : "";
+      const firstTicker = rawSym.trim().toUpperCase();
+      return !firstTicker || firstTicker === targetTicker ? first : null;
+    })();
+
+  if (!candidateRow) return null;
+  return parseFiniteNumber(candidateRow.change_1d_pct);
+}
+
+function extractFallbackPulseChange1dPct(
+  cards: readonly SignalCard[],
+  ticker: string,
+): number | null {
+  const target = ticker.trim().toUpperCase();
+  if (!target || cards.length === 0) return null;
+
+  const matching = cards
+    .filter((card) => {
+      const sym = card.ticker?.trim().toUpperCase();
+      return !sym || sym === target;
+    })
+    .sort((a, b) => {
+      const tA = Date.parse(a.created_at);
+      const tB = Date.parse(b.created_at);
+      if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+        return tB - tA;
+      }
+      return b.id - a.id;
+    });
+
+  if (matching.length === 0) return null;
+
+  const anchorCard = matching.find((card) => {
+    const normalized = normalizeCardTelemetry(card) as SignalCardWithRawState;
+    return (
+      (Array.isArray(normalized.price_snapshot) &&
+        normalized.price_snapshot.length > 0) ||
+      (Array.isArray(normalized.prices_snapshot) &&
+        normalized.prices_snapshot.length > 0)
+    );
+  });
+
+  if (!anchorCard) return null;
+
+  const anchorMs = Date.parse(anchorCard.created_at);
+  const anchorLevels = extractPriceLevels(normalizeCardTelemetry(anchorCard));
+  const anchorSpot = isPositiveFinite(anchorLevels.spotPrice)
+    ? anchorLevels.spotPrice
+    : null;
+
+  for (const card of matching) {
+    const cardMs = Date.parse(card.created_at);
+    if (
+      Number.isFinite(anchorMs) &&
+      Number.isFinite(cardMs) &&
+      anchorMs - cardMs > NEWER_RUN_THRESHOLD_MS
+    ) {
+      break;
+    }
+    if (anchorSpot != null) {
+      const cardLevels = extractPriceLevels(normalizeCardTelemetry(card));
+      if (
+        isPositiveFinite(cardLevels.spotPrice) &&
+        !isCompatibleSpot(anchorSpot, cardLevels.spotPrice)
+      ) {
+        continue;
+      }
+    }
+    const pct = extractCardSnapshotChange1dPct(card, target);
+    if (pct != null) return pct;
+  }
+
+  return null;
 }
 
 export interface PulseTradeSizerPrefs {
@@ -2026,6 +2219,121 @@ export function InstantThesisPulseModal({
     );
   }, [open, normalizedTicker, catalystState]);
 
+  const tickerMarket = normalizedTicker
+    ? marketForTicker(normalizedTicker)
+    : "";
+
+  const [quoteState, setQuoteState] = React.useState<{
+    market: string;
+    quotesByTicker: Map<string, number | null>;
+  } | null>(() => {
+    if (!tickerMarket) return null;
+    const cached = getFreshInstantPulseQuoteEntry(tickerMarket);
+    return cached
+      ? {
+          market: tickerMarket,
+          quotesByTicker: cached.quotesByTicker,
+        }
+      : null;
+  });
+
+  // Lazily fetch cached per-market quotes (2-min TTL) so the pre-trade strip can
+  // surface live 1D % / Gap >=3.0% alerts; silently degrades on network/mock absence.
+  React.useEffect(() => {
+    if (!open || !tickerMarket) return;
+    const targetMarket = tickerMarket;
+    const cached = getFreshInstantPulseQuoteEntry(targetMarket);
+    if (cached !== undefined) {
+      let cancelled = false;
+      void Promise.resolve(cached).then((entry) => {
+        if (cancelled) return;
+        setQuoteState((prev) =>
+          prev &&
+          prev.market === targetMarket &&
+          prev.quotesByTicker === entry.quotesByTicker
+            ? prev
+            : {
+                market: targetMarket,
+                quotesByTicker: entry.quotesByTicker,
+              },
+        );
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let fetcher: typeof api.fetchMarketQuotes | undefined;
+    try {
+      if (
+        "fetchMarketQuotes" in api &&
+        typeof api.fetchMarketQuotes === "function"
+      ) {
+        fetcher = api.fetchMarketQuotes;
+      }
+    } catch {
+      return;
+    }
+    if (!fetcher) return;
+
+    let cancelled = false;
+    let request: Promise<api.MarketQuotesResponse> | undefined;
+    try {
+      request = fetcher(targetMarket);
+    } catch {
+      return;
+    }
+    if (!request || typeof request.then !== "function") return;
+
+    void Promise.resolve(request)
+      .then((res) => {
+        if (cancelled || !res || !Array.isArray(res.rows)) return;
+        const quotesByTicker = new Map<string, number | null>();
+        for (const row of res.rows) {
+          if (!row || typeof row.ticker !== "string") continue;
+          const sym = row.ticker.trim().toUpperCase();
+          if (!sym) continue;
+          const pct =
+            typeof row.change_1d_pct === "number" &&
+            Number.isFinite(row.change_1d_pct)
+              ? row.change_1d_pct
+              : null;
+          quotesByTicker.set(sym, pct);
+        }
+        instantPulseQuoteCache.set(targetMarket, {
+          quotesByTicker,
+          fetchedAt: Date.now(),
+        });
+        setQuoteState({
+          market: targetMarket,
+          quotesByTicker,
+        });
+      })
+      .catch(() => {
+        /* fail silently — fall back to card snapshot or omit pulse move pill cleanly */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tickerMarket]);
+
+  const pulseMove1dPill = React.useMemo(() => {
+    if (!open || !normalizedTicker) return null;
+    const liveQuotes =
+      quoteState && quoteState.market === tickerMarket
+        ? quoteState.quotesByTicker
+        : null;
+    if (liveQuotes && liveQuotes.has(normalizedTicker)) {
+      return buildInstantPulseMove1dPill(liveQuotes.get(normalizedTicker));
+    }
+    const fallbackChange1dPct = extractFallbackPulseChange1dPct(
+      telemetryPool,
+      normalizedTicker,
+    );
+    return buildInstantPulseMove1dPill(fallbackChange1dPct);
+  }, [open, normalizedTicker, tickerMarket, quoteState, telemetryPool]);
+
   if (!open || !isClient || !brief) return null;
 
   const isCopied = copiedTicker === normalizedTicker;
@@ -2694,8 +3002,8 @@ export function InstantThesisPulseModal({
             </div>
           </section>
 
-          {/* Key Price Levels Strip + Pre-Trade Event-Risk & Min-Ticket Affordability Pills */}
-          {priceLevels || pulseCatalystPill || minTicketPill ? (
+          {/* Key Price Levels Strip + Pre-Trade Event-Risk, 1D Move/Gap & Min-Ticket Affordability Pills */}
+          {priceLevels || pulseMove1dPill || pulseCatalystPill || minTicketPill ? (
             <div className="min-w-0 space-y-2">
               {priceLevels ? (
                 <section
@@ -2784,7 +3092,7 @@ export function InstantThesisPulseModal({
                 </section>
               ) : null}
 
-              {pulseCatalystPill || minTicketPill ? (
+              {pulseMove1dPill || pulseCatalystPill || minTicketPill ? (
                 <div
                   data-testid="instant-brief-pretrade-pills"
                   className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
@@ -2822,6 +3130,36 @@ export function InstantThesisPulseModal({
                         aria-hidden="true"
                       />
                       <span className="truncate">{pulseCatalystPill.label}</span>
+                    </span>
+                  ) : null}
+
+                  {pulseMove1dPill ? (
+                    <span
+                      data-testid="pulse-move-1d-pill"
+                      data-move-tone={pulseMove1dPill.tone}
+                      data-gap={pulseMove1dPill.isGap ? "true" : "false"}
+                      title={pulseMove1dPill.title}
+                      className={cn(
+                        "inline-flex min-w-0 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums",
+                        pulseMove1dPill.tone === "gap"
+                          ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                          : pulseMove1dPill.tone === "up"
+                            ? "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-green-fg)]"
+                            : pulseMove1dPill.tone === "down"
+                              ? "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-red-fg)]"
+                              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                      )}
+                      style={
+                        pulseMove1dPill.tone === "up"
+                          ? { color: "var(--al-green-fg)" }
+                          : pulseMove1dPill.tone === "down"
+                            ? { color: "var(--al-red-fg)" }
+                            : pulseMove1dPill.tone === "flat"
+                              ? { color: "var(--al-on-surface-muted)" }
+                              : undefined
+                      }
+                    >
+                      {pulseMove1dPill.label}
                     </span>
                   ) : null}
 

@@ -900,3 +900,190 @@ describe("PerformancePage Printable Track Record Audit", () => {
     }
   });
 });
+
+// ── 6. Opaque ActiveFilterBanner & Best-vs-Worst Compare Link ───────────────
+
+describe("PerformancePage Opaque ActiveFilterBanner & Best-vs-Worst Compare Link", () => {
+  it("renders performance-best-vs-worst-link with exact top-vs-bottom href and print:hidden when >= 2 evaluated tickers exist", async () => {
+    const api = await import("@/lib/api");
+    const usCalls: PerformanceCall[] = [
+      // NVDA: 3 scored (2/3 = 66.7%, avg +2.50%) — most calls, mid rank
+      makeCall({ id: 101, ticker: "NVDA", change_pct: 6.0, excess_return_pct: 4.0, correct: true, market: "us" }),
+      makeCall({ id: 102, ticker: "NVDA", change_pct: 3.0, excess_return_pct: 1.5, correct: true, market: "us" }),
+      makeCall({ id: 103, ticker: "NVDA", change_pct: -1.5, excess_return_pct: -2.0, correct: false, market: "us" }),
+      // LLY: 2 scored (2/2 = 100.0%, avg +4.50%) — top performer
+      makeCall({ id: 104, ticker: "LLY", change_pct: 5.0, excess_return_pct: 3.1, correct: true, market: "us" }),
+      makeCall({ id: 105, ticker: "LLY", change_pct: 4.0, excess_return_pct: 2.4, correct: true, market: "us" }),
+      // MSFT: 2 scored (0/2 = 0.0%, avg -2.00%) — bottom performer
+      makeCall({ id: 106, ticker: "MSFT", change_pct: -1.5, excess_return_pct: -2.2, correct: false, market: "us" }),
+      makeCall({ id: 107, ticker: "MSFT", change_pct: -2.5, excess_return_pct: -3.1, correct: false, market: "us" }),
+    ];
+    const hkCalls: PerformanceCall[] = [
+      makeCall({ id: 201, ticker: "0700.HK", change_pct: 5.2, excess_return_pct: 3.0, correct: true, market: "hk" }),
+      makeCall({ id: 202, ticker: "9988.HK", change_pct: 1.4, excess_return_pct: 0.2, correct: true, market: "hk" }),
+      makeCall({ id: 203, ticker: "1299.HK", change_pct: -2.1, excess_return_pct: -3.4, correct: false, market: "hk" }),
+    ];
+
+    vi.mocked(api.fetchPerformance).mockImplementation(async (params) =>
+      makePerformanceReport({
+        calls: params?.market === "hk" ? hkCalls : usCalls,
+      }),
+    );
+
+    const { default: PerformancePage } = await import("@/app/performance/page");
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <PerformancePage />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const attrSection = await screen.findByTestId("ticker-attribution-section");
+    const compareLink = within(attrSection).getByTestId(
+      "performance-best-vs-worst-link",
+    );
+    expect(compareLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=LLY&compare=MSFT",
+    );
+    expect(compareLink).toHaveTextContent("Compare LLY vs MSFT");
+    expect(compareLink).toHaveClass(
+      "al-chip-btn",
+      "al-print-hide",
+      "print:hidden",
+      "min-w-0",
+      "max-w-full",
+      "shrink-0",
+      "whitespace-nowrap",
+    );
+
+    unmount();
+
+    // Verify HKEX best-vs-worst compare link formatting & encoding
+    window.localStorage.setItem("marketpulse-market", "hk");
+    const hkQc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={hkQc}>
+        <MarketProvider>
+          <PerformancePage />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const hkLink = await screen.findByTestId("performance-best-vs-worst-link");
+    expect(hkLink).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0700.HK&compare=1299.HK",
+    );
+    expect(hkLink).toHaveTextContent("Compare 0700.HK vs 1299.HK");
+    expect(hkLink).toHaveClass("al-print-hide", "print:hidden");
+  });
+
+  it("omits performance-best-vs-worst-link cleanly when fewer than 2 distinct tickers have evaluated outcomes", async () => {
+    const api = await import("@/lib/api");
+    const { default: PerformancePage } = await import("@/app/performance/page");
+
+    // 1) Single ticker with multiple scored calls + a second pending-only ticker
+    vi.mocked(api.fetchPerformance).mockResolvedValueOnce(
+      makePerformanceReport({
+        calls: [
+          makeCall({ id: 301, ticker: "NVDA", change_pct: 4.5, correct: true }),
+          makeCall({ id: 302, ticker: "NVDA", change_pct: 2.1, correct: true }),
+          makeCall({
+            id: 303,
+            ticker: "TSLA",
+            change_pct: null,
+            excess_return_pct: null,
+            correct: null,
+          }),
+        ],
+      }),
+    );
+
+    const qc1 = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { unmount } = render(
+      <QueryClientProvider client={qc1}>
+        <MarketProvider>
+          <PerformancePage />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByTestId("ticker-attribution-row-NVDA");
+    expect(screen.getByTestId("ticker-attribution-row-TSLA")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("performance-best-vs-worst-link"),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    // 2) Zero calls
+    vi.mocked(api.fetchPerformance).mockResolvedValueOnce(
+      makePerformanceReport({ calls: [] }),
+    );
+    const qc2 = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={qc2}>
+        <MarketProvider>
+          <PerformancePage />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByTestId("ticker-attribution-section");
+    expect(
+      screen.queryByTestId("performance-best-vs-worst-link"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("uses opaque editorial card styling with zero al-glass on active-filters-banner and exports strictly default ONLY from performance/page.tsx", async () => {
+    const pageModule = await import("@/app/performance/page");
+    expect(Object.keys(pageModule)).toEqual(["default"]);
+    expect(typeof pageModule.default).toBe("function");
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+
+    const PerformancePage = pageModule.default;
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <PerformancePage />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const filterRegion = await screen.findByRole("region", {
+      name: "Performance filters",
+    });
+    fireEvent.click(
+      within(filterRegion).getByRole("button", { name: "Short · 5d" }),
+    );
+
+    const banner = await screen.findByTestId("active-filters-banner");
+    expect(banner).not.toHaveClass("al-glass");
+    expect(banner).toHaveClass(
+      "rounded-xl",
+      "border",
+      "border-[var(--al-outline)]",
+      "bg-[var(--al-surface-card)]",
+      "shadow-2xs",
+      "al-print-hide",
+      "print:hidden",
+    );
+  });
+});
