@@ -3158,3 +3158,68 @@ class TestSingleFlightCoalescing:
         warm = await get_market_catalysts(tickers="NVDA,BOOM")
         assert state["counts"] == {"NVDA": 1, "BOOM": 2}
         assert warm["items"] == recovered["items"]
+
+
+class TestMarketConfigInstruments:
+    """Regression coverage for live market sector instruments and benchmarks."""
+
+    def test_no_dead_hstech_symbol_in_markets_and_catalog(self, client):
+        markets_resp = client.get("/api/v1/markets")
+        assert markets_resp.status_code == 200
+        markets_body = markets_resp.json()
+
+        for market in markets_body:
+            for benchmark in market["benchmarks"]:
+                assert benchmark["ticker"].upper() != "^HSTECH"
+
+        hk_market = next(m for m in markets_body if m["id"] == "hk")
+        assert {"ticker": "3033.HK", "name": "Hang Seng TECH ETF"} in hk_market["benchmarks"]
+
+        catalog_resp = client.get("/api/v1/markets/sector-catalog?market=hk")
+        assert catalog_resp.status_code == 200
+        hk_sectors = catalog_resp.json()["sectors"]
+        assert all(s["instrument"].upper() != "^HSTECH" for s in hk_sectors)
+
+        hk_tech = next(s for s in hk_sectors if s["id"] == "hk_tech")
+        assert hk_tech["instrument"] == "3033.HK"
+        assert hk_tech["instrument_name"] == "CSOP Hang Seng TECH ETF"
+
+    def test_hk_sectors_endpoint_fetches_3033_hk_instead_of_dead_hstech(
+        self, client, monkeypatch
+    ):
+        fetched_instruments: list[str] = []
+
+        def _fake_stock_snapshot(ticker: str) -> dict:
+            fetched_instruments.append(ticker)
+            return {
+                "ticker": ticker,
+                "price": 5.42,
+                "change_1w_pct": 2.15,
+                "change_1m_pct": 6.8,
+            }
+
+        def _fake_sector_prices(constituents: list[str]) -> list[dict]:
+            return [
+                {
+                    "ticker": sym,
+                    "price": 100.0,
+                    "change_1w_pct": 1.25,
+                    "market_cap": 100_000_000_000,
+                }
+                for sym in constituents
+            ]
+
+        monkeypatch.setattr(markets_routes, "get_stock_snapshot", _fake_stock_snapshot)
+        monkeypatch.setattr(markets_routes, "get_sector_prices", _fake_sector_prices)
+
+        resp = client.get("/api/v1/markets/sectors?market=hk")
+        assert resp.status_code == 200
+        body = resp.json()
+
+        assert "^HSTECH" not in [t.upper() for t in fetched_instruments]
+        assert "3033.HK" in fetched_instruments
+
+        hk_tech = next(s for s in body["sectors"] if s["id"] == "hk_tech")
+        assert hk_tech["instrument"]["ticker"] == "3033.HK"
+        assert hk_tech["instrument"]["name"] == "CSOP Hang Seng TECH ETF"
+        assert hk_tech["instrument"]["price"] == 5.42

@@ -3280,6 +3280,88 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
       errorSpy.mockRestore();
     }
   });
+
+  it("keeps desktop table overflow-free for Open rows (no min-w-[740px]/min-w-[210px] minimums, wrapping LivePnlBadge & quick-lifecycle buttons)", async () => {
+    addTradeJournalEntry({
+      id: "open-layout-hk",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 500,
+      stopPrice: 495,
+      targetPrice: 514,
+      plannedRr: 2.8,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 50000,
+      riskAmount: 500,
+      riskPct: 0.5,
+      note: "HKEX breakout entry near tight stop",
+      status: "open",
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValueOnce({
+      market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+      scanned_at: 1766200000,
+      count: 1,
+      rows: [
+        {
+          ticker: "0700.HK",
+          sectors: ["hk_tech"],
+          price: 500, // 0.0% P&L and within 2% of 495 stop -> Near stop
+          change_1d_pct: 0,
+          change_1w_pct: 0,
+          volume: 10000000,
+          error: null,
+        },
+      ],
+    });
+
+    render(<TradeJournalPanel />);
+
+    const livePnlBadge = await screen.findByTestId("journal-live-pnl-0700.HK");
+    expect(livePnlBadge.textContent).toBe(
+      "Live HK$0.00 (0.0%) · 0.0R · Near stop",
+    );
+    expect(livePnlBadge.className).toContain("flex-wrap");
+    expect(livePnlBadge.className).toContain("whitespace-normal");
+    expect(livePnlBadge.className).toContain("max-w-full");
+
+    const desktopWrapper = screen.getByTestId("journal-desktop-table");
+    expect(desktopWrapper.className).toContain("overflow-x-auto");
+    const table = within(desktopWrapper).getByRole("table");
+    expect(table.className).toContain("min-w-0");
+    expect(table.className).not.toContain("min-w-[740px]");
+
+    // Tight desktop padding on headers & cells
+    const headers = within(table).getAllByRole("columnheader");
+    expect(headers[0]?.className).toContain("px-3");
+    expect(headers[1]?.className).toContain("px-2.5");
+    expect(headers[5]?.className).toContain("px-2");
+
+    // Lesson input tightened to min-w-[140px] max-w-[210px] (no min-w-[210px]/max-w-[300px])
+    const lessonInput = screen.getByTestId(
+      "journal-lesson-input-open-layout-hk",
+    );
+    const lessonWrap = lessonInput.parentElement;
+    expect(lessonWrap?.className).toContain("min-w-[140px]");
+    expect(lessonWrap?.className).toContain("max-w-[210px]");
+    expect(lessonWrap?.className).not.toContain("min-w-[210px]");
+    expect(lessonWrap?.className).not.toContain("max-w-[300px]");
+
+    // Open quick-lifecycle controls wrap tightly with gap-1
+    const hitBtn = screen.getByTestId("journal-quick-hit-open-layout-hk");
+    const stopBtn = screen.getByTestId("journal-quick-stop-open-layout-hk");
+    expect(hitBtn).toHaveTextContent("Hit +2.8R");
+    expect(stopBtn).toHaveTextContent("Stopped -1R");
+    expect(hitBtn.parentElement).toBe(stopBtn.parentElement);
+    expect(hitBtn.parentElement?.className).toContain("flex-wrap");
+    expect(hitBtn.parentElement?.className).toContain("gap-1");
+    expect(hitBtn.parentElement?.className).toContain("min-w-0");
+    expect(hitBtn.parentElement?.className).toContain("max-w-full");
+  });
 });
 
 // ── 4. /profile ProfilePage integration ──────────────────────────────────────

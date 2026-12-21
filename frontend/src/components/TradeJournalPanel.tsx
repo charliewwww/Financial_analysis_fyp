@@ -658,10 +658,10 @@ function LivePnlBadge({
     <span
       data-testid={testId}
       title={`Live quote ${fmtPrice(livePrice, entry.currencyPrefix)} · after-hours quotes may match entry spot`}
-      className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
+      className="inline-flex max-w-full flex-wrap items-center gap-x-1 gap-y-0.5 whitespace-normal rounded-xl border px-2 py-0.5 font-mono text-[10px] font-bold leading-tight tabular-nums"
       style={livePnlPillStyle(livePnl.pnlAmount)}
     >
-      <span className="whitespace-nowrap">
+      <span>
         Live {fmtSignedMoney(livePnl.pnlAmount, entry.currencyPrefix)} (
         {fmtSignedPct(livePnl.pnlPct)})
       </span>
@@ -773,7 +773,7 @@ function JournalArmStopButton({
           ? `Hard stop alert armed at ${formattedStop} (${directionLabel})`
           : `Arm hard stop alert at ${formattedStop} (${directionLabel})`
       }
-      className="al-chip-btn h-7 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+      className="al-chip-btn h-7 max-w-full shrink-0 whitespace-nowrap px-2 py-0 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
       style={
         isArmed
           ? {
@@ -836,7 +836,7 @@ function JournalQuickLifecycleButtons({
     return (
       <div
         className={cn(
-          "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5",
+          "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1",
           variant === "mobile" && "justify-end",
         )}
       >
@@ -846,7 +846,7 @@ function JournalQuickLifecycleButtons({
           onClick={() => onQuickTransition(entry, "open")}
           title={`Mark ${entry.ticker} filled and open`}
           style={{ color: "var(--al-gold)" }}
-          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)]/45 px-2 py-0 text-[10px] font-semibold hover:border-[var(--al-gold)] hover:bg-[var(--al-gold)]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)]/45 px-1.5 py-0 text-[10px] font-semibold hover:border-[var(--al-gold)] hover:bg-[var(--al-gold)]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
         >
           Fill → Open
         </button>
@@ -859,7 +859,7 @@ function JournalQuickLifecycleButtons({
     return (
       <div
         className={cn(
-          "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5",
+          "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1",
           variant === "mobile" && "justify-end",
         )}
       >
@@ -869,7 +869,7 @@ function JournalQuickLifecycleButtons({
           onClick={() => onQuickTransition(entry, "hit_target")}
           title={`Mark ${entry.ticker} as Hit Target`}
           style={{ color: "var(--al-green-fg)" }}
-          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-2 py-0 text-[10px] font-semibold tabular-nums hover:border-[var(--al-bullish)]/45 hover:bg-[var(--al-green-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-1.5 py-0 text-[10px] font-semibold tabular-nums hover:border-[var(--al-bullish)]/45 hover:bg-[var(--al-green-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
         >
           {hitLabel}
         </button>
@@ -879,7 +879,7 @@ function JournalQuickLifecycleButtons({
           onClick={() => onQuickTransition(entry, "stopped")}
           title={`Mark ${entry.ticker} as Stopped (-1R)`}
           style={{ color: "var(--al-red-fg)" }}
-          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-2 py-0 text-[10px] font-semibold tabular-nums hover:border-[var(--al-bearish)]/45 hover:bg-[var(--al-red-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-1.5 py-0 text-[10px] font-semibold tabular-nums hover:border-[var(--al-bearish)]/45 hover:bg-[var(--al-red-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
         >
           Stopped -1R
         </button>
@@ -2184,7 +2184,7 @@ export function TradeJournalPanel() {
             data-testid="journal-desktop-table"
             className="hidden overflow-x-auto rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 md:block"
           >
-            <table className="w-full min-w-[740px] border-collapse text-left text-xs">
+            <table className="w-full min-w-0 border-collapse text-left text-xs">
               <thead>
                 <tr
                   className="border-b text-[11px] uppercase tracking-wider"
@@ -2193,12 +2193,12 @@ export function TradeJournalPanel() {
                     color: "var(--al-on-surface-muted)",
                   }}
                 >
-                  <th className="px-4 py-2.5 font-semibold">Ticker</th>
-                  <th className="px-3 py-2.5 font-semibold">Setup &amp; Lesson</th>
-                  <th className="px-3 py-2.5 font-semibold">Levels</th>
-                  <th className="px-3 py-2.5 font-semibold">Risk / P&amp;L</th>
-                  <th className="px-3 py-2.5 font-semibold">Status</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">
+                  <th className="px-3 py-2.5 font-semibold">Ticker</th>
+                  <th className="px-2.5 py-2.5 font-semibold">Setup &amp; Lesson</th>
+                  <th className="px-2.5 py-2.5 font-semibold">Levels</th>
+                  <th className="px-2.5 py-2.5 font-semibold">Risk / P&amp;L</th>
+                  <th className="px-2.5 py-2.5 font-semibold">Status</th>
+                  <th className="px-2 py-2.5 text-right font-semibold">
                     <span className="sr-only">Remove</span>
                   </th>
                 </tr>
@@ -2223,7 +2223,7 @@ export function TradeJournalPanel() {
                       className="align-middle transition-colors hover:bg-[var(--al-surface-card)]/55"
                     >
                       {/* Ticker */}
-                      <td className="px-4 py-3">
+                      <td className="px-3 py-3">
                         <div className="flex flex-col gap-1">
                           <Link
                             href={`/tickers?ticker=${encodeURIComponent(entry.ticker)}#trade-discipline-planner`}
@@ -2236,7 +2236,7 @@ export function TradeJournalPanel() {
                               aria-hidden="true"
                             />
                           </Link>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1">
                             <Pill
                               variant={stancePillVariant(entry.stance)}
                               className="text-[10px]"
@@ -2254,9 +2254,9 @@ export function TradeJournalPanel() {
                       </td>
 
                       {/* Setup & Lesson */}
-                      <td className="px-3 py-3">
+                      <td className="px-2.5 py-3">
                         <div className="flex min-w-0 flex-col gap-0.5">
-                          <div className="flex items-center gap-1.5 font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
+                          <div className="flex flex-wrap items-center gap-1 font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
                             <Pill
                               variant={entry.direction === "LONG" ? "green" : "red"}
                               className="text-[10px]"
@@ -2274,7 +2274,7 @@ export function TradeJournalPanel() {
                           {entry.note ? (
                             <div
                               title={entry.note}
-                              className="max-w-[260px] truncate text-[11px]"
+                              className="max-w-[210px] truncate text-[11px]"
                               style={{ color: "var(--al-on-surface-muted)" }}
                             >
                               {entry.note}
@@ -2285,13 +2285,13 @@ export function TradeJournalPanel() {
                             initialLesson={entry.lesson ?? ""}
                             testId={`journal-lesson-input-${entry.id}`}
                             ariaLabel={`Post-trade lesson for ${entry.ticker}`}
-                            className="mt-1 w-full min-w-[210px] max-w-[300px]"
+                            className="mt-1 w-full min-w-[140px] max-w-[210px]"
                           />
                         </div>
                       </td>
 
                       {/* Levels */}
-                      <td className="px-3 py-3 font-mono tabular-nums">
+                      <td className="px-2.5 py-3 font-mono tabular-nums">
                         <div className="flex flex-col gap-0.5">
                           <div className="text-[11px] text-[var(--al-on-surface)]">
                             <span style={{ color: "var(--al-on-surface-muted)" }}>
@@ -2310,7 +2310,7 @@ export function TradeJournalPanel() {
                               {fmtPrice(entry.stopPrice, entry.currencyPrefix)}
                             </span>
                           </div>
-                          <div className="flex items-center gap-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-1 text-[11px]">
                             <span style={{ color: "var(--al-on-surface-muted)" }}>
                               T{" "}
                             </span>
@@ -2332,8 +2332,8 @@ export function TradeJournalPanel() {
                       </td>
 
                       {/* Risk / Live Unrealized P&L */}
-                      <td className="px-3 py-3 font-mono font-bold tabular-nums">
-                        <div className="flex flex-col items-start gap-1.5">
+                      <td className="px-2.5 py-3 font-mono font-bold tabular-nums">
+                        <div className="flex min-w-0 max-w-full flex-col items-start gap-1">
                           <span style={{ color: "var(--al-red-fg)" }}>
                             -{fmtCash(entry.riskAmount, entry.currencyPrefix)} ·{" "}
                             {fmtRiskPct(entry.riskPct)}%
@@ -2356,9 +2356,9 @@ export function TradeJournalPanel() {
                       </td>
 
                       {/* Status */}
-                      <td className="px-3 py-3">
-                        <div className="flex min-w-0 max-w-full flex-col items-start gap-1.5">
-                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                      <td className="px-2.5 py-3">
+                        <div className="flex min-w-0 max-w-full flex-col items-start gap-1">
+                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
                             <select
                               data-testid={`journal-status-select-${entry.id}`}
                               aria-label={`Status for ${entry.ticker}`}
@@ -2367,7 +2367,7 @@ export function TradeJournalPanel() {
                                 handleStatusChange(entry.id, event.target.value)
                               }
                               style={statusSelectStyle(entry.status)}
-                              className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
+                              className="h-7 cursor-pointer rounded-full border px-2 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
                             >
                               {STATUS_OPTIONS.map((opt) => (
                                 <option key={opt.value} value={opt.value}>
@@ -2393,7 +2393,7 @@ export function TradeJournalPanel() {
                       </td>
 
                       {/* Remove */}
-                      <td className="px-3 py-3 text-right">
+                      <td className="px-2 py-3 text-right">
                         <button
                           type="button"
                           data-testid={`journal-remove-btn-${entry.id}`}

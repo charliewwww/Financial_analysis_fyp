@@ -674,6 +674,120 @@ describe("CommandPalette instant head-to-head pair compare", () => {
     fireEvent.change(input, { target: { value: "print" } });
     expect(within(dialog).queryByText(/Analyze PRINT/i)).not.toBeInTheDocument();
   });
+
+  it("matches bilingual flagship execution shortcuts (交易日誌/expectancy, 跳空/readiness, 板塊/rotation, 本地模型/ollama) without cluttering empty query or duplicating routes", () => {
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<CommandPalette />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // Empty query remains uncluttered (no Workflows group rendered, zero duplicate link routes)
+    expect(within(dialog).queryByRole("group", { name: "Workflows" })).not.toBeInTheDocument();
+    const idleHrefs = within(dialog)
+      .getAllByRole("option")
+      .map((opt) => opt.getAttribute("href"))
+      .filter((href): href is string => Boolean(href));
+    expect(new Set(idleHrefs).size).toBe(idleHrefs.length);
+
+    // 1. Trade Journal & Expectancy (/profile#trade-journal)
+    for (const term of [
+      "journal",
+      "trade journal",
+      "pnl",
+      "expectancy",
+      "r-multiple",
+      "日誌",
+      "交易日誌",
+      "盈虧",
+      "期望值",
+    ]) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      const hrefs = options
+        .map((opt) => opt.getAttribute("href"))
+        .filter((href): href is string => Boolean(href));
+      expect(options[0]).toHaveAttribute("href", "/profile#trade-journal");
+      expect(options[0]).toHaveAttribute("aria-selected", "true");
+      expect(options.filter((opt) => opt.getAttribute("href") === "/profile#trade-journal")).toHaveLength(1);
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+    }
+
+    // 2. Morning Readiness & Overnight Gaps (/)
+    for (const term of [
+      "readiness",
+      "gaps",
+      "brief",
+      "晨報",
+      "跳空",
+      "開市前",
+      "準備度",
+    ]) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      const hrefs = options
+        .map((opt) => opt.getAttribute("href"))
+        .filter((href): href is string => Boolean(href));
+      expect(options[0]).toHaveTextContent("Morning Readiness & Overnight Gaps · 開市前準備");
+      expect(options[0]).toHaveAttribute("href", "/");
+      expect(options[0]).toHaveAttribute("aria-selected", "true");
+      expect(options.filter((opt) => opt.getAttribute("href") === "/")).toHaveLength(1);
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+    }
+
+    // "commute" surfaces both Commute Brief (/#commute-brief) and Morning Readiness (/) with zero duplicate routes
+    fireEvent.change(input, { target: { value: "commute" } });
+    const commuteHrefs = within(dialog)
+      .getAllByRole("option")
+      .map((opt) => opt.getAttribute("href"))
+      .filter((href): href is string => Boolean(href));
+    expect(commuteHrefs).toContain("/#commute-brief");
+    expect(commuteHrefs).toContain("/");
+    expect(new Set(commuteHrefs).size).toBe(commuteHrefs.length);
+
+    // 3. Sector Rotation (/sectors)
+    for (const term of ["sectors", "rotation", "breadth", "板塊", "輪動", "寬度"]) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      const hrefs = options
+        .map((opt) => opt.getAttribute("href"))
+        .filter((href): href is string => Boolean(href));
+      expect(options[0]).toHaveTextContent("Sector Rotation · 板塊輪動");
+      expect(options[0]).toHaveAttribute("href", "/sectors");
+      expect(options[0]).toHaveAttribute("aria-selected", "true");
+      expect(options.filter((opt) => opt.getAttribute("href") === "/sectors")).toHaveLength(1);
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+    }
+
+    // 4. Local $0.00 Ollama & .env Setup (/settings)
+    for (const term of ["ollama", "local", "env", "zero key", "本地模型", "免費"]) {
+      fireEvent.change(input, { target: { value: term } });
+      const options = within(dialog).getAllByRole("option");
+      const hrefs = options
+        .map((opt) => opt.getAttribute("href"))
+        .filter((href): href is string => Boolean(href));
+      expect(options[0]).toHaveTextContent("Local Ollama & Model Settings · 本地模型");
+      expect(options[0]).toHaveAttribute("href", "/settings");
+      expect(options[0]).toHaveAttribute("aria-selected", "true");
+      expect(options.filter((opt) => opt.getAttribute("href") === "/settings")).toHaveLength(1);
+      expect(new Set(hrefs).size).toBe(hrefs.length);
+    }
+
+    // Short English keywords (gaps, brief, env, local, ollama) never spawn bogus "Analyze <WORD>" options
+    for (const shortTerm of ["gaps", "brief", "env", "local", "ollama"]) {
+      fireEvent.change(input, { target: { value: shortTerm } });
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${shortTerm.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+  });
 });
 
 // ── KeyboardShortcutsModal Solid Opaque Cheat-Sheet ──────────────────────────

@@ -36,6 +36,7 @@ import {
   clearPlannerRegimeCache,
   clearTradePlannerFxCache,
   computeProfitLadder,
+  computeSingleTradeGapStress,
   computeTradePlan,
   evaluatePreTradeFlightCheck,
   getHkexBoardLotSize,
@@ -1917,6 +1918,364 @@ describe("TradeDisciplinePlanner", () => {
       armedSpot: 520,
     });
     hkView.unmount();
+  });
+
+  it("computes overnight gap-through-stop stress via computeSingleTradeGapStress for LONG (US & HKEX), SHORT, elevated (>2.5%) threshold, and null on invalid inputs", () => {
+    // 1. LONG US (NVDA): entry $200, stop $190, 25 shares, $25,000 account
+    //    plannedLoss = $250 (1.0%), gap3 = $184.30 -> loss3 = $392.50 (1.57%), gap5 = $180.50 -> loss5 = $487.50 (1.95%)
+    const usLong = computeSingleTradeGapStress({
+      entryPrice: 200,
+      stopPrice: 190,
+      shares: 25,
+      direction: "LONG",
+      accountSize: 25_000,
+    });
+    expect(usLong).not.toBeNull();
+    expect(usLong).toMatchObject({
+      gap3Price: 184.3,
+      loss3: 392.5,
+      slippage3: 142.5,
+      gap5Price: 180.5,
+      loss5: 487.5,
+      slippage5: 237.5,
+      plannedLoss: 250,
+      elevated: false,
+    });
+    expect(usLong!.pct3).toBeCloseTo(1.57, 6);
+    expect(usLong!.pct5).toBeCloseTo(1.95, 6);
+
+    // 2. LONG HKEX (0700.HK board-lot sized): entry HK$520, stop HK$495, 100 sh (1 lot), HK$250,000 account
+    //    plannedLoss = HK$2,500, gap3 = HK$480.15 -> loss3 = HK$3,985 (1.594%), gap5 = HK$470.25 -> loss5 = HK$4,975 (1.99%)
+    const hkLong = computeSingleTradeGapStress({
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+    });
+    expect(hkLong).not.toBeNull();
+    expect(hkLong).toMatchObject({
+      gap3Price: 480.15,
+      loss3: 3985,
+      slippage3: 1485,
+      gap5Price: 470.25,
+      loss5: 4975,
+      slippage5: 2475,
+      plannedLoss: 2500,
+      elevated: false,
+    });
+    expect(hkLong!.pct3).toBeCloseTo(1.594, 6);
+    expect(hkLong!.pct5).toBeCloseTo(1.99, 6);
+
+    // 3. SHORT setups: normal (<= 2.5%) vs elevated (> 2.5%)
+    const shortCalm = computeSingleTradeGapStress({
+      entryPrice: 100,
+      stopPrice: 110,
+      shares: 20,
+      direction: "SHORT",
+      accountSize: 20_000,
+    });
+    expect(shortCalm).not.toBeNull();
+    expect(shortCalm).toMatchObject({
+      gap3Price: 113.3,
+      loss3: 266,
+      slippage3: 66,
+      gap5Price: 115.5,
+      loss5: 310,
+      slippage5: 110,
+      plannedLoss: 200,
+      elevated: false,
+    });
+    expect(shortCalm!.pct3).toBeCloseTo(1.33, 6);
+    expect(shortCalm!.pct5).toBeCloseTo(1.55, 6);
+
+    const shortElevated = computeSingleTradeGapStress({
+      entryPrice: 100,
+      stopPrice: 110,
+      shares: 40,
+      direction: "SHORT",
+      accountSize: 20_000,
+    });
+    expect(shortElevated).not.toBeNull();
+    expect(shortElevated).toMatchObject({
+      gap3Price: 113.3,
+      loss3: 532,
+      slippage3: 132,
+      gap5Price: 115.5,
+      loss5: 620,
+      slippage5: 220,
+      plannedLoss: 400,
+      elevated: true,
+    });
+    expect(shortElevated!.pct3).toBeCloseTo(2.66, 6);
+    expect(shortElevated!.pct5).toBeCloseTo(3.1, 6);
+
+    // 4. Exact elevated threshold boundary: pct5 === 2.5 -> false, pct5 > 2.5 -> true
+    //    entry 100, stop 90, 10 sh -> gap5 = 85.5, loss5 = 145; 145 / 5800 * 100 = 2.5 exactly
+    const atBoundary = computeSingleTradeGapStress({
+      entryPrice: 100,
+      stopPrice: 90,
+      shares: 10,
+      direction: "LONG",
+      accountSize: 5_800,
+    });
+    expect(atBoundary).not.toBeNull();
+    expect(atBoundary!.pct5).toBeCloseTo(2.5, 6);
+    expect(atBoundary!.elevated).toBe(false);
+
+    const aboveBoundary = computeSingleTradeGapStress({
+      entryPrice: 100,
+      stopPrice: 90,
+      shares: 10,
+      direction: "LONG",
+      accountSize: 5_799,
+    });
+    expect(aboveBoundary).not.toBeNull();
+    expect(aboveBoundary!.pct5).toBeGreaterThan(2.5);
+    expect(aboveBoundary!.elevated).toBe(true);
+
+    // 5. Invalid, zero, negative, non-finite, or directionally incoherent inputs return null
+    expect(
+      computeSingleTradeGapStress({
+        entryPrice: 200,
+        stopPrice: 190,
+        shares: 0,
+        direction: "LONG",
+        accountSize: 25_000,
+      }),
+    ).toBeNull();
+    expect(
+      computeSingleTradeGapStress({
+        entryPrice: 200,
+        stopPrice: 190,
+        shares: -5,
+        direction: "LONG",
+        accountSize: 25_000,
+      }),
+    ).toBeNull();
+    expect(
+      computeSingleTradeGapStress({
+        entryPrice: 0,
+        stopPrice: 190,
+        shares: 25,
+        direction: "LONG",
+        accountSize: 25_000,
+      }),
+    ).toBeNull();
+    expect(
+      computeSingleTradeGapStress({
+        entryPrice: 200,
+        stopPrice: 0,
+        shares: 25,
+        direction: "LONG",
+        accountSize: 25_000,
+      }),
+    ).toBeNull();
+    expect(
+      computeSingleTradeGapStress({
+        entryPrice: 200,
+        stopPrice: 200,
+        shares: 25,
+        direction: "LONG",
+        accountSize: 25_000,
+      }),
+    ).toBeNull();
+    expect(
+      computeSingleTradeGapStress({
+        entryPrice: 200,
+        stopPrice: 200,
+        shares: 25,
+        direction: "SHORT",
+        accountSize: 25_000,
+      }),
+    ).toBeNull();
+    expect(
+      computeSingleTradeGapStress({
+        entryPrice: 200,
+        stopPrice: 190,
+        shares: 25,
+        direction: "LONG",
+        accountSize: 0,
+      }),
+    ).toBeNull();
+    expect(
+      computeSingleTradeGapStress({
+        entryPrice: 200,
+        stopPrice: 210,
+        shares: 25,
+        direction: "LONG",
+        accountSize: 25_000,
+      }),
+    ).toBeNull();
+    expect(
+      computeSingleTradeGapStress({
+        entryPrice: 200,
+        stopPrice: 190,
+        shares: 25,
+        direction: "SHORT",
+        accountSize: 25_000,
+      }),
+    ).toBeNull();
+    expect(
+      computeSingleTradeGapStress({
+        entryPrice: Number.NaN,
+        stopPrice: 190,
+        shares: 25,
+        direction: "LONG",
+        accountSize: 25_000,
+      }),
+    ).toBeNull();
+  });
+
+  it("renders planner-gap-stress-strip below 1R/2R/3R ladder, recalculates dynamically across Risk % (0.5% <-> 2.0%) and Account Size, supports HKEX HK$, and exports inside Copy Ticket Markdown", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    // 1. Default US LONG (NVDA): $25k, 1.0% risk -> 25 sh, entry $200, stop $190
+    const usView = renderPlanner();
+    const ladder = screen.getByTestId("planner-r-ladder");
+    const strip = screen.getByTestId("planner-gap-stress-strip");
+    const gap3 = within(strip).getByTestId("planner-gap-stress-3pct");
+    const gap5 = within(strip).getByTestId("planner-gap-stress-5pct");
+
+    // Strip sits directly below the Scale-Out Profit Ladder in document order
+    expect(
+      Boolean(
+        ladder.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(strip).toHaveTextContent("Overnight Gap Stress (through stop)");
+    expect(strip).toHaveAttribute("data-elevated", "false");
+    expect(gap3).toHaveTextContent("-3% Gap: -$392.50 (-1.6%)");
+    expect(gap3).toHaveStyle({ color: "var(--al-on-surface)" });
+    expect(gap5).toHaveTextContent("-5% Gap: -$487.50 (-1.9%)");
+    expect(gap5).toHaveAttribute("data-elevated", "false");
+    expect(gap5).toHaveStyle({ color: "var(--al-on-surface)" });
+
+    // 2. Switch Risk % to 0.5% (12 shares on $25k): drops loss to -$188.40 (-0.8%) / -$234 (-0.9%), stays calm neutral
+    const riskGroup = screen.getByRole("group", { name: /max risk per trade/i });
+    fireEvent.click(within(riskGroup).getByRole("button", { name: /0\.5%/i }));
+    expect(gap3).toHaveTextContent("-3% Gap: -$188.40 (-0.8%)");
+    expect(gap5).toHaveTextContent("-5% Gap: -$234 (-0.9%)");
+    expect(gap5).toHaveAttribute("data-elevated", "false");
+    expect(gap5).toHaveStyle({ color: "var(--al-on-surface)" });
+
+    // 3. Switch Risk % to 2.0% (50 shares on $25k): jumps to -$785 (-3.1%) / -$975 (-3.9%) -> elevated amber accent ONLY on -5%
+    fireEvent.click(within(riskGroup).getByRole("button", { name: /2\.0%/i }));
+    expect(strip).toHaveAttribute("data-elevated", "true");
+    expect(gap3).toHaveTextContent("-3% Gap: -$785 (-3.1%)");
+    expect(gap3).toHaveStyle({ color: "var(--al-on-surface)" });
+    expect(gap5).toHaveTextContent("-5% Gap: -$975 (-3.9%)");
+    expect(gap5).toHaveAttribute("data-elevated", "true");
+    expect(gap5).toHaveStyle({ color: "var(--al-amber-fg)" });
+
+    // 4. Change Account Size ($25k -> $100k at 2.0% risk -> 200 shares): scales currency amounts 4x cleanly
+    const presetGroup = screen.getByRole("group", {
+      name: /account size presets/i,
+    });
+    fireEvent.click(within(presetGroup).getByRole("button", { name: "$100k" }));
+    expect(gap3).toHaveTextContent("-3% Gap: -$3,140 (-3.1%)");
+    expect(gap5).toHaveTextContent("-5% Gap: -$3,900 (-3.9%)");
+    expect(gap5).toHaveAttribute("data-elevated", "true");
+
+    // Copy Ticket Markdown includes the updated Overnight Gap Stress line
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("planner-copy-ticket-btn"));
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0][0] as string).toContain(
+      "| Overnight Gap Stress | -3% Gap: -$3,140 (-3.1%) · -5% Gap: -$3,900 (-3.9%) |",
+    );
+    usView.unmount();
+
+    // 5. HKEX ticker (0700.HK): HK$250k, 1.0% risk -> 100 sh (1 lot), entry HK$520, stop HK$495
+    window.localStorage.clear();
+    const hkView = renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+      rsi14: 56,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 90,
+    });
+
+    const hkStrip = screen.getByTestId("planner-gap-stress-strip");
+    expect(
+      within(hkStrip).getByTestId("planner-gap-stress-3pct"),
+    ).toHaveTextContent("-3% Gap: -HK$3,985 (-1.6%)");
+    expect(
+      within(hkStrip).getByTestId("planner-gap-stress-5pct"),
+    ).toHaveTextContent("-5% Gap: -HK$4,975 (-2.0%)");
+    expect(
+      within(hkStrip).getByTestId("planner-gap-stress-5pct"),
+    ).toHaveAttribute("data-elevated", "false");
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("planner-copy-ticket-btn"));
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(writeText.mock.calls[1][0] as string).toContain(
+      "| Overnight Gap Stress | -3% Gap: -HK$3,985 (-1.6%) · -5% Gap: -HK$4,975 (-2.0%) |",
+    );
+
+    // Dropping to HK$100k (0 lots) hides gap-stress strip and omits row in Copy Ticket
+    const hkPresets = screen.getByRole("group", {
+      name: /account size presets/i,
+    });
+    fireEvent.click(within(hkPresets).getByRole("button", { name: "HK$100k" }));
+    expect(
+      screen.queryByTestId("planner-gap-stress-strip"),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("planner-copy-ticket-btn"));
+    });
+    expect(writeText).toHaveBeenCalledTimes(3);
+    expect(writeText.mock.calls[2][0] as string).not.toContain(
+      "Overnight Gap Stress",
+    );
+    hkView.unmount();
+
+    // 6. Pure helper check: buildSingleTradeTicketMarkdown derives Overnight Gap Stress automatically when gapStress is omitted
+    const samplePlan = computeTradePlan({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      spot: 200,
+      sma20: 195,
+      sma50: 192,
+      support: 190,
+      resistance: 220,
+      rsi14: 54,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 88,
+      accountSize: 25_000,
+      riskPct: 1,
+      entryAnchor: "spot",
+    });
+    const sampleFlight = evaluatePreTradeFlightCheck({
+      hasValidStop: true,
+      stopDistancePct: samplePlan.stopPct,
+      rr: samplePlan.rrBase,
+      daysToEarnings: 40,
+      regime: "risk_on",
+      vixLevel: 16.5,
+    });
+    const autoTicketMd = buildSingleTradeTicketMarkdown({
+      ticker: "NVDA",
+      consensusSignal: "BULLISH",
+      plan: samplePlan,
+      flightCheck: sampleFlight,
+    });
+    expect(autoTicketMd).toContain(
+      "| Overnight Gap Stress | -3% Gap: -$392.50 (-1.6%) · -5% Gap: -$487.50 (-1.9%) |",
+    );
   });
 });
 

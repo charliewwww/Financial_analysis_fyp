@@ -106,6 +106,27 @@ export interface ProfitLadderInput {
   direction: "LONG" | "SHORT";
 }
 
+export interface SingleTradeGapStressInput {
+  entryPrice: number;
+  stopPrice: number;
+  shares: number;
+  direction: "LONG" | "SHORT";
+  accountSize: number;
+}
+
+export interface SingleTradeGapStressResult {
+  gap3Price: number;
+  loss3: number;
+  pct3: number;
+  slippage3: number;
+  gap5Price: number;
+  loss5: number;
+  pct5: number;
+  slippage5: number;
+  plannedLoss: number;
+  elevated: boolean;
+}
+
 export interface ComputedTradePlan {
   isHk: boolean;
   currencyPrefix: string;
@@ -1188,6 +1209,63 @@ export function computeProfitLadder(
   return rungs;
 }
 
+export function computeSingleTradeGapStress(
+  input: SingleTradeGapStressInput,
+): SingleTradeGapStressResult | null {
+  const { entryPrice, stopPrice, shares, direction, accountSize } = input;
+  if (
+    !isPositiveFinite(entryPrice) ||
+    !isPositiveFinite(stopPrice) ||
+    !isPositiveFinite(shares) ||
+    !isPositiveFinite(accountSize) ||
+    entryPrice === stopPrice
+  ) {
+    return null;
+  }
+
+  if (direction === "LONG" && !(stopPrice < entryPrice)) return null;
+  if (direction === "SHORT" && !(stopPrice > entryPrice)) return null;
+
+  const rawGap3Price =
+    direction === "SHORT" ? stopPrice * 1.03 : stopPrice * 0.97;
+  const rawGap5Price =
+    direction === "SHORT" ? stopPrice * 1.05 : stopPrice * 0.95;
+
+  const rawPlannedLoss = Math.abs(entryPrice - stopPrice) * shares;
+  const rawLoss3 =
+    direction === "SHORT"
+      ? Math.max(0, (rawGap3Price - entryPrice) * shares)
+      : Math.max(0, (entryPrice - rawGap3Price) * shares);
+  const rawLoss5 =
+    direction === "SHORT"
+      ? Math.max(0, (rawGap5Price - entryPrice) * shares)
+      : Math.max(0, (entryPrice - rawGap5Price) * shares);
+
+  const gap3Price = round2(rawGap3Price);
+  const gap5Price = round2(rawGap5Price);
+  const plannedLoss = round2(rawPlannedLoss);
+  const loss3 = round2(rawLoss3);
+  const loss5 = round2(rawLoss5);
+  const pct3 = (loss3 / accountSize) * 100;
+  const pct5 = (loss5 / accountSize) * 100;
+  const slippage3 = round2(Math.max(0, loss3 - plannedLoss));
+  const slippage5 = round2(Math.max(0, loss5 - plannedLoss));
+  const elevated = pct5 > 2.5;
+
+  return {
+    gap3Price,
+    loss3,
+    pct3,
+    slippage3,
+    gap5Price,
+    loss5,
+    pct5,
+    slippage5,
+    plannedLoss,
+    elevated,
+  };
+}
+
 export interface SingleTradeTicketInput {
   ticker: string;
   consensusSignal: TradeConsensusSignal;
@@ -1196,6 +1274,7 @@ export interface SingleTradeTicketInput {
   flightCheck: PreTradeFlightCheckResult;
   fxRate?: number | null;
   profitLadder?: readonly ProfitLadderRung[];
+  gapStress?: SingleTradeGapStressResult | null;
 }
 
 function formatStanceTitle(signal: TradeConsensusSignal): string {
@@ -1261,12 +1340,35 @@ export function buildSingleTradeTicketMarkdown(
     lines.push(`| Scale-Out Ladder | ${ladderSummary} |`);
   }
 
+  const resolvedGapStress =
+    input.gapStress !== undefined
+      ? input.gapStress
+      : !plan.isEntryInvalid && plan.shares > 0
+        ? computeSingleTradeGapStress({
+            entryPrice: plan.entryPrice,
+            stopPrice:
+              side === "SHORT"
+                ? round2(plan.entryPrice + plan.riskPerShare)
+                : plan.stopPrice,
+            shares: plan.shares,
+            direction: side,
+            accountSize: plan.accountSize,
+          })
+        : null;
+
   lines.push(
     `| Position Size | ${sizeText} |`,
     `| Position Notional | ${notionalText} |`,
     `| Max Risk | ${riskText} |`,
-    `| Pre-Trade Flight Check | ${flightSummary} |`,
   );
+
+  if (resolvedGapStress != null) {
+    lines.push(
+      `| Overnight Gap Stress | -3% Gap: -${fmtCash(resolvedGapStress.loss3, p)} (-${resolvedGapStress.pct3.toFixed(1)}%) · -5% Gap: -${fmtCash(resolvedGapStress.loss5, p)} (-${resolvedGapStress.pct5.toFixed(1)}%) |`,
+    );
+  }
+
+  lines.push(`| Pre-Trade Flight Check | ${flightSummary} |`);
 
   const fxRate = input.fxRate ?? null;
   const fxEquivText = formatPlannerFxEquiv(plan, fxRate);
@@ -1817,6 +1919,21 @@ export function TradeDisciplinePlanner({
     });
   }, [plan, effectiveDirection]);
 
+  const gapStress = useMemo<SingleTradeGapStressResult | null>(() => {
+    if (!plan || plan.isEntryInvalid || plan.shares <= 0) return null;
+    const effectiveStop =
+      effectiveDirection === "SHORT"
+        ? round2(plan.entryPrice + plan.riskPerShare)
+        : plan.stopPrice;
+    return computeSingleTradeGapStress({
+      entryPrice: plan.entryPrice,
+      stopPrice: effectiveStop,
+      shares: plan.shares,
+      direction: effectiveDirection,
+      accountSize: plan.accountSize,
+    });
+  }, [plan, effectiveDirection]);
+
   if (!plan || !flightCheck) return null;
 
   const fxEquivCaption = formatPlannerFxEquiv(plan, fxRate);
@@ -1909,6 +2026,7 @@ export function TradeDisciplinePlanner({
       flightCheck,
       fxRate,
       profitLadder: ladderRungs,
+      gapStress,
     });
     const ok = await copyTextToClipboard(text);
     if (!ok) return;
@@ -2856,6 +2974,46 @@ export function TradeDisciplinePlanner({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          ) : null}
+
+          {/* Overnight Gap-Through-Stop Stress Check (-3% / -5%) */}
+          {gapStress != null ? (
+            <div
+              data-testid="planner-gap-stress-strip"
+              data-elevated={gapStress.elevated ? "true" : "false"}
+              aria-label="Overnight gap stress through stop"
+              className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-[var(--al-outline)]/75 bg-[var(--al-surface-card)]/65 px-3 py-2 text-[11px]"
+            >
+              <span
+                className="al-eyebrow min-w-0"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Overnight Gap Stress (through stop)
+              </span>
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 font-mono font-semibold tabular-nums">
+                <span
+                  data-testid="planner-gap-stress-3pct"
+                  title={`Gap fill ~${fmtPrice(gapStress.gap3Price, plan.currencyPrefix)} (+${fmtCash(gapStress.slippage3, plan.currencyPrefix)} slippage beyond stop)`}
+                  className="min-w-0 break-words"
+                  style={{ color: "var(--al-on-surface)" }}
+                >
+                  {`-3% Gap: -${fmtCash(gapStress.loss3, plan.currencyPrefix)} (-${gapStress.pct3.toFixed(1)}%)`}
+                </span>
+                <span
+                  data-testid="planner-gap-stress-5pct"
+                  data-elevated={gapStress.elevated ? "true" : "false"}
+                  title={`Gap fill ~${fmtPrice(gapStress.gap5Price, plan.currencyPrefix)} (+${fmtCash(gapStress.slippage5, plan.currencyPrefix)} slippage beyond stop)`}
+                  className="min-w-0 break-words"
+                  style={{
+                    color: gapStress.elevated
+                      ? "var(--al-amber-fg)"
+                      : "var(--al-on-surface)",
+                  }}
+                >
+                  {`-5% Gap: -${fmtCash(gapStress.loss5, plan.currencyPrefix)} (-${gapStress.pct5.toFixed(1)}%)`}
+                </span>
               </div>
             </div>
           ) : null}
