@@ -19,6 +19,7 @@ import {
   BookOpen,
   Briefcase,
   Calculator,
+  Copy,
   Download,
   Heart,
   Info,
@@ -54,7 +55,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   useOvernight,
 } from "@/components/overnight/OvernightContext";
-import { downloadMarkdownFile } from "@/lib/tear-sheet";
+import { copyTextToClipboard, downloadMarkdownFile } from "@/lib/tear-sheet";
 import { formatCostUsd, summarizeSpend } from "@/lib/token-cost";
 import { useTradeJournal } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
@@ -932,6 +933,113 @@ function escapeMarkdownCell(value: string): string {
   return value.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
 }
 
+const TRADINGVIEW_NYSE_TICKERS = new Set<string>([
+  "LLY",
+  "TSM",
+  "JPM",
+  "BAC",
+  "V",
+  "MA",
+  "UNH",
+  "JNJ",
+  "WMT",
+  "XOM",
+  "CVX",
+  "PG",
+  "KO",
+  "DIS",
+  "ORCL",
+  "CRM",
+  "BA",
+  "GS",
+  "MS",
+  "CAT",
+  "NKE",
+  "GE",
+  "IBM",
+  "BABA",
+  "UBER",
+  "SPOT",
+  "SNOW",
+]);
+
+const TRADINGVIEW_NASDAQ_TICKERS = new Set<string>([
+  "NVDA",
+  "MSFT",
+  "AAPL",
+  "AMZN",
+  "GOOGL",
+  "GOOG",
+  "META",
+  "TSLA",
+  "AMD",
+  "AVGO",
+  "NFLX",
+  "INTC",
+  "QCOM",
+  "MU",
+  "ASML",
+  "ARM",
+  "COST",
+  "CSCO",
+  "ADBE",
+  "INTU",
+  "TXN",
+  "AMAT",
+  "LRCX",
+  "KLAC",
+  "MRVL",
+  "CRWD",
+  "PANW",
+  "PLTR",
+  "SHOP",
+  "COIN",
+  "MSTR",
+]);
+
+/**
+ * Format a MarketPulse ticker into a TradingView-compatible watchlist symbol.
+ * - HKEX (`*.HK`): strips leading zeros from numeric code (`0700.HK` -> `HKEX:700`).
+ * - Known US NYSE / NASDAQ symbols: prefixes with `NYSE:` or `NASDAQ:`.
+ * - Unmapped symbols: falls back cleanly to the normalized bare symbol (`SYM`).
+ */
+export function formatTradingViewSymbol(ticker: string): string {
+  const normalized = ticker.trim().toUpperCase();
+  if (!normalized) return "";
+
+  if (normalized.endsWith(".HK")) {
+    const code = normalized.slice(0, -3).trim();
+    if (!code) return "";
+    const stripped = /^\d+$/.test(code) ? code.replace(/^0+(?=\d)/, "") : code;
+    return `HKEX:${stripped}`;
+  }
+
+  if (TRADINGVIEW_NASDAQ_TICKERS.has(normalized)) {
+    return `NASDAQ:${normalized}`;
+  }
+  if (TRADINGVIEW_NYSE_TICKERS.has(normalized)) {
+    return `NYSE:${normalized}`;
+  }
+
+  return normalized;
+}
+
+/**
+ * Format a list of tickers into a comma-separated TradingView watchlist string,
+ * normalizing and deduplicating while preserving first-seen order.
+ */
+export function formatTradingViewWatchlist(tickers: readonly string[]): string {
+  const formatted: string[] = [];
+  const seen = new Set<string>();
+  for (const ticker of tickers) {
+    const symbol = formatTradingViewSymbol(ticker);
+    if (!symbol || seen.has(symbol)) continue;
+    seen.add(symbol);
+    formatted.push(symbol);
+  }
+  return formatted.join(", ");
+}
+
 export function watchlistPacketFilename(
   market: string,
   date: Date = new Date(),
@@ -1085,23 +1193,31 @@ export function ListBoard() {
   const [selectedCompareTickers, setSelectedCompareTickers] = useState<string[]>([]);
   const [allocatorOpen, setAllocatorOpen] = useState(false);
   const [exportedPacket, setExportedPacket] = useState(false);
+  const [copiedTvCount, setCopiedTvCount] = useState<number | null>(null);
   const [catalystsByTicker, setCatalystsByTicker] = useState<
     Record<string, MarketCatalystItem>
   >(() => readFreshListCatalystsSnapshot());
   const exportTimerRef = useRef<number | null>(null);
+  const copyTvTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
   const rowNodeRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
   const journalEntries = useTradeJournal();
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
       if (exportTimerRef.current != null) {
         window.clearTimeout(exportTimerRef.current);
         exportTimerRef.current = null;
       }
-    },
-    [],
-  );
+      if (copyTvTimerRef.current != null) {
+        window.clearTimeout(copyTvTimerRef.current);
+        copyTvTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const toggleCompareTicker = useCallback((rawTicker: string) => {
     const normalized = rawTicker.trim().toUpperCase();
@@ -1822,6 +1938,33 @@ export function ListBoard() {
     }, 2000);
   }
 
+  const tradingViewWatchlist = useMemo(() => {
+    const text = formatTradingViewWatchlist(visible.map((row) => row.ticker));
+    const symbols = text ? text.split(", ") : [];
+    const preview =
+      symbols.length > 4
+        ? `${symbols.slice(0, 4).join(", ")} +${symbols.length - 4} more`
+        : text;
+    return { text, count: symbols.length, preview };
+  }, [visible]);
+
+  async function handleCopyTradingView() {
+    if (visible.length === 0 || !tradingViewWatchlist.text) return;
+    const count = tradingViewWatchlist.count;
+    const copied = await copyTextToClipboard(tradingViewWatchlist.text);
+    if (!copied || !isMountedRef.current) return;
+    setCopiedTvCount(count);
+    if (copyTvTimerRef.current != null) {
+      window.clearTimeout(copyTvTimerRef.current);
+    }
+    copyTvTimerRef.current = window.setTimeout(() => {
+      if (isMountedRef.current) {
+        setCopiedTvCount(null);
+      }
+      copyTvTimerRef.current = null;
+    }, 2000);
+  }
+
   function handlePrintSheet() {
     if (typeof window !== "undefined" && typeof window.print === "function") {
       window.print();
@@ -2369,6 +2512,40 @@ export function ListBoard() {
                   <>
                     <Download className="size-3 shrink-0" aria-hidden />
                     <span>Export (.md)</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="list-copy-tv-btn"
+                onClick={() => void handleCopyTradingView()}
+                disabled={visible.length === 0 || !tradingViewWatchlist.text}
+                title={
+                  tradingViewWatchlist.count === 0
+                    ? "No visible stocks to copy for TradingView"
+                    : `Copy ${tradingViewWatchlist.count} ${tradingViewWatchlist.count === 1 ? "ticker" : "tickers"} for TradingView (${tradingViewWatchlist.preview})`
+                }
+                className={cn(
+                  "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                  "disabled:cursor-not-allowed disabled:opacity-50",
+                )}
+                style={
+                  copiedTvCount != null
+                    ? {
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                      }
+                    : undefined
+                }
+              >
+                {copiedTvCount != null ? (
+                  <span>{`✓ Copied TV (${copiedTvCount})`}</span>
+                ) : (
+                  <>
+                    <Copy className="size-3 shrink-0" aria-hidden="true" />
+                    <span>TradingView</span>
                   </>
                 )}
               </button>

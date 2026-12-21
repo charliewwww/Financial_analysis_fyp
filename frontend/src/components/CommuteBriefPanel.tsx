@@ -2256,6 +2256,341 @@ export function buildMorningPacketMarkdown(
   return lines.join("\n");
 }
 
+// ── RFC-5545 Calendar (.ics) Export for HKT Commute Routines & Catalysts ─────
+
+const CALENDAR_CATALYST_MAX_DAYS = 30;
+
+const COMMUTE_ROUTINE_ICS_SCHEDULE: Record<
+  keyof CommuteRoutineState,
+  {
+    uidSlug: string;
+    startTime: string;
+    endTime: string;
+  }
+> = {
+  post_us_close: {
+    uidSlug: "post-us-close",
+    startTime: "081500",
+    endTime: "083000",
+  },
+  hkex_lunch: {
+    uidSlug: "hkex-lunch",
+    startTime: "121500",
+    endTime: "123000",
+  },
+  pre_us_open: {
+    uidSlug: "pre-us-open",
+    startTime: "210000",
+    endTime: "211500",
+  },
+};
+
+export interface CommuteCalendarIcsInput {
+  routine: CommuteRoutineState;
+  catalystsByTicker?: CatalystLookupInput;
+  scopedTickers?: readonly string[];
+  now?: Date;
+}
+
+interface CalendarCatalystEvent {
+  ticker: string;
+  kind: "earnings" | "dividend";
+  eventLabel: "Earnings" | "Ex-Dividend" | "Dividend";
+  dateIso: string;
+  nextDateIso: string;
+  daysUntil: number;
+  isEstimate: boolean;
+  epsEstimateAvg: number | null;
+}
+
+function escapeIcsText(value: string): string {
+  return value
+    .replaceAll("\\", "\\\\")
+    .replace(/\r\n|\r|\n/g, "\\n")
+    .replaceAll(";", "\\;")
+    .replaceAll(",", "\\,");
+}
+
+function formatIcsUtcStamp(date: Date): string {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
+  const hh = String(date.getUTCHours()).padStart(2, "0");
+  const mm = String(date.getUTCMinutes()).padStart(2, "0");
+  const ss = String(date.getUTCSeconds()).padStart(2, "0");
+  return `${y}${m}${d}T${hh}${mm}${ss}Z`;
+}
+
+function addIsoCalendarDays(isoDate: string, deltaDays: number): string | null {
+  const match = isoDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day + deltaDays));
+  if (Number.isNaN(dt.getTime())) return null;
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function isoDateToCompact(isoDate: string): string {
+  return isoDate.replaceAll("-", "");
+}
+
+function resolveNextWeekdayHktIso(date: Date): string {
+  const hktIso = formatHktDateStamp(date);
+  const match = hktIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return hktIso;
+  const dt = new Date(
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])),
+  );
+  const dow = dt.getUTCDay(); // 0=Sun, 6=Sat
+  if (dow === 6) return addIsoCalendarDays(hktIso, 2) ?? hktIso;
+  if (dow === 0) return addIsoCalendarDays(hktIso, 1) ?? hktIso;
+  return hktIso;
+}
+
+function slugifyIcsIdPart(raw: string): string {
+  return (
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "ticker"
+  );
+}
+
+function collectCalendarCatalystEvents(
+  scopedTickers: readonly string[] | undefined,
+  catalystsByTicker: CatalystLookupInput,
+  now?: Date,
+): CalendarCatalystEvent[] {
+  const lookup = toCatalystMap(catalystsByTicker);
+  if (lookup.size === 0 || !scopedTickers || scopedTickers.length === 0) {
+    return [];
+  }
+
+  const effectiveNow =
+    now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const seen = new Set<string>();
+  const events: CalendarCatalystEvent[] = [];
+
+  for (const rawTicker of scopedTickers) {
+    const ticker = rawTicker.trim().toUpperCase();
+    if (!ticker || seen.has(ticker)) continue;
+    seen.add(ticker);
+
+    const item = lookup.get(ticker);
+    if (!item) continue;
+
+    if (
+      typeof item.days_to_earnings === "number" &&
+      Number.isFinite(item.days_to_earnings) &&
+      item.days_to_earnings >= 0 &&
+      item.days_to_earnings <= CALENDAR_CATALYST_MAX_DAYS
+    ) {
+      const earningsDateIso = extractIsoDateKey(item.earnings_date);
+      const nextDateIso = earningsDateIso
+        ? addIsoCalendarDays(earningsDateIso, 1)
+        : null;
+      if (earningsDateIso && nextDateIso) {
+        events.push({
+          ticker,
+          kind: "earnings",
+          eventLabel: "Earnings",
+          dateIso: earningsDateIso,
+          nextDateIso,
+          daysUntil: Math.round(item.days_to_earnings),
+          isEstimate: Boolean(item.is_earnings_estimate),
+          epsEstimateAvg:
+            typeof item.eps_estimate_avg === "number" &&
+            Number.isFinite(item.eps_estimate_avg)
+              ? item.eps_estimate_avg
+              : null,
+        });
+      }
+    }
+
+    if (
+      typeof item.days_to_dividend === "number" &&
+      Number.isFinite(item.days_to_dividend) &&
+      item.days_to_dividend >= 0 &&
+      item.days_to_dividend <= CALENDAR_CATALYST_MAX_DAYS
+    ) {
+      const resolvedDiv = resolveUpcomingDividendDate(item, effectiveNow);
+      const divDateIso = extractIsoDateKey(resolvedDiv?.date);
+      const nextDateIso = divDateIso
+        ? addIsoCalendarDays(divDateIso, 1)
+        : null;
+      if (resolvedDiv && divDateIso && nextDateIso) {
+        events.push({
+          ticker,
+          kind: "dividend",
+          eventLabel:
+            resolvedDiv.label === "Ex-Div" ? "Ex-Dividend" : "Dividend",
+          dateIso: divDateIso,
+          nextDateIso,
+          daysUntil: Math.round(item.days_to_dividend),
+          isEstimate: false,
+          epsEstimateAvg: null,
+        });
+      }
+    }
+  }
+
+  events.sort((a, b) => {
+    if (a.dateIso !== b.dateIso) return a.dateIso.localeCompare(b.dateIso);
+    if (a.ticker !== b.ticker) return a.ticker.localeCompare(b.ticker);
+    if (a.kind !== b.kind) return a.kind === "earnings" ? -1 : 1;
+    return 0;
+  });
+
+  return events;
+}
+
+/** Generate deterministic HKT date-stamped RFC-5545 calendar filename. */
+export function commuteCalendarFilename(now?: Date): string {
+  const effectiveDate =
+    now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const dateStamp = formatHktDateStamp(effectiveDate);
+  return `marketpulse-commute-${dateStamp}.ics`;
+}
+
+/**
+ * Pure RFC-5545 `.ics` builder bundling enabled weekday HKT commute check-in
+ * windows (5m reminder) plus upcoming Earnings / Ex-Dividend catalysts (<=30d)
+ * as all-day Event Guard reminders (1d prior alarm).
+ */
+export function buildCommuteCalendarIcs({
+  routine,
+  catalystsByTicker,
+  scopedTickers,
+  now,
+}: CommuteCalendarIcsInput): string {
+  const effectiveNow =
+    now && !Number.isNaN(now.getTime()) ? now : new Date();
+  const dtstamp = formatIcsUtcStamp(effectiveNow);
+  const routineStartCompact = isoDateToCompact(
+    resolveNextWeekdayHktIso(effectiveNow),
+  );
+
+  const uniqueScopedTickers: string[] = [];
+  const seenScope = new Set<string>();
+  for (const rawTicker of scopedTickers ?? []) {
+    const cleaned = rawTicker.trim().toUpperCase();
+    if (!cleaned || seenScope.has(cleaned)) continue;
+    seenScope.add(cleaned);
+    uniqueScopedTickers.push(cleaned);
+  }
+
+  const lines: string[] = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//MarketPulse//Commute Brief//EN",
+    "CALSCALE:GREGORIAN",
+    "METHOD:PUBLISH",
+    "X-WR-CALNAME:MarketPulse Commute & Catalysts",
+    "X-WR-TIMEZONE:Asia/Hong_Kong",
+    "BEGIN:VTIMEZONE",
+    "TZID:Asia/Hong_Kong",
+    "X-LIC-LOCATION:Asia/Hong_Kong",
+    "BEGIN:STANDARD",
+    "TZOFFSETFROM:+0800",
+    "TZOFFSETTO:+0800",
+    "TZNAME:HKT",
+    "DTSTART:19700101T000000",
+    "END:STANDARD",
+    "END:VTIMEZONE",
+  ];
+
+  for (const preset of COMMUTE_ROUTINE_PRESETS) {
+    if (!routine[preset.key]) continue;
+    const sched = COMMUTE_ROUTINE_ICS_SCHEDULE[preset.key];
+    const summary = `MarketPulse ${preset.label}`;
+    const desc =
+      uniqueScopedTickers.length > 0
+        ? `${preset.description}\nScoped tickers: ${uniqueScopedTickers.slice(0, 8).join(", ")}`
+        : preset.description;
+
+    lines.push(
+      "BEGIN:VEVENT",
+      `UID:marketpulse-routine-${sched.uidSlug}@marketpulse.app`,
+      `DTSTAMP:${dtstamp}`,
+      `DTSTART;TZID=Asia/Hong_Kong:${routineStartCompact}T${sched.startTime}`,
+      `DTEND;TZID=Asia/Hong_Kong:${routineStartCompact}T${sched.endTime}`,
+      "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+      `SUMMARY:${escapeIcsText(summary)}`,
+      `DESCRIPTION:${escapeIcsText(desc)}`,
+      "BEGIN:VALARM",
+      "ACTION:DISPLAY",
+      "TRIGGER:-PT5M",
+      `DESCRIPTION:${escapeIcsText(summary)}`,
+      "END:VALARM",
+      "END:VEVENT",
+    );
+  }
+
+  const catalystEvents = collectCalendarCatalystEvents(
+    uniqueScopedTickers,
+    catalystsByTicker,
+    effectiveNow,
+  );
+
+  for (const event of catalystEvents) {
+    const tickerSlug = slugifyIcsIdPart(event.ticker);
+    const startCompact = isoDateToCompact(event.dateIso);
+    const endCompact = isoDateToCompact(event.nextDateIso);
+    const summary = `MarketPulse Event Guard: ${event.ticker} ${event.eventLabel}`;
+    const displayName = TICKER_DISPLAY_NAMES[event.ticker];
+    const nameSuffix = displayName ? ` (${displayName})` : "";
+    const desc =
+      event.kind === "earnings"
+        ? `${event.ticker}${nameSuffix} ${event.isEstimate ? "estimated " : ""}earnings on ${event.dateIso}${event.epsEstimateAvg != null ? ` · Est. EPS ${event.epsEstimateAvg.toFixed(2)}` : ""}.\nReview stops, sizing, and Trade Plan in MarketPulse.`
+        : `${event.ticker}${nameSuffix} ${event.eventLabel.toLowerCase()} on ${event.dateIso}.\nVerify overnight price adjustment and open stops in MarketPulse.`;
+    const alarmDesc =
+      event.kind === "earnings"
+        ? `Tomorrow: ${event.ticker} Earnings — review Trade Plan in MarketPulse`
+        : `Tomorrow: ${event.ticker} ${event.eventLabel} — check stops in MarketPulse`;
+
+    lines.push(
+      "BEGIN:VEVENT",
+      `UID:marketpulse-catalyst-${tickerSlug}-${event.kind}-${startCompact}@marketpulse.app`,
+      `DTSTAMP:${dtstamp}`,
+      `DTSTART;VALUE=DATE:${startCompact}`,
+      `DTEND;VALUE=DATE:${endCompact}`,
+      "TRANSP:TRANSPARENT",
+      `SUMMARY:${escapeIcsText(summary)}`,
+      `DESCRIPTION:${escapeIcsText(desc)}`,
+      "BEGIN:VALARM",
+      "ACTION:DISPLAY",
+      "TRIGGER:-P1D",
+      `DESCRIPTION:${escapeIcsText(alarmDesc)}`,
+      "END:VALARM",
+      "END:VEVENT",
+    );
+  }
+
+  lines.push("END:VCALENDAR");
+  return `${lines.join("\r\n")}\r\n`;
+}
+
+/** Trigger a clean client-side RFC-5545 `.ics` calendar download via Blob URL. */
+function downloadCalendarIcsFile(filename: string, content: string): void {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  const blob = new Blob([content], { type: "text/calendar;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function CommuteBriefPanel({
   cards,
   activeMarket,
@@ -2272,6 +2607,7 @@ export function CommuteBriefPanel({
     useState<CommuteMarketScope>("combined");
   const [copied, setCopied] = useState(false);
   const [packetSaved, setPacketSaved] = useState(false);
+  const [icsSaved, setIcsSaved] = useState(false);
   const [alertConfirmNotice, setAlertConfirmNotice] = useState<string | null>(
     null,
   );
@@ -2282,6 +2618,7 @@ export function CommuteBriefPanel({
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const packetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const icsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alertConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -2291,6 +2628,7 @@ export function CommuteBriefPanel({
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (packetTimerRef.current) clearTimeout(packetTimerRef.current);
+      if (icsTimerRef.current) clearTimeout(icsTimerRef.current);
       if (alertConfirmTimerRef.current) {
         clearTimeout(alertConfirmTimerRef.current);
       }
@@ -2583,6 +2921,11 @@ export function CommuteBriefPanel({
 
   const effectiveCatalystNow = now ?? catalystAsOf ?? undefined;
 
+  const scopedTickers = useMemo(
+    () => scopedBaseRows.map((row) => row.ticker),
+    [scopedBaseRows],
+  );
+
   const upcomingCatalysts = useMemo(
     () =>
       isLoading
@@ -2595,6 +2938,21 @@ export function CommuteBriefPanel({
           ),
     [isLoading, catalystTickers, scopedCatalystMap, effectiveCatalystNow],
   );
+
+  const calendarCatalystEvents = useMemo(
+    () =>
+      isLoading
+        ? []
+        : collectCalendarCatalystEvents(
+            scopedTickers,
+            scopedCatalystMap,
+            effectiveCatalystNow,
+          ),
+    [isLoading, scopedTickers, scopedCatalystMap, effectiveCatalystNow],
+  );
+
+  const calendarEventCount = enabledWindowCount + calendarCatalystEvents.length;
+  const canExportCalendar = calendarEventCount > 0;
 
   // Lazy lead-card telemetry hydration for Action / Review (first) & Watch Levels rows
   // whose lightweight list payloads omitted price_snapshot / technical_snapshot.
@@ -2988,6 +3346,30 @@ export function CommuteBriefPanel({
       [key]: !routine[key],
     };
     writeRoutine(next);
+    if (icsTimerRef.current) {
+      clearTimeout(icsTimerRef.current);
+      icsTimerRef.current = null;
+    }
+    setIcsSaved(false);
+  }
+
+  function handleDownloadCommuteCalendar() {
+    if (!canExportCalendar) return;
+    const exportDate = now ?? new Date();
+    const filename = commuteCalendarFilename(exportDate);
+    const ics = buildCommuteCalendarIcs({
+      routine,
+      catalystsByTicker: scopedCatalystMap,
+      scopedTickers,
+      now: exportDate,
+    });
+    downloadCalendarIcsFile(filename, ics);
+    setIcsSaved(true);
+    if (icsTimerRef.current) clearTimeout(icsTimerRef.current);
+    icsTimerRef.current = setTimeout(() => {
+      setIcsSaved(false);
+      icsTimerRef.current = null;
+    }, 2000);
   }
 
   async function handleRefreshWatchlist() {
@@ -4300,13 +4682,13 @@ export function CommuteBriefPanel({
           <div
             id="commute-routine-panel"
             data-testid="commute-routine-panel"
-            className="mt-3 space-y-2.5 border-t border-[var(--al-outline)]/70 pt-3"
+            className="mt-3 min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-white p-3 dark:bg-[#161e2e]"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-semibold text-[var(--al-on-surface)]">
                 Preferred HKT Check-In Windows
               </div>
-              <div className="font-mono text-[11px] text-[var(--al-on-surface-muted)]">
+              <div className="min-w-0 break-words font-mono text-[11px] text-[var(--al-on-surface-muted)]">
                 Next refresh scope ({marketLabel}): {refreshTargets.join(", ")}
               </div>
             </div>
@@ -4320,8 +4702,8 @@ export function CommuteBriefPanel({
                     className={cn(
                       "flex min-w-0 cursor-pointer items-start justify-between gap-2.5 rounded-xl border p-2.5 transition-colors",
                       checked
-                        ? "border-[var(--al-gold)]/50 bg-[var(--al-surface-elevated)]"
-                        : "border-[var(--al-outline)] bg-background/50 hover:border-[var(--al-outline)]",
+                        ? "border-[var(--al-gold)]/55 bg-slate-50 dark:bg-[#1e293b]"
+                        : "border-[var(--al-outline)] bg-white hover:border-[var(--al-gold)]/35 dark:bg-[#111827]",
                     )}
                   >
                     <div className="min-w-0 space-y-0.5">
@@ -4342,6 +4724,56 @@ export function CommuteBriefPanel({
                   </label>
                 );
               })}
+            </div>
+
+            {/* 1-Click RFC-5545 Calendar (.ics) Export Row */}
+            <div className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/75 pt-2.5 print:hidden">
+              <p className="min-w-0 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                {enabledWindowCount > 0 && calendarCatalystEvents.length > 0
+                  ? `Bundles ${enabledWindowCount} HKT weekday ${enabledWindowCount === 1 ? "window" : "windows"} (5m alert) + ${calendarCatalystEvents.length} upcoming ${calendarCatalystEvents.length === 1 ? "catalyst" : "catalysts"} ≤30d (1d alert).`
+                  : enabledWindowCount > 0
+                    ? `Exports ${enabledWindowCount} HKT weekday ${enabledWindowCount === 1 ? "window" : "windows"} with 5m reminders for Apple, Google & Outlook Calendar.`
+                    : calendarCatalystEvents.length > 0
+                      ? `Exports ${calendarCatalystEvents.length} upcoming ${calendarCatalystEvents.length === 1 ? "catalyst" : "catalysts"} ≤30d with 1d Event Guard reminders.`
+                      : "Enable at least one HKT check-in window above (or have an upcoming catalyst ≤30d) to export .ics."}
+              </p>
+              <button
+                type="button"
+                data-testid="commute-routine-ics-btn"
+                data-saved={icsSaved ? "true" : "false"}
+                onClick={handleDownloadCommuteCalendar}
+                disabled={!canExportCalendar}
+                title={
+                  canExportCalendar
+                    ? `Download RFC-5545 Calendar (.ics) with ${enabledWindowCount} HKT routine ${enabledWindowCount === 1 ? "window" : "windows"} and ${calendarCatalystEvents.length} upcoming ${calendarCatalystEvents.length === 1 ? "catalyst" : "catalysts"} (≤30d)`
+                    : "Enable at least one HKT check-in window or have an upcoming catalyst ≤30d to export"
+                }
+                className="al-chip-btn max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs text-[var(--al-on-surface)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                style={
+                  icsSaved
+                    ? {
+                        borderColor:
+                          "color-mix(in srgb, var(--al-green-bold) 45%, var(--al-outline))",
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                      }
+                    : undefined
+                }
+              >
+                {icsSaved ? (
+                  <span>✓ Saved .ics</span>
+                ) : (
+                  <>
+                    <Calendar className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Add to Calendar (.ics)</span>
+                    {calendarEventCount > 0 ? (
+                      <span className="rounded-full bg-[var(--al-gray-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-[var(--al-on-surface-muted)]">
+                        {calendarEventCount}
+                      </span>
+                    ) : null}
+                  </>
+                )}
+              </button>
             </div>
           </div>
         ) : null}

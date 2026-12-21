@@ -49,6 +49,24 @@ export type JournalFilter = "all" | "active" | "closed" | "skipped";
 export type JournalCurrencyFilter = "all" | "usd" | "hkd";
 type JournalUnifiedCurrency = "hkd" | "usd";
 
+export type JournalRCurvePointStatus = "baseline" | "hit_target" | "stopped";
+
+export interface JournalRCurvePoint {
+  index: number;
+  ticker: string;
+  deltaR: number;
+  cumulativeR: number;
+  status: JournalRCurvePointStatus;
+}
+
+export interface JournalRCurveSummary {
+  points: JournalRCurvePoint[];
+  closedCount: number;
+  netR: number;
+  peakR: number;
+  maxDrawdownR: number;
+}
+
 export interface TradeJournalBriefOptions {
   /** All entries in the active currency scope (used for discipline KPIs; defaults to `entries`). */
   currencyScopedEntries?: readonly TradeJournalEntry[];
@@ -199,6 +217,14 @@ function fmtSignedR(value: number): string {
   return `${sign}${formatted}R`;
 }
 
+function fmtSignedR2(value: number): string {
+  if (!Number.isFinite(value)) return "0.00R";
+  const rounded = round2(value);
+  if (rounded === 0) return "0.00R";
+  const sign = rounded > 0 ? "+" : "-";
+  return `${sign}${Math.abs(rounded).toFixed(2)}R`;
+}
+
 function livePnlPillStyle(pnlAmount: number): React.CSSProperties {
   if (pnlAmount > 0) {
     return {
@@ -229,7 +255,94 @@ function pnlValueColor(pnlAmount: number): string {
 
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function compareAscii(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+/**
+ * Pure computation of the chronological cumulative realized R-multiple equity curve
+ * across closed trades (`hit_target` + `stopped`).
+ */
+export function buildJournalCumulativeRSeries(
+  entries: readonly TradeJournalEntry[],
+): JournalRCurveSummary {
+  const closedWithR: Array<{
+    entry: TradeJournalEntry & { status: "hit_target" | "stopped" };
+    realizedR: number;
+  }> = [];
+
+  for (const entry of entries) {
+    if (entry.status !== "hit_target" && entry.status !== "stopped") continue;
+    const realizedR = computeEntryRealizedR(entry);
+    if (realizedR == null || !Number.isFinite(realizedR)) continue;
+    closedWithR.push({
+      entry: entry as TradeJournalEntry & { status: "hit_target" | "stopped" },
+      realizedR: round2(realizedR),
+    });
+  }
+
+  closedWithR.sort((a, b) => {
+    const timeA = a.entry.createdAt ? Date.parse(a.entry.createdAt) : Number.NaN;
+    const timeB = b.entry.createdAt ? Date.parse(b.entry.createdAt) : Number.NaN;
+    const hasTimeA = Number.isFinite(timeA);
+    const hasTimeB = Number.isFinite(timeB);
+    if (hasTimeA && hasTimeB) {
+      if (timeA !== timeB) return timeA - timeB;
+      return compareAscii(a.entry.id, b.entry.id);
+    }
+    if (hasTimeA !== hasTimeB) {
+      return hasTimeA ? -1 : 1;
+    }
+    const createdCmp = compareAscii(a.entry.createdAt, b.entry.createdAt);
+    if (createdCmp !== 0) return createdCmp;
+    return compareAscii(a.entry.id, b.entry.id);
+  });
+
+  const points: JournalRCurvePoint[] = [
+    {
+      index: 0,
+      ticker: "Start",
+      deltaR: 0,
+      cumulativeR: 0,
+      status: "baseline",
+    },
+  ];
+
+  let runningR = 0;
+  let peakR = 0;
+  let maxDrawdownR = 0;
+
+  for (let i = 0; i < closedWithR.length; i += 1) {
+    const { entry, realizedR } = closedWithR[i];
+    runningR = round2(runningR + realizedR);
+    if (runningR > peakR) {
+      peakR = runningR;
+    }
+    const drawdown = round2(runningR - peakR);
+    if (drawdown < maxDrawdownR) {
+      maxDrawdownR = drawdown;
+    }
+    points.push({
+      index: i + 1,
+      ticker: entry.ticker,
+      deltaR: realizedR,
+      cumulativeR: runningR,
+      status: entry.status,
+    });
+  }
+
+  return {
+    points,
+    closedCount: closedWithR.length,
+    netR: runningR,
+    peakR,
+    maxDrawdownR,
+  };
 }
 
 function normalizeTicker(ticker: string): string {
@@ -966,6 +1079,112 @@ function JournalLessonInput({
   );
 }
 
+const R_CURVE_VIEW_W = 360;
+const R_CURVE_VIEW_H = 68;
+const R_CURVE_PAD_X = 8;
+const R_CURVE_PAD_Y = 8;
+
+function JournalRCurveStrip({ summary }: { summary: JournalRCurveSummary }) {
+  if (summary.closedCount < 2) return null;
+
+  const plotW = R_CURVE_VIEW_W - R_CURVE_PAD_X * 2;
+  const plotH = R_CURVE_VIEW_H - R_CURVE_PAD_Y * 2;
+  const values = summary.points.map((pt) => pt.cumulativeR);
+  const rawMin = Math.min(0, ...values);
+  const rawMax = Math.max(0, ...values);
+  const isFlat = rawMax - rawMin < 1e-6;
+  const yMin = isFlat ? rawMin - 1 : rawMin;
+  const yMax = isFlat ? rawMax + 1 : rawMax;
+  const ySpan = yMax - yMin;
+  const xDenom = Math.max(1, summary.points.length - 1);
+
+  const toX = (index: number) =>
+    round2(R_CURVE_PAD_X + (index / xDenom) * plotW);
+  const toY = (val: number) =>
+    round2(R_CURVE_PAD_Y + ((yMax - val) / ySpan) * plotH);
+
+  const zeroY = toY(0);
+  const plottedPoints = summary.points.map((pt) => ({
+    ...pt,
+    x: toX(pt.index),
+    y: toY(pt.cumulativeR),
+  }));
+  const polylinePoints = plottedPoints
+    .map((pt) => `${pt.x.toFixed(2)},${pt.y.toFixed(2)}`)
+    .join(" ");
+
+  return (
+    <div
+      data-testid="journal-r-curve"
+      className="al-print-block min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-2.5"
+    >
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="al-eyebrow">Cumulative R-Curve</span>
+          <span
+            data-testid="journal-r-curve-net"
+            className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold leading-tight tabular-nums"
+            style={livePnlPillStyle(summary.netR)}
+          >
+            {fmtSignedR2(summary.netR)}
+          </span>
+        </div>
+        <div
+          data-testid="journal-r-curve-meta"
+          className="min-w-0 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]"
+        >
+          {summary.closedCount} closed · Peak {fmtSignedR(summary.peakR)} · Max DD{" "}
+          {fmtSignedR(summary.maxDrawdownR)}
+        </div>
+      </div>
+
+      <svg
+        role="img"
+        aria-label="Cumulative realized R-multiple equity curve"
+        viewBox={`0 0 ${R_CURVE_VIEW_W} ${R_CURVE_VIEW_H}`}
+        className="mt-2 h-[68px] w-full overflow-visible"
+      >
+        <line
+          x1={R_CURVE_PAD_X}
+          y1={zeroY}
+          x2={R_CURVE_VIEW_W - R_CURVE_PAD_X}
+          y2={zeroY}
+          stroke="var(--al-outline)"
+          strokeWidth="1"
+          strokeDasharray="3 3"
+        />
+        <polyline
+          points={polylinePoints}
+          fill="none"
+          stroke="var(--al-gold)"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        {plottedPoints.slice(1).map((pt) => (
+          <circle
+            key={`r-curve-node-${pt.index}-${pt.ticker}`}
+            cx={pt.x}
+            cy={pt.y}
+            r="3.2"
+            fill={
+              pt.status === "hit_target"
+                ? "var(--al-green-fg)"
+                : "var(--al-red-fg)"
+            }
+            stroke="var(--al-surface-elevated)"
+            strokeWidth="1.25"
+          >
+            <title>
+              {`${pt.ticker}: ${fmtSignedR2(pt.deltaR)} (Cum ${fmtSignedR2(pt.cumulativeR)})`}
+            </title>
+          </circle>
+        ))}
+      </svg>
+    </div>
+  );
+}
+
 export function TradeJournalPanel() {
   const entries = useTradeJournal();
   const levelAlerts = useLevelAlerts();
@@ -1085,6 +1304,11 @@ export function TradeJournalPanel() {
 
   const stats = useMemo(
     () => computeJournalDisciplineStats(currencyScopedEntries),
+    [currencyScopedEntries],
+  );
+
+  const rCurve = useMemo(
+    () => buildJournalCumulativeRSeries(currencyScopedEntries),
     [currencyScopedEntries],
   );
 
@@ -1764,6 +1988,9 @@ export function TradeJournalPanel() {
           </div>
         ) : null}
       </div>
+
+      {/* Institutional Inline SVG Cumulative Realized R-Multiple Equity Curve */}
+      {rCurve.closedCount >= 2 ? <JournalRCurveStrip summary={rCurve} /> : null}
 
       {/* Filter Toolbar: Status Tabs + Currency Scope Segmented Toggle */}
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">

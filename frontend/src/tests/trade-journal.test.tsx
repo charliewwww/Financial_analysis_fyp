@@ -36,6 +36,7 @@ import {
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
 import {
+  buildJournalCumulativeRSeries,
   buildTradeJournalBriefMarkdown,
   clearTradeJournalFxCache,
   TradeJournalPanel,
@@ -3473,5 +3474,514 @@ describe("ProfilePage TradeJournalPanel mount", () => {
     expect(
       within(panel).getByTestId("journal-row-profile-plan-1"),
     ).toHaveTextContent("0700.HK");
+  });
+});
+
+// ── 5. Institutional Cumulative Realized R-Curve (Cycle 65C) ─────────────────
+
+describe("Cumulative Realized R-Curve (buildJournalCumulativeRSeries & journal-r-curve)", () => {
+  function makeCurveEntry(
+    overrides: Partial<TradeJournalEntry> & Pick<TradeJournalEntry, "id" | "ticker" | "status">,
+  ): TradeJournalEntry {
+    return {
+      createdAt: "2026-12-18T08:00:00Z",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 220,
+      plannedRr: 2,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 250,
+      riskPct: 1,
+      note: "Setup",
+      lesson: null,
+      ...overrides,
+    };
+  }
+
+  it("builds chronological cumulative R series with deterministic id tie-breaks, peakR, maxDrawdownR, and ignores unclosed entries", () => {
+    // Empty input returns clean 0R baseline only
+    expect(buildJournalCumulativeRSeries([])).toEqual({
+      points: [
+        {
+          index: 0,
+          ticker: "Start",
+          deltaR: 0,
+          cumulativeR: 0,
+          status: "baseline",
+        },
+      ],
+      closedCount: 0,
+      netR: 0,
+      peakR: 0,
+      maxDrawdownR: 0,
+    });
+
+    // Out-of-order entries with equal-timestamp tie-break and planned/open/skipped noise
+    const mixed: TradeJournalEntry[] = [
+      makeCurveEntry({
+        id: "t-c",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        createdAt: "2026-12-19T08:00:00Z",
+        status: "hit_target",
+        plannedRr: 2.0,
+      }),
+      makeCurveEntry({
+        id: "t-open",
+        ticker: "TSLA",
+        createdAt: "2026-12-17T08:00:00Z",
+        status: "open",
+        plannedRr: 4.0,
+      }),
+      makeCurveEntry({
+        id: "t-b",
+        ticker: "META",
+        createdAt: "2026-12-19T08:00:00Z",
+        status: "stopped",
+        plannedRr: 3.0,
+      }),
+      makeCurveEntry({
+        id: "t-planned",
+        ticker: "MSFT",
+        createdAt: "2026-12-18T09:00:00Z",
+        status: "planned",
+        plannedRr: 2.5,
+      }),
+      makeCurveEntry({
+        id: "t-a",
+        ticker: "NVDA",
+        createdAt: "2026-12-18T08:00:00Z",
+        status: "hit_target",
+        plannedRr: 2.5,
+      }),
+      makeCurveEntry({
+        id: "t-skipped",
+        ticker: "9988.HK",
+        currencyPrefix: "HK$",
+        createdAt: "2026-12-20T08:00:00Z",
+        status: "skipped",
+        plannedRr: 2.0,
+      }),
+    ];
+    const originalOrder = mixed.map((entry) => entry.id);
+
+    const summary = buildJournalCumulativeRSeries(mixed);
+    // Input array is never mutated
+    expect(mixed.map((entry) => entry.id)).toEqual(originalOrder);
+
+    expect(summary).toEqual({
+      points: [
+        { index: 0, ticker: "Start", deltaR: 0, cumulativeR: 0, status: "baseline" },
+        { index: 1, ticker: "NVDA", deltaR: 2.5, cumulativeR: 2.5, status: "hit_target" },
+        { index: 2, ticker: "META", deltaR: -1, cumulativeR: 1.5, status: "stopped" },
+        { index: 3, ticker: "0700.HK", deltaR: 2, cumulativeR: 3.5, status: "hit_target" },
+      ],
+      closedCount: 3,
+      netR: 3.5,
+      peakR: 3.5,
+      maxDrawdownR: -1,
+    });
+
+    // Monotonic wins produce maxDrawdownR === 0 (strictly +0, never -0)
+    const monotonic = buildJournalCumulativeRSeries([
+      makeCurveEntry({
+        id: "w-2",
+        ticker: "AAPL",
+        createdAt: "2026-12-19T08:00:00Z",
+        status: "hit_target",
+        plannedRr: 1.55,
+      }),
+      makeCurveEntry({
+        id: "w-1",
+        ticker: "NVDA",
+        createdAt: "2026-12-18T08:00:00Z",
+        status: "hit_target",
+        plannedRr: 2.25,
+      }),
+    ]);
+    expect(monotonic.closedCount).toBe(2);
+    expect(monotonic.netR).toBe(3.8);
+    expect(monotonic.peakR).toBe(3.8);
+    expect(Object.is(monotonic.maxDrawdownR, 0)).toBe(true);
+
+    // Consecutive stops keep peakR at 0 and track full negative maxDrawdownR
+    const losingStreak = buildJournalCumulativeRSeries([
+      makeCurveEntry({
+        id: "l-1",
+        ticker: "NVDA",
+        createdAt: "2026-12-18T08:00:00Z",
+        status: "stopped",
+      }),
+      makeCurveEntry({
+        id: "l-2",
+        ticker: "META",
+        createdAt: "2026-12-19T08:00:00Z",
+        status: "stopped",
+      }),
+    ]);
+    expect(losingStreak.closedCount).toBe(2);
+    expect(losingStreak.netR).toBe(-2);
+    expect(losingStreak.peakR).toBe(0);
+    expect(losingStreak.maxDrawdownR).toBe(-2);
+  });
+
+  it("hides journal-r-curve when fewer than 2 closed trades exist and renders SVG polyline, nodes, tooltips, and metrics once 2+ closed trades exist", () => {
+    // 0 closed trades (planned + open + skipped only) -> hidden
+    addTradeJournalEntry({
+      id: "rc-planned",
+      createdAt: "2026-12-18T08:00:00Z",
+      ticker: "MSFT",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 400,
+      stopPrice: 390,
+      targetPrice: 420,
+      plannedRr: 2,
+      shares: 10,
+      lots: null,
+      lotSize: null,
+      notional: 4000,
+      riskAmount: 100,
+      riskPct: 0.5,
+      note: "Planned",
+      status: "planned",
+    });
+
+    const { unmount } = render(<TradeJournalPanel />);
+    expect(screen.queryByTestId("journal-r-curve")).not.toBeInTheDocument();
+
+    // 1 closed trade -> still hidden
+    act(() => {
+      addTradeJournalEntry({
+        id: "rc-win-1",
+        createdAt: "2026-12-18T08:00:00Z",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 200,
+        stopPrice: 190,
+        targetPrice: 225,
+        plannedRr: 2.5,
+        shares: 25,
+        lots: null,
+        lotSize: null,
+        notional: 5000,
+        riskAmount: 250,
+        riskPct: 1,
+        note: "First closed win",
+        status: "hit_target",
+      });
+    });
+    expect(screen.queryByTestId("journal-r-curve")).not.toBeInTheDocument();
+
+    // Add 2nd (stop) and 3rd (win) closed trades -> renders full sparkline strip
+    act(() => {
+      addTradeJournalEntry({
+        id: "rc-stop-2",
+        createdAt: "2026-12-19T08:00:00Z",
+        ticker: "META",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "NEUTRAL",
+        entryPrice: 500,
+        stopPrice: 490,
+        targetPrice: 520,
+        plannedRr: 2,
+        shares: 10,
+        lots: null,
+        lotSize: null,
+        notional: 5000,
+        riskAmount: 100,
+        riskPct: 0.5,
+        note: "Second closed stop",
+        status: "stopped",
+      });
+      addTradeJournalEntry({
+        id: "rc-win-3",
+        createdAt: "2026-12-20T08:00:00Z",
+        ticker: "AAPL",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 220,
+        stopPrice: 210,
+        targetPrice: 240,
+        plannedRr: 2,
+        shares: 20,
+        lots: null,
+        lotSize: null,
+        notional: 4400,
+        riskAmount: 200,
+        riskPct: 0.8,
+        note: "Third closed win",
+        status: "hit_target",
+      });
+    });
+
+    const curve = screen.getByTestId("journal-r-curve");
+    expect(curve).toBeInTheDocument();
+    expect(curve.className).toContain("al-print-block");
+    expect(curve.className).toContain("min-w-0");
+    expect(curve.className).toContain("max-w-full");
+    expect(curve).toHaveTextContent("Cumulative R-Curve");
+
+    // Positioned cleanly between KPI strip and filter bar
+    const kpiStrip = screen.getByTestId("journal-kpi-strip");
+    const filterBar = screen.getByTestId("journal-currency-filter");
+    expect(
+      Boolean(
+        kpiStrip.compareDocumentPosition(curve) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        curve.compareDocumentPosition(filterBar) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    const netBadge = screen.getByTestId("journal-r-curve-net");
+    expect(netBadge).toHaveTextContent("+3.50R");
+    expect(netBadge).toHaveStyle({ color: "var(--al-green-fg)" });
+
+    const meta = screen.getByTestId("journal-r-curve-meta");
+    expect(meta).toHaveTextContent("3 closed · Peak +3.5R · Max DD -1.0R");
+
+    const svg = within(curve).getByRole("img", {
+      name: "Cumulative realized R-multiple equity curve",
+    });
+    expect(svg).toHaveAttribute("viewBox", "0 0 360 68");
+
+    const baseline = svg.querySelector("line");
+    expect(baseline).not.toBeNull();
+    expect(baseline).toHaveAttribute("stroke", "var(--al-outline)");
+    expect(baseline).toHaveAttribute("stroke-dasharray", "3 3");
+
+    const polyline = svg.querySelector("polyline");
+    expect(polyline).not.toBeNull();
+    expect(polyline).toHaveAttribute("stroke", "var(--al-gold)");
+    expect(polyline).toHaveAttribute("fill", "none");
+    // 4 points: Start (0R) + 3 closed trades
+    expect(
+      polyline?.getAttribute("points")?.trim().split(/\s+/).length,
+    ).toBe(4);
+
+    const circles = Array.from(svg.querySelectorAll("circle"));
+    expect(circles).toHaveLength(3);
+    expect(circles[0]).toHaveAttribute("r", "3.2");
+    expect(circles[0]).toHaveAttribute("fill", "var(--al-green-fg)");
+    expect(circles[0]?.querySelector("title")?.textContent).toBe(
+      "NVDA: +2.50R (Cum +2.50R)",
+    );
+    expect(circles[1]).toHaveAttribute("fill", "var(--al-red-fg)");
+    expect(circles[1]?.querySelector("title")?.textContent).toBe(
+      "META: -1.00R (Cum +1.50R)",
+    );
+    expect(circles[2]).toHaveAttribute("fill", "var(--al-green-fg)");
+    expect(circles[2]?.querySelector("title")?.textContent).toBe(
+      "AAPL: +2.00R (Cum +3.50R)",
+    );
+
+    unmount();
+  });
+
+  it("updates journal-r-curve live when switching currency scope (All / USD / HKD) and clicking 1-click Hit +XR / Stopped -1R / Undo", async () => {
+    addTradeJournalEntry({
+      id: "sc-usd-win",
+      createdAt: "2026-12-18T08:00:00Z",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 225,
+      plannedRr: 2.5,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 250,
+      riskPct: 1,
+      note: "USD closed win",
+      status: "hit_target",
+    });
+
+    addTradeJournalEntry({
+      id: "sc-usd-stop",
+      createdAt: "2026-12-19T08:00:00Z",
+      ticker: "META",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "NEUTRAL",
+      entryPrice: 500,
+      stopPrice: 490,
+      targetPrice: 520,
+      plannedRr: 2,
+      shares: 10,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 100,
+      riskPct: 0.5,
+      note: "USD closed stop",
+      status: "stopped",
+    });
+
+    addTradeJournalEntry({
+      id: "sc-usd-open",
+      createdAt: "2026-12-20T08:00:00Z",
+      ticker: "AAPL",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 220,
+      stopPrice: 210,
+      targetPrice: 240,
+      plannedRr: 2,
+      shares: 20,
+      lots: null,
+      lotSize: null,
+      notional: 4400,
+      riskAmount: 200,
+      riskPct: 0.8,
+      note: "USD open trade",
+      status: "open",
+    });
+
+    addTradeJournalEntry({
+      id: "sc-hk-stop",
+      createdAt: "2026-12-19T12:00:00Z",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "NEUTRAL",
+      entryPrice: 500,
+      stopPrice: 490,
+      targetPrice: 520,
+      plannedRr: 2,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 50000,
+      riskAmount: 1000,
+      riskPct: 0.5,
+      note: "HKD closed stop",
+      status: "stopped",
+    });
+
+    addTradeJournalEntry({
+      id: "sc-hk-open",
+      createdAt: "2026-12-20T12:00:00Z",
+      ticker: "9988.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 100,
+      stopPrice: 95,
+      targetPrice: 105,
+      plannedRr: 1,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 10000,
+      riskAmount: 500,
+      riskPct: 0.5,
+      note: "HKD open trade",
+      status: "open",
+    });
+
+    render(<TradeJournalPanel />);
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(2);
+    });
+
+    // 1. All scope: NVDA (+2.5R) -> META (-1.0R) -> 0700.HK (-1.0R) => +0.50R net, Peak +2.5R, Max DD -2.0R
+    expect(screen.getByTestId("journal-r-curve-net")).toHaveTextContent("+0.50R");
+    expect(screen.getByTestId("journal-r-curve-meta")).toHaveTextContent(
+      "3 closed · Peak +2.5R · Max DD -2.0R",
+    );
+    expect(
+      screen.getByTestId("journal-r-curve").querySelectorAll("circle"),
+    ).toHaveLength(3);
+
+    // 2. Switch to USD ($): 2 closed (+2.5R, -1.0R => +1.50R net, Peak +2.5R, Max DD -1.0R)
+    fireEvent.click(screen.getByTestId("journal-currency-usd"));
+    expect(screen.getByTestId("journal-r-curve-net")).toHaveTextContent("+1.50R");
+    expect(screen.getByTestId("journal-r-curve-meta")).toHaveTextContent(
+      "2 closed · Peak +2.5R · Max DD -1.0R",
+    );
+    expect(
+      screen.getByTestId("journal-r-curve").querySelectorAll("circle"),
+    ).toHaveLength(2);
+
+    // 3. Click 1-click Hit +2.0R on AAPL -> curve grows to 3 closed (+3.50R net, Peak +3.5R, Max DD -1.0R)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("journal-quick-hit-sc-usd-open"));
+    });
+    expect(screen.getByTestId("journal-r-curve-net")).toHaveTextContent("+3.50R");
+    expect(screen.getByTestId("journal-r-curve-meta")).toHaveTextContent(
+      "3 closed · Peak +3.5R · Max DD -1.0R",
+    );
+    const usdCirclesAfterHit = screen
+      .getByTestId("journal-r-curve")
+      .querySelectorAll("circle");
+    expect(usdCirclesAfterHit).toHaveLength(3);
+    expect(usdCirclesAfterHit[2]?.querySelector("title")?.textContent).toBe(
+      "AAPL: +2.00R (Cum +3.50R)",
+    );
+
+    // 4. Click Undo -> reverts live back to 2 closed (+1.50R net)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("journal-undo-btn"));
+    });
+    expect(screen.getByTestId("journal-r-curve-net")).toHaveTextContent("+1.50R");
+    expect(screen.getByTestId("journal-r-curve-meta")).toHaveTextContent(
+      "2 closed · Peak +2.5R · Max DD -1.0R",
+    );
+    expect(
+      screen.getByTestId("journal-r-curve").querySelectorAll("circle"),
+    ).toHaveLength(2);
+
+    // 5. Switch to HKD (HK$): only 1 closed trade -> curve hides cleanly
+    fireEvent.click(screen.getByTestId("journal-currency-hkd"));
+    expect(screen.queryByTestId("journal-r-curve")).not.toBeInTheDocument();
+
+    // 6. Click Hit +1.0R on 9988.HK -> 2 HKD closed trades (-1.0R + 1.0R = 0.00R muted) -> curve appears
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("journal-quick-hit-sc-hk-open"));
+    });
+    const flatNet = screen.getByTestId("journal-r-curve-net");
+    expect(flatNet).toHaveTextContent("0.00R");
+    expect(flatNet).toHaveStyle({ color: "var(--al-on-surface-muted)" });
+    expect(screen.getByTestId("journal-r-curve-meta")).toHaveTextContent(
+      "2 closed · Peak 0.0R · Max DD -1.0R",
+    );
+
+    // 7. Click Undo -> drops back to 1 HKD closed trade -> curve hides again
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("journal-undo-btn"));
+    });
+    expect(screen.queryByTestId("journal-r-curve")).not.toBeInTheDocument();
+
+    // 8. Click Stopped -1R on 9988.HK -> 2 HKD stops (-2.00R crimson, Peak 0.0R, Max DD -2.0R)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("journal-quick-stop-sc-hk-open"));
+    });
+    const negNet = screen.getByTestId("journal-r-curve-net");
+    expect(negNet).toHaveTextContent("-2.00R");
+    expect(negNet).toHaveStyle({ color: "var(--al-red-fg)" });
+    expect(screen.getByTestId("journal-r-curve-meta")).toHaveTextContent(
+      "2 closed · Peak 0.0R · Max DD -2.0R",
+    );
   });
 });

@@ -4925,4 +4925,380 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       anchorClickSpy.mockRestore();
     }
   });
+
+  it("builds valid RFC-5545 CRLF calendar (.ics) with enabled weekday HKT routines, <=30d Earnings & Ex-Dividend Event Guard alarms, ICS escaping, and HKT filename", async () => {
+    const { buildCommuteCalendarIcs, commuteCalendarFilename } = await import(
+      "@/components/CommuteBriefPanel"
+    );
+
+    const monMorningHkt = new Date("2026-12-21T00:15:00Z"); // Mon 2026-12-21 08:15 HKT
+    expect(commuteCalendarFilename(monMorningHkt)).toBe(
+      "marketpulse-commute-2026-12-21.ics",
+    );
+    // Late UTC rolls into next HKT calendar day (2026-12-22 01:00 HKT)
+    expect(commuteCalendarFilename(new Date("2026-12-21T17:00:00Z"))).toBe(
+      "marketpulse-commute-2026-12-22.ics",
+    );
+
+    const catalysts: Record<string, MarketCatalystItem> = {
+      NVDA: {
+        ticker: "NVDA",
+        earnings_date: "2026-12-26",
+        days_to_earnings: 5,
+        is_earnings_estimate: false,
+        eps_estimate_avg: 0.85,
+        eps_estimate_low: null,
+        eps_estimate_high: null,
+        revenue_estimate_avg: null,
+        ex_dividend_date: null,
+        dividend_date: null,
+        days_to_dividend: null,
+        event_risk_level: "imminent",
+      },
+      "0700.HK": {
+        ticker: "0700.HK",
+        earnings_date: null,
+        days_to_earnings: null,
+        is_earnings_estimate: false,
+        eps_estimate_avg: null,
+        eps_estimate_low: null,
+        eps_estimate_high: null,
+        revenue_estimate_avg: null,
+        ex_dividend_date: "2026-12-31",
+        dividend_date: "2027-01-14",
+        days_to_dividend: 10,
+        event_risk_level: "dividend_soon",
+      },
+      MSFT: {
+        ticker: "MSFT",
+        earnings_date: "2027-01-20",
+        days_to_earnings: 30, // boundary <= 30d -> included
+        is_earnings_estimate: true,
+        eps_estimate_avg: null,
+        eps_estimate_low: null,
+        eps_estimate_high: null,
+        revenue_estimate_avg: null,
+        ex_dividend_date: null,
+        dividend_date: null,
+        days_to_dividend: null,
+        event_risk_level: "approaching",
+      },
+      LLY: {
+        ticker: "LLY",
+        earnings_date: "2027-01-21",
+        days_to_earnings: 31, // > 30d -> excluded
+        is_earnings_estimate: true,
+        eps_estimate_avg: null,
+        eps_estimate_low: null,
+        eps_estimate_high: null,
+        revenue_estimate_avg: null,
+        ex_dividend_date: null,
+        dividend_date: null,
+        days_to_dividend: null,
+        event_risk_level: "clear",
+      },
+      AAPL: {
+        ticker: "AAPL",
+        earnings_date: "2026-12-19",
+        days_to_earnings: -2, // past -> excluded
+        is_earnings_estimate: false,
+        eps_estimate_avg: null,
+        eps_estimate_low: null,
+        eps_estimate_high: null,
+        revenue_estimate_avg: null,
+        ex_dividend_date: "2026-12-10",
+        dividend_date: null,
+        days_to_dividend: -11, // past -> excluded
+        event_risk_level: "clear",
+      },
+      TSLA: {
+        ticker: "TSLA", // not in scopedTickers -> excluded
+        earnings_date: "2026-12-23",
+        days_to_earnings: 2,
+        is_earnings_estimate: false,
+        eps_estimate_avg: null,
+        eps_estimate_low: null,
+        eps_estimate_high: null,
+        revenue_estimate_avg: null,
+        ex_dividend_date: null,
+        dividend_date: null,
+        days_to_dividend: null,
+        event_risk_level: "imminent",
+      },
+    };
+
+    const ics = buildCommuteCalendarIcs({
+      routine: {
+        post_us_close: true,
+        hkex_lunch: false,
+        pre_us_open: true,
+      },
+      catalystsByTicker: catalysts,
+      scopedTickers: ["NVDA", "nvda", "0700.HK", "MSFT", "LLY", "AAPL"],
+      now: monMorningHkt,
+    });
+
+    // Strict RFC-5545 CRLF framing and calendar headers
+    expect(ics.startsWith("BEGIN:VCALENDAR\r\n")).toBe(true);
+    expect(ics.endsWith("END:VCALENDAR\r\n")).toBe(true);
+    expect(ics.replaceAll("\r\n", "")).not.toContain("\n");
+    expect(ics).toContain("VERSION:2.0\r\n");
+    expect(ics).toContain("PRODID:-//MarketPulse//Commute Brief//EN\r\n");
+    expect(ics).toContain("CALSCALE:GREGORIAN\r\n");
+    expect(ics).toContain("METHOD:PUBLISH\r\n");
+    expect(ics).toContain("X-WR-CALNAME:MarketPulse Commute & Catalysts\r\n");
+    expect(ics).toContain("X-WR-TIMEZONE:Asia/Hong_Kong\r\n");
+    expect(ics).toContain("DTSTAMP:20261221T001500Z\r\n");
+
+    // Enabled weekday HKT routines included with 5-min VALARM
+    expect(ics).toContain(
+      "UID:marketpulse-routine-post-us-close@marketpulse.app\r\n",
+    );
+    expect(ics).toContain("DTSTART;TZID=Asia/Hong_Kong:20261221T081500\r\n");
+    expect(ics).toContain("DTEND;TZID=Asia/Hong_Kong:20261221T083000\r\n");
+    expect(ics).toContain("RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR\r\n");
+    expect(ics).toContain(
+      "SUMMARY:MarketPulse 08:15 HKT · Post-US Close Brief\r\n",
+    );
+    expect(ics).toContain("TRIGGER:-PT5M\r\n");
+
+    expect(ics).toContain(
+      "UID:marketpulse-routine-pre-us-open@marketpulse.app\r\n",
+    );
+    expect(ics).toContain("DTSTART;TZID=Asia/Hong_Kong:20261221T210000\r\n");
+    expect(ics).toContain("DTEND;TZID=Asia/Hong_Kong:20261221T211500\r\n");
+    expect(ics).toContain(
+      "SUMMARY:MarketPulse 21:00 HKT · Pre-US Open Plan\r\n",
+    );
+
+    // Disabled hkex_lunch omitted cleanly
+    expect(ics).not.toContain("marketpulse-routine-hkex-lunch");
+    expect(ics).not.toContain("12:15 HKT · HKEX Lunch Check");
+    expect(ics).not.toContain("T121500");
+
+    // Upcoming <=30d catalysts emitted as all-day VEVENTs with -P1D alarms (deduplicated)
+    expect(
+      ics.match(/UID:marketpulse-catalyst-nvda-earnings-20261226@marketpulse\.app/g),
+    ).toHaveLength(1);
+    expect(ics).toContain("DTSTART;VALUE=DATE:20261226\r\n");
+    expect(ics).toContain("DTEND;VALUE=DATE:20261227\r\n");
+    expect(ics).toContain("SUMMARY:MarketPulse Event Guard: NVDA Earnings\r\n");
+
+    // Year-end rollover handled cleanly on 0700.HK Ex-Dividend
+    expect(ics).toContain(
+      "UID:marketpulse-catalyst-0700-hk-dividend-20261231@marketpulse.app\r\n",
+    );
+    expect(ics).toContain("DTSTART;VALUE=DATE:20261231\r\n");
+    expect(ics).toContain("DTEND;VALUE=DATE:20270101\r\n");
+    expect(ics).toContain(
+      "SUMMARY:MarketPulse Event Guard: 0700.HK Ex-Dividend\r\n",
+    );
+    expect(ics).toContain("TRIGGER:-P1D\r\n");
+
+    // Boundary 30d earnings included
+    expect(ics).toContain(
+      "UID:marketpulse-catalyst-msft-earnings-20270120@marketpulse.app\r\n",
+    );
+    expect(ics).toContain("DTSTART;VALUE=DATE:20270120\r\n");
+    expect(ics).toContain("DTEND;VALUE=DATE:20270121\r\n");
+
+    // >30d (LLY), past (AAPL), and unscoped (TSLA) excluded
+    expect(ics).not.toContain("Event Guard: LLY");
+    expect(ics).not.toContain("Event Guard: AAPL");
+    expect(ics).not.toContain("Event Guard: TSLA");
+
+    // Escaped newlines & commas in DESCRIPTION
+    expect(ics).toContain("NVDA\\, 0700.HK");
+    expect(ics).toContain("Review stops\\, sizing\\, and Trade Plan");
+
+    // Weekend anchor advances routine DTSTART to next Monday HKT
+    const satIcs = buildCommuteCalendarIcs({
+      routine: {
+        post_us_close: false,
+        hkex_lunch: true,
+        pre_us_open: false,
+      },
+      scopedTickers: ["A;B\\C,D\nE"],
+      now: new Date("2026-12-19T02:00:00Z"), // Sat 2026-12-19 10:00 HKT -> Mon 2026-12-21
+    });
+    expect(satIcs).toContain("DTSTART;TZID=Asia/Hong_Kong:20261221T121500\r\n");
+    expect(satIcs).toContain("DTEND;TZID=Asia/Hong_Kong:20261221T123000\r\n");
+    expect(satIcs).toContain(
+      "SUMMARY:MarketPulse 12:15 HKT · HKEX Lunch Check\r\n",
+    );
+    expect(satIcs).toContain("A\\;B\\\\C\\,D\\nE");
+  });
+
+  it("renders Add to Calendar (.ics) inside Commute Routine popover, downloads text/calendar .ics with enabled routines + live catalysts, flips to emerald ✓ Saved .ics, and disables only when 0 windows and 0 catalysts <=30d", async () => {
+    const api = await import("@/lib/api");
+    const { CommuteBriefPanel } = await import(
+      "@/components/CommuteBriefPanel"
+    );
+
+    async function readBlobText(blob: Blob): Promise<string> {
+      if (typeof blob.text === "function") {
+        return blob.text();
+      }
+      return new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () =>
+          reject(reader.error ?? new Error("FileReader failed"));
+        reader.readAsText(blob);
+      });
+    }
+
+    const cards: SignalCard[] = [
+      makeCard("NVDA", 1, "BULLISH", 4, { confidence: 0.88 }),
+      makeCard("NVDA", 2, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("0700.HK", 1, "BULLISH", 4, { confidence: 0.86 }),
+      makeCard("0700.HK", 2, "BULLISH", 4, { confidence: 0.84 }),
+    ];
+
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-21T00:15:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2026-12-26",
+          days_to_earnings: 5,
+          is_earnings_estimate: false,
+          eps_estimate_avg: 0.85,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+        {
+          ticker: "0700.HK",
+          earnings_date: null,
+          days_to_earnings: null,
+          is_earnings_estimate: false,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: "2026-12-29",
+          dividend_date: null,
+          days_to_dividend: 8,
+          event_risk_level: "dividend_soon",
+        },
+      ],
+    });
+
+    let capturedBlob: Blob | null = null;
+    let capturedFilename = "";
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        capturedBlob = obj as Blob;
+        return "blob:mock-commute-ics";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        capturedFilename = this.download;
+      });
+
+    try {
+      const fixedNow = new Date("2026-12-21T00:15:00Z"); // Mon 08:15 HKT
+      const view = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" now={fixedNow} />,
+      );
+
+      await screen.findByTestId("commute-catalyst-chip-NVDA");
+      await screen.findByTestId("commute-catalyst-chip-0700.HK");
+
+      // Open Auto-Brief Routine popover
+      fireEvent.click(
+        screen.getByRole("button", { name: /Auto-Brief Routine/i }),
+      );
+
+      const routinePanel = screen.getByTestId("commute-routine-panel");
+      expect(routinePanel).toHaveClass("bg-white");
+      expect(routinePanel).toHaveClass("dark:bg-[#161e2e]");
+
+      const icsBtn = within(routinePanel).getByTestId("commute-routine-ics-btn");
+      expect(icsBtn).not.toBeDisabled();
+      expect(icsBtn).toHaveTextContent(/Add to Calendar \(\.ics\)/i);
+      expect(icsBtn).toHaveTextContent("4"); // 2 default windows + 2 live catalysts <= 30d
+      expect(icsBtn.parentElement).toHaveClass("print:hidden");
+
+      // Click downloads RFC-5545 text/calendar .ics and flips cleanly to emerald ✓ Saved .ics
+      fireEvent.click(icsBtn);
+
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(capturedFilename).toBe("marketpulse-commute-2026-12-21.ics");
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      expect(capturedBlob!.type).toMatch(/text\/calendar/i);
+
+      const downloadedIcs = await readBlobText(capturedBlob!);
+      expect(downloadedIcs).toContain("BEGIN:VCALENDAR\r\n");
+      expect(downloadedIcs).toContain(
+        "SUMMARY:MarketPulse 08:15 HKT · Post-US Close Brief\r\n",
+      );
+      expect(downloadedIcs).toContain(
+        "SUMMARY:MarketPulse 12:15 HKT · HKEX Lunch Check\r\n",
+      );
+      expect(downloadedIcs).not.toContain("21:00 HKT · Pre-US Open Plan");
+      expect(downloadedIcs).toContain(
+        "SUMMARY:MarketPulse Event Guard: NVDA Earnings\r\n",
+      );
+      expect(downloadedIcs).toContain(
+        "SUMMARY:MarketPulse Event Guard: 0700.HK Ex-Dividend\r\n",
+      );
+      expect(downloadedIcs).toContain("TRIGGER:-P1D\r\n");
+      expect(downloadedIcs.endsWith("END:VCALENDAR\r\n")).toBe(true);
+
+      // Flips cleanly to emerald ✓ Saved .ics
+      expect(icsBtn).toHaveTextContent("✓ Saved .ics");
+      expect(icsBtn).toHaveAttribute("data-saved", "true");
+      expect(icsBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(icsBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Unchecking all routine windows still leaves export ENABLED because 2 live catalysts <=30d exist
+      fireEvent.click(
+        within(routinePanel).getByRole("checkbox", {
+          name: "08:15 HKT · Post-US Close Brief",
+        }),
+      );
+      fireEvent.click(
+        within(routinePanel).getByRole("checkbox", {
+          name: "12:15 HKT · HKEX Lunch Check",
+        }),
+      );
+      expect(icsBtn).not.toBeDisabled();
+      expect(icsBtn).toHaveTextContent("2");
+
+      view.unmount();
+
+      // With 0 enabled windows AND 0 upcoming catalysts <=30d, button is cleanly disabled
+      clearCommuteCatalystCache();
+      vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+        as_of: "2026-12-21T00:15:00Z",
+        items: [],
+      });
+
+      const emptyView = render(
+        <CommuteBriefPanel cards={cards} activeMarket="us" now={fixedNow} />,
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: /Auto-Brief Routine/i }),
+      );
+      const disabledBtn = screen.getByTestId("commute-routine-ics-btn");
+      expect(disabledBtn).toBeDisabled();
+      emptyView.unmount();
+    } finally {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
 });

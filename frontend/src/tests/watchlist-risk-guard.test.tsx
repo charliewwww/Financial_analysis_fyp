@@ -59,6 +59,8 @@ import {
   clearListCatalystCache,
   deriveListGapBadge,
   formatListCatalystPill,
+  formatTradingViewSymbol,
+  formatTradingViewWatchlist,
 } from "@/components/ListBoard";
 import {
   PortfolioRiskAllocator,
@@ -5976,5 +5978,342 @@ describe("ListBoard 1-Click Gaps (N) Quick Filter & Masthead/Title Audit (Track 
     await screen.findAllByTestId("list-quote-row");
     expect(screen.queryByTestId("list-filter-gaps")).not.toBeInTheDocument();
     expect(screen.getByTestId("list-print-masthead").tagName).toBe("SECTION");
+  });
+});
+
+describe("ListBoard 1-Click Copy TradingView Watchlist (Track 65B)", () => {
+  it("formats HKEX leading-zero stripping, US NASDAQ/NYSE mapping (incl. PLTR & SHOP on NASDAQ), unmapped fallback, and order-preserving deduplication", () => {
+    // HKEX leading-zero stripping
+    expect(formatTradingViewSymbol("0700.HK")).toBe("HKEX:700");
+    expect(formatTradingViewSymbol("0005.HK")).toBe("HKEX:5");
+    expect(formatTradingViewSymbol("9988.HK")).toBe("HKEX:9988");
+    expect(formatTradingViewSymbol("1299.HK")).toBe("HKEX:1299");
+    expect(formatTradingViewSymbol("3033.HK")).toBe("HKEX:3033");
+    expect(formatTradingViewSymbol(" 0700.hk ")).toBe("HKEX:700");
+
+    // US NASDAQ & NYSE mapping (including PLTR & SHOP accurately on NASDAQ)
+    expect(formatTradingViewSymbol("NVDA")).toBe("NASDAQ:NVDA");
+    expect(formatTradingViewSymbol("msft")).toBe("NASDAQ:MSFT");
+    expect(formatTradingViewSymbol("PLTR")).toBe("NASDAQ:PLTR");
+    expect(formatTradingViewSymbol("SHOP")).toBe("NASDAQ:SHOP");
+    expect(formatTradingViewSymbol("LLY")).toBe("NYSE:LLY");
+    expect(formatTradingViewSymbol("TSM")).toBe("NYSE:TSM");
+    expect(formatTradingViewSymbol("JPM")).toBe("NYSE:JPM");
+    expect(formatTradingViewSymbol("BABA")).toBe("NYSE:BABA");
+
+    // Unmapped US fallback returns clean normalized bare symbol without mislabeling exchange
+    expect(formatTradingViewSymbol("RIVN")).toBe("RIVN");
+    expect(formatTradingViewSymbol("  acmr ")).toBe("ACMR");
+    expect(formatTradingViewSymbol("   ")).toBe("");
+
+    // Watchlist formatting: normalizes, deduplicates preserving first-seen order, joins with ", "
+    expect(
+      formatTradingViewWatchlist([
+        "NVDA",
+        "msft",
+        "LLY",
+        " nvda ",
+        "",
+        "   ",
+        "TSM",
+        "acmr",
+        "LLY",
+      ]),
+    ).toBe("NASDAQ:NVDA, NASDAQ:MSFT, NYSE:LLY, NYSE:TSM, ACMR");
+
+    expect(
+      formatTradingViewWatchlist([
+        "0700.HK",
+        "9988.HK",
+        "1299.HK",
+        "0005.HK",
+        " 0700.hk ",
+        "700.HK",
+      ]),
+    ).toBe("HKEX:700, HKEX:9988, HKEX:1299, HKEX:5");
+
+    expect(formatTradingViewWatchlist(["", "   "])).toBe("");
+  });
+
+  it("copies only the currently filtered visible rows on /list (respecting lens, Gaps, and search), flips to emerald ✓ Copied TV (N) for 2s, carries print:hidden, and disables on 0 rows", async () => {
+    const api = await import("@/lib/api");
+
+    const usQuotes: MarketQuotesResponse = {
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 4,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 3.6, // >= 3.0% gap
+          change_1w_pct: 5.2,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 0.9,
+          change_1w_pct: 2.1,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "LLY",
+          sectors: ["Healthcare"],
+          price: 785.0,
+          change_1d_pct: -3.2, // <= -3.0% gap
+          change_1w_pct: -4.1,
+          volume: 4_100_000,
+          error: null,
+        },
+        {
+          ticker: "ACMR",
+          sectors: ["AI & Semiconductors"],
+          price: 26.8,
+          change_1d_pct: 4.5, // >= 3.0% gap, unmapped bare symbol
+          change_1w_pct: 6.1,
+          volume: 1_900_000,
+          error: null,
+        },
+      ],
+    };
+
+    const makeCard = (overrides: Partial<SignalCard>): SignalCard => ({
+      id: 6501,
+      ticker: "NVDA",
+      run_id: "run-6501",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      one_line: "Demand remains strong.",
+      key_catalyst: "Product cycle",
+      key_risk: "Supply constraint",
+      confidence: 0.9,
+      signal_type: "supply_chain",
+      conviction_stated: true,
+      validation_score: "PASSED",
+      supply_chain_impact: [],
+      sources: [],
+      numerical_claims: [],
+      sector_context: null,
+      created_at: "2026-12-20T10:00:00Z",
+      status: "active",
+      ...overrides,
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(usQuotes);
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({ id: 6501, ticker: "NVDA", signal: "BULLISH", confidence: 0.92 }),
+        makeCard({ id: 6502, ticker: "LLY", signal: "BEARISH", confidence: 0.88 }),
+        makeCard({ id: 6503, ticker: "MSFT", signal: "NEUTRAL", confidence: 0.78 }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 100,
+    });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const renderList = () => {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      return render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>
+              <ListBoard />
+            </OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+    };
+
+    try {
+      const view = renderList();
+      await screen.findAllByTestId("list-quote-row");
+
+      const copyTvBtn = screen.getByTestId("list-copy-tv-btn");
+      expect(copyTvBtn).not.toBeDisabled();
+      expect(copyTvBtn).toHaveTextContent("TradingView");
+      expect(copyTvBtn.className).toContain("al-chip-btn");
+      expect(copyTvBtn.className).toContain("al-print-hide");
+      expect(copyTvBtn.className).toContain("print:hidden");
+      expect(copyTvBtn.className).toContain("min-w-0");
+      expect(copyTvBtn.className).toContain("max-w-full");
+      expect(copyTvBtn.className).toContain("shrink-0");
+      expect(copyTvBtn.className).toContain("whitespace-nowrap");
+      expect(copyTvBtn.getAttribute("title")).toContain("ACMR, NASDAQ:NVDA, NASDAQ:MSFT, NYSE:LLY");
+
+      // Apply Gaps filter + Commuter lens: visible rows re-order by Commuter lens (NVDA 92%, LLY 88%, uncovered ACMR)
+      fireEvent.click(screen.getByTestId("list-filter-gaps"));
+      const lensGroup = screen.getByRole("group", { name: /investor lens/i });
+      fireEvent.click(within(lensGroup).getByRole("button", { name: /commuter/i }));
+
+      expect(
+        screen
+          .getAllByTestId("list-quote-row")
+          .map((el) => el.getAttribute("data-ticker")),
+      ).toEqual(["NVDA", "LLY", "ACMR"]);
+
+      vi.useFakeTimers();
+
+      await act(async () => {
+        fireEvent.click(copyTvBtn);
+        await Promise.resolve();
+      });
+
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      expect(writeTextMock).toHaveBeenLastCalledWith(
+        "NASDAQ:NVDA, NYSE:LLY, ACMR",
+      );
+      expect(copyTvBtn).toHaveTextContent("✓ Copied TV (3)");
+      expect(copyTvBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyTvBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Confirmation stays active before 2000ms and reverts cleanly at 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(copyTvBtn).toHaveTextContent("✓ Copied TV (3)");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(copyTvBtn).toHaveTextContent("TradingView");
+      expect(copyTvBtn.style.backgroundColor).toBe("");
+
+      // Narrow further with ticker search ("LL") -> only LLY visible and copied
+      const searchInput = screen.getByLabelText("Filter by ticker");
+      fireEvent.change(searchInput, { target: { value: "LL" } });
+      expect(
+        screen
+          .getAllByTestId("list-quote-row")
+          .map((el) => el.getAttribute("data-ticker")),
+      ).toEqual(["LLY"]);
+
+      await act(async () => {
+        fireEvent.click(copyTvBtn);
+        await Promise.resolve();
+      });
+      expect(writeTextMock).toHaveBeenLastCalledWith("NYSE:LLY");
+      expect(copyTvBtn).toHaveTextContent("✓ Copied TV (1)");
+
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(copyTvBtn).toHaveTextContent("TradingView");
+
+      // Search with 0 matching rows disables the button cleanly
+      fireEvent.change(searchInput, { target: { value: "ZZZZZ" } });
+      expect(screen.queryAllByTestId("list-quote-row")).toHaveLength(0);
+      expect(copyTvBtn).toBeDisabled();
+      expect(copyTvBtn).toHaveAttribute(
+        "title",
+        "No visible stocks to copy for TradingView",
+      );
+
+      // Verify HKEX leading-zero formatting in /list HK market
+      vi.useRealTimers();
+      view.unmount();
+      window.localStorage.setItem("marketpulse-market", "hk");
+      window.localStorage.removeItem("marketpulse-investor-lens");
+
+      vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+        market: { id: "hk", name: "HK", currency: "HKD" },
+        scanned_at: Math.floor(Date.now() / 1000),
+        count: 3,
+        rows: [
+          {
+            ticker: "0700.HK",
+            sectors: ["HK Tech"],
+            price: 412.6,
+            change_1d_pct: 2.5,
+            change_1w_pct: 4.1,
+            volume: 18_000_000,
+            error: null,
+          },
+          {
+            ticker: "0005.HK",
+            sectors: ["HK Financials"],
+            price: 78.2,
+            change_1d_pct: 1.2,
+            change_1w_pct: 2.0,
+            volume: 12_000_000,
+            error: null,
+          },
+          {
+            ticker: "9988.HK",
+            sectors: ["HK Tech"],
+            price: 88.4,
+            change_1d_pct: -0.9,
+            change_1w_pct: 1.2,
+            volume: 24_000_000,
+            error: null,
+          },
+        ],
+      });
+      vi.mocked(api.fetchSignals).mockResolvedValue({
+        items: [],
+        total: 0,
+        page: 1,
+        page_size: 100,
+      });
+
+      const hkView = renderList();
+      await screen.findAllByTestId("list-quote-row");
+
+      const hkCopyTvBtn = screen.getByTestId("list-copy-tv-btn");
+      expect(hkCopyTvBtn.getAttribute("title")).toContain(
+        "HKEX:700, HKEX:5, HKEX:9988",
+      );
+
+      vi.useFakeTimers();
+      await act(async () => {
+        fireEvent.click(hkCopyTvBtn);
+        await Promise.resolve();
+      });
+
+      expect(writeTextMock).toHaveBeenLastCalledWith(
+        "HKEX:700, HKEX:5, HKEX:9988",
+      );
+      expect(hkCopyTvBtn).toHaveTextContent("✓ Copied TV (3)");
+
+      // Unmounting while 2s timer is pending cleans up safely with no errors
+      hkView.unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
   });
 });
