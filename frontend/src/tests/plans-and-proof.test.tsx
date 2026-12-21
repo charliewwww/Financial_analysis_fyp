@@ -1456,3 +1456,112 @@ describe("Cycle 59C 6/6 Flagship $0.00 Proof & Supply-Chain Ripple Sanitization"
     });
   });
 });
+
+describe("Cycle 64C Cycles 59–63 Verified Institutional Capabilities Proof Sync", () => {
+  it("surfaces Morning Readiness Cockpit, Skip Earnings <=14d, Overnight Gap Stress (-3%/-5%), 3033.HK, 5/5 Pre-Warmed 7–12ms, 1-Click Lifecycle + Undo, and 1,435+ tests on /plans and in Copy Executive Brief", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      renderWithProviders(<PlansPage />);
+
+      // Comparison table highlights Morning Readiness, Gap Stress, Undo & Stage-2 TOC
+      const comparisonSection = screen.getByRole("region", {
+        name: /why marketpulse wins comparison matrix/i,
+      });
+      const table = within(comparisonSection).getByRole("table");
+      expect(table).toHaveTextContent("Morning Readiness · 5/5 7–12ms");
+      expect(table).toHaveTextContent("Gap Stress");
+      expect(table).toHaveTextContent("Live Guard + P&L Journal · Undo");
+      expect(table).toHaveTextContent("Stage-2 TOC + 12/12 MD & PDF");
+
+      // HK & US Capability Showcase cards highlight Cycles 59–63 features
+      const edgeStrip = screen.getByTestId("plans-hk-us-edge-strip");
+      const boardLotCard = within(edgeStrip).getByTestId(
+        "hk-us-edge-card-hkex-board-lots",
+      );
+      expect(boardLotCard).toHaveTextContent(
+        "Single-Trade Overnight Gap-Through-Stop Stress (-3%/-5%)",
+      );
+      expect(boardLotCard).toHaveTextContent("/signals/[id]");
+
+      const commuteCard = within(edgeStrip).getByTestId(
+        "hk-us-edge-card-commute-brief",
+      );
+      expect(commuteCard).toHaveTextContent("Morning Readiness Cockpit");
+      expect(commuteCard).toHaveTextContent("7–12ms");
+      expect(commuteCard).toHaveTextContent("3033.HK");
+      expect(commuteCard).toHaveTextContent("Watchlist Star");
+      expect(commuteCard).toHaveTextContent("Log Plan");
+
+      const earningsCard = within(edgeStrip).getByTestId(
+        "hk-us-edge-card-earnings-event-guard",
+      );
+      expect(earningsCard).toHaveTextContent("Skip Earnings ≤14d Guard");
+      expect(earningsCard).toHaveTextContent("Quick-Jump TOC");
+      expect(earningsCard).toHaveTextContent("Copy Q&A");
+
+      const heatCard = within(edgeStrip).getByTestId(
+        "hk-us-edge-card-sleep-well-heat-alerts",
+      );
+      expect(heatCard).toHaveTextContent("Skip Earnings ≤14d Guard");
+
+      const journalCard = within(edgeStrip).getByTestId(
+        "hk-us-edge-card-trade-journal-coach",
+      );
+      expect(journalCard).toHaveTextContent("1-Click Quick-Lifecycle");
+      expect(journalCard).toHaveTextContent("Fill → Open");
+      expect(journalCard).toHaveTextContent("5s inline Undo");
+
+      const ollamaCard = within(edgeStrip).getByTestId(
+        "hk-us-edge-card-local-ollama-audit",
+      );
+      expect(ollamaCard).toHaveTextContent("1,435+ automated tests");
+
+      // Tier cards surface updated proof copy cleanly
+      const starterCard = screen.getByTestId("tier-card-starter");
+      expect(starterCard).toHaveTextContent("Morning Readiness Cockpit");
+      expect(starterCard).toHaveTextContent("3033.HK");
+      expect(starterCard).toHaveTextContent("Overnight Gap-Through-Stop Stress (-3%/-5%)");
+      expect(starterCard).toHaveTextContent("1,435+ automated tests");
+
+      const proCard = screen.getByTestId("tier-card-pro");
+      expect(proCard).toHaveTextContent("Morning Readiness Cockpit");
+      expect(proCard).toHaveTextContent("Skip Earnings ≤14d");
+      expect(proCard).toHaveTextContent("Single-Trade Overnight Gap Stress (-3%/-5%)");
+      expect(proCard).toHaveTextContent("1-Click Lifecycle + 5s Undo");
+      expect(proCard).toHaveTextContent("1,435+ tests verified");
+
+      // Copied Executive Brief Markdown includes all Cycles 59–63 verified milestones
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("plans-copy-pitch-btn"));
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const briefMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(briefMd).toContain("1,435+ automated tests");
+      expect(briefMd).toContain("`421` root + `392` backend + `622+` frontend");
+      expect(briefMd).toContain("5/5 startup pre-warmed live endpoints (`7–12ms` warm)");
+      expect(briefMd).toContain("3033.HK");
+      expect(briefMd).toContain("Morning Readiness Cockpit");
+      expect(briefMd).toContain("Single-Trade Overnight Gap-Through-Stop Stress (`-3%` / `-5%`)");
+      expect(briefMd).toContain("Skip Earnings ≤14d");
+      expect(briefMd).toContain("1-Click Quick-Lifecycle actions (`Fill → Open`, `Hit +XR`, `Stopped -1R`) with 5-second inline `Undo`");
+      expect(briefMd).toContain("Quick-Jump Section TOC");
+      expect(briefMd).toContain("Copy Q&A");
+      expect(briefMd).toContain("交易日誌");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+});

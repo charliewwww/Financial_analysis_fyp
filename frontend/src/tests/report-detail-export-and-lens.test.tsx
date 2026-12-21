@@ -967,3 +967,121 @@ describe("SettingsPage selected gold preset badge contrast", () => {
     expect(costBadge.style.background).toBe("");
   });
 });
+
+// ── 4. Quick-Jump Section TOC Strip & Scan-Time Pill (Cycle 64B) ─────────────
+
+describe("ReportDetailPage Quick-Jump Section TOC & scan-time pill", () => {
+  it("renders report-section-toc and report-read-time-pill when >= 2 named sections exist, smooth-scrolls and marks active on click, hides in Full Prose, and carries print:hidden", async () => {
+    const filler = (token: string, count: number) =>
+      Array.from({ length: count }, () => token).join(" ");
+
+    const LONG_MULTI_SECTION_REPORT: ReportDetail = {
+      ...US_SECTOR_REPORT,
+      analysis: [
+        "## THESIS",
+        "Hyperscaler rack-scale orders accelerate AI semiconductor revenue across Q3 [1].",
+        "",
+        "## KEY DEVELOPMENTS",
+        `NVIDIA Data Center shipments expanded sharply as ${filler("demand", 310)} [1].`,
+        "",
+        "## SUPPLY CHAIN ANALYSIS",
+        `Foundry CoWoS packaging capacity remains tight with ${filler("wafer", 310)} [2].`,
+        "",
+        "## RISK FACTORS",
+        `Export licensing rules and sovereign demand pacing pose ${filler("headwind", 310)} [3].`,
+        "",
+        "## PRICE PREDICTIONS",
+        "**NVDA**: BULLISH | Expected move: +5% to +8%",
+      ].join("\n"),
+    };
+    mockFetchReport.mockResolvedValue(LONG_MULTI_SECTION_REPORT);
+
+    renderWithProviders(<ReportDetailPage />);
+
+    const toc = await screen.findByTestId("report-section-toc");
+    expect(toc.className).toContain("al-print-hide");
+    expect(toc.className).toContain("print:hidden");
+    expect(toc.className).toContain("min-w-0");
+    expect(toc.className).toContain("max-w-full");
+    expect(toc.className).toContain("flex-wrap");
+    expect(toc.className).toContain("gap-1.5");
+    expect(within(toc).getByText("Jump to:")).toBeInTheDocument();
+
+    // ~960 words across analysis -> round(960 / 240) = 4 min scan
+    const readTimePill = screen.getByTestId("report-read-time-pill");
+    expect(readTimePill).toHaveTextContent("~4 min scan");
+    expect(readTimePill.className).toContain("tabular-nums");
+    expect(readTimePill.className).toContain("al-print-hide");
+    expect(readTimePill.className).toContain("print:hidden");
+
+    const btn0 = screen.getByTestId("report-toc-btn-0");
+    const btn1 = screen.getByTestId("report-toc-btn-1");
+    const btn2 = screen.getByTestId("report-toc-btn-2");
+
+    expect(btn0).toHaveTextContent("01 Key Developments");
+    expect(btn1).toHaveTextContent("02 Supply Chain");
+    expect(btn2).toHaveTextContent("03 Risk Factors");
+    for (const btn of [btn0, btn1, btn2]) {
+      expect(btn.className).toContain("al-chip-btn");
+      expect(btn.className).toContain("print:hidden");
+    }
+
+    // Section 0 starts active; others start inactive
+    expect(btn0).toHaveAttribute("data-active", "true");
+    expect(btn0).toHaveAttribute("aria-current", "location");
+    expect(btn1).toHaveAttribute("data-active", "false");
+    expect(btn1).not.toHaveAttribute("aria-current");
+    expect(btn2).toHaveAttribute("data-active", "false");
+    expect(btn2).not.toHaveAttribute("aria-current");
+
+    // Deterministic section anchor IDs exist in DOM
+    const section0 = document.getElementById("report-section-0") as HTMLElement;
+    const section1 = document.getElementById("report-section-1") as HTMLElement;
+    const section2 = document.getElementById("report-section-2") as HTMLElement;
+    expect(section0).toBeTruthy();
+    expect(section1).toBeTruthy();
+    expect(section2).toBeTruthy();
+
+    const section1ScrollSpy = vi.fn();
+    section1.scrollIntoView = section1ScrollSpy;
+
+    // Clicking report-toc-btn-1 smooth-scrolls to #report-section-1 and marks active
+    fireEvent.click(btn1);
+    expect(section1ScrollSpy).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "start",
+    });
+    expect(btn1).toHaveAttribute("data-active", "true");
+    expect(btn1).toHaveAttribute("aria-current", "location");
+    expect(btn1.style.boxShadow).toBe("none");
+    expect(btn0).toHaveAttribute("data-active", "false");
+    expect(btn0).not.toHaveAttribute("aria-current");
+
+    // Switching to Full Prose hides TOC & scan-time pill cleanly
+    const toggleGroup = screen.getByTestId("report-view-toggle");
+    fireEvent.click(within(toggleGroup).getByRole("button", { name: /full prose/i }));
+    expect(screen.queryByTestId("report-section-toc")).toBeNull();
+    expect(screen.queryByTestId("report-read-time-pill")).toBeNull();
+
+    // Switching back to Compact View restores TOC & scan-time pill
+    fireEvent.click(within(toggleGroup).getByRole("button", { name: /compact view/i }));
+    expect(screen.getByTestId("report-section-toc")).toBeInTheDocument();
+    expect(screen.getByTestId("report-read-time-pill")).toHaveTextContent("~4 min scan");
+  });
+
+  it("hides report-section-toc when fewer than 2 named sections exist and exports ONLY default from reports/[id]/page.tsx", async () => {
+    mockedParamsId = "3";
+    mockedPathname = "/reports/3";
+    mockFetchReport.mockResolvedValue(HK_SECTOR_REPORT);
+
+    renderWithProviders(<ReportDetailPage />);
+
+    await screen.findByRole("heading", { name: "HK China Tech" });
+    expect(screen.queryByTestId("report-section-toc")).toBeNull();
+    expect(screen.queryByTestId("report-read-time-pill")).toBeNull();
+
+    // Next.js 16 App Router page.tsx contract: strictly `export default` ONLY
+    const pageModule = await import("@/app/reports/[id]/page");
+    expect(Object.keys(pageModule)).toEqual(["default"]);
+  });
+});

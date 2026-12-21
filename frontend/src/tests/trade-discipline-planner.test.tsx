@@ -2277,6 +2277,356 @@ describe("TradeDisciplinePlanner", () => {
       "| Overnight Gap Stress | -3% Gap: -$392.50 (-1.6%) · -5% Gap: -$487.50 (-1.9%) |",
     );
   });
+
+  it("arms and disarms all 1R–3R scale-out alerts in 1 click via planner-r-ladder-arm-all-btn, stays synced with individual rungs, preserves Entry/Stop alerts on disarm, and supports US LONG, US SHORT, and HKEX HK$", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketCatalysts).mockReset();
+    vi.mocked(api.fetchMarketRegime).mockReset();
+    vi.mocked(api.fetchMarketFx).mockReset();
+
+    // 1. US LONG (NVDA): Spot $200, Stop $190 -> 1R $210, 2R $220, 3R $230
+    const usView = renderPlanner();
+    const ladder = screen.getByTestId("planner-r-ladder");
+    const armAllBtn = within(ladder).getByTestId("planner-r-ladder-arm-all-btn");
+    const arm1r = within(ladder).getByTestId("planner-r-ladder-arm-1r");
+    const arm2r = within(ladder).getByTestId("planner-r-ladder-arm-2r");
+    const arm3r = within(ladder).getByTestId("planner-r-ladder-arm-3r");
+
+    expect(armAllBtn).toHaveAttribute("type", "button");
+    expect(armAllBtn).toHaveClass("al-chip-btn");
+    expect(armAllBtn).toHaveClass("print:hidden");
+    expect(armAllBtn).toHaveClass("min-w-0", "max-w-full", "shrink-0", "whitespace-nowrap");
+    expect(armAllBtn).toHaveAttribute("aria-pressed", "false");
+    expect(armAllBtn).toHaveAttribute("data-armed", "false");
+    expect(armAllBtn).toHaveTextContent("Arm All (1R–3R)");
+
+    // Arm base plan Entry/Stop/Target alerts first so we prove Arm All / Disarm All never touches them
+    fireEvent.click(screen.getByTestId("trade-planner-arm-alerts-btn"));
+    expect(screen.getByTestId("trade-planner-arm-alerts-btn")).toHaveTextContent(
+      "Alerts Armed (3)",
+    );
+
+    // Click Arm All (1R–3R) -> arms all 3 scale-out alerts simultaneously & preserves Entry/Stop/Target
+    fireEvent.click(armAllBtn);
+
+    expect(armAllBtn).toHaveTextContent("✓ 1R–3R Armed");
+    expect(armAllBtn).toHaveAttribute("aria-pressed", "true");
+    expect(armAllBtn).toHaveAttribute("data-armed", "true");
+    expect(armAllBtn).toHaveStyle({
+      backgroundColor: "var(--al-gold-container)",
+      color: "var(--al-gold)",
+    });
+    expect(armAllBtn.style.borderColor).toBe("var(--al-gold)");
+
+    for (const rungBtn of [arm1r, arm2r, arm3r]) {
+      expect(rungBtn).toHaveTextContent("✓ Armed");
+      expect(rungBtn).toHaveAttribute("aria-pressed", "true");
+      expect(rungBtn).toHaveAttribute("data-armed", "true");
+    }
+    expect(screen.getByTestId("trade-planner-arm-alerts-btn")).toHaveTextContent(
+      "Alerts Armed (6)",
+    );
+
+    let stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored).toHaveLength(6);
+    expect(stored.map((r) => r.id)).toEqual([
+      "NVDA:target-1r",
+      "NVDA:target-2r",
+      "NVDA:target-3r",
+      "NVDA:entry",
+      "NVDA:stop",
+      "NVDA:target",
+    ]);
+    expect(stored[0]).toMatchObject({
+      id: "NVDA:target-1r",
+      ticker: "NVDA",
+      kind: "target",
+      label: "1R Move stop to BE",
+      price: 210,
+      direction: "above",
+      currencyPrefix: "$",
+      armedSpot: 200,
+    });
+    expect(stored[1]).toMatchObject({
+      id: "NVDA:target-2r",
+      label: "2R Core trim",
+      price: 220,
+      direction: "above",
+    });
+    expect(stored[2]).toMatchObject({
+      id: "NVDA:target-3r",
+      label: "3R Runner",
+      price: 230,
+      direction: "above",
+    });
+
+    // Disarming 1 individual rung (2R) flips Arm All back to unarmed while keeping 1R & 3R armed
+    fireEvent.click(arm2r);
+    expect(arm2r).toHaveAttribute("aria-pressed", "false");
+    expect(arm1r).toHaveAttribute("aria-pressed", "true");
+    expect(arm3r).toHaveAttribute("aria-pressed", "true");
+    expect(armAllBtn).toHaveTextContent("Arm All (1R–3R)");
+    expect(armAllBtn).toHaveAttribute("aria-pressed", "false");
+    expect(armAllBtn).toHaveAttribute("data-armed", "false");
+
+    // Re-arming 2R individually syncs Arm All back to ✓ 1R–3R Armed
+    fireEvent.click(arm2r);
+    expect(armAllBtn).toHaveTextContent("✓ 1R–3R Armed");
+    expect(armAllBtn).toHaveAttribute("aria-pressed", "true");
+    expect(armAllBtn).toHaveAttribute("data-armed", "true");
+
+    // Clicking ✓ 1R–3R Armed removes ONLY 1R/2R/3R and preserves Entry/Stop/Target alerts untouched
+    fireEvent.click(armAllBtn);
+    expect(armAllBtn).toHaveTextContent("Arm All (1R–3R)");
+    expect(armAllBtn).toHaveAttribute("aria-pressed", "false");
+    expect(armAllBtn).toHaveAttribute("data-armed", "false");
+    for (const rungBtn of [arm1r, arm2r, arm3r]) {
+      expect(rungBtn).toHaveTextContent("Arm");
+      expect(rungBtn).toHaveAttribute("aria-pressed", "false");
+      expect(rungBtn).toHaveAttribute("data-armed", "false");
+    }
+
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored.map((r) => r.id)).toEqual([
+      "NVDA:entry",
+      "NVDA:stop",
+      "NVDA:target",
+    ]);
+    expect(screen.getByTestId("trade-planner-arm-alerts-btn")).toHaveTextContent(
+      "Alerts Armed (3)",
+    );
+    usView.unmount();
+
+    // 2. US SHORT (TSLA): arms all 3 rungs with direction: "below" and disarms cleanly
+    clearAllLevelAlerts();
+    const shortView = renderPlanner({
+      ticker: "TSLA",
+      currencyPrefix: "$",
+      spot: 200,
+      sma20: 195,
+      sma50: 192,
+      support: 190,
+      resistance: 220,
+      consensusSignal: "BEARISH",
+      direction: "SHORT",
+    });
+
+    const shortArmAll = screen.getByTestId("planner-r-ladder-arm-all-btn");
+    fireEvent.click(shortArmAll);
+    expect(shortArmAll).toHaveTextContent("✓ 1R–3R Armed");
+    expect(shortArmAll).toHaveAttribute("aria-pressed", "true");
+
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored).toHaveLength(3);
+    expect(stored.map((r) => ({ id: r.id, price: r.price, direction: r.direction }))).toEqual([
+      { id: "TSLA:target-1r", price: 190, direction: "below" },
+      { id: "TSLA:target-2r", price: 180, direction: "below" },
+      { id: "TSLA:target-3r", price: 170, direction: "below" },
+    ]);
+
+    fireEvent.click(shortArmAll);
+    expect(shortArmAll).toHaveTextContent("Arm All (1R–3R)");
+    expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
+    shortView.unmount();
+
+    // 3. HKEX LONG (0700.HK): arms all 3 HK$ rungs & preserves HKEX Entry/Stop alerts on disarm
+    clearAllLevelAlerts();
+    const hkView = renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 341,
+      sma20: 338,
+      sma50: 336,
+      support: 334.4,
+      resistance: 359.2,
+      rsi14: 48,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 88,
+    });
+
+    fireEvent.click(screen.getByTestId("trade-planner-arm-alerts-btn"));
+    const hkArmAll = screen.getByTestId("planner-r-ladder-arm-all-btn");
+    fireEvent.click(hkArmAll);
+
+    expect(hkArmAll).toHaveTextContent("✓ 1R–3R Armed");
+    expect(hkArmAll).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("planner-r-ladder-arm-1r")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("planner-r-ladder-arm-2r")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("planner-r-ladder-arm-3r")).toHaveAttribute("aria-pressed", "true");
+
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored.slice(0, 3)).toMatchObject([
+      { id: "0700.HK:target-1r", currencyPrefix: "HK$", price: 347.6, direction: "above", armedSpot: 341 },
+      { id: "0700.HK:target-2r", currencyPrefix: "HK$", price: 354.2, direction: "above", armedSpot: 341 },
+      { id: "0700.HK:target-3r", currencyPrefix: "HK$", price: 360.8, direction: "above", armedSpot: 341 },
+    ]);
+
+    fireEvent.click(hkArmAll);
+    expect(hkArmAll).toHaveTextContent("Arm All (1R–3R)");
+    expect(hkArmAll).toHaveAttribute("aria-pressed", "false");
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored.map((r) => r.id)).toEqual([
+      "0700.HK:entry",
+      "0700.HK:stop",
+      "0700.HK:target",
+    ]);
+    hkView.unmount();
+  });
+
+  it("emits Broker Bracket (GTC) order summary line in buildSingleTradeTicketMarkdown and Copy Ticket for HKEX LONG (lots), US LONG, and US SHORT, and omits when shares <= 0", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    // 1. Pure helper — HKEX LONG (0700.HK): HK$250k @ 1% risk, Entry HK$341.00, Stop HK$334.40 -> 300 sh (3 lots)
+    const hkPlan = computeTradePlan({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 341,
+      sma20: 338,
+      sma50: 336,
+      support: 334.4,
+      resistance: 359.2,
+      rsi14: 48,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 88,
+      accountSize: 250_000,
+      riskPct: 1,
+      entryAnchor: "spot",
+    });
+    const hkFlight = evaluatePreTradeFlightCheck({
+      hasValidStop: true,
+      stopDistancePct: hkPlan.stopPct,
+      rr: hkPlan.rrBase,
+      daysToEarnings: 40,
+      regime: "risk_on",
+      vixLevel: 16.5,
+    });
+    const hkTicketMd = buildSingleTradeTicketMarkdown({
+      ticker: "0700.HK",
+      consensusSignal: "BULLISH",
+      plan: hkPlan,
+      flightCheck: hkFlight,
+    });
+    expect(hkTicketMd).toContain(
+      "- **Broker Bracket (GTC):** LIMIT BUY 300 sh (3 lots) @ HK$341.00 · STOP HK$334.40 · Scale-Out 1R/2R/3R",
+    );
+
+    // 2. Pure helper — US SHORT with explicit SHORT stop above entry ($141.22 entry, $150.00 stop, 12 sh)
+    const usBasePlan = computeTradePlan({
+      ticker: "TSLA",
+      currencyPrefix: "$",
+      spot: 200,
+      sma20: 195,
+      sma50: 192,
+      support: 190,
+      resistance: 220,
+      rsi14: 52,
+      consensusSignal: "BEARISH",
+      evidenceScorePct: 84,
+      accountSize: 25_000,
+      riskPct: 1,
+      entryAnchor: "spot",
+    });
+    const usShortCustomMd = buildSingleTradeTicketMarkdown({
+      ticker: "TSLA",
+      consensusSignal: "BEARISH",
+      direction: "SHORT",
+      plan: {
+        ...usBasePlan,
+        entryPrice: 141.22,
+        stopPrice: 150,
+        riskPerShare: 8.78,
+        shares: 12,
+      },
+      flightCheck: hkFlight,
+    });
+    expect(usShortCustomMd).toContain(
+      "- **Broker Bracket (GTC):** LIMIT SELL 12 sh @ $141.22 · STOP $150.00 · Scale-Out 1R/2R/3R",
+    );
+
+    // Pure helper — US SHORT derived directly from computeTradePlan mirrors protective stop above entry ($210.00)
+    const usShortDerivedMd = buildSingleTradeTicketMarkdown({
+      ticker: "TSLA",
+      consensusSignal: "BEARISH",
+      direction: "SHORT",
+      plan: usBasePlan,
+      flightCheck: hkFlight,
+    });
+    expect(usShortDerivedMd).toContain(
+      "- **Broker Bracket (GTC):** LIMIT SELL 25 sh @ $200.00 · STOP $210.00 · Scale-Out 1R/2R/3R",
+    );
+
+    // 3. Pure helper — omits Broker Bracket (GTC) cleanly when shares === 0 (e.g. HKEX below 1-lot minimum)
+    const zeroLotPlan = computeTradePlan({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 520,
+      sma20: 510,
+      sma50: 495,
+      support: 495,
+      resistance: 570,
+      rsi14: 55,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 90,
+      accountSize: 100_000,
+      riskPct: 1,
+      entryAnchor: "spot",
+    });
+    expect(zeroLotPlan.shares).toBe(0);
+    const zeroLotMd = buildSingleTradeTicketMarkdown({
+      ticker: "0700.HK",
+      consensusSignal: "BULLISH",
+      plan: zeroLotPlan,
+      flightCheck: hkFlight,
+    });
+    expect(zeroLotMd).not.toContain("Broker Bracket (GTC)");
+
+    // 4. Interactive Copy Ticket button emits crisp Broker Bracket (GTC) for US LONG and HKEX LONG
+    const usView = renderPlanner();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("planner-copy-ticket-btn"));
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0][0] as string).toContain(
+      "- **Broker Bracket (GTC):** LIMIT BUY 25 sh @ $200.00 · STOP $190.00 · Scale-Out 1R/2R/3R",
+    );
+    usView.unmount();
+
+    window.localStorage.clear();
+    const hkView = renderPlanner({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      spot: 341,
+      sma20: 338,
+      sma50: 336,
+      support: 334.4,
+      resistance: 359.2,
+      rsi14: 48,
+      consensusSignal: "BULLISH",
+      evidenceScorePct: 88,
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("planner-copy-ticket-btn"));
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(writeText.mock.calls[1][0] as string).toContain(
+      "- **Broker Bracket (GTC):** LIMIT BUY 300 sh (3 lots) @ HK$341.00 · STOP HK$334.40 · Scale-Out 1R/2R/3R",
+    );
+    hkView.unmount();
+  });
 });
 
 // ── TickerBoard HKEX Decision Desk Context, Bilingual Name & Inline Refresh ──

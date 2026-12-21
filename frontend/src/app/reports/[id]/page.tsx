@@ -27,6 +27,7 @@ import {
   Check,
   CheckCircle2,
   ChevronRight,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -138,6 +139,100 @@ const STANDALONE_HEADING_RE =
 
 const ABBREVIATION_DOT_RE =
   /\b(U\.S|U\.K|E\.U|Inc|Corp|Ltd|Co|vs|e\.g|i\.e|Mr|Mrs|Ms|Dr|Sr|Jr|St|No|p|pp|Jan|Feb|Mar|Apr|Aug|Sept|Oct|Nov|Dec)\./gi;
+
+const TOC_ACRONYMS = new Set([
+  "AI",
+  "US",
+  "UK",
+  "EU",
+  "HK",
+  "FX",
+  "ESG",
+  "GDP",
+  "CPI",
+  "FED",
+  "SEC",
+  "HKEX",
+  "GPU",
+  "CPU",
+  "LLM",
+  "EV",
+  "EPS",
+  "Q1",
+  "Q2",
+  "Q3",
+  "Q4",
+]);
+
+const TOC_CONNECTORS = new Set([
+  "and",
+  "or",
+  "of",
+  "in",
+  "on",
+  "to",
+  "for",
+  "at",
+  "by",
+  "with",
+]);
+
+function formatReportTocShortTitle(heading: string): string {
+  const stripped = heading
+    .replace(/[*_`#]+/g, "")
+    .replace(/^(?:section\s*)?\d+\s*[:.)\-–—]\s*/i, "")
+    .replace(/\s*\([^)]*\)\s*/g, " ")
+    .replace(/[:—–-]+\s*$/, "")
+    .trim();
+  if (!stripped) return "Section";
+
+  if (/^supply\s+chain(?:\s+analysis)?$/i.test(stripped)) {
+    return "Supply Chain";
+  }
+
+  const rawTokens = stripped
+    .split(/[\s/|—–:,]+/)
+    .map((tok) => tok.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ""))
+    .filter((tok) => tok.length > 0 && tok !== "&");
+
+  if (rawTokens.length === 0) return "Section";
+
+  const formatWord = (word: string, idx: number): string => {
+    const upper = word.toUpperCase();
+    if (TOC_ACRONYMS.has(upper)) return upper;
+    const lower = word.toLowerCase();
+    if (idx > 0 && TOC_CONNECTORS.has(lower)) return lower;
+    if (word !== upper && word !== lower) return word;
+    return lower.charAt(0).toUpperCase() + lower.slice(1);
+  };
+
+  const formatted = rawTokens.map((tok, idx) => formatWord(tok, idx));
+  let chosen = formatted.slice(0, 3);
+  if (chosen.length === 3 && chosen.join(" ").length > 24) {
+    chosen = formatted.slice(0, 2);
+  }
+  while (
+    chosen.length > 1 &&
+    TOC_CONNECTORS.has(chosen[chosen.length - 1].toLowerCase())
+  ) {
+    chosen.pop();
+  }
+  return chosen.join(" ") || "Section";
+}
+
+function countAnalysisWords(analysis: string): number {
+  const cleaned = analysis
+    .replace(/\[SOURCE:[^\]]*\]/gi, " ")
+    .replace(/[#*_`|]+/g, " ")
+    .trim();
+  if (!cleaned) return 0;
+  return cleaned.split(/\s+/).filter(Boolean).length;
+}
+
+function estimateReportReadMinutes(wordCount: number): number {
+  if (!Number.isFinite(wordCount) || wordCount <= 0) return 1;
+  return Math.max(1, Math.round(wordCount / 240));
+}
 
 function fmtDate(iso: string | null | undefined): string {
   if (!iso) return "-";
@@ -1898,6 +1993,10 @@ export default function ReportDetailPage() {
   const [activeLabel, setActiveLabel] = useState<string | null>(null);
   const [activeLens, setActiveLens] = useState<ProvenanceCategory>("all");
   const [viewMode, setViewMode] = useState<"compact" | "prose">("compact");
+  const [activeSectionSelection, setActiveSectionSelection] = useState<{
+    reportId: number;
+    idx: number;
+  }>({ reportId, idx: 0 });
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
 
@@ -1976,6 +2075,46 @@ export default function ReportDetailPage() {
       proseChunks: splitMarkdownWithTables(sec.content),
     }));
   }, [parsed.analysis, parsed.sections]);
+
+  const tocItems = useMemo(
+    () =>
+      structuredSections.map((sec, idx) => ({
+        idx,
+        number: String(idx + 1).padStart(2, "0"),
+        heading: sec.heading,
+        shortTitle: formatReportTocShortTitle(sec.heading),
+      })),
+    [structuredSections],
+  );
+
+  const analysisWordCount = useMemo(
+    () => countAnalysisWords(parsed.analysis),
+    [parsed.analysis],
+  );
+
+  const estimatedReadMinutes = useMemo(
+    () => estimateReportReadMinutes(analysisWordCount),
+    [analysisWordCount],
+  );
+
+  const resolvedActiveSectionIdx =
+    activeSectionSelection.reportId === reportId &&
+    activeSectionSelection.idx >= 0 &&
+    activeSectionSelection.idx < structuredSections.length
+      ? activeSectionSelection.idx
+      : 0;
+
+  const handleJumpToSection = useCallback(
+    (idx: number) => {
+      setActiveSectionSelection({ reportId, idx });
+      if (typeof document === "undefined") return;
+      const target = document.getElementById(`report-section-${idx}`);
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    },
+    [reportId],
+  );
 
   const richSources = useMemo(
     () => (report ? buildReportRichSources(report) : []),
@@ -2570,6 +2709,65 @@ export default function ReportDetailPage() {
             </div>
           ) : null}
 
+          {viewMode === "compact" && structuredSections.length >= 2 ? (
+            <nav
+              data-testid="report-section-toc"
+              aria-label="Report sections"
+              className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-2"
+            >
+              <span className="mr-1 shrink-0 select-none text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
+                Jump to:
+              </span>
+              {tocItems.map((item) => {
+                const isActive = resolvedActiveSectionIdx === item.idx;
+                return (
+                  <button
+                    key={`toc-${item.idx}-${item.heading}`}
+                    type="button"
+                    data-testid={`report-toc-btn-${item.idx}`}
+                    data-active={isActive ? "true" : "false"}
+                    aria-current={isActive ? "location" : undefined}
+                    onClick={() => handleJumpToSection(item.idx)}
+                    title={`Jump to Section ${item.number}: ${item.heading}`}
+                    className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] print:hidden"
+                    style={
+                      isActive
+                        ? {
+                            borderColor:
+                              "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
+                            background:
+                              "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                            color: "var(--al-on-surface)",
+                            boxShadow: "none",
+                          }
+                        : undefined
+                    }
+                  >
+                    <span
+                      className="font-mono text-[10px] font-bold tabular-nums"
+                      style={{
+                        color: isActive
+                          ? "var(--al-gold)"
+                          : "var(--al-on-surface-muted)",
+                      }}
+                    >
+                      {item.number}
+                    </span>{" "}
+                    <span>{item.shortTitle}</span>
+                  </button>
+                );
+              })}
+              <span
+                data-testid="report-read-time-pill"
+                className="al-print-hide inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface)] px-2.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--al-on-surface-muted)] sm:ml-auto print:hidden"
+                title={`Estimated institutional scan time (~240 words/min across ${analysisWordCount.toLocaleString("en-US")} words)`}
+              >
+                <Clock className="size-3 shrink-0" aria-hidden />
+                <span>~{estimatedReadMinutes} min scan</span>
+              </span>
+            </nav>
+          ) : null}
+
           <div className="space-y-3.5">
             {structuredSections.map((section, sectionIdx) => {
               const Icon = SECTION_ICONS[section.heading.toUpperCase()] ?? FileText;
@@ -2579,8 +2777,9 @@ export default function ReportDetailPage() {
               return (
                 <article
                   key={`${section.heading}-${sectionIdx}`}
+                  id={`report-section-${sectionIdx}`}
                   data-testid={`report-section-${slug}`}
-                  className="al-glass al-print-block min-w-0 max-w-full overflow-x-clip"
+                  className="al-glass al-print-block scroll-mt-24 min-w-0 max-w-full overflow-x-clip"
                 >
                   <div
                     className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 sm:px-5"
