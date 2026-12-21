@@ -17,6 +17,7 @@ import {
   Calculator,
   Calendar,
   Copy,
+  Download,
   LoaderCircle,
   ShieldCheck,
   X,
@@ -136,6 +137,7 @@ export interface AllocationCandidateInput {
   spot: number | null;
   stop: number | null;
   stopBasis?: string | null;
+  target?: number | null;
 }
 
 export interface PortfolioAllocationInput {
@@ -157,6 +159,8 @@ export interface AllocatedPositionRow {
   confidencePct: number | null;
   spot: number | null;
   stop: number | null;
+  target?: number | null;
+  plannedRr?: number | null;
   stopBasis: string | null;
   stopDistancePct: number | null;
   riskPerShare: number | null;
@@ -200,10 +204,13 @@ export interface PortfolioAllocationSummary {
 interface ExtractedRowLevels {
   spot: number | null;
   stop: number | null;
+  target?: number | null;
+  plannedRr?: number | null;
   stopBasis: string | null;
 }
 
 interface DetailedRowLevels extends ExtractedRowLevels {
+  target: number | null;
   fromSnapshot: boolean;
   anchorCardId: number | null;
 }
@@ -814,6 +821,27 @@ function pickDirectionalStop(
   return { stop: null, stopBasis: null };
 }
 
+function pickDirectionalTarget(
+  signal: AllocatorSignal,
+  spot: number,
+  levels: {
+    support: number | null;
+    resistance: number | null;
+  },
+): number | null {
+  const roundedSpot = round2(spot);
+  if (signal === "BEARISH") {
+    if (isPositiveFinite(levels.support) && levels.support < roundedSpot) {
+      return round2(levels.support);
+    }
+    return null;
+  }
+  if (isPositiveFinite(levels.resistance) && levels.resistance > roundedSpot) {
+    return round2(levels.resistance);
+  }
+  return null;
+}
+
 function extractAllocatorRowLevelsDetailed(
   row: AllocatorWatchlistRow,
   hydratedCard?: SignalCard | null,
@@ -1017,6 +1045,10 @@ function extractAllocatorRowLevelsDetailed(
           spot: round2(spot),
           stop: snapshotPicked.stop,
           stopBasis: snapshotPicked.stopBasis,
+          target: pickDirectionalTarget(row.signal, spot, {
+            support,
+            resistance,
+          }),
           fromSnapshot: true,
           anchorCardId: anchor.card.id,
         };
@@ -1037,6 +1069,10 @@ function extractAllocatorRowLevelsDetailed(
             spot: round2(row.quotePrice),
             stop: quotePicked.stop,
             stopBasis: quotePicked.stopBasis,
+            target: pickDirectionalTarget(row.signal, row.quotePrice, {
+              support,
+              resistance,
+            }),
             fromSnapshot: true,
             anchorCardId: anchor.card.id,
           };
@@ -1047,6 +1083,10 @@ function extractAllocatorRowLevelsDetailed(
         spot: round2(spot),
         stop: null,
         stopBasis: null,
+        target: pickDirectionalTarget(row.signal, spot, {
+          support,
+          resistance,
+        }),
         fromSnapshot: true,
         anchorCardId: anchor.card.id,
       };
@@ -1063,6 +1103,10 @@ function extractAllocatorRowLevelsDetailed(
         spot: round2(row.quotePrice),
         stop: quotePicked.stop,
         stopBasis: quotePicked.stopBasis,
+        target: pickDirectionalTarget(row.signal, row.quotePrice, {
+          support,
+          resistance,
+        }),
         fromSnapshot: true,
         anchorCardId: anchor.card.id,
       };
@@ -1072,6 +1116,7 @@ function extractAllocatorRowLevelsDetailed(
       spot: null,
       stop: null,
       stopBasis: null,
+      target: null,
       fromSnapshot: true,
       anchorCardId: anchor.card.id,
     };
@@ -1166,6 +1211,7 @@ function extractAllocatorRowLevelsDetailed(
       spot: null,
       stop: null,
       stopBasis: null,
+      target: null,
       fromSnapshot: false,
       anchorCardId: freshestEntry?.card.id ?? null,
     };
@@ -1195,6 +1241,10 @@ function extractAllocatorRowLevelsDetailed(
         spot: round2(row.quotePrice),
         stop: quotePicked.stop,
         stopBasis: quotePicked.stopBasis,
+        target: pickDirectionalTarget(row.signal, row.quotePrice, {
+          support,
+          resistance,
+        }),
         fromSnapshot: false,
         anchorCardId: freshestEntry?.card.id ?? null,
       };
@@ -1205,6 +1255,10 @@ function extractAllocatorRowLevelsDetailed(
     spot: round2(spot),
     stop: picked.stop,
     stopBasis: picked.stopBasis,
+    target: pickDirectionalTarget(row.signal, spot, {
+      support,
+      resistance,
+    }),
     fromSnapshot: false,
     anchorCardId: freshestEntry?.card.id ?? null,
   };
@@ -1267,6 +1321,8 @@ export function computePortfolioAllocation(
     side: AllocatorSide;
     spot: number | null;
     stop: number | null;
+    target: number | null;
+    plannedRr: number | null;
     stopBasis: string | null;
     stopDistancePct: number | null;
     riskPerShare: number | null;
@@ -1298,6 +1354,25 @@ export function computePortfolioAllocation(
     }
 
     const eligible = spot != null && stop != null && riskPerShare != null && riskPerShare > 0;
+    const rawTarget = isPositiveFinite(candidate.target)
+      ? round2(candidate.target)
+      : null;
+    let target: number | null = null;
+    let plannedRr: number | null = null;
+    if (
+      eligible &&
+      spot != null &&
+      rawTarget != null &&
+      riskPerShare != null &&
+      riskPerShare > 0
+    ) {
+      const rewardPerShare =
+        side === "SHORT" ? round2(spot - rawTarget) : round2(rawTarget - spot);
+      if (rewardPerShare > 0) {
+        target = rawTarget;
+        plannedRr = round2(rewardPerShare / riskPerShare);
+      }
+    }
     const earningsHaircutApplied =
       eligible && normalizedHalveSet.has(candidate.ticker);
     const oneLotCost =
@@ -1312,6 +1387,8 @@ export function computePortfolioAllocation(
       side,
       spot,
       stop: eligible ? stop : null,
+      target: eligible ? target : null,
+      plannedRr: eligible ? plannedRr : null,
       stopBasis: eligible ? (candidate.stopBasis ?? null) : null,
       stopDistancePct,
       riskPerShare,
@@ -1470,6 +1547,8 @@ export function computePortfolioAllocation(
           : null,
       spot: item.spot,
       stop: item.stop,
+      target: item.target,
+      plannedRr: item.plannedRr,
       stopBasis: item.stopBasis,
       stopDistancePct: item.stopDistancePct,
       riskPerShare: item.riskPerShare,
@@ -1672,8 +1751,8 @@ export function buildPortfolioOrderTicketText(
 
   lines.push(
     "",
-    "| Ticker | Side | Spot | Hard Stop | Size | Notional | Max Risk |",
-    "| --- | --- | --- | --- | --- | --- | --- |",
+    "| Ticker | Side | Spot | Hard Stop | Size | Notional | Max Risk | Broker GTC |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
   );
 
   const sizedRows = allocation.rows.filter((r) => r.status === "sized");
@@ -1686,8 +1765,10 @@ export function buildPortfolioOrderTicketText(
       row.stop != null
         ? `${fmtPrice(row.stop, p)}${row.stopBasis ? ` (${row.stopBasis})` : ""}`
         : "—";
+    const brokerGtcText =
+      row.side === "SHORT" ? "LIMIT SELL · GTC" : "LIMIT BUY · GTC";
     lines.push(
-      `| ${row.ticker} | ${row.side} | ${row.spot != null ? fmtPrice(row.spot, p) : "—"} | ${stopText} | ${sizeText} | ${fmtCash(row.notional, p)} (${row.weightPct.toFixed(1)}%) | -${fmtCash(row.maxRisk, p)} (${row.riskPctOfAccount.toFixed(2)}%) |`,
+      `| ${row.ticker} | ${row.side} | ${row.spot != null ? fmtPrice(row.spot, p) : "—"} | ${stopText} | ${sizeText} | ${fmtCash(row.notional, p)} (${row.weightPct.toFixed(1)}%) | -${fmtCash(row.maxRisk, p)} (${row.riskPctOfAccount.toFixed(2)}%) | ${brokerGtcText} |`,
     );
   }
 
@@ -1737,6 +1818,146 @@ export function buildPortfolioOrderTicketText(
   return lines.join("\n");
 }
 
+const ALLOCATOR_BASKET_CSV_HEADERS = [
+  "Ticker",
+  "Name",
+  "Market",
+  "Side",
+  "OrderType",
+  "TimeInForce",
+  "Shares",
+  "BoardLots",
+  "Currency",
+  "Entry",
+  "Stop",
+  "Target",
+  "PlannedRR",
+  "PlannedRisk",
+  "RiskPct",
+  "Notional",
+] as const;
+
+/**
+ * Neutralize spreadsheet formula triggers (=, +, -, @, tab, CR) on text fields
+ * and quote per RFC-4180 (matching buildTradeJournalCsv in trade-journal-store.ts).
+ */
+function escapeAllocatorCsvTextCell(value: string | null | undefined): string {
+  if (value == null) return "";
+  let text = String(value);
+  if (text.length > 0) {
+    // Neutralize leading spreadsheet formula characters (including after leading spaces/tabs)
+    if (/^[=+\-@\t\r]/.test(text) || /^[\s]+[=+\-@]/.test(text)) {
+      text = `'${text}`;
+    }
+  }
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replaceAll('"', '""')}"`;
+  }
+  return text;
+}
+
+function formatAllocatorCsvNumericCell(
+  value: number | null | undefined,
+  decimals?: number,
+): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "";
+  return decimals != null ? value.toFixed(decimals) : String(value);
+}
+
+/** Build the dated CSV download filename for an allocator order basket. */
+export function allocatorBasketCsvFilename(
+  market: "us" | "hk",
+  now: Date = new Date(),
+): string {
+  const safeDate =
+    now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const dateStamp = safeDate.toISOString().slice(0, 10);
+  const safeMarket: "us" | "hk" = market === "hk" ? "hk" : "us";
+  return `marketpulse-basket-${safeMarket}-${dateStamp}.csv`;
+}
+
+/**
+ * Build a strict RFC-4180 CSV order basket for Excel / Google Sheets / Futu
+ * containing ONLY active included `sized` rows (never below_one_lot, missing_levels,
+ * capital_exhausted, or excluded tickers) with formula-injection protection on text fields.
+ */
+export function buildAllocatorBasketCsv(
+  allocation: PortfolioAllocationSummary,
+  excludedTickers?: ReadonlySet<string> | readonly string[],
+): string {
+  const excludedSet = new Set<string>();
+  if (excludedTickers) {
+    for (const rawTicker of excludedTickers) {
+      const sym = normalizeTicker(rawTicker);
+      if (sym) excludedSet.add(sym);
+    }
+  }
+
+  const lines: string[] = [
+    ALLOCATOR_BASKET_CSV_HEADERS.map(escapeAllocatorCsvTextCell).join(","),
+  ];
+
+  for (const row of allocation.rows) {
+    const sym = normalizeTicker(row.ticker);
+    if (row.status !== "sized" || row.shares <= 0 || excludedSet.has(sym)) {
+      continue;
+    }
+
+    const isHkRow =
+      allocation.market === "hk" ||
+      sym.endsWith(".HK") ||
+      row.boardLotSize != null;
+    const marketCode = isHkRow ? "HKEX" : "US";
+    const currencyCode = isHkRow ? "HKD" : "USD";
+    const boardLots =
+      isHkRow && row.lots != null && Number.isFinite(row.lots) && row.lots > 0
+        ? Math.floor(row.lots)
+        : isHkRow &&
+            row.boardLotSize != null &&
+            row.boardLotSize > 0 &&
+            row.shares > 0
+          ? Math.floor(row.shares / row.boardLotSize)
+          : null;
+
+    const resolvedTarget =
+      isPositiveFinite(row.target) &&
+      row.spot != null &&
+      (row.side === "SHORT" ? row.target < row.spot : row.target > row.spot)
+        ? round2(row.target)
+        : null;
+    const resolvedPlannedRr = isPositiveFinite(row.plannedRr)
+      ? round2(row.plannedRr)
+      : resolvedTarget != null &&
+          row.spot != null &&
+          isPositiveFinite(row.riskPerShare)
+        ? round2(Math.abs(resolvedTarget - row.spot) / row.riskPerShare)
+        : null;
+
+    const cells: string[] = [
+      escapeAllocatorCsvTextCell(row.ticker),
+      escapeAllocatorCsvTextCell(row.name),
+      escapeAllocatorCsvTextCell(marketCode),
+      escapeAllocatorCsvTextCell(row.side),
+      escapeAllocatorCsvTextCell("LIMIT"),
+      escapeAllocatorCsvTextCell("GTC"),
+      formatAllocatorCsvNumericCell(Math.round(row.shares)),
+      boardLots != null ? formatAllocatorCsvNumericCell(boardLots) : "",
+      escapeAllocatorCsvTextCell(currencyCode),
+      formatAllocatorCsvNumericCell(row.spot, 2),
+      formatAllocatorCsvNumericCell(row.stop, 2),
+      formatAllocatorCsvNumericCell(resolvedTarget, 2),
+      formatAllocatorCsvNumericCell(resolvedPlannedRr, 2),
+      formatAllocatorCsvNumericCell(row.maxRisk, 2),
+      formatAllocatorCsvNumericCell(row.riskPctOfAccount, 2),
+      formatAllocatorCsvNumericCell(row.notional, 2),
+    ];
+
+    lines.push(cells.join(","));
+  }
+
+  return lines.join("\r\n");
+}
+
 function signalPillVariant(signal: AllocatorSignal): PillVariant {
   if (signal === "BULLISH") return "green";
   if (signal === "BEARISH") return "red";
@@ -1784,6 +2005,8 @@ function buildExcludedPositionRow(
         : null,
     spot,
     stop,
+    target: null,
+    plannedRr: null,
     stopBasis,
     stopDistancePct,
     riskPerShare,
@@ -1955,6 +2178,8 @@ export function PortfolioRiskAllocator({
   );
   const [copiedTicket, setCopiedTicket] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [savedCsv, setSavedCsv] = useState(false);
+  const saveCsvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [armStopsStatus, setArmStopsStatus] = useState<string | null>(null);
   const armStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loggedPlansCount, setLoggedPlansCount] = useState<number | null>(null);
@@ -1965,6 +2190,7 @@ export function PortfolioRiskAllocator({
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (saveCsvTimerRef.current) clearTimeout(saveCsvTimerRef.current);
       if (armStatusTimerRef.current) clearTimeout(armStatusTimerRef.current);
       if (logJournalTimerRef.current) clearTimeout(logJournalTimerRef.current);
     };
@@ -2169,8 +2395,8 @@ export function PortfolioRiskAllocator({
           ? (allocatorCardCache.get(cacheKey) ?? hydratedByKey[cacheKey] ?? null)
           : null;
         const levels = isPendingHydration
-          ? { spot: null, stop: null, stopBasis: null }
-          : extractAllocatorRowLevels(row, hydratedCard);
+          ? { spot: null, stop: null, stopBasis: null, target: null }
+          : extractAllocatorRowLevelsDetailed(row, hydratedCard);
         return {
           ticker: row.ticker,
           name: row.name,
@@ -2180,6 +2406,7 @@ export function PortfolioRiskAllocator({
           spot: levels.spot,
           stop: levels.stop,
           stopBasis: levels.stopBasis,
+          target: levels.target,
         };
       }),
     [activeCandidates, hydratedByKey, pendingHydrationKeySet],
@@ -2383,6 +2610,17 @@ export function PortfolioRiskAllocator({
     return map;
   }, [allocation.rows, catalystsByTicker, imminentEarningsByTicker]);
 
+  const sizedIncludedRows = useMemo(
+    () =>
+      allocation.rows.filter(
+        (row) =>
+          row.status === "sized" &&
+          row.shares > 0 &&
+          !effectiveExcludedTickers.has(normalizeTicker(row.ticker)),
+      ),
+    [allocation.rows, effectiveExcludedTickers],
+  );
+
   const eligibleStopRows = useMemo(
     () =>
       allocation.rows.filter(
@@ -2437,9 +2675,11 @@ export function PortfolioRiskAllocator({
 
   function clearBasketActionFeedback() {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    if (saveCsvTimerRef.current) clearTimeout(saveCsvTimerRef.current);
     if (armStatusTimerRef.current) clearTimeout(armStatusTimerRef.current);
     if (logJournalTimerRef.current) clearTimeout(logJournalTimerRef.current);
     setCopiedTicket(false);
+    setSavedCsv(false);
     setArmStopsStatus(null);
     setLoggedPlansCount(null);
   }
@@ -2509,6 +2749,38 @@ export function PortfolioRiskAllocator({
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => {
       setCopiedTicket(false);
+    }, 2000);
+  }
+
+  function handleExportBasketCsv() {
+    if (sizedIncludedRows.length === 0) return;
+    if (
+      typeof window === "undefined" ||
+      typeof document === "undefined" ||
+      typeof URL === "undefined" ||
+      typeof URL.createObjectURL !== "function"
+    ) {
+      return;
+    }
+    const now = new Date();
+    const csv = buildAllocatorBasketCsv(allocation, effectiveExcludedTickers);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = allocatorBasketCsvFilename(market, now);
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    if (typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+    setSavedCsv(true);
+    if (saveCsvTimerRef.current) clearTimeout(saveCsvTimerRef.current);
+    saveCsvTimerRef.current = setTimeout(() => {
+      setSavedCsv(false);
+      saveCsvTimerRef.current = null;
     }, 2000);
   }
 
@@ -3857,6 +4129,44 @@ export function PortfolioRiskAllocator({
               )}
             </button>
           ) : null}
+
+          <button
+            type="button"
+            data-testid="allocator-export-csv-btn"
+            data-saved={savedCsv ? "true" : "false"}
+            onClick={handleExportBasketCsv}
+            disabled={sizedIncludedRows.length === 0}
+            title={
+              sizedIncludedRows.length === 0
+                ? "Include at least one sized setup to export CSV"
+                : `Download RFC-4180 CSV order basket for ${sizedIncludedRows.length} sized ${sizedIncludedRows.length === 1 ? "setup" : "setups"}`
+            }
+            className={cn(
+              "al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              "disabled:cursor-not-allowed disabled:opacity-50",
+              savedCsv &&
+                "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300",
+            )}
+            style={
+              savedCsv
+                ? {
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                  }
+                : undefined
+            }
+          >
+            {savedCsv ? (
+              <span>✓ Saved CSV</span>
+            ) : (
+              <>
+                <Download className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Export CSV</span>
+              </>
+            )}
+          </button>
 
           <button
             type="button"

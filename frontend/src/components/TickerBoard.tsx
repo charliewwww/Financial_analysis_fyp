@@ -750,6 +750,112 @@ export function buildTickerHeroCatalystPill(
   return null;
 }
 
+const TICKER_HERO_QUOTE_TTL_MS = 2 * 60 * 1000;
+const TICKER_HERO_GAP_THRESHOLD_PCT = 3.0;
+
+interface TickerHeroQuoteCacheEntry {
+  quotesByTicker: Map<string, number | null>;
+  fetchedAt: number;
+}
+
+const tickerHeroQuoteCache = new Map<string, TickerHeroQuoteCacheEntry>();
+
+export function clearTickerHeroQuoteCache(): void {
+  tickerHeroQuoteCache.clear();
+}
+
+function getFreshTickerHeroQuoteEntry(
+  marketId: string,
+): TickerHeroQuoteCacheEntry | undefined {
+  const key = marketId.trim().toLowerCase();
+  if (!key) return undefined;
+  const entry = tickerHeroQuoteCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() - entry.fetchedAt > TICKER_HERO_QUOTE_TTL_MS) {
+    tickerHeroQuoteCache.delete(key);
+    return undefined;
+  }
+  return entry;
+}
+
+export type TickerHeroMove1dTone = "gap" | "up" | "down" | "flat";
+
+export interface TickerHeroMove1dPill {
+  roundedPct: number;
+  isGap: boolean;
+  tone: TickerHeroMove1dTone;
+  label: string;
+  title: string;
+}
+
+export function buildHeroMove1dPill(
+  change1dPct: number | null | undefined,
+): TickerHeroMove1dPill | null {
+  if (change1dPct == null || !Number.isFinite(change1dPct)) return null;
+  const rounded1 =
+    (Math.sign(change1dPct) *
+      Math.round((Math.abs(change1dPct) + Number.EPSILON) * 10)) /
+    10;
+  const normalized = Math.abs(rounded1) < 0.05 ? 0 : rounded1;
+  const sign = normalized > 0 ? "+" : normalized < 0 ? "-" : "";
+  const absFixed = Math.abs(normalized).toFixed(1);
+  const isGap = Math.abs(normalized) >= TICKER_HERO_GAP_THRESHOLD_PCT;
+  const tone: TickerHeroMove1dTone = isGap
+    ? "gap"
+    : normalized > 0
+      ? "up"
+      : normalized < 0
+        ? "down"
+        : "flat";
+  const label = isGap ? `Gap ${sign}${absFixed}%` : `1D ${sign}${absFixed}%`;
+  const title = isGap
+    ? `Overnight gap ${sign}${absFixed}% (>=3.0% threshold)`
+    : `1-day move ${sign}${absFixed}%`;
+  return {
+    roundedPct: normalized,
+    isGap,
+    tone,
+    label,
+    title,
+  };
+}
+
+function extractFallbackSnapshotChange1dPct(
+  cards: readonly SignalCard[],
+  ticker: string,
+): number | null {
+  const target = normalizeTicker(ticker);
+  if (!target || cards.length === 0) return null;
+  const matchingCards = cards
+    .filter((card) => !card.ticker || normalizeTicker(card.ticker) === target)
+    .sort(compareCardsNewestFirst);
+  for (const card of matchingCards) {
+    const rows = card.price_snapshot;
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+    const exactRow = rows.find((row) => {
+      if (!row || typeof row !== "object") return false;
+      const rowTicker = normalizeTicker(
+        asText(row.ticker) || asText(row.symbol),
+      );
+      return rowTicker === target;
+    });
+    const candidateRow =
+      exactRow ??
+      (() => {
+        const first = rows[0];
+        if (!first || typeof first !== "object") return null;
+        const firstTicker = normalizeTicker(
+          asText(first.ticker) || asText(first.symbol),
+        );
+        return !firstTicker || firstTicker === target ? first : null;
+      })();
+    if (candidateRow) {
+      return asNumber(candidateRow.change_1d_pct);
+    }
+  }
+  return null;
+}
+
 function latestRunsByAgent(runs: RunSummary[], agents: AgentSummary[]): Map<number, RunSummary> {
   const byAgent = new Map<number, RunSummary>();
   const knownAgents = new Set(agents.map((agent) => agent.id));
@@ -1871,6 +1977,7 @@ function DecisionHero({
   totalAgents,
   deskRoster,
   catalystPill,
+  move1dPill,
   exportInput,
   onRefreshNow,
   isLaunching = false,
@@ -1884,6 +1991,7 @@ function DecisionHero({
   totalAgents: number;
   deskRoster?: DeskRosterEntry[];
   catalystPill?: TickerHeroCatalystPill | null;
+  move1dPill?: TickerHeroMove1dPill | null;
   exportInput?: DeskTearSheetInput | null;
   onRefreshNow?: () => void;
   isLaunching?: boolean;
@@ -1982,6 +2090,35 @@ function DecisionHero({
                     />
                     <span className="truncate">{catalystPill.label}</span>
                   </button>
+                ) : null}
+                {move1dPill ? (
+                  <span
+                    data-testid="ticker-hero-move-1d-pill"
+                    data-move-tone={move1dPill.tone}
+                    data-gap={move1dPill.isGap ? "true" : "false"}
+                    title={move1dPill.title}
+                    className={cn(
+                      "inline-flex min-w-0 max-w-full shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight tabular-nums",
+                      move1dPill.tone === "gap"
+                        ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                        : move1dPill.tone === "up"
+                          ? "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-green-fg)]"
+                          : move1dPill.tone === "down"
+                            ? "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-red-fg)]"
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                    )}
+                    style={
+                      move1dPill.tone === "up"
+                        ? { color: "var(--al-green-fg)" }
+                        : move1dPill.tone === "down"
+                          ? { color: "var(--al-red-fg)" }
+                          : move1dPill.tone === "flat"
+                            ? { color: "var(--al-on-surface-muted)" }
+                            : undefined
+                    }
+                  >
+                    {move1dPill.label}
+                  </span>
                 ) : null}
               </div>
               <p className="mt-2 max-w-xl text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -3252,6 +3389,99 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       heroCatalystState.asOf ?? undefined,
     );
   }, [scope, activeTickerSymbol, heroCatalystState]);
+
+  const [heroQuoteState, setHeroQuoteState] = useState<{
+    market: string;
+    quotesByTicker: Map<string, number | null>;
+  } | null>(() => {
+    const initialMarket = marketForTicker(initialActiveTicker);
+    const cached = getFreshTickerHeroQuoteEntry(initialMarket);
+    return cached
+      ? {
+          market: initialMarket,
+          quotesByTicker: cached.quotesByTicker,
+        }
+      : null;
+  });
+
+  useEffect(() => {
+    if (scope !== "ticker" || !activeTickerSymbol) return;
+    const targetMarket = activeTickerMarket;
+    const cached = getFreshTickerHeroQuoteEntry(targetMarket);
+    if (cached !== undefined) {
+      let cancelled = false;
+      void Promise.resolve(cached).then((entry) => {
+        if (cancelled) return;
+        setHeroQuoteState((prev) =>
+          prev &&
+          prev.market === targetMarket &&
+          prev.quotesByTicker === entry.quotesByTicker
+            ? prev
+            : {
+                market: targetMarket,
+                quotesByTicker: entry.quotesByTicker,
+              },
+        );
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    let fetcher: typeof api.fetchMarketQuotes | undefined;
+    try {
+      if (
+        "fetchMarketQuotes" in api &&
+        typeof api.fetchMarketQuotes === "function"
+      ) {
+        fetcher = api.fetchMarketQuotes;
+      }
+    } catch {
+      return;
+    }
+    if (!fetcher) return;
+
+    let cancelled = false;
+    let request: Promise<api.MarketQuotesResponse> | undefined;
+    try {
+      request = fetcher(targetMarket);
+    } catch {
+      return;
+    }
+    if (!request || typeof request.then !== "function") return;
+
+    void Promise.resolve(request)
+      .then((res) => {
+        if (cancelled || !res || !Array.isArray(res.rows)) return;
+        const quotesByTicker = new Map<string, number | null>();
+        for (const row of res.rows) {
+          if (!row || typeof row.ticker !== "string") continue;
+          const sym = normalizeTicker(row.ticker);
+          if (!sym) continue;
+          const pct =
+            typeof row.change_1d_pct === "number" &&
+            Number.isFinite(row.change_1d_pct)
+              ? row.change_1d_pct
+              : null;
+          quotesByTicker.set(sym, pct);
+        }
+        tickerHeroQuoteCache.set(targetMarket, {
+          quotesByTicker,
+          fetchedAt: Date.now(),
+        });
+        setHeroQuoteState({
+          market: targetMarket,
+          quotesByTicker,
+        });
+      })
+      .catch(() => {
+        /* fail silently — fall back to card snapshot or omit hero move pill cleanly */
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [scope, activeTickerSymbol, activeTickerMarket]);
   const activeTickerSectorCatalog = useQuery({
     queryKey: ["sector-catalog", activeTickerMarket],
     queryFn: () => fetchMarketSectorCatalog(activeTickerMarket),
@@ -3519,6 +3749,27 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       ),
     [enrichedCards, visibleTicker]
   );
+  const heroMove1dPill = useMemo(() => {
+    if (scope !== "ticker" || !activeTickerSymbol) return null;
+    const liveQuotes =
+      heroQuoteState && heroQuoteState.market === activeTickerMarket
+        ? heroQuoteState.quotesByTicker
+        : null;
+    if (liveQuotes && liveQuotes.has(activeTickerSymbol)) {
+      return buildHeroMove1dPill(liveQuotes.get(activeTickerSymbol));
+    }
+    const fallbackChange1dPct = extractFallbackSnapshotChange1dPct(
+      enrichedCards,
+      activeTickerSymbol,
+    );
+    return buildHeroMove1dPill(fallbackChange1dPct);
+  }, [
+    scope,
+    activeTickerSymbol,
+    activeTickerMarket,
+    heroQuoteState,
+    enrichedCards,
+  ]);
   const plannerTechnicalRow = useMemo(
     () =>
       snapshotRowForTicker(
@@ -4159,6 +4410,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
                   totalAgents={agentItems.length}
                   deskRoster={deskRoster}
                   catalystPill={heroCatalystPill}
+                  move1dPill={heroMove1dPill}
                   exportInput={deskExportInput}
                   onRefreshNow={() => runBoard(visibleTicker)}
                   isLaunching={boardRun.isPending}

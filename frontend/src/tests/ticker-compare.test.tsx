@@ -2758,3 +2758,525 @@ describe("TickerComparePanel 1-Click Arm Alerts", () => {
     }
   });
 });
+
+// ── 9. Hero Live 1D % Move & Symmetric Gap ±3.0% Pill (Cycle 66A) ────────────
+
+describe("TickerBoard Hero 1D Move & Gap ±3.0% Pill (Cycle 66A)", () => {
+  const fetchMeMock = vi.fn();
+  const fetchAgentsMock = vi.fn();
+  const fetchSignalsMock = vi.fn();
+  const fetchSignalCardMock = vi.fn();
+  const fetchRunsMock = vi.fn();
+  const fetchRunMock = vi.fn();
+  const fetchWatchlistMock = vi.fn();
+  const fetchMarketsMock = vi.fn();
+  const fetchMarketCatalystsMock = vi.fn();
+  const fetchMarketQuotesMock = vi.fn();
+  const fetchMarketSectorCatalogMock = vi.fn();
+  const fetchModelCatalogMock = vi.fn();
+  const fetchVectorDbStatsMock = vi.fn();
+
+  async function createIsolatedProvidersWrapper() {
+    const { MarketProvider: FreshMarketProvider } = await import(
+      "@/lib/market-context"
+    );
+    const { OvernightProvider: FreshOvernightProvider } = await import(
+      "@/components/overnight/OvernightContext"
+    );
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    return function IsolatedWrapper({
+      children,
+    }: {
+      children: React.ReactNode;
+    }) {
+      return (
+        <QueryClientProvider client={qc}>
+          <FreshMarketProvider>
+            <FreshOvernightProvider>{children}</FreshOvernightProvider>
+          </FreshMarketProvider>
+        </QueryClientProvider>
+      );
+    };
+  }
+
+  function setupDefaultBoardMocks(cardsByTicker: Record<string, SignalCard[]> = {}) {
+    fetchMeMock.mockResolvedValue({
+      id: 1,
+      email: "researcher@fund.io",
+      username: "Researcher",
+      saved_sectors: [],
+      preferences: {},
+      role: "user",
+      status: "active",
+      picture: null,
+      last_login_at: null,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    });
+    fetchAgentsMock.mockResolvedValue(CORE_AGENTS);
+    fetchSignalsMock.mockImplementation(async (params?: { ticker?: string }) => {
+      const sym = params?.ticker?.trim().toUpperCase() ?? "";
+      const items =
+        cardsByTicker[sym] ??
+        (sym === "MSFT"
+          ? MSFT_CARDS
+          : sym === "NVDA"
+            ? NVDA_CARDS
+            : sym === "0700.HK"
+              ? TENCENT_CARDS
+              : []);
+      return { items, total: items.length, page: 1, page_size: 50 };
+    });
+    fetchSignalCardMock.mockResolvedValue(null);
+    fetchRunsMock.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 8 });
+    fetchWatchlistMock.mockResolvedValue([]);
+    fetchMarketsMock.mockResolvedValue([]);
+    fetchMarketSectorCatalogMock.mockImplementation(async (market: string) => ({
+      market:
+        market === "hk"
+          ? { id: "hk", name: "Hong Kong", currency: "HKD" }
+          : { id: "us", name: "United States", currency: "USD" },
+      sectors: [],
+    }));
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMeMock.mockReset();
+    fetchAgentsMock.mockReset();
+    fetchSignalsMock.mockReset();
+    fetchSignalCardMock.mockReset();
+    fetchRunsMock.mockReset();
+    fetchRunMock.mockReset();
+    fetchWatchlistMock.mockReset();
+    fetchMarketsMock.mockReset();
+    fetchMarketCatalystsMock.mockReset();
+    fetchMarketQuotesMock.mockReset();
+    fetchMarketSectorCatalogMock.mockReset();
+    fetchModelCatalogMock.mockReset();
+    fetchVectorDbStatsMock.mockReset();
+
+    vi.doMock("@/lib/api", () => ({
+      askSignalEvidence: vi.fn(),
+      fetchAgents: fetchAgentsMock,
+      fetchLatestSignal: vi.fn(),
+      fetchSignalCard: fetchSignalCardMock,
+      fetchSignals: fetchSignalsMock,
+      fetchRuns: fetchRunsMock,
+      fetchRun: fetchRunMock,
+      fetchMe: fetchMeMock,
+      fetchMarkets: fetchMarketsMock,
+      fetchMarketCatalysts: fetchMarketCatalystsMock,
+      fetchMarketQuotes: fetchMarketQuotesMock,
+      fetchMarketSectorCatalog: fetchMarketSectorCatalogMock,
+      fetchModelCatalog: fetchModelCatalogMock,
+      fetchVectorDbStats: fetchVectorDbStatsMock,
+      fetchWatchlist: fetchWatchlistMock,
+      addToWatchlist: vi.fn(),
+      removeFromWatchlist: vi.fn(),
+      createBatch: vi.fn(),
+      fetchChiefVerdict: vi.fn(),
+      triggerBoardRun: vi.fn(),
+      triggerSectorSynthesis: vi.fn(),
+    }));
+  });
+
+  afterEach(async () => {
+    try {
+      const mod = await import("@/components/TickerBoard");
+      mod.clearTickerHeroQuoteCache();
+      mod.clearTickerHeroCatalystCache();
+    } catch {
+      /* ignore */
+    }
+    vi.doUnmock("@/lib/api");
+    vi.resetModules();
+  });
+
+  it("buildHeroMove1dPill applies exact symmetric ±3.0% 1-decimal rounding and neutralizes -0.0 / non-finite values", async () => {
+    const { buildHeroMove1dPill } = await import("@/components/TickerBoard");
+
+    expect(buildHeroMove1dPill(2.96)).toEqual({
+      roundedPct: 3,
+      isGap: true,
+      tone: "gap",
+      label: "Gap +3.0%",
+      title: "Overnight gap +3.0% (>=3.0% threshold)",
+    });
+
+    expect(buildHeroMove1dPill(2.95)).toEqual({
+      roundedPct: 3,
+      isGap: true,
+      tone: "gap",
+      label: "Gap +3.0%",
+      title: "Overnight gap +3.0% (>=3.0% threshold)",
+    });
+
+    expect(buildHeroMove1dPill(-2.95)).toEqual({
+      roundedPct: -3,
+      isGap: true,
+      tone: "gap",
+      label: "Gap -3.0%",
+      title: "Overnight gap -3.0% (>=3.0% threshold)",
+    });
+
+    expect(buildHeroMove1dPill(2.94)).toEqual({
+      roundedPct: 2.9,
+      isGap: false,
+      tone: "up",
+      label: "1D +2.9%",
+      title: "1-day move +2.9%",
+    });
+
+    expect(buildHeroMove1dPill(-2.94)).toEqual({
+      roundedPct: -2.9,
+      isGap: false,
+      tone: "down",
+      label: "1D -2.9%",
+      title: "1-day move -2.9%",
+    });
+
+    expect(buildHeroMove1dPill(1.4)).toEqual({
+      roundedPct: 1.4,
+      isGap: false,
+      tone: "up",
+      label: "1D +1.4%",
+      title: "1-day move +1.4%",
+    });
+
+    const zeroPill = buildHeroMove1dPill(0);
+    expect(zeroPill).toEqual({
+      roundedPct: 0,
+      isGap: false,
+      tone: "flat",
+      label: "1D 0.0%",
+      title: "1-day move 0.0%",
+    });
+    expect(Object.is(zeroPill?.roundedPct, 0)).toBe(true);
+
+    const negTinyPill = buildHeroMove1dPill(-0.01);
+    expect(negTinyPill).toEqual({
+      roundedPct: 0,
+      isGap: false,
+      tone: "flat",
+      label: "1D 0.0%",
+      title: "1-day move 0.0%",
+    });
+    expect(Object.is(negTinyPill?.roundedPct, 0)).toBe(true);
+
+    expect(buildHeroMove1dPill(null)).toBeNull();
+    expect(buildHeroMove1dPill(undefined)).toBeNull();
+    expect(buildHeroMove1dPill(Number.NaN)).toBeNull();
+    expect(buildHeroMove1dPill(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(buildHeroMove1dPill(Number.NEGATIVE_INFINITY)).toBeNull();
+  });
+
+  it("renders amber Gap +3.0% pill for MSFT beside catalyst pill, calm 1D +1.4% / down / flat moves, and caches per market across US & HKEX", async () => {
+    setupDefaultBoardMocks();
+    fetchMarketCatalystsMock.mockResolvedValue({
+      as_of: "2026-12-20T12:00:00Z",
+      items: [
+        {
+          ticker: "MSFT",
+          earnings_date: "2026-12-25",
+          days_to_earnings: 5,
+          is_earnings_estimate: false,
+          eps_estimate_avg: null,
+          eps_estimate_low: null,
+          eps_estimate_high: null,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+      ],
+    });
+    fetchMarketQuotesMock.mockImplementation(async (market: string) => {
+      if (market === "hk") {
+        return {
+          market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+          scanned_at: 1766232000,
+          count: 1,
+          rows: [
+            {
+              ticker: "0700.HK",
+              sectors: ["hk_tech"],
+              price: 485.6,
+              change_1d_pct: -3.15,
+              change_1w_pct: -2.0,
+              volume: 12000000,
+              error: null,
+            },
+          ],
+        };
+      }
+      return {
+        market: { id: "us", name: "United States", currency: "USD" },
+        scanned_at: 1766232000,
+        count: 4,
+        rows: [
+          {
+            ticker: "MSFT",
+            sectors: ["us_technology"],
+            price: 432.1,
+            change_1d_pct: 2.96,
+            change_1w_pct: 4.1,
+            volume: 21000000,
+            error: null,
+          },
+          {
+            ticker: "NVDA",
+            sectors: ["us_technology"],
+            price: 141.22,
+            change_1d_pct: 1.4,
+            change_1w_pct: 2.2,
+            volume: 42000000,
+            error: null,
+          },
+          {
+            ticker: "AAPL",
+            sectors: ["us_technology"],
+            price: 229.5,
+            change_1d_pct: -1.2,
+            change_1w_pct: -0.5,
+            volume: 33000000,
+            error: null,
+          },
+          {
+            ticker: "AMD",
+            sectors: ["us_technology"],
+            price: 158.0,
+            change_1d_pct: -0.01,
+            change_1w_pct: 0.2,
+            volume: 19000000,
+            error: null,
+          },
+        ],
+      };
+    });
+
+    const { TickerBoard, clearTickerHeroQuoteCache } = await import(
+      "@/components/TickerBoard"
+    );
+    clearTickerHeroQuoteCache();
+
+    // 1. MSFT (+2.96% -> Gap +3.0%) with amber highlight & right beside catalyst pill
+    const Wrapper1 = await createIsolatedProvidersWrapper();
+    render(<TickerBoard initialTicker="MSFT" />, { wrapper: Wrapper1 });
+
+    const msftPill = await screen.findByTestId("ticker-hero-move-1d-pill");
+    const catalystPill = await screen.findByTestId("ticker-hero-catalyst-pill");
+    expect(msftPill.parentElement).toBe(catalystPill.parentElement);
+    expect(msftPill).toHaveTextContent("Gap +3.0%");
+    expect(msftPill).toHaveAttribute("data-gap", "true");
+    expect(msftPill).toHaveAttribute("data-move-tone", "gap");
+    expect(msftPill).toHaveAttribute(
+      "title",
+      "Overnight gap +3.0% (>=3.0% threshold)",
+    );
+    expect(msftPill.className).toContain("border-amber-500/35");
+    expect(msftPill.className).toContain("bg-amber-500/12");
+    expect(msftPill.className).toContain("text-amber-700");
+    expect(msftPill.className).toContain("dark:text-amber-300");
+    expect(msftPill.className).toContain("min-w-0");
+    expect(msftPill.className).toContain("max-w-full");
+    expect(msftPill.className).toContain("shrink-0");
+    expect(msftPill.className).toContain("whitespace-nowrap");
+    expect(msftPill.className).toContain("tabular-nums");
+    expect(fetchMarketQuotesMock).toHaveBeenCalledTimes(1);
+    expect(fetchMarketQuotesMock).toHaveBeenNthCalledWith(1, "us");
+
+    // 2. NVDA (+1.4% -> 1D +1.4%) reuses cached US market quotes without refetching
+    cleanup();
+    const Wrapper2 = await createIsolatedProvidersWrapper();
+    render(<TickerBoard initialTicker="NVDA" />, { wrapper: Wrapper2 });
+
+    const nvdaPill = await screen.findByTestId("ticker-hero-move-1d-pill");
+    expect(nvdaPill).toHaveTextContent("1D +1.4%");
+    expect(nvdaPill).toHaveAttribute("data-gap", "false");
+    expect(nvdaPill).toHaveAttribute("data-move-tone", "up");
+    expect(nvdaPill).toHaveAttribute("title", "1-day move +1.4%");
+    expect(nvdaPill.className).toContain("border-[var(--al-outline)]");
+    expect(nvdaPill.className).toContain("bg-[var(--al-surface-card)]");
+    expect(nvdaPill.style.color).toBe("var(--al-green-fg)");
+    expect(fetchMarketQuotesMock).toHaveBeenCalledTimes(1);
+
+    // 3. AAPL (-1.2% -> 1D -1.2%) uses calm neutral surface + subtle crimson text (cached)
+    cleanup();
+    const Wrapper3 = await createIsolatedProvidersWrapper();
+    render(<TickerBoard initialTicker="AAPL" />, { wrapper: Wrapper3 });
+
+    const aaplPill = await screen.findByTestId("ticker-hero-move-1d-pill");
+    expect(aaplPill).toHaveTextContent("1D -1.2%");
+    expect(aaplPill).toHaveAttribute("data-gap", "false");
+    expect(aaplPill).toHaveAttribute("data-move-tone", "down");
+    expect(aaplPill.style.color).toBe("var(--al-red-fg)");
+    expect(fetchMarketQuotesMock).toHaveBeenCalledTimes(1);
+
+    // 4. AMD (-0.01% -> 1D 0.0%) uses muted slate on flat move (cached)
+    cleanup();
+    const Wrapper4 = await createIsolatedProvidersWrapper();
+    render(<TickerBoard initialTicker="AMD" />, { wrapper: Wrapper4 });
+
+    const amdPill = await screen.findByTestId("ticker-hero-move-1d-pill");
+    expect(amdPill).toHaveTextContent("1D 0.0%");
+    expect(amdPill).toHaveAttribute("data-gap", "false");
+    expect(amdPill).toHaveAttribute("data-move-tone", "flat");
+    expect(amdPill.style.color).toBe("var(--al-on-surface-muted)");
+    expect(fetchMarketQuotesMock).toHaveBeenCalledTimes(1);
+
+    // 5. HKEX ticker (0700.HK) fetches "hk" separately and caches it per market
+    cleanup();
+    const Wrapper5 = await createIsolatedProvidersWrapper();
+    render(<TickerBoard initialTicker="0700.HK" />, { wrapper: Wrapper5 });
+
+    const hkPill = await screen.findByTestId("ticker-hero-move-1d-pill");
+    expect(hkPill).toHaveTextContent("Gap -3.2%");
+    expect(hkPill).toHaveAttribute("data-gap", "true");
+    expect(hkPill).toHaveAttribute("data-move-tone", "gap");
+    expect(fetchMarketQuotesMock).toHaveBeenCalledTimes(2);
+    expect(fetchMarketQuotesMock).toHaveBeenNthCalledWith(2, "hk");
+  });
+
+  it("falls back to newest card price_snapshot only when live quote board lacks active ticker, and omits silently when quote API rejects or is unavailable", async () => {
+    const PLTR_CARDS: SignalCard[] = [
+      makeCard({
+        id: 8801,
+        ticker: "PLTR",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.85,
+        created_at: "2026-06-10T10:00:00Z",
+        price_snapshot: [{ ticker: "PLTR", price: 40.0, change_1d_pct: 0.4 }],
+      }),
+      makeCard({
+        id: 8802,
+        ticker: "PLTR",
+        agent_id: 2,
+        signal: "BEARISH",
+        conviction: 4,
+        confidence: 0.88,
+        created_at: "2026-06-15T10:00:00Z",
+        price_snapshot: [{ ticker: "PLTR", price: 42.5, change_1d_pct: -2.95 }],
+      }),
+    ];
+    const MSFT_WITH_STALE_SNAPSHOT: SignalCard[] = [
+      makeCard({
+        id: 8901,
+        ticker: "MSFT",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.9,
+        created_at: "2026-06-15T10:00:00Z",
+        price_snapshot: [{ ticker: "MSFT", price: 410.0, change_1d_pct: 0.5 }],
+      }),
+    ];
+
+    setupDefaultBoardMocks({
+      PLTR: PLTR_CARDS,
+      MSFT: MSFT_WITH_STALE_SNAPSHOT,
+    });
+    fetchMarketQuotesMock.mockResolvedValue({
+      market: { id: "us", name: "United States", currency: "USD" },
+      scanned_at: 1766232000,
+      count: 1,
+      rows: [
+        {
+          ticker: "MSFT",
+          sectors: ["us_technology"],
+          price: 432.1,
+          change_1d_pct: 2.96,
+          change_1w_pct: 4.1,
+          volume: 21000000,
+          error: null,
+        },
+      ],
+    });
+
+    const { TickerBoard, clearTickerHeroQuoteCache } = await import(
+      "@/components/TickerBoard"
+    );
+    clearTickerHeroQuoteCache();
+
+    // 1. Non-universe ticker PLTR falls back to newest card price_snapshot (-2.95% -> Gap -3.0%)
+    const Wrapper1 = await createIsolatedProvidersWrapper();
+    render(<TickerBoard initialTicker="PLTR" />, { wrapper: Wrapper1 });
+    const pltrPill = await screen.findByTestId("ticker-hero-move-1d-pill");
+    expect(pltrPill).toHaveTextContent("Gap -3.0%");
+    expect(pltrPill).toHaveAttribute("data-gap", "true");
+    expect(pltrPill).toHaveAttribute("data-move-tone", "gap");
+
+    // 2. Universe ticker MSFT prefers live quote (+2.96% -> Gap +3.0%) over stale card snapshot (0.5%)
+    cleanup();
+    const Wrapper2 = await createIsolatedProvidersWrapper();
+    render(<TickerBoard initialTicker="MSFT" />, { wrapper: Wrapper2 });
+    const msftLivePill = await screen.findByTestId("ticker-hero-move-1d-pill");
+    expect(msftLivePill).toHaveTextContent("Gap +3.0%");
+    expect(msftLivePill).toHaveAttribute("data-gap", "true");
+
+    // 3. Rejected quote API fails silently without console errors when card has no price_snapshot
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      cleanup();
+      clearTickerHeroQuoteCache();
+      setupDefaultBoardMocks(); // MSFT_CARDS has no price_snapshot
+      fetchMarketQuotesMock.mockRejectedValueOnce(
+        new Error("Market quotes endpoint unavailable"),
+      );
+
+      const Wrapper3 = await createIsolatedProvidersWrapper();
+      render(<TickerBoard initialTicker="MSFT" />, { wrapper: Wrapper3 });
+      await waitFor(() => {
+        expect(fetchMarketQuotesMock).toHaveBeenCalledWith("us");
+      });
+      await screen.findByRole("button", { name: /^compare$/i });
+      expect(
+        screen.queryByTestId("ticker-hero-move-1d-pill"),
+      ).not.toBeInTheDocument();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+      // 4. Absent fetchMarketQuotes on a partial @/lib/api mock omits cleanly without errors
+      cleanup();
+      vi.resetModules();
+      vi.doMock("@/lib/api", () => ({
+        fetchAgents: fetchAgentsMock,
+        fetchSignalCard: fetchSignalCardMock,
+        fetchSignals: fetchSignalsMock,
+        fetchRuns: fetchRunsMock,
+        fetchRun: fetchRunMock,
+        fetchMe: fetchMeMock,
+        fetchMarkets: fetchMarketsMock,
+        fetchMarketSectorCatalog: fetchMarketSectorCatalogMock,
+        fetchModelCatalog: fetchModelCatalogMock,
+        fetchVectorDbStats: fetchVectorDbStatsMock,
+        fetchWatchlist: fetchWatchlistMock,
+        addToWatchlist: vi.fn(),
+        removeFromWatchlist: vi.fn(),
+        createBatch: vi.fn(),
+        fetchChiefVerdict: vi.fn(),
+        triggerBoardRun: vi.fn(),
+        triggerSectorSynthesis: vi.fn(),
+      }));
+
+      const { TickerBoard: IsolatedBoard } = await import(
+        "@/components/TickerBoard"
+      );
+      const Wrapper4 = await createIsolatedProvidersWrapper();
+      render(<IsolatedBoard initialTicker="MSFT" />, { wrapper: Wrapper4 });
+      await screen.findByRole("button", { name: /^compare$/i });
+      expect(
+        screen.queryByTestId("ticker-hero-move-1d-pill"),
+      ).not.toBeInTheDocument();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+});

@@ -16,6 +16,7 @@
 
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -27,6 +28,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   PortfolioRiskAllocator,
+  allocatorBasketCsvFilename,
+  buildAllocatorBasketCsv,
   buildPortfolioOrderTicketText,
   clearPortfolioAllocatorCache,
   computePortfolioAllocation,
@@ -970,5 +973,327 @@ describe("PortfolioRiskAllocator 1-Click Skip Earnings ≤14d Toggle (Track 63A)
     expect(screen.getByTestId("allocator-select-all-btn")).toHaveTextContent(
       "Select all (1 skipped)",
     );
+  });
+});
+
+async function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === "function") {
+    return blob.text();
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () =>
+      reject(reader.error ?? new Error("FileReader failed"));
+    reader.readAsText(blob);
+  });
+}
+
+describe("PortfolioRiskAllocator 1-Click RFC-4180 Export CSV & Broker GTC Column (Track 66C)", () => {
+  it("builds strict RFC-4180 CSV with US/HKEX board lots, comma/quote escaping, formula-injection neutralization, excluded filtering, and Broker GTC in Order Ticket", () => {
+    const stamp = new Date("2026-12-20T09:00:00Z");
+    expect(allocatorBasketCsvFilename("us", stamp)).toBe(
+      "marketpulse-basket-us-2026-12-20.csv",
+    );
+    expect(allocatorBasketCsvFilename("hk", stamp)).toBe(
+      "marketpulse-basket-hk-2026-12-20.csv",
+    );
+
+    const usAllocation = computePortfolioAllocation({
+      market: "us",
+      accountSize: 25_000,
+      riskPerTradePct: 1,
+      candidates: [
+        {
+          ticker: "NVDA",
+          name: 'NVIDIA, "AI" Corp',
+          signal: "BULLISH",
+          spot: 200,
+          stop: 190,
+          stopBasis: "Support",
+          target: 230,
+        },
+        {
+          ticker: "LLY",
+          name: "=CMD|' /C calc'!A0",
+          signal: "BEARISH",
+          spot: 780,
+          stop: 830,
+          stopBasis: "Resistance",
+          target: 680,
+        },
+        {
+          ticker: "MSFT",
+          name: "Microsoft",
+          signal: "BULLISH",
+          spot: 450,
+          stop: null, // missing_levels -> must be omitted from CSV
+        },
+      ],
+    });
+
+    const usCsv = buildAllocatorBasketCsv(usAllocation);
+    const usLines = usCsv.split("\r\n");
+    expect(usLines).toHaveLength(3);
+    expect(usLines[0]).toBe(
+      "Ticker,Name,Market,Side,OrderType,TimeInForce,Shares,BoardLots,Currency,Entry,Stop,Target,PlannedRR,PlannedRisk,RiskPct,Notional",
+    );
+    // US LONG: blank BoardLots, USD, comma + quotes escaped per RFC-4180, clean numeric prices/qty
+    expect(usLines[1]).toBe(
+      'NVDA,"NVIDIA, ""AI"" Corp",US,LONG,LIMIT,GTC,25,,USD,200.00,190.00,230.00,3.00,250.00,1.00,5000.00',
+    );
+    // US SHORT: leading '=' neutralized with single-quote on text field while numbers stay unprefixed
+    expect(usLines[2]).toBe(
+      "LLY,'=CMD|' /C calc'!A0,US,SHORT,LIMIT,GTC,5,,USD,780.00,830.00,680.00,2.00,250.00,1.00,3900.00",
+    );
+    expect(usCsv).not.toContain("MSFT");
+
+    // Excluded tickers passed directly are omitted cleanly
+    const usFilteredCsv = buildAllocatorBasketCsv(
+      usAllocation,
+      new Set(["lly"]),
+    );
+    expect(usFilteredCsv.split("\r\n")).toHaveLength(2);
+    expect(usFilteredCsv).toContain("NVDA");
+    expect(usFilteredCsv).not.toContain("LLY");
+
+    // HKEX allocation with authentic board lots (0700.HK 100 sh/lot -> 3 lots = 300 sh)
+    // and below_one_lot row omitted cleanly
+    const hkAllocation = computePortfolioAllocation({
+      market: "hk",
+      accountSize: 250_000,
+      riskPerTradePct: 1,
+      candidates: [
+        {
+          ticker: "0700.HK",
+          name: "Tencent 騰訊",
+          signal: "BULLISH",
+          spot: 341,
+          stop: 334.4,
+          stopBasis: "Support",
+          target: 359.2,
+        },
+        {
+          ticker: "0388.HK",
+          name: "HKEX 港交所",
+          signal: "BULLISH",
+          spot: 320,
+          stop: 280, // 100 sh/lot -> 1 lot risk HK$4,000 > HK$2,500 budget -> below_one_lot
+          stopBasis: "Support",
+        },
+      ],
+    });
+
+    const hkCsv = buildAllocatorBasketCsv(hkAllocation);
+    const hkLines = hkCsv.split("\r\n");
+    expect(hkLines).toHaveLength(2);
+    expect(hkLines[1]).toBe(
+      "0700.HK,Tencent 騰訊,HKEX,LONG,LIMIT,GTC,300,3,HKD,341.00,334.40,359.20,2.76,1980.00,0.79,102300.00",
+    );
+    expect(hkCsv).not.toContain("0388.HK");
+
+    // Copy Order Ticket Markdown appends concise Broker GTC column without breaking existing columns
+    const usTicket = buildPortfolioOrderTicketText(usAllocation, stamp);
+    expect(usTicket).toContain(
+      "| Ticker | Side | Spot | Hard Stop | Size | Notional | Max Risk | Broker GTC |",
+    );
+    expect(usTicket).toContain("| LIMIT BUY · GTC |");
+    expect(usTicket).toContain("| LIMIT SELL · GTC |");
+  });
+
+  it("downloads text/csv with marketpulse-basket-us-*.csv filename, flips to emerald ✓ Saved CSV for 2s, carries print:hidden, and disables when all rows are unchecked", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    let capturedBlob: Blob | null = null;
+    let capturedFilename = "";
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        capturedBlob = obj as Blob;
+        return "blob:mock-allocator-basket-us";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        capturedFilename = this.download;
+      });
+
+    try {
+      render(
+        <PortfolioRiskAllocator
+          rows={[makeUsRow(), makeMsftRow()]}
+          market="us"
+        />,
+      );
+      await screen.findByTestId("allocator-fx-equiv");
+
+      const exportBtn = screen.getByTestId("allocator-export-csv-btn");
+      expect(exportBtn).toHaveTextContent("Export CSV");
+      expect(exportBtn).not.toBeDisabled();
+      expect(exportBtn).toHaveAttribute("data-saved", "false");
+      expect(exportBtn.className).toContain("al-chip-btn");
+      expect(exportBtn.className).toContain("al-print-hide");
+      expect(exportBtn.className).toContain("print:hidden");
+      expect(exportBtn.className).toContain("min-w-0");
+      expect(exportBtn.className).toContain("max-w-full");
+      expect(exportBtn.className).toContain("shrink-0");
+      expect(exportBtn.className).toContain("whitespace-nowrap");
+
+      vi.useFakeTimers();
+      fireEvent.click(exportBtn);
+
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith(
+        "blob:mock-allocator-basket-us",
+      );
+      expect(capturedFilename).toMatch(
+        /^marketpulse-basket-us-\d{4}-\d{2}-\d{2}\.csv$/,
+      );
+      expect(capturedBlob).toBeInstanceOf(Blob);
+      expect(capturedBlob!.type).toBe("text/csv;charset=utf-8");
+
+      // Flips cleanly to emerald ✓ Saved CSV for 2000ms
+      expect(exportBtn).toHaveTextContent("✓ Saved CSV");
+      expect(exportBtn).toHaveAttribute("data-saved", "true");
+      expect(exportBtn.className).toContain("border-emerald-500/40");
+      expect(exportBtn.className).toContain("bg-emerald-500/10");
+      expect(exportBtn.className).toContain("text-emerald-700");
+      expect(exportBtn.className).toContain("dark:text-emerald-300");
+
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(exportBtn).toHaveTextContent("Export CSV");
+      expect(exportBtn).toHaveAttribute("data-saved", "false");
+      vi.useRealTimers();
+
+      const csvText = await readBlobText(capturedBlob!);
+      const lines = csvText.split("\r\n");
+      expect(lines).toHaveLength(3);
+      expect(lines[0]).toBe(
+        "Ticker,Name,Market,Side,OrderType,TimeInForce,Shares,BoardLots,Currency,Entry,Stop,Target,PlannedRR,PlannedRisk,RiskPct,Notional",
+      );
+      expect(lines[1]).toBe(
+        "NVDA,NVIDIA,US,LONG,LIMIT,GTC,25,,USD,200.00,190.00,,,250.00,1.00,5000.00",
+      );
+      expect(lines[2]).toBe(
+        "MSFT,Microsoft,US,LONG,LIMIT,GTC,10,,USD,450.00,425.00,,,250.00,1.00,4500.00",
+      );
+
+      // Unchecking all rows disables Export CSV cleanly
+      fireEvent.click(screen.getByTestId("allocator-toggle-NVDA"));
+      fireEvent.click(screen.getByTestId("allocator-toggle-MSFT"));
+      expect(exportBtn).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
+
+  it("respects Skip Earnings ≤14d exclusions and exports authentic HKEX board lots (3 lots = 300 sh on 0700.HK)", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-20T09:00:00Z",
+      items: [
+        makeCatalystItem({
+          ticker: "NVDA",
+          earnings_date: "2026-12-24",
+          days_to_earnings: 4,
+          event_risk_level: "imminent",
+        }),
+        makeCatalystItem({
+          ticker: "MSFT",
+          earnings_date: "2027-01-29",
+          days_to_earnings: 40,
+          event_risk_level: "clear",
+        }),
+      ],
+    });
+
+    const capturedBlobs: Blob[] = [];
+    const capturedFilenames: string[] = [];
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        capturedBlobs.push(obj as Blob);
+        return `blob:mock-allocator-basket-${capturedBlobs.length}`;
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        capturedFilenames.push(this.download);
+      });
+
+    try {
+      const usView = render(
+        <PortfolioRiskAllocator
+          rows={[makeUsRow(), makeMsftRow()]}
+          market="us"
+        />,
+      );
+
+      const skipBtn = await screen.findByTestId("allocator-skip-earnings-btn");
+      fireEvent.click(skipBtn);
+
+      fireEvent.click(screen.getByTestId("allocator-export-csv-btn"));
+      expect(capturedBlobs).toHaveLength(1);
+      const usSkippedCsv = await readBlobText(capturedBlobs[0]!);
+      expect(usSkippedCsv).toContain("MSFT,Microsoft,US,LONG,LIMIT,GTC,10,,USD");
+      expect(usSkippedCsv).not.toContain("NVDA");
+      usView.unmount();
+
+      // HKEX basket: 0700.HK spot 341, support 334.4, resistance 359.2 on HK$250k @ 1% -> 300 sh (3 lots)
+      const hkCard = makeCard({
+        id: 6601,
+        ticker: "0700.HK",
+        signal: "BULLISH",
+        price_snapshot: [{ ticker: "0700.HK", price: 341, currency: "HKD" }],
+        technical_snapshot: [
+          {
+            ticker: "0700.HK",
+            support: 334.4,
+            resistance: 359.2,
+            sma50: 330,
+          },
+        ],
+      });
+      const hkRow3Lots: AllocatorWatchlistRow = {
+        ticker: "0700.HK",
+        name: "Tencent 騰訊",
+        signal: "BULLISH",
+        conviction: 5,
+        confidencePct: 88,
+        leadCardId: hkCard.id,
+        cards: [hkCard],
+      };
+
+      render(<PortfolioRiskAllocator rows={[hkRow3Lots]} market="hk" />);
+      await screen.findByTestId("allocator-fx-equiv");
+
+      fireEvent.click(screen.getByTestId("allocator-export-csv-btn"));
+      expect(capturedBlobs).toHaveLength(2);
+      expect(capturedFilenames[1]).toMatch(
+        /^marketpulse-basket-hk-\d{4}-\d{2}-\d{2}\.csv$/,
+      );
+      const hkCsv = await readBlobText(capturedBlobs[1]!);
+      const hkLines = hkCsv.split("\r\n");
+      expect(hkLines).toHaveLength(2);
+      expect(hkLines[1]).toBe(
+        "0700.HK,Tencent 騰訊,HKEX,LONG,LIMIT,GTC,300,3,HKD,341.00,334.40,359.20,2.76,1980.00,0.79,102300.00",
+      );
+    } finally {
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
   });
 });

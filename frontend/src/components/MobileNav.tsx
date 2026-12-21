@@ -126,6 +126,21 @@ export function MobileNav() {
     }, 2000);
   }, [alerts.length, evaluatedAlerts]);
 
+  const handleClearTriggeredAlerts = React.useCallback(() => {
+    const triggered = evaluatedAlerts.items.filter(
+      (alert) => alert.status === "triggered",
+    );
+    if (triggered.length === 0) return;
+    for (const alert of triggered) {
+      removeLevelAlert(alert.id);
+    }
+    setAlertsCopied(false);
+    if (copyAlertsTimerRef.current != null) {
+      window.clearTimeout(copyAlertsTimerRef.current);
+      copyAlertsTimerRef.current = null;
+    }
+  }, [evaluatedAlerts.items]);
+
   React.useEffect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
@@ -300,7 +315,7 @@ export function MobileNav() {
                         {badgeCountLabel}
                       </span>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1">
                       <button
                         type="button"
                         data-testid="mobile-nav-alerts-copy-btn"
@@ -332,6 +347,17 @@ export function MobileNav() {
                           </>
                         )}
                       </button>
+                      {evaluatedAlerts.triggeredCount > 0 ? (
+                        <button
+                          type="button"
+                          data-testid="mobile-nav-alerts-clear-triggered-btn"
+                          title={`Dismiss ${evaluatedAlerts.triggeredCount} triggered alert${evaluatedAlerts.triggeredCount === 1 ? "" : "s"} while keeping active levels`}
+                          onClick={handleClearTriggeredAlerts}
+                          className="min-w-0 shrink-0 cursor-pointer whitespace-nowrap rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 transition-colors hover:border-[var(--al-gold)]/60 hover:bg-amber-100 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-amber-500/35 dark:bg-[#2a2215] dark:text-amber-300 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#342a18] dark:hover:text-amber-200"
+                        >
+                          {`Clear Triggered (${evaluatedAlerts.triggeredCount})`}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         data-testid="mobile-nav-alerts-clear-all"
@@ -383,8 +409,23 @@ export function MobileNav() {
                                 {`${dirSymbol} ${formatAlertPrice(alert.price, alert.currencyPrefix)}`}
                               </span>
                             </div>
-                            <div className="mt-0.5 truncate font-mono text-[10px] leading-4 text-[var(--al-on-surface-muted)] tabular-nums">
-                              {formatAlertSubtitle(alert)}
+                            <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+                              <span
+                                title={formatAlertSubtitle(alert)}
+                                className="min-w-0 truncate font-mono text-[10px] leading-4 text-[var(--al-on-surface-muted)] tabular-nums"
+                              >
+                                {formatAlertSubtitle(alert)}
+                              </span>
+                              <Link
+                                href={`/tickers?ticker=${encodeURIComponent(alert.ticker)}#trade-discipline-planner`}
+                                data-testid={`mobile-nav-alert-plan-link-${alert.id}`}
+                                aria-label={`Open ${alert.ticker} Trade Plan`}
+                                title={`Jump to ${alert.ticker} Sleep-Well Trade Plan`}
+                                onClick={() => setOpenedPath(null)}
+                                className="shrink-0 whitespace-nowrap rounded-sm font-sans text-[10px] font-semibold leading-4 text-[var(--al-gold)] transition-opacity hover:underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                              >
+                                Plan →
+                              </Link>
                             </div>
                           </div>
 
