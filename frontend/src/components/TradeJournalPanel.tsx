@@ -13,6 +13,7 @@ import {
   Download,
   NotebookPen,
   Printer,
+  RotateCcw,
   Trash2,
   X,
 } from "lucide-react";
@@ -799,6 +800,96 @@ function JournalArmStopButton({
   );
 }
 
+interface JournalStatusUndoState {
+  entryId: string;
+  ticker: string;
+  fromStatus: TradeJournalStatus;
+  toStatus: TradeJournalStatus;
+}
+
+function formatQuickHitLabel(entry: TradeJournalEntry): string {
+  if (
+    entry.plannedRr != null &&
+    Number.isFinite(entry.plannedRr) &&
+    entry.plannedRr > 0
+  ) {
+    return `Hit +${entry.plannedRr.toFixed(1)}R`;
+  }
+  return "Hit Target";
+}
+
+function JournalQuickLifecycleButtons({
+  entry,
+  variant,
+  onQuickTransition,
+}: {
+  entry: TradeJournalEntry;
+  variant: "desktop" | "mobile";
+  onQuickTransition: (
+    entry: TradeJournalEntry,
+    nextStatus: TradeJournalStatus,
+  ) => void;
+}) {
+  const prefix = variant === "mobile" ? "journal-mobile" : "journal";
+
+  if (entry.status === "planned") {
+    return (
+      <div
+        className={cn(
+          "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5",
+          variant === "mobile" && "justify-end",
+        )}
+      >
+        <button
+          type="button"
+          data-testid={`${prefix}-quick-open-${entry.id}`}
+          onClick={() => onQuickTransition(entry, "open")}
+          title={`Mark ${entry.ticker} filled and open`}
+          style={{ color: "var(--al-gold)" }}
+          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap border-[var(--al-gold)]/45 px-2 py-0 text-[10px] font-semibold hover:border-[var(--al-gold)] hover:bg-[var(--al-gold)]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+        >
+          Fill → Open
+        </button>
+      </div>
+    );
+  }
+
+  if (entry.status === "open") {
+    const hitLabel = formatQuickHitLabel(entry);
+    return (
+      <div
+        className={cn(
+          "al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5",
+          variant === "mobile" && "justify-end",
+        )}
+      >
+        <button
+          type="button"
+          data-testid={`${prefix}-quick-hit-${entry.id}`}
+          onClick={() => onQuickTransition(entry, "hit_target")}
+          title={`Mark ${entry.ticker} as Hit Target`}
+          style={{ color: "var(--al-green-fg)" }}
+          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-2 py-0 text-[10px] font-semibold tabular-nums hover:border-[var(--al-bullish)]/45 hover:bg-[var(--al-green-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+        >
+          {hitLabel}
+        </button>
+        <button
+          type="button"
+          data-testid={`${prefix}-quick-stop-${entry.id}`}
+          onClick={() => onQuickTransition(entry, "stopped")}
+          title={`Mark ${entry.ticker} as Stopped (-1R)`}
+          style={{ color: "var(--al-red-fg)" }}
+          className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-2 py-0 text-[10px] font-semibold tabular-nums hover:border-[var(--al-bearish)]/45 hover:bg-[var(--al-red-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+        >
+          Stopped -1R
+        </button>
+      </div>
+    );
+  }
+
+  return null;
+}
+
 function JournalLessonInput({
   entryId,
   initialLesson,
@@ -891,6 +982,10 @@ export function TradeJournalPanel() {
   >(() => new Map());
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
+  const [undoState, setUndoState] = useState<JournalStatusUndoState | null>(
+    null,
+  );
+  const undoTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -900,6 +995,10 @@ export function TradeJournalPanel() {
       if (copyBriefTimerRef.current !== null) {
         window.clearTimeout(copyBriefTimerRef.current);
         copyBriefTimerRef.current = null;
+      }
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
       }
     };
   }, []);
@@ -1164,8 +1263,62 @@ export function TradeJournalPanel() {
     }
   }
 
+  function clearUndoBanner() {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setUndoState(null);
+  }
+
   function handleStatusChange(id: string, value: string) {
+    if (undoState?.entryId === id) {
+      clearUndoBanner();
+    }
     updateTradeJournalStatus(id, value as TradeJournalStatus);
+  }
+
+  function handleQuickStatusTransition(
+    entry: TradeJournalEntry,
+    nextStatus: TradeJournalStatus,
+  ) {
+    if (entry.status === nextStatus) return;
+    const fromStatus = entry.status;
+    updateTradeJournalStatus(entry.id, nextStatus);
+    setUndoState({
+      entryId: entry.id,
+      ticker: entry.ticker,
+      fromStatus,
+      toStatus: nextStatus,
+    });
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+    undoTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setUndoState(null);
+      }
+      undoTimerRef.current = null;
+    }, 5000);
+  }
+
+  function handleUndoStatusTransition() {
+    if (!undoState) return;
+    const { entryId, fromStatus } = undoState;
+    clearUndoBanner();
+    updateTradeJournalStatus(entryId, fromStatus);
+  }
+
+  function handleRemoveEntry(id: string) {
+    if (undoState?.entryId === id) {
+      clearUndoBanner();
+    }
+    removeTradeJournalEntry(id);
+  }
+
+  function handleClearJournal() {
+    clearUndoBanner();
+    clearTradeJournal();
   }
 
   function handleArmEntryStop(entry: TradeJournalEntry) {
@@ -1371,7 +1524,7 @@ export function TradeJournalPanel() {
           <button
             type="button"
             data-testid="journal-clear-btn"
-            onClick={clearTradeJournal}
+            onClick={handleClearJournal}
             disabled={entries.length === 0}
             className={cn(
               "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold",
@@ -1689,6 +1842,64 @@ export function TradeJournalPanel() {
         </div>
       </div>
 
+      {/* 5-Second Calm Inline Undo Banner */}
+      {undoState ? (
+        <div
+          data-testid="journal-undo-banner"
+          role="status"
+          aria-live="polite"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
+          style={{
+            borderColor:
+              "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
+            backgroundColor:
+              "color-mix(in srgb, var(--al-gold) 8%, var(--al-surface-elevated))",
+          }}
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[var(--al-on-surface)]">
+            <span>
+              Updated{" "}
+              <strong className="font-mono font-bold">
+                {undoState.ticker}
+              </strong>
+              :{" "}
+              <span style={{ color: "var(--al-on-surface-muted)" }}>
+                {STATUS_DISPLAY_LABELS[undoState.fromStatus]}
+              </span>{" "}
+              →{" "}
+              <strong className="font-semibold">
+                {STATUS_DISPLAY_LABELS[undoState.toStatus]}
+              </strong>
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="journal-undo-btn"
+              onClick={handleUndoStatusTransition}
+              style={{
+                borderColor:
+                  "color-mix(in srgb, var(--al-gold) 48%, var(--al-outline))",
+                color: "var(--al-gold)",
+              }}
+              className="al-chip-btn h-6 whitespace-nowrap px-2.5 py-0 text-[11px] font-bold hover:bg-[var(--al-gold)]/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
+              <span>Undo</span>
+            </button>
+            <button
+              type="button"
+              data-testid="journal-undo-dismiss-btn"
+              aria-label="Dismiss status update notice"
+              onClick={clearUndoBanner}
+              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {/* Empty State vs Ledger */}
       {entries.length === 0 ? (
         <div
@@ -1822,7 +2033,7 @@ export function TradeJournalPanel() {
                       type="button"
                       data-testid={`journal-mobile-remove-btn-${entry.id}`}
                       aria-label={`Remove ${entry.ticker} plan`}
-                      onClick={() => removeTradeJournalEntry(entry.id)}
+                      onClick={() => handleRemoveEntry(entry.id)}
                       className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-transparent text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:text-[var(--al-on-surface)]"
                     >
                       <X className="size-3.5" aria-hidden="true" />
@@ -1923,38 +2134,45 @@ export function TradeJournalPanel() {
                     ariaLabel={`Mobile post-trade lesson for ${entry.ticker}`}
                   />
 
-                  <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 pt-0.5">
-                    <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
-                      {entry.plannedRr != null
-                        ? `Planned ${entry.plannedRr.toFixed(1)}:1 R`
-                        : "Planned R:R —"}
-                    </span>
-                    <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
-                      {showArmStop ? (
-                        <JournalArmStopButton
-                          entry={entry}
-                          isArmed={stopArmed}
-                          testId={`journal-mobile-arm-stop-btn-${entry.id}`}
-                          onArm={() => handleArmEntryStop(entry)}
-                        />
-                      ) : null}
-                      <select
-                        data-testid={`journal-mobile-status-select-${entry.id}`}
-                        aria-label={`Mobile status for ${entry.ticker}`}
-                        value={entry.status}
-                        onChange={(event) =>
-                          handleStatusChange(entry.id, event.target.value)
-                        }
-                        style={statusSelectStyle(entry.status)}
-                        className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
-                      >
-                        {STATUS_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
+                  <div className="flex min-w-0 max-w-full flex-col gap-1.5 pt-0.5">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                        {entry.plannedRr != null
+                          ? `Planned ${entry.plannedRr.toFixed(1)}:1 R`
+                          : "Planned R:R —"}
+                      </span>
+                      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
+                        {showArmStop ? (
+                          <JournalArmStopButton
+                            entry={entry}
+                            isArmed={stopArmed}
+                            testId={`journal-mobile-arm-stop-btn-${entry.id}`}
+                            onArm={() => handleArmEntryStop(entry)}
+                          />
+                        ) : null}
+                        <select
+                          data-testid={`journal-mobile-status-select-${entry.id}`}
+                          aria-label={`Mobile status for ${entry.ticker}`}
+                          value={entry.status}
+                          onChange={(event) =>
+                            handleStatusChange(entry.id, event.target.value)
+                          }
+                          style={statusSelectStyle(entry.status)}
+                          className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
+                        >
+                          {STATUS_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
+                    <JournalQuickLifecycleButtons
+                      entry={entry}
+                      variant="mobile"
+                      onQuickTransition={handleQuickStatusTransition}
+                    />
                   </div>
                 </article>
               );
@@ -2139,31 +2357,38 @@ export function TradeJournalPanel() {
 
                       {/* Status */}
                       <td className="px-3 py-3">
-                        <div className="flex flex-col items-start gap-1.5">
-                          <select
-                            data-testid={`journal-status-select-${entry.id}`}
-                            aria-label={`Status for ${entry.ticker}`}
-                            value={entry.status}
-                            onChange={(event) =>
-                              handleStatusChange(entry.id, event.target.value)
-                            }
-                            style={statusSelectStyle(entry.status)}
-                            className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
-                          >
-                            {STATUS_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                          {showArmStop ? (
-                            <JournalArmStopButton
-                              entry={entry}
-                              isArmed={stopArmed}
-                              testId={`journal-arm-stop-btn-${entry.id}`}
-                              onArm={() => handleArmEntryStop(entry)}
-                            />
-                          ) : null}
+                        <div className="flex min-w-0 max-w-full flex-col items-start gap-1.5">
+                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                            <select
+                              data-testid={`journal-status-select-${entry.id}`}
+                              aria-label={`Status for ${entry.ticker}`}
+                              value={entry.status}
+                              onChange={(event) =>
+                                handleStatusChange(entry.id, event.target.value)
+                              }
+                              style={statusSelectStyle(entry.status)}
+                              className="h-7 cursor-pointer rounded-full border px-2.5 text-[11px] font-bold focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/40"
+                            >
+                              {STATUS_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                            {showArmStop ? (
+                              <JournalArmStopButton
+                                entry={entry}
+                                isArmed={stopArmed}
+                                testId={`journal-arm-stop-btn-${entry.id}`}
+                                onArm={() => handleArmEntryStop(entry)}
+                              />
+                            ) : null}
+                          </div>
+                          <JournalQuickLifecycleButtons
+                            entry={entry}
+                            variant="desktop"
+                            onQuickTransition={handleQuickStatusTransition}
+                          />
                         </div>
                       </td>
 
@@ -2173,7 +2398,7 @@ export function TradeJournalPanel() {
                           type="button"
                           data-testid={`journal-remove-btn-${entry.id}`}
                           aria-label={`Remove ${entry.ticker} journal entry`}
-                          onClick={() => removeTradeJournalEntry(entry.id)}
+                          onClick={() => handleRemoveEntry(entry.id)}
                           className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-transparent text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-outline)] hover:text-[var(--al-on-surface)]"
                         >
                           <X className="size-3.5" aria-hidden="true" />

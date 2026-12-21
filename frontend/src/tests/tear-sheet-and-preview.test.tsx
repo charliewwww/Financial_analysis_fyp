@@ -55,6 +55,9 @@ const mockFetchSignalPredictions = vi.fn();
 const mockFetchSignals = vi.fn();
 const mockFetchAgents = vi.fn();
 const mockFetchMarketCatalysts = vi.fn();
+const mockFetchWatchlist = vi.fn();
+const mockAddToWatchlist = vi.fn();
+const mockRemoveFromWatchlist = vi.fn();
 
 let mockedPathname = "/signals/121";
 
@@ -69,6 +72,9 @@ vi.mock("@/lib/api", () => ({
   fetchSignals: (...args: unknown[]) => mockFetchSignals(...args),
   fetchAgents: (...args: unknown[]) => mockFetchAgents(...args),
   fetchMarketCatalysts: (...args: unknown[]) => mockFetchMarketCatalysts(...args),
+  fetchWatchlist: (...args: unknown[]) => mockFetchWatchlist(...args),
+  addToWatchlist: (...args: unknown[]) => mockAddToWatchlist(...args),
+  removeFromWatchlist: (...args: unknown[]) => mockRemoveFromWatchlist(...args),
 }));
 
 const MOCK_AGENTS: AgentSummary[] = [
@@ -280,6 +286,15 @@ beforeEach(() => {
     as_of: "2026-12-20T12:00:00Z",
     items: [],
   });
+  mockFetchWatchlist.mockResolvedValue([]);
+  mockAddToWatchlist.mockImplementation(async (body: { ticker: string }) => ({
+    id: 900,
+    ticker: body.ticker,
+    notes: null,
+    sector_id: null,
+    added_at: "2026-12-21T00:00:00Z",
+  }));
+  mockRemoveFromWatchlist.mockResolvedValue(undefined);
   mockFetchSignals.mockResolvedValue({
     items: [NVDA_CARD, NVDA_RISK_CARD, HK_CARD],
     total: 3,
@@ -1633,5 +1648,297 @@ describe("InstantThesisPulseModal 1-click Log Plan to Trade Journal", () => {
       within(resOnlyDrawer).queryByTestId("pulse-log-journal-btn"),
     ).not.toBeInTheDocument();
     resOnlyView.unmount();
+  });
+});
+
+// ── 7. InstantThesisPulseModal 1-Click Watchlist Star Toggle (Cycle 61B) ──────
+
+describe("InstantThesisPulseModal 1-click Watchlist Star Toggle", () => {
+  it("toggles unstarred NVDA to Watchlisted optimistically via addToWatchlist, invalidates ['watchlist'], and unstars via removeFromWatchlist on second click", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+
+    let watchlistRows: Array<{
+      id: number;
+      ticker: string;
+      notes: string | null;
+      sector_id: string | null;
+      added_at: string;
+    }> = [];
+    mockFetchWatchlist.mockImplementation(async () => watchlistRows);
+
+    let resolveAdd!: () => void;
+    mockAddToWatchlist.mockImplementationOnce(
+      (body: { ticker: string }) =>
+        new Promise((resolve) => {
+          resolveAdd = () => {
+            const added = {
+              id: 701,
+              ticker: body.ticker,
+              notes: null,
+              sector_id: null,
+              added_at: "2026-12-21T00:00:00Z",
+            };
+            watchlistRows = [added];
+            resolve(added);
+          };
+        }),
+    );
+
+    let resolveRemove!: () => void;
+    mockRemoveFromWatchlist.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRemove = () => {
+            watchlistRows = [];
+            resolve();
+          };
+        }),
+    );
+
+    const view = render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <InstantThesisPulseModal
+            ticker="NVDA"
+            cards={[NVDA_CARD, NVDA_RISK_CARD]}
+            onClose={vi.fn()}
+          />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    await waitFor(() => {
+      expect(mockFetchWatchlist).toHaveBeenCalledTimes(1);
+    });
+
+    const watchBtn = within(drawer).getByTestId("pulse-watchlist-btn");
+    const copyBtn = within(drawer).getByTestId("instant-brief-copy");
+
+    // Header placement right alongside Copy brief / Close controls
+    expect(watchBtn.parentElement).toBe(copyBtn.parentElement);
+    expect(watchBtn).toHaveAttribute("type", "button");
+    expect(watchBtn).toHaveAttribute("aria-pressed", "false");
+    expect(watchBtn).toHaveAttribute("data-starred", "false");
+    expect(watchBtn).toHaveAttribute("title", "Add NVDA to Watchlist");
+    expect(watchBtn).toHaveAttribute("aria-label", "Add NVDA to Watchlist");
+    expect(watchBtn.className).toContain("al-chip-btn");
+    expect(watchBtn.className).toContain("shrink-0");
+    expect(watchBtn.className).toContain("whitespace-nowrap");
+    expect(watchBtn.querySelector("svg")).toHaveAttribute("fill", "none");
+
+    // 1. Click to star -> instant optimistic warm-gold fill BEFORE API resolves
+    fireEvent.click(watchBtn);
+
+    expect(mockAddToWatchlist).toHaveBeenCalledTimes(1);
+    expect(mockAddToWatchlist).toHaveBeenCalledWith({ ticker: "NVDA" });
+    expect(watchBtn).toHaveAttribute("aria-pressed", "true");
+    expect(watchBtn).toHaveAttribute("data-starred", "true");
+    expect(watchBtn).toHaveAttribute("title", "Remove NVDA from Watchlist");
+    expect(watchBtn.style.backgroundColor).toBe("var(--al-gold-container)");
+    expect(watchBtn.style.color).toBe("var(--al-gold)");
+    expect(watchBtn.querySelector("svg")).toHaveAttribute("fill", "currentColor");
+
+    // Resolve add mutation -> invalidates ["watchlist"] and stays starred
+    await act(async () => {
+      resolveAdd();
+    });
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["watchlist"] });
+    });
+    expect(watchBtn).toHaveAttribute("aria-pressed", "true");
+    expect(watchBtn).toHaveAttribute("data-starred", "true");
+
+    // 2. Click again to unstar -> instant optimistic clear & calls removeFromWatchlist("NVDA")
+    fireEvent.click(watchBtn);
+
+    expect(mockRemoveFromWatchlist).toHaveBeenCalledTimes(1);
+    expect(mockRemoveFromWatchlist).toHaveBeenCalledWith("NVDA");
+    expect(watchBtn).toHaveAttribute("aria-pressed", "false");
+    expect(watchBtn).toHaveAttribute("data-starred", "false");
+    expect(watchBtn).toHaveAttribute("title", "Add NVDA to Watchlist");
+    expect(watchBtn.querySelector("svg")).toHaveAttribute("fill", "none");
+
+    await act(async () => {
+      resolveRemove();
+    });
+    await waitFor(() => {
+      expect(
+        invalidateSpy.mock.calls.filter(
+          (call) =>
+            Array.isArray(call[0]?.queryKey) &&
+            call[0].queryKey.length === 1 &&
+            call[0].queryKey[0] === "watchlist",
+        ).length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+    expect(watchBtn).toHaveAttribute("aria-pressed", "false");
+    expect(watchBtn).toHaveAttribute("data-starred", "false");
+
+    view.unmount();
+  });
+
+  it("initializes pre-starred tickers case-insensitively from fetchWatchlist and degrades cleanly without QueryClientProvider", async () => {
+    const aiaCard: SignalCard = {
+      ...HK_CARD,
+      id: 6102,
+      ticker: "1299.HK",
+      price_snapshot: [{ ticker: "1299.HK", price: 60.0, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "1299.HK",
+          current_price: 60.0,
+          support_level: 55.0,
+          resistance_level: 70.0,
+        },
+      ],
+    };
+
+    mockFetchWatchlist.mockResolvedValue([
+      {
+        id: 42,
+        ticker: " 1299.hk ",
+        notes: null,
+        sector_id: "hk_fin",
+        added_at: "2026-12-20T09:00:00Z",
+      },
+    ]);
+
+    const view = renderWithQuery(
+      <InstantThesisPulseModal
+        ticker="1299.HK"
+        cards={[aiaCard]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    const watchBtn = within(drawer).getByTestId("pulse-watchlist-btn");
+
+    await waitFor(() => {
+      expect(watchBtn).toHaveAttribute("data-starred", "true");
+      expect(watchBtn).toHaveAttribute("aria-pressed", "true");
+    });
+    expect(watchBtn).toHaveAttribute("title", "Remove 1299.HK from Watchlist");
+    expect(watchBtn.querySelector("svg")).toHaveAttribute("fill", "currentColor");
+    expect(watchBtn.style.backgroundColor).toBe("var(--al-gold-container)");
+    expect(watchBtn.style.color).toBe("var(--al-gold)");
+    view.unmount();
+
+    // Renders safely without an outer QueryClientProvider (fallback QueryClient)
+    const standaloneView = render(
+      <MarketProvider>
+        <InstantThesisPulseModal
+          ticker="1299.HK"
+          cards={[aiaCard]}
+          onClose={vi.fn()}
+        />
+      </MarketProvider>,
+    );
+    const standaloneDrawer = await screen.findByTestId("instant-brief-drawer");
+    const standaloneBtn = within(standaloneDrawer).getByTestId(
+      "pulse-watchlist-btn",
+    );
+    await waitFor(() => {
+      expect(standaloneBtn).toHaveAttribute("data-starred", "true");
+    });
+    standaloneView.unmount();
+  });
+
+  it("rolls back optimistic watchlist state cleanly on API rejection without unhandled rejections or console errors", async () => {
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // 1. Add rejection rolls back from starred -> unstarred
+      mockFetchWatchlist.mockResolvedValue([]);
+      let rejectAdd!: (err: Error) => void;
+      mockAddToWatchlist.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectAdd = reject;
+          }),
+      );
+
+      const addView = renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD]}
+          onClose={vi.fn()}
+        />,
+      );
+      const addDrawer = await screen.findByTestId("instant-brief-drawer");
+      await waitFor(() => {
+        expect(mockFetchWatchlist).toHaveBeenCalled();
+      });
+
+      const addBtn = within(addDrawer).getByTestId("pulse-watchlist-btn");
+      expect(addBtn).toHaveAttribute("data-starred", "false");
+
+      fireEvent.click(addBtn);
+      expect(addBtn).toHaveAttribute("data-starred", "true");
+      expect(addBtn).toHaveAttribute("aria-pressed", "true");
+
+      await act(async () => {
+        rejectAdd(new Error("Watchlist POST 500"));
+      });
+
+      await waitFor(() => {
+        expect(addBtn).toHaveAttribute("data-starred", "false");
+        expect(addBtn).toHaveAttribute("aria-pressed", "false");
+      });
+      addView.unmount();
+
+      // 2. Remove rejection rolls back from unstarred -> starred
+      mockFetchWatchlist.mockResolvedValue([
+        {
+          id: 99,
+          ticker: "NVDA",
+          notes: null,
+          sector_id: null,
+          added_at: "2026-12-20T00:00:00Z",
+        },
+      ]);
+      let rejectRemove!: (err: Error) => void;
+      mockRemoveFromWatchlist.mockImplementationOnce(
+        () =>
+          new Promise<void>((_, reject) => {
+            rejectRemove = reject;
+          }),
+      );
+
+      const removeView = renderWithQuery(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[NVDA_CARD]}
+          onClose={vi.fn()}
+        />,
+      );
+      const removeDrawer = await screen.findByTestId("instant-brief-drawer");
+      const removeBtn = within(removeDrawer).getByTestId("pulse-watchlist-btn");
+
+      await waitFor(() => {
+        expect(removeBtn).toHaveAttribute("data-starred", "true");
+      });
+
+      fireEvent.click(removeBtn);
+      expect(removeBtn).toHaveAttribute("data-starred", "false");
+      expect(removeBtn).toHaveAttribute("aria-pressed", "false");
+
+      await act(async () => {
+        rejectRemove(new Error("Watchlist DELETE 500"));
+      });
+
+      await waitFor(() => {
+        expect(removeBtn).toHaveAttribute("data-starred", "true");
+        expect(removeBtn).toHaveAttribute("aria-pressed", "true");
+      });
+      removeView.unmount();
+
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

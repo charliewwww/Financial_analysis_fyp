@@ -7,6 +7,8 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   ArrowLeftRight,
+  Bell,
+  BellRing,
   Calendar,
   Check,
   Copy,
@@ -25,6 +27,12 @@ import * as api from "@/lib/api";
 import { sortAgents } from "@/lib/agent-catalog";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import {
+  armTickerPlanAlerts,
+  removeLevelAlert,
+  useLevelAlerts,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
 import { marketForTicker } from "@/lib/market-context";
 import {
   extractPriceLevels,
@@ -139,6 +147,7 @@ export interface ColumnMetrics {
   topCatalyst: string | null;
   invalidationRisk: string | null;
   spot?: number | null;
+  sma20?: number | null;
   support?: number | null;
   resistance?: number | null;
   spotRr?: number | null;
@@ -572,6 +581,11 @@ function isPositiveFinite(value: number | null | undefined): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
+function round2(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
 function coerceSnapshotArray(value: unknown): SnapshotRow[] | undefined {
   if (Array.isArray(value)) {
     const rows = value.filter(
@@ -763,6 +777,7 @@ function extractLegPriceLevels(
   normalizedTicker: string,
 ): {
   spot: number | null;
+  sma20: number | null;
   support: number | null;
   resistance: number | null;
   spotRr: number | null;
@@ -775,6 +790,7 @@ function extractLegPriceLevels(
   if (!prioritizedCards.length) {
     return {
       spot: null,
+      sma20: null,
       support: null,
       resistance: null,
       spotRr: null,
@@ -783,28 +799,87 @@ function extractLegPriceLevels(
     };
   }
 
-  // Prioritize cards with embedded price/technical snapshots first; among snapshot cards
-  // from distinct runs (>10m apart), prefer the newest so Spot/Stop/Resistance stay coherent.
-  const entries = prioritizedCards
-    .map((rawCard, index) => {
-      const card = normalizeCardTelemetry(rawCard);
-      const score = telemetryRichnessScore(card);
-      const createdAtMs = Date.parse(card.created_at);
-      const levels = extractPriceLevels(card);
-      return { card, score, createdAtMs, index, levels };
-    })
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
+  // Prioritize cards with embedded price/technical snapshots first; identify the
+  // freshest snapshot run (>10m threshold) so older cards never overwrite a fresh
+  // live snapshot regardless of conviction or richness (parity with InstantThesisPulseModal).
+  interface LegTelemetryEntry {
+    card: SignalCard;
+    score: number;
+    createdAtMs: number;
+    index: number;
+    levels: ExtractedPriceLevels;
+  }
+
+  const snapshotEntries: LegTelemetryEntry[] = [];
+  const otherEntries: LegTelemetryEntry[] = [];
+
+  for (let index = 0; index < prioritizedCards.length; index += 1) {
+    const card = normalizeCardTelemetry(prioritizedCards[index]);
+    const score = telemetryRichnessScore(card);
+    const createdAtMs = Date.parse(card.created_at);
+    const levels = extractPriceLevels(card);
+    const entry: LegTelemetryEntry = {
+      card,
+      score,
+      createdAtMs,
+      index,
+      levels,
+    };
+    if (score > 0) snapshotEntries.push(entry);
+    else otherEntries.push(entry);
+  }
+
+  if (snapshotEntries.length > 1) {
+    const spotSnapshots = snapshotEntries.filter((entry) =>
+      isPositiveFinite(entry.levels.spotPrice),
+    );
+    const anchorPool =
+      spotSnapshots.length > 0 ? spotSnapshots : snapshotEntries;
+    let freshestMs = Number.NEGATIVE_INFINITY;
+    for (const entry of anchorPool) {
+      if (Number.isFinite(entry.createdAtMs) && entry.createdAtMs > freshestMs) {
+        freshestMs = entry.createdAtMs;
+      }
+    }
+
+    const hasFiniteFreshest = Number.isFinite(freshestMs);
+    const isInFreshestRun = (entry: LegTelemetryEntry): boolean => {
+      if (!hasFiniteFreshest || !Number.isFinite(entry.createdAtMs)) return true;
+      return Math.abs(freshestMs - entry.createdAtMs) <= NEWER_RUN_THRESHOLD_MS;
+    };
+
+    snapshotEntries.sort((a, b) => {
+      const aFresh = isInFreshestRun(a);
+      const bFresh = isInFreshestRun(b);
+      if (aFresh !== bFresh) return aFresh ? -1 : 1;
+
+      if (aFresh && bFresh) {
+        if (b.score !== a.score) return b.score - a.score;
+        if (
+          Number.isFinite(a.createdAtMs) &&
+          Number.isFinite(b.createdAtMs) &&
+          b.createdAtMs !== a.createdAtMs
+        ) {
+          return b.createdAtMs - a.createdAtMs;
+        }
+        if (b.card.id !== a.card.id) return b.card.id - a.card.id;
+        return a.index - b.index;
+      }
+
       if (
-        a.score > 0 &&
         Number.isFinite(a.createdAtMs) &&
         Number.isFinite(b.createdAtMs) &&
-        Math.abs(b.createdAtMs - a.createdAtMs) > NEWER_RUN_THRESHOLD_MS
+        b.createdAtMs !== a.createdAtMs
       ) {
         return b.createdAtMs - a.createdAtMs;
       }
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.card.id !== a.card.id) return b.card.id - a.card.id;
       return a.index - b.index;
     });
+  }
+
+  const entries = [...snapshotEntries, ...otherEntries];
 
   const merged: ExtractedPriceLevels = {
     currency: normalizedTicker.endsWith(".HK") ? "HKD" : "USD",
@@ -860,7 +935,6 @@ function extractLegPriceLevels(
       }
       if (
         hasSnapshotAnchor &&
-        entry.score === 0 &&
         !isCompatibleCardTime(anchorMs, entry.createdAtMs)
       ) {
         continue;
@@ -906,11 +980,17 @@ function extractLegPriceLevels(
       ? "HK$"
       : "$";
   const spot = isPositiveFinite(merged.spotPrice) ? merged.spotPrice : null;
+  const sma20 = isPositiveFinite(merged.sma20) ? merged.sma20 : null;
   if (spot == null) {
     return {
       spot: null,
-      support: null,
-      resistance: null,
+      sma20,
+      support: isPositiveFinite(merged.supportPrice)
+        ? merged.supportPrice
+        : null,
+      resistance: isPositiveFinite(merged.resistancePrice)
+        ? merged.resistancePrice
+        : null,
       spotRr: null,
       currencyPrefix,
       anchorCard: null,
@@ -953,6 +1033,7 @@ function extractLegPriceLevels(
 
   return {
     spot,
+    sma20,
     support,
     resistance,
     spotRr,
@@ -1350,6 +1431,7 @@ function buildColumnMetrics(
       priceLevels.spot,
     ),
     spot: priceLevels.spot,
+    sma20: priceLevels.sma20,
     support: priceLevels.support,
     resistance: priceLevels.resistance,
     spotRr: priceLevels.spotRr,
@@ -1808,9 +1890,56 @@ function voteSlotVisuals(signal: Signal | null): {
   };
 }
 
+interface LegAlertPlan {
+  entryPrice: number;
+  entryLabel: string;
+  stopPrice: number;
+  targetPrice: number;
+  armedSpot?: number;
+  currencyPrefix: "$" | "HK$";
+}
+
+function buildLegAlertPlan(metrics: ColumnMetrics): LegAlertPlan | null {
+  const spot = isPositiveFinite(metrics.spot) ? metrics.spot : null;
+  const sma20 = isPositiveFinite(metrics.sma20) ? metrics.sma20 : null;
+  const stopPrice = isPositiveFinite(metrics.support) ? metrics.support : 0;
+  const targetPrice = isPositiveFinite(metrics.resistance)
+    ? metrics.resistance
+    : 0;
+
+  let entryPrice = 0;
+  let entryLabel = "Limit Entry";
+  if (spot != null) {
+    if (sma20 != null && sma20 < spot) {
+      entryPrice = sma20;
+      entryLabel = "20d SMA";
+    } else {
+      entryPrice = round2(spot * 0.99);
+      entryLabel = "Pullback -1%";
+    }
+  } else if (sma20 != null) {
+    entryPrice = sma20;
+    entryLabel = "20d SMA";
+  }
+
+  if (entryPrice <= 0 && stopPrice <= 0 && targetPrice <= 0) {
+    return null;
+  }
+
+  return {
+    entryPrice,
+    entryLabel,
+    stopPrice,
+    targetPrice,
+    ...(spot != null ? { armedSpot: spot } : {}),
+    currencyPrefix: resolveCurrencyPrefix(metrics),
+  };
+}
+
 function CompareColumnCard({
   role,
   metrics,
+  legAlerts,
   catalystPill = null,
   loading = false,
   onSelectPrimary,
@@ -1818,6 +1947,7 @@ function CompareColumnCard({
 }: {
   role: "primary" | "peer";
   metrics: ColumnMetrics;
+  legAlerts: readonly LevelAlertRule[];
   catalystPill?: CompareCatalystPill | null;
   loading?: boolean;
   onSelectPrimary?: (ticker: string) => void;
@@ -1836,6 +1966,29 @@ function CompareColumnCard({
     currencyPrefix,
   );
   const tradePlanHref = `/tickers?ticker=${encodeURIComponent(metrics.ticker)}#trade-discipline-planner`;
+  const alertPlan = buildLegAlertPlan(metrics);
+  const isArmed = legAlerts.length > 0;
+  const showArmAlerts = !loading && (alertPlan != null || isArmed);
+
+  function handleToggleLegAlerts() {
+    if (!metrics.ticker) return;
+    if (isArmed) {
+      for (const alert of legAlerts) {
+        removeLevelAlert(alert.id);
+      }
+      return;
+    }
+    if (!alertPlan) return;
+    armTickerPlanAlerts({
+      ticker: metrics.ticker,
+      currencyPrefix: alertPlan.currencyPrefix,
+      entryPrice: alertPlan.entryPrice,
+      entryLabel: alertPlan.entryLabel,
+      stopPrice: alertPlan.stopPrice,
+      targetPrice: alertPlan.targetPrice,
+      armedSpot: alertPlan.armedSpot,
+    });
+  }
 
   return (
     <article
@@ -1858,9 +2011,9 @@ function CompareColumnCard({
         }}
       />
 
-      {/* Column Header: Ticker + Subtitle + Role Pill + Ask Chat */}
+      {/* Column Header: Ticker + Subtitle + Role Pill + Arm Alerts + Ask Chat */}
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[120px] max-w-full flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-mono text-lg font-extrabold tracking-tight text-[var(--al-on-surface)] sm:text-xl">
               {metrics.ticker}
@@ -1877,24 +2030,67 @@ function CompareColumnCard({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => openEvidenceChat({ ticker: metrics.ticker })}
-          aria-label={`Ask Chat about ${metrics.ticker}`}
-          title={`Open Evidence Chat for ${metrics.ticker}`}
-          className={cn(
-            "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.97]",
-            "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/70 text-[var(--al-amber-fg)]",
-            "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-          )}
-        >
-          <MessageSquareText
-            className="size-3.5 shrink-0 text-[var(--al-gold)]"
-            aria-hidden
-          />
-          <span>Ask Chat</span>
-        </button>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+          {showArmAlerts ? (
+            <button
+              type="button"
+              data-testid={`compare-arm-alerts-${role}`}
+              aria-pressed={isArmed}
+              data-armed={isArmed ? "true" : "false"}
+              onClick={handleToggleLegAlerts}
+              title={
+                isArmed
+                  ? `Disarm ${legAlerts.length} armed price ${legAlerts.length === 1 ? "alert" : "alerts"} for ${metrics.ticker}`
+                  : `Arm Entry, Stop & Target price alerts for ${metrics.ticker}`
+              }
+              className="al-chip-btn min-w-0 max-w-full shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+              style={
+                isArmed
+                  ? {
+                      borderColor: "var(--al-gold)",
+                      backgroundColor: "var(--al-gold-container)",
+                      color: "var(--al-gold)",
+                    }
+                  : undefined
+              }
+            >
+              {isArmed ? (
+                <>
+                  <BellRing className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{`✓ Armed (${legAlerts.length})`}</span>
+                </>
+              ) : (
+                <>
+                  <Bell
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">Arm Alerts</span>
+                </>
+              )}
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => openEvidenceChat({ ticker: metrics.ticker })}
+            aria-label={`Ask Chat about ${metrics.ticker}`}
+            title={`Open Evidence Chat for ${metrics.ticker}`}
+            className={cn(
+              "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.97]",
+              "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/70 text-[var(--al-amber-fg)]",
+              "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            )}
+          >
+            <MessageSquareText
+              className="size-3.5 shrink-0 text-[var(--al-gold)]"
+              aria-hidden
+            />
+            <span>Ask Chat</span>
+          </button>
+        </div>
       </div>
 
       {loading ? (
@@ -2605,6 +2801,26 @@ export function TickerComparePanel({
     };
   }, [catalystTargetKey]);
 
+  const allLevelAlerts = useLevelAlerts();
+  const primaryAlerts = useMemo(
+    () =>
+      normalizedPrimary
+        ? allLevelAlerts.filter(
+            (alert) => alert.ticker.trim().toUpperCase() === normalizedPrimary,
+          )
+        : [],
+    [allLevelAlerts, normalizedPrimary],
+  );
+  const peerAlerts = useMemo(
+    () =>
+      peerTicker
+        ? allLevelAlerts.filter(
+            (alert) => alert.ticker.trim().toUpperCase() === peerTicker,
+          )
+        : [],
+    [allLevelAlerts, peerTicker],
+  );
+
   const primaryCatalystPill = useMemo(() => {
     const entry = catalystsByTicker[normalizedPrimary];
     if (!entry?.item) return null;
@@ -2914,6 +3130,7 @@ export function TickerComparePanel({
         <CompareColumnCard
           role="primary"
           metrics={primaryMetrics}
+          legAlerts={primaryAlerts}
           catalystPill={primaryCatalystPill}
           loading={primaryLoading}
           onSelectPrimary={onSelectPrimary}
@@ -2922,6 +3139,7 @@ export function TickerComparePanel({
         <CompareColumnCard
           role="peer"
           metrics={peerMetrics}
+          legAlerts={peerAlerts}
           catalystPill={peerCatalystPill}
           loading={peerSignalsQuery.isLoading}
           onSelectPrimary={onSelectPrimary}

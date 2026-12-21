@@ -2886,6 +2886,400 @@ describe("TradeJournalPanel (KPIs, live win rate, filters, CSV export & removal)
       }
     }
   });
+
+  it("renders 1-click Fill -> Open on planned rows (desktop & mobile), updates status select, activates live quotes, and shows 5s inline Undo banner", async () => {
+    addTradeJournalEntry({
+      id: "ql-hk-planned",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 500,
+      stopPrice: 490,
+      targetPrice: 521,
+      plannedRr: 2.1,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 50000,
+      riskAmount: 1000,
+      riskPct: 1,
+      note: "HKEX commuter breakout setup",
+      status: "planned",
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValueOnce({
+      market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+      scanned_at: 1766200000,
+      count: 1,
+      rows: [
+        {
+          ticker: "0700.HK",
+          sectors: ["hk_tech"],
+          price: 510, // +HK$1,000.00 / HK$1,000 risk = +1.0R
+          change_1d_pct: 2.0,
+          change_1w_pct: 4.0,
+          volume: 15000000,
+          error: null,
+        },
+      ],
+    });
+
+    render(<TradeJournalPanel />);
+
+    // Planned row renders Fill -> Open on both desktop & mobile, and NO Hit/Stopped buttons
+    const desktopQuickOpen = screen.getByTestId(
+      "journal-quick-open-ql-hk-planned",
+    );
+    const mobileQuickOpen = screen.getByTestId(
+      "journal-mobile-quick-open-ql-hk-planned",
+    );
+    expect(desktopQuickOpen).toHaveTextContent("Fill → Open");
+    expect(mobileQuickOpen).toHaveTextContent("Fill → Open");
+    expect(desktopQuickOpen.className).toContain("al-chip-btn");
+    expect(desktopQuickOpen.className).toContain("print:hidden");
+    expect(desktopQuickOpen.className).toContain("whitespace-nowrap");
+    expect(mobileQuickOpen.className).toContain("print:hidden");
+    expect(desktopQuickOpen.parentElement?.className).toContain("min-w-0");
+    expect(desktopQuickOpen.parentElement?.className).toContain("max-w-full");
+    expect(desktopQuickOpen.parentElement?.className).toContain("flex-wrap");
+    expect(mobileQuickOpen.parentElement?.className).toContain("min-w-0");
+    expect(mobileQuickOpen.parentElement?.className).toContain("max-w-full");
+    expect(mobileQuickOpen.parentElement?.className).toContain("flex-wrap");
+
+    expect(
+      screen.queryByTestId("journal-quick-hit-ql-hk-planned"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("journal-quick-stop-ql-hk-planned"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("journal-undo-banner")).not.toBeInTheDocument();
+
+    // Click desktop Fill -> Open -> transitions planned -> open, activates live quotes, shows Undo banner
+    fireEvent.click(desktopQuickOpen);
+
+    expect(screen.getByTestId("journal-status-select-ql-hk-planned")).toHaveValue(
+      "open",
+    );
+    expect(
+      screen.getByTestId("journal-mobile-status-select-ql-hk-planned"),
+    ).toHaveValue("open");
+    expect(
+      readTradeJournal().find((e) => e.id === "ql-hk-planned")?.status,
+    ).toBe("open");
+
+    const undoBanner = screen.getByTestId("journal-undo-banner");
+    expect(undoBanner).toHaveAttribute("role", "status");
+    expect(undoBanner).toHaveAttribute("aria-live", "polite");
+    expect(undoBanner.className).toContain("print:hidden");
+    expect(undoBanner).toHaveTextContent("Updated 0700.HK: Planned → Open");
+
+    // Live quote hydration kicks in immediately upon moving to open
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledWith("hk");
+    });
+    expect(
+      await screen.findByTestId("journal-live-pnl-0700.HK"),
+    ).toHaveTextContent("Live +HK$1,000.00 (+2.0%) · +1.0R");
+
+    // Open row now shows Hit +2.1R & Stopped -1R (desktop & mobile) and removes Fill -> Open
+    expect(
+      screen.queryByTestId("journal-quick-open-ql-hk-planned"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("journal-quick-hit-ql-hk-planned"),
+    ).toHaveTextContent("Hit +2.1R");
+    expect(
+      screen.getByTestId("journal-mobile-quick-hit-ql-hk-planned"),
+    ).toHaveTextContent("Hit +2.1R");
+    expect(
+      screen.getByTestId("journal-quick-stop-ql-hk-planned"),
+    ).toHaveTextContent("Stopped -1R");
+    expect(
+      screen.getByTestId("journal-mobile-quick-stop-ql-hk-planned"),
+    ).toHaveTextContent("Stopped -1R");
+
+    // Clicking Undo restores exact prior status ("planned") and dismisses banner
+    fireEvent.click(screen.getByTestId("journal-undo-btn"));
+    expect(screen.getByTestId("journal-status-select-ql-hk-planned")).toHaveValue(
+      "planned",
+    );
+    expect(
+      readTradeJournal().find((e) => e.id === "ql-hk-planned")?.status,
+    ).toBe("planned");
+    expect(screen.queryByTestId("journal-undo-banner")).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("journal-quick-open-ql-hk-planned"),
+    ).toHaveTextContent("Fill → Open");
+
+    // Clicking mobile Fill -> Open also works cleanly
+    fireEvent.click(screen.getByTestId("journal-mobile-quick-open-ql-hk-planned"));
+    expect(screen.getByTestId("journal-status-select-ql-hk-planned")).toHaveValue(
+      "open",
+    );
+    expect(screen.getByTestId("journal-undo-banner")).toHaveTextContent(
+      "Updated 0700.HK: Planned → Open",
+    );
+    await waitFor(() => {
+      expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("transitions open rows via 1-click Hit +XR / Hit Target and Stopped -1R updating Win Rate & Realized Expectancy live, supports Undo/auto-dismiss, and hides chips on closed rows", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      addTradeJournalEntry({
+        id: "ql-open-rr",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 200,
+        stopPrice: 190,
+        targetPrice: 225,
+        plannedRr: 2.5,
+        shares: 25,
+        lots: null,
+        lotSize: null,
+        notional: 5000,
+        riskAmount: 250,
+        riskPct: 1,
+        note: "Open breakout with planned R:R",
+        status: "open",
+      });
+
+      addTradeJournalEntry({
+        id: "ql-open-no-rr",
+        ticker: "AAPL",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 180,
+        stopPrice: 170,
+        targetPrice: null,
+        plannedRr: null,
+        shares: 20,
+        lots: null,
+        lotSize: null,
+        notional: 3600,
+        riskAmount: 200,
+        riskPct: 0.8,
+        note: "Open trade without target price",
+        status: "open",
+      });
+
+      addTradeJournalEntry({
+        id: "ql-closed-hit",
+        ticker: "MSFT",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 400,
+        stopPrice: 390,
+        targetPrice: 420,
+        plannedRr: 2.0,
+        shares: 10,
+        lots: null,
+        lotSize: null,
+        notional: 4000,
+        riskAmount: 100,
+        riskPct: 0.5,
+        note: "Already closed target hit",
+        status: "hit_target",
+      });
+
+      addTradeJournalEntry({
+        id: "ql-closed-stop",
+        ticker: "META",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "NEUTRAL",
+        entryPrice: 500,
+        stopPrice: 490,
+        targetPrice: 520,
+        plannedRr: 2.0,
+        shares: 10,
+        lots: null,
+        lotSize: null,
+        notional: 5000,
+        riskAmount: 100,
+        riskPct: 0.5,
+        note: "Already closed stop",
+        status: "stopped",
+      });
+
+      addTradeJournalEntry({
+        id: "ql-closed-skip",
+        ticker: "9988.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "NEUTRAL",
+        entryPrice: 100,
+        stopPrice: 95,
+        targetPrice: 110,
+        plannedRr: 2.0,
+        shares: 100,
+        lots: 1,
+        lotSize: 100,
+        notional: 10000,
+        riskAmount: 500,
+        riskPct: 0.5,
+        note: "Skipped setup",
+        status: "skipped",
+      });
+
+      vi.useFakeTimers();
+      const { unmount } = render(<TradeJournalPanel />);
+
+      // Closed/skipped rows render zero quick-lifecycle buttons (desktop & mobile)
+      for (const closedId of [
+        "ql-closed-hit",
+        "ql-closed-stop",
+        "ql-closed-skip",
+      ]) {
+        expect(
+          screen.queryByTestId(`journal-quick-open-${closedId}`),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.queryByTestId(`journal-quick-hit-${closedId}`),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.queryByTestId(`journal-quick-stop-${closedId}`),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.queryByTestId(`journal-mobile-quick-open-${closedId}`),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.queryByTestId(`journal-mobile-quick-hit-${closedId}`),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.queryByTestId(`journal-mobile-quick-stop-${closedId}`),
+        ).not.toBeInTheDocument();
+      }
+
+      // Open rows render Hit +2.5R (with plannedRr) / Hit Target (without plannedRr) and Stopped -1R
+      const nvdaHitBtn = screen.getByTestId("journal-quick-hit-ql-open-rr");
+      const nvdaStopBtn = screen.getByTestId("journal-quick-stop-ql-open-rr");
+      const aaplHitBtn = screen.getByTestId("journal-quick-hit-ql-open-no-rr");
+      const aaplMobileStopBtn = screen.getByTestId(
+        "journal-mobile-quick-stop-ql-open-no-rr",
+      );
+
+      expect(nvdaHitBtn).toHaveTextContent("Hit +2.5R");
+      expect(nvdaHitBtn).toHaveStyle({ color: "var(--al-green-fg)" });
+      expect(nvdaHitBtn.className).toContain("print:hidden");
+      expect(nvdaStopBtn).toHaveTextContent("Stopped -1R");
+      expect(nvdaStopBtn).toHaveStyle({ color: "var(--al-red-fg)" });
+      expect(nvdaStopBtn.className).toContain("print:hidden");
+      expect(aaplHitBtn).toHaveTextContent("Hit Target");
+      expect(aaplMobileStopBtn).toHaveTextContent("Stopped -1R");
+
+      // Initial closed KPIs: 1 hit (+2.0R) + 1 stop (-1.0R) -> 50% win rate, Exp +0.5R · +1.0R net
+      expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent(
+        "50%",
+      );
+      expect(screen.getByTestId("journal-kpi-expectancy")).toHaveTextContent(
+        "Exp +0.5R · +1.0R net",
+      );
+
+      // 1. Click Hit +2.5R on NVDA -> Win Rate jumps to 66.7% (2/3), Expectancy jumps to +1.17R · +3.5R net
+      fireEvent.click(nvdaHitBtn);
+
+      expect(screen.getByTestId("journal-status-select-ql-open-rr")).toHaveValue(
+        "hit_target",
+      );
+      expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent(
+        "66.7%",
+      );
+      expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent(
+        "2/3 hit target",
+      );
+      expect(screen.getByTestId("journal-kpi-expectancy")).toHaveTextContent(
+        "Exp +1.17R · +3.5R net",
+      );
+      expect(screen.getByTestId("journal-undo-banner")).toHaveTextContent(
+        "Updated NVDA: Open → Hit Target",
+      );
+      // Now that NVDA is closed, its quick-lifecycle chips disappear cleanly
+      expect(
+        screen.queryByTestId("journal-quick-hit-ql-open-rr"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-quick-stop-ql-open-rr"),
+      ).not.toBeInTheDocument();
+
+      // 2. Click Undo -> reverts NVDA back to open, KPIs revert to 50% / Exp +0.5R · +1.0R net, banner hides
+      fireEvent.click(screen.getByTestId("journal-undo-btn"));
+      expect(screen.getByTestId("journal-status-select-ql-open-rr")).toHaveValue(
+        "open",
+      );
+      expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent(
+        "50%",
+      );
+      expect(screen.getByTestId("journal-kpi-expectancy")).toHaveTextContent(
+        "Exp +0.5R · +1.0R net",
+      );
+      expect(
+        screen.queryByTestId("journal-undo-banner"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId("journal-quick-hit-ql-open-rr"),
+      ).toHaveTextContent("Hit +2.5R");
+
+      // 3. Click Mobile Stopped -1R on AAPL -> Win Rate becomes 33.3% (1/3), Expectancy becomes 0.0R · 0.0R net
+      fireEvent.click(aaplMobileStopBtn);
+      expect(
+        screen.getByTestId("journal-status-select-ql-open-no-rr"),
+      ).toHaveValue("stopped");
+      expect(screen.getByTestId("journal-kpi-win-rate")).toHaveTextContent(
+        "33.3%",
+      );
+      expect(screen.getByTestId("journal-kpi-expectancy")).toHaveTextContent(
+        "Exp 0.0R · 0.0R net",
+      );
+      expect(screen.getByTestId("journal-undo-banner")).toHaveTextContent(
+        "Updated AAPL: Open → Stopped",
+      );
+
+      // Banner stays visible for ~5s then auto-dismisses cleanly
+      act(() => {
+        vi.advanceTimersByTime(4900);
+      });
+      expect(screen.getByTestId("journal-undo-banner")).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(
+        screen.queryByTestId("journal-undo-banner"),
+      ).not.toBeInTheDocument();
+
+      // 4. Trigger quick transition then dismiss manually with × button, then trigger & unmount mid-timer cleanly
+      fireEvent.click(screen.getByTestId("journal-quick-hit-ql-open-rr"));
+      expect(screen.getByTestId("journal-undo-banner")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("journal-undo-dismiss-btn"));
+      expect(
+        screen.queryByTestId("journal-undo-banner"),
+      ).not.toBeInTheDocument();
+
+      // Revert NVDA via select so we can test unmount mid-timer cleanly
+      fireEvent.change(screen.getByTestId("journal-status-select-ql-open-rr"), {
+        target: { value: "open" },
+      });
+      fireEvent.click(screen.getByTestId("journal-quick-stop-ql-open-rr"));
+      expect(screen.getByTestId("journal-undo-banner")).toBeInTheDocument();
+
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(5500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 // ── 4. /profile ProfilePage integration ──────────────────────────────────────

@@ -3,7 +3,11 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientContext,
+  useQuery,
+} from "@tanstack/react-query";
 import {
   Bell,
   BellRing,
@@ -16,6 +20,7 @@ import {
   MessageSquareText,
   Scale,
   ShieldCheck,
+  Star,
   X,
   Zap,
 } from "lucide-react";
@@ -45,7 +50,7 @@ import {
   type TradeJournalDirection,
 } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
-import type { Signal, SignalCard } from "@/types/api";
+import type { Signal, SignalCard, WatchlistItem } from "@/types/api";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import { buttonVariants } from "@/components/ui/button";
@@ -1281,6 +1286,19 @@ function shortDeskLabel(
   return `Desk ${fallbackIndex + 1}`;
 }
 
+function getWatchlistApiMethod<
+  K extends "fetchWatchlist" | "addToWatchlist" | "removeFromWatchlist",
+>(key: K): (typeof api)[K] | null {
+  try {
+    if (key in api && typeof api[key] === "function") {
+      return api[key];
+    }
+  } catch {
+    // Graceful degradation when a test mocks @/lib/api without watchlist methods
+  }
+  return null;
+}
+
 export function InstantThesisPulseModal({
   ticker,
   companyName,
@@ -1299,7 +1317,29 @@ export function InstantThesisPulseModal({
   const copyTimerRef = React.useRef<number | null>(null);
   const [loggedTicker, setLoggedTicker] = React.useState<string | null>(null);
   const logTimerRef = React.useRef<number | null>(null);
+  const [optimisticWatchlist, setOptimisticWatchlist] = React.useState<
+    Record<string, boolean>
+  >({});
+  const [prevOpen, setPrevOpen] = React.useState(open);
+  if (prevOpen !== open) {
+    setPrevOpen(open);
+    if (!open && Object.keys(optimisticWatchlist).length > 0) {
+      setOptimisticWatchlist({});
+    }
+  }
+  const watchlistReqSeqRef = React.useRef<Record<string, number>>({});
+  const isMountedRef = React.useRef(true);
   const bodyScrollRef = React.useRef<HTMLDivElement | null>(null);
+
+  const ambientQueryClient = React.useContext(QueryClientContext);
+  const [fallbackQueryClient] = React.useState<QueryClient | undefined>(() =>
+    ambientQueryClient
+      ? undefined
+      : new QueryClient({
+          defaultOptions: { queries: { retry: false } },
+        }),
+  );
+  const resolvedQueryClient = ambientQueryClient ?? fallbackQueryClient;
 
   const normalizedQueue = React.useMemo(() => {
     const out: string[] = [];
@@ -1354,7 +1394,9 @@ export function InstantThesisPulseModal({
     : null;
 
   React.useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (copyTimerRef.current != null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -1375,6 +1417,7 @@ export function InstantThesisPulseModal({
     }
     setCopiedTicker(null);
     setLoggedTicker(null);
+    setOptimisticWatchlist({});
     onClose();
   }, [onClose]);
 
@@ -1686,22 +1729,66 @@ export function InstantThesisPulseModal({
   // Hydrate full price/technical snapshots from the newest run's card (or lead
   // card within the same run) when list cards omitted raw_pipeline_state; shares
   // queryKey with CommuteBriefPanel & TickerBoard for instant 0ms cache hits.
-  const leadDetailQuery = useQuery({
-    queryKey: ["signal-detail-levels", hydrationCardId],
-    queryFn: async () => {
-      if (typeof api.fetchSignalCard !== "function" || hydrationCardId == null) {
-        return null;
-      }
-      try {
-        return (await api.fetchSignalCard(hydrationCardId)) ?? null;
-      } catch {
-        return null;
-      }
+  const leadDetailQuery = useQuery(
+    {
+      queryKey: ["signal-detail-levels", hydrationCardId],
+      queryFn: async () => {
+        if (typeof api.fetchSignalCard !== "function" || hydrationCardId == null) {
+          return null;
+        }
+        try {
+          return (await api.fetchSignalCard(hydrationCardId)) ?? null;
+        } catch {
+          return null;
+        }
+      },
+      enabled: needsHydration,
+      retry: false,
+      staleTime: 60_000,
     },
-    enabled: needsHydration,
-    retry: false,
-    staleTime: 60_000,
-  });
+    resolvedQueryClient,
+  );
+
+  // Sync saved watchlist state using shared ["watchlist"] queryKey; degrades
+  // gracefully when a test mocks @/lib/api without fetchWatchlist.
+  const hasWatchlistFetch = getWatchlistApiMethod("fetchWatchlist") != null;
+  const watchlistQuery = useQuery<WatchlistItem[]>(
+    {
+      queryKey: ["watchlist"],
+      queryFn: async () => {
+        const fetcher = getWatchlistApiMethod("fetchWatchlist");
+        if (!fetcher) return [];
+        try {
+          const items = await fetcher();
+          return Array.isArray(items) ? items : [];
+        } catch {
+          return [];
+        }
+      },
+      enabled: open && hasWatchlistFetch,
+      retry: false,
+      staleTime: 30_000,
+    },
+    resolvedQueryClient,
+  );
+
+  const serverStarred = React.useMemo(() => {
+    if (!normalizedTicker) return false;
+    const items = watchlistQuery.data;
+    if (!Array.isArray(items)) return false;
+    return items.some(
+      (item) =>
+        typeof item?.ticker === "string" &&
+        item.ticker.trim().toUpperCase() === normalizedTicker,
+    );
+  }, [watchlistQuery.data, normalizedTicker]);
+
+  const hasOptimisticStar =
+    normalizedTicker.length > 0 &&
+    Object.prototype.hasOwnProperty.call(optimisticWatchlist, normalizedTicker);
+  const isWatchlisted = hasOptimisticStar
+    ? Boolean(optimisticWatchlist[normalizedTicker])
+    : serverStarred;
 
   const awaitingNewerSnapshot = needsHydration && leadDetailQuery.isLoading;
 
@@ -1957,6 +2044,153 @@ export function InstantThesisPulseModal({
   const compareHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}&compare=${encodeURIComponent(comparePeer)}`;
   const dossierHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}#research-dossier-panel`;
 
+  async function handleToggleWatchlist() {
+    if (!normalizedTicker) return;
+    const targetTicker = normalizedTicker;
+    const wasStarred = isWatchlisted;
+    const nextStarred = !wasStarred;
+    const serverStarredAtCall = serverStarred;
+
+    const addFn = getWatchlistApiMethod("addToWatchlist");
+    const removeFn = getWatchlistApiMethod("removeFromWatchlist");
+    if (wasStarred ? !removeFn : !addFn) return;
+
+    const nextSeq = (watchlistReqSeqRef.current[targetTicker] ?? 0) + 1;
+    watchlistReqSeqRef.current[targetTicker] = nextSeq;
+
+    // Optimistic UI update so star fills/clears instantaneously
+    setOptimisticWatchlist((prev) => ({
+      ...prev,
+      [targetTicker]: nextStarred,
+    }));
+
+    const applyCacheDelta = (
+      items: WatchlistItem[] | undefined,
+    ): WatchlistItem[] | undefined => {
+      if (!Array.isArray(items)) return items;
+      if (nextStarred) {
+        if (
+          items.some(
+            (item) =>
+              typeof item?.ticker === "string" &&
+              item.ticker.trim().toUpperCase() === targetTicker,
+          )
+        ) {
+          return items;
+        }
+        return [
+          ...items,
+          {
+            id: -Date.now(),
+            ticker: targetTicker,
+            notes: null,
+            sector_id: null,
+            added_at: new Date().toISOString(),
+          },
+        ];
+      }
+      return items.filter(
+        (item) =>
+          !(
+            typeof item?.ticker === "string" &&
+            item.ticker.trim().toUpperCase() === targetTicker
+          ),
+      );
+    };
+
+    const prevWatchlistCache =
+      resolvedQueryClient?.getQueryData<WatchlistItem[]>(["watchlist"]);
+    const prevLandingWatchlistCache =
+      resolvedQueryClient?.getQueryData<WatchlistItem[]>([
+        "landing",
+        "watchlist",
+      ]);
+
+    if (resolvedQueryClient) {
+      if (Array.isArray(prevWatchlistCache)) {
+        resolvedQueryClient.setQueryData<WatchlistItem[]>(
+          ["watchlist"],
+          applyCacheDelta(prevWatchlistCache),
+        );
+      }
+      if (Array.isArray(prevLandingWatchlistCache)) {
+        resolvedQueryClient.setQueryData<WatchlistItem[]>(
+          ["landing", "watchlist"],
+          applyCacheDelta(prevLandingWatchlistCache),
+        );
+      }
+    }
+
+    try {
+      if (wasStarred) {
+        await removeFn!(targetTicker);
+      } else {
+        await addFn!({ ticker: targetTicker });
+      }
+      if (!isMountedRef.current) return;
+      if (watchlistReqSeqRef.current[targetTicker] !== nextSeq) return;
+
+      if (resolvedQueryClient) {
+        await Promise.allSettled([
+          resolvedQueryClient.invalidateQueries({ queryKey: ["watchlist"] }),
+          resolvedQueryClient.invalidateQueries({
+            queryKey: ["landing", "watchlist"],
+          }),
+        ]);
+        if (!isMountedRef.current) return;
+        if (watchlistReqSeqRef.current[targetTicker] !== nextSeq) return;
+
+        const refreshed = resolvedQueryClient.getQueryData<WatchlistItem[]>([
+          "watchlist",
+        ]);
+        if (Array.isArray(refreshed)) {
+          const refreshedHasTicker = refreshed.some(
+            (item) =>
+              typeof item?.ticker === "string" &&
+              item.ticker.trim().toUpperCase() === targetTicker,
+          );
+          if (refreshedHasTicker === nextStarred) {
+            setOptimisticWatchlist((prev) => {
+              if (!Object.prototype.hasOwnProperty.call(prev, targetTicker)) {
+                return prev;
+              }
+              const next = { ...prev };
+              delete next[targetTicker];
+              return next;
+            });
+          }
+        }
+      }
+    } catch {
+      if (!isMountedRef.current) return;
+      if (watchlistReqSeqRef.current[targetTicker] !== nextSeq) return;
+
+      if (resolvedQueryClient) {
+        if (prevWatchlistCache !== undefined) {
+          resolvedQueryClient.setQueryData<WatchlistItem[]>(
+            ["watchlist"],
+            prevWatchlistCache,
+          );
+        }
+        if (prevLandingWatchlistCache !== undefined) {
+          resolvedQueryClient.setQueryData<WatchlistItem[]>(
+            ["landing", "watchlist"],
+            prevLandingWatchlistCache,
+          );
+        }
+      }
+      setOptimisticWatchlist((prev) => {
+        const next = { ...prev };
+        if (serverStarredAtCall === wasStarred) {
+          delete next[targetTicker];
+        } else {
+          next[targetTicker] = wasStarred;
+        }
+        return next;
+      });
+    }
+  }
+
   async function handleCopyBrief() {
     if (!brief || !normalizedTicker) return;
     const text = formatInstantBriefClipboardText({
@@ -2111,8 +2345,8 @@ export function InstantThesisPulseModal({
 
         {/* Header */}
         <div className="shrink-0 border-b border-[var(--al-outline)] px-4 pb-3.5 pt-4 sm:px-5">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
+          <div className="flex items-start justify-between gap-2 sm:gap-3">
+            <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <Zap
                   className="size-3.5 shrink-0"
@@ -2140,6 +2374,51 @@ export function InstantThesisPulseModal({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleToggleWatchlist()}
+                data-testid="pulse-watchlist-btn"
+                data-starred={isWatchlisted ? "true" : "false"}
+                aria-pressed={isWatchlisted}
+                aria-label={
+                  isWatchlisted
+                    ? `Remove ${normalizedTicker} from Watchlist`
+                    : `Add ${normalizedTicker} to Watchlist`
+                }
+                title={
+                  isWatchlisted
+                    ? `Remove ${normalizedTicker} from Watchlist`
+                    : `Add ${normalizedTicker} to Watchlist`
+                }
+                className={cn(
+                  "al-chip-btn h-8 min-w-0 shrink-0 justify-center whitespace-nowrap rounded-xl px-2 text-xs font-semibold sm:px-2.5",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  isWatchlisted &&
+                    "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]",
+                )}
+                style={
+                  isWatchlisted
+                    ? {
+                        borderColor: "var(--al-gold)",
+                        backgroundColor: "var(--al-gold-container)",
+                        color: "var(--al-gold)",
+                      }
+                    : undefined
+                }
+              >
+                <Star
+                  className={cn(
+                    "size-3.5 shrink-0",
+                    isWatchlisted && "fill-current",
+                  )}
+                  fill={isWatchlisted ? "currentColor" : "none"}
+                  aria-hidden="true"
+                />
+                <span className="hidden sm:inline">
+                  {isWatchlisted ? "Saved" : "Watch"}
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => void handleCopyBrief()}

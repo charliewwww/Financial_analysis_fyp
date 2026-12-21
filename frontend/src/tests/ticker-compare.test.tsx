@@ -2384,3 +2384,377 @@ describe("TickerComparePanel Live Event-Risk Countdowns & Board-Lot Affordabilit
     }
   });
 });
+
+// ── 8. 1-Click Arm Alerts Quick-Execution Chips (Cycle 61C) ──────────────────
+
+describe("TickerComparePanel 1-Click Arm Alerts", () => {
+  const fetchSignalsMock = vi.fn();
+  const fetchSignalCardMock = vi.fn();
+  const fetchMarketCatalystsMock = vi.fn();
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchSignalsMock.mockReset();
+    fetchSignalCardMock.mockReset();
+    fetchMarketCatalystsMock.mockReset();
+    vi.doMock("@/lib/api", () => ({
+      fetchSignals: fetchSignalsMock,
+      fetchSignalCard: fetchSignalCardMock,
+      fetchMarketCatalysts: fetchMarketCatalystsMock,
+    }));
+  });
+
+  afterEach(() => {
+    vi.doUnmock("@/lib/api");
+    vi.resetModules();
+  });
+
+  const NVDA_ALERT_CARDS: SignalCard[] = [
+    makeCard({
+      id: 9501,
+      ticker: "NVDA",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      confidence: 0.9,
+      price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+      technical_snapshot: [
+        {
+          ticker: "NVDA",
+          sma_20: 192.5,
+          support_level: 190.0,
+          resistance_level: 212.4,
+        },
+      ],
+    }),
+    makeCard({
+      id: 9502,
+      ticker: "NVDA",
+      agent_id: 2,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.86,
+    }),
+  ];
+
+  const TENCENT_ALERT_CARDS: SignalCard[] = [
+    makeCard({
+      id: 9601,
+      ticker: "0700.HK",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.82,
+      price_snapshot: [{ ticker: "0700.HK", price: 485.6, currency: "HKD" }],
+      technical_snapshot: [
+        {
+          ticker: "0700.HK",
+          support_level: 465.0,
+          resistance_level: 515.0,
+        },
+      ],
+    }),
+    makeCard({
+      id: 9602,
+      ticker: "0700.HK",
+      agent_id: 2,
+      signal: "NEUTRAL",
+      conviction: 3,
+      confidence: 0.76,
+    }),
+  ];
+
+  it("arms and disarms Entry/Stop/Target alerts independently on both Primary (NVDA USD $) and Peer (0700.HK HKD HK$) legs", async () => {
+    const levelAlertsStore = await import("@/lib/level-alerts-store");
+    levelAlertsStore.clearAllLevelAlerts();
+
+    fetchSignalsMock.mockImplementation(async (params?: { ticker?: string }) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: TENCENT_ALERT_CARDS,
+          total: TENCENT_ALERT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+
+      renderWithProviders(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_ALERT_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const primaryBtn = await screen.findByTestId("compare-arm-alerts-primary");
+      const peerBtn = await screen.findByTestId("compare-arm-alerts-peer");
+
+      // Both legs start cleanly unarmed with calm editorial chip classes & mobile/print safety
+      expect(primaryBtn).toHaveAttribute("aria-pressed", "false");
+      expect(primaryBtn).toHaveAttribute("data-armed", "false");
+      expect(primaryBtn).toHaveTextContent("Arm Alerts");
+      expect(primaryBtn.className).toContain("al-chip-btn");
+      expect(primaryBtn.className).toContain("min-w-0");
+      expect(primaryBtn.className).toContain("max-w-full");
+      expect(primaryBtn.className).toContain("shrink-0");
+      expect(primaryBtn.className).toContain("whitespace-nowrap");
+      expect(primaryBtn.className).toContain("print:hidden");
+
+      expect(peerBtn).toHaveAttribute("aria-pressed", "false");
+      expect(peerBtn).toHaveAttribute("data-armed", "false");
+      expect(peerBtn).toHaveTextContent("Arm Alerts");
+
+      // 1-click arm on Primary (NVDA -> USD "$", 20d SMA entry $192.50, stop $190.00, target $212.40)
+      fireEvent.click(primaryBtn);
+
+      expect(primaryBtn).toHaveAttribute("aria-pressed", "true");
+      expect(primaryBtn).toHaveAttribute("data-armed", "true");
+      expect(primaryBtn).toHaveTextContent("✓ Armed (3)");
+      expect(primaryBtn.style.borderColor).toBe("var(--al-gold)");
+      expect(primaryBtn.style.backgroundColor).toBe("var(--al-gold-container)");
+      expect(primaryBtn.style.color).toBe("var(--al-gold)");
+      expect(peerBtn).toHaveAttribute("aria-pressed", "false");
+
+      const afterPrimary = JSON.parse(
+        window.localStorage.getItem(levelAlertsStore.LEVEL_ALERTS_STORAGE_KEY) ??
+          "[]",
+      ) as Array<{
+        id: string;
+        ticker: string;
+        kind: string;
+        price: number;
+        direction: string;
+        currencyPrefix: string;
+      }>;
+      expect(afterPrimary).toHaveLength(3);
+      expect(afterPrimary.map((r) => [r.id, r.price, r.direction, r.currencyPrefix])).toEqual([
+        ["NVDA:entry", 192.5, "below", "$"],
+        ["NVDA:stop", 190, "below", "$"],
+        ["NVDA:target", 212.4, "above", "$"],
+      ]);
+
+      // 1-click arm on Peer (0700.HK -> HKD "HK$", pullback -1% entry HK$480.74, stop HK$465.00, target HK$515.00)
+      fireEvent.click(peerBtn);
+
+      expect(peerBtn).toHaveAttribute("aria-pressed", "true");
+      expect(peerBtn).toHaveAttribute("data-armed", "true");
+      expect(peerBtn).toHaveTextContent("✓ Armed (3)");
+      expect(peerBtn.style.borderColor).toBe("var(--al-gold)");
+      expect(peerBtn.style.backgroundColor).toBe("var(--al-gold-container)");
+      expect(peerBtn.style.color).toBe("var(--al-gold)");
+
+      const afterBoth = JSON.parse(
+        window.localStorage.getItem(levelAlertsStore.LEVEL_ALERTS_STORAGE_KEY) ??
+          "[]",
+      ) as Array<{
+        id: string;
+        ticker: string;
+        price: number;
+        direction: string;
+        currencyPrefix: string;
+      }>;
+      expect(afterBoth).toHaveLength(6);
+      const hkRules = afterBoth.filter((r) => r.ticker === "0700.HK");
+      expect(hkRules.map((r) => [r.id, r.price, r.direction, r.currencyPrefix])).toEqual([
+        ["0700.HK:entry", 480.74, "below", "HK$"],
+        ["0700.HK:stop", 465, "below", "HK$"],
+        ["0700.HK:target", 515, "above", "HK$"],
+      ]);
+
+      // Second click on Primary disarms ONLY NVDA, leaving 0700.HK armed
+      fireEvent.click(primaryBtn);
+
+      expect(primaryBtn).toHaveAttribute("aria-pressed", "false");
+      expect(primaryBtn).toHaveAttribute("data-armed", "false");
+      expect(primaryBtn).toHaveTextContent("Arm Alerts");
+      expect(peerBtn).toHaveAttribute("aria-pressed", "true");
+      expect(peerBtn).toHaveTextContent("✓ Armed (3)");
+
+      const afterPrimaryDisarm = JSON.parse(
+        window.localStorage.getItem(levelAlertsStore.LEVEL_ALERTS_STORAGE_KEY) ??
+          "[]",
+      ) as Array<{ ticker: string }>;
+      expect(afterPrimaryDisarm).toHaveLength(3);
+      expect(afterPrimaryDisarm.every((r) => r.ticker === "0700.HK")).toBe(true);
+
+      // Second click on Peer disarms 0700.HK cleanly back to Arm Alerts
+      fireEvent.click(peerBtn);
+
+      expect(peerBtn).toHaveAttribute("aria-pressed", "false");
+      expect(peerBtn).toHaveAttribute("data-armed", "false");
+      expect(peerBtn).toHaveTextContent("Arm Alerts");
+      expect(
+        window.localStorage.getItem(levelAlertsStore.LEVEL_ALERTS_STORAGE_KEY),
+      ).toBeNull();
+    } finally {
+      cleanup();
+      levelAlertsStore.clearAllLevelAlerts();
+    }
+  });
+
+  it("omits Arm Alerts cleanly for legs with zero extractable price levels and respects newest-snapshot coherence & pre-armed toggle", async () => {
+    const levelAlertsStore = await import("@/lib/level-alerts-store");
+    levelAlertsStore.clearAllLevelAlerts();
+
+    // Primary has an older rich snapshot ($196.40/$190/$212.40) and a newer snapshot ($141.22/$135/$156);
+    // newest-snapshot rule must anchor alerts strictly on the fresh $141.22 run.
+    const CROSS_RUN_PRIMARY: SignalCard[] = [
+      makeCard({
+        id: 9701,
+        ticker: "NVDA",
+        agent_id: 1,
+        signal: "BULLISH",
+        conviction: 5,
+        confidence: 0.92,
+        created_at: "2026-06-10T10:00:00Z",
+        price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "NVDA",
+            sma_20: 192.5,
+            support_level: 190.0,
+            resistance_level: 212.4,
+          },
+        ],
+      }),
+      makeCard({
+        id: 9702,
+        ticker: "NVDA",
+        agent_id: 2,
+        signal: "BULLISH",
+        conviction: 4,
+        confidence: 0.86,
+        created_at: "2026-06-15T10:00:00Z",
+        price_snapshot: [{ ticker: "NVDA", price: 141.22, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "NVDA",
+            support_level: 135.0,
+            resistance_level: 156.0,
+          },
+        ],
+      }),
+    ];
+
+    fetchSignalsMock.mockImplementation(async (params?: { ticker?: string }) => {
+      if (params?.ticker === "MSFT") {
+        return {
+          items: MSFT_CARDS,
+          total: MSFT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const Wrapper = ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>{children}</OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>
+      );
+
+      // 1. Both legs have zero extractable price levels and zero existing alerts -> both buttons omitted
+      const { rerender } = render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="MSFT"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      await waitFor(() => {
+        expect(
+          within(screen.getByTestId("compare-col-peer")).getByText("Microsoft"),
+        ).toBeInTheDocument();
+      });
+      expect(
+        screen.queryByTestId("compare-arm-alerts-primary"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("compare-arm-alerts-peer"),
+      ).not.toBeInTheDocument();
+
+      // 2. Primary gets cross-run snapshots while Peer (MSFT) still has zero levels -> only Primary renders,
+      //    and clicking it arms the newest $141.22 / $135 / $156 run (never stale $196.40 / $190 / $212.40)
+      rerender(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={CROSS_RUN_PRIMARY}
+          agents={CORE_AGENTS}
+          initialPeerTicker="MSFT"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const primaryBtn = await screen.findByTestId("compare-arm-alerts-primary");
+      expect(
+        screen.queryByTestId("compare-arm-alerts-peer"),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(primaryBtn);
+      expect(primaryBtn).toHaveTextContent("✓ Armed (3)");
+
+      const storedFresh = JSON.parse(
+        window.localStorage.getItem(levelAlertsStore.LEVEL_ALERTS_STORAGE_KEY) ??
+          "[]",
+      ) as Array<{ id: string; price: number; armedSpot?: number }>;
+      expect(storedFresh.map((r) => [r.id, r.price, r.armedSpot])).toEqual([
+        ["NVDA:entry", 139.81, 141.22],
+        ["NVDA:stop", 135, 141.22],
+        ["NVDA:target", 156, 141.22],
+      ]);
+
+      // 3. Pre-armed alerts on a leg with zero price levels (MSFT) surface ✓ Armed (3) and disarm cleanly
+      act(() => {
+        levelAlertsStore.armTickerPlanAlerts({
+          ticker: "MSFT",
+          currencyPrefix: "$",
+          entryPrice: 410,
+          stopPrice: 395,
+          targetPrice: 450,
+        });
+      });
+
+      const peerBtn = await screen.findByTestId("compare-arm-alerts-peer");
+      expect(peerBtn).toHaveAttribute("aria-pressed", "true");
+      expect(peerBtn).toHaveAttribute("data-armed", "true");
+      expect(peerBtn).toHaveTextContent("✓ Armed (3)");
+
+      fireEvent.click(peerBtn);
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("compare-arm-alerts-peer"),
+        ).not.toBeInTheDocument();
+      });
+    } finally {
+      cleanup();
+      levelAlertsStore.clearAllLevelAlerts();
+    }
+  });
+});
