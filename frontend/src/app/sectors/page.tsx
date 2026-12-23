@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeftRight,
   BarChart3,
+  Briefcase,
   Copy,
   Printer,
   TrendingDown,
@@ -22,6 +23,11 @@ import {
   type MarketId,
 } from "@/lib/market-context";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+  type PortfolioHolding,
+} from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
@@ -29,6 +35,10 @@ import {
   type MagneticPointerProps,
 } from "@/lib/magnetic-hover";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
+import {
+  getPortfolioHoldingSector,
+  type PortfolioSectorName,
+} from "@/components/PortfolioSectorBalanceStrip";
 import { TickerHoverPeek } from "@/components/TickerHoverPeek";
 import { MetricChip, Pill } from "@/components/primitives";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
@@ -44,6 +54,7 @@ type MomentumHorizon = "1d" | "1w" | "1m";
  * direct 1D fields or inline constituent arrays without modifying `api.ts`.
  */
 type ExtendedSectorRead = SectorRead & {
+  sector?: string | null;
   instrument: SectorRead["instrument"] & {
     change_1d_pct?: number | null;
   };
@@ -51,6 +62,129 @@ type ExtendedSectorRead = SectorRead & {
   constituents?: string[];
   stocks?: Array<string | { ticker?: string | null }>;
 };
+
+const EMPTY_OWNED_TICKERS: readonly string[] = [];
+
+function normalizeTickerKey(raw: string): string {
+  const norm = normalizePortfolioTicker(raw);
+  if (!norm) return "";
+  const hkShort = /^(\d{1,3})\.HK$/.exec(norm);
+  return hkShort ? `${hkShort[1].padStart(4, "0")}.HK` : norm;
+}
+
+function formatSharesLabel(shares: number): string {
+  const formatted = Number.isInteger(shares)
+    ? shares.toLocaleString("en-US")
+    : shares.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  return `${formatted} sh`;
+}
+
+function inferSectorMarket(
+  sector: SectorRead,
+  activeMarket: MarketId,
+): MarketId {
+  const idLower = sector.id.trim().toLowerCase();
+  const nameLower = sector.name.trim().toLowerCase();
+  const instUpper = sector.instrument.ticker.trim().toUpperCase();
+  if (
+    idLower.startsWith("hk_") ||
+    instUpper.endsWith(".HK") ||
+    instUpper === "^HSI" ||
+    instUpper === "^HSCE" ||
+    /hang\s*seng|hkex|china\s*internet/.test(nameLower)
+  ) {
+    return "hk";
+  }
+  if (idLower.startsWith("us_")) {
+    return "us";
+  }
+  const sampleMover =
+    sector.top_movers[0]?.ticker ?? sector.bottom_movers[0]?.ticker;
+  if (sampleMover) {
+    return marketForTicker(sampleMover);
+  }
+  return activeMarket;
+}
+
+function canonicalPortfolioSectorsFor(
+  sector: SectorRead,
+): readonly PortfolioSectorName[] {
+  const ext = sector as ExtendedSectorRead;
+  const text = `${sector.id} ${sector.name} ${ext.sector ?? ""}`.toLowerCase();
+  if (/semiconductor|chip|foundry/.test(text)) {
+    return ["Semiconductors & AI Hardware"];
+  }
+  if (/hang\s*seng\s*tech|hk_tech|china\s*internet|internet/.test(text)) {
+    return [
+      "China Internet & Platform",
+      "Software & Cloud",
+      "Semiconductors & AI Hardware",
+    ];
+  }
+  if (/technolog|software|cloud|\btech\b/.test(text)) {
+    return ["Software & Cloud", "Semiconductors & AI Hardware"];
+  }
+  if (/financial|bank|insur/.test(text)) {
+    return ["Financials & Insurance"];
+  }
+  if (/health|biotech|pharma/.test(text)) {
+    return ["Healthcare & Biotech"];
+  }
+  if (/consumer|auto|\bev\b|retail/.test(text)) {
+    return ["Consumer, Auto & EV"];
+  }
+  if (/energy|telecom/.test(text)) {
+    return ["Energy, Telecom & Utilities"];
+  }
+  return [];
+}
+
+function computeOwnedTickersInSector(
+  sector: SectorRead,
+  holdings: readonly PortfolioHolding[],
+  ownedByTicker: ReadonlyMap<string, PortfolioHolding>,
+  activeMarket: MarketId,
+  catalogTickers?: string[],
+  quoteTickers?: string[],
+): string[] {
+  if (ownedByTicker.size === 0 || holdings.length === 0) return [];
+  const seen = new Set<string>();
+  const matched: string[] = [];
+
+  const candidates = collectSectorCandidateTickers(
+    sector,
+    catalogTickers,
+    quoteTickers,
+  );
+  for (const candidate of candidates) {
+    const normKey = normalizeTickerKey(candidate);
+    if (!normKey || seen.has(normKey)) continue;
+    const holding = ownedByTicker.get(normKey);
+    if (!holding) continue;
+    seen.add(normKey);
+    matched.push(holding.ticker);
+  }
+
+  const canonicalTargets = canonicalPortfolioSectorsFor(sector);
+  if (canonicalTargets.length > 0) {
+    const sectorMarket = inferSectorMarket(sector, activeMarket);
+    for (const holding of holdings) {
+      const normKey = normalizeTickerKey(holding.ticker);
+      if (!normKey || seen.has(normKey)) continue;
+      if (marketForTicker(holding.ticker) !== sectorMarket) continue;
+      const canonicalSector = getPortfolioHoldingSector(holding.ticker);
+      if (
+        canonicalSector !== "Other / Multi-Sector" &&
+        canonicalTargets.includes(canonicalSector)
+      ) {
+        seen.add(normKey);
+        matched.push(holding.ticker);
+      }
+    }
+  }
+
+  return matched;
+}
 
 interface Sector1DStats {
   instrumentChange1d: number | null;
@@ -1158,6 +1292,8 @@ function SectorPulseCard({
   signalMap,
   quoteByTicker,
   reviewedTickers,
+  ownedTickersInSector,
+  ownedByTicker,
   onOpenBrief,
   staggerIndex,
   magneticProps,
@@ -1166,6 +1302,8 @@ function SectorPulseCard({
   signalMap: Map<string, LiveSignalConsensus>;
   quoteByTicker: Map<string, QuoteRow>;
   reviewedTickers: ReadonlySet<string>;
+  ownedTickersInSector: readonly string[];
+  ownedByTicker: ReadonlyMap<string, PortfolioHolding>;
   onOpenBrief: (ticker: string) => void;
   staggerIndex: number;
   magneticProps: MagneticPointerProps<HTMLElement>;
@@ -1229,6 +1367,23 @@ function SectorPulseCard({
               <Pill variant="gray" className="shrink-0">
                 {formatInt(sector.constituent_count)} names
               </Pill>
+              {ownedTickersInSector.length > 0 ? (
+                <span
+                  data-testid={`sector-in-book-badge-${sector.id}`}
+                  title={`Held: ${ownedTickersInSector.join(", ")}`}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold tracking-tight"
+                  style={{
+                    color: "var(--al-gold)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                    background:
+                      "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                  }}
+                >
+                  <Briefcase className="size-3 shrink-0" aria-hidden="true" />
+                  <span>In Book ({formatInt(ownedTickersInSector.length)})</span>
+                </span>
+              ) : null}
             </div>
             <p className="mt-0.5 truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
               {sector.instrument.name} ·{" "}
@@ -1374,19 +1529,40 @@ function SectorPulseCard({
               const coverage = getSignalConsensus(signalMap, m.ticker);
               const polarity = isNegative ? "negative" : isPositive ? "positive" : "flat";
               const normTicker = m.ticker.trim().toUpperCase();
+              const normKey = normalizeTickerKey(m.ticker);
               const reviewed = reviewedTickers.has(normTicker);
+              const ownedHolding = ownedByTicker.get(normKey) ?? null;
+              const isOwnedMover = ownedHolding !== null;
+              const isDuplicateMoverSlot =
+                m.slot === "bot" &&
+                sector.top_movers.some(
+                  (tm) => normalizeTickerKey(tm.ticker) === normKey,
+                );
+              const inBookTitleSuffix = ownedHolding
+                ? ` · In Book (${formatSharesLabel(ownedHolding.shares)})`
+                : "";
 
               const linkEl = (
                 <Link
                   href={`/tickers?ticker=${encodeURIComponent(m.ticker)}`}
                   data-polarity={polarity}
+                  data-in-book={isOwnedMover ? "true" : undefined}
                   title={
                     coverage
-                      ? `Open ${m.ticker} on the Decision Desk (${pct(val)} 1W) · ${m.ticker} · ${coverage.signal} consensus`
-                      : `Open ${m.ticker} on the Decision Desk (${pct(val)} 1W)`
+                      ? `Open ${m.ticker} on the Decision Desk (${pct(val)} 1W) · ${m.ticker} · ${coverage.signal} consensus${inBookTitleSuffix}`
+                      : `Open ${m.ticker} on the Decision Desk (${pct(val)} 1W)${inBookTitleSuffix}`
                   }
                   className="al-chip-btn px-2.5 py-1 font-mono tabular-nums hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-                  style={{ color: toneColor, borderColor, background }}
+                  style={{
+                    color: toneColor,
+                    borderColor: isOwnedMover
+                      ? "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))"
+                      : borderColor,
+                    background,
+                    boxShadow: isOwnedMover
+                      ? "0 0 0 1px color-mix(in srgb, var(--al-gold) 32%, transparent)"
+                      : undefined,
+                  }}
                 >
                   {coverage ? (
                     <LiveDeskDot ticker={m.ticker} consensus={coverage} />
@@ -1402,6 +1578,23 @@ function SectorPulseCard({
                     />
                   ) : null}
                   <span>{pct(val)}</span>
+                  {isOwnedMover ? (
+                    <span
+                      data-testid={
+                        !isDuplicateMoverSlot
+                          ? `sector-mover-in-book-${normTicker}`
+                          : undefined
+                      }
+                      title={`In Book (${formatSharesLabel(ownedHolding.shares)})`}
+                      aria-hidden="true"
+                      className="inline-block size-2 shrink-0 rounded-full"
+                      style={{
+                        background: "var(--al-gold)",
+                        boxShadow:
+                          "0 0 0 2px color-mix(in srgb, var(--al-gold) 26%, transparent)",
+                      }}
+                    />
+                  ) : null}
                 </Link>
               );
 
@@ -1509,7 +1702,19 @@ function SectorPulse() {
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+  const portfolioState = usePortfolioState();
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
+
+  const ownedByTicker = useMemo(() => {
+    const map = new Map<string, PortfolioHolding>();
+    for (const holding of portfolioState.holdings) {
+      const key = normalizeTickerKey(holding.ticker);
+      if (key && !map.has(key)) {
+        map.set(key, holding);
+      }
+    }
+    return map;
+  }, [portfolioState.holdings]);
 
   useEffect(
     () => () => {
@@ -1676,6 +1881,32 @@ function SectorPulse() {
     return out;
   }, [sortedSectors, coveredBySector]);
 
+  const ownedTickersBySector = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (ownedByTicker.size === 0) return map;
+    for (const sector of sortedSectors) {
+      const matched = computeOwnedTickersInSector(
+        sector,
+        portfolioState.holdings,
+        ownedByTicker,
+        market,
+        catalogBySectorId.get(sector.id),
+        stats1dBySector.get(sector.id)?.tickers,
+      );
+      if (matched.length > 0) {
+        map.set(sector.id, matched);
+      }
+    }
+    return map;
+  }, [
+    sortedSectors,
+    portfolioState.holdings,
+    ownedByTicker,
+    market,
+    catalogBySectorId,
+    stats1dBySector,
+  ]);
+
   const handleOpenBrief = (ticker: string) => {
     const sym = ticker.trim().toUpperCase();
     if (sym) setActiveBriefTicker(sym);
@@ -1834,6 +2065,10 @@ function SectorPulse() {
             signalMap={signalMap}
             quoteByTicker={quoteByTicker}
             reviewedTickers={reviewedTickers}
+            ownedTickersInSector={
+              ownedTickersBySector.get(s.id) ?? EMPTY_OWNED_TICKERS
+            }
+            ownedByTicker={ownedByTicker}
             onOpenBrief={handleOpenBrief}
             staggerIndex={idx}
             magneticProps={magneticCardProps}

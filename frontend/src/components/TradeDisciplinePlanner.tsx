@@ -38,6 +38,12 @@ import {
 } from "@/lib/broker-fees";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
+  formatHkexTickSize,
+  getHkexTickSize,
+  isValidHkexTick,
+  roundToHkexTick,
+} from "@/lib/hkex-ticks";
+import {
   armTickerPlanAlerts,
   removeLevelAlert,
   removeTickerAlerts,
@@ -707,6 +713,15 @@ function fmtPrice(value: number, prefix: string): string {
   return `${prefix}${value.toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtHkexOrderPrice(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0.00`;
+  const decimals = Math.round(value * 1000) % 10 !== 0 ? 3 : 2;
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
   })}`;
 }
 
@@ -1470,6 +1485,8 @@ export function buildSingleTradeTicketMarkdown(
     lines.push(`| FX Reference | 1 USD = ${fxRate.toFixed(2)} HKD (USD/HKD) |`);
   }
 
+  let emittedBulletSection = false;
+
   if (
     isPositiveFinite(plan.shares) &&
     isPositiveFinite(plan.entryPrice) &&
@@ -1492,9 +1509,79 @@ export function buildSingleTradeTicketMarkdown(
         input.profitLadder && input.profitLadder.length > 0
           ? input.profitLadder.map((rung) => rung.label).join("/")
           : "1R/2R/3R";
+      const bracketEntryOut =
+        plan.isHk && !isValidHkexTick(plan.entryPrice)
+          ? roundToHkexTick(plan.entryPrice, "nearest")
+          : plan.entryPrice;
+      const bracketStopOut =
+        plan.isHk && !isValidHkexTick(bracketStopPrice)
+          ? roundToHkexTick(
+              bracketStopPrice,
+              side === "SHORT" ? "up" : "down",
+            )
+          : bracketStopPrice;
+      const entryFmt = plan.isHk
+        ? fmtHkexOrderPrice(bracketEntryOut, p)
+        : fmtPrice(bracketEntryOut, p);
+      const stopFmt = plan.isHk
+        ? fmtHkexOrderPrice(bracketStopOut, p)
+        : fmtPrice(bracketStopOut, p);
       lines.push(
         "",
-        `- **Broker Bracket (GTC):** ${orderVerb} ${bracketQty} @ ${fmtPrice(plan.entryPrice, p)} · STOP ${fmtPrice(bracketStopPrice, p)} · Scale-Out ${scaleOutLabels}`,
+        `- **Broker Bracket (GTC):** ${orderVerb} ${bracketQty} @ ${entryFmt} · STOP ${stopFmt} · Scale-Out ${scaleOutLabels}`,
+      );
+      emittedBulletSection = true;
+    }
+  }
+
+  if (plan.isHk && isPositiveFinite(plan.entryPrice)) {
+    const tick = getHkexTickSize(plan.entryPrice);
+    const effectiveStopPrice =
+      side === "SHORT" &&
+      plan.stopPrice < plan.entryPrice &&
+      isPositiveFinite(plan.riskPerShare)
+        ? round2(plan.entryPrice + plan.riskPerShare)
+        : plan.stopPrice;
+    const effectiveTargetPrice =
+      side === "SHORT" && isPositiveFinite(plan.baseTarget)
+        ? round2(
+            Math.max(
+              0.01,
+              plan.entryPrice - (plan.baseTarget - plan.entryPrice),
+            ),
+          )
+        : plan.baseTarget;
+
+    const snappedEntryVal = isValidHkexTick(plan.entryPrice)
+      ? plan.entryPrice
+      : roundToHkexTick(plan.entryPrice, "nearest");
+    const snappedStopVal = isPositiveFinite(effectiveStopPrice)
+      ? isValidHkexTick(effectiveStopPrice)
+        ? effectiveStopPrice
+        : roundToHkexTick(
+            effectiveStopPrice,
+            side === "SHORT" ? "up" : "down",
+          )
+      : null;
+    const snappedTargetVal = isPositiveFinite(effectiveTargetPrice)
+      ? isValidHkexTick(effectiveTargetPrice)
+        ? effectiveTargetPrice
+        : roundToHkexTick(effectiveTargetPrice, "nearest")
+      : null;
+
+    if (snappedStopVal != null) {
+      const snappedEntry = fmtHkexOrderPrice(snappedEntryVal, p);
+      const snappedStop = fmtHkexOrderPrice(snappedStopVal, p);
+      const snappedTarget =
+        snappedTargetVal != null
+          ? fmtHkexOrderPrice(snappedTargetVal, p)
+          : null;
+      if (!emittedBulletSection) {
+        lines.push("");
+        emittedBulletSection = true;
+      }
+      lines.push(
+        `- HKEX Tick Precision: ${formatHkexTickSize(tick)} (Entry ${snappedEntry} · Stop ${snappedStop}${snappedTarget ? ` · Target ${snappedTarget}` : ""})`,
       );
     }
   }
@@ -1503,6 +1590,10 @@ export function buildSingleTradeTicketMarkdown(
     const { brokerLabel, estimate, adjusted } = input.feeSummary;
     const netRrSegment =
       adjusted.netRr != null ? ` | Net R:R: ${adjusted.netRr.toFixed(2)}:1` : "";
+    if (!emittedBulletSection) {
+      lines.push("");
+      emittedBulletSection = true;
+    }
     lines.push(
       `- Est. Fees (${brokerLabel}): ${fmtPrice(estimate.roundTripCost, p)} (${estimate.roundTripPct.toFixed(2)}% round-trip) | True Break-Even: ${fmtPrice(adjusted.trueBreakEvenPrice, p)} | Net Max Loss: -${fmtPrice(adjusted.netMaxLoss, p)}${netRrSegment}`,
     );
@@ -2144,6 +2235,9 @@ export function TradeDisciplinePlanner({
 
   if (!plan || !flightCheck) return null;
 
+  const hkexTickSize =
+    plan.isHk && plan.entryPrice > 0 ? getHkexTickSize(plan.entryPrice) : null;
+
   const fxEquivCaption = formatPlannerFxEquiv(plan, fxRate);
   const ladderAlertDirection: LevelAlertDirection =
     effectiveDirection === "SHORT" ? "below" : "above";
@@ -2470,6 +2564,7 @@ export function TradeDisciplinePlanner({
             Set-and-forget limit order math &amp; anti-FOMO discipline before you step away.
           </p>
           {(plan.boardLotSize != null && plan.lotCost != null) ||
+          hkexTickSize != null ||
           catalystPillText != null ? (
             <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
               {plan.boardLotSize != null && plan.lotCost != null ? (
@@ -2478,6 +2573,15 @@ export function TradeDisciplinePlanner({
                   className="inline-flex max-w-full flex-wrap items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-foreground"
                 >
                   {`HKEX Board Lot · ${plan.boardLotSize.toLocaleString("en-US")} sh/lot · ~${fmtCash(plan.lotCost, plan.currencyPrefix)}/lot`}
+                </span>
+              ) : null}
+              {hkexTickSize != null ? (
+                <span
+                  data-testid="planner-hkex-tick-badge"
+                  title="Official HKEX Rule 501 spread table minimum price step — broker order tickets auto-snap to valid ticks"
+                  className="inline-flex shrink-0 whitespace-nowrap items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-foreground"
+                >
+                  {`HKEX Tick: ${formatHkexTickSize(hkexTickSize)}`}
                 </span>
               ) : null}
               {catalystPillText != null ? (

@@ -10,6 +10,8 @@ import {
 } from "react";
 import {
   ArrowRight,
+  BellRing,
+  CalendarCheck2,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -19,6 +21,7 @@ import {
   Copy,
   Flame,
   Moon,
+  NotebookPen,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -35,7 +38,11 @@ import {
   recordDailyDisciplineProgress,
   useDisciplineHistory,
 } from "@/lib/discipline-streak-store";
-import { useLevelAlerts, type LevelAlertRule } from "@/lib/level-alerts-store";
+import {
+  upsertSingleLevelAlert,
+  useLevelAlerts,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
 import { marketForTicker, type MarketId } from "@/lib/market-context";
 import {
   DEFAULT_USD_HKD_FX,
@@ -43,9 +50,11 @@ import {
   loadSampleHkUsPortfolio,
   normalizePortfolioTicker,
   usePortfolioState,
+  type HoldingPrescriptionRow,
 } from "@/lib/portfolio-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { useTickerNotes } from "@/lib/ticker-notes-store";
 import {
   useTradeJournal,
   type TradeJournalEntry,
@@ -1008,6 +1017,39 @@ export function buildFutuIbkrOrderChecklistText(
   return lines.join("\n");
 }
 
+// ── Stop Protection Helpers (matches PortfolioCopilotPanel Arm All Stops) ───
+
+function round2(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function hasArmedStop(
+  ticker: string,
+  alerts: readonly LevelAlertRule[],
+): boolean {
+  const sym = normalizePortfolioTicker(ticker);
+  return alerts.some(
+    (rule) =>
+      normalizePortfolioTicker(rule.ticker) === sym && rule.kind === "stop",
+  );
+}
+
+function getSuggestedStopPrice(row: HoldingPrescriptionRow): number | null {
+  if (
+    row.stopPrice != null &&
+    Number.isFinite(row.stopPrice) &&
+    row.stopPrice > 0
+  ) {
+    return round2(row.stopPrice);
+  }
+  if (Number.isFinite(row.spotPrice) && row.spotPrice > 0) {
+    return round2(row.spotPrice * 0.94);
+  }
+  return null;
+}
+
 // ── Main Component ───────────────────────────────────────────────────────────
 
 export function DailyActionQueuePanel({
@@ -1051,6 +1093,8 @@ export function DailyActionQueuePanel({
   const journalEntries = useTradeJournal();
   const levelAlerts = useLevelAlerts();
   const riskProfile = usePersonalRiskProfile();
+  const tickerNotes = useTickerNotes();
+  const noteCount = Object.keys(tickerNotes).length;
 
   const brokerLabel =
     riskProfile.preferredBroker === "Generic"
@@ -1077,12 +1121,24 @@ export function DailyActionQueuePanel({
 
   const [collapsed, setCollapsed] = useState(false);
   const [copiedBroker, setCopiedBroker] = useState(false);
+  const [justArmedStopsCount, setJustArmedStopsCount] = useState<number | null>(
+    null,
+  );
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const armStopsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (armStopsTimerRef.current) {
+        clearTimeout(armStopsTimerRef.current);
+        armStopsTimerRef.current = null;
       }
     };
   }, []);
@@ -1198,6 +1254,52 @@ export function DailyActionQueuePanel({
         .map((row) => row.ticker),
     [prescriptions.rows],
   );
+
+  const missingStopRows = useMemo(
+    () =>
+      prescriptions.rows.filter((row) => {
+        if (hasArmedStop(row.ticker, levelAlerts)) return false;
+        const suggested = getSuggestedStopPrice(row);
+        return suggested != null && suggested > 0;
+      }),
+    [prescriptions.rows, levelAlerts],
+  );
+
+  function handleArmMissingStops() {
+    if (missingStopRows.length === 0) return;
+
+    let armedCount = 0;
+    for (const row of missingStopRows) {
+      const stopPrice = getSuggestedStopPrice(row);
+      if (stopPrice == null || stopPrice <= 0) continue;
+      const created = upsertSingleLevelAlert({
+        id: `${row.ticker}:stop`,
+        ticker: row.ticker,
+        kind: "stop",
+        label: "Hard Stop",
+        price: stopPrice,
+        direction: "below",
+        currencyPrefix: row.currencyPrefix,
+        armedSpot: row.spotPrice,
+      });
+      if (created) armedCount += 1;
+    }
+
+    if (armedCount === 0) return;
+    playDeskSound("arm");
+
+    if (!mountedRef.current) return;
+    setJustArmedStopsCount(armedCount);
+    if (armStopsTimerRef.current) {
+      clearTimeout(armStopsTimerRef.current);
+    }
+    armStopsTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setJustArmedStopsCount(null);
+      }
+      armStopsTimerRef.current = null;
+    }, 2000);
+  }
 
   // Handlers
   function ensureDateKey(): string {
@@ -1512,6 +1614,40 @@ export function DailyActionQueuePanel({
                         ? `${attentionCount} of ${prescriptions.rows.length} holdings need stop/trim review${flaggedTickers.length > 0 ? ` (${flaggedTickers.join(", ")})` : ""}.`
                         : `All ${prescriptions.rows.length} holdings clear — stops intact and balanced.`}
                     </p>
+
+                    {missingStopRows.length > 0 ||
+                    justArmedStopsCount !== null ? (
+                      <div className="al-print-hide print:hidden pt-0.5">
+                        <button
+                          type="button"
+                          data-testid="daily-queue-arm-stops-btn"
+                          disabled={justArmedStopsCount !== null}
+                          onClick={handleArmMissingStops}
+                          className={cn(
+                            "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                            justArmedStopsCount !== null
+                              ? "cursor-default border-[var(--al-bullish)]/45 bg-[var(--al-green-bg)] text-[var(--al-green-fg)]"
+                              : "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65",
+                          )}
+                        >
+                          {justArmedStopsCount !== null ? (
+                            <>
+                              <Check className="size-3 shrink-0" aria-hidden />
+                              <span className="truncate">{`✓ Armed (${justArmedStopsCount})`}</span>
+                            </>
+                          ) : (
+                            <>
+                              <BellRing
+                                className="size-3 shrink-0"
+                                style={{ color: "var(--al-gold)" }}
+                                aria-hidden
+                              />
+                              <span className="truncate">{`Arm Missing Stops (${missingStopRows.length})`}</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -1854,6 +1990,49 @@ export function DailyActionQueuePanel({
                 </button>
               </div>
             </article>
+          </div>
+        ) : null}
+
+        {/* Calm Compact Quick Bridges (Payday DCA & Private Notebook) */}
+        {!collapsed && (hasHoldings || noteCount > 0) ? (
+          <div
+            data-testid="daily-queue-quick-bridges"
+            className="al-print-hide print:hidden flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-3"
+          >
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+              Quick Bridges
+            </span>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {hasHoldings ? (
+                <Link
+                  href="/portfolio#portfolio-payday-dca"
+                  data-testid="daily-queue-payday-link"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                >
+                  <CalendarCheck2
+                    className="size-3 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  <span>Payday DCA →</span>
+                </Link>
+              ) : null}
+
+              {noteCount > 0 ? (
+                <Link
+                  href="/profile#private-notebook"
+                  data-testid="daily-queue-notebook-link"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:bg-[var(--al-gold-container)]/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                >
+                  <NotebookPen
+                    className="size-3 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden
+                  />
+                  <span>{`Notebook (${noteCount}) →`}</span>
+                </Link>
+              ) : null}
+            </div>
           </div>
         ) : null}
       </div>

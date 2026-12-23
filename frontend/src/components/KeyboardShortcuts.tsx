@@ -11,12 +11,14 @@ import {
   Compass,
   Home,
   Keyboard,
+  Search,
   Star,
   Users,
   X,
   type LucideIcon,
 } from "lucide-react";
 
+import { playDeskSound } from "@/lib/desk-audio";
 import { cn } from "@/lib/utils";
 
 const CHORD_TIMEOUT_MS = 900;
@@ -149,7 +151,8 @@ interface ShortcutEntry {
     | "/ · /list · /signals"
     | "30s Blitz · HKT"
     | "30s Drawer"
-    | "Decision Desk (/tickers)";
+    | "Decision Desk (/tickers)"
+    | "Notes & Modals";
   accent?: boolean;
 }
 
@@ -160,7 +163,7 @@ const WORKSPACE_BLITZ_SHORTCUTS: readonly ShortcutEntry[] = [
     separator: "/",
     title: "Bilingual Ticker, Pair Compare & Workflow Palette",
     detail:
-      "Search US/HKEX tickers (NVDA, 騰訊, 0700.HK), bilingual workflows, or pairs (NVDA vs 0700.HK · NVDA vs MSFT)",
+      "Search US/HKEX tickers (NVDA, 騰訊, 0700.HK), pairs (NVDA vs 0700.HK · NVDA vs MSFT), YOUR NOTES (筆記), PINNED IDEAS (書籤), and Guided Demo",
     scope: "Global",
     accent: true,
   },
@@ -210,7 +213,7 @@ const WORKSPACE_BLITZ_SHORTCUTS: readonly ShortcutEntry[] = [
     keys: ["Esc"],
     title: "Close Active Drawer, Modal, or Popover",
     detail:
-      "Close any open drawer, modal, or clear keyboard focus, popover, or compare picks",
+      "Close any open drawer, modal, or clear keyboard focus, popover, or compare picks (layered: inline note/alert editors close first before parent drawer or modal)",
     scope: "Global",
   },
 ] as const;
@@ -232,6 +235,18 @@ const DECISION_DESK_SHORTCUTS: readonly ShortcutEntry[] = [
     detail:
       "Smooth-scroll directly to the Sleep-Well Trade Plan & Position Sizer (#trade-discipline-planner)",
     scope: "Decision Desk (/tickers)",
+  },
+] as const;
+
+const PRIVATE_NOTES_SHORTCUTS: readonly ShortcutEntry[] = [
+  {
+    id: "notes-save-private-note",
+    keys: ["⌘+↵", "Ctrl+↵"],
+    separator: "/",
+    title: "Save Private Ticker Note",
+    detail:
+      "Save thesis reminder inside Decision Desk Jump Bar or 30s Blitz note editor",
+    scope: "Notes & Modals",
   },
 ] as const;
 
@@ -449,7 +464,7 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
         aria-modal="true"
         aria-labelledby="keyboard-shortcuts-title"
         data-testid="keyboard-shortcuts-modal"
-        className="relative z-10 flex max-h-[calc(100dvh-1.5rem)] w-full min-w-0 max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e] sm:max-h-[calc(100dvh-2rem)] sm:max-w-2xl"
+        className="relative z-10 flex max-h-[85vh] w-full min-w-0 max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-[var(--al-surface-elevated)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-[var(--al-shadow-premium)] dark:border-slate-700 dark:bg-[#161e2e] sm:max-w-2xl"
         style={{ opacity: 1, isolation: "isolate" }}
       >
         {/* Warm-gold editorial hairline */}
@@ -496,7 +511,10 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
         </div>
 
         {/* Scrollable Body */}
-        <div className="min-h-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto bg-white p-4 sm:p-5 dark:bg-[#161e2e]">
+        <div
+          data-testid="keyboard-shortcuts-body"
+          className="min-h-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto bg-white p-4 sm:p-5 dark:bg-[#161e2e]"
+        >
           {/* Section 1: Workspace & 60s Blitz Commands */}
           <section aria-label="Workspace and 60s Blitz commands" className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -603,6 +621,49 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
                 </div>
               ))}
             </div>
+
+            <div
+              role="list"
+              aria-label="Private ticker notes shortcuts"
+              className="grid grid-cols-1 gap-2.5"
+            >
+              {PRIVATE_NOTES_SHORTCUTS.map((entry) => (
+                <div
+                  key={entry.id}
+                  role="listitem"
+                  className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-700 dark:bg-[#1e293b]"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <span className="min-w-0 break-words font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                      {entry.scope}
+                    </span>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1">
+                      {entry.keys.map((keyLabel, idx) => (
+                        <React.Fragment key={keyLabel}>
+                          {idx > 0 && entry.separator ? (
+                            <span
+                              aria-hidden="true"
+                              className="font-mono text-[10px] text-[var(--al-on-surface-muted)]"
+                            >
+                              {entry.separator}
+                            </span>
+                          ) : null}
+                          <KeyCap accent={entry.accent}>{keyLabel}</KeyCap>
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="break-words text-xs font-semibold leading-snug text-[var(--al-on-surface)]">
+                      {entry.title}
+                    </div>
+                    <p className="mt-0.5 break-words text-[11px] leading-snug text-[var(--al-on-surface-muted)]">
+                      {entry.detail}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
           </section>
 
           {/* Section 3: Quick Navigation Chords (G then key) */}
@@ -672,13 +733,42 @@ export function UnifiedKeyboardShortcutsHost({ onOpen }: { onOpen?: () => void }
 
         {/* Footer */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-[11px] text-[var(--al-on-surface-muted)] sm:px-5 dark:border-slate-700 dark:bg-[#0f172a]">
-          <span>Paused automatically while typing in inputs or forms.</span>
-          <span className="inline-flex items-center gap-1.5 font-mono">
-            <span>Press</span>
-            <KeyCap accent>?</KeyCap>
-            <span>anytime</span>
-            <span className="hidden sm:inline">· 900ms G chord</span>
-          </span>
+          <span className="min-w-0">Paused automatically while typing in inputs or forms.</span>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="shortcuts-launch-cmdk"
+              onClick={() => {
+                playDeskSound("tick");
+                closeKeyboardShortcutsModalForNavigation();
+                if (typeof document !== "undefined") {
+                  document.dispatchEvent(
+                    new KeyboardEvent("keydown", {
+                      key: "k",
+                      metaKey: true,
+                      bubbles: true,
+                      cancelable: true,
+                    }),
+                  );
+                }
+              }}
+              className={cn(
+                "inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 active:scale-[0.985]",
+                "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]",
+                "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold)]/15",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-[#0f172a]",
+              )}
+            >
+              <Search className="size-3 shrink-0" aria-hidden />
+              <span>Open Search (⌘K)</span>
+            </button>
+            <span className="inline-flex shrink-0 items-center gap-1.5 font-mono">
+              <span>Press</span>
+              <KeyCap accent>?</KeyCap>
+              <span>anytime</span>
+              <span className="hidden sm:inline">· 900ms G chord</span>
+            </span>
+          </div>
         </div>
       </div>
     </div>,

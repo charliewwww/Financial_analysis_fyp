@@ -8,6 +8,7 @@ import {
   ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
+  Briefcase,
   Copy,
   Factory,
   Globe,
@@ -39,6 +40,11 @@ import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
 import { HubSubNav } from "@/components/HubSubNav";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+  type PortfolioHolding,
+} from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
@@ -606,6 +612,57 @@ interface RippleSimulationResult {
 
 function pluralize(count: number, singular: string, plural?: string): string {
   return count === 1 ? singular : (plural ?? `${singular}s`);
+}
+
+function normalizeTickerKey(raw: string): string {
+  const norm = normalizePortfolioTicker(raw);
+  if (!norm) return "";
+  const hkShort = /^(\d{1,3})\.HK$/.exec(norm);
+  return hkShort ? `${hkShort[1].padStart(4, "0")}.HK` : norm;
+}
+
+function formatSharesLabel(shares: number): string {
+  const formatted = Number.isInteger(shares)
+    ? shares.toLocaleString("en-US")
+    : shares.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  return `${formatted} sh`;
+}
+
+function getExposureShockSpec(impact: RippleImpact): {
+  label: string;
+  direction: "tailwind" | "at_risk" | "headwind";
+  bg: string;
+  fg: string;
+  border: string;
+} {
+  if (impact.polarity === "positive") {
+    const label = impact.label.toLowerCase().includes("tailwind")
+      ? impact.label
+      : `Tailwind · ${impact.label}`;
+    return {
+      label,
+      direction: "tailwind",
+      bg: "var(--al-green-bg)",
+      fg: "var(--al-green-fg)",
+      border: "color-mix(in srgb, var(--al-bullish) 34%, transparent)",
+    };
+  }
+  if (impact.polarity === "negative") {
+    return {
+      label: `Headwind · ${impact.label}`,
+      direction: "headwind",
+      bg: "var(--al-red-bg)",
+      fg: "var(--al-red-fg)",
+      border: "color-mix(in srgb, var(--al-bearish) 34%, transparent)",
+    };
+  }
+  return {
+    label: `At Risk · ${impact.label}`,
+    direction: "at_risk",
+    bg: "var(--al-amber-bg)",
+    fg: "var(--al-amber-fg)",
+    border: "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
+  };
 }
 
 function buildRippleSimulation(
@@ -2409,7 +2466,19 @@ export default function SupplyChainPage() {
   const [shockScenario, setShockScenario] = useState<ShockScenarioId>("baseline");
   const [quickBriefTicker, setQuickBriefTicker] = useState<string | null>(null);
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+  const portfolioState = usePortfolioState();
   const magneticCardProps = useMagneticPointerProps<HTMLDivElement>();
+
+  const ownedByTicker = useMemo(() => {
+    const map = new Map<string, PortfolioHolding>();
+    for (const holding of portfolioState.holdings) {
+      const key = normalizeTickerKey(holding.ticker);
+      if (key && !map.has(key)) {
+        map.set(key, holding);
+      }
+    }
+    return map;
+  }, [portfolioState.holdings]);
 
   const activeTicker = selectedCompany ?? firstCompany(chain);
   const activeCompany = chain?.companies.find((company) => company.ticker === activeTicker) ?? chain?.companies[0] ?? null;
@@ -2476,6 +2545,42 @@ export default function SupplyChainPage() {
     }
     return buildRippleSimulation(chain, shockScenario, signalMap);
   }, [chain, shockScenario, signalMap]);
+
+  const ownedChainMatches = useMemo(() => {
+    if (!chain || ownedByTicker.size === 0) return [];
+    const seen = new Set<string>();
+    const matches: Array<{
+      ticker: string;
+      company: SupplyChainCompany;
+      holding: PortfolioHolding;
+      stage: string | null;
+      impact: RippleImpact | null;
+      signal: LiveSignalSummary | null;
+    }> = [];
+
+    for (const company of chain.companies) {
+      const normKey = normalizeTickerKey(company.ticker);
+      if (!normKey || seen.has(normKey)) continue;
+      const holding = ownedByTicker.get(normKey);
+      if (!holding) continue;
+      seen.add(normKey);
+      const displayTicker = company.ticker.trim().toUpperCase();
+      const stage =
+        company.layer?.trim() ||
+        Object.keys(company.revenue_segments)[0] ||
+        null;
+      matches.push({
+        ticker: displayTicker,
+        company,
+        holding,
+        stage,
+        impact: simulation.impactsByTicker.get(displayTicker) ?? null,
+        signal: getSignalForTicker(signalMap, company.ticker),
+      });
+    }
+
+    return matches;
+  }, [chain, ownedByTicker, simulation.impactsByTicker, signalMap]);
 
   const printDateStamp = new Date().toISOString().slice(0, 10);
   const printMarketLabel =
@@ -2624,6 +2729,149 @@ export default function SupplyChainPage() {
             onOpenQuickBrief={handleOpenQuickBrief}
           />
 
+          {ownedChainMatches.length > 0 ? (
+            <section
+              data-testid="supply-chain-portfolio-exposure"
+              aria-label="Your portfolio exposure in this supply chain"
+              className="relative min-w-0 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-3"
+            >
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+                style={{
+                  background:
+                    "linear-gradient(90deg, var(--al-gold), var(--al-gold-light), transparent)",
+                }}
+              />
+
+              <div className="flex min-w-0 flex-wrap items-start justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="al-eyebrow inline-flex items-center gap-1.5">
+                    <Briefcase
+                      className="size-3.5 shrink-0"
+                      aria-hidden="true"
+                      style={{ color: "var(--al-gold)" }}
+                    />
+                    <span>Portfolio exposure</span>
+                  </div>
+                  <h2 className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]">
+                    Your Book Exposure ({ownedChainMatches.length} held)
+                  </h2>
+                  <p
+                    className="mt-0.5 text-xs leading-5"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {shockScenario === "baseline"
+                      ? `Owned positions mapped inside ${chain.name} — tap any holding to inspect dependencies.`
+                      : `${activeScenarioMeta.label} read-through across your ${ownedChainMatches.length} held ${pluralize(ownedChainMatches.length, "position")} in ${chain.name}.`}
+                  </p>
+                </div>
+
+                <Link
+                  href="/portfolio"
+                  data-testid="supply-chain-portfolio-link"
+                  className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap hover:-translate-y-0.5 hover:shadow-[var(--al-shadow-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  style={{
+                    color: "var(--al-gold)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
+                    background:
+                      "color-mix(in srgb, var(--al-gold) 9%, var(--al-surface-card))",
+                  }}
+                >
+                  <span>Portfolio →</span>
+                </Link>
+              </div>
+
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                {ownedChainMatches.map((item) => {
+                  const isFocused = activeCompany?.ticker === item.company.ticker;
+                  const shockSpec = item.impact
+                    ? getExposureShockSpec(item.impact)
+                    : null;
+
+                  return (
+                    <div
+                      key={item.ticker}
+                      data-testid={`supply-chain-exposure-item-${item.ticker}`}
+                      className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-xl border bg-[var(--al-surface-elevated)] px-2.5 py-1.5 text-xs transition-colors"
+                      style={{
+                        borderColor: isFocused
+                          ? "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))"
+                          : "var(--al-outline)",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCompany(item.company.ticker)}
+                        title={`Inspect ${item.ticker} (${item.company.name}) in ${chain.name}`}
+                        className="inline-flex min-w-0 max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                      >
+                        {item.signal ? (
+                          <LiveSignalDot
+                            ticker={item.ticker}
+                            summary={item.signal}
+                            size="xs"
+                          />
+                        ) : null}
+                        <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                          {item.ticker}
+                        </span>
+                        <span
+                          className="shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {formatSharesLabel(item.holding.shares)}
+                        </span>
+                        {item.stage ? (
+                          <span
+                            className="truncate text-[11px]"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            · {item.stage}
+                          </span>
+                        ) : null}
+                        {item.impact && shockSpec ? (
+                          <span
+                            data-testid={`supply-chain-exposure-impact-${item.ticker}`}
+                            data-shock-polarity={item.impact.polarity}
+                            data-shock-direction={shockSpec.direction}
+                            title={item.impact.rationale}
+                            className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight"
+                            style={{
+                              background: shockSpec.bg,
+                              color: shockSpec.fg,
+                              borderColor: shockSpec.border,
+                            }}
+                          >
+                            {shockSpec.label}
+                          </span>
+                        ) : null}
+                      </button>
+
+                      {item.signal ? (
+                        <button
+                          type="button"
+                          data-testid={`supply-chain-exposure-brief-${item.ticker}`}
+                          onClick={() => handleOpenQuickBrief(item.ticker)}
+                          title={`Open 30-second instant brief for ${item.ticker}`}
+                          className="al-print-hide print:hidden inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2 font-mono text-[10px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                        >
+                          <Zap
+                            className="size-2.5 shrink-0"
+                            style={{ color: "var(--al-gold)" }}
+                            aria-hidden="true"
+                          />
+                          <span>30s</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
           <section className="min-w-0 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
@@ -2697,6 +2945,7 @@ export default function SupplyChainPage() {
                 const impact = simulation.impactsByTicker.get(key) ?? null;
                 const impactStyle = impact ? RIPPLE_STYLES[impact.tone] : null;
                 const isReviewed = Boolean(companySignal && reviewedTickers.has(key));
+                const ownedHolding = ownedByTicker.get(normalizeTickerKey(company.ticker)) ?? null;
                 const cappedStaggerIdx = Math.min(idx, 8);
 
                 return (
@@ -2747,7 +2996,7 @@ export default function SupplyChainPage() {
                         data-ripple-impact={impact?.label ?? "none"}
                         className="min-w-0 w-full flex-1 cursor-pointer space-y-1.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
                       >
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
                           <span className="flex min-w-0 items-center gap-1.5">
                             <span className="truncate font-mono text-sm font-bold text-[var(--al-on-surface)]">
                               {company.ticker}
@@ -2763,9 +3012,27 @@ export default function SupplyChainPage() {
                               </span>
                             ) : null}
                           </span>
-                          {companySignal ? (
-                            <LiveSignalDot ticker={company.ticker} summary={companySignal} size="xs" />
-                          ) : null}
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            {ownedHolding ? (
+                              <span
+                                data-testid={`supply-chain-in-book-${key}`}
+                                title={`Held in portfolio (${formatSharesLabel(ownedHolding.shares)})`}
+                                className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
+                                style={{
+                                  color: "var(--al-gold)",
+                                  borderColor:
+                                    "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                                  background:
+                                    "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                                }}
+                              >
+                                In Book
+                              </span>
+                            ) : null}
+                            {companySignal ? (
+                              <LiveSignalDot ticker={company.ticker} summary={companySignal} size="xs" />
+                            ) : null}
+                          </span>
                         </div>
                         <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
                           {company.name}

@@ -15,6 +15,13 @@ import {
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
+  formatHkexTickSize,
+  getHkexTickSize,
+  isValidHkexTick,
+  roundToHkexTick,
+  type HkexTickRoundMode,
+} from "@/lib/hkex-ticks";
+import {
   upsertSingleLevelAlert,
   useLevelAlerts,
   type LevelAlertDirection,
@@ -166,6 +173,8 @@ export interface ScaledTrancheLeg {
   weightPct: number;
   offsetFraction: number;
   limitPrice: number;
+  hkexTickSize: number | null;
+  hkexSnappedLimitPrice: number;
   riskPerShare: number;
   allocatedRiskBudget: number;
   shares: number;
@@ -185,6 +194,7 @@ export interface ScaledEntryPlanInput {
   boardLot?: number | null;
   preset: ScaledTranchePreset;
   direction?: ScaledEntryDirection;
+  snapHkexTicks?: boolean;
 }
 
 export interface ScaledEntryPlanResult {
@@ -193,6 +203,7 @@ export interface ScaledEntryPlanResult {
   direction: ScaledEntryDirection;
   isHkex: boolean;
   boardLot: number | null;
+  hkexTickSize: number | null;
   entryPrice: number;
   stopPrice: number;
   targetPrice: number;
@@ -233,6 +244,7 @@ export interface ScaledEntryTrancheCardProps {
   boardLot?: number | null;
   direction?: ScaledEntryDirection;
   preferredBroker?: PreferredBroker | string;
+  snapHkexTicks?: boolean;
 }
 
 const DEFAULT_HKEX_BOARD_LOT = 100;
@@ -259,6 +271,15 @@ function fmtPrice(value: number, prefix: string): string {
   return `${prefix}${value.toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtHkexPrice(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0.00`;
+  const decimals = Math.round(value * 1000) % 10 !== 0 ? 3 : 2;
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
   })}`;
 }
 
@@ -355,6 +376,9 @@ export function computeScaledEntryPlan(
 
   const presetConfig = resolvePresetConfig(preset);
   const bandSpan = safeEntry - safeStop; // positive for LONG, negative for SHORT
+  const hkexTickMode: HkexTickRoundMode =
+    direction === "SHORT" ? "up" : "down";
+  const planHkexTickSize = isHkex ? getHkexTickSize(safeEntry) : null;
 
   // 1. Compute risk-capped raw shares per tranche (snapped to boardLot for HKEX)
   interface WorkingTranche {
@@ -365,6 +389,8 @@ export function computeScaledEntryPlan(
     weightPct: number;
     offsetFraction: number;
     limitPrice: number;
+    hkexTickSize: number | null;
+    hkexSnappedLimitPrice: number;
     riskPerShare: number;
     allocatedRiskBudget: number;
     rawShares: number;
@@ -373,8 +399,23 @@ export function computeScaledEntryPlan(
 
   const working: WorkingTranche[] = presetConfig.specs.map((spec, idx) => {
     const rawLimit = safeEntry - spec.offsetFraction * bandSpan;
-    const limitPrice = round2(Math.max(0.01, rawLimit));
-    const riskPerShare = round2(Math.abs(limitPrice - safeStop));
+    const clampedRawLimit = Math.max(0.01, rawLimit);
+    const roundedLimit = round2(clampedRawLimit);
+    const snappedTickLimit = isHkex
+      ? roundToHkexTick(clampedRawLimit, hkexTickMode)
+      : roundedLimit;
+    const limitPrice =
+      isHkex && input.snapHkexTicks ? snappedTickLimit : roundedLimit;
+    const legHkexTickSize = isHkex ? getHkexTickSize(limitPrice) : null;
+    const hkexSnappedLimitPrice = isHkex
+      ? roundToHkexTick(limitPrice, hkexTickMode)
+      : limitPrice;
+    const rawDirectionalRisk =
+      direction === "SHORT"
+        ? safeStop - limitPrice
+        : limitPrice - safeStop;
+    const riskPerShare =
+      rawDirectionalRisk > 0 ? round2(rawDirectionalRisk) : 0;
     const allocatedRiskBudget = round2(safeMaxRisk * spec.weight);
 
     let shares = 0;
@@ -401,6 +442,8 @@ export function computeScaledEntryPlan(
       weightPct: spec.weightPct,
       offsetFraction: spec.offsetFraction,
       limitPrice,
+      hkexTickSize: legHkexTickSize,
+      hkexSnappedLimitPrice,
       riskPerShare,
       allocatedRiskBudget,
       rawShares: shares,
@@ -496,6 +539,8 @@ export function computeScaledEntryPlan(
     weightPct: item.weightPct,
     offsetFraction: item.offsetFraction,
     limitPrice: item.limitPrice,
+    hkexTickSize: item.hkexTickSize,
+    hkexSnappedLimitPrice: item.hkexSnappedLimitPrice,
     riskPerShare: item.riskPerShare,
     allocatedRiskBudget: item.allocatedRiskBudget,
     shares: item.shares,
@@ -560,6 +605,7 @@ export function computeScaledEntryPlan(
     direction,
     isHkex,
     boardLot: resolvedBoardLot,
+    hkexTickSize: planHkexTickSize,
     entryPrice: safeEntry,
     stopPrice: safeStop,
     targetPrice: safeTarget,
@@ -613,9 +659,13 @@ export function buildScaledEntryBrokerSheet(
     `Preset: ${plan.presetLabel} | Max Risk Cap: ${fmtCash(plan.maxRiskDollars, prefix)} | Planned Max Loss: -${fmtCash(plan.totalMaxLoss, prefix)} (≤ Cap)`,
   ];
 
+  const hkexTick = plan.isHkex
+    ? (plan.hkexTickSize ?? getHkexTickSize(plan.entryPrice))
+    : null;
+
   if (plan.isHkex && plan.boardLot != null) {
     lines.push(
-      `HKEX Board Lot: ${plan.boardLot.toLocaleString("en-US")} sh/lot | Combined: ${combinedSizeLabel}`,
+      `HKEX Board Lot: ${plan.boardLot.toLocaleString("en-US")} sh/lot | HKEX Tick: ${formatHkexTickSize(hkexTick ?? 0.01)} | Combined: ${combinedSizeLabel}`,
     );
   }
 
@@ -623,27 +673,52 @@ export function buildScaledEntryBrokerSheet(
 
   for (const leg of plan.tranches) {
     const tag = `${leg.label} (${leg.weightPct}% · ${leg.role})`.padEnd(20, " ");
+    const limitDisplay = plan.isHkex
+      ? fmtHkexPrice(leg.limitPrice, prefix)
+      : fmtPrice(leg.limitPrice, prefix);
     if (leg.shares <= 0) {
       lines.push(
-        `[ ] ${tag} SKIPPED @ ${fmtPrice(leg.limitPrice, prefix)} (below 1-lot / risk min)`,
+        `[ ] ${tag} SKIPPED @ ${limitDisplay} (below 1-lot / risk min)`,
       );
     } else {
       const qtyText =
         plan.isHkex && leg.lots != null
           ? `${leg.shares.toLocaleString("en-US")} sh (${formatLotsLabel(leg.lots)})`
           : `${leg.shares.toLocaleString("en-US")} sh`;
+      const hkexTickSuffix =
+        plan.isHkex && !isValidHkexTick(leg.limitPrice)
+          ? ` [HKEX Tick: ${fmtHkexPrice(leg.hkexSnappedLimitPrice, prefix)}]`
+          : "";
       lines.push(
-        `[ ] ${tag} ${entryVerb} ${qtyText} @ ${fmtPrice(leg.limitPrice, prefix)} (GTC) | Capital: ${fmtCash(leg.capital, prefix)} | Risk: -${fmtCash(leg.maxLoss, prefix)}`,
+        `[ ] ${tag} ${entryVerb} ${qtyText} @ ${limitDisplay} (GTC)${hkexTickSuffix} | Capital: ${fmtCash(leg.capital, prefix)} | Risk: -${fmtCash(leg.maxLoss, prefix)}`,
       );
     }
   }
 
+  const stopTickSuffix =
+    plan.isHkex && !isValidHkexTick(resolvedStop)
+      ? ` [HKEX Tick: ${fmtHkexPrice(roundToHkexTick(resolvedStop, plan.direction === "SHORT" ? "up" : "down"), prefix)}]`
+      : "";
+  const targetTickSuffix =
+    plan.isHkex && !isValidHkexTick(resolvedTarget)
+      ? ` [HKEX Tick: ${fmtHkexPrice(roundToHkexTick(resolvedTarget, "nearest"), prefix)}]`
+      : "";
+
   lines.push(
     "------------------------------------------------------------",
-    `[ ] HARD STOP (GTC)      ${stopVerb} ${combinedSizeLabel} @ ${fmtPrice(resolvedStop, prefix)} | 100% Exit | Worst-Case Loss: -${fmtCash(plan.totalMaxLoss, prefix)}`,
-    `[ ] TARGET 1 (GTC)       ${targetVerb} ${combinedSizeLabel} @ ${fmtPrice(resolvedTarget, prefix)} | Blended Entry: ${fmtPrice(plan.blendedEntryPrice, prefix)} | R:R ${plan.blendedRewardRisk.toFixed(2)}:1 (${rrBoostSign}${plan.rrBoostVsSingle.toFixed(2)}R vs All-In)`,
+    `[ ] HARD STOP (GTC)      ${stopVerb} ${combinedSizeLabel} @ ${fmtPrice(resolvedStop, prefix)}${stopTickSuffix} | 100% Exit | Worst-Case Loss: -${fmtCash(plan.totalMaxLoss, prefix)}`,
+    `[ ] TARGET 1 (GTC)       ${targetVerb} ${combinedSizeLabel} @ ${fmtPrice(resolvedTarget, prefix)}${targetTickSuffix} | Blended Entry: ${fmtPrice(plan.blendedEntryPrice, prefix)} | R:R ${plan.blendedRewardRisk.toFixed(2)}:1 (${rrBoostSign}${plan.rrBoostVsSingle.toFixed(2)}R vs All-In)`,
     "------------------------------------------------------------",
     `Combined Size: ${combinedSizeLabel} | Total Capital: ${fmtCash(plan.totalCapital, prefix)} | Broker: ${broker}`,
+  );
+
+  if (plan.isHkex && hkexTick != null) {
+    lines.push(
+      `HKEX Tick Precision (Rule 501): ${formatHkexTickSize(hkexTick)} minimum price step — use valid tick-snapped limits in ${broker}.`,
+    );
+  }
+
+  lines.push(
     "Disclaimer: Math-only risk-capped scaling checklist — not financial advice.",
   );
 
@@ -662,6 +737,7 @@ export function ScaledEntryTrancheCard({
   boardLot,
   direction,
   preferredBroker,
+  snapHkexTicks,
 }: ScaledEntryTrancheCardProps) {
   const riskProfile = usePersonalRiskProfile();
   const levelAlerts = useLevelAlerts();
@@ -697,6 +773,7 @@ export function ScaledEntryTrancheCard({
         boardLot,
         preset,
         direction,
+        snapHkexTicks,
       }),
     [
       entryPrice,
@@ -708,6 +785,7 @@ export function ScaledEntryTrancheCard({
       boardLot,
       preset,
       direction,
+      snapHkexTicks,
     ],
   );
 
@@ -825,6 +903,15 @@ export function ScaledEntryTrancheCard({
             />
             <span>Scaled Entry Planner</span>
           </span>
+          {plan.isHkex && plan.hkexTickSize != null ? (
+            <span
+              data-testid="tranche-hkex-tick-badge"
+              title="Official HKEX Rule 501 spread table minimum price step — limit orders snap cleanly to valid SEHK ticks"
+              className="inline-flex shrink-0 whitespace-nowrap items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-foreground"
+            >
+              {`HKEX Tick ${formatHkexTickSize(plan.hkexTickSize)}`}
+            </span>
+          ) : null}
           <span
             className="min-w-0 truncate text-[11px] font-medium"
             style={{ color: "var(--al-on-surface-muted)" }}
@@ -1089,10 +1176,26 @@ export function ScaledEntryTrancheCard({
                     ? "Anchor"
                     : formatSignedPct(leg.distanceFromEntryPct);
 
+                const hasOffTickPrice =
+                  plan.isHkex &&
+                  leg.hkexSnappedLimitPrice !== leg.limitPrice;
+                const formattedLimitPrice = plan.isHkex
+                  ? fmtHkexPrice(leg.limitPrice, currencyPrefix)
+                  : fmtPrice(leg.limitPrice, currencyPrefix);
+                const formattedSnappedTick = fmtHkexPrice(
+                  leg.hkexSnappedLimitPrice,
+                  currencyPrefix,
+                );
+
                 return (
                   <div
                     key={leg.label}
                     data-testid={`scaled-entry-tranche-${leg.index}`}
+                    data-hkex-snapped-price={
+                      plan.isHkex
+                        ? String(leg.hkexSnappedLimitPrice)
+                        : undefined
+                    }
                     className={cn(
                       "min-w-0 px-3 py-2.5 text-xs sm:grid sm:grid-cols-[1.2fr_1fr_1fr_0.95fr_1fr] sm:items-center sm:gap-2",
                       isSkipped && "opacity-65",
@@ -1123,26 +1226,46 @@ export function ScaledEntryTrancheCard({
                         </span>
                       </div>
                       {/* Mobile-only Limit Price right-aligned on first line */}
-                      <span className="shrink-0 font-mono font-bold tabular-nums text-foreground sm:hidden">
-                        {fmtPrice(leg.limitPrice, currencyPrefix)}{" "}
+                      <span className="shrink-0 text-right font-mono font-bold tabular-nums text-foreground sm:hidden">
+                        <span>{formattedLimitPrice}</span>{" "}
                         <span
                           className="text-[10px] font-medium"
                           style={{ color: "var(--al-on-surface-muted)" }}
                         >
                           ({offsetLabel})
                         </span>
+                        {hasOffTickPrice ? (
+                          <span
+                            className="block text-[10px] font-semibold"
+                            style={{ color: "var(--al-gold)" }}
+                          >
+                            {`Tick ${formattedSnappedTick}`}
+                          </span>
+                        ) : null}
                       </span>
                     </div>
 
                     {/* Desktop Col 2: Limit Price */}
                     <div className="hidden min-w-0 font-mono font-bold tabular-nums text-foreground sm:block">
-                      <span>{fmtPrice(leg.limitPrice, currencyPrefix)}</span>
-                      <span
-                        className="ml-1.5 text-[10px] font-medium"
-                        style={{ color: "var(--al-on-surface-muted)" }}
-                      >
-                        {offsetLabel}
-                      </span>
+                      <div>
+                        <span>{formattedLimitPrice}</span>
+                        <span
+                          className="ml-1.5 text-[10px] font-medium"
+                          style={{ color: "var(--al-on-surface-muted)" }}
+                        >
+                          {offsetLabel}
+                        </span>
+                      </div>
+                      {hasOffTickPrice ? (
+                        <div
+                          data-testid={`scaled-entry-tranche-${leg.index}-hkex-tick`}
+                          title="Valid HKEX Rule 501 tick-snapped broker limit price"
+                          className="mt-0.5 text-[10px] font-semibold"
+                          style={{ color: "var(--al-gold)" }}
+                        >
+                          {`Tick ${formattedSnappedTick}`}
+                        </div>
+                      ) : null}
                     </div>
 
                     {/* Mobile bottom metrics row / Desktop Cols 3-5 */}

@@ -21,19 +21,28 @@ import {
   type BrokerOrderChecklistItem,
 } from "@/components/DailyActionQueuePanel";
 import * as api from "@/lib/api";
+import * as deskAudio from "@/lib/desk-audio";
 import {
   clearDisciplineHistory,
   recordDailyDisciplineProgress,
 } from "@/lib/discipline-streak-store";
 import {
+  LEVEL_ALERTS_STORAGE_KEY,
   armTickerPlanAlerts,
   clearAllLevelAlerts,
+  upsertSingleLevelAlert,
+  type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import {
   clearPortfolioState,
   loadSampleHkUsPortfolio,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
+import {
+  clearTickerNotes,
+  removeTickerNote,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
 import {
   addTradeJournalEntry,
   clearTradeJournal,
@@ -126,12 +135,14 @@ function buildSampleCards(): SignalCard[] {
 beforeEach(() => {
   cardSeq = 1;
   window.localStorage.clear();
+  deskAudio.setDeskSoundEnabled(false);
   clearDailyActionQueueState();
   resetDailyActionQueueMarketCache();
   clearDisciplineHistory();
   clearPortfolioState();
   clearTradeJournal();
   clearAllLevelAlerts();
+  clearTickerNotes();
   vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
     market: { id: "us", name: "US Equities", currency: "USD" },
     scanned_at: 1700000000,
@@ -150,12 +161,14 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  deskAudio.setDeskSoundEnabled(false);
   clearDailyActionQueueState();
   resetDailyActionQueueMarketCache();
   clearDisciplineHistory();
   clearPortfolioState();
   clearTradeJournal();
   clearAllLevelAlerts();
+  clearTickerNotes();
   vi.useRealTimers();
   vi.clearAllMocks();
   vi.restoreAllMocks();
@@ -866,5 +879,182 @@ describe("DailyActionQueuePanel UI & persistence", () => {
     expect(screen.getByTestId("action-queue-streak-badge")).toHaveTextContent(
       "2d Sleep-Well Streak",
     );
+  });
+
+  it("arms unprotected portfolio holdings straight from Step 1 via daily-queue-arm-stops-btn into level-alerts-store with arm audio and 2s emerald confirmation", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    deskAudio.setDeskSoundEnabled(true);
+
+    // Seed 3 holdings: 0700.HK already has a stop alert; NVDA & MSFT are unprotected.
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 352,
+      currency: "HKD",
+    });
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 140,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "MSFT",
+      shares: 10,
+      avgCost: 400,
+      currency: "USD",
+    });
+
+    upsertSingleLevelAlert({
+      id: "0700.HK:stop",
+      ticker: "0700.HK",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 334.4,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+
+    const cardsWithTechnicals: SignalCard[] = [
+      ...buildSampleCards(),
+      makeCard("NVDA", 1, "BULLISH", 4, {
+        price_snapshot: [{ ticker: "NVDA", price: 150, currency: "USD" }],
+        technical_snapshot: [
+          { ticker: "NVDA", current_price: 150, support_level: 132 },
+        ],
+      }),
+    ];
+
+    await act(async () => {
+      render(
+        <DailyActionQueuePanel
+          cards={cardsWithTechnicals}
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+    });
+
+    const queue = screen.getByTestId("daily-action-queue");
+    expect(queue.className).not.toContain("al-glass");
+    expect(queue.querySelector(".al-glass")).toBeNull();
+
+    const armBtn = screen.getByTestId("daily-queue-arm-stops-btn");
+    expect(armBtn).toHaveTextContent("Arm Missing Stops (2)");
+    expect(armBtn).toHaveClass("print:hidden");
+    expect(armBtn.className).not.toContain("al-glass");
+
+    vi.useFakeTimers();
+    fireEvent.click(armBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("arm");
+    expect(armBtn).toHaveTextContent("✓ Armed (2)");
+    expect(armBtn.className).toContain("bg-[var(--al-green-bg)]");
+    expect(armBtn.className).toContain("text-[var(--al-green-fg)]");
+
+    const storedAlerts = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    const byId = new Map(storedAlerts.map((rule) => [rule.id, rule]));
+
+    // Preserved existing 0700.HK stop + armed NVDA (from support_level 132) & MSFT (0.94 * 400 = 376)
+    expect(byId.get("0700.HK:stop")).toMatchObject({
+      ticker: "0700.HK",
+      kind: "stop",
+      direction: "below",
+      price: 334.4,
+      currencyPrefix: "HK$",
+    });
+    expect(byId.get("NVDA:stop")).toMatchObject({
+      ticker: "NVDA",
+      kind: "stop",
+      direction: "below",
+      price: 132,
+      currencyPrefix: "$",
+    });
+    expect(byId.get("MSFT:stop")).toMatchObject({
+      ticker: "MSFT",
+      kind: "stop",
+      direction: "below",
+      price: 376,
+      currencyPrefix: "$",
+    });
+
+    // After 2s confirmation window, all holdings are protected -> button hides cleanly
+    act(() => {
+      vi.advanceTimersByTime(2100);
+    });
+    expect(
+      screen.queryByTestId("daily-queue-arm-stops-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders Payday DCA → and live-synced Notebook (N) → quick bridges with exact deep-link hrefs and zero .al-glass", async () => {
+    render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        now={new Date("2026-06-15T13:00:00Z")}
+      />,
+    );
+
+    const queue = screen.getByTestId("daily-action-queue");
+    expect(queue.querySelector(".al-glass")).toBeNull();
+
+    // Cash-only with 0 notes -> neither quick bridge nor arm-stops button renders
+    expect(
+      screen.queryByTestId("daily-queue-payday-link"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("daily-queue-notebook-link"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("daily-queue-arm-stops-btn"),
+    ).not.toBeInTheDocument();
+
+    // Save 2 private ticker notes -> Notebook (2) → bridge lights up reactively
+    act(() => {
+      saveTickerNote("NVDA", "Wait for 20d SMA pullback below $188.");
+      saveTickerNote("700", "Watch 420 HKD support and buyback cadence.");
+    });
+
+    const notebookLink = screen.getByTestId("daily-queue-notebook-link");
+    expect(notebookLink).toHaveTextContent("Notebook (2) →");
+    expect(notebookLink).toHaveAttribute("href", "/profile#private-notebook");
+    expect(notebookLink.className).not.toContain("al-glass");
+    expect(
+      screen.queryByTestId("daily-queue-payday-link"),
+    ).not.toBeInTheDocument();
+
+    // Add portfolio holdings -> Payday DCA → bridge appears beside Notebook
+    await act(async () => {
+      loadSampleHkUsPortfolio();
+    });
+
+    const paydayLink = screen.getByTestId("daily-queue-payday-link");
+    expect(paydayLink).toHaveTextContent("Payday DCA →");
+    expect(paydayLink).toHaveAttribute(
+      "href",
+      "/portfolio#portfolio-payday-dca",
+    );
+    expect(paydayLink.className).not.toContain("al-glass");
+    expect(screen.getByTestId("daily-queue-quick-bridges")).toHaveClass(
+      "print:hidden",
+    );
+    expect(queue.querySelector(".al-glass")).toBeNull();
+
+    // Removing one note updates count live; clearing hides Notebook while keeping Payday DCA
+    act(() => {
+      removeTickerNote("NVDA");
+    });
+    expect(screen.getByTestId("daily-queue-notebook-link")).toHaveTextContent(
+      "Notebook (1) →",
+    );
+
+    act(() => {
+      clearTickerNotes();
+    });
+    expect(
+      screen.queryByTestId("daily-queue-notebook-link"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("daily-queue-payday-link")).toBeInTheDocument();
   });
 });

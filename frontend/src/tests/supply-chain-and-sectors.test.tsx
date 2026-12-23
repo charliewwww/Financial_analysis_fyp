@@ -25,6 +25,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MarketProvider } from "@/lib/market-context";
 import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
+import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
 import type {
   MarketSectorsResponse,
   SupplyChainData,
@@ -1139,5 +1143,478 @@ describe("SectorsPage live desk coverage and Leader vs Laggard compare", () => {
     const amdMoverLink = within(techCard).getByRole("link", { name: /AMD.*\+0\.65%/i });
     expect(amdMoverLink).toHaveAttribute("data-polarity", "positive");
     expect(amdMoverLink.style.color).not.toBe("var(--al-bearish)");
+  });
+});
+
+// ── 3. Cycle 92B: Personal-Portfolio-Aware /supply-chain & /sectors ─────────
+
+describe("Cycle 92B: Personal-Portfolio-Aware /supply-chain & /sectors", () => {
+  beforeEach(() => {
+    clearPortfolioState();
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearPortfolioState();
+  });
+
+  it("/supply-chain hides Your Book Exposure and In Book badges when portfolio is empty or has no matching tickers, and exports default ONLY", async () => {
+    const supplyChainModule = await import("@/app/supply-chain/page");
+    expect(Object.keys(supplyChainModule)).toEqual(["default"]);
+    expect(typeof supplyChainModule.default).toBe("function");
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(AI_CHAIN);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeSignalCard({ id: 1, ticker: "NVDA", agent_id: 1, signal: "BULLISH" })],
+      total: 1,
+      page: 1,
+      page_size: 40,
+    });
+
+    const SupplyChainPage = supplyChainModule.default;
+    const { container } = renderWithProviders(<SupplyChainPage />);
+
+    await screen.findByLabelText("Supply chain company cards");
+    expect(
+      screen.queryByTestId("supply-chain-portfolio-exposure"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("supply-chain-in-book-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    // Add a non-matching holding (AAPL is not in AI_CHAIN) -> strip remains hidden
+    act(() => {
+      upsertPortfolioHolding({ ticker: "AAPL", shares: 25, avgCost: 210 });
+    });
+    expect(
+      screen.queryByTestId("supply-chain-portfolio-exposure"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("supply-chain-in-book-NVDA"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("/supply-chain renders Your Book Exposure with share counts, live shock impact badges, sibling 30s brief trigger, Portfolio link, and In Book card pills for owned holdings", async () => {
+    upsertPortfolioHolding({ ticker: "nvda", shares: 15, avgCost: 136.5 });
+    upsertPortfolioHolding({ ticker: "TSM", shares: 12, avgCost: 185 });
+    upsertPortfolioHolding({ ticker: "0700.HK", shares: 200, avgCost: 352 });
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue(SECTORS_LIST);
+    vi.mocked(api.fetchSupplyChain).mockImplementation(async (sectorId) =>
+      sectorId === "optical_communications" ? OPTICAL_CHAIN : AI_CHAIN,
+    );
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({
+          id: 101,
+          ticker: "TSM",
+          agent_id: 1,
+          signal: "BULLISH",
+          one_line: "Foundry utilization near full capacity.",
+        }),
+        makeSignalCard({
+          id: 102,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BULLISH",
+          one_line: "Blackwell rack deliveries accelerating.",
+        }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+    const { container } = renderWithProviders(<SupplyChainPage />);
+
+    const exposure = await screen.findByTestId("supply-chain-portfolio-exposure");
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(exposure.className).not.toContain("al-glass");
+    expect(exposure).toHaveTextContent("Your Book Exposure (2 held)");
+
+    // Portfolio link is a clean print:hidden sibling (never wrapping a button)
+    const portfolioLink = within(exposure).getByTestId("supply-chain-portfolio-link");
+    expect(portfolioLink).toHaveAttribute("href", "/portfolio");
+    expect(portfolioLink).toHaveTextContent("Portfolio →");
+    expect(portfolioLink.className).toContain("print:hidden");
+    expect(portfolioLink.querySelector("button")).toBeNull();
+
+    // Owned items list shares + stage, and exclude non-chain holding 0700.HK
+    const tsmItem = within(exposure).getByTestId("supply-chain-exposure-item-TSM");
+    const nvdaItem = within(exposure).getByTestId("supply-chain-exposure-item-NVDA");
+    expect(tsmItem).toHaveTextContent("TSM");
+    expect(tsmItem).toHaveTextContent("12 sh");
+    expect(tsmItem).toHaveTextContent("Fabrication");
+    expect(nvdaItem).toHaveTextContent("NVDA");
+    expect(nvdaItem).toHaveTextContent("15 sh");
+    expect(nvdaItem).toHaveTextContent("Chip Design");
+    expect(
+      within(exposure).queryByTestId("supply-chain-exposure-item-0700.HK"),
+    ).not.toBeInTheDocument();
+
+    // Baseline has no shock impact pills
+    expect(
+      within(exposure).queryByTestId("supply-chain-exposure-impact-TSM"),
+    ).not.toBeInTheDocument();
+
+    // Company cards render In Book micro-pills strictly on owned companies
+    const companyGrid = screen.getByLabelText("Supply chain company cards");
+    expect(within(companyGrid).getByTestId("supply-chain-in-book-TSM")).toHaveTextContent(
+      "In Book",
+    );
+    expect(within(companyGrid).getByTestId("supply-chain-in-book-NVDA")).toHaveTextContent(
+      "In Book",
+    );
+    expect(
+      within(companyGrid).queryByTestId("supply-chain-in-book-MSFT"),
+    ).not.toBeInTheDocument();
+
+    // Sibling 30s inspect button is never nested inside <a> or <button> and opens InstantThesisPulseModal
+    const nvdaBriefBtn = within(exposure).getByTestId(
+      "supply-chain-exposure-brief-NVDA",
+    );
+    expect(nvdaBriefBtn.closest("a")).toBeNull();
+    expect(nvdaBriefBtn.parentElement?.closest("button")).toBeNull();
+    expect(nvdaBriefBtn.className).toContain("print:hidden");
+
+    fireEvent.click(nvdaBriefBtn);
+    const drawer = await screen.findByTestId("instant-brief-drawer");
+    expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("instant-brief-drawer")).not.toBeInTheDocument();
+    });
+
+    // Activate Upstream Bottleneck -> directional shock badges appear on owned holdings
+    const simulator = screen.getByRole("region", {
+      name: /supply chain shock simulator/i,
+    });
+    fireEvent.click(
+      within(simulator).getByRole("button", { name: /upstream bottleneck/i }),
+    );
+    const tsmImpact = within(exposure).getByTestId(
+      "supply-chain-exposure-impact-TSM",
+    );
+    const nvdaImpact = within(exposure).getByTestId(
+      "supply-chain-exposure-impact-NVDA",
+    );
+    expect(tsmImpact).toHaveAttribute("data-shock-direction", "tailwind");
+    expect(tsmImpact).toHaveTextContent(/Tailwind · Pricing Power/i);
+    expect(nvdaImpact).toHaveAttribute("data-shock-direction", "at_risk");
+    expect(nvdaImpact).toHaveTextContent(/At Risk · Margin Squeeze/i);
+
+    // Activate Export / Tariff Shock -> NVDA tagged Headwind · Policy Risk
+    fireEvent.click(
+      within(simulator).getByRole("button", { name: /export \/ tariff shock/i }),
+    );
+    expect(
+      within(exposure).getByTestId("supply-chain-exposure-impact-NVDA"),
+    ).toHaveAttribute("data-shock-direction", "headwind");
+    expect(
+      within(exposure).getByTestId("supply-chain-exposure-impact-NVDA"),
+    ).toHaveTextContent(/Headwind · Policy Risk/i);
+
+    // Switching to Optical chain (0 owned holdings) hides Your Book Exposure completely
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "optical_communications" },
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("supply-chain-portfolio-exposure"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("/supply-chain normalizes HKEX tickers across short/zero-padded forms (700.hk -> 0700.HK)", async () => {
+    upsertPortfolioHolding({ ticker: "700.hk", shares: 200, avgCost: 350, currency: "HKD" });
+
+    const hkChain: SupplyChainData = {
+      id: "hk_cloud_ai",
+      name: "HK Cloud & AI Ecosystem",
+      description: "Foundry → cloud platforms",
+      chain_layers: [
+        { name: "Domestic Foundry", color: "#90CAF9" },
+        { name: "Cloud Platforms", color: "#CE93D8" },
+      ],
+      companies: [
+        {
+          ticker: "0981.HK",
+          name: "SMIC",
+          layer: "Domestic Foundry",
+          products: ["Mature node wafers"],
+          supplies_to: ["0700.HK"],
+          receives_from: ["equipment_suppliers"],
+          revenue_segments: { Foundry: { pct: 90, description: "Wafer fabrication" } },
+          cost_inputs: { Equipment: { pct: 40, source: "China & Asia" } },
+        },
+        {
+          ticker: "0700.HK",
+          name: "Tencent Holdings",
+          layer: "Cloud Platforms",
+          products: ["Tencent Cloud", "WeChat"],
+          supplies_to: ["end_users"],
+          receives_from: ["0981.HK"],
+          revenue_segments: { VAS: { pct: 50, description: "Gaming & social" } },
+          cost_inputs: { Servers: { pct: 25, source: "Cloud capex" } },
+        },
+      ],
+      key_flows: [{ from: "0981.HK", to: "0700.HK", label: "Silicon", value: 18 }],
+    };
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchSupplyChainSectors).mockResolvedValue([
+      {
+        id: "hk_cloud_ai",
+        name: "HK Cloud & AI Ecosystem",
+        description: "Foundry → cloud platforms",
+        market: "hk",
+      },
+    ]);
+    vi.mocked(api.fetchSupplyChain).mockResolvedValue(hkChain);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SupplyChainPage } = await import("@/app/supply-chain/page");
+    renderWithProviders(<SupplyChainPage />);
+
+    const exposure = await screen.findByTestId("supply-chain-portfolio-exposure");
+    expect(exposure).toHaveTextContent("Your Book Exposure (1 held)");
+    expect(
+      within(exposure).getByTestId("supply-chain-exposure-item-0700.HK"),
+    ).toHaveTextContent("200 sh");
+    expect(screen.getByTestId("supply-chain-in-book-0700.HK")).toHaveTextContent(
+      "In Book",
+    );
+    expect(
+      screen.queryByTestId("supply-chain-in-book-0981.HK"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("/sectors hides In Book badges when portfolio is empty, renders In Book (N) and brushed-gold mover indicators on matching US sectors without duplicating, and exports default ONLY", async () => {
+    mockedPathname = "/sectors";
+    const sectorsModule = await import("@/app/sectors/page");
+    expect(Object.keys(sectorsModule)).toEqual(["default"]);
+    expect(typeof sectorsModule.default).toBe("function");
+
+    const api = await import("@/lib/api");
+    const sectorsResponse: MarketSectorsResponse = {
+      market: { id: "us", name: "United States", currency: "USD" },
+      sectors: [
+        {
+          id: "technology",
+          name: "Technology",
+          instrument: {
+            ticker: "XLK",
+            name: "Technology Select Sector SPDR",
+            price: 232.4,
+            change_1w_pct: 2.85,
+            change_1m_pct: 5.4,
+          },
+          cap_weighted_change_1w_pct: 3.1,
+          breadth: { advancers: 14, decliners: 4, total: 18 },
+          constituent_count: 18,
+          top_movers: [
+            { ticker: "NVDA", price: 145.2, change_1w_pct: 5.4, market_cap: 3_500_000_000_000 },
+            { ticker: "AVGO", price: 188.0, change_1w_pct: 2.1, market_cap: 880_000_000_000 },
+          ],
+          bottom_movers: [
+            { ticker: "INTC", price: 21.4, change_1w_pct: -4.2, market_cap: 92_000_000_000 },
+          ],
+        },
+        {
+          id: "energy",
+          name: "Energy",
+          instrument: {
+            ticker: "XLE",
+            name: "Energy Select Sector SPDR",
+            price: 91.2,
+            change_1w_pct: -1.15,
+            change_1m_pct: -2.0,
+          },
+          cap_weighted_change_1w_pct: -0.95,
+          breadth: { advancers: 3, decliners: 9, total: 12 },
+          constituent_count: 12,
+          top_movers: [
+            { ticker: "XOM", price: 118.5, change_1w_pct: 1.8, market_cap: 520_000_000_000 },
+          ],
+          bottom_movers: [
+            { ticker: "SLB", price: 42.1, change_1w_pct: -2.9, market_cap: 60_000_000_000 },
+          ],
+        },
+      ],
+    };
+
+    vi.mocked(api.fetchMarketSectors).mockResolvedValue(sectorsResponse);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeSignalCard({ id: 201, ticker: "NVDA", agent_id: 1, signal: "BULLISH" })],
+      total: 1,
+      page: 1,
+      page_size: 40,
+    });
+
+    const SectorsPage = sectorsModule.default;
+    const { container } = renderWithProviders(<SectorsPage />);
+
+    const techHeading = await screen.findByRole("heading", { name: "Technology" });
+    const techCard = techHeading.closest("article") as HTMLElement;
+    const energyCard = screen
+      .getByRole("heading", { name: "Energy" })
+      .closest("article") as HTMLElement;
+
+    // Empty portfolio -> zero In Book badges or mover dots
+    expect(
+      screen.queryByTestId("sector-in-book-badge-technology"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("sector-mover-in-book-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    // Add NVDA (direct mover), MSFT (canonical Software & Cloud match), and 0700.HK (HKEX -> excluded from US Technology)
+    act(() => {
+      upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+      upsertPortfolioHolding({ ticker: "MSFT", shares: 10, avgCost: 438 });
+      upsertPortfolioHolding({ ticker: "0700.HK", shares: 200, avgCost: 352, currency: "HKD" });
+    });
+
+    const techBadge = await within(techCard).findByTestId(
+      "sector-in-book-badge-technology",
+    );
+    expect(techBadge).toHaveTextContent("In Book (2)");
+    expect(techBadge).toHaveAttribute("title", "Held: NVDA, MSFT");
+    expect(techBadge.className).toContain("shrink-0");
+    expect(techBadge.className).toContain("whitespace-nowrap");
+    expect(techBadge.closest("button")).toBeNull();
+    expect(techBadge.closest("a")).toBeNull();
+
+    // Energy has 0 owned holdings -> badge stays hidden
+    expect(
+      within(energyCard).queryByTestId("sector-in-book-badge-energy"),
+    ).not.toBeInTheDocument();
+
+    // NVDA mover chip gets data-in-book="true" + brushed-gold dot while preserving strict positive return color
+    const nvdaMoverLink = within(techCard).getByRole("link", {
+      name: /NVDA.*\+5\.40%/i,
+    });
+    expect(nvdaMoverLink).toHaveAttribute("data-in-book", "true");
+    expect(nvdaMoverLink).toHaveAttribute("data-polarity", "positive");
+    expect(nvdaMoverLink).toHaveStyle({ color: "var(--al-bullish)" });
+    expect(
+      within(nvdaMoverLink).getByTestId("sector-mover-in-book-NVDA"),
+    ).toBeInTheDocument();
+
+    // Non-owned mover (AVGO) has no in-book marker
+    const avgoMoverLink = within(techCard).getByRole("link", {
+      name: /AVGO.*\+2\.10%/i,
+    });
+    expect(avgoMoverLink).not.toHaveAttribute("data-in-book");
+    expect(
+      within(techCard).queryByTestId("sector-mover-in-book-AVGO"),
+    ).not.toBeInTheDocument();
+    expect(container.querySelector(".al-glass")).toBeNull();
+  });
+
+  it("/sectors in HKEX mode matches 0700.HK on Hang Seng TECH and 1299.HK on HK Financials without cross-market US leakage", async () => {
+    mockedPathname = "/sectors";
+    window.localStorage.setItem("marketpulse-market", "hk");
+    upsertPortfolioHolding({ ticker: "0700.HK", shares: 200, avgCost: 352, currency: "HKD" });
+    upsertPortfolioHolding({ ticker: "1299.HK", shares: 1000, avgCost: 68.5, currency: "HKD" });
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5, currency: "USD" });
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 10, avgCost: 438, currency: "USD" });
+
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketSectors).mockResolvedValue({
+      market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+      sectors: [
+        {
+          id: "hk_tech",
+          name: "Hang Seng TECH",
+          instrument: {
+            ticker: "3033.HK",
+            name: "CSOP Hang Seng TECH ETF",
+            price: 5.12,
+            change_1w_pct: 3.4,
+            change_1m_pct: 6.1,
+          },
+          cap_weighted_change_1w_pct: 3.1,
+          breadth: { advancers: 5, decliners: 2, total: 7 },
+          constituent_count: 7,
+          top_movers: [
+            { ticker: "0700.HK", price: 420.0, change_1w_pct: 4.1, market_cap: 3_800_000_000_000 },
+          ],
+          bottom_movers: [
+            { ticker: "9988.HK", price: 96.5, change_1w_pct: -1.4, market_cap: 1_800_000_000_000 },
+          ],
+        },
+        {
+          id: "hk_financials",
+          name: "Financials",
+          instrument: {
+            ticker: "^HSCE",
+            name: "Hang Seng China Enterprises Index",
+            price: 7200.0,
+            change_1w_pct: 0.9,
+            change_1m_pct: 2.2,
+          },
+          cap_weighted_change_1w_pct: 0.85,
+          breadth: { advancers: 4, decliners: 2, total: 6 },
+          constituent_count: 6,
+          top_movers: [
+            { ticker: "0388.HK", price: 310.0, change_1w_pct: 1.5, market_cap: 390_000_000_000 },
+          ],
+          bottom_movers: [
+            { ticker: "2318.HK", price: 46.2, change_1w_pct: -0.6, market_cap: 820_000_000_000 },
+          ],
+        },
+      ],
+    });
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const { default: SectorsPage } = await import("@/app/sectors/page");
+    const { container } = renderWithProviders(<SectorsPage />);
+
+    const hkTechCard = (
+      await screen.findByRole("heading", { name: "Hang Seng TECH" })
+    ).closest("article") as HTMLElement;
+    const hkFinCard = screen
+      .getByRole("heading", { name: "Financials" })
+      .closest("article") as HTMLElement;
+
+    // 0700.HK matches once (deduped across direct mover + canonical China Internet), NVDA/MSFT excluded
+    const hkTechBadge = within(hkTechCard).getByTestId(
+      "sector-in-book-badge-hk_tech",
+    );
+    expect(hkTechBadge).toHaveTextContent("In Book (1)");
+    expect(hkTechBadge).toHaveAttribute("title", "Held: 0700.HK");
+
+    const tencentMover = within(hkTechCard).getByRole("link", {
+      name: /0700\.HK.*\+4\.10%/i,
+    });
+    expect(tencentMover).toHaveAttribute("data-in-book", "true");
+    expect(
+      within(tencentMover).getByTestId("sector-mover-in-book-0700.HK"),
+    ).toBeInTheDocument();
+
+    // 1299.HK matches HK Financials via canonical Financials & Insurance classification
+    const hkFinBadge = within(hkFinCard).getByTestId(
+      "sector-in-book-badge-hk_financials",
+    );
+    expect(hkFinBadge).toHaveTextContent("In Book (1)");
+    expect(hkFinBadge).toHaveAttribute("title", "Held: 1299.HK");
+    expect(container.querySelector(".al-glass")).toBeNull();
   });
 });

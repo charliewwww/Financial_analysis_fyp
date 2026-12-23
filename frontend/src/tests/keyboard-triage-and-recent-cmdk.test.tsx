@@ -874,3 +874,65 @@ describe("Cycle 91C: KeyboardShortcutsModal power-user upgrade & ListBoard note 
     expect(screen.queryByTestId("list-row-note-0700.HK")).not.toBeInTheDocument();
   });
 });
+
+// ── 5. Cycle 92C: Live Unified KeyboardShortcuts Host Cmd+K Bridge ──────────
+
+describe("Cycle 92C: Live unified KeyboardShortcuts host Cmd+K bridge & upgraded copy", () => {
+  it("renders shortcuts-launch-cmdk in the live unified KeyboardShortcuts host, closes on click with tick audio, opens CommandPalette, and documents ⌘+↵, YOUR NOTES (筆記), PINNED IDEAS (書籤), Guided Demo, and layered Esc with zero .al-glass", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    deskAudio.setDeskSoundEnabled(true);
+
+    const { container } = renderWithProviders(
+      <>
+        <AppNav />
+        <CommandPalette />
+        <KeyboardShortcuts />
+      </>,
+    );
+
+    // Open the live unified host via `?`
+    fireEvent.keyDown(document, { key: "?" });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    expect(modal).toBeInTheDocument();
+    expect(modal).toHaveClass("max-h-[85vh]", "flex", "flex-col");
+    expect(modal.className).toContain("bg-white");
+    expect(modal.className).toContain("dark:bg-[#161e2e]");
+    expect(modal.className).not.toContain("al-glass");
+    expect(modal.className).not.toContain("backdrop-blur");
+    expect(modal.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    const body = within(modal).getByTestId("keyboard-shortcuts-body");
+    expect(body).toHaveClass("overflow-y-auto");
+
+    // Upgraded Command Palette, layered Escape, and Save Private Ticker Note entries
+    expect(modal).toHaveTextContent("YOUR NOTES (筆記)");
+    expect(modal).toHaveTextContent("PINNED IDEAS (書籤)");
+    expect(modal).toHaveTextContent("Guided Demo");
+    expect(modal).toHaveTextContent(
+      /inline note\/alert editors close first before parent drawer or modal/i,
+    );
+    expect(within(modal).getByText("⌘+↵")).toBeInTheDocument();
+    expect(within(modal).getByText("Ctrl+↵")).toBeInTheDocument();
+    expect(within(modal).getByText("Save Private Ticker Note")).toBeInTheDocument();
+
+    // Footer Open Search (⌘K) bridge closes shortcuts modal, plays tick, and opens CommandPalette
+    const launchBtn = within(modal).getByTestId("shortcuts-launch-cmdk");
+    expect(launchBtn).toHaveTextContent("Open Search (⌘K)");
+    expect(launchBtn.className).not.toContain("al-glass");
+
+    fireEvent.click(launchBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(
+      screen.queryByTestId("keyboard-shortcuts-modal"),
+    ).not.toBeInTheDocument();
+
+    const paletteDialog = await screen.findByRole("dialog", {
+      name: /command palette/i,
+    });
+    expect(paletteDialog).toBeInTheDocument();
+    expect(paletteDialog.className).not.toContain("al-glass");
+  });
+});
