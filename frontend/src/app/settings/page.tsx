@@ -12,6 +12,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  Briefcase,
   Calculator,
   Check,
   CheckCircle2,
@@ -19,7 +20,10 @@ import {
   Cpu,
   Eye,
   EyeOff,
+  Globe,
+  Headphones,
   KeyRound,
+  Play,
   Radio,
   RefreshCw,
   Save,
@@ -28,6 +32,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
@@ -35,7 +41,11 @@ import { HubSubNav } from "@/components/HubSubNav";
 import { Pill } from "@/components/primitives";
 import * as api from "@/lib/api";
 import type { LocalLlmRuntimeSnapshot, LocalOllamaModel } from "@/lib/api";
-import { playDeskSound } from "@/lib/desk-audio";
+import {
+  playDeskSound,
+  setDeskSoundEnabled,
+  useDeskSoundEnabled,
+} from "@/lib/desk-audio";
 import { SYSTEM_SUB_NAV } from "@/lib/hub-nav";
 import {
   EMPTY_LLM_CREDS,
@@ -46,6 +56,8 @@ import {
   type LlmCreds,
 } from "@/lib/llm-creds";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import { useMarket } from "@/lib/market-context";
+import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { formatCostUsd, priceForModel } from "@/lib/token-cost";
 
@@ -473,10 +485,44 @@ function formatBoardEstimateUsd(value: number): string {
   return formatCostUsd(Math.max(0, value));
 }
 
+type AuditionCueId = "tick" | "arm" | "complete";
+
+interface DeskAudioCueSpec {
+  id: AuditionCueId;
+  testId: string;
+  label: string;
+  playingLabel: string;
+}
+
+const DESK_AUDIO_CUES: readonly DeskAudioCueSpec[] = [
+  {
+    id: "tick",
+    testId: "settings-sound-test-tick",
+    label: "Preview Tick (880Hz)",
+    playingLabel: "Playing: Tick",
+  },
+  {
+    id: "arm",
+    testId: "settings-sound-test-arm",
+    label: "Preview Arm Alert (660→990Hz)",
+    playingLabel: "Playing: Arm Alert",
+  },
+  {
+    id: "complete",
+    testId: "settings-sound-test-complete",
+    label: "Preview Complete Triad (C–E–G)",
+    playingLabel: "Playing: Complete Triad",
+  },
+] as const;
+
 const INPUT_CLASS =
   "w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-background/50 px-3.5 py-2.5 text-sm outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25";
 
 export default function SettingsPage() {
+  const { market } = useMarket();
+  const riskProfile = usePersonalRiskProfile();
+  const audioEnabled = useDeskSoundEnabled();
+
   const savedRaw = useSyncExternalStore(
     subscribeCreds,
     getClientCredsSnapshot,
@@ -494,7 +540,10 @@ export default function SettingsPage() {
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<ReadinessReport | null>(null);
   const [copiedOllamaEnv, setCopiedOllamaEnv] = useState(false);
+  const [activeAuditionCue, setActiveAuditionCue] = useState<AuditionCueId | null>(null);
+  const [showMutedAuditionHint, setShowMutedAuditionHint] = useState(false);
   const copyOllamaEnvTimerRef = useRef<number | null>(null);
+  const auditionCueTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const presetMagneticProps = useMagneticPointerProps<HTMLButtonElement>();
   const estimatorMagneticProps = useMagneticPointerProps<HTMLElement>();
@@ -506,6 +555,10 @@ export default function SettingsPage() {
       if (copyOllamaEnvTimerRef.current != null) {
         window.clearTimeout(copyOllamaEnvTimerRef.current);
         copyOllamaEnvTimerRef.current = null;
+      }
+      if (auditionCueTimerRef.current != null) {
+        window.clearTimeout(auditionCueTimerRef.current);
+        auditionCueTimerRef.current = null;
       }
     };
   }, []);
@@ -691,6 +744,51 @@ export default function SettingsPage() {
     setSavedNotice(false);
     setReadiness(null);
   }
+
+  function handleToggleDeskAudio() {
+    const next = !audioEnabled;
+    setDeskSoundEnabled(next);
+    setShowMutedAuditionHint(false);
+    if (!next) {
+      if (auditionCueTimerRef.current != null) {
+        window.clearTimeout(auditionCueTimerRef.current);
+        auditionCueTimerRef.current = null;
+      }
+      setActiveAuditionCue(null);
+    }
+  }
+
+  function handleAuditionCue(cueId: AuditionCueId) {
+    if (!audioEnabled) {
+      setActiveAuditionCue(null);
+      setShowMutedAuditionHint(true);
+      return;
+    }
+
+    setShowMutedAuditionHint(false);
+    playDeskSound(cueId);
+    setActiveAuditionCue(cueId);
+
+    if (auditionCueTimerRef.current != null) {
+      window.clearTimeout(auditionCueTimerRef.current);
+    }
+    auditionCueTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setActiveAuditionCue(null);
+      }
+      auditionCueTimerRef.current = null;
+    }, 1500);
+  }
+
+  const activeCueMeta = audioEnabled
+    ? (DESK_AUDIO_CUES.find((cue) => cue.id === activeAuditionCue) ?? null)
+    : null;
+  const visibleMutedAuditionHint = !audioEnabled && showMutedAuditionHint;
+  const activeMarketLabel = market === "hk" ? "HKEX Hong Kong" : "US Equities";
+  const activeAccountBaseLabel =
+    market === "hk"
+      ? `HK$${riskProfile.hkAccountHkd.toLocaleString("en-US")} base`
+      : `$${riskProfile.usAccountUsd.toLocaleString("en-US")} base`;
 
   return (
     <div className="mx-auto w-full max-w-2xl min-w-0 space-y-6 overflow-x-clip">
@@ -1393,6 +1491,199 @@ export default function SettingsPage() {
               Unsaved changes — click Save to apply.
             </span>
           ) : null}
+        </div>
+      </section>
+
+      {/* Desk Experience, Audio Sound-Check Palette & Active Workspace Preferences */}
+      <section
+        data-testid="settings-desk-experience-card"
+        aria-label="Desk Experience and Active Workspace Preferences"
+        className="min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 sm:p-6 shadow-xs space-y-4"
+      >
+        <div className="flex min-w-0 items-start gap-3">
+          <div
+            className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+            aria-hidden
+          >
+            <Headphones className="size-4 shrink-0" />
+          </div>
+          <div className="min-w-0 space-y-0.5">
+            <div className="al-eyebrow">Desk Experience &amp; Preferences</div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 sm:text-lg">
+              Desk Audio Sound-Check &amp; Active Workspace Defaults
+            </h2>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Toggle opt-in Web Audio API cues, audition tactile desk feedback on demand,
+              and confirm your active market, broker fee engine, and risk guardrails.
+            </p>
+          </div>
+        </div>
+
+        {/* Desk Audio Control & 3-Cue Sound-Check Palette */}
+        <div
+          data-testid="settings-audio-palette"
+          className="min-w-0 space-y-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b] sm:p-4"
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 sm:text-sm">
+                Opt-In Desk Audio Cues
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                Synthesized locally via Web Audio API · muted by default · zero audio downloads
+              </p>
+            </div>
+
+            <button
+              type="button"
+              data-testid="settings-audio-toggle-btn"
+              aria-pressed={audioEnabled}
+              onClick={handleToggleDeskAudio}
+              className={
+                audioEnabled
+                  ? "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-slate-500"
+              }
+            >
+              {audioEnabled ? (
+                <Volume2 className="size-3.5 shrink-0" aria-hidden />
+              ) : (
+                <VolumeX className="size-3.5 shrink-0" aria-hidden />
+              )}
+              <span>{audioEnabled ? "Desk Audio: ON" : "Desk Audio: Muted"}</span>
+            </button>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Desk audio cue sound check"
+            className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3"
+          >
+            {DESK_AUDIO_CUES.map((cue) => {
+              const isPlaying = activeCueMeta?.id === cue.id;
+              return (
+                <button
+                  key={cue.id}
+                  type="button"
+                  data-testid={cue.testId}
+                  data-active={isPlaying ? "true" : "false"}
+                  aria-pressed={isPlaying}
+                  title={
+                    audioEnabled
+                      ? cue.label
+                      : "Enable Desk Audio above to audition tactile cues"
+                  }
+                  onClick={() => handleAuditionCue(cue.id)}
+                  className={
+                    isPlaying
+                      ? "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2 text-left text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : audioEnabled
+                        ? "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2 text-left text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-100 dark:hover:border-[var(--al-gold)]"
+                        : "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl border border-[var(--al-outline)] bg-white px-3 py-2 text-left text-xs font-semibold text-slate-500 transition-colors hover:border-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#161e2e] dark:text-slate-400 dark:hover:border-slate-500"
+                  }
+                >
+                  <Play className="size-3 shrink-0" aria-hidden />
+                  <span className="min-w-0 break-words leading-snug">{cue.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {activeCueMeta ? (
+            <div role="status" aria-live="polite" className="flex min-w-0 items-center">
+              <span
+                data-testid="settings-audio-playing-badge"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              >
+                <Volume2 className="size-3 shrink-0" aria-hidden />
+                <span>{activeCueMeta.playingLabel}</span>
+              </span>
+            </div>
+          ) : visibleMutedAuditionHint ? (
+            <p
+              role="status"
+              aria-live="polite"
+              data-testid="settings-audio-muted-hint"
+              className="rounded-lg border border-[var(--al-outline)] bg-white px-3 py-1.5 text-xs text-slate-700 dark:bg-[#161e2e] dark:text-slate-200"
+            >
+              Enable Desk Audio above to audition tactile cues
+            </p>
+          ) : null}
+        </div>
+
+        {/* Live Active Desk Defaults Strip */}
+        <div data-testid="settings-workspace-defaults" className="min-w-0 space-y-3">
+          <div className="al-eyebrow">Active Desk Defaults</div>
+
+          <div className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div
+              data-testid="settings-default-market-tile"
+              className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#1e293b]"
+            >
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <Globe className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden />
+                <span className="truncate">Active Desk Market</span>
+              </div>
+              <div className="mt-1 break-words text-sm font-bold text-slate-900 dark:text-slate-100">
+                {activeMarketLabel}
+              </div>
+              <div className="mt-0.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                {market === "hk" ? "HKD · HKEX" : "USD · US Cash"}
+              </div>
+            </div>
+
+            <div
+              data-testid="settings-default-broker-tile"
+              className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#1e293b]"
+            >
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <Briefcase className="size-3.5 shrink-0 text-[var(--al-gold)]" aria-hidden />
+                <span className="truncate">Preferred Broker &amp; Fee Engine</span>
+              </div>
+              <div className="mt-1 break-words text-sm font-bold text-slate-900 dark:text-slate-100">
+                {riskProfile.preferredBroker}
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                {riskProfile.customized ? "Personal rule synced" : "Default fee schedule"}
+              </div>
+            </div>
+
+            <div
+              data-testid="settings-default-risk-tile"
+              className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#1e293b]"
+            >
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <SlidersHorizontal
+                  className="size-3.5 shrink-0 text-[var(--al-gold)]"
+                  aria-hidden
+                />
+                <span className="truncate">Risk Budget &amp; Single-Name Cap</span>
+              </div>
+              <div className="mt-1 break-words text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                {riskProfile.defaultRiskPct}% risk · {riskProfile.maxSingleNameCapPct}% cap
+              </div>
+              <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                {activeAccountBaseLabel}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5 border-t border-[var(--al-outline)] pt-3">
+            <Link
+              href="/profile#risk-defaults"
+              data-testid="settings-link-risk-defaults"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 no-underline transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+            >
+              Tune Risk &amp; Broker Rules →
+            </Link>
+            <Link
+              href="/profile#workspace-backup"
+              data-testid="settings-link-workspace-backup"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 no-underline transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+            >
+              9-Store Workspace Backup →
+            </Link>
+          </div>
         </div>
       </section>
     </div>

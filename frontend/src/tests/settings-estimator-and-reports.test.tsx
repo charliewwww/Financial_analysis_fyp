@@ -9,6 +9,8 @@
  *   "PASSED (1 warning)").
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -16,6 +18,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider } from "@/lib/market-context";
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import type { ReportSummary, SignalCard } from "@/types/api";
 
 let mockedPathname = "/settings";
@@ -80,6 +86,8 @@ function makeReport(overrides: Partial<ReportSummary> = {}): ReportSummary {
 const originalFetch = globalThis.fetch;
 
 beforeEach(() => {
+  deskAudio.setDeskSoundEnabled(false);
+  resetPersonalRiskProfile();
   window.localStorage.clear();
   window.sessionStorage.clear();
   mockedPathname = "/settings";
@@ -857,5 +865,319 @@ describe("Cycle 78B: /settings & SpendBoard zero-glass craft, magnetic specular 
         value: origMatchMedia,
       });
     }
+  });
+});
+
+// ── Cycle 101C: Desk Experience, Audio Sound-Check Palette & Active Defaults ─
+
+describe("Cycle 101C: /settings Desk Experience, Audio Sound-Check Palette & Active Workspace Preferences", () => {
+  it("renders settings-desk-experience-card with live US defaults, broker fee engine, risk budget, and 1-click Profile deep links", async () => {
+    mockedPathname = "/settings";
+    const { default: SettingsPage } = await import("@/app/settings/page");
+
+    renderWithProviders(<SettingsPage />);
+
+    const card = screen.getByTestId("settings-desk-experience-card");
+    const defaultsStrip = within(card).getByTestId("settings-workspace-defaults");
+
+    expect(within(defaultsStrip).getByTestId("settings-default-market-tile")).toHaveTextContent(
+      "Active Desk Market",
+    );
+    expect(within(defaultsStrip).getByTestId("settings-default-market-tile")).toHaveTextContent(
+      "US Equities",
+    );
+
+    expect(within(defaultsStrip).getByTestId("settings-default-broker-tile")).toHaveTextContent(
+      "Preferred Broker & Fee Engine",
+    );
+    expect(within(defaultsStrip).getByTestId("settings-default-broker-tile")).toHaveTextContent(
+      "Futu / Moomoo",
+    );
+
+    expect(within(defaultsStrip).getByTestId("settings-default-risk-tile")).toHaveTextContent(
+      "Risk Budget & Single-Name Cap",
+    );
+    expect(within(defaultsStrip).getByTestId("settings-default-risk-tile")).toHaveTextContent(
+      "1% risk · 30% cap",
+    );
+
+    const riskLink = within(defaultsStrip).getByRole("link", {
+      name: /tune risk & broker rules/i,
+    });
+    const backupLink = within(defaultsStrip).getByRole("link", {
+      name: /9-store workspace backup/i,
+    });
+    expect(riskLink).toHaveAttribute("href", "/profile#risk-defaults");
+    expect(backupLink).toHaveAttribute("href", "/profile#workspace-backup");
+  });
+
+  it("reflects HKEX active market and live updates to Personal Risk Profile broker & risk caps", async () => {
+    mockedPathname = "/settings";
+    window.localStorage.setItem("marketpulse-market", "hk");
+    savePersonalRiskProfile({
+      preferredBroker: "IBKR",
+      defaultRiskPct: 1.5,
+      maxSingleNameCapPct: 25,
+      hkAccountHkd: 400_000,
+    });
+
+    const { default: SettingsPage } = await import("@/app/settings/page");
+    renderWithProviders(<SettingsPage />);
+
+    const defaultsStrip = screen.getByTestId("settings-workspace-defaults");
+    expect(within(defaultsStrip).getByTestId("settings-default-market-tile")).toHaveTextContent(
+      "HKEX Hong Kong",
+    );
+    expect(within(defaultsStrip).getByTestId("settings-default-broker-tile")).toHaveTextContent(
+      "IBKR",
+    );
+    expect(within(defaultsStrip).getByTestId("settings-default-risk-tile")).toHaveTextContent(
+      "1.5% risk · 25% cap",
+    );
+    expect(within(defaultsStrip).getByTestId("settings-default-risk-tile")).toHaveTextContent(
+      "HK$400,000 base",
+    );
+
+    // Live store update propagates reactively without remounting
+    act(() => {
+      savePersonalRiskProfile({
+        preferredBroker: "SoFi / Saxo",
+        defaultRiskPct: 0.5,
+        maxSingleNameCapPct: 20,
+      });
+    });
+
+    expect(within(defaultsStrip).getByTestId("settings-default-broker-tile")).toHaveTextContent(
+      "SoFi / Saxo",
+    );
+    expect(within(defaultsStrip).getByTestId("settings-default-risk-tile")).toHaveTextContent(
+      "0.5% risk · 20% cap",
+    );
+  });
+
+  it("toggles opt-in Desk Audio ON/OFF and persists preference via desk-audio storage across remounts", async () => {
+    mockedPathname = "/settings";
+    const { default: SettingsPage } = await import("@/app/settings/page");
+
+    const { unmount } = renderWithProviders(<SettingsPage />);
+
+    const toggleBtn = screen.getByTestId("settings-audio-toggle-btn");
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    expect(toggleBtn).toHaveTextContent("Desk Audio: Muted");
+    expect(deskAudio.isDeskSoundEnabled()).toBe(false);
+
+    // Toggle ON -> persists to localStorage and desk-audio store
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+    expect(toggleBtn).toHaveTextContent("Desk Audio: ON");
+    expect(deskAudio.isDeskSoundEnabled()).toBe(true);
+    expect(window.localStorage.getItem(deskAudio.DESK_SOUND_STORAGE_KEY)).toBe("true");
+
+    // Remounting reads persisted ON state immediately
+    unmount();
+    renderWithProviders(<SettingsPage />);
+    const remountedToggle = screen.getByTestId("settings-audio-toggle-btn");
+    expect(remountedToggle).toHaveAttribute("aria-pressed", "true");
+    expect(remountedToggle).toHaveTextContent("Desk Audio: ON");
+
+    // Toggle OFF -> returns cleanly to muted
+    fireEvent.click(remountedToggle);
+    expect(remountedToggle).toHaveAttribute("aria-pressed", "false");
+    expect(remountedToggle).toHaveTextContent("Desk Audio: Muted");
+    expect(deskAudio.isDeskSoundEnabled()).toBe(false);
+    expect(window.localStorage.getItem(deskAudio.DESK_SOUND_STORAGE_KEY)).toBe("false");
+  });
+
+  it("keeps all 3 sound-check cue buttons muted when Desk Audio is OFF and surfaces an inline enable hint", async () => {
+    mockedPathname = "/settings";
+    const { default: SettingsPage } = await import("@/app/settings/page");
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      renderWithProviders(<SettingsPage />);
+
+      const palette = screen.getByTestId("settings-audio-palette");
+      const tickBtn = within(palette).getByTestId("settings-sound-test-tick");
+      const armBtn = within(palette).getByTestId("settings-sound-test-arm");
+      const completeBtn = within(palette).getByTestId("settings-sound-test-complete");
+
+      expect(tickBtn).toHaveTextContent("Preview Tick (880Hz)");
+      expect(armBtn).toHaveTextContent("Preview Arm Alert (660→990Hz)");
+      expect(completeBtn).toHaveTextContent("Preview Complete Triad (C–E–G)");
+
+      fireEvent.click(tickBtn);
+      fireEvent.click(armBtn);
+      fireEvent.click(completeBtn);
+
+      expect(soundSpy).not.toHaveBeenCalled();
+      expect(within(palette).queryByTestId("settings-audio-playing-badge")).toBeNull();
+      expect(within(palette).getByTestId("settings-audio-muted-hint")).toHaveTextContent(
+        "Enable Desk Audio above to audition tactile cues",
+      );
+
+      // Enabling Desk Audio clears the muted hint cleanly
+      fireEvent.click(within(palette).getByTestId("settings-audio-toggle-btn"));
+      expect(within(palette).queryByTestId("settings-audio-muted-hint")).toBeNull();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("auditions tick, arm, and complete cues via playDeskSound when enabled, highlights the active cue badge, and clears timers cleanly on unmount", async () => {
+    mockedPathname = "/settings";
+    const { default: SettingsPage } = await import("@/app/settings/page");
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      vi.useFakeTimers();
+      const { unmount } = renderWithProviders(<SettingsPage />);
+
+      const palette = screen.getByTestId("settings-audio-palette");
+      fireEvent.click(within(palette).getByTestId("settings-audio-toggle-btn"));
+
+      const tickBtn = within(palette).getByTestId("settings-sound-test-tick");
+      const armBtn = within(palette).getByTestId("settings-sound-test-arm");
+      const completeBtn = within(palette).getByTestId("settings-sound-test-complete");
+
+      // 1. Tick cue
+      fireEvent.click(tickBtn);
+      expect(soundSpy).toHaveBeenLastCalledWith("tick");
+      expect(tickBtn).toHaveAttribute("data-active", "true");
+      expect(tickBtn).toHaveAttribute("aria-pressed", "true");
+      expect(within(palette).getByTestId("settings-audio-playing-badge")).toHaveTextContent(
+        "Playing: Tick",
+      );
+
+      // 2. Arm Alert cue
+      fireEvent.click(armBtn);
+      expect(soundSpy).toHaveBeenLastCalledWith("arm");
+      expect(armBtn).toHaveAttribute("data-active", "true");
+      expect(tickBtn).toHaveAttribute("data-active", "false");
+      expect(within(palette).getByTestId("settings-audio-playing-badge")).toHaveTextContent(
+        "Playing: Arm Alert",
+      );
+
+      // 3. Complete Triad cue
+      fireEvent.click(completeBtn);
+      expect(soundSpy).toHaveBeenLastCalledWith("complete");
+      expect(completeBtn).toHaveAttribute("data-active", "true");
+      expect(within(palette).getByTestId("settings-audio-playing-badge")).toHaveTextContent(
+        "Playing: Complete Triad",
+      );
+      expect(soundSpy).toHaveBeenCalledTimes(3);
+
+      // Active cue badge clears cleanly after timeout
+      act(() => {
+        vi.advanceTimersByTime(1550);
+      });
+      expect(within(palette).queryByTestId("settings-audio-playing-badge")).toBeNull();
+      expect(completeBtn).toHaveAttribute("data-active", "false");
+
+      // Unmounting while a cue timer is active cleans up cleanly with zero warnings
+      fireEvent.click(tickBtn);
+      expect(within(palette).getByTestId("settings-audio-playing-badge")).toHaveTextContent(
+        "Playing: Tick",
+      );
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      soundSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("applies explicit high-contrast Light & Dark Mode brushed-gold active styling with solid opaque surfaces and zero .al-chip-btn clash", async () => {
+    mockedPathname = "/settings";
+    const { default: SettingsPage } = await import("@/app/settings/page");
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithProviders(<SettingsPage />);
+
+      const card = screen.getByTestId("settings-desk-experience-card");
+      expect(card.className).toContain("bg-white");
+      expect(card.className).toContain("dark:bg-[#161e2e]");
+      expect(card.className).toContain("border-[var(--al-outline)]");
+      expect(card.className).toContain("shadow-xs");
+      expect(card.className).not.toContain("al-glass");
+      expect(card.className).not.toContain("backdrop-blur");
+
+      // Read-only summary tiles use solid opaque slate/dark surfaces
+      for (const tileId of [
+        "settings-default-market-tile",
+        "settings-default-broker-tile",
+        "settings-default-risk-tile",
+      ]) {
+        const tile = screen.getByTestId(tileId);
+        expect(tile.className).toContain("bg-slate-50");
+        expect(tile.className).toContain("dark:bg-[#1e293b]");
+        expect(tile.className).toContain("border-[var(--al-outline)]");
+      }
+
+      const toggleBtn = screen.getByTestId("settings-audio-toggle-btn");
+      expect(toggleBtn.className).not.toContain("al-chip-btn");
+      expect(toggleBtn.className).toContain("bg-white");
+      expect(toggleBtn.className).toContain("dark:bg-[#161e2e]");
+
+      // Toggle ON -> explicit high-contrast brushed-gold styling in both light & dark modes
+      fireEvent.click(toggleBtn);
+      expect(toggleBtn.className).toContain("border-[var(--al-gold)]");
+      expect(toggleBtn.className).toContain("bg-[#fef9eb]");
+      expect(toggleBtn.className).toContain("text-[#7c5a00]");
+      expect(toggleBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(toggleBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(toggleBtn.className).not.toContain("al-chip-btn");
+
+      // Active cue button and playing badge carry the same high-contrast brushed-gold tokens
+      const tickBtn = screen.getByTestId("settings-sound-test-tick");
+      fireEvent.click(tickBtn);
+      expect(tickBtn.className).toContain("border-[var(--al-gold)]");
+      expect(tickBtn.className).toContain("bg-[#fef9eb]");
+      expect(tickBtn.className).toContain("text-[#7c5a00]");
+      expect(tickBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(tickBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(tickBtn.className).not.toContain("al-chip-btn");
+
+      const badge = screen.getByTestId("settings-audio-playing-badge");
+      expect(badge.className).toContain("border-[var(--al-gold)]");
+      expect(badge.className).toContain("bg-[#fef9eb]");
+      expect(badge.className).toContain("text-[#7c5a00]");
+      expect(badge.className).toContain("dark:bg-[#241d0c]");
+      expect(badge.className).toContain("dark:text-[#f5d57a]");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("enforces Next.js 16 default-only export, zero .al-glass / backdrop-blur, and mobile 390px overflow-safe layout on settings/page.tsx", async () => {
+    const settingsModule = await import("@/app/settings/page");
+    expect(Object.keys(settingsModule)).toEqual(["default"]);
+    expect(typeof settingsModule.default).toBe("function");
+
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../app/settings/page.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bbackdrop-blur\b/);
+
+    const SettingsPage = settingsModule.default;
+    const { container } = renderWithProviders(<SettingsPage />);
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    const card = screen.getByTestId("settings-desk-experience-card");
+    expect(card.className).toContain("min-w-0");
+    expect(card.className).toContain("max-w-full");
+    expect(card.className).toContain("overflow-hidden");
+
+    const defaultsStrip = screen.getByTestId("settings-workspace-defaults");
+    const grid = defaultsStrip.querySelector(".grid");
+    expect(grid?.className).toContain("grid-cols-1");
+    expect(grid?.className).toContain("sm:grid-cols-3");
   });
 });

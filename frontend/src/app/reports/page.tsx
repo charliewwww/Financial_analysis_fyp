@@ -4,10 +4,12 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Briefcase,
   ChevronRight,
   Copy,
   FileText,
   Gauge,
+  NotebookPen,
   Printer,
   Search,
   ShieldCheck,
@@ -30,6 +32,22 @@ import {
   type MagneticPointerProps,
 } from "@/lib/magnetic-hover";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+  type PortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
+  normalizePinnedTicker,
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
+  normalizeNoteTicker,
+  useTickerNotes,
+  type TickerNoteEntry,
+} from "@/lib/ticker-notes-store";
+import { cn } from "@/lib/utils";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/StateMessage";
@@ -801,12 +819,29 @@ function ArchiveScopeToggle({
   );
 }
 
+function normalizeReportTickerKey(raw: string): string {
+  const norm = normalizePortfolioTicker(raw);
+  if (!norm) return "";
+  const hkShort = /^(\d{1,3})\.HK$/.exec(norm);
+  return hkShort ? `${hkShort[1].padStart(4, "0")}.HK` : norm;
+}
+
+function formatHoldingShares(shares: number): string {
+  return Number.isInteger(shares)
+    ? shares.toLocaleString("en-US")
+    : shares.toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
+
 function ReportRow({
   report,
   coverage,
   showMarketBadge,
   reviewedTickers,
+  holdingByTicker,
+  pinnedTickerSet,
+  noteByTicker,
   onOpenBrief,
+  onTogglePin,
   staggerIndex,
   magneticProps,
 }: {
@@ -814,7 +849,11 @@ function ReportRow({
   coverage: ReportRowCoverage;
   showMarketBadge: boolean;
   reviewedTickers: ReadonlySet<string>;
+  holdingByTicker: ReadonlyMap<string, PortfolioHolding>;
+  pinnedTickerSet: ReadonlySet<string>;
+  noteByTicker: ReadonlyMap<string, TickerNoteEntry>;
   onOpenBrief: (ticker: string) => void;
+  onTogglePin: (ticker: string) => void;
   staggerIndex: number;
   magneticProps: MagneticPointerProps<HTMLDivElement>;
 }) {
@@ -826,7 +865,7 @@ function ReportRow({
       data-testid="report-archive-row"
       data-report-id={report.id}
       {...magneticProps}
-      className="al-magnetic-card al-stagger-in al-print-block min-w-0 overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] transition-colors duration-150"
+      className="al-magnetic-card al-stagger-in al-print-block min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] transition-colors duration-150"
       style={{ "--stagger-idx": cappedStaggerIdx } as CSSProperties}
     >
       <Link
@@ -891,7 +930,7 @@ function ReportRow({
 
       {covered.length > 0 ? (
         <div
-          className="flex min-w-0 flex-col gap-2 border-t px-4 py-2.5 sm:flex-row sm:items-center sm:gap-3"
+          className="flex min-w-0 max-w-full flex-col gap-2 border-t px-4 py-2.5"
           style={{
             borderColor:
               "color-mix(in srgb, var(--al-outline) 70%, transparent)",
@@ -899,51 +938,120 @@ function ReportRow({
               "color-mix(in srgb, var(--al-surface-elevated) 45%, transparent)",
           }}
         >
-          <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1.5">
             {covered.map((item) => {
               const reviewed = reviewedTickers.has(item.ticker);
               const dotColor = STANCE_DOT_COLOR[item.signal];
+              const tickerKey = normalizeReportTickerKey(item.ticker);
+              const holding = tickerKey
+                ? holdingByTicker.get(tickerKey)
+                : undefined;
+              const savedNote = tickerKey
+                ? noteByTicker.get(tickerKey)
+                : undefined;
+              const isPinned = Boolean(
+                tickerKey && pinnedTickerSet.has(tickerKey),
+              );
+
               return (
-                <button
+                <div
                   key={item.ticker}
-                  type="button"
-                  data-testid={`report-row-brief-${report.id}-${item.ticker}`}
-                  data-signal={item.signal}
-                  data-reviewed={reviewed ? "true" : "false"}
-                  onClick={() => onOpenBrief(item.ticker)}
-                  aria-label={`Open 30-second instant brief for ${item.ticker} (${item.signal} consensus${reviewed ? ", reviewed today" : ""})`}
-                  title={`Open 30s brief for ${item.ticker} · ${item.signal} (${item.desks} ${item.desks === 1 ? "desk" : "desks"})${reviewed ? " · Reviewed today" : ""}`}
-                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-0.5 text-[11px] transition-all duration-150 hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1"
                 >
-                  <span
-                    aria-hidden="true"
-                    data-stance-dot={item.signal}
-                    className="inline-block size-2 shrink-0 rounded-full"
-                    style={{
-                      background: dotColor,
-                      boxShadow: `0 0 0 2px color-mix(in srgb, ${dotColor} 20%, transparent)`,
-                    }}
-                  />
-                  <span className="font-mono font-bold text-[var(--al-on-surface)]">
-                    {item.ticker}
-                  </span>
-                  {reviewed ? (
+                  <button
+                    type="button"
+                    data-testid={`report-row-brief-${report.id}-${item.ticker}`}
+                    data-signal={item.signal}
+                    data-reviewed={reviewed ? "true" : "false"}
+                    onClick={() => onOpenBrief(item.ticker)}
+                    aria-label={`Open 30-second instant brief for ${item.ticker} (${item.signal} consensus${reviewed ? ", reviewed today" : ""})`}
+                    title={`Open 30s brief for ${item.ticker} · ${item.signal} (${item.desks} ${item.desks === 1 ? "desk" : "desks"})${reviewed ? " · Reviewed today" : ""}`}
+                    className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-0.5 text-[11px] transition-all duration-150 hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-surface-elevated)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  >
                     <span
-                      data-testid={`report-row-reviewed-${report.id}-${item.ticker}`}
                       aria-hidden="true"
-                      className="text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                      data-stance-dot={item.signal}
+                      className="inline-block size-2 shrink-0 rounded-full"
+                      style={{
+                        background: dotColor,
+                        boxShadow: `0 0 0 2px color-mix(in srgb, ${dotColor} 20%, transparent)`,
+                      }}
+                    />
+                    <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                      {item.ticker}
+                    </span>
+                    {reviewed ? (
+                      <span
+                        data-testid={`report-row-reviewed-${report.id}-${item.ticker}`}
+                        aria-hidden="true"
+                        className="text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                      >
+                        ✓
+                      </span>
+                    ) : null}
+                    <span
+                      className="inline-flex items-center gap-0.5 font-mono text-[10px] font-semibold"
+                      style={{ color: "var(--al-gold)" }}
                     >
-                      ✓
+                      <Zap className="size-2.5 shrink-0" aria-hidden="true" />
+                      30s
+                    </span>
+                  </button>
+
+                  {holding ? (
+                    <span
+                      data-testid={`report-in-book-${item.ticker}`}
+                      title={`${item.ticker} held in Personal Portfolio (${formatHoldingShares(holding.shares)} sh)`}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/40 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-emerald-800 dark:border-emerald-500/40 dark:bg-[#10261f] dark:text-emerald-300"
+                    >
+                      <Briefcase
+                        className="size-2.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>{`In Book · ${formatHoldingShares(holding.shares)} sh`}</span>
                     </span>
                   ) : null}
-                  <span
-                    className="inline-flex items-center gap-0.5 font-mono text-[10px] font-semibold"
-                    style={{ color: "var(--al-gold)" }}
+
+                  {savedNote ? (
+                    <span
+                      data-testid={`report-note-badge-${item.ticker}`}
+                      title={savedNote.note}
+                      aria-label={`Private note for ${item.ticker}: ${savedNote.note}`}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[10px] font-semibold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    >
+                      <NotebookPen
+                        className="size-2.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Note</span>
+                    </span>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    data-testid={`report-pin-btn-${item.ticker}`}
+                    aria-pressed={isPinned}
+                    aria-label={
+                      isPinned
+                        ? `Unpin ${item.ticker} from Pinned Ideas`
+                        : `Pin ${item.ticker} to Pinned Ideas`
+                    }
+                    title={
+                      isPinned
+                        ? `Unpin ${item.ticker} from Pinned Ideas`
+                        : `Pin ${item.ticker} to Pinned Ideas`
+                    }
+                    onClick={() => onTogglePin(item.ticker)}
+                    className={cn(
+                      "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold leading-none transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                      isPinned
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                    )}
                   >
-                    <Zap className="size-2.5 shrink-0" aria-hidden="true" />
-                    30s
-                  </span>
-                </button>
+                    <span>{isPinned ? "★ Pinned" : "★ Pin"}</span>
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -951,7 +1059,7 @@ function ReportRow({
           {excerpt ? (
             <p
               data-testid={`report-row-excerpt-${report.id}`}
-              className="min-w-0 flex-1 truncate text-xs leading-5"
+              className="min-w-0 max-w-full truncate text-xs leading-5"
               style={{ color: "var(--al-on-surface-muted)" }}
               title={`${excerpt.ticker}: ${excerpt.text}`}
             >
@@ -986,13 +1094,53 @@ export default function ReportsPage() {
   const [validationFilter, setValidationFilter] =
     useState<ValidationFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [inBookOnly, setInBookOnly] = useState(false);
+  const [pinnedOnly, setPinnedOnly] = useState(false);
   const [activeBriefTicker, setActiveBriefTicker] = useState<string | null>(
     null,
   );
   const [copiedDigest, setCopiedDigest] = useState(false);
   const copyDigestTimerRef = useRef<number | null>(null);
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+  const portfolioState = usePortfolioState();
+  const pinnedTickers = usePinnedTickers();
+  const tickerNotes = useTickerNotes();
   const magneticRowProps = useMagneticPointerProps<HTMLDivElement>();
+
+  const holdingByTicker = useMemo(() => {
+    const map = new Map<string, PortfolioHolding>();
+    for (const holding of portfolioState.holdings) {
+      if (!Number.isFinite(holding.shares) || holding.shares <= 0) continue;
+      const key = normalizeReportTickerKey(holding.ticker);
+      if (key && !map.has(key)) {
+        map.set(key, holding);
+      }
+    }
+    return map;
+  }, [portfolioState.holdings]);
+
+  const pinnedTickerSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const raw of pinnedTickers) {
+      const key = normalizeReportTickerKey(normalizePinnedTicker(raw));
+      if (key) set.add(key);
+    }
+    return set;
+  }, [pinnedTickers]);
+
+  const noteByTicker = useMemo(() => {
+    const map = new Map<string, TickerNoteEntry>();
+    for (const [rawKey, entry] of Object.entries(tickerNotes)) {
+      if (!entry?.note?.trim()) continue;
+      const key = normalizeReportTickerKey(
+        normalizeNoteTicker(entry.ticker || rawKey),
+      );
+      if (key && !map.has(key)) {
+        map.set(key, entry);
+      }
+    }
+    return map;
+  }, [tickerNotes]);
 
   useEffect(() => {
     return () => {
@@ -1123,6 +1271,48 @@ export default function ReportsPage() {
     };
   }, [data]);
 
+  const { inBookReportCount, pinnedReportCount, reportPersonalMetaById } =
+    useMemo(() => {
+      const items = data?.items ?? [];
+      let ownedReports = 0;
+      let pinnedReports = 0;
+      const metaMap = new Map<
+        number,
+        { hasInBook: boolean; hasPinned: boolean }
+      >();
+
+      for (const report of items) {
+        const covered = reportCoverageById.get(report.id)?.covered ?? [];
+        let hasInBook = false;
+        let hasPinned = false;
+
+        for (const item of covered) {
+          const key = normalizeReportTickerKey(item.ticker);
+          if (!key) continue;
+          if (!hasInBook && holdingByTicker.has(key)) {
+            hasInBook = true;
+          }
+          if (!hasPinned && pinnedTickerSet.has(key)) {
+            hasPinned = true;
+          }
+          if (hasInBook && hasPinned) break;
+        }
+
+        if (hasInBook) ownedReports += 1;
+        if (hasPinned) pinnedReports += 1;
+        metaMap.set(report.id, { hasInBook, hasPinned });
+      }
+
+      return {
+        inBookReportCount: ownedReports,
+        pinnedReportCount: pinnedReports,
+        reportPersonalMetaById: metaMap,
+      };
+    }, [data?.items, reportCoverageById, holdingByTicker, pinnedTickerSet]);
+
+  const effectiveInBookOnly = inBookOnly && inBookReportCount > 0;
+  const effectivePinnedOnly = pinnedOnly && pinnedReportCount > 0;
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const filteredItems = useMemo(() => {
@@ -1132,6 +1322,13 @@ export default function ReportsPage() {
         validationFilter !== "all" &&
         validationBucket(report.validation_status) !== validationFilter
       ) {
+        return false;
+      }
+      const personalMeta = reportPersonalMetaById.get(report.id);
+      if (effectiveInBookOnly && !personalMeta?.hasInBook) {
+        return false;
+      }
+      if (effectivePinnedOnly && !personalMeta?.hasPinned) {
         return false;
       }
       if (!normalizedQuery) return true;
@@ -1150,7 +1347,15 @@ export default function ReportsPage() {
         .toLowerCase();
       return haystack.includes(normalizedQuery);
     });
-  }, [data, validationFilter, normalizedQuery, reportCoverageById]);
+  }, [
+    data,
+    validationFilter,
+    effectiveInBookOnly,
+    effectivePinnedOnly,
+    normalizedQuery,
+    reportCoverageById,
+    reportPersonalMetaById,
+  ]);
 
   const visibleTickerQueue = useMemo(() => {
     const out: string[] = [];
@@ -1200,6 +1405,13 @@ export default function ReportsPage() {
   function handleOpenBrief(ticker: string) {
     const sym = ticker.trim().toUpperCase();
     if (sym) setActiveBriefTicker(sym);
+  }
+
+  function handleTogglePin(ticker: string) {
+    const sym = normalizeReportTickerKey(normalizePinnedTicker(ticker));
+    if (!sym) return;
+    togglePinnedTicker(sym);
+    playDeskSound("tick");
   }
 
   const activeScopeLabel = scopeDisplayLabel(activeScope);
@@ -1272,6 +1484,8 @@ export default function ReportsPage() {
               Validation:
             </strong>{" "}
             {printValidationLabel}
+            {effectiveInBookOnly ? " · In Book" : ""}
+            {effectivePinnedOnly ? " · Pinned" : ""}
             {searchQuery.trim() ? ` · "${searchQuery.trim()}"` : ""}
           </span>
           <span aria-hidden="true">·</span>
@@ -1464,6 +1678,63 @@ export default function ReportsPage() {
                 })}
               </div>
 
+              {inBookReportCount > 0 || pinnedReportCount > 0 ? (
+                <div
+                  data-testid="reports-personal-filters"
+                  role="group"
+                  aria-label="Filter reports by personal workspace"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
+                >
+                  {inBookReportCount > 0 ? (
+                    <button
+                      type="button"
+                      data-testid="reports-filter-in-book"
+                      data-active={effectiveInBookOnly ? "true" : "false"}
+                      aria-pressed={effectiveInBookOnly}
+                      title="Show only reports covering holdings in your Personal Portfolio"
+                      onClick={() => {
+                        playDeskSound("tick");
+                        setInBookOnly((prev) => !prev);
+                      }}
+                      className={cn(
+                        "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        effectiveInBookOnly
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                      )}
+                    >
+                      <Briefcase
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>{`In Book (${inBookReportCount})`}</span>
+                    </button>
+                  ) : null}
+
+                  {pinnedReportCount > 0 ? (
+                    <button
+                      type="button"
+                      data-testid="reports-filter-pinned"
+                      data-active={effectivePinnedOnly ? "true" : "false"}
+                      aria-pressed={effectivePinnedOnly}
+                      title="Show only reports covering your Pinned Stock Ideas"
+                      onClick={() => {
+                        playDeskSound("tick");
+                        setPinnedOnly((prev) => !prev);
+                      }}
+                      className={cn(
+                        "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                        effectivePinnedOnly
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+                      )}
+                    >
+                      <span>{`★ Pinned (${pinnedReportCount})`}</span>
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+
               <button
                 type="button"
                 data-testid="reports-copy-digest-btn"
@@ -1517,7 +1788,7 @@ export default function ReportsPage() {
           {/* Report List */}
           {filteredItems.length > 0 ? (
             <section
-              key={`${activeScope}:${validationFilter}:${page}`}
+              key={`${activeScope}:${validationFilter}:${effectiveInBookOnly}:${effectivePinnedOnly}:${page}`}
               className="space-y-2.5"
             >
               {filteredItems.map((report, idx) => (
@@ -1533,7 +1804,11 @@ export default function ReportsPage() {
                   }
                   showMarketBadge={activeScope === "all"}
                   reviewedTickers={reviewedTickers}
+                  holdingByTicker={holdingByTicker}
+                  pinnedTickerSet={pinnedTickerSet}
+                  noteByTicker={noteByTicker}
                   onOpenBrief={handleOpenBrief}
+                  onTogglePin={handleTogglePin}
                   staggerIndex={idx}
                   magneticProps={magneticRowProps}
                 />
@@ -1545,7 +1820,24 @@ export default function ReportsPage() {
                 className="text-sm"
                 style={{ color: "var(--al-on-surface-muted)" }}
               >
-                {searchQuery.trim() && validationFilter !== "all" ? (
+                {effectiveInBookOnly || effectivePinnedOnly ? (
+                  <>
+                    No reports match the active{" "}
+                    <strong className="text-foreground">
+                      {[
+                        effectiveInBookOnly ? "In Book" : null,
+                        effectivePinnedOnly ? "Pinned" : null,
+                        validationFilter !== "all" ? validationFilter : null,
+                        searchQuery.trim()
+                          ? `"${searchQuery.trim()}"`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" + ")}
+                    </strong>{" "}
+                    filters on this page.
+                  </>
+                ) : searchQuery.trim() && validationFilter !== "all" ? (
                   <>
                     No reports match{" "}
                     <strong className="text-foreground">
@@ -1577,14 +1869,19 @@ export default function ReportsPage() {
               </p>
               <button
                 type="button"
+                data-testid="reports-reset-filters-btn"
                 onClick={() => {
                   playDeskSound("tick");
                   setValidationFilter("all");
                   setSearchQuery("");
+                  setInBookOnly(false);
+                  setPinnedOnly(false);
                 }}
-                className="al-chip-btn"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors duration-150 hover:bg-[#fdf1cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#322810]"
               >
-                Show all reports
+                {effectiveInBookOnly || effectivePinnedOnly
+                  ? "Reset Filters"
+                  : "Show all reports"}
               </button>
             </div>
           )}

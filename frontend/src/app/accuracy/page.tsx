@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, BarChart3, CheckCircle2, Clock, Eye, Gavel, ShieldCheck, Target, XCircle } from "lucide-react";
+import { ArrowRight, BarChart3, Check, CheckCircle2, Clock, Copy, Eye, Gavel, Printer, ShieldCheck, Target, XCircle } from "lucide-react";
 
 import { fetchAblation, fetchAccuracyStats, fetchChiefVerdictAccuracy, fetchReport, fetchReports, fetchSignals } from "@/lib/api";
-import type { ChiefVerdictRecord, Prediction, ReportDetail, Signal, SignalTypeBreakdown } from "@/types/api";
+import type { AccuracyStats, ChiefVerdictAccuracy, ChiefVerdictRecord, Prediction, ReportDetail, Signal, SignalTypeBreakdown } from "@/types/api";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/StateMessage";
 import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
@@ -23,8 +23,11 @@ import {
   type HouseVerdictOutcomeContext,
 } from "@/components/HouseVerdictInspectDrawer";
 import { stripCitationTags } from "@/lib/citations";
+import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
-import { useMarket, marketForTicker, MARKET_LABELS } from "@/lib/market-context";
+import { useMarket, marketForTicker, MARKET_LABELS, type MarketId } from "@/lib/market-context";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { cn } from "@/lib/utils";
 
 const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
   BULLISH: "green",
@@ -61,9 +64,162 @@ function fmtDate(iso: string | null | undefined): string {
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
-function fmtMoney(value: number | null | undefined): string {
+function fmtMoney(value: number | null | undefined, ticker?: string | null): string {
   if (value == null || Number.isNaN(value)) return "-";
-  return `$${value.toFixed(2)}`;
+  const prefix = marketForTicker(ticker) === "hk" ? "HK$" : "$";
+  return `${prefix}${value.toFixed(2)}`;
+}
+
+type OutcomeFilter = "all" | "hit" | "miss" | "pending";
+
+const OUTCOME_FILTER_META: ReadonlyArray<{ id: OutcomeFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "hit", label: "Hits" },
+  { id: "miss", label: "Misses" },
+  { id: "pending", label: "Pending" },
+];
+
+const OUTCOME_FILTER_LABELS: Record<OutcomeFilter, string> = {
+  all: "All",
+  hit: "Hits",
+  miss: "Misses",
+  pending: "Pending",
+};
+
+const OUTCOME_EMPTY_NOUNS: Record<OutcomeFilter, string> = {
+  all: "tracked",
+  hit: "hit",
+  miss: "missed",
+  pending: "pending",
+};
+
+function sanitizeMdCell(value: string | null | undefined): string {
+  if (!value) return "-";
+  return value.replace(/\|/g, "\\|").replace(/\s+/g, " ").trim() || "-";
+}
+
+function formatPredictionOutcomeLabel(prediction: Prediction): "HIT" | "MISS" | "PENDING" {
+  if (prediction.prediction_correct === true) return "HIT";
+  if (prediction.prediction_correct === false) return "MISS";
+  return "PENDING";
+}
+
+function buildAccuracyAuditMarkdown(params: {
+  market: MarketId;
+  snapshotDate: string;
+  stats: AccuracyStats | null;
+  chiefVerdict: ChiefVerdictAccuracy | null;
+  ablation: AblationResultPayload | null;
+  selectedReport: ReportDetail | null;
+  outcomeFilter: OutcomeFilter;
+  visiblePredictions: Prediction[];
+}): string {
+  const {
+    market,
+    snapshotDate,
+    stats,
+    chiefVerdict,
+    ablation,
+    selectedReport,
+    outcomeFilter,
+    visiblePredictions,
+  } = params;
+  const marketScopeLabel =
+    market === "hk" ? "Hong Kong (HKEX)" : "US Equities (US)";
+  const filterLabel = OUTCOME_FILTER_LABELS[outcomeFilter];
+  const lines: string[] = [
+    "# MarketPulse Institutional Accuracy Audit",
+    "",
+    `**Market:** ${marketScopeLabel} · **Date:** ${snapshotDate} · **Outcome Filter:** ${filterLabel}`,
+    "",
+    "## Overall Prediction Accuracy",
+    `- **Overall Accuracy:** ${fmtPct(stats?.direction_accuracy_pct)}${stats ? ` (${stats.direction_correct.toLocaleString("en-US")} correct)` : ""}`,
+    `- **Checked / Total Calls:** ${stats ? `${stats.checked.toLocaleString("en-US")}/${stats.total.toLocaleString("en-US")} (${stats.unchecked.toLocaleString("en-US")} pending)` : "-"}`,
+    `- **Avg Abs Error (1W):** ${fmtPct(stats?.avg_absolute_error_pct, 2)}`,
+  ];
+
+  const chiefHitRatePct =
+    chiefVerdict && chiefVerdict.hit_rate != null && Number.isFinite(chiefVerdict.hit_rate)
+      ? chiefVerdict.hit_rate * 100
+      : null;
+
+  lines.push(
+    "",
+    "## Chief Strategist Verdict Track Record",
+    `- **Chief Verdict Hit Rate:** ${fmtPct(chiefHitRatePct)}${chiefVerdict ? ` (${chiefVerdict.correct.toLocaleString("en-US")}/${chiefVerdict.checked.toLocaleString("en-US")} matured · ${chiefVerdict.total.toLocaleString("en-US")} total)` : ""}`,
+    `- **Action Mix:** ${chiefVerdict ? `${chiefVerdict.buy_calls} BUY · ${chiefVerdict.sell_calls} SELL · ${chiefVerdict.hold_calls} HOLD` : "-"}`,
+  );
+
+  const signalTypeRows = Object.entries(stats?.by_signal_type ?? {})
+    .filter(([, value]) => value.total > 0)
+    .sort((a, b) => {
+      const accA = a[1].accuracy_pct ?? -1;
+      const accB = b[1].accuracy_pct ?? -1;
+      if (accB !== accA) return accB - accA;
+      return b[1].total - a[1].total;
+    });
+
+  lines.push("", "## Signal Type Breakdown");
+  if (signalTypeRows.length > 0) {
+    lines.push(
+      "| Signal Type | Hit Rate | Correct / Total |",
+      "| --- | --- | --- |",
+    );
+    for (const [type, value] of signalTypeRows) {
+      const cleanType = sanitizeMdCell(type.replace(/_/g, " ").toLowerCase());
+      const rate = value.accuracy_pct == null ? "pending" : `${value.accuracy_pct.toFixed(1)}%`;
+      lines.push(`| ${cleanType} | ${rate} | ${value.correct}/${value.total} |`);
+    }
+  } else {
+    lines.push("- No signal-type breakdown recorded yet.");
+  }
+
+  lines.push(
+    "",
+    "## Validation & Ablation Study",
+    `- **Reports Analyzed:** ${ablation ? (ablation.total_reports_analyzed ?? 0).toLocaleString("en-US") : "-"}`,
+    `- **Retry Rate:** ${fmtPct(ablation?.retry_rate_pct)}`,
+    `- **Discrepancy Reduction:** ${fmtPct(ablation?.discrepancy_reduction_pct)}`,
+    `- **Avg Citation Rate:** ${fmtPct(ablation?.avg_citation_rate_pct)}`,
+  );
+
+  const reportHeading = selectedReport
+    ? `${sanitizeMdCell(selectedReport.sector_name)} (Filter: ${filterLabel} · ${visiblePredictions.length} shown)`
+    : `Filter: ${filterLabel} · ${visiblePredictions.length} shown`;
+
+  lines.push("", `## Audited Predictions — ${reportHeading}`);
+  if (visiblePredictions.length > 0) {
+    lines.push(
+      "| Ticker | Direction | Price Path | Expected Move | Realized 1W | Outcome |",
+      "| --- | --- | --- | --- | --- | --- |",
+    );
+    for (const prediction of visiblePredictions) {
+      const direction = (prediction.ai_direction ?? "NEUTRAL").toUpperCase();
+      const priceStart = fmtMoney(prediction.price_at_report, prediction.ticker);
+      const priceEnd =
+        prediction.price_1w_later != null
+          ? fmtMoney(prediction.price_1w_later, prediction.ticker)
+          : "awaiting";
+      const expected = sanitizeMdCell(prediction.ai_predicted_change);
+      const realized =
+        prediction.actual_change_1w != null
+          ? `${prediction.actual_change_1w >= 0 ? "+" : ""}${prediction.actual_change_1w.toFixed(1)}%`
+          : "-";
+      const outcome = formatPredictionOutcomeLabel(prediction);
+      lines.push(
+        `| ${sanitizeMdCell(prediction.ticker)} | ${direction} | ${priceStart} -> ${priceEnd} | ${expected} | ${realized} | ${outcome} |`,
+      );
+    }
+  } else {
+    lines.push(`- No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions visible for the current filter.`);
+  }
+
+  lines.push(
+    "",
+    "> Directional calibration audit generated by MarketPulse — not financial advice.",
+  );
+
+  return lines.join("\n");
 }
 
 function hitRateVisual(pct: number | null | undefined): {
@@ -156,14 +312,26 @@ function PredictionCard({
   const cleanRisk = stripCitationTags(prediction.ai_risk);
   const signalCardId = prediction.signal_card_id;
 
+  const outcomeKey =
+    prediction.prediction_correct === true
+      ? "hit"
+      : prediction.prediction_correct === false
+        ? "miss"
+        : "pending";
+
   return (
-    <article className="flex min-w-0 flex-col rounded-xl border p-4" style={{ borderColor: "var(--al-outline)" }}>
+    <article
+      data-testid={`accuracy-prediction-card-${prediction.id}`}
+      data-outcome={outcomeKey}
+      className="flex min-w-0 flex-col rounded-xl border p-4"
+      style={{ borderColor: "var(--al-outline)" }}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="font-mono text-lg font-bold">{prediction.ticker}</div>
           <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-            {fmtMoney(prediction.price_at_report)} at report
-            {prediction.price_1w_later != null ? ` -> ${fmtMoney(prediction.price_1w_later)}` : " -> awaiting"}
+            {fmtMoney(prediction.price_at_report, prediction.ticker)} at report
+            {prediction.price_1w_later != null ? ` -> ${fmtMoney(prediction.price_1w_later, prediction.ticker)}` : " -> awaiting"}
           </div>
         </div>
         <div className="flex flex-wrap justify-end gap-1.5">
@@ -368,25 +536,31 @@ function ReportSelector({
   );
 }
 
-function AblationStudy() {
-  const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ["ablation"],
-    queryFn: fetchAblation,
-    staleTime: 5 * 60_000,
-  });
-
+function AblationStudy({
+  data,
+  isLoading,
+  isError,
+  error,
+  onRetry,
+}: {
+  data: AblationResultPayload | undefined;
+  isLoading: boolean;
+  isError: boolean;
+  error: unknown;
+  onRetry: () => void;
+}) {
   if (isLoading) return <Skeleton className="h-44 w-full rounded-2xl" />;
   if (isError)
     return (
       <ErrorState
         title="Failed to load validation study"
         detail={String(error)}
-        onRetry={() => refetch()}
+        onRetry={onRetry}
       />
     );
   if (!data) return null;
 
-  const result = data as AblationResultPayload;
+  const result = data;
 
   return (
     <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
@@ -649,21 +823,20 @@ function HouseCallRow({
 }
 
 function HouseCallSection({
+  data,
+  isLoading,
+  isError,
   onInspectHouse,
 }: {
+  data: ChiefVerdictAccuracy | undefined;
+  isLoading: boolean;
+  isError: boolean;
   onInspectHouse: (
     ticker: string,
     verdictId: number,
     outcomeContext: HouseVerdictOutcomeContext,
   ) => void;
 }) {
-  const { market } = useMarket();
-  const { data, isLoading, isError } = useQuery({
-    queryKey: ["chief-verdict-accuracy", market],
-    queryFn: () => fetchChiefVerdictAccuracy(market),
-    staleTime: 60_000,
-  });
-
   if (isLoading) return <Skeleton className="h-44 w-full rounded-2xl" />;
   if (isError || !data) return null;
 
@@ -742,6 +915,10 @@ function HouseCallSection({
 export default function AccuracyPage() {
   const { market } = useMarket();
   const [selectedReportId, setSelectedReportId] = useState<number | null>(null);
+  const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>("all");
+  const [copiedAudit, setCopiedAudit] = useState(false);
+  const isMountedRef = useRef(true);
+  const copyAuditTimerRef = useRef<number | null>(null);
   const [inspectedSignal, setInspectedSignal] = useState<{
     cardId: number;
     outcomeContext: SignalQuickInspectOutcomeContext;
@@ -752,7 +929,28 @@ export default function AccuracyPage() {
     outcomeContext: HouseVerdictOutcomeContext;
   } | null>(null);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyAuditTimerRef.current !== null) {
+        window.clearTimeout(copyAuditTimerRef.current);
+        copyAuditTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const stats = useQuery({ queryKey: ["accuracy"], queryFn: fetchAccuracyStats });
+  const chiefVerdict = useQuery({
+    queryKey: ["chief-verdict-accuracy", market],
+    queryFn: () => fetchChiefVerdictAccuracy(market),
+    staleTime: 60_000,
+  });
+  const ablation = useQuery({
+    queryKey: ["ablation"],
+    queryFn: fetchAblation,
+    staleTime: 5 * 60_000,
+  });
   const signals = useQuery({ queryKey: ["signals", { page_size: 50, market }], queryFn: () => fetchSignals({ page_size: 50, market }) });
   const reportList = useQuery({ queryKey: ["reports", { page_size: 25 }], queryFn: () => fetchReports({ page_size: 25 }) });
 
@@ -777,12 +975,167 @@ export default function AccuracyPage() {
   const activeSignals = signals.data?.items.filter((signal) => signal.status === "active") ?? [];
   const selectedStats = selectedReport ? reportAccuracy(selectedReport) : null;
 
+  const outcomeCounts = useMemo(() => {
+    const list = selectedReport?.predictions ?? [];
+    let hit = 0;
+    let miss = 0;
+    let pending = 0;
+    for (const prediction of list) {
+      if (prediction.prediction_correct === true) hit += 1;
+      else if (prediction.prediction_correct === false) miss += 1;
+      else pending += 1;
+    }
+    return { all: list.length, hit, miss, pending };
+  }, [selectedReport]);
+
+  const filteredPredictions = useMemo(() => {
+    const list = selectedReport?.predictions ?? [];
+    if (outcomeFilter === "hit") {
+      return list.filter((prediction) => prediction.prediction_correct === true);
+    }
+    if (outcomeFilter === "miss") {
+      return list.filter((prediction) => prediction.prediction_correct === false);
+    }
+    if (outcomeFilter === "pending") {
+      return list.filter((prediction) => prediction.prediction_correct == null);
+    }
+    return list;
+  }, [selectedReport, outcomeFilter]);
+
+  function handleSelectOutcomeFilter(next: OutcomeFilter) {
+    if (next !== outcomeFilter) {
+      playDeskSound("tick");
+      setOutcomeFilter(next);
+    }
+  }
+
+  async function handleCopyAudit() {
+    const markdown = buildAccuracyAuditMarkdown({
+      market,
+      snapshotDate: new Date().toISOString().slice(0, 10),
+      stats: stats.data ?? null,
+      chiefVerdict: chiefVerdict.data ?? null,
+      ablation: (ablation.data as AblationResultPayload | undefined) ?? null,
+      selectedReport,
+      outcomeFilter,
+      visiblePredictions: filteredPredictions,
+    });
+    playDeskSound("tick");
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+    if (!isMountedRef.current) return;
+    if (copied) {
+      setCopiedAudit(true);
+      if (copyAuditTimerRef.current !== null) {
+        window.clearTimeout(copyAuditTimerRef.current);
+      }
+      copyAuditTimerRef.current = window.setTimeout(() => {
+        if (!isMountedRef.current) return;
+        setCopiedAudit(false);
+        copyAuditTimerRef.current = null;
+      }, 2000);
+    }
+  }
+
+  function handlePrintAudit() {
+    playDeskSound("tick");
+    if (typeof window !== "undefined" && typeof window.print === "function") {
+      window.print();
+    }
+  }
+
   const loading = stats.isLoading || reportList.isLoading || reportDetails.isLoading;
+  const printDateStamp = new Date().toISOString().slice(0, 10);
+  const printMarketLabel = market === "hk" ? "Hong Kong (HKEX)" : "US Equities";
+  const chiefHitRatePct =
+    chiefVerdict.data && chiefVerdict.data.hit_rate != null && Number.isFinite(chiefVerdict.data.hit_rate)
+      ? chiefVerdict.data.hit_rate * 100
+      : null;
 
   return (
-    <div className="min-w-0 max-w-full space-y-6">
-      <HubSubNav items={PERFORMANCE_SUB_NAV} ariaLabel="Performance navigation" />
-      <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+    <div className="min-w-0 max-w-full space-y-6 overflow-x-clip">
+      {/* Print-Only Institutional Audit Masthead (uses <section> so @media print preserves it) */}
+      <section
+        data-testid="accuracy-print-masthead"
+        aria-label="Trust Ledger institutional accuracy audit print masthead"
+        className="hidden print:block al-print-block mb-4 border-b-2 border-[#b8860b] pb-3"
+      >
+        <div
+          aria-hidden="true"
+          data-testid="accuracy-print-masthead-gold-bar"
+          className="mb-2 h-[3px] w-full"
+          style={{ backgroundColor: "#b8860b" }}
+        />
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="text-base font-extrabold tracking-tight text-[var(--al-on-surface)]">
+            MarketPulse · Trust Ledger &amp; Accuracy Audit
+          </div>
+          <span
+            data-testid="accuracy-print-date"
+            suppressHydrationWarning
+            className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+          >
+            {printDateStamp}
+          </span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Market:
+            </strong>{" "}
+            {printMarketLabel} ({MARKET_LABELS[market].short})
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Checked:
+            </strong>{" "}
+            {stats.data
+              ? `${stats.data.checked.toLocaleString("en-US")}/${stats.data.total.toLocaleString("en-US")}`
+              : "-"}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="font-semibold text-[var(--al-on-surface)]">
+              Accuracy:
+            </strong>{" "}
+            {fmtPct(stats.data?.direction_accuracy_pct)}
+          </span>
+          {chiefHitRatePct != null ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="font-semibold text-[var(--al-on-surface)]">
+                  House Verdicts:
+                </strong>{" "}
+                {fmtPct(chiefHitRatePct)}
+              </span>
+            </>
+          ) : null}
+          {selectedReport ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="font-semibold text-[var(--al-on-surface)]">
+                  Filter:
+                </strong>{" "}
+                {OUTCOME_FILTER_LABELS[outcomeFilter]} ({filteredPredictions.length})
+              </span>
+            </>
+          ) : null}
+        </div>
+      </section>
+
+      <HubSubNav
+        items={PERFORMANCE_SUB_NAV}
+        ariaLabel="Performance navigation"
+        className="al-print-hide print:hidden"
+      />
+      <header className="flex min-w-0 max-w-full flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div className="min-w-0">
           <div className="al-eyebrow">Prediction Tracker</div>
           <h1 className="mt-1 text-3xl md:text-4xl">Trust Ledger</h1>
@@ -794,7 +1147,67 @@ export default function AccuracyPage() {
             for hit rate against baselines, calibration, and a paper portfolio.
           </p>
         </div>
-        <Pill variant="gold" className="self-start md:self-auto">outcome ledger</Pill>
+        <div
+          data-testid="accuracy-header-actions"
+          role="group"
+          aria-label="Institutional accuracy audit export actions"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-2 self-start md:self-auto"
+        >
+          <button
+            type="button"
+            data-testid="accuracy-copy-audit-btn"
+            onClick={() => void handleCopyAudit()}
+            title="Copy structured Markdown institutional accuracy & ablation audit brief"
+            className={cn(
+              "inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              !copiedAudit &&
+                "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/65 hover:bg-[var(--al-hover)]",
+            )}
+            style={
+              copiedAudit
+                ? {
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                  }
+                : undefined
+            }
+          >
+            {copiedAudit ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copied Audit</span>
+              </>
+            ) : (
+              <>
+                <Copy
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Copy Audit</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="accuracy-print-btn"
+            onClick={handlePrintAudit}
+            title="Print or save Trust Ledger audit brief as PDF"
+            className="inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/65 hover:bg-[var(--al-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+          >
+            <Printer
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span>Print / PDF</span>
+          </button>
+
+          <Pill variant="gold" className="shrink-0">outcome ledger</Pill>
+        </div>
       </header>
 
       {stats.isError ? (
@@ -835,6 +1248,9 @@ export default function AccuracyPage() {
       ) : null}
 
       <HouseCallSection
+        data={chiefVerdict.data}
+        isLoading={chiefVerdict.isLoading}
+        isError={chiefVerdict.isError}
         onInspectHouse={(ticker, verdictId, outcomeContext) => {
           setInspectedSignal(null);
           setInspectedHouseVerdict({ ticker, verdictId, outcomeContext });
@@ -865,18 +1281,74 @@ export default function AccuracyPage() {
                   <MetricChip label="Pending" value={selectedStats?.pending ?? 0} />
                 </div>
               </div>
-              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                {selectedReport.predictions.map((prediction) => (
-                  <PredictionCard
-                    key={prediction.id}
-                    prediction={prediction}
-                    onInspect={(cardId, outcomeContext) => {
-                      setInspectedHouseVerdict(null);
-                      setInspectedSignal({ cardId, outcomeContext });
-                    }}
-                  />
-                ))}
+
+              <div
+                data-testid="accuracy-outcome-filter-bar"
+                role="group"
+                aria-label="Filter predictions by outcome"
+                className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
+                {OUTCOME_FILTER_META.map((chip) => {
+                  const isActive = outcomeFilter === chip.id;
+                  const count = outcomeCounts[chip.id];
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      data-testid={`accuracy-filter-${chip.id}`}
+                      data-active={isActive ? "true" : "false"}
+                      aria-pressed={isActive}
+                      onClick={() => handleSelectOutcomeFilter(chip.id)}
+                      className={cn(
+                        "inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        isActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:text-white",
+                      )}
+                    >
+                      {chip.label} ({count})
+                    </button>
+                  );
+                })}
               </div>
+
+              {filteredPredictions.length > 0 ? (
+                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {filteredPredictions.map((prediction) => (
+                    <PredictionCard
+                      key={prediction.id}
+                      prediction={prediction}
+                      onInspect={(cardId, outcomeContext) => {
+                        setInspectedHouseVerdict(null);
+                        setInspectedSignal({ cardId, outcomeContext });
+                      }}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div
+                  data-testid="accuracy-outcome-empty"
+                  className="flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/60 p-5 sm:flex-row sm:items-center"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-sm font-semibold text-[var(--al-on-surface)]">
+                      No {OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions in this report
+                    </p>
+                    <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
+                      Switch outcome filters or reset to view all {outcomeCounts.all.toLocaleString("en-US")} tracked{" "}
+                      {outcomeCounts.all === 1 ? "call" : "calls"} in {selectedReport.sector_name}.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="accuracy-filter-reset-btn"
+                    onClick={() => handleSelectOutcomeFilter("all")}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
+                  >
+                    Show All
+                  </button>
+                </div>
+              )}
             </section>
           ) : (
             <section className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 text-sm leading-6 shadow-[var(--al-shadow-premium)]" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -1007,7 +1479,15 @@ export default function AccuracyPage() {
         )}
       </section>
 
-      <AblationStudy />
+      <AblationStudy
+        data={ablation.data as AblationResultPayload | undefined}
+        isLoading={ablation.isLoading}
+        isError={ablation.isError}
+        error={ablation.error}
+        onRetry={() => {
+          void ablation.refetch();
+        }}
+      />
 
       <SignalQuickInspectDrawer
         cardId={inspectedSignal?.cardId ?? null}

@@ -10,6 +10,8 @@
  *   on the archived memo row.
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import {
   act,
@@ -25,6 +27,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MarketProvider } from "@/lib/market-context";
 import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
+import * as deskAudio from "@/lib/desk-audio";
+import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
+  clearPinnedTickers,
+  readPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
+  clearTickerNotes,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
 import type { MarketSectorCatalogResponse } from "@/lib/api";
 import type { ReportSummary, Signal, SignalCard } from "@/types/api";
 
@@ -234,6 +250,9 @@ const SEEDED_SIGNALS: SignalCard[] = [
 beforeEach(async () => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  clearPortfolioState();
+  clearPinnedTickers();
+  clearTickerNotes();
   nextCardId = 500;
 
   const api = await import("@/lib/api");
@@ -297,6 +316,9 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  clearPortfolioState();
+  clearPinnedTickers();
+  clearTickerNotes();
   vi.clearAllMocks();
 });
 
@@ -740,5 +762,264 @@ describe("ReportsPage Institutional Memo Library Upgrade", () => {
     } finally {
       printSpy.mockRestore();
     }
+  });
+
+  it("hides personal filter pills when no loaded report tickers are owned or pinned, and toggles sibling ★ Pin buttons with zero nested <a><button> and live brushed-gold sync", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { default: ReportsPage } = await import("@/app/reports/page");
+      const { container } = renderReportsPage(<ReportsPage />);
+
+      await screen.findByTestId("report-row-brief-101-NVDA");
+
+      // No holdings or pins -> personal filter bar stays hidden cleanly
+      expect(
+        screen.queryByTestId("reports-personal-filters"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("reports-filter-in-book"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("reports-filter-pinned"),
+      ).not.toBeInTheDocument();
+
+      // Sibling ★ Pin button renders outside any <a>, starts unpinned with solid neutral styling
+      const nvdaPinBtn = screen.getByTestId("report-pin-btn-NVDA");
+      expect(nvdaPinBtn.tagName).toBe("BUTTON");
+      expect(nvdaPinBtn.closest("a")).toBeNull();
+      expect(nvdaPinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(nvdaPinBtn).toHaveTextContent("★ Pin");
+      expect(nvdaPinBtn.className).toContain("print:hidden");
+      expect(nvdaPinBtn.className).toContain("bg-slate-50");
+      expect(nvdaPinBtn.className).toContain("text-slate-700");
+      expect(nvdaPinBtn.className).toContain("dark:bg-[#1e293b]");
+      expect(nvdaPinBtn.className).toContain("dark:text-slate-200");
+      expect(nvdaPinBtn.className).not.toContain("al-chip-btn");
+
+      // Every report link must contain zero nested <button> elements
+      for (const anchor of Array.from(container.querySelectorAll("a"))) {
+        expect(anchor.querySelector("button")).toBeNull();
+      }
+
+      // Clicking ★ Pin pins NVDA, plays tick, switches to high-contrast brushed-gold styling, and reveals ★ Pinned (1) filter pill
+      soundSpy.mockClear();
+      fireEvent.click(nvdaPinBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readPinnedTickers()).toEqual(["NVDA"]);
+      expect(nvdaPinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(nvdaPinBtn).toHaveTextContent("★ Pinned");
+      expect(nvdaPinBtn.className).toContain("border-[var(--al-gold)]");
+      expect(nvdaPinBtn.className).toContain("bg-[#fef9eb]");
+      expect(nvdaPinBtn.className).toContain("text-[#7c5a00]");
+      expect(nvdaPinBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(nvdaPinBtn.className).toContain("dark:text-[#f5d57a]");
+
+      const personalFilters = screen.getByTestId("reports-personal-filters");
+      expect(personalFilters.className).toContain("print:hidden");
+      const pinnedFilterBtn = within(personalFilters).getByTestId(
+        "reports-filter-pinned",
+      );
+      expect(pinnedFilterBtn).toHaveTextContent("★ Pinned (1)");
+      expect(pinnedFilterBtn).toHaveAttribute("aria-pressed", "false");
+      expect(
+        within(personalFilters).queryByTestId("reports-filter-in-book"),
+      ).not.toBeInTheDocument();
+
+      // Clicking ★ Pinned unpins NVDA cleanly and hides personal filter bar again
+      soundSpy.mockClear();
+      fireEvent.click(nvdaPinBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readPinnedTickers()).toEqual([]);
+      expect(nvdaPinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(nvdaPinBtn).toHaveTextContent("★ Pin");
+      expect(
+        screen.queryByTestId("reports-personal-filters"),
+      ).not.toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("renders In Book · N sh emerald badges, brushed-gold Note micro-badges with tooltips, conditional In Book (N) / ★ Pinned (N) high-contrast filtering, and Reset Filters on empty intersections (US + HKEX)", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // Seed personal workspace across US & HKEX:
+    // - Own NVDA (15 sh) & 0700.HK (200 sh)
+    // - Pin MSFT (disjoint from NVDA in US scope to test combined empty intersection!)
+    // - Private thesis notes on NVDA and 0700.HK
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 352,
+      currency: "HKD",
+    });
+    togglePinnedTicker("MSFT");
+    saveTickerNote("NVDA", "Hold through CoWoS ramp; add on 50d SMA pullbacks.");
+    saveTickerNote("0700.HK", "Core HKEX cash-flow compounder with buyback floor.");
+
+    try {
+      const { default: ReportsPage } = await import("@/app/reports/page");
+      const { container } = renderReportsPage(<ReportsPage />);
+
+      await screen.findByTestId("report-row-brief-101-NVDA");
+
+      // 1. Verify In Book · 15 sh compact emerald badge & Note badge + tooltip on NVDA
+      const nvdaInBook = screen.getByTestId("report-in-book-NVDA");
+      expect(nvdaInBook).toHaveTextContent("In Book · 15 sh");
+      expect(nvdaInBook.className).toContain("bg-emerald-50");
+      expect(nvdaInBook.className).toContain("text-emerald-800");
+      expect(nvdaInBook.className).toContain("dark:bg-[#10261f]");
+      expect(nvdaInBook.className).toContain("dark:text-emerald-300");
+      expect(nvdaInBook.closest("a")).toBeNull();
+
+      const nvdaNote = screen.getByTestId("report-note-badge-NVDA");
+      expect(nvdaNote).toHaveTextContent("Note");
+      expect(nvdaNote).toHaveAttribute(
+        "title",
+        "Hold through CoWoS ramp; add on 50d SMA pullbacks.",
+      );
+      expect(nvdaNote.className).toContain("border-[var(--al-gold)]");
+      expect(nvdaNote.className).toContain("bg-[#fef9eb]");
+      expect(nvdaNote.className).toContain("text-[#7c5a00]");
+      expect(nvdaNote.className).toContain("dark:bg-[#241d0c]");
+      expect(nvdaNote.className).toContain("dark:text-[#f5d57a]");
+      expect(nvdaNote.closest("a")).toBeNull();
+
+      // Unowned/unnoted MSFT has no In Book / Note badge, but shows pinned sibling button
+      expect(screen.queryByTestId("report-in-book-MSFT")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("report-note-badge-MSFT")).not.toBeInTheDocument();
+      const msftPinBtn = screen.getByTestId("report-pin-btn-MSFT");
+      expect(msftPinBtn.closest("a")).toBeNull();
+      expect(msftPinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(msftPinBtn).toHaveTextContent("★ Pinned");
+
+      // 2. Verify conditional personal filter pills & explicit Light/Dark high-contrast classes (never .al-chip-btn)
+      const personalFilters = screen.getByTestId("reports-personal-filters");
+      expect(personalFilters.className).toContain("print:hidden");
+
+      const inBookFilter = within(personalFilters).getByTestId(
+        "reports-filter-in-book",
+      );
+      const pinnedFilter = within(personalFilters).getByTestId(
+        "reports-filter-pinned",
+      );
+
+      expect(inBookFilter).toHaveTextContent("In Book (1)");
+      expect(inBookFilter).toHaveAttribute("aria-pressed", "false");
+      expect(inBookFilter.className).toContain("bg-slate-50");
+      expect(inBookFilter.className).toContain("text-slate-700");
+      expect(inBookFilter.className).toContain("dark:bg-[#1e293b]");
+      expect(inBookFilter.className).toContain("dark:text-slate-200");
+      expect(inBookFilter.className).not.toContain("al-chip-btn");
+
+      expect(pinnedFilter).toHaveTextContent("★ Pinned (1)");
+      expect(pinnedFilter).toHaveAttribute("aria-pressed", "false");
+      expect(pinnedFilter.className).toContain("bg-slate-50");
+      expect(pinnedFilter.className).toContain("dark:bg-[#1e293b]");
+      expect(pinnedFilter.className).not.toContain("al-chip-btn");
+
+      // 3. Toggle In Book (1) -> active high-contrast brushed-gold styling + filters archive to AI & Semiconductors
+      soundSpy.mockClear();
+      fireEvent.click(inBookFilter);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(inBookFilter).toHaveAttribute("aria-pressed", "true");
+      expect(inBookFilter.className).toContain("border-[var(--al-gold)]");
+      expect(inBookFilter.className).toContain("bg-[#fef9eb]");
+      expect(inBookFilter.className).toContain("text-[#7c5a00]");
+      expect(inBookFilter.className).toContain("dark:bg-[#241d0c]");
+      expect(inBookFilter.className).toContain("dark:text-[#f5d57a]");
+
+      expect(
+        screen.getByRole("link", { name: /AI & Semiconductors/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("link", { name: /Cloud & Software/i }),
+      ).not.toBeInTheDocument();
+
+      // 4. Also toggle ★ Pinned (1) -> disjoint intersection (NVDA owned vs MSFT pinned) yields 0 reports + Reset Filters CTA
+      soundSpy.mockClear();
+      fireEvent.click(pinnedFilter);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(pinnedFilter).toHaveAttribute("aria-pressed", "true");
+      expect(pinnedFilter.className).toContain("border-[var(--al-gold)]");
+      expect(pinnedFilter.className).toContain("bg-[#fef9eb]");
+      expect(pinnedFilter.className).toContain("text-[#7c5a00]");
+      expect(pinnedFilter.className).toContain("dark:bg-[#241d0c]");
+      expect(pinnedFilter.className).toContain("dark:text-[#f5d57a]");
+
+      expect(
+        screen.queryByRole("link", { name: /AI & Semiconductors/i }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("link", { name: /Cloud & Software/i }),
+      ).not.toBeInTheDocument();
+
+      const resetBtn = screen.getByTestId("reports-reset-filters-btn");
+      expect(resetBtn).toHaveTextContent("Reset Filters");
+
+      soundSpy.mockClear();
+      fireEvent.click(resetBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(inBookFilter).toHaveAttribute("aria-pressed", "false");
+      expect(pinnedFilter).toHaveAttribute("aria-pressed", "false");
+      expect(
+        screen.getByRole("link", { name: /AI & Semiconductors/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("link", { name: /Cloud & Software/i }),
+      ).toBeInTheDocument();
+
+      // 5. Filter by ★ Pinned (1) alone -> isolates Cloud & Software
+      fireEvent.click(pinnedFilter);
+      expect(
+        screen.getByRole("link", { name: /Cloud & Software/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("link", { name: /AI & Semiconductors/i }),
+      ).not.toBeInTheDocument();
+
+      // Toggle off and switch to All scope -> verifies HKEX 0700.HK In Book · 200 sh + Note + In Book (2)
+      fireEvent.click(pinnedFilter);
+      fireEvent.click(screen.getByTestId("reports-scope-all"));
+
+      const hkInBook = await screen.findByTestId("report-in-book-0700.HK");
+      expect(hkInBook).toHaveTextContent("In Book · 200 sh");
+      expect(hkInBook.closest("a")).toBeNull();
+
+      const hkNote = screen.getByTestId("report-note-badge-0700.HK");
+      expect(hkNote).toHaveTextContent("Note");
+      expect(hkNote).toHaveAttribute(
+        "title",
+        "Core HKEX cash-flow compounder with buyback floor.",
+      );
+      expect(screen.getByTestId("reports-filter-in-book")).toHaveTextContent(
+        "In Book (2)",
+      );
+
+      // Zero .al-glass anywhere in rendered DOM
+      expect(container.querySelector(".al-glass")).toBeNull();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("enforces Next.js 16 default-only export guard and zero .al-glass in src/app/reports/page.tsx", async () => {
+    const reportsModule = await import("@/app/reports/page");
+    expect(Object.keys(reportsModule)).toEqual(["default"]);
+    expect(typeof reportsModule.default).toBe("function");
+
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../app/reports/page.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bal-glass\b/);
   });
 });
