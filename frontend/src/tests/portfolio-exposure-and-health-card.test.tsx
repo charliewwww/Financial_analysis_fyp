@@ -593,16 +593,21 @@ describe("PortfolioExposureCard integration inside PortfolioCopilotPanel", () =>
         ).toBeInTheDocument();
       });
 
-      // Initially 3/4 holdings have signal stops (1299.HK has no signal support in our mock)
-      expect(screen.getByTestId("exposure-stop-coverage")).toHaveTextContent(
-        "3 / 4 holdings protected",
-      );
+      // Initially 3/4 holdings have signal stops (1299.HK has no signal support in our mock);
+      // wait for async signal card hydration on slower CI runners before asserting stop coverage.
+      await waitFor(() => {
+        expect(screen.getByTestId("exposure-stop-coverage")).toHaveTextContent(
+          "3 / 4 holdings protected",
+        );
+      });
 
       // Arm Stop on 1299.HK -> live updates Stop Coverage to 4 / 4 holdings protected!
       fireEvent.click(screen.getByTestId("portfolio-arm-stop-1299.HK"));
-      expect(screen.getByTestId("exposure-stop-coverage")).toHaveTextContent(
-        "4 / 4 holdings protected",
-      );
+      await waitFor(() => {
+        expect(screen.getByTestId("exposure-stop-coverage")).toHaveTextContent(
+          "4 / 4 holdings protected",
+        );
+      });
 
       // Compare Top 2 link is present with two largest sample holdings
       const compareLink = screen.getByTestId("exposure-compare-top2-link");
