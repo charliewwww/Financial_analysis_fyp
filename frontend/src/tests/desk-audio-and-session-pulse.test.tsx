@@ -22,6 +22,7 @@ import {
 } from "@/components/DailyActionQueuePanel";
 import {
   MarketSessionPulseBar,
+  buildDualMarketScheduleMarkdown,
   computeDualMarketDeskSchedule,
   computeLiveMarketSessionPulse,
 } from "@/components/MarketSessionPulseBar";
@@ -48,7 +49,12 @@ import {
   toggleDeskSound,
   useDeskSoundEnabled,
 } from "@/lib/desk-audio";
-import { clearDisciplineHistory } from "@/lib/discipline-streak-store";
+import {
+  clearDisciplineHistory,
+  getDisciplineHistory,
+  recordDailyDisciplineProgress,
+} from "@/lib/discipline-streak-store";
+import * as tearSheet from "@/lib/tear-sheet";
 import {
   armTickerPlanAlerts,
   clearAllLevelAlerts,
@@ -1263,5 +1269,287 @@ describe("Cycle 98 Track 98A — computeDualMarketDeskSchedule & Interactive Des
     );
     expect(source).not.toMatch(/\bal-glass\b/);
     expect(source).not.toContain("backdrop-blur");
+  });
+});
+
+describe("Cycle 117 Track 117C — Global Ritual Check-In & Copy Desk Schedule Popover", () => {
+  it("marks today complete in discipline-streak-store via session-popover-checkin-btn, plays complete triad, and transitions live to session-popover-checkin-done with zero duplicate checkmark", () => {
+    const audio = installMockAudioContext();
+    try {
+      setDeskSoundEnabled(true);
+
+      render(
+        <MarketSessionPulseBar
+          compact
+          now={new Date("2026-06-15T02:15:00Z")}
+        />,
+      );
+
+      // Open popover (plays 1 "tick" oscillator)
+      fireEvent.click(screen.getByTestId("live-session-pulse"));
+      expect(audio.oscillators).toHaveLength(1);
+
+      const popover = screen.getByTestId("session-clock-popover");
+      const checkInBtn = within(popover).getByTestId(
+        "session-popover-checkin-btn",
+      );
+      expect(checkInBtn).toHaveTextContent("Check In Today's Ritual");
+      expect(checkInBtn.className).toContain("border-[var(--al-gold)]");
+      expect(checkInBtn.className).toContain("bg-white");
+      expect(checkInBtn.className).toContain("text-[#7c5a00]");
+      expect(checkInBtn.className).toContain("dark:bg-[#161e2e]");
+      expect(checkInBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(
+        within(popover).queryByTestId("session-popover-checkin-done"),
+      ).not.toBeInTheDocument();
+
+      // Click Check In -> persists today (2026-06-15 HKT), plays "complete" C5-E5-G5 triad, transitions live
+      fireEvent.click(checkInBtn);
+
+      const history = getDisciplineHistory();
+      expect(history["2026-06-15"]).toMatchObject({
+        stepsDone: 3,
+        completed: true,
+      });
+
+      expect(audio.oscillators).toHaveLength(4);
+      expect(audio.oscillators[1].frequency.setValueAtTime).toHaveBeenCalledWith(
+        523.25,
+        1.25,
+      );
+      expect(audio.oscillators[2].frequency.setValueAtTime).toHaveBeenCalledWith(
+        659.25,
+        expect.closeTo(1.272, 5),
+      );
+      expect(audio.oscillators[3].frequency.setValueAtTime).toHaveBeenCalledWith(
+        783.99,
+        expect.closeTo(1.294, 5),
+      );
+
+      expect(
+        within(popover).queryByTestId("session-popover-checkin-btn"),
+      ).not.toBeInTheDocument();
+      const donePill = within(popover).getByTestId(
+        "session-popover-checkin-done",
+      );
+      expect(donePill).toHaveTextContent("Today's Ritual Complete · 1d streak");
+      expect(donePill.textContent).not.toContain("✓");
+      expect(donePill.querySelector("svg")).not.toBeNull();
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("renders session-popover-checkin-done immediately for a pre-completed streak without showing the check-in button", () => {
+    recordDailyDisciplineProgress("2026-06-13", 3);
+    recordDailyDisciplineProgress("2026-06-14", 3);
+    recordDailyDisciplineProgress("2026-06-15", 3);
+
+    render(
+      <MarketSessionPulseBar compact now={new Date("2026-06-15T02:15:00Z")} />,
+    );
+
+    fireEvent.click(screen.getByTestId("live-session-pulse"));
+    const popover = screen.getByTestId("session-clock-popover");
+
+    expect(
+      within(popover).queryByTestId("session-popover-checkin-btn"),
+    ).not.toBeInTheDocument();
+
+    const donePill = within(popover).getByTestId("session-popover-checkin-done");
+    expect(donePill).toHaveTextContent("Today's Ritual Complete · 3d streak");
+    expect(donePill.textContent).not.toContain("✓");
+    expect(donePill.querySelector("svg")).not.toBeNull();
+  });
+
+  it("extends an active multi-day streak live on check-in using the deterministic now prop HKT date", () => {
+    recordDailyDisciplineProgress("2026-06-12", 3);
+    recordDailyDisciplineProgress("2026-06-13", 3);
+    recordDailyDisciplineProgress("2026-06-14", 3);
+
+    render(
+      <MarketSessionPulseBar compact now={new Date("2026-06-15T14:15:00Z")} />,
+    );
+
+    fireEvent.click(screen.getByTestId("live-session-pulse"));
+    const popover = screen.getByTestId("session-clock-popover");
+
+    const checkInBtn = within(popover).getByTestId(
+      "session-popover-checkin-btn",
+    );
+    fireEvent.click(checkInBtn);
+
+    const donePill = within(popover).getByTestId("session-popover-checkin-done");
+    expect(donePill).toHaveTextContent("Today's Ritual Complete · 4d streak");
+    expect(donePill.textContent).not.toContain("✓");
+    expect(getDisciplineHistory()["2026-06-15"]?.completed).toBe(true);
+  });
+
+  it("formats deterministic dual-market schedule Markdown via buildDualMarketScheduleMarkdown", () => {
+    const hkexMorning = computeDualMarketDeskSchedule(
+      new Date("2026-06-15T02:15:00Z"),
+    );
+    const md = buildDualMarketScheduleMarkdown(hkexMorning);
+
+    expect(md).toContain("# MarketPulse Dual-Market Desk Schedule");
+    expect(md).toContain(
+      `Hong Kong: ${hkexMorning.hktClock} · New York: ${hkexMorning.usEtClock}`,
+    );
+    expect(md).toContain(
+      `${hkexMorning.hkexSession.badge} (${hkexMorning.hkexSession.windows}) — ${hkexMorning.hkexSession.detail}`,
+    );
+    expect(md).toContain(
+      `${hkexMorning.usSession.badge} (${hkexMorning.usSession.windows}) — ${hkexMorning.usSession.detail}`,
+    );
+    expect(md).toContain(
+      `${hkexMorning.nextRitual.windowHkt} · ${hkexMorning.nextRitual.title} — ${hkexMorning.nextRitual.detail}`,
+    );
+
+    // Also verify US Cash Live evening schedule formatting
+    const usEvening = computeDualMarketDeskSchedule(
+      new Date("2026-06-15T14:15:00Z"),
+    );
+    const usMd = buildDualMarketScheduleMarkdown(usEvening);
+    expect(usMd).toContain("Hong Kong: 22:15 HKT · New York: 10:15 EDT");
+    expect(usMd).toContain("LIVE (09:30–16:00 ET)");
+    expect(usMd).toContain("Tomorrow 08:15 HKT · Pre-HKEX Commute Check");
+  });
+
+  it("copies dual-market schedule Markdown via session-popover-copy-btn, renders single-icon Copied with zero duplicate checkmark, plays tick, and resets after 1800ms", async () => {
+    const audio = installMockAudioContext();
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    vi.useFakeTimers();
+    try {
+      setDeskSoundEnabled(true);
+      const fixedNow = new Date("2026-06-15T02:15:00Z");
+
+      render(<MarketSessionPulseBar compact now={fixedNow} />);
+
+      fireEvent.click(screen.getByTestId("live-session-pulse"));
+      expect(audio.oscillators).toHaveLength(1);
+
+      const copyBtn = screen.getByTestId("session-popover-copy-btn");
+      expect(copyBtn).toHaveAttribute(
+        "aria-label",
+        "Copy dual-market desk schedule",
+      );
+      expect(copyBtn).toHaveTextContent("Copy");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      expect(copySpy).toHaveBeenCalledWith(
+        buildDualMarketScheduleMarkdown(
+          computeDualMarketDeskSchedule(fixedNow),
+        ),
+      );
+      expect(audio.oscillators).toHaveLength(2);
+      expect(audio.oscillators[1].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.25,
+      );
+
+      expect(copyBtn).toHaveTextContent("Copied");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelector("svg")).not.toBeNull();
+
+      // Still "Copied" right before 1800ms
+      act(() => {
+        vi.advanceTimersByTime(1750);
+      });
+      expect(copyBtn).toHaveTextContent("Copied");
+
+      // Resets cleanly back to "Copy" past 1800ms
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(copyBtn).toHaveTextContent("Copy");
+    } finally {
+      vi.useRealTimers();
+      copySpy.mockRestore();
+      audio.restore();
+    }
+  });
+
+  it("cleans up pending 1800ms copy timeout via window.clearTimeout on unmount and avoids false confirmation on clipboard failure", async () => {
+    const audio = installMockAudioContext();
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    try {
+      setDeskSoundEnabled(true);
+
+      const { unmount } = render(
+        <MarketSessionPulseBar
+          compact
+          now={new Date("2026-06-15T02:15:00Z")}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("live-session-pulse"));
+      const oscCountAfterOpen = audio.oscillators.length;
+      const copyBtn = screen.getByTestId("session-popover-copy-btn");
+
+      // 1. Clipboard failure -> stays "Copy", plays no tick, schedules no timeout
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      expect(copyBtn).toHaveTextContent("Copy");
+      expect(audio.oscillators).toHaveLength(oscCountAfterOpen);
+
+      // 2. Clipboard success -> flips to "Copied", schedules 1800ms timer; unmount clears it
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(copySpy).toHaveBeenCalledTimes(2);
+      expect(copyBtn).toHaveTextContent("Copied");
+      expect(audio.oscillators).toHaveLength(oscCountAfterOpen + 1);
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+    } finally {
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+      copySpy.mockRestore();
+      audio.restore();
+    }
+  });
+
+  it("enforces zero .al-glass tokens and preserves mobile 390x844 popover width clamp across pending and completed check-in states", () => {
+    render(<MarketSessionPulseBar now={new Date("2026-06-15T02:15:00Z")} />);
+
+    fireEvent.click(screen.getByTestId("live-session-pulse"));
+    const popover = screen.getByTestId("session-clock-popover");
+
+    expect(popover.className).toContain("w-[320px]");
+    expect(popover.className).toContain("max-w-[calc(100vw-24px)]");
+    expect(popover.outerHTML).not.toMatch(/\bal-glass\b/);
+    expect(popover.outerHTML).not.toContain("backdrop-blur");
+
+    // Transition to completed state and re-verify zero glass tokens
+    fireEvent.click(within(popover).getByTestId("session-popover-checkin-btn"));
+    expect(
+      within(popover).getByTestId("session-popover-checkin-done"),
+    ).toBeInTheDocument();
+    expect(popover.outerHTML).not.toMatch(/\bal-glass\b/);
+    expect(popover.outerHTML).not.toContain("backdrop-blur");
   });
 });

@@ -22,6 +22,10 @@ import AccuracyPage from "@/app/accuracy/page";
 import * as api from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider } from "@/lib/market-context";
+import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
 import * as tearSheet from "@/lib/tear-sheet";
 import type {
   AccuracyStats,
@@ -258,6 +262,7 @@ function renderAccuracyPage() {
 
 beforeEach(() => {
   window.localStorage.clear();
+  clearPortfolioState();
   setupDefaultMocks();
 });
 
@@ -718,5 +723,424 @@ describe("Cycle 101 Track 101B: /accuracy Institutional Audit Export & Outcome F
     fireEvent.click(screen.getByTestId("accuracy-filter-all"));
     expect(screen.getByText("Valuation compression risk")).toBeInTheDocument();
     expect(screen.getByText("GLP-1 pipeline catalysts")).toBeInTheDocument();
+  });
+});
+
+describe("Cycle 117 Track 117A: /accuracy Personal My Book Filter, In Book Badges & Audit Markdown Sync", () => {
+  const SAMPLE_US_HOUSE_CALLS: ChiefVerdictAccuracy = {
+    total: 3,
+    checked: 2,
+    correct: 1,
+    hit_rate: 0.5,
+    buy_calls: 2,
+    sell_calls: 1,
+    hold_calls: 0,
+    recent: [
+      {
+        id: 701,
+        ticker: "NVDA",
+        run_id: "run-701",
+        action: "BUY",
+        conviction: 4,
+        deciding_reason: "AI rack demand outpacing supply",
+        summary: "Bullish desk verdict",
+        agreement: "3/4 analysts bullish",
+        dissent: "Multiple stretch",
+        risk_assessment: "Moderate",
+        analyst_count: 4,
+        price_at_verdict: 196.4,
+        price_1w_later: 208.2,
+        actual_change_1w: 6.0,
+        checked_at: "2026-12-25T10:00:00Z",
+        verdict_correct: true,
+        created_at: "2026-12-18T10:00:00Z",
+      },
+      {
+        id: 702,
+        ticker: "MSFT",
+        run_id: "run-702",
+        action: "SELL",
+        conviction: 3,
+        deciding_reason: "Near-term Azure capex overhang",
+        summary: "Bearish desk verdict",
+        agreement: "Split desk",
+        dissent: "Enterprise seats sticky",
+        risk_assessment: "Low",
+        analyst_count: 4,
+        price_at_verdict: 438.0,
+        price_1w_later: 447.2,
+        actual_change_1w: 2.1,
+        checked_at: "2026-12-24T10:00:00Z",
+        verdict_correct: false,
+        created_at: "2026-12-17T10:00:00Z",
+      },
+      {
+        id: 704,
+        ticker: "AMD",
+        run_id: "run-704",
+        action: "SELL",
+        conviction: 3,
+        deciding_reason: "Client CPU inventory reset",
+        summary: "Cautious verdict",
+        agreement: "3/4 analysts bearish",
+        dissent: "MI350 ramp",
+        risk_assessment: "Moderate",
+        analyst_count: 4,
+        price_at_verdict: 140.0,
+        price_1w_later: 147.0,
+        actual_change_1w: 5.0,
+        checked_at: "2026-12-24T10:00:00Z",
+        verdict_correct: false,
+        created_at: "2026-12-17T10:00:00Z",
+      },
+    ],
+  };
+
+  const SAMPLE_HK_HOUSE_CALLS: ChiefVerdictAccuracy = {
+    total: 2,
+    checked: 1,
+    correct: 1,
+    hit_rate: 1.0,
+    buy_calls: 2,
+    sell_calls: 0,
+    hold_calls: 0,
+    recent: [
+      {
+        id: 801,
+        ticker: "0700.HK",
+        run_id: "run-801",
+        action: "BUY",
+        conviction: 5,
+        deciding_reason: "Video Accounts ad load expansion",
+        summary: "High-conviction HKEX call",
+        agreement: "4/4 analysts bullish",
+        dissent: "None",
+        risk_assessment: "Low",
+        analyst_count: 4,
+        price_at_verdict: 520.0,
+        price_1w_later: 548.6,
+        actual_change_1w: 5.5,
+        checked_at: "2026-12-25T10:00:00Z",
+        verdict_correct: true,
+        created_at: "2026-12-18T10:00:00Z",
+      },
+      {
+        id: 802,
+        ticker: "3690.HK",
+        run_id: "run-802",
+        action: "BUY",
+        conviction: 3,
+        deciding_reason: "Local delivery unit economics improving",
+        summary: "Pending HKEX call",
+        agreement: "3/4 analysts bullish",
+        dissent: "Competition",
+        risk_assessment: "Moderate",
+        analyst_count: 4,
+        price_at_verdict: 165.0,
+        price_1w_later: null,
+        actual_change_1w: null,
+        checked_at: null,
+        verdict_correct: null,
+        created_at: "2026-12-22T10:00:00Z",
+      },
+    ],
+  };
+
+  it("hides accuracy-my-book-filter-btn and In Book badges when portfolio is empty or has no overlap with calls/predictions", async () => {
+    vi.mocked(api.fetchChiefVerdictAccuracy).mockResolvedValue(
+      SAMPLE_US_HOUSE_CALLS,
+    );
+
+    renderAccuracyPage();
+
+    await screen.findByTestId("accuracy-prediction-card-101");
+    expect(screen.queryByTestId("accuracy-my-book-filter-btn")).toBeNull();
+    expect(screen.queryByTestId("accuracy-pred-in-book-101")).toBeNull();
+    expect(screen.queryByTestId("accuracy-house-in-book-701")).toBeNull();
+
+    // Holding an unrelated ticker (AAPL) still keeps My Book hidden
+    act(() => {
+      upsertPortfolioHolding({ ticker: "AAPL", shares: 10, avgCost: 220 });
+    });
+    expect(screen.queryByTestId("accuracy-my-book-filter-btn")).toBeNull();
+    expect(screen.queryByText("In Book")).toBeNull();
+  });
+
+  it("surfaces My Book (N) with exact match count and renders solid brushed-gold In Book micro-badges on owned House Calls and Report Predictions", async () => {
+    vi.mocked(api.fetchChiefVerdictAccuracy).mockResolvedValue(
+      SAMPLE_US_HOUSE_CALLS,
+    );
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    upsertPortfolioHolding({ ticker: "AMD", shares: 25, avgCost: 132.0 });
+
+    renderAccuracyPage();
+
+    await screen.findByTestId("accuracy-house-row-701");
+    await screen.findByTestId("accuracy-prediction-card-101");
+    const myBookBtn = screen.getByTestId("accuracy-my-book-filter-btn");
+    // 2 matching House Calls (NVDA 701, AMD 704) + 2 matching Report Predictions (NVDA 101, AMD 103) = 4
+    expect(myBookBtn).toHaveTextContent("My Book (4)");
+    expect(myBookBtn).toHaveAttribute("aria-pressed", "false");
+    expect(myBookBtn.className).toContain("print:hidden");
+    expect(myBookBtn.querySelector("svg")).not.toBeNull();
+
+    // Brushed-gold In Book badges on owned House Calls
+    const houseNvdaBadge = screen.getByTestId("accuracy-house-in-book-701");
+    const houseAmdBadge = screen.getByTestId("accuracy-house-in-book-704");
+    expect(houseNvdaBadge).toHaveTextContent("In Book");
+    expect(houseAmdBadge).toHaveTextContent("In Book");
+    expect(houseNvdaBadge.className).toContain("border-[var(--al-gold)]");
+    expect(houseNvdaBadge.className).toContain("bg-[#fef9eb]");
+    expect(houseNvdaBadge.className).toContain("text-[#7c5a00]");
+    expect(houseNvdaBadge.className).toContain("dark:bg-[#241d0c]");
+    expect(houseNvdaBadge.className).toContain("dark:text-[#f5d57a]");
+    expect(screen.queryByTestId("accuracy-house-in-book-702")).toBeNull();
+
+    // Brushed-gold In Book badges on owned Report Predictions
+    const predNvdaBadge = screen.getByTestId("accuracy-pred-in-book-101");
+    const predAmdBadge = screen.getByTestId("accuracy-pred-in-book-103");
+    expect(predNvdaBadge).toHaveTextContent("In Book");
+    expect(predAmdBadge).toHaveTextContent("In Book");
+    expect(predNvdaBadge.className).toContain("border-[var(--al-gold)]");
+    expect(predNvdaBadge.className).toContain("bg-[#fef9eb]");
+    expect(predNvdaBadge.className).toContain("dark:bg-[#241d0c]");
+    expect(screen.queryByTestId("accuracy-pred-in-book-102")).toBeNull();
+    expect(screen.queryByTestId("accuracy-pred-in-book-104")).toBeNull();
+  });
+
+  it("matches HKEX zero-padded tickers (700.HK -> 0700.HK) across House Calls and Sector Report Predictions", async () => {
+    window.localStorage.setItem("marketpulse-market", "hk");
+    setupDefaultMocks(HK_REPORT_DETAIL);
+    vi.mocked(api.fetchChiefVerdictAccuracy).mockResolvedValue(
+      SAMPLE_HK_HOUSE_CALLS,
+    );
+    upsertPortfolioHolding({ ticker: "700.HK", shares: 200, avgCost: 352.0 });
+
+    renderAccuracyPage();
+
+    await screen.findByTestId("accuracy-house-row-801");
+    await screen.findByTestId("accuracy-prediction-card-201");
+    const myBookBtn = screen.getByTestId("accuracy-my-book-filter-btn");
+    expect(myBookBtn).toHaveTextContent("My Book (2)");
+
+    const houseBadge = screen.getByTestId("accuracy-house-in-book-801");
+    const predBadge = screen.getByTestId("accuracy-pred-in-book-201");
+    expect(houseBadge).toHaveTextContent("In Book");
+    expect(houseBadge).toHaveAttribute("data-ticker", "0700.HK");
+    expect(predBadge).toHaveTextContent("In Book");
+    expect(predBadge).toHaveAttribute("data-ticker", "0700.HK");
+    expect(screen.queryByTestId("accuracy-house-in-book-802")).toBeNull();
+    expect(screen.queryByTestId("accuracy-pred-in-book-202")).toBeNull();
+
+    // Activating My Book filters both HKEX sections strictly to 0700.HK
+    fireEvent.click(myBookBtn);
+    expect(screen.getByTestId("accuracy-house-row-801")).toBeInTheDocument();
+    expect(screen.queryByTestId("accuracy-house-row-802")).toBeNull();
+    expect(screen.getByTestId("accuracy-prediction-card-201")).toBeInTheDocument();
+    expect(screen.queryByTestId("accuracy-prediction-card-202")).toBeNull();
+  });
+
+  it("toggles My Book with brushed-gold active contrast, plays tick audio, filters both House Calls and Predictions, and composes cleanly with Hits / Misses / Pending", async () => {
+    vi.mocked(api.fetchChiefVerdictAccuracy).mockResolvedValue(
+      SAMPLE_US_HOUSE_CALLS,
+    );
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    upsertPortfolioHolding({ ticker: "AMD", shares: 25, avgCost: 132.0 });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    renderAccuracyPage();
+
+    await screen.findByTestId("accuracy-house-row-701");
+    await screen.findByTestId("accuracy-prediction-card-101");
+    const myBookBtn = screen.getByTestId("accuracy-my-book-filter-btn");
+    fireEvent.click(myBookBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(myBookBtn).toHaveAttribute("aria-pressed", "true");
+    expect(myBookBtn).toHaveAttribute("data-active", "true");
+    expect(myBookBtn.className).toContain("border-[var(--al-gold)]");
+    expect(myBookBtn.className).toContain("bg-[#fef9eb]");
+    expect(myBookBtn.className).toContain("text-[#7c5a00]");
+    expect(myBookBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(myBookBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Strictly filtered to held tickers (NVDA & AMD) in both sections
+    expect(screen.getByTestId("accuracy-house-row-701")).toBeInTheDocument();
+    expect(screen.getByTestId("accuracy-house-row-704")).toBeInTheDocument();
+    expect(screen.queryByTestId("accuracy-house-row-702")).toBeNull();
+    expect(screen.getByTestId("accuracy-prediction-card-101")).toBeInTheDocument();
+    expect(screen.getByTestId("accuracy-prediction-card-103")).toBeInTheDocument();
+    expect(screen.queryByTestId("accuracy-prediction-card-102")).toBeNull();
+    expect(screen.queryByTestId("accuracy-prediction-card-104")).toBeNull();
+
+    // Outcome chip counts update to My Book scope
+    expect(screen.getByTestId("accuracy-filter-all")).toHaveTextContent("All (2)");
+    expect(screen.getByTestId("accuracy-filter-hit")).toHaveTextContent("Hits (1)");
+    expect(screen.getByTestId("accuracy-filter-miss")).toHaveTextContent("Misses (1)");
+    expect(screen.getByTestId("accuracy-filter-pending")).toHaveTextContent("Pending (0)");
+
+    // Compose with Hits -> only NVDA in both sections
+    fireEvent.click(screen.getByTestId("accuracy-filter-hit"));
+    expect(screen.getByTestId("accuracy-house-row-701")).toBeInTheDocument();
+    expect(screen.queryByTestId("accuracy-house-row-704")).toBeNull();
+    expect(screen.getByTestId("accuracy-prediction-card-101")).toBeInTheDocument();
+    expect(screen.queryByTestId("accuracy-prediction-card-103")).toBeNull();
+
+    // Compose with Misses -> only AMD in both sections
+    fireEvent.click(screen.getByTestId("accuracy-filter-miss"));
+    expect(screen.queryByTestId("accuracy-house-row-701")).toBeNull();
+    expect(screen.getByTestId("accuracy-house-row-704")).toBeInTheDocument();
+    expect(screen.queryByTestId("accuracy-prediction-card-101")).toBeNull();
+    expect(screen.getByTestId("accuracy-prediction-card-103")).toBeInTheDocument();
+
+    // Compose with Pending -> calm empty states, My Book pill remains visible & active
+    fireEvent.click(screen.getByTestId("accuracy-filter-pending"));
+    expect(screen.getByTestId("accuracy-house-outcome-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("accuracy-outcome-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("accuracy-my-book-filter-btn")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Clicking Show All resets both Outcome and My Book filters
+    fireEvent.click(screen.getByTestId("accuracy-filter-reset-btn"));
+    expect(screen.getByTestId("accuracy-my-book-filter-btn")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("accuracy-house-row-702")).toBeInTheDocument();
+    expect(screen.getByTestId("accuracy-prediction-card-102")).toBeInTheDocument();
+    expect(screen.getByTestId("accuracy-prediction-card-104")).toBeInTheDocument();
+  });
+
+  it("syncs Copy Audit (.md) and print masthead with Scope: My Book Only and exports only owned rows when My Book filter is active", async () => {
+    vi.mocked(api.fetchChiefVerdictAccuracy).mockResolvedValue(
+      SAMPLE_US_HOUSE_CALLS,
+    );
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    upsertPortfolioHolding({ ticker: "AMD", shares: 25, avgCost: 132.0 });
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    renderAccuracyPage();
+
+    await screen.findByTestId("accuracy-house-row-701");
+    await screen.findByTestId("accuracy-prediction-card-101");
+    const myBookBtn = screen.getByTestId("accuracy-my-book-filter-btn");
+    fireEvent.click(myBookBtn);
+
+    // Print masthead displays My Book Only scope
+    expect(screen.getByTestId("accuracy-print-my-book-scope")).toHaveTextContent(
+      "Scope: My Book Only",
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("accuracy-copy-audit-btn"));
+      await Promise.resolve();
+    });
+
+    const filteredMd = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(filteredMd).toContain("Scope: My Book Only");
+    expect(filteredMd).toContain("| NVDA | BUY | 4/5 | +6.0% | Hit |");
+    expect(filteredMd).toContain("| AMD | SELL | 3/5 | +5.0% | Miss |");
+    expect(filteredMd).toContain("| NVDA | BULLISH |");
+    expect(filteredMd).toContain("| AMD | BEARISH |");
+    expect(filteredMd).not.toContain("| MSFT |");
+    expect(filteredMd).not.toContain("| TSM |");
+    expect(filteredMd).not.toContain("| AVGO |");
+
+    // Toggle My Book OFF -> full audit restored without Scope: My Book Only
+    fireEvent.click(myBookBtn);
+    expect(screen.queryByTestId("accuracy-print-my-book-scope")).toBeNull();
+    copySpy.mockClear();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("accuracy-copy-audit-btn"));
+      await Promise.resolve();
+    });
+
+    const fullMd = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(fullMd).not.toContain("My Book Only");
+    expect(fullMd).toContain("| MSFT |");
+    expect(fullMd).toContain("| TSM |");
+    expect(fullMd).toContain("| AVGO |");
+  });
+
+  it("supports My Book filtering and My Book Only audit Markdown export in House-Calls-only fallback mode when no sector reports exist", async () => {
+    vi.mocked(api.fetchReports).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 25,
+    });
+    vi.mocked(api.fetchChiefVerdictAccuracy).mockResolvedValue(
+      SAMPLE_US_HOUSE_CALLS,
+    );
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    renderAccuracyPage();
+
+    const filterBar = await screen.findByTestId("accuracy-outcome-filter-bar");
+    const myBookBtn = within(filterBar).getByTestId(
+      "accuracy-my-book-filter-btn",
+    );
+    expect(myBookBtn).toHaveTextContent("My Book (1)");
+
+    fireEvent.click(myBookBtn);
+    expect(screen.getByTestId("accuracy-house-row-701")).toBeInTheDocument();
+    expect(screen.queryByTestId("accuracy-house-row-702")).toBeNull();
+    expect(screen.queryByTestId("accuracy-house-row-704")).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("accuracy-copy-audit-btn"));
+      await Promise.resolve();
+    });
+
+    const md = copySpy.mock.calls[0]?.[0] ?? "";
+    expect(md).toContain("Scope: My Book Only");
+    expect(md).toContain("| NVDA | BUY | 4/5 | +6.0% | Hit |");
+    expect(md).not.toContain("| MSFT |");
+    expect(md).not.toContain("| AMD |");
+  });
+
+  it("enforces strict default-only Next.js 16 export, zero .al-glass, reactive portfolio teardown, and mobile overflow-safe classes on My Book controls", async () => {
+    const pageModule = await import("@/app/accuracy/page");
+    expect(Object.keys(pageModule)).toEqual(["default"]);
+    expect(typeof pageModule.default).toBe("function");
+
+    const pagePath = path.resolve(__dirname, "../app/accuracy/page.tsx");
+    const source = fs.readFileSync(pagePath, "utf8");
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bal-chip-btn\b/);
+    expect(source).not.toMatch(/✓\s/);
+    expect(source).toContain("usePortfolioState");
+
+    vi.mocked(api.fetchChiefVerdictAccuracy).mockResolvedValue(
+      SAMPLE_US_HOUSE_CALLS,
+    );
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+
+    const { container } = renderAccuracyPage();
+    await screen.findByTestId("accuracy-house-row-701");
+    await screen.findByTestId("accuracy-prediction-card-101");
+    const myBookBtn = screen.getByTestId("accuracy-my-book-filter-btn");
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(myBookBtn.className).toContain("max-w-full");
+    expect(myBookBtn.className).toContain("shrink-0");
+    expect(myBookBtn.className).toContain("whitespace-nowrap");
+
+    // Activating My Book and clearing portfolio reactively hides the pill and restores all rows cleanly
+    fireEvent.click(myBookBtn);
+    expect(screen.queryByTestId("accuracy-prediction-card-102")).toBeNull();
+
+    act(() => {
+      clearPortfolioState();
+    });
+    expect(screen.queryByTestId("accuracy-my-book-filter-btn")).toBeNull();
+    expect(screen.getByTestId("accuracy-prediction-card-102")).toBeInTheDocument();
   });
 });

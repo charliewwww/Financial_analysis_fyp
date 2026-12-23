@@ -18,10 +18,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildOllamaSavingsBriefMarkdown,
+  buildOllamaSavingsRoiMarkdown,
   CLOUD_BENCHMARK_RATES,
   computeLocalOllamaSavings,
+  SAVINGS_MONTHLY_PACE_PRESETS,
   SpendBoard,
   type CloudBenchmarkId,
+  type SavingsMonthlyPace,
 } from "@/components/SpendBoard";
 import * as api from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
@@ -503,5 +506,445 @@ describe("SpendBoard Local Ollama Cloud-API Savings Calculator UI", () => {
         value: originalClipboard,
       });
     }
+  });
+});
+
+// ── 3. Cycle 117 Track 117B: Pace Presets, Annualized Run-Rate & Copy ROI (.md) ──
+
+describe("Cycle 117 Track 117B: Monthly Desk Pace Presets, Annualized Run-Rate & Copy ROI", () => {
+  const sampleLocalLines: SpendLine[] = [
+    {
+      id: 1,
+      ticker: "NVDA",
+      createdAt: "2026-12-20T10:00:00Z",
+      model: "qwen3.5:9b",
+      promptTokens: 400_000,
+      completionTokens: 100_000,
+      totalTokens: 500_000,
+      estimatedCostUsd: 0,
+      recorded: true,
+    },
+    {
+      id: 2,
+      ticker: "0700.HK",
+      createdAt: "2026-12-20T10:05:00Z",
+      model: "ollama/llama3.2:8b",
+      promptTokens: 600_000,
+      completionTokens: 100_000,
+      totalTokens: 700_000,
+      estimatedCostUsd: 0,
+      recorded: true,
+    },
+  ];
+
+  it("exports SAVINGS_MONTHLY_PACE_PRESETS [10, 30, 100] and linearly scales monthly and 12-month annualized savings", () => {
+    expect(SAVINGS_MONTHLY_PACE_PRESETS).toEqual([10, 30, 100]);
+
+    const pace10 = computeLocalOllamaSavings(sampleLocalLines, "gpt-4o", 7.8, 10);
+    const pace30Default = computeLocalOllamaSavings(sampleLocalLines, "gpt-4o");
+    const pace30Explicit = computeLocalOllamaSavings(sampleLocalLines, "gpt-4o", 7.8, 30);
+    const pace100 = computeLocalOllamaSavings(sampleLocalLines, "gpt-4o", 7.8, 100);
+
+    // Default 30 tickers/mo matches explicit 30 tickers/mo
+    expect(pace30Default.tickersPerMonth).toBe(30);
+    expect(pace30Default.projectedMonthlyDeskUsd).toBeCloseTo(
+      pace30Explicit.projectedMonthlyDeskUsd,
+      6,
+    );
+    expect(pace30Default.projectedAnnualDeskUsd).toBeCloseTo(
+      pace30Explicit.projectedAnnualDeskUsd,
+      6,
+    );
+
+    // Linear scaling across 10 / 30 / 100 presets (avgSavedPerRunUsd = $2.25)
+    expect(pace10.projectedMonthlyDeskUsd).toBeCloseTo(90.0, 6);
+    expect(pace10.projectedMonthlyDeskHkd).toBeCloseTo(702.0, 6);
+    expect(pace10.projectedAnnualDeskUsd).toBeCloseTo(1080.0, 6);
+    expect(pace10.projectedAnnualDeskHkd).toBeCloseTo(8424.0, 6);
+
+    expect(pace30Explicit.projectedMonthlyDeskUsd).toBeCloseTo(270.0, 6);
+    expect(pace30Explicit.projectedMonthlyDeskHkd).toBeCloseTo(2106.0, 6);
+    expect(pace30Explicit.projectedAnnualDeskUsd).toBeCloseTo(3240.0, 6);
+    expect(pace30Explicit.projectedAnnualDeskHkd).toBeCloseTo(25272.0, 6);
+
+    expect(pace100.projectedMonthlyDeskUsd).toBeCloseTo(900.0, 6);
+    expect(pace100.projectedMonthlyDeskHkd).toBeCloseTo(7020.0, 6);
+    expect(pace100.projectedAnnualDeskUsd).toBeCloseTo(10800.0, 6);
+    expect(pace100.projectedAnnualDeskHkd).toBeCloseTo(84240.0, 6);
+
+    // Exact 12x annualized invariant
+    for (const summary of [pace10, pace30Explicit, pace100]) {
+      expect(summary.projectedAnnualDeskUsd).toBeCloseTo(
+        summary.projectedMonthlyDeskUsd * 12,
+        6,
+      );
+      expect(summary.projectedAnnualDeskHkd).toBeCloseTo(
+        summary.projectedMonthlyDeskHkd * 12,
+        6,
+      );
+    }
+  });
+
+  it("formats buildOllamaSavingsRoiMarkdown cleanly across GPT-4o, Claude Sonnet, and Gemini Pro", () => {
+    const cases: Array<{
+      id: CloudBenchmarkId;
+      expectedRates: string;
+      expectedAvoided: string;
+      expectedMonthly: string;
+      expectedAnnual: string;
+    }> = [
+      {
+        id: "gpt-4o",
+        expectedRates: "$2.50/1M in · $10.00/1M out",
+        expectedAvoided: "$4.50 (~HK$35.10, $0.00 paid locally)",
+        expectedMonthly: "$270.00/mo (~HK$2,106.00/mo)",
+        expectedAnnual: "$3,240.00/yr (~HK$25,272.00/yr)",
+      },
+      {
+        id: "claude-sonnet",
+        expectedRates: "$3.00/1M in · $15.00/1M out",
+        expectedAvoided: "$6.00 (~HK$46.80, $0.00 paid locally)",
+        expectedMonthly: "$360.00/mo (~HK$2,808.00/mo)",
+        expectedAnnual: "$4,320.00/yr (~HK$33,696.00/yr)",
+      },
+      {
+        id: "gemini-pro",
+        expectedRates: "$1.25/1M in · $10.00/1M out",
+        expectedAvoided: "$3.25 (~HK$25.35, $0.00 paid locally)",
+        expectedMonthly: "$195.00/mo (~HK$1,521.00/mo)",
+        expectedAnnual: "$2,340.00/yr (~HK$18,252.00/yr)",
+      },
+    ];
+
+    for (const c of cases) {
+      const rate = CLOUD_BENCHMARK_RATES[c.id];
+      const savings = computeLocalOllamaSavings(sampleLocalLines, c.id);
+      const md = buildOllamaSavingsRoiMarkdown({
+        savings,
+        benchmarkLabel: rate.label,
+        tickersPerMonth: 30,
+        usdPer1MIn: rate.inputPer1M,
+        usdPer1MOut: rate.outputPer1M,
+      });
+
+      expect(md).toContain(
+        `# Local Ollama $0.00 Cloud-API Savings ROI (vs ${rate.label})`,
+      );
+      expect(md).toContain(c.expectedRates);
+      expect(md).toContain("| Actual Local Runs | 2 |");
+      expect(md).toContain(
+        "| Local Tokens Processed | 1.20M (1.00M in / 200,000 out) |",
+      );
+      expect(md).toContain(`| Actual Cloud Cost Avoided | ${c.expectedAvoided} |`);
+      expect(md).toContain("30 tickers × 4 analysts");
+      expect(md).toContain(`| 30-Day Projected Savings | ${c.expectedMonthly} |`);
+      expect(md).toContain(`| 12-Month Annualized Savings | ${c.expectedAnnual} |`);
+    }
+  });
+
+  it("scales 30-day and 12-month projections in buildOllamaSavingsRoiMarkdown for custom 10/mo and 100/mo paces", () => {
+    const rate = CLOUD_BENCHMARK_RATES["claude-sonnet"];
+    const baseline30 = computeLocalOllamaSavings(sampleLocalLines, "claude-sonnet");
+    const precomputed100 = computeLocalOllamaSavings(
+      sampleLocalLines,
+      "claude-sonnet",
+      7.8,
+      100,
+    );
+
+    const md10 = buildOllamaSavingsRoiMarkdown({
+      savings: baseline30,
+      benchmarkLabel: rate.label,
+      tickersPerMonth: 10,
+      usdPer1MIn: rate.inputPer1M,
+      usdPer1MOut: rate.outputPer1M,
+    });
+    expect(md10).toContain("10 tickers × 4 analysts");
+    expect(md10).toContain("$120.00/mo (~HK$936.00/mo)");
+    expect(md10).toContain("$1,440.00/yr (~HK$11,232.00/yr)");
+
+    const md100FromBaseline = buildOllamaSavingsRoiMarkdown({
+      savings: baseline30,
+      benchmarkLabel: rate.label,
+      tickersPerMonth: 100,
+      usdPer1MIn: rate.inputPer1M,
+      usdPer1MOut: rate.outputPer1M,
+    });
+    const md100Precomputed = buildOllamaSavingsRoiMarkdown({
+      savings: precomputed100,
+      benchmarkLabel: rate.label,
+      tickersPerMonth: 100,
+      usdPer1MIn: rate.inputPer1M,
+      usdPer1MOut: rate.outputPer1M,
+    });
+
+    expect(md100FromBaseline).toBe(md100Precomputed);
+    expect(md100FromBaseline).toContain("100 tickers × 4 analysts");
+    expect(md100FromBaseline).toContain("$1,200.00/mo (~HK$9,360.00/mo)");
+    expect(md100FromBaseline).toContain("$14,400.00/yr (~HK$112,320.00/yr)");
+  });
+
+  it("renders spend-pace-presets with 30/mo default brushed-gold active styling and updates 30-day + 12-month annualized readouts with tick sound", async () => {
+    // 4 local runs × (10,000 in, 2,500 out) -> GPT-4o avg = $0.05/run
+    // 10/mo:  $2.00/mo  (~HK$15.60/mo)  | ~$24.00/yr  (~HK$187.20/yr)
+    // 30/mo:  $6.00/mo  (~HK$46.80/mo)  | ~$72.00/yr  (~HK$561.60/yr)
+    // 100/mo: $20.00/mo (~HK$156.00/mo) | ~$240.00/yr (~HK$1,872.00/yr)
+    const cards: SignalCard[] = [
+      makeSignalCard({ id: 401, ticker: "NVDA", llm_model: "qwen3.5:9b" }),
+      makeSignalCard({ id: 402, ticker: "MSFT", llm_model: "qwen3.5:9b" }),
+      makeSignalCard({ id: 403, ticker: "0700.HK", llm_model: "ollama/qwen3.5:9b" }),
+      makeSignalCard({ id: 404, ticker: "9988.HK", llm_model: "ollama/llama3.2:8b" }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    renderSpendBoard();
+    await screen.findByTestId("spend-ollama-savings-card");
+
+    const paceGroup = screen.getByTestId("spend-pace-presets");
+    expect(paceGroup).toHaveAttribute("role", "group");
+    expect(paceGroup).toHaveAttribute("aria-label", "Monthly desk pace");
+
+    const btn10 = screen.getByTestId("spend-pace-preset-10");
+    const btn30 = screen.getByTestId("spend-pace-preset-30");
+    const btn100 = screen.getByTestId("spend-pace-preset-100");
+    const monthlyCell = screen.getByTestId("spend-savings-monthly");
+    const annualReadout = screen.getByTestId("spend-savings-annual");
+
+    expect(btn10).toHaveTextContent("10/mo");
+    expect(btn30).toHaveTextContent("30/mo");
+    expect(btn100).toHaveTextContent("100/mo");
+
+    // Default 30/mo active with solid brushed-gold styling
+    expect(btn30).toHaveAttribute("aria-pressed", "true");
+    expect(btn10).toHaveAttribute("aria-pressed", "false");
+    expect(btn100).toHaveAttribute("aria-pressed", "false");
+    expect(btn30.className).toContain("border-[var(--al-gold)]");
+    expect(btn30.className).toContain("bg-[#fef9eb]");
+    expect(btn30.className).toContain("text-[#7c5a00]");
+    expect(btn30.className).toContain("dark:bg-[#241d0c]");
+    expect(btn30.className).toContain("dark:text-[#f5d57a]");
+    for (const btn of [btn10, btn30, btn100]) {
+      expect(btn.className).not.toContain("al-chip-btn");
+    }
+
+    expect(monthlyCell).toHaveTextContent("$6.00");
+    expect(monthlyCell).toHaveTextContent("30 tickers × 4 analysts");
+    expect(annualReadout).toHaveTextContent("~$72.00/yr (~HK$561.60/yr)");
+
+    // Switch to 10/mo
+    soundSpy.mockClear();
+    fireEvent.click(btn10);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(btn10).toHaveAttribute("aria-pressed", "true");
+    expect(btn30).toHaveAttribute("aria-pressed", "false");
+    expect(btn10.className).toContain("bg-[#fef9eb]");
+    expect(btn10.className).toContain("text-[#7c5a00]");
+    expect(monthlyCell).toHaveTextContent("$2.00");
+    expect(monthlyCell).toHaveTextContent("~HK$15.60/mo");
+    expect(monthlyCell).toHaveTextContent("10 tickers × 4 analysts");
+    expect(annualReadout).toHaveTextContent("~$24.00/yr (~HK$187.20/yr)");
+
+    // Switch to 100/mo
+    soundSpy.mockClear();
+    fireEvent.click(btn100);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(btn100).toHaveAttribute("aria-pressed", "true");
+    expect(btn10).toHaveAttribute("aria-pressed", "false");
+    expect(btn100.className).toContain("bg-[#fef9eb]");
+    expect(btn100.className).toContain("dark:bg-[#241d0c]");
+    expect(btn100.className).toContain("dark:text-[#f5d57a]");
+    expect(monthlyCell).toHaveTextContent("$20.00");
+    expect(monthlyCell).toHaveTextContent("~HK$156.00/mo");
+    expect(monthlyCell).toHaveTextContent("100 tickers × 4 analysts");
+    expect(annualReadout).toHaveTextContent("~$240.00/yr (~HK$1,872.00/yr)");
+
+    // Combine with Claude Sonnet benchmark at 100/mo ($0.0675/run × 400 = $27.00/mo -> $324.00/yr)
+    fireEvent.click(screen.getByTestId("spend-savings-benchmark-claude-sonnet"));
+    expect(monthlyCell).toHaveTextContent("$27.00");
+    expect(annualReadout).toHaveTextContent("~$324.00/yr (~HK$2,527.20/yr)");
+  });
+
+  it("copies active benchmark and pace ROI Markdown via spend-copy-savings-btn with single Check icon, zero duplicate checkmarks, and tick sound", async () => {
+    const cards: SignalCard[] = [
+      makeSignalCard({ id: 501, ticker: "NVDA", llm_model: "qwen3.5:9b" }),
+      makeSignalCard({ id: 502, ticker: "MSFT", llm_model: "qwen3.5:9b" }),
+      makeSignalCard({ id: 503, ticker: "0700.HK", llm_model: "ollama/qwen3.5:9b" }),
+      makeSignalCard({ id: 504, ticker: "9988.HK", llm_model: "ollama/llama3.2:8b" }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderSpendBoard();
+      await screen.findByTestId("spend-ollama-savings-card");
+
+      // Switch to Gemini Pro + 100/mo pace
+      const targetPace: SavingsMonthlyPace = 100;
+      fireEvent.click(screen.getByTestId("spend-savings-benchmark-gemini-pro"));
+      fireEvent.click(screen.getByTestId(`spend-pace-preset-${targetPace}`));
+
+      const copyRoiBtn = screen.getByTestId("spend-copy-savings-btn");
+      expect(copyRoiBtn).toHaveClass("print:hidden");
+      expect(copyRoiBtn).toHaveTextContent("Copy ROI");
+
+      soundSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(copyRoiBtn);
+      });
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(writeText).toHaveBeenCalledTimes(1);
+
+      const copiedMd = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(copiedMd).toContain(
+        "# Local Ollama $0.00 Cloud-API Savings ROI (vs Gemini Pro)",
+      );
+      expect(copiedMd).toContain("$1.25/1M in · $10.00/1M out");
+      expect(copiedMd).toContain("| Actual Local Runs | 4 |");
+      expect(copiedMd).toContain("$0.15 (~HK$1.17, $0.00 paid locally)");
+      expect(copiedMd).toContain("100 tickers × 4 analysts");
+      expect(copiedMd).toContain("$15.00/mo (~HK$117.00/mo)");
+      expect(copiedMd).toContain("$180.00/yr (~HK$1,404.00/yr)");
+
+      // Single <Check /> icon + "Copied ROI" text with ZERO duplicate "✓ "
+      expect(copyRoiBtn).toHaveTextContent("Copied ROI");
+      expect(copyRoiBtn.textContent).not.toContain("✓");
+      expect(copyRoiBtn.querySelectorAll("svg")).toHaveLength(1);
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("resets spend-copy-savings-btn after 1800ms and clears pending timeout on unmount", async () => {
+    const cards: SignalCard[] = [
+      makeSignalCard({
+        id: 601,
+        ticker: "NVDA",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 100_000,
+        llm_completion_tokens: 20_000,
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const { unmount } = renderSpendBoard();
+      await screen.findByTestId("spend-ollama-savings-card");
+
+      const copyRoiBtn = screen.getByTestId("spend-copy-savings-btn");
+
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+      await act(async () => {
+        fireEvent.click(copyRoiBtn);
+      });
+      expect(copyRoiBtn).toHaveTextContent("Copied ROI");
+
+      // Still "Copied ROI" before 1800ms elapses
+      act(() => {
+        vi.advanceTimersByTime(1700);
+      });
+      expect(copyRoiBtn).toHaveTextContent("Copied ROI");
+
+      // Resets cleanly after 1800ms
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(copyRoiBtn).toHaveTextContent("Copy ROI");
+
+      // Click again and unmount mid-timer -> clears timeout with zero warnings
+      clearTimeoutSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(copyRoiBtn);
+      });
+      expect(copyRoiBtn).toHaveTextContent("Copied ROI");
+
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("enforces zero .al-glass or backdrop-blur tokens and mobile-safe flex-wrap containers across pace presets and Copy ROI controls", async () => {
+    const cards: SignalCard[] = [
+      makeSignalCard({ id: 701, ticker: "NVDA", llm_model: "qwen3.5:9b" }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    const { container } = renderSpendBoard();
+    const savingsCard = await screen.findByTestId("spend-ollama-savings-card");
+    const paceGroup = screen.getByTestId("spend-pace-presets");
+    const annualReadout = screen.getByTestId("spend-savings-annual");
+    const copyRoiBtn = screen.getByTestId("spend-copy-savings-btn");
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(savingsCard.innerHTML).not.toContain("al-glass");
+    expect(savingsCard.innerHTML).not.toContain("backdrop-blur");
+
+    // Mobile-safe overflow guards (390x844)
+    expect(savingsCard.className).toContain("min-w-0");
+    expect(savingsCard.className).toContain("max-w-full");
+    expect(paceGroup.className).toContain("flex-wrap");
+    expect(paceGroup.className).toContain("min-w-0");
+    expect(paceGroup.className).toContain("max-w-full");
+    expect(annualReadout.className).toContain("max-w-full");
+    expect(copyRoiBtn.className).toContain("max-w-full");
   });
 });

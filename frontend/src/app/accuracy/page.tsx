@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, BarChart3, Check, CheckCircle2, Clock, Copy, Eye, Gavel, Printer, ShieldCheck, Target, XCircle } from "lucide-react";
+import { ArrowRight, BarChart3, Briefcase, Check, CheckCircle2, Clock, Copy, Eye, Gavel, Printer, ShieldCheck, Target, XCircle } from "lucide-react";
 
 import { fetchAblation, fetchAccuracyStats, fetchChiefVerdictAccuracy, fetchReport, fetchReports, fetchSignals } from "@/lib/api";
 import type { AccuracyStats, ChiefVerdictAccuracy, ChiefVerdictRecord, Prediction, ReportDetail, Signal, SignalTypeBreakdown } from "@/types/api";
@@ -26,6 +26,7 @@ import { stripCitationTags } from "@/lib/citations";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { useMarket, marketForTicker, MARKET_LABELS, type MarketId } from "@/lib/market-context";
+import { normalizePortfolioTicker, usePortfolioState } from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
@@ -98,10 +99,60 @@ function sanitizeMdCell(value: string | null | undefined): string {
   return value.replace(/\|/g, "\\|").replace(/\s+/g, " ").trim() || "-";
 }
 
+function normalizeCanonicalTicker(raw: string | null | undefined): string {
+  const norm = normalizePortfolioTicker(raw ?? "");
+  if (!norm) return "";
+  const hkShort = /^(\d{1,3})\.HK$/.exec(norm);
+  if (hkShort) return `${hkShort[1].padStart(4, "0")}.HK`;
+  const hkLeadingZero = /^0+(\d{4})\.HK$/.exec(norm);
+  if (hkLeadingZero) return `${hkLeadingZero[1]}.HK`;
+  return norm;
+}
+
+function matchesOutcomeFilter(
+  correct: boolean | null | undefined,
+  outcomeFilter: OutcomeFilter,
+): boolean {
+  if (outcomeFilter === "hit") return correct === true;
+  if (outcomeFilter === "miss") return correct === false;
+  if (outcomeFilter === "pending") return correct == null;
+  return true;
+}
+
 function formatPredictionOutcomeLabel(prediction: Prediction): "HIT" | "MISS" | "PENDING" {
   if (prediction.prediction_correct === true) return "HIT";
   if (prediction.prediction_correct === false) return "MISS";
   return "PENDING";
+}
+
+function appendHouseCallsMarkdownTable(
+  lines: string[],
+  rows: readonly ChiefVerdictRecord[],
+  emptyLine: string,
+) {
+  if (rows.length > 0) {
+    lines.push(
+      "| Ticker | Action | Conviction | Realized 1W | Outcome |",
+      "| --- | --- | --- | --- | --- |",
+    );
+    for (const rec of rows) {
+      const realized =
+        rec.actual_change_1w != null
+          ? `${rec.actual_change_1w >= 0 ? "+" : ""}${rec.actual_change_1w.toFixed(1)}%`
+          : "-";
+      const outcome =
+        rec.verdict_correct == null
+          ? "Pending"
+          : rec.verdict_correct
+            ? "Hit"
+            : "Miss";
+      lines.push(
+        `| ${sanitizeMdCell(rec.ticker)} | ${sanitizeMdCell(rec.action)} | ${rec.conviction}/5 | ${realized} | ${outcome} |`,
+      );
+    }
+  } else {
+    lines.push(emptyLine);
+  }
 }
 
 function buildAccuracyAuditMarkdown(params: {
@@ -113,6 +164,8 @@ function buildAccuracyAuditMarkdown(params: {
   selectedReport: ReportDetail | null;
   outcomeFilter: OutcomeFilter;
   visiblePredictions: Prediction[];
+  myBookOnly?: boolean;
+  visibleHouseCalls?: ChiefVerdictRecord[];
 }): string {
   const {
     market,
@@ -123,14 +176,22 @@ function buildAccuracyAuditMarkdown(params: {
     selectedReport,
     outcomeFilter,
     visiblePredictions,
+    myBookOnly = false,
+    visibleHouseCalls,
   } = params;
   const marketScopeLabel =
     market === "hk" ? "Hong Kong (HKEX)" : "US Equities (US)";
   const filterLabel = OUTCOME_FILTER_LABELS[outcomeFilter];
+  const scopeHeaderSuffix = myBookOnly ? " · **Scope: My Book Only**" : "";
+  const effectiveHouseCalls =
+    visibleHouseCalls ??
+    (chiefVerdict?.recent ?? []).filter((rec) =>
+      matchesOutcomeFilter(rec.verdict_correct, outcomeFilter),
+    );
   const lines: string[] = [
     "# MarketPulse Institutional Accuracy Audit",
     "",
-    `**Market:** ${marketScopeLabel} · **Date:** ${snapshotDate} · **Outcome Filter:** ${filterLabel}`,
+    `**Market:** ${marketScopeLabel} · **Date:** ${snapshotDate} · **Outcome Filter:** ${filterLabel}${scopeHeaderSuffix}`,
     "",
     "## Overall Prediction Accuracy",
     `- **Overall Accuracy:** ${fmtPct(stats?.direction_accuracy_pct)}${stats ? ` (${stats.direction_correct.toLocaleString("en-US")} correct)` : ""}`,
@@ -149,6 +210,15 @@ function buildAccuracyAuditMarkdown(params: {
     `- **Chief Verdict Hit Rate:** ${fmtPct(chiefHitRatePct)}${chiefVerdict ? ` (${chiefVerdict.correct.toLocaleString("en-US")}/${chiefVerdict.checked.toLocaleString("en-US")} matured · ${chiefVerdict.total.toLocaleString("en-US")} total)` : ""}`,
     `- **Action Mix:** ${chiefVerdict ? `${chiefVerdict.buy_calls} BUY · ${chiefVerdict.sell_calls} SELL · ${chiefVerdict.hold_calls} HOLD` : "-"}`,
   );
+
+  if (selectedReport && chiefVerdict && chiefVerdict.recent.length > 0) {
+    lines.push("");
+    appendHouseCallsMarkdownTable(
+      lines,
+      effectiveHouseCalls,
+      `- No ${myBookOnly ? "My Book " : ""}${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls visible for the current filter.`,
+    );
+  }
 
   const signalTypeRows = Object.entries(stats?.by_signal_type ?? {})
     .filter(([, value]) => value.total > 0)
@@ -183,9 +253,13 @@ function buildAccuracyAuditMarkdown(params: {
     `- **Avg Citation Rate:** ${fmtPct(ablation?.avg_citation_rate_pct)}`,
   );
 
+  const scopeHeadingSuffix = myBookOnly ? " · Scope: My Book Only" : "";
+  const shownRowCount = selectedReport
+    ? visiblePredictions.length
+    : effectiveHouseCalls.length;
   const reportHeading = selectedReport
-    ? `${sanitizeMdCell(selectedReport.sector_name)} (Filter: ${filterLabel} · ${visiblePredictions.length} shown)`
-    : `Filter: ${filterLabel} · ${visiblePredictions.length} shown`;
+    ? `${sanitizeMdCell(selectedReport.sector_name)} (Filter: ${filterLabel}${scopeHeadingSuffix} · ${shownRowCount} shown)`
+    : `Filter: ${filterLabel}${scopeHeadingSuffix} · ${shownRowCount} shown`;
 
   lines.push("", `## Audited Predictions — ${reportHeading}`);
   if (visiblePredictions.length > 0) {
@@ -211,37 +285,15 @@ function buildAccuracyAuditMarkdown(params: {
       );
     }
   } else if (!selectedReport && chiefVerdict && chiefVerdict.recent.length > 0) {
-    const filteredHouse = chiefVerdict.recent.filter((rec) => {
-      if (outcomeFilter === "hit") return rec.verdict_correct === true;
-      if (outcomeFilter === "miss") return rec.verdict_correct === false;
-      if (outcomeFilter === "pending") return rec.verdict_correct == null;
-      return true;
-    });
-    if (filteredHouse.length > 0) {
-      lines.push(
-        "| Ticker | Action | Conviction | Realized 1W | Outcome |",
-        "| --- | --- | --- | --- | --- |",
-      );
-      for (const rec of filteredHouse) {
-        const realized =
-          rec.actual_change_1w != null
-            ? `${rec.actual_change_1w >= 0 ? "+" : ""}${rec.actual_change_1w.toFixed(1)}%`
-            : "-";
-        const outcome =
-          rec.verdict_correct == null
-            ? "Pending"
-            : rec.verdict_correct
-              ? "Hit"
-              : "Miss";
-        lines.push(
-          `| ${sanitizeMdCell(rec.ticker)} | ${sanitizeMdCell(rec.action)} | ${rec.conviction}/5 | ${realized} | ${outcome} |`,
-        );
-      }
-    } else {
-      lines.push(`- No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls visible for the current filter.`);
-    }
+    appendHouseCallsMarkdownTable(
+      lines,
+      effectiveHouseCalls,
+      `- No ${myBookOnly ? "My Book " : ""}${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls visible for the current filter.`,
+    );
   } else {
-    lines.push(`- No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions visible for the current filter.`);
+    lines.push(
+      `- No ${myBookOnly ? "My Book " : ""}${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions visible for the current filter.`,
+    );
   }
 
   lines.push(
@@ -325,9 +377,11 @@ function buildPredictionOutcomeContext(
 function PredictionCard({
   prediction,
   onInspect,
+  isInBook = false,
 }: {
   prediction: Prediction;
   onInspect: (cardId: number, outcomeContext: SignalQuickInspectOutcomeContext) => void;
+  isInBook?: boolean;
 }) {
   const direction = (prediction.ai_direction ?? "NEUTRAL").toUpperCase() as Signal;
   const result =
@@ -358,7 +412,20 @@ function PredictionCard({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="font-mono text-lg font-bold">{prediction.ticker}</div>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <div className="font-mono text-lg font-bold">{prediction.ticker}</div>
+            {isInBook ? (
+              <span
+                data-testid={`accuracy-pred-in-book-${prediction.id}`}
+                data-ticker={normalizeCanonicalTicker(prediction.ticker)}
+                title="Held in portfolio"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              >
+                <Briefcase className="size-2.5 shrink-0" aria-hidden="true" />
+                <span>In Book</span>
+              </span>
+            ) : null}
+          </div>
           <div className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
             {fmtMoney(prediction.price_at_report, prediction.ticker)} at report
             {prediction.price_1w_later != null ? ` -> ${fmtMoney(prediction.price_1w_later, prediction.ticker)}` : " -> awaiting"}
@@ -778,6 +845,7 @@ function buildHouseRecordOutcomeContext(
 function HouseCallRow({
   record,
   onInspect,
+  isInBook = false,
 }: {
   record: ChiefVerdictRecord;
   onInspect: (
@@ -785,6 +853,7 @@ function HouseCallRow({
     verdictId: number,
     outcomeContext: HouseVerdictOutcomeContext,
   ) => void;
+  isInBook?: boolean;
 }) {
   const result =
     record.verdict_correct == null
@@ -797,10 +866,25 @@ function HouseCallRow({
   const cleanSummary = stripCitationTags(record.deciding_reason || record.summary) || "—";
 
   return (
-    <div className="grid min-w-0 gap-2.5 rounded-xl border p-3 sm:grid-cols-[120px_1fr_auto] sm:items-center" style={{ borderColor: "var(--al-outline)" }}>
-      <div className="flex items-center gap-2">
+    <div
+      data-testid={`accuracy-house-row-${record.id}`}
+      className="grid min-w-0 gap-2.5 rounded-xl border p-3 sm:grid-cols-[minmax(140px,auto)_1fr_auto] sm:items-center"
+      style={{ borderColor: "var(--al-outline)" }}
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <span className="font-mono text-sm font-bold">{record.ticker}</span>
         <Pill variant={VERDICT_ACTION_VARIANT[(record.action || "").toUpperCase()] ?? "gray"}>{record.action}</Pill>
+        {isInBook ? (
+          <span
+            data-testid={`accuracy-house-in-book-${record.id}`}
+            data-ticker={normalizeCanonicalTicker(record.ticker)}
+            title="Held in portfolio"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+          >
+            <Briefcase className="size-2.5 shrink-0" aria-hidden="true" />
+            <span>In Book</span>
+          </span>
+        ) : null}
       </div>
       <div className="min-w-0 space-y-1">
         <p className="line-clamp-2 text-sm leading-6" style={{ color: "var(--al-on-surface)" }}>
@@ -856,10 +940,16 @@ function OutcomeFilterBar({
   outcomeFilter,
   counts,
   onSelect,
+  ownedMatchCount,
+  myBookOnly,
+  onToggleMyBookOnly,
 }: {
   outcomeFilter: OutcomeFilter;
   counts: Record<OutcomeFilter, number>;
   onSelect: (filter: OutcomeFilter) => void;
+  ownedMatchCount: number;
+  myBookOnly: boolean;
+  onToggleMyBookOnly: () => void;
 }) {
   return (
     <div
@@ -890,6 +980,36 @@ function OutcomeFilterBar({
           </button>
         );
       })}
+
+      {ownedMatchCount > 0 ? (
+        <>
+          <span
+            aria-hidden="true"
+            className="hidden h-4 w-px shrink-0 bg-[var(--al-outline)] sm:inline-block"
+          />
+          <button
+            type="button"
+            data-testid="accuracy-my-book-filter-btn"
+            data-active={myBookOnly ? "true" : "false"}
+            aria-pressed={myBookOnly}
+            onClick={onToggleMyBookOnly}
+            title={
+              myBookOnly
+                ? "Show all house calls and report predictions"
+                : `Filter house calls & report predictions to your held positions (${ownedMatchCount})`
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              myBookOnly
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:text-white",
+            )}
+          >
+            <Briefcase className="size-3 shrink-0" aria-hidden="true" />
+            <span>{`My Book (${ownedMatchCount})`}</span>
+          </button>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -902,6 +1022,11 @@ function HouseCallSection({
   showOutcomeFilter,
   outcomeFilter,
   onSelectOutcomeFilter,
+  ownedTickerSet,
+  ownedMatchCount,
+  myBookOnly,
+  onToggleMyBookOnly,
+  onResetFilters,
 }: {
   data: ChiefVerdictAccuracy | undefined;
   isLoading: boolean;
@@ -914,6 +1039,11 @@ function HouseCallSection({
   showOutcomeFilter: boolean;
   outcomeFilter: OutcomeFilter;
   onSelectOutcomeFilter: (filter: OutcomeFilter) => void;
+  ownedTickerSet: ReadonlySet<string>;
+  ownedMatchCount: number;
+  myBookOnly: boolean;
+  onToggleMyBookOnly: () => void;
+  onResetFilters: () => void;
 }) {
   if (isLoading) return <Skeleton className="h-44 w-full rounded-2xl" />;
   if (isError || !data) return null;
@@ -922,28 +1052,29 @@ function HouseCallSection({
   const hitRate = hitRatePct != null ? `${hitRatePct.toFixed(0)}%` : "-";
   const visual = hitRateVisual(hitRatePct);
 
+  const bookScopedRecent = myBookOnly
+    ? data.recent.filter((rec) =>
+        ownedTickerSet.has(normalizeCanonicalTicker(rec.ticker)),
+      )
+    : data.recent;
+
   let houseHits = 0;
   let houseMisses = 0;
   let housePending = 0;
-  for (const rec of data.recent) {
+  for (const rec of bookScopedRecent) {
     if (rec.verdict_correct === true) houseHits += 1;
     else if (rec.verdict_correct === false) houseMisses += 1;
     else housePending += 1;
   }
   const houseOutcomeCounts: Record<OutcomeFilter, number> = {
-    all: data.recent.length,
+    all: bookScopedRecent.length,
     hit: houseHits,
     miss: houseMisses,
     pending: housePending,
   };
-  const visibleRecent = showOutcomeFilter
-    ? data.recent.filter((rec) => {
-        if (outcomeFilter === "hit") return rec.verdict_correct === true;
-        if (outcomeFilter === "miss") return rec.verdict_correct === false;
-        if (outcomeFilter === "pending") return rec.verdict_correct == null;
-        return true;
-      })
-    : data.recent;
+  const visibleRecent = bookScopedRecent.filter((rec) =>
+    matchesOutcomeFilter(rec.verdict_correct, outcomeFilter),
+  );
 
   return (
     <section
@@ -1001,6 +1132,9 @@ function HouseCallSection({
               outcomeFilter={outcomeFilter}
               counts={houseOutcomeCounts}
               onSelect={onSelectOutcomeFilter}
+              ownedMatchCount={ownedMatchCount}
+              myBookOnly={myBookOnly}
+              onToggleMyBookOnly={onToggleMyBookOnly}
             />
           ) : null}
 
@@ -1011,27 +1145,42 @@ function HouseCallSection({
                   key={record.id}
                   record={record}
                   onInspect={onInspectHouse}
+                  isInBook={ownedTickerSet.has(
+                    normalizeCanonicalTicker(record.ticker),
+                  )}
                 />
               ))}
             </div>
           ) : (
             <div
-              data-testid="accuracy-outcome-empty"
+              data-testid={
+                showOutcomeFilter
+                  ? "accuracy-outcome-empty"
+                  : "accuracy-house-outcome-empty"
+              }
               className="flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/60 p-5 sm:flex-row sm:items-center"
             >
               <div className="min-w-0 space-y-1">
                 <p className="text-sm font-semibold text-[var(--al-on-surface)]">
-                  No {OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls in this view
+                  {myBookOnly
+                    ? outcomeFilter === "all"
+                      ? "No held-book house calls in this view"
+                      : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls for My Book in this view`
+                    : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} house calls in this view`}
                 </p>
                 <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-                  Switch outcome filters or reset to view all {houseOutcomeCounts.all.toLocaleString("en-US")} recent{" "}
-                  {houseOutcomeCounts.all === 1 ? "verdict" : "verdicts"}.
+                  Switch filters or reset to view all {data.recent.length.toLocaleString("en-US")} recent{" "}
+                  {data.recent.length === 1 ? "verdict" : "verdicts"}.
                 </p>
               </div>
               <button
                 type="button"
-                data-testid="accuracy-filter-reset-btn"
-                onClick={() => onSelectOutcomeFilter("all")}
+                data-testid={
+                  showOutcomeFilter
+                    ? "accuracy-filter-reset-btn"
+                    : "accuracy-house-filter-reset-btn"
+                }
+                onClick={onResetFilters}
                 className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
               >
                 Show All
@@ -1050,8 +1199,10 @@ function HouseCallSection({
 
 export default function AccuracyPage() {
   const { market } = useMarket();
+  const portfolioState = usePortfolioState();
   const [selectedReportId, setSelectedReportId] = useState<number | null>(null);
   const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>("all");
+  const [myBookFilterMarket, setMyBookFilterMarket] = useState<MarketId | null>(null);
   const [copiedAudit, setCopiedAudit] = useState(false);
   const isMountedRef = useRef(true);
   const copyAuditTimerRef = useRef<number | null>(null);
@@ -1111,38 +1262,92 @@ export default function AccuracyPage() {
   const activeSignals = signals.data?.items.filter((signal) => signal.status === "active") ?? [];
   const selectedStats = selectedReport ? reportAccuracy(selectedReport) : null;
 
-  const outcomeCounts = useMemo(() => {
+  const ownedTickerSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const holding of portfolioState.holdings) {
+      if (!Number.isFinite(holding.shares) || holding.shares <= 0) continue;
+      const canonical = normalizeCanonicalTicker(holding.ticker);
+      if (canonical) set.add(canonical);
+    }
+    return set;
+  }, [portfolioState.holdings]);
+
+  const ownedMatchCount = useMemo(() => {
+    if (ownedTickerSet.size === 0) return 0;
+    let count = 0;
+    for (const rec of chiefVerdict.data?.recent ?? []) {
+      const canonical = normalizeCanonicalTicker(rec.ticker);
+      if (canonical && ownedTickerSet.has(canonical)) count += 1;
+    }
+    for (const prediction of selectedReport?.predictions ?? []) {
+      const canonical = normalizeCanonicalTicker(prediction.ticker);
+      if (canonical && ownedTickerSet.has(canonical)) count += 1;
+    }
+    return count;
+  }, [ownedTickerSet, chiefVerdict.data?.recent, selectedReport]);
+
+  const effectiveMyBookOnly =
+    myBookFilterMarket === market && ownedMatchCount > 0;
+
+  const bookScopedPredictions = useMemo(() => {
     const list = selectedReport?.predictions ?? [];
+    if (!effectiveMyBookOnly) return list;
+    return list.filter((prediction) =>
+      ownedTickerSet.has(normalizeCanonicalTicker(prediction.ticker)),
+    );
+  }, [selectedReport, effectiveMyBookOnly, ownedTickerSet]);
+
+  const outcomeCounts = useMemo(() => {
     let hit = 0;
     let miss = 0;
     let pending = 0;
-    for (const prediction of list) {
+    for (const prediction of bookScopedPredictions) {
       if (prediction.prediction_correct === true) hit += 1;
       else if (prediction.prediction_correct === false) miss += 1;
       else pending += 1;
     }
-    return { all: list.length, hit, miss, pending };
-  }, [selectedReport]);
+    return { all: bookScopedPredictions.length, hit, miss, pending };
+  }, [bookScopedPredictions]);
 
-  const filteredPredictions = useMemo(() => {
-    const list = selectedReport?.predictions ?? [];
-    if (outcomeFilter === "hit") {
-      return list.filter((prediction) => prediction.prediction_correct === true);
-    }
-    if (outcomeFilter === "miss") {
-      return list.filter((prediction) => prediction.prediction_correct === false);
-    }
-    if (outcomeFilter === "pending") {
-      return list.filter((prediction) => prediction.prediction_correct == null);
-    }
-    return list;
-  }, [selectedReport, outcomeFilter]);
+  const filteredPredictions = useMemo(
+    () =>
+      bookScopedPredictions.filter((prediction) =>
+        matchesOutcomeFilter(prediction.prediction_correct, outcomeFilter),
+      ),
+    [bookScopedPredictions, outcomeFilter],
+  );
+
+  const visibleHouseCalls = useMemo(() => {
+    const recent = chiefVerdict.data?.recent ?? [];
+    const scoped = effectiveMyBookOnly
+      ? recent.filter((rec) =>
+          ownedTickerSet.has(normalizeCanonicalTicker(rec.ticker)),
+        )
+      : recent;
+    return scoped.filter((rec) =>
+      matchesOutcomeFilter(rec.verdict_correct, outcomeFilter),
+    );
+  }, [chiefVerdict.data?.recent, effectiveMyBookOnly, ownedTickerSet, outcomeFilter]);
 
   function handleSelectOutcomeFilter(next: OutcomeFilter) {
     if (next !== outcomeFilter) {
       playDeskSound("tick");
       setOutcomeFilter(next);
     }
+  }
+
+  function handleToggleMyBookOnly() {
+    if (ownedMatchCount === 0 && !effectiveMyBookOnly) return;
+    playDeskSound("tick");
+    setMyBookFilterMarket(effectiveMyBookOnly ? null : market);
+  }
+
+  function handleResetFilters() {
+    if (outcomeFilter !== "all" || effectiveMyBookOnly) {
+      playDeskSound("tick");
+    }
+    setOutcomeFilter("all");
+    setMyBookFilterMarket(null);
   }
 
   async function handleCopyAudit() {
@@ -1155,6 +1360,8 @@ export default function AccuracyPage() {
       selectedReport,
       outcomeFilter,
       visiblePredictions: filteredPredictions,
+      myBookOnly: effectiveMyBookOnly,
+      visibleHouseCalls,
     });
     playDeskSound("tick");
     let copied = false;
@@ -1260,6 +1467,17 @@ export default function AccuracyPage() {
                   Filter:
                 </strong>{" "}
                 {OUTCOME_FILTER_LABELS[outcomeFilter]} ({filteredPredictions.length})
+              </span>
+            </>
+          ) : null}
+          {effectiveMyBookOnly ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span data-testid="accuracy-print-my-book-scope">
+                <strong className="font-semibold text-[var(--al-on-surface)]">
+                  Scope:
+                </strong>{" "}
+                My Book Only
               </span>
             </>
           ) : null}
@@ -1391,9 +1609,14 @@ export default function AccuracyPage() {
           setInspectedSignal(null);
           setInspectedHouseVerdict({ ticker, verdictId, outcomeContext });
         }}
-        showOutcomeFilter={!selectedReport}
+        showOutcomeFilter={!loading && !selectedReport}
         outcomeFilter={outcomeFilter}
         onSelectOutcomeFilter={handleSelectOutcomeFilter}
+        ownedTickerSet={ownedTickerSet}
+        ownedMatchCount={ownedMatchCount}
+        myBookOnly={effectiveMyBookOnly}
+        onToggleMyBookOnly={handleToggleMyBookOnly}
+        onResetFilters={handleResetFilters}
       />
 
       {loading ? (
@@ -1425,6 +1648,9 @@ export default function AccuracyPage() {
                 outcomeFilter={outcomeFilter}
                 counts={outcomeCounts}
                 onSelect={handleSelectOutcomeFilter}
+                ownedMatchCount={ownedMatchCount}
+                myBookOnly={effectiveMyBookOnly}
+                onToggleMyBookOnly={handleToggleMyBookOnly}
               />
 
               {filteredPredictions.length > 0 ? (
@@ -1433,6 +1659,9 @@ export default function AccuracyPage() {
                     <PredictionCard
                       key={prediction.id}
                       prediction={prediction}
+                      isInBook={ownedTickerSet.has(
+                        normalizeCanonicalTicker(prediction.ticker),
+                      )}
                       onInspect={(cardId, outcomeContext) => {
                         setInspectedHouseVerdict(null);
                         setInspectedSignal({ cardId, outcomeContext });
@@ -1447,17 +1676,21 @@ export default function AccuracyPage() {
                 >
                   <div className="min-w-0 space-y-1">
                     <p className="text-sm font-semibold text-[var(--al-on-surface)]">
-                      No {OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions in this report
+                      {effectiveMyBookOnly
+                        ? outcomeFilter === "all"
+                          ? "No held-book predictions in this report"
+                          : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions for My Book in this report`
+                        : `No ${OUTCOME_EMPTY_NOUNS[outcomeFilter]} predictions in this report`}
                     </p>
                     <p className="text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-                      Switch outcome filters or reset to view all {outcomeCounts.all.toLocaleString("en-US")} tracked{" "}
-                      {outcomeCounts.all === 1 ? "call" : "calls"} in {selectedReport.sector_name}.
+                      Switch filters or reset to view all {selectedReport.predictions.length.toLocaleString("en-US")} tracked{" "}
+                      {selectedReport.predictions.length === 1 ? "call" : "calls"} in {selectedReport.sector_name}.
                     </p>
                   </div>
                   <button
                     type="button"
                     data-testid="accuracy-filter-reset-btn"
-                    onClick={() => handleSelectOutcomeFilter("all")}
+                    onClick={handleResetFilters}
                     className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2e2510]"
                   >
                     Show All

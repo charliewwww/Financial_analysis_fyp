@@ -3,9 +3,16 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { Clock, X } from "lucide-react";
+import { Check, CheckCircle2, Clock, Copy, X } from "lucide-react";
 
 import { playDeskSound } from "@/lib/desk-audio";
+import {
+  computeDisciplineStreak,
+  getDisciplineHktDateKey,
+  recordDailyDisciplineProgress,
+  useDisciplineHistory,
+} from "@/lib/discipline-streak-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 export type MarketSessionTone = "live" | "upcoming" | "weekend";
@@ -74,6 +81,7 @@ export interface MarketSessionPulseBarProps {
 }
 
 const REFRESH_INTERVAL_MS = 30_000;
+const COPY_SCHEDULE_FEEDBACK_MS = 1_800;
 
 // HKEX schedule constants in Asia/Hong_Kong (UTC+8)
 const HKEX_PRE_OPEN_START = 7 * 60; // 07:00 HKT commuter pre-open prep
@@ -524,6 +532,23 @@ export function computeDualMarketDeskSchedule(
   };
 }
 
+/**
+ * Pure helper formatting the dual-market HKEX / US desk session schedule and
+ * next office-worker daily ritual into a crisp Markdown snapshot.
+ */
+export function buildDualMarketScheduleMarkdown(
+  schedule: DualMarketDeskSchedule,
+): string {
+  return [
+    "# MarketPulse Dual-Market Desk Schedule",
+    "",
+    `- **Clocks:** Hong Kong: ${schedule.hktClock} · New York: ${schedule.usEtClock}`,
+    `- **HKEX (Cash):** ${schedule.hkexSession.badge} (${schedule.hkexSession.windows}) — ${schedule.hkexSession.detail}`,
+    `- **NYSE / NASDAQ:** ${schedule.usSession.badge} (${schedule.usSession.windows}) — ${schedule.usSession.detail}`,
+    `- **Next Desk Ritual:** ${schedule.nextRitual.windowHkt} · ${schedule.nextRitual.title} — ${schedule.nextRitual.detail}`,
+  ].join("\n");
+}
+
 function computeSessionPopoverPosition(
   trigger: HTMLElement | null,
 ): { top: number; left?: number; right?: number } {
@@ -610,8 +635,10 @@ export function MarketSessionPulseBar({
     getPulseClockSnapshot,
     getServerPulseClockSnapshot,
   );
+  const disciplineHistory = useDisciplineHistory();
 
   const [open, setOpen] = React.useState(false);
+  const [copiedSchedule, setCopiedSchedule] = React.useState(false);
   const [popoverPos, setPopoverPos] = React.useState<{
     top: number;
     left?: number;
@@ -621,6 +648,19 @@ export function MarketSessionPulseBar({
   const popoverId = React.useId();
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const popoverRef = React.useRef<HTMLDivElement>(null);
+  const mountedRef = React.useRef(true);
+  const copyTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const effectiveDate = React.useMemo<Date | null>(() => {
     if (now instanceof Date && Number.isFinite(now.getTime())) {
@@ -641,6 +681,40 @@ export function MarketSessionPulseBar({
     if (!effectiveDate) return SSR_FALLBACK_SCHEDULE;
     return computeDualMarketDeskSchedule(effectiveDate);
   }, [effectiveDate]);
+
+  const todayHktKey = React.useMemo<string | undefined>(
+    () => (effectiveDate ? getDisciplineHktDateKey(effectiveDate) : undefined),
+    [effectiveDate],
+  );
+
+  const streakSummary = React.useMemo(
+    () => computeDisciplineStreak(disciplineHistory, todayHktKey),
+    [disciplineHistory, todayHktKey],
+  );
+
+  const handleCheckInToday = React.useCallback(() => {
+    const key = todayHktKey ?? getDisciplineHktDateKey();
+    recordDailyDisciplineProgress(key, 3);
+    playDeskSound("complete");
+  }, [todayHktKey]);
+
+  const handleCopySchedule = React.useCallback(async () => {
+    const markdown = buildDualMarketScheduleMarkdown(schedule);
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !mountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedSchedule(true);
+    if (copyTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    if (typeof window !== "undefined") {
+      copyTimerRef.current = window.setTimeout(() => {
+        if (!mountedRef.current) return;
+        setCopiedSchedule(false);
+        copyTimerRef.current = null;
+      }, COPY_SCHEDULE_FEEDBACK_MS);
+    }
+  }, [schedule]);
 
   const closePopover = React.useCallback(() => {
     setOpen(false);
@@ -751,15 +825,41 @@ export function MarketSessionPulseBar({
                   DESK SESSION CLOCK
                 </span>
               </div>
-              <button
-                type="button"
-                data-testid="session-clock-close-btn"
-                aria-label="Close desk session clock"
-                onClick={handleCloseButtonClick}
-                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-800"
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="session-popover-copy-btn"
+                  aria-label="Copy dual-market desk schedule"
+                  onClick={() => void handleCopySchedule()}
+                  className={cn(
+                    "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    copiedSchedule
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-[#10261f] dark:text-emerald-300"
+                      : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)] hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b]",
+                  )}
+                >
+                  {copiedSchedule ? (
+                    <>
+                      <Check className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-testid="session-clock-close-btn"
+                  aria-label="Close desk session clock"
+                  onClick={handleCloseButtonClick}
+                  className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-800"
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </button>
+              </div>
             </div>
 
             {/* Dual Live Clocks Row */}
@@ -856,7 +956,7 @@ export function MarketSessionPulseBar({
             <div
               data-testid="session-clock-next-ritual"
               data-ritual-id={schedule.nextRitual.id}
-              className="mb-3 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2.5 text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              className="mb-2.5 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2.5 text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] font-bold uppercase tracking-[0.1em]">
@@ -873,6 +973,36 @@ export function MarketSessionPulseBar({
                 {schedule.nextRitual.detail}
               </div>
             </div>
+
+            {/* Global 1-Click Sleep-Well Ritual Check-In */}
+            {streakSummary.todayCompleted ? (
+              <div
+                data-testid="session-popover-checkin-done"
+                className="mb-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 dark:border-emerald-500/40 dark:bg-[#10261f] dark:text-emerald-300"
+              >
+                <CheckCircle2
+                  className="size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  Today&apos;s Ritual Complete ·{" "}
+                  {streakSummary.currentStreakDays}d streak
+                </span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid="session-popover-checkin-btn"
+                onClick={handleCheckInToday}
+                className="mb-3 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[var(--al-gold)] bg-white px-3 py-2 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fef9eb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e] dark:text-[#f5d57a] dark:hover:bg-[#241d0c]"
+              >
+                <CheckCircle2
+                  className="size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="truncate">Check In Today&apos;s Ritual</span>
+              </button>
+            )}
 
             {/* Quick Jumps Footer */}
             <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-700">
