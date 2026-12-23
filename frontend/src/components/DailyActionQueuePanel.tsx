@@ -29,6 +29,7 @@ import { Pill, type PillVariant } from "@/components/primitives";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import * as api from "@/lib/api";
 import { stripCitationTags } from "@/lib/citations";
+import { playDeskSound } from "@/lib/desk-audio";
 import {
   computeDisciplineStreak,
   recordDailyDisciplineProgress,
@@ -1205,10 +1206,9 @@ export function DailyActionQueuePanel({
       ...prev,
       step1Done: !prev.step1Done,
     }));
-    recordDailyDisciplineProgress(
-      key,
-      countCompletedStepsForState(next, activeIds),
-    );
+    const nextCount = countCompletedStepsForState(next, activeIds);
+    recordDailyDisciplineProgress(key, nextCount);
+    playDeskSound(nextCount === 3 && completedSteps < 3 ? "complete" : "tick");
   }
 
   function handleToggleStep2() {
@@ -1218,10 +1218,9 @@ export function DailyActionQueuePanel({
       ...prev,
       step2Done: !prev.step2Done,
     }));
-    recordDailyDisciplineProgress(
-      key,
-      countCompletedStepsForState(next, activeIds),
-    );
+    const nextCount = countCompletedStepsForState(next, activeIds);
+    recordDailyDisciplineProgress(key, nextCount);
+    playDeskSound(nextCount === 3 && completedSteps < 3 ? "complete" : "tick");
   }
 
   function handleToggleBrokerItem(itemId: string) {
@@ -1243,10 +1242,9 @@ export function DailyActionQueuePanel({
         step3Done: allChecked,
       };
     });
-    recordDailyDisciplineProgress(
-      key,
-      countCompletedStepsForState(next, activeIds),
-    );
+    const nextCount = countCompletedStepsForState(next, activeIds);
+    recordDailyDisciplineProgress(key, nextCount);
+    playDeskSound(nextCount === 3 && completedSteps < 3 ? "complete" : "tick");
   }
 
   function handleToggleStep3() {
@@ -1281,10 +1279,9 @@ export function DailyActionQueuePanel({
         step3Done: !prev.step3Done,
       };
     });
-    recordDailyDisciplineProgress(
-      key,
-      countCompletedStepsForState(next, activeIds),
-    );
+    const nextCount = countCompletedStepsForState(next, activeIds);
+    recordDailyDisciplineProgress(key, nextCount);
+    playDeskSound(nextCount === 3 && completedSteps < 3 ? "complete" : "tick");
   }
 
   function handleReset() {
@@ -1386,7 +1383,7 @@ export function DailyActionQueuePanel({
               <span
                 data-testid="action-queue-complete-badge"
                 role="status"
-                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-green-bg)] px-3 py-1 text-xs font-semibold text-[var(--al-green-fg)]"
+                className="al-celebrate-shimmer inline-flex items-center gap-1.5 rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-green-bg)] px-3 py-1 text-xs font-semibold text-[var(--al-green-fg)]"
               >
                 <Moon className="size-3.5 shrink-0" aria-hidden />
                 <span>✓ Session Complete · Sleep Well</span>

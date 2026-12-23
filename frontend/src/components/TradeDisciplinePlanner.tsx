@@ -15,6 +15,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  ImageDown,
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
@@ -31,6 +32,11 @@ import {
   useLevelAlerts,
   type LevelAlertDirection,
 } from "@/lib/level-alerts-store";
+import {
+  buildTradePlanShareCardSvg,
+  downloadShareCardPng,
+  shareCardFilename,
+} from "@/lib/share-card-export";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   addTradeJournalEntry,
@@ -1516,8 +1522,11 @@ export function TradeDisciplinePlanner({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copiedTicket, setCopiedTicket] = useState(false);
   const copyTicketTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [savedShareCard, setSavedShareCard] = useState(false);
+  const shareCardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loggedToJournal, setLoggedToJournal] = useState(false);
   const journalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
   const [catalystState, setCatalystState] = useState<{
     ticker: string;
     item: MarketCatalystItem | null;
@@ -1549,10 +1558,13 @@ export function TradeDisciplinePlanner({
   const hasValidSpot = isPositiveFinite(spot);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (copyTicketTimerRef.current) clearTimeout(copyTicketTimerRef.current);
       if (journalTimerRef.current) clearTimeout(journalTimerRef.current);
+      if (shareCardTimerRef.current) clearTimeout(shareCardTimerRef.current);
     };
   }, []);
 
@@ -2101,11 +2113,60 @@ export function TradeDisciplinePlanner({
       gapStress,
     });
     const ok = await copyTextToClipboard(text);
-    if (!ok) return;
+    if (!ok || !mountedRef.current) return;
     setCopiedTicket(true);
     if (copyTicketTimerRef.current) clearTimeout(copyTicketTimerRef.current);
     copyTicketTimerRef.current = setTimeout(() => {
-      setCopiedTicket(false);
+      if (mountedRef.current) {
+        setCopiedTicket(false);
+      }
+      copyTicketTimerRef.current = null;
+    }, 2000);
+  }
+
+  async function handleShareCard() {
+    if (!plan || plan.isEntryInvalid || plan.shares <= 0) return;
+    const effectiveStop =
+      effectiveDirection === "SHORT"
+        ? round2(plan.entryPrice + plan.riskPerShare)
+        : plan.stopPrice;
+    const svg = buildTradePlanShareCardSvg({
+      ticker: normalizedTicker || ticker,
+      direction: effectiveDirection,
+      marketLabel: plan.isHk ? "HKEX · HKD" : "US · USD",
+      currencyPrefix: plan.currencyPrefix,
+      consensusSignal,
+      verdictLabel: plan.verdictLabel,
+      verdictStatus: plan.verdictStatus,
+      shares: plan.shares,
+      boardLots: plan.boardLots,
+      boardLotSize: plan.boardLotSize,
+      positionCost: plan.positionCost,
+      allocationPct: plan.allocationPct,
+      entryPrice: plan.entryPrice,
+      anchorLabel: plan.anchorLabel,
+      stopPrice: effectiveStop,
+      stopPct: plan.stopPct,
+      stopBasisLabel: plan.stopBasisLabel,
+      actualMaxLoss: plan.actualMaxLoss,
+      actualRiskPct: plan.actualRiskPct,
+      baseTarget: plan.baseTarget,
+      basePct: plan.basePct,
+      rrBase: plan.rrBase,
+      rewardBase: plan.rewardBase,
+      ladderRungs,
+      gapStress,
+    });
+    const filename = shareCardFilename("plan", normalizedTicker || ticker);
+    const ok = await downloadShareCardPng(svg, filename);
+    if (!ok || !mountedRef.current) return;
+    setSavedShareCard(true);
+    if (shareCardTimerRef.current) clearTimeout(shareCardTimerRef.current);
+    shareCardTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedShareCard(false);
+      }
+      shareCardTimerRef.current = null;
     }, 2000);
   }
 
@@ -3310,6 +3371,39 @@ export function TradeDisciplinePlanner({
                   </>
                 )}
               </button>
+
+              {plan.shares > 0 ? (
+                <button
+                  type="button"
+                  data-testid="planner-share-card-btn"
+                  onClick={() => void handleShareCard()}
+                  title="Download 1200×630 institutional PNG share card"
+                  className="al-chip-btn al-print-hide print:hidden max-w-full px-3 py-1.5 text-xs"
+                  style={
+                    savedShareCard
+                      ? {
+                          backgroundColor: "var(--al-green-bg)",
+                          color: "var(--al-green-fg)",
+                          borderColor:
+                            "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                        }
+                      : undefined
+                  }
+                >
+                  {savedShareCard ? (
+                    <span>✓ Saved PNG</span>
+                  ) : (
+                    <>
+                      <ImageDown
+                        className="size-3.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>Share Card</span>
+                    </>
+                  )}
+                </button>
+              ) : null}
 
               <button
                 type="button"

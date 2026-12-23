@@ -4,6 +4,7 @@ import * as React from "react";
 import { useMemo, useState } from "react";
 import { RotateCcw, SlidersHorizontal } from "lucide-react";
 
+import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { cn } from "@/lib/utils";
 
 export type WhatIfDirection = "LONG" | "SHORT";
@@ -528,7 +529,10 @@ export function WhatIfPriceSimulator({
             className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums sm:text-sm"
             style={{ color: pnlColor }}
           >
-            {formatSignedPnl(evaluation.pnlAmount, currencyPrefix)}
+            <AnimatedNumber
+              value={evaluation.pnlAmount}
+              format={(val) => formatSignedPnl(val, currencyPrefix)}
+            />
           </div>
         </div>
 
@@ -544,7 +548,10 @@ export function WhatIfPriceSimulator({
             className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums sm:text-sm"
             style={{ color: rColor }}
           >
-            {formatSignedR(evaluation.rMultiple)}
+            <AnimatedNumber
+              value={evaluation.rMultiple}
+              format={formatSignedR}
+            />
           </div>
         </div>
 
@@ -560,7 +567,10 @@ export function WhatIfPriceSimulator({
             className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums sm:text-sm"
             style={{ color: accountColor }}
           >
-            {formatSignedPct(evaluation.accountImpactPct)}
+            <AnimatedNumber
+              value={evaluation.accountImpactPct}
+              format={formatSignedPct}
+            />
           </div>
         </div>
       </div>

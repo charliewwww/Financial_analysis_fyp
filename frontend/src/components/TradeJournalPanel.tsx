@@ -11,6 +11,7 @@ import {
   Compass,
   Copy,
   Download,
+  ImageDown,
   NotebookPen,
   Printer,
   RotateCcw,
@@ -27,6 +28,11 @@ import {
   useLevelAlerts,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import {
+  buildJournalScorecardShareCardSvg,
+  downloadShareCardPng,
+  shareCardFilename,
+} from "@/lib/share-card-export";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   buildTradeJournalCsv,
@@ -1770,6 +1776,8 @@ export function TradeJournalPanel() {
   >(() => new Map());
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
+  const [savedShareCard, setSavedShareCard] = useState(false);
+  const shareCardTimerRef = useRef<number | null>(null);
   const [undoState, setUndoState] = useState<JournalStatusUndoState | null>(
     null,
   );
@@ -1783,6 +1791,10 @@ export function TradeJournalPanel() {
       if (copyBriefTimerRef.current !== null) {
         window.clearTimeout(copyBriefTimerRef.current);
         copyBriefTimerRef.current = null;
+      }
+      if (shareCardTimerRef.current !== null) {
+        window.clearTimeout(shareCardTimerRef.current);
+        shareCardTimerRef.current = null;
       }
       if (undoTimerRef.current !== null) {
         window.clearTimeout(undoTimerRef.current);
@@ -2061,6 +2073,40 @@ export function TradeJournalPanel() {
     }
   }
 
+  async function handleShareScorecard() {
+    if (rCurve.closedCount < 2) return;
+    const svg = buildJournalScorecardShareCardSvg({
+      edgeGrade: edgeAutopsy?.edgeGrade ?? "B",
+      currencyScopeLabel,
+      closedCount: rCurve.closedCount,
+      hitTargetCount: counts.hitTarget,
+      winRatePct: stats.winRatePct,
+      expectancyR: stats.expectancyR,
+      netR: rCurve.netR,
+      definedStopPct: stats.withDefinedStopPct,
+      avgRiskPct: stats.avgRiskPct,
+      avgPlannedRr: stats.avgPlannedRr,
+      peakR: rCurve.peakR,
+      maxDrawdownR: rCurve.maxDrawdownR,
+      insights: edgeAutopsy?.insights ?? [],
+      curvePoints: rCurve.points,
+    });
+    const slug = currencyFilter === "all" ? "all" : currencyFilter;
+    const filename = shareCardFilename("scorecard", slug);
+    const ok = await downloadShareCardPng(svg, filename);
+    if (!ok || !mountedRef.current) return;
+    setSavedShareCard(true);
+    if (shareCardTimerRef.current !== null) {
+      window.clearTimeout(shareCardTimerRef.current);
+    }
+    shareCardTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedShareCard(false);
+      }
+      shareCardTimerRef.current = null;
+    }, 2000);
+  }
+
   function clearUndoBanner() {
     if (undoTimerRef.current !== null) {
       window.clearTimeout(undoTimerRef.current);
@@ -2305,6 +2351,38 @@ export function TradeJournalPanel() {
             <Printer className="size-3.5 shrink-0" aria-hidden="true" />
             <span>Print / PDF</span>
           </button>
+          {rCurve.closedCount >= 2 ? (
+            <button
+              type="button"
+              data-testid="journal-share-card-btn"
+              onClick={() => void handleShareScorecard()}
+              title={`Download ${currencyScopeLabel} Personal Prop-Desk Scorecard as PNG`}
+              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                savedShareCard
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {savedShareCard ? (
+                <span>✓ Saved PNG</span>
+              ) : (
+                <>
+                  <ImageDown
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Share Scorecard</span>
+                </>
+              )}
+            </button>
+          ) : null}
           <button
             type="button"
             data-testid="journal-export-csv-btn"

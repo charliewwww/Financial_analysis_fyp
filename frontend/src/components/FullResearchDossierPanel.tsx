@@ -41,6 +41,7 @@ import {
   CitationDrawer,
   type RichSource,
 } from "@/components/CitationDrawer";
+import { ReadingProgressBar } from "@/components/ReadingProgressBar";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -2806,6 +2807,7 @@ export function FullResearchDossierPanel({
       {/* Tab 1: Full Research Report */}
       {activeTab === "report" ? (
         <div role="tabpanel" aria-label="Full Research Report" className="space-y-6">
+          <ReadingProgressBar />
           {/* Sticky Horizontal Quick-Jump Section TOC Strip */}
           {tocItems.length > 0 ? (
             <nav

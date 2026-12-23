@@ -68,6 +68,7 @@ import {
 } from "@/lib/tear-sheet";
 import type { Prediction, Signal, SignalCard } from "@/types/api";
 import { HubSubNav } from "@/components/HubSubNav";
+import { ReadingProgressBar } from "@/components/ReadingProgressBar";
 import {
   CitationDrawer,
   ProvenanceSummaryBar,
@@ -2287,6 +2288,7 @@ export default function ReportDetailPage() {
 
   return (
     <div className="min-w-0 max-w-full space-y-5 overflow-x-clip">
+      <ReadingProgressBar />
       <div className="al-print-hide print:hidden">
         <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
       </div>

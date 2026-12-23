@@ -22,6 +22,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 
@@ -29,7 +31,13 @@ import {
   setKeyboardShortcutsModalOpen,
   UnifiedKeyboardShortcutsHost,
 } from "@/components/KeyboardShortcuts";
+import { MarketSessionPulseBar } from "@/components/MarketSessionPulseBar";
 import { fetchMarketQuotes } from "@/lib/api";
+import {
+  playDeskSound,
+  toggleDeskSound,
+  useDeskSoundEnabled,
+} from "@/lib/desk-audio";
 import {
   clearAllLevelAlerts,
   evaluateLevelAlerts,
@@ -481,6 +489,7 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
   }, []);
 
   const alerts = useLevelAlerts();
+  const soundOn = useDeskSoundEnabled();
   const portfolioHoldingsCount = usePortfolioHoldingsCount();
   const portfolioBadgeLabel =
     portfolioHoldingsCount > 99 ? "99+" : String(portfolioHoldingsCount);
@@ -627,6 +636,13 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
       cancelled = true;
     };
   }, [alertsOpen, alerts.length, alertMarketsKey]);
+
+  const handleToggleDeskSound = React.useCallback(() => {
+    const next = toggleDeskSound();
+    if (next) {
+      playDeskSound("tick");
+    }
+  }, []);
 
   const handleToggleTools = () => {
     setAlertsOpenedPath(null);
@@ -1181,6 +1197,43 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
             document.body,
           )}
       </div>
+
+      {/* Discreet opt-in tactile desk audio toggle */}
+      <button
+        type="button"
+        data-testid="nav-sound-toggle"
+        aria-pressed={soundOn}
+        aria-label={
+          soundOn ? "Mute desk audio cues" : "Enable subtle desk audio cues"
+        }
+        title={
+          soundOn
+            ? "Desk audio cues enabled — click to mute"
+            : "Enable subtle desk audio cues (muted by default)"
+        }
+        onClick={handleToggleDeskSound}
+        className={
+          soundOn
+            ? "inline-flex items-center justify-center rounded-full bg-muted/90 px-2 py-1.5 text-foreground shadow-2xs ring-1 ring-border transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
+            : "inline-flex items-center justify-center rounded-full px-2 py-1.5 text-muted-foreground transition-all duration-150 cursor-pointer hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
+        }
+      >
+        {soundOn ? (
+          <Volume2
+            className="size-3.5 shrink-0 transition-colors"
+            style={{ color: "var(--al-gold)" }}
+            aria-hidden
+          />
+        ) : (
+          <VolumeX
+            className="size-3.5 shrink-0 transition-colors"
+            aria-hidden
+          />
+        )}
+      </button>
+
+      {/* Living HKT market session countdown pill (shown on xl+ so desktop nav never wraps) */}
+      <MarketSessionPulseBar compact className="hidden xl:inline-flex" />
 
       <UnifiedKeyboardShortcutsHost onOpen={handleShortcutsOpened} />
     </>

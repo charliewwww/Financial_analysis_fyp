@@ -4,7 +4,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bell, Copy, Menu, X } from "lucide-react";
+import { Bell, Copy, Menu, Volume2, VolumeX, X } from "lucide-react";
 
 import {
   HUB_NAV_LINKS,
@@ -19,7 +19,13 @@ import {
   isToolItemActive,
   usePortfolioHoldingsCount,
 } from "@/components/AppNav";
+import { MarketSessionPulseBar } from "@/components/MarketSessionPulseBar";
 import { fetchMarketQuotes } from "@/lib/api";
+import {
+  playDeskSound,
+  toggleDeskSound,
+  useDeskSoundEnabled,
+} from "@/lib/desk-audio";
 import {
   clearAllLevelAlerts,
   evaluateLevelAlerts,
@@ -82,7 +88,15 @@ export function MobileNav() {
   }, []);
 
   const alerts = useLevelAlerts();
+  const soundOn = useDeskSoundEnabled();
   const portfolioHoldingsCount = usePortfolioHoldingsCount();
+
+  const handleToggleDeskSound = React.useCallback(() => {
+    const next = toggleDeskSound();
+    if (next) {
+      playDeskSound("tick");
+    }
+  }, []);
   const portfolioBadgeLabel =
     portfolioHoldingsCount > 99 ? "99+" : String(portfolioHoldingsCount);
   const evaluatedAlerts = React.useMemo(
@@ -258,6 +272,58 @@ export function MobileNav() {
                   className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-border transition-all hover:border-[var(--al-gold)]/50 hover:bg-muted/50 active:scale-95"
                 >
                   <X className="size-5" aria-hidden />
+                </button>
+              </div>
+
+              {/* Live HKT Market Session Pulse & Opt-In Desk Audio Controls */}
+              <div className="mb-2 flex min-w-0 flex-col gap-1.5 border-b border-slate-200 pb-3 dark:border-slate-700">
+                <MarketSessionPulseBar />
+                <button
+                  type="button"
+                  data-testid="mobile-nav-sound-toggle"
+                  aria-pressed={soundOn}
+                  aria-label={
+                    soundOn
+                      ? "Mute desk audio cues"
+                      : "Enable subtle desk audio cues"
+                  }
+                  onClick={handleToggleDeskSound}
+                  className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-slate-700 dark:bg-[#1e293b]"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    {soundOn ? (
+                      <Volume2
+                        className="size-3.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden
+                      />
+                    ) : (
+                      <VolumeX
+                        className="size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
+                        aria-hidden
+                      />
+                    )}
+                    <span className="truncate">Desk Audio Cues</span>
+                  </span>
+                  <span
+                    className="shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide"
+                    style={
+                      soundOn
+                        ? {
+                            backgroundColor: "var(--al-gold-container)",
+                            color: "var(--al-gold)",
+                            borderColor:
+                              "color-mix(in srgb, var(--al-gold) 40%, transparent)",
+                          }
+                        : {
+                            backgroundColor: "var(--al-gray-bg)",
+                            color: "var(--al-gray-fg)",
+                            borderColor: "var(--al-outline)",
+                          }
+                    }
+                  >
+                    {soundOn ? "On" : "Muted"}
+                  </span>
                 </button>
               </div>
 

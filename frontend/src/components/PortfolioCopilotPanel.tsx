@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 
+import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { Pill, type PillVariant } from "@/components/primitives";
 import * as api from "@/lib/api";
 import type { MarketCatalystItem } from "@/lib/api";
@@ -27,6 +28,7 @@ import {
   useLevelAlerts,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
   buildPortfolioCopilotMarkdown,
   clearPortfolioState,
@@ -157,6 +159,7 @@ function hasArmedEntry(
 export function PortfolioCopilotPanel() {
   const portfolio = usePortfolioState();
   const levelAlerts = useLevelAlerts();
+  const magneticCardProps = useMagneticPointerProps<HTMLDivElement>();
 
   const [displayCurrency, setDisplayCurrency] =
     useState<PortfolioCurrency>("HKD");
@@ -829,13 +832,19 @@ export function PortfolioCopilotPanel() {
               className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
             >
               {/* KPI 1: Total Portfolio Value */}
-              <div className="al-print-block min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4">
+              <div
+                {...magneticCardProps}
+                className="al-magnetic-card al-print-block min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4"
+              >
                 <div className="al-eyebrow">Total Portfolio Value</div>
                 <div
                   data-testid="portfolio-kpi-total-value"
                   className="mt-1.5 font-heading text-2xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
                 >
-                  {fmtWholeMoney(totalEquityDisplay, displayPrefix)}
+                  <AnimatedNumber
+                    value={totalEquityDisplay}
+                    format={(val) => fmtWholeMoney(val, displayPrefix)}
+                  />
                 </div>
                 <div
                   className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] tabular-nums"
@@ -851,14 +860,20 @@ export function PortfolioCopilotPanel() {
               </div>
 
               {/* KPI 2: Total Unrealized P&L */}
-              <div className="al-print-block min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4">
+              <div
+                {...magneticCardProps}
+                className="al-magnetic-card al-print-block min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4"
+              >
                 <div className="al-eyebrow">Total Unrealized P&amp;L</div>
                 <div
                   data-testid="portfolio-kpi-unrealized-pnl"
                   className="mt-1.5 font-heading text-2xl font-extrabold tracking-tight tabular-nums"
                   style={{ color: signedPnlColor(totalPnlDisplay) }}
                 >
-                  {fmtSignedMoney(totalPnlDisplay, displayPrefix)}
+                  <AnimatedNumber
+                    value={totalPnlDisplay}
+                    format={(val) => fmtSignedMoney(val, displayPrefix)}
+                  />
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-[11px] tabular-nums">
                   <span
@@ -874,7 +889,10 @@ export function PortfolioCopilotPanel() {
               </div>
 
               {/* KPI 3: Idle Cash Available + Inline USD/HKD Cash Inputs */}
-              <div className="al-print-block min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4">
+              <div
+                {...magneticCardProps}
+                className="al-magnetic-card al-print-block min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <span className="al-eyebrow">Idle Cash Available</span>
                   <Pill variant="gold" className="tabular-nums">
@@ -926,7 +944,10 @@ export function PortfolioCopilotPanel() {
               </div>
 
               {/* KPI 4: Overnight Sleep-Well Drawdown */}
-              <div className="al-print-block min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4">
+              <div
+                {...magneticCardProps}
+                className="al-magnetic-card al-print-block min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <span className="al-eyebrow">Overnight Sleep-Well</span>
                   {evaluation.concentrationAlerts.length > 0 ? (

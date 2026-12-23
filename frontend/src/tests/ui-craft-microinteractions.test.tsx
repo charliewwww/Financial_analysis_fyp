@@ -1,0 +1,552 @@
+/**
+ * Unit & component tests for Cycle 71 Track 71B:
+ * Phase C Extra-Mile UI/UX Craft #1–#3:
+ * 1. Spring-animated tabular number odometer (`AnimatedNumber`)
+ * 2. 2px brushed-gold reading progress hairline (`ReadingProgressBar`)
+ * 3. Magnetic brushed-gold specular hover (`useMagneticPointerProps` + `.al-magnetic-card` / `.al-celebrate-shimmer`)
+ * 4. Next.js 16 route export compliance (`reports/[id]/page.tsx` and `signals/[id]/page.tsx` strictly export `default` ONLY)
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { FullResearchDossierPanel } from "@/components/FullResearchDossierPanel";
+import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
+import { ReadingProgressBar } from "@/components/ReadingProgressBar";
+import * as api from "@/lib/api";
+import type { TickerDossier } from "@/lib/api";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import { clearPortfolioState, loadSampleHkUsPortfolio } from "@/lib/portfolio-store";
+
+vi.mock("next/navigation", () => ({
+  useParams: () => ({ id: "1" }),
+  usePathname: () => "/portfolio",
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchTickerDossier: vi.fn(),
+  generateTickerDossier: vi.fn(),
+  fetchSignals: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
+  fetchMarketFx: vi.fn(),
+  fetchMarketCatalysts: vi.fn(),
+  fetchReport: vi.fn(),
+  fetchSignalCard: vi.fn(),
+  fetchSignalPredictions: vi.fn(),
+  fetchAgents: vi.fn(),
+}));
+
+const originalMatchMedia = window.matchMedia;
+
+function mockMatchMedia(matchesByQuery: Record<string, boolean>) {
+  const impl = vi.fn((query: string) => ({
+    matches: Boolean(matchesByQuery[query]),
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
+
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: impl,
+  });
+  return impl;
+}
+
+function createManualRafController() {
+  let nextId = 1;
+  const callbacks = new Map<number, FrameRequestCallback>();
+
+  const requestSpy = vi
+    .spyOn(window, "requestAnimationFrame")
+    .mockImplementation((cb: FrameRequestCallback) => {
+      const id = nextId++;
+      callbacks.set(id, cb);
+      return id;
+    });
+
+  const cancelSpy = vi
+    .spyOn(window, "cancelAnimationFrame")
+    .mockImplementation((id: number) => {
+      callbacks.delete(id);
+    });
+
+  const flushFrame = (timestamp: number) => {
+    const entries = Array.from(callbacks.entries());
+    callbacks.clear();
+    for (const [, cb] of entries) {
+      cb(timestamp);
+    }
+  };
+
+  return {
+    requestSpy,
+    cancelSpy,
+    callbacks,
+    flushFrame,
+  };
+}
+
+function setDocumentScrollMetrics({
+  scrollHeight,
+  innerHeight,
+  scrollY,
+}: {
+  scrollHeight: number;
+  innerHeight: number;
+  scrollY: number;
+}) {
+  Object.defineProperty(document.documentElement, "scrollHeight", {
+    configurable: true,
+    value: scrollHeight,
+  });
+  Object.defineProperty(document.body, "scrollHeight", {
+    configurable: true,
+    value: scrollHeight,
+  });
+  Object.defineProperty(window, "innerHeight", {
+    configurable: true,
+    writable: true,
+    value: innerHeight,
+  });
+  Object.defineProperty(window, "scrollY", {
+    configurable: true,
+    writable: true,
+    value: scrollY,
+  });
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  clearPortfolioState();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: originalMatchMedia,
+  });
+  clearPortfolioState();
+});
+
+// ── 1. AnimatedNumber ────────────────────────────────────────────────────────
+
+describe("AnimatedNumber", () => {
+  it("renders the exact initial value immediately with tabular-nums and zero rAF calls", () => {
+    mockMatchMedia({ "(prefers-reduced-motion: reduce)": false });
+    const raf = createManualRafController();
+
+    render(
+      <AnimatedNumber
+        value={1250}
+        format={(v) => `$${Math.round(v).toLocaleString("en-US")}`}
+        testId="odometer"
+      />,
+    );
+
+    const el = screen.getByTestId("odometer");
+    expect(el).toHaveTextContent("$1,250");
+    expect(el).toHaveClass("tabular-nums");
+    expect(raf.requestSpy).not.toHaveBeenCalled();
+  });
+
+  it("smoothly tweens from previous value to new target using cubic-out easing via rAF", () => {
+    mockMatchMedia({ "(prefers-reduced-motion: reduce)": false });
+    const raf = createManualRafController();
+
+    const format = (v: number) => `${v.toFixed(1)}`;
+    const { rerender } = render(
+      <AnimatedNumber
+        value={100}
+        format={format}
+        durationMs={200}
+        testId="odometer"
+      />,
+    );
+
+    expect(screen.getByTestId("odometer")).toHaveTextContent("100.0");
+
+    // Update target from 100 -> 200 (delta = 100, duration = 200ms)
+    rerender(
+      <AnimatedNumber
+        value={200}
+        format={format}
+        durationMs={200}
+        testId="odometer"
+      />,
+    );
+
+    expect(raf.requestSpy).toHaveBeenCalledTimes(1);
+
+    // Frame 0 at t=1000ms anchors startTime -> still 100.0
+    act(() => {
+      raf.flushFrame(1000);
+    });
+    expect(screen.getByTestId("odometer")).toHaveTextContent("100.0");
+
+    // Mid-frame at t=1100ms (t = 0.5 -> cubic-out = 1 - (1 - 0.5)^3 = 0.875 -> 187.5)
+    act(() => {
+      raf.flushFrame(1100);
+    });
+    expect(screen.getByTestId("odometer")).toHaveTextContent("187.5");
+
+    // Final frame at t=1200ms (t = 1.0 -> exact target 200.0, stops scheduling rAF)
+    act(() => {
+      raf.flushFrame(1200);
+    });
+    expect(screen.getByTestId("odometer")).toHaveTextContent("200.0");
+    expect(raf.callbacks.size).toBe(0);
+  });
+
+  it("snaps immediately with zero rAF delay when prefers-reduced-motion: reduce matches or durationMs <= 0", () => {
+    mockMatchMedia({ "(prefers-reduced-motion: reduce)": true });
+    const raf = createManualRafController();
+
+    const format = (v: number) => `$${v.toFixed(0)}`;
+    const { rerender } = render(
+      <AnimatedNumber value={50} format={format} durationMs={260} testId="odometer" />,
+    );
+    expect(screen.getByTestId("odometer")).toHaveTextContent("$50");
+
+    rerender(
+      <AnimatedNumber value={500} format={format} durationMs={260} testId="odometer" />,
+    );
+    expect(screen.getByTestId("odometer")).toHaveTextContent("$500");
+    expect(raf.requestSpy).not.toHaveBeenCalled();
+
+    // Also verify durationMs <= 0 snaps immediately even when reduced motion is false
+    mockMatchMedia({ "(prefers-reduced-motion: reduce)": false });
+    rerender(
+      <AnimatedNumber value={999} format={format} durationMs={0} testId="odometer" />,
+    );
+    expect(screen.getByTestId("odometer")).toHaveTextContent("$999");
+    expect(raf.requestSpy).not.toHaveBeenCalled();
+  });
+
+  it("cancels active requestAnimationFrame cleanly on unmount and rapid consecutive updates", () => {
+    mockMatchMedia({ "(prefers-reduced-motion: reduce)": false });
+    const raf = createManualRafController();
+
+    const format = (v: number) => v.toFixed(0);
+    const { rerender, unmount } = render(
+      <AnimatedNumber value={0} format={format} durationMs={300} testId="odometer" />,
+    );
+
+    rerender(
+      <AnimatedNumber value={100} format={format} durationMs={300} testId="odometer" />,
+    );
+    expect(raf.callbacks.size).toBe(1);
+
+    // Rapid subsequent update cancels previous pending rAF before scheduling new one
+    rerender(
+      <AnimatedNumber value={250} format={format} durationMs={300} testId="odometer" />,
+    );
+    expect(raf.cancelSpy).toHaveBeenCalled();
+    expect(raf.callbacks.size).toBe(1);
+
+    // Unmount cancels active rAF cleanly
+    unmount();
+    expect(raf.callbacks.size).toBe(0);
+    expect(raf.cancelSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+// ── 2. ReadingProgressBar ────────────────────────────────────────────────────
+
+describe("ReadingProgressBar", () => {
+  it("tracks window scroll accurately (0 -> 50 -> 100), hides on print, and cleans up passive listeners on unmount", () => {
+    const raf = createManualRafController();
+    const addListenerSpy = vi.spyOn(window, "addEventListener");
+    const removeListenerSpy = vi.spyOn(window, "removeEventListener");
+
+    // Max scrollable = 2800 - 800 = 2000px
+    setDocumentScrollMetrics({ scrollHeight: 2800, innerHeight: 800, scrollY: 0 });
+
+    const { unmount } = render(<ReadingProgressBar />);
+
+    const bar = screen.getByTestId("reading-progress-bar");
+    const fill = screen.getByTestId("reading-progress-fill");
+
+    expect(bar).toHaveAttribute("role", "progressbar");
+    expect(bar).toHaveAttribute("aria-label", "Reading progress");
+    expect(bar).toHaveAttribute("aria-valuemin", "0");
+    expect(bar).toHaveAttribute("aria-valuemax", "100");
+    expect(bar).toHaveAttribute("aria-valuenow", "0");
+    expect(bar).toHaveClass("al-print-hide", "print:hidden", "pointer-events-none");
+    expect(fill.style.transformOrigin).toBe("left");
+    expect(fill.style.transform).toBe("scaleX(0)");
+
+    // Passive scroll & resize listeners attached
+    const scrollCall = addListenerSpy.mock.calls.find(([type]) => type === "scroll");
+    const resizeCall = addListenerSpy.mock.calls.find(([type]) => type === "resize");
+    expect(scrollCall?.[2]).toEqual({ passive: true });
+    expect(resizeCall?.[2]).toEqual({ passive: true });
+
+    // Scroll to 50% (1000 / 2000)
+    setDocumentScrollMetrics({ scrollHeight: 2800, innerHeight: 800, scrollY: 1000 });
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+      raf.flushFrame(16);
+    });
+    expect(bar).toHaveAttribute("aria-valuenow", "50");
+    expect(fill.style.transform).toBe("scaleX(0.5)");
+
+    // Scroll to 100% (2000 / 2000)
+    setDocumentScrollMetrics({ scrollHeight: 2800, innerHeight: 800, scrollY: 2000 });
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+      raf.flushFrame(32);
+    });
+    expect(bar).toHaveAttribute("aria-valuenow", "100");
+    expect(fill.style.transform).toBe("scaleX(1)");
+
+    // Schedule one more scroll without flushing, then unmount -> cancels rAF & removes listeners
+    setDocumentScrollMetrics({ scrollHeight: 2800, innerHeight: 800, scrollY: 500 });
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+    });
+    expect(raf.callbacks.size).toBe(1);
+
+    unmount();
+    expect(raf.cancelSpy).toHaveBeenCalled();
+    expect(raf.callbacks.size).toBe(0);
+    expect(
+      removeListenerSpy.mock.calls.some(([type]) => type === "scroll"),
+    ).toBe(true);
+    expect(
+      removeListenerSpy.mock.calls.some(([type]) => type === "resize"),
+    ).toBe(true);
+  });
+
+  it("mounts inside FullResearchDossierPanel when report tab is active and unmounts on audit tab", async () => {
+    const sampleDossier: TickerDossier = {
+      id: 99,
+      ticker: "NVDA",
+      consensus_signal: "BULLISH",
+      conviction: 4.0,
+      evidence_score_pct: 90,
+      executive_summary: "NVDA consensus summary.",
+      full_markdown: "# NVDA Dossier",
+      sections: [
+        {
+          id: "executive-summary",
+          title: "Executive Summary",
+          summary: "Summary",
+          markdown: "Body text.",
+          word_count: 120,
+        },
+      ],
+      scenarios: [],
+      evidence_math: [],
+      audit_claims: [],
+      outcome_receipt: null,
+      raw_data_locker: { prices: [], technicals: [], filings: [], news: [], macro: [] },
+      sources: [],
+      source_card_ids: [1, 2],
+      model_used: "gpt-4.1",
+      generated_at: "2026-12-23T00:00:00Z",
+    };
+
+    vi.mocked(api.fetchTickerDossier).mockResolvedValue(sampleDossier);
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={qc}>
+        <FullResearchDossierPanel ticker="NVDA" hasStage1Cards />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("reading-progress-bar")).toBeInTheDocument();
+    });
+
+    // Switch to Audit Proof & Raw Data tab -> ReadingProgressBar unmounts cleanly
+    fireEvent.click(screen.getByRole("tab", { name: /Audit Proof/i }));
+    expect(screen.queryByTestId("reading-progress-bar")).not.toBeInTheDocument();
+
+    // Switch back to Full Research Report tab -> ReadingProgressBar remounts
+    fireEvent.click(screen.getByRole("tab", { name: /Full Research Report/i }));
+    expect(screen.getByTestId("reading-progress-bar")).toBeInTheDocument();
+  });
+});
+
+// ── 3. Magnetic Specular Hover & Tokens CSS ──────────────────────────────────
+
+function MagneticHarness() {
+  const magneticProps = useMagneticPointerProps<HTMLDivElement>();
+  return (
+    <div
+      data-testid="magnetic-surface"
+      className="al-magnetic-card"
+      {...magneticProps}
+    >
+      Magnetic KPI Tile
+    </div>
+  );
+}
+
+describe("useMagneticPointerProps & tokens.css specular hover rules", () => {
+  it("sets --mx and --my CSS variables via rAF throttling on mouseMove and cancels pending rAF on mouseLeave", () => {
+    mockMatchMedia({
+      "(prefers-reduced-motion: reduce)": false,
+      "(pointer: coarse)": false,
+    });
+    const raf = createManualRafController();
+
+    render(<MagneticHarness />);
+    const card = screen.getByTestId("magnetic-surface");
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      top: 50,
+      right: 400,
+      bottom: 200,
+      width: 300,
+      height: 150,
+      x: 100,
+      y: 50,
+      toJSON: () => ({}),
+    });
+
+    // Coalesce two mouse moves within the same frame into 1 rAF write
+    fireEvent.mouseMove(card, { clientX: 160, clientY: 90 });
+    fireEvent.mouseMove(card, { clientX: 225, clientY: 112 });
+    expect(raf.requestSpy).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      raf.flushFrame(16);
+    });
+    expect(card.style.getPropertyValue("--mx")).toBe("125px");
+    expect(card.style.getPropertyValue("--my")).toBe("62px");
+
+    // Queue another move then immediately leave -> pending rAF is cancelled
+    fireEvent.mouseMove(card, { clientX: 110, clientY: 60 });
+    expect(raf.callbacks.size).toBe(1);
+    fireEvent.mouseLeave(card);
+    expect(raf.cancelSpy).toHaveBeenCalled();
+    expect(raf.callbacks.size).toBe(0);
+    expect(card.style.getPropertyValue("--mx")).toBe("125px");
+  });
+
+  it("skips setting --mx/--my under prefers-reduced-motion: reduce and under coarse touch pointers", () => {
+    const raf = createManualRafController();
+
+    // 1. prefers-reduced-motion: reduce
+    mockMatchMedia({
+      "(prefers-reduced-motion: reduce)": true,
+      "(pointer: coarse)": false,
+    });
+    const { rerender } = render(<MagneticHarness />);
+    const card = screen.getByTestId("magnetic-surface");
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 200,
+      bottom: 100,
+      width: 200,
+      height: 100,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.mouseMove(card, { clientX: 80, clientY: 40 });
+    expect(raf.requestSpy).not.toHaveBeenCalled();
+    expect(card.style.getPropertyValue("--mx")).toBe("");
+    expect(card.style.getPropertyValue("--my")).toBe("");
+
+    // 2. coarse pointer (touch devices)
+    mockMatchMedia({
+      "(prefers-reduced-motion: reduce)": false,
+      "(pointer: coarse)": true,
+    });
+    rerender(<MagneticHarness />);
+    fireEvent.mouseMove(card, { clientX: 90, clientY: 45 });
+    expect(raf.requestSpy).not.toHaveBeenCalled();
+    expect(card.style.getPropertyValue("--mx")).toBe("");
+    expect(card.style.getPropertyValue("--my")).toBe("");
+  });
+
+  it("applies al-magnetic-card to all 4 executive KPI tiles in PortfolioCopilotPanel", async () => {
+    mockMatchMedia({
+      "(prefers-reduced-motion: reduce)": false,
+      "(pointer: coarse)": false,
+    });
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: 1766500000,
+      count: 0,
+      rows: [],
+    });
+    vi.mocked(api.fetchMarketFx).mockResolvedValue({
+      pair: "USDHKD",
+      rate: 7.78,
+      inverse_rate: 1 / 7.78,
+      as_of: "2026-12-23T00:00:00Z",
+      source: "yfinance",
+      cached: true,
+    });
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [],
+    });
+
+    loadSampleHkUsPortfolio();
+    render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-kpi-strip")).toBeInTheDocument();
+    });
+
+    const kpiStrip = screen.getByTestId("portfolio-kpi-strip");
+    const magneticTiles = kpiStrip.querySelectorAll(".al-magnetic-card");
+    expect(magneticTiles).toHaveLength(4);
+  });
+
+  it("defines .al-magnetic-card and .al-celebrate-shimmer with reduced-motion and print suppression in tokens.css", () => {
+    const tokensPath = path.resolve(__dirname, "../styles/tokens.css");
+    const css = fs.readFileSync(tokensPath, "utf8");
+
+    expect(css).toContain(".al-magnetic-card");
+    expect(css).toContain("var(--mx, 50%) var(--my, 50%)");
+    expect(css).toContain(".al-celebrate-shimmer");
+    expect(css).toContain("@keyframes al-celebrate-sweep");
+    expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.al-magnetic-card/);
+    expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.al-celebrate-shimmer/);
+    expect(css).toMatch(/@media\s+print[\s\S]*\.al-magnetic-card::after/);
+  });
+});
+
+// ── 4. Next.js 16 Route Export Compliance ────────────────────────────────────
+
+describe("Next.js 16 route page export compliance", () => {
+  it("reports/[id]/page.tsx and signals/[id]/page.tsx export strictly default ONLY", async () => {
+    const reportPageModule = await import("@/app/reports/[id]/page");
+    expect(Object.keys(reportPageModule)).toEqual(["default"]);
+    expect(typeof reportPageModule.default).toBe("function");
+
+    const signalPageModule = await import("@/app/signals/[id]/page");
+    expect(Object.keys(signalPageModule)).toEqual(["default"]);
+    expect(typeof signalPageModule.default).toBe("function");
+  });
+});

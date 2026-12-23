@@ -1,0 +1,930 @@
+/**
+ * Unit & integration tests for Cycle 71 Track 71A:
+ * 1-Click Shareable Institutional PNG Flex Cards
+ *
+ * Covers:
+ * - Pure 1200×630 dark-obsidian (#0c1322) + brushed-gold (#d4af37) SVG builders:
+ *   buildTradePlanShareCardSvg, buildBuyCheckShareCardSvg, buildJournalScorecardShareCardSvg
+ * - Strict XML well-formedness & XML escaping (&, <, >, ") via DOMParser
+ * - shareCardFilename formatting across plan / buy-check / scorecard
+ * - downloadShareCardPng both in 2× Retina Canvas->PNG mode and graceful jsdom SVG fallback,
+ *   including Blob URL creation, <a download> click, and URL.revokeObjectURL cleanup
+ * - 1-click Share Card buttons on TradeDisciplinePlanner, BuyRealityCheckModal, and
+ *   TradeJournalPanel: print:hidden, 2s emerald "✓ Saved PNG" revert, shares > 0 guard,
+ *   mobile non-truncation on BuyRealityCheckModal, and >= 2 closed trades visibility guard
+ */
+
+import React from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { BuyRealityCheckModal } from "@/components/BuyRealityCheckModal";
+import {
+  clearPlannerCatalystCache,
+  clearPlannerRegimeCache,
+  clearTradePlannerFxCache,
+  TradeDisciplinePlanner,
+  type TradeDisciplinePlannerProps,
+} from "@/components/TradeDisciplinePlanner";
+import {
+  clearTradeJournalFxCache,
+  TradeJournalPanel,
+} from "@/components/TradeJournalPanel";
+import * as api from "@/lib/api";
+import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
+import {
+  buildBuyCheckShareCardSvg,
+  buildJournalScorecardShareCardSvg,
+  buildTradePlanShareCardSvg,
+  downloadShareCardPng,
+  SHARE_CARD_WATERMARK,
+  shareCardFilename,
+} from "@/lib/share-card-export";
+import {
+  addTradeJournalEntry,
+  clearTradeJournal,
+} from "@/lib/trade-journal-store";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/tickers",
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchMarketCatalysts: vi.fn(),
+  fetchMarketFx: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
+  fetchMarketRegime: vi.fn(),
+}));
+
+const FIXED_NOW = new Date("2026-12-23T14:47:05Z"); // 2026-12-23 · 22:47 HKT
+
+function assertValidSvg1200x630(svg: string): Document {
+  expect(svg).toContain('width="1200"');
+  expect(svg).toContain('height="630"');
+  expect(svg).toContain('viewBox="0 0 1200 630"');
+  expect(svg).toContain("#0c1322");
+  expect(svg).toContain("#1e293b");
+  expect(svg).toContain("#d4af37");
+  expect(svg).toContain(SHARE_CARD_WATERMARK);
+
+  const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
+  expect(parsed.querySelector("parsererror")).toBeNull();
+  const root = parsed.documentElement;
+  expect(root.tagName.toLowerCase()).toBe("svg");
+  expect(root.getAttribute("width")).toBe("1200");
+  expect(root.getAttribute("height")).toBe("630");
+  return parsed;
+}
+
+function renderPlanner(overrides: Partial<TradeDisciplinePlannerProps> = {}) {
+  const props: TradeDisciplinePlannerProps = {
+    ticker: "NVDA",
+    currencyPrefix: "$",
+    spot: 200,
+    sma20: 195,
+    sma50: 192,
+    support: 190,
+    resistance: 220,
+    rsi14: 54.2,
+    consensusSignal: "BULLISH",
+    evidenceScorePct: 88,
+    ...overrides,
+  };
+  return render(<TradeDisciplinePlanner {...props} />);
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  clearAllLevelAlerts();
+  clearTradeJournal();
+  clearPlannerCatalystCache();
+  clearPlannerRegimeCache();
+  clearTradePlannerFxCache();
+  clearTradeJournalFxCache();
+  vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+    as_of: "2026-12-23T00:00:00Z",
+    items: [],
+  });
+  vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+    market: { id: "us", name: "US Equities", currency: "USD" },
+    scanned_at: 1766448000,
+    count: 0,
+    rows: [],
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+  clearAllLevelAlerts();
+  clearTradeJournal();
+  clearPlannerCatalystCache();
+  clearPlannerRegimeCache();
+  clearTradePlannerFxCache();
+  clearTradeJournalFxCache();
+  document.body.style.overflow = "";
+});
+
+// ── 1. Pure SVG Builders, XML Escaping & Filename ─────────────────────────────
+
+describe("share-card-export SVG builders & filename helpers", () => {
+  it("formats deterministic shareCardFilename slugs across all 3 card kinds", () => {
+    expect(shareCardFilename("plan", "0700.HK", FIXED_NOW)).toBe(
+      "marketpulse-plan-0700-hk-2026-12-23.png",
+    );
+    expect(shareCardFilename("buy-check", "NVDA", FIXED_NOW)).toBe(
+      "marketpulse-buy-check-nvda-2026-12-23.png",
+    );
+    expect(shareCardFilename("scorecard", "HKD", FIXED_NOW)).toBe(
+      "marketpulse-scorecard-hkd-2026-12-23.png",
+    );
+    expect(shareCardFilename("scorecard", "  ", FIXED_NOW)).toBe(
+      "marketpulse-scorecard-desk-2026-12-23.png",
+    );
+  });
+
+  it("builds a well-formed 1200×630 Trade Plan SVG (HKEX board lots + US shares) with strict XML escaping", () => {
+    const hkSvg = buildTradePlanShareCardSvg({
+      ticker: "0700.HK",
+      direction: "LONG",
+      marketLabel: "HKEX · HKD",
+      currencyPrefix: "HK$",
+      consensusSignal: "BULLISH",
+      verdictLabel: "4/4 Ready to Stage",
+      verdictStatus: "pass",
+      shares: 300,
+      boardLots: 3,
+      boardLotSize: 100,
+      positionCost: 156_000,
+      allocationPct: 31.2,
+      entryPrice: 520,
+      anchorLabel: '20d SMA <"Bid"> & Pullback',
+      stopPrice: 495,
+      stopPct: 4.8,
+      stopBasisLabel: 'Support <495> & "Floor"',
+      actualMaxLoss: 7_500,
+      actualRiskPct: 1.5,
+      baseTarget: 570,
+      basePct: 9.6,
+      rrBase: 2.0,
+      rewardBase: 15_000,
+      ladderRungs: [
+        { multiple: 1, label: "1R", targetPrice: 545, profitAmount: 7_500 },
+        { multiple: 2, label: "2R", targetPrice: 570, profitAmount: 15_000 },
+        { multiple: 3, label: "3R", targetPrice: 595, profitAmount: 22_500 },
+      ],
+      gapStress: {
+        loss3: 11_955,
+        pct3: 2.4,
+        loss5: 14_925,
+        pct5: 3.0,
+        elevated: true,
+      },
+      now: FIXED_NOW,
+    });
+
+    assertValidSvg1200x630(hkSvg);
+    expect(hkSvg).toContain("0700.HK");
+    expect(hkSvg).toContain("LONG · HKEX · HKD");
+    expect(hkSvg).toContain("300 sh · 3 lots");
+    expect(hkSvg).toContain("ENTRY");
+    expect(hkSvg).toContain("HK$520.00");
+    expect(hkSvg).toContain("HARD STOP");
+    expect(hkSvg).toContain("HK$495.00");
+    expect(hkSvg).toContain("BASE TARGET / R:R");
+    expect(hkSvg).toContain("HK$570.00");
+    expect(hkSvg).toContain("2.0:1 R:R");
+    expect(hkSvg).toContain("1R / 2R / 3R SCALE-OUT");
+    expect(hkSvg).toContain("HK$545.00");
+    expect(hkSvg).toContain("HK$595.00");
+    expect(hkSvg).toContain("OVERNIGHT -3% / -5% GAP GUARD");
+    expect(hkSvg).toContain("-3% Gap: -HK$11,955 (-2.4%)");
+    expect(hkSvg).toContain("-5% Gap: -HK$14,925 (-3.0%)");
+    expect(hkSvg).toContain("2026-12-23 · 22:47 HKT");
+    // XML escaping verified for &, <, >, "
+    expect(hkSvg).toContain("&lt;&quot;Bid&quot;&gt;");
+    expect(hkSvg).toContain("&amp;");
+    expect(hkSvg).not.toContain('<"Bid">');
+
+    // US share count without board lots renders compact `12 sh`
+    const usSvg = buildTradePlanShareCardSvg({
+      ticker: "NVDA",
+      direction: "LONG",
+      currencyPrefix: "$",
+      shares: 12,
+      boardLots: null,
+      entryPrice: 200,
+      anchorLabel: "Spot",
+      stopPrice: 190,
+      stopPct: 5,
+      actualMaxLoss: 120,
+      actualRiskPct: 0.5,
+      baseTarget: 220,
+      basePct: 10,
+      rrBase: 2.0,
+      now: FIXED_NOW,
+    });
+    assertValidSvg1200x630(usSvg);
+    expect(usSvg).toContain("12 sh");
+    expect(usSvg).not.toContain("lots");
+  });
+
+  it("builds a well-formed 1200×630 Buy Reality Check SVG across verdicts with all 5 check badges & XML escaping", () => {
+    const svg = buildBuyCheckShareCardSvg({
+      ticker: "NVDA",
+      companyName: 'NVIDIA <"AI"> & Co',
+      isHk: false,
+      currencyPrefix: "$",
+      verdict: "DO_NOT_CHASE",
+      verdictLabel: "DO NOT CHASE",
+      budget: 10_000,
+      spot: 150,
+      stop: 130,
+      target: 178,
+      spotRr: 1.4,
+      recommendedLimitPrice: 139.31,
+      recommendedLimitBasis: "20d SMA pullback",
+      pullbackRr: 4.16,
+      affordableShares: 66,
+      affordableLots: null,
+      deployedCapital: 9_900,
+      remainingBuffer: 100,
+      criteria: [
+        {
+          id: "chase",
+          label: "20d SMA Extension",
+          status: "fail",
+          metric: "+7.7%",
+          detail: 'Extended >6.0% & above "20d SMA"',
+        },
+        {
+          id: "rr",
+          label: "Spot Reward-to-Risk",
+          status: "fail",
+          metric: "1.4:1",
+          detail: "Asymmetry <1.5:1 floor",
+        },
+        {
+          id: "event",
+          label: "Earnings Trap Guard",
+          status: "caution",
+          metric: "18d",
+          detail: "Approaching earnings window",
+        },
+        {
+          id: "lot",
+          label: "Budget & Share Sizing",
+          status: "pass",
+          metric: "66 sh",
+          detail: "Deploys $9,900 · $100 buffer",
+        },
+        {
+          id: "desk",
+          label: "Desk & Concentration",
+          status: "pass",
+          metric: "BULLISH · 86% ev",
+          detail: "Bullish desk alignment",
+        },
+      ],
+      now: FIXED_NOW,
+    });
+
+    assertValidSvg1200x630(svg);
+    expect(svg).toContain("NVDA");
+    expect(svg).toContain("DO NOT CHASE");
+    expect(svg).toContain("Spot $150.00 → Limit $139.31");
+    expect(svg).toContain("R:R 1.4:1 → 4.2:1");
+    expect(svg).toContain("Budget $10,000 · 66 sh");
+    expect(svg).toContain("PASS");
+    expect(svg).toContain("CAUTION");
+    expect(svg).toContain("FAIL");
+    expect(svg).toContain("2026-12-23 · 22:47 HKT");
+    expect(svg).toContain("NVIDIA &lt;&quot;AI&quot;&gt; &amp; Co");
+    expect(svg).toContain("Extended &gt;6.0% &amp; above &quot;20d SMA&quot;");
+
+    // Verify GO (emerald) and WAIT_PULLBACK (gold) verdict color treatments
+    const goSvg = buildBuyCheckShareCardSvg({
+      ticker: "0700.HK",
+      isHk: true,
+      currencyPrefix: "HK$",
+      verdict: "GO",
+      budget: 50_000,
+      spot: 341,
+      stop: 320,
+      target: 390,
+      spotRr: 2.33,
+      recommendedLimitPrice: 336,
+      pullbackRr: 3.38,
+      lotSize: 100,
+      affordableShares: 100,
+      affordableLots: 1,
+      deployedCapital: 34_100,
+      remainingBuffer: 15_900,
+      criteria: [],
+      now: FIXED_NOW,
+    });
+    assertValidSvg1200x630(goSvg);
+    expect(goSvg).toContain("#10b981");
+    expect(goSvg).toContain("100 sh (1 lot)");
+
+    const waitSvg = buildBuyCheckShareCardSvg({
+      ticker: "MSFT",
+      currencyPrefix: "$",
+      verdict: "WAIT_PULLBACK",
+      budget: 5_000,
+      spot: 420,
+      stop: 400,
+      target: 460,
+      spotRr: 2.0,
+      recommendedLimitPrice: 410,
+      pullbackRr: 5.0,
+      affordableShares: 11,
+      deployedCapital: 4_620,
+      remainingBuffer: 380,
+      criteria: [],
+      now: FIXED_NOW,
+    });
+    assertValidSvg1200x630(waitSvg);
+    expect(waitSvg).toContain("WAIT FOR PULLBACK");
+    expect(waitSvg).toContain("#d4af37");
+  });
+
+  it("builds a well-formed 1200×630 Journal Prop-Desk Scorecard SVG capped to top 2 insights with XML escaping", () => {
+    const svg = buildJournalScorecardShareCardSvg({
+      edgeGrade: "A",
+      currencyScopeLabel: "All Currencies",
+      closedCount: 5,
+      hitTargetCount: 4,
+      winRatePct: 80,
+      expectancyR: 1.4,
+      netR: 7.0,
+      definedStopPct: 100,
+      avgRiskPct: 0.8,
+      avgPlannedRr: 2.5,
+      peakR: 7.0,
+      maxDrawdownR: -1.0,
+      curvePoints: [
+        { cumulativeR: 0, status: "baseline" },
+        { cumulativeR: 2.0, status: "hit_target" },
+        { cumulativeR: 1.0, status: "stopped" },
+        { cumulativeR: 4.0, status: "hit_target" },
+        { cumulativeR: 7.0, status: "hit_target" },
+      ],
+      insights: [
+        {
+          id: "market-edge",
+          kind: "leak",
+          title: 'US & <"FOMO"> Leak',
+          metric: "HKEX +2.5R vs US -1.0R",
+          prescription: 'Cut US size <50% & focus on "A+" HKEX setups.',
+        },
+        {
+          id: "asymmetry-discipline",
+          kind: "strength",
+          title: "Strong Asymmetric Edge",
+          metric: "Exp +1.4R · 100% stops",
+          prescription: "Keep requiring >=2.0:1 R:R setups.",
+        },
+        {
+          id: "third-insight-excluded",
+          kind: "rule",
+          title: "Third Insight Should Be Capped",
+          metric: "N/A",
+          prescription: "Must not render beyond 2 insights.",
+        },
+      ],
+      now: FIXED_NOW,
+    });
+
+    assertValidSvg1200x630(svg);
+    expect(svg).toContain("Personal Prop-Desk Scorecard");
+    expect(svg).toContain("DISCIPLINE GRADE A");
+    expect(svg).toContain("CLOSED WIN RATE");
+    expect(svg).toContain("80%");
+    expect(svg).toContain("REALIZED EXPECTANCY");
+    expect(svg).toContain("+1.4R");
+    expect(svg).toContain("NET R");
+    expect(svg).toContain("+7.00R");
+    expect(svg).toContain("DEFINED STOP %");
+    expect(svg).toContain("100%");
+    expect(svg).toContain("Peak +7.0R · Max DD -1.0R · 5 Closed");
+    expect(svg).toContain("US &amp; &lt;&quot;FOMO&quot;&gt; Leak");
+    expect(svg).toContain("Strong Asymmetric Edge");
+    expect(svg).not.toContain("Third Insight Should Be Capped");
+    expect(svg).toContain("2026-12-23 · 22:47 HKT");
+  });
+});
+
+// ── 2. downloadShareCardPng (Canvas PNG + jsdom SVG Fallback) ─────────────────
+
+describe("downloadShareCardPng", () => {
+  it("falls back cleanly to crisp .svg Blob download in headless/jsdom and revokes object URLs", async () => {
+    vi.useFakeTimers();
+
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-fallback-svg");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const clickedDownloads: string[] = [];
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        clickedDownloads.push(this.download);
+      });
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+
+    try {
+      const svg = buildTradePlanShareCardSvg({
+        ticker: "NVDA",
+        direction: "LONG",
+        currencyPrefix: "$",
+        shares: 25,
+        entryPrice: 200,
+        anchorLabel: "Spot",
+        stopPrice: 190,
+        stopPct: 5,
+        actualMaxLoss: 250,
+        actualRiskPct: 1,
+        baseTarget: 220,
+        basePct: 10,
+        rrBase: 2.0,
+        now: FIXED_NOW,
+      });
+
+      const ok = await downloadShareCardPng(
+        svg,
+        "marketpulse-plan-nvda-2026-12-23.png",
+      );
+
+      expect(ok).toBe(true);
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(clickedDownloads).toEqual([
+        "marketpulse-plan-nvda-2026-12-23.svg",
+      ]);
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-fallback-svg");
+    } finally {
+      getContextSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+    }
+  });
+
+  it("rasterizes 2× Retina PNG via Canvas->toBlob when Canvas 2D & Image are available and revokes both URLs", async () => {
+    vi.useFakeTimers();
+
+    let urlCounter = 0;
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation(() => {
+        urlCounter += 1;
+        return `blob:mock-card-${urlCounter}`;
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const clickedDownloads: string[] = [];
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        clickedDownloads.push(this.download);
+      });
+
+    const scaleMock = vi.fn();
+    const fillRectMock = vi.fn();
+    const drawImageMock = vi.fn();
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({
+        fillStyle: "",
+        scale: scaleMock,
+        fillRect: fillRectMock,
+        drawImage: drawImageMock,
+      } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((callback) => {
+        callback(new Blob(["png-bytes"], { type: "image/png" }));
+      });
+
+    const OriginalImage = globalThis.Image;
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      decoding = "";
+      set src(_value: string) {
+        queueMicrotask(() => {
+          this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+
+    try {
+      const svg = buildTradePlanShareCardSvg({
+        ticker: "0700.HK",
+        direction: "LONG",
+        currencyPrefix: "HK$",
+        shares: 100,
+        boardLots: 1,
+        entryPrice: 520,
+        anchorLabel: "Spot",
+        stopPrice: 495,
+        stopPct: 4.8,
+        actualMaxLoss: 2_500,
+        actualRiskPct: 1,
+        baseTarget: 570,
+        basePct: 9.6,
+        rrBase: 2.0,
+        now: FIXED_NOW,
+      });
+
+      const ok = await downloadShareCardPng(
+        svg,
+        "marketpulse-plan-0700-hk-2026-12-23.png",
+      );
+
+      expect(ok).toBe(true);
+      expect(scaleMock).toHaveBeenCalledWith(2, 2);
+      expect(drawImageMock).toHaveBeenCalledWith(expect.any(MockImage), 0, 0, 1200, 630);
+      expect(toBlobSpy).toHaveBeenCalledWith(expect.any(Function), "image/png");
+      expect(clickedDownloads).toEqual([
+        "marketpulse-plan-0700-hk-2026-12-23.png",
+      ]);
+      // Intermediate SVG URL revoked immediately after drawImage
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-card-1");
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-card-2");
+    } finally {
+      vi.stubGlobal("Image", OriginalImage);
+      toBlobSpy.mockRestore();
+      getContextSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+    }
+  });
+
+  it("recovers cleanly to SVG download and revokes URLs when Image rasterization errors", async () => {
+    vi.useFakeTimers();
+
+    let urlCounter = 0;
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation(() => {
+        urlCounter += 1;
+        return `blob:mock-err-card-${urlCounter}`;
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const clickedDownloads: string[] = [];
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        clickedDownloads.push(this.download);
+      });
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({
+        fillStyle: "",
+        scale: vi.fn(),
+        fillRect: vi.fn(),
+        drawImage: vi.fn(),
+      } as unknown as CanvasRenderingContext2D);
+
+    const OriginalImage = globalThis.Image;
+    class FailingImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      decoding = "";
+      set src(_value: string) {
+        queueMicrotask(() => {
+          this.onerror?.();
+        });
+      }
+    }
+    vi.stubGlobal("Image", FailingImage);
+
+    try {
+      const svg = buildJournalScorecardShareCardSvg({
+        edgeGrade: "B",
+        closedCount: 2,
+        winRatePct: 50,
+        expectancyR: 0.5,
+        netR: 1.0,
+        definedStopPct: 100,
+        peakR: 2.0,
+        maxDrawdownR: -1.0,
+        insights: [],
+        now: FIXED_NOW,
+      });
+
+      const ok = await downloadShareCardPng(
+        svg,
+        "marketpulse-scorecard-all-2026-12-23.png",
+      );
+
+      expect(ok).toBe(true);
+      expect(clickedDownloads).toEqual([
+        "marketpulse-scorecard-all-2026-12-23.svg",
+      ]);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-err-card-1");
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-err-card-2");
+    } finally {
+      vi.stubGlobal("Image", OriginalImage);
+      getContextSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+    }
+  });
+});
+
+// ── 3. UI Integration Across All 3 Surfaces ───────────────────────────────────
+
+describe("1-Click Share Card UI wiring across Planner, Buy Check Modal, and Journal", () => {
+  it("TradeDisciplinePlanner: renders planner-share-card-btn (print:hidden) beside Copy Ticket when shares > 0, flips to emerald ✓ Saved PNG for 2s, and hides when shares === 0", async () => {
+    vi.useFakeTimers();
+
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-planner-card");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+
+    try {
+      const { unmount } = renderPlanner();
+
+      const copyTicketBtn = screen.getByTestId("planner-copy-ticket-btn");
+      const shareBtn = screen.getByTestId("planner-share-card-btn");
+      expect(shareBtn).toBeInTheDocument();
+      expect(shareBtn).toHaveTextContent("Share Card");
+      expect(shareBtn.className).toContain("print:hidden");
+      expect(copyTicketBtn.nextElementSibling).toBe(shareBtn);
+
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+      expect(shareBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+
+      // Holds emerald confirmation for 2s then reverts cleanly
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(shareBtn).toHaveTextContent("Share Card");
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-planner-card");
+
+      // Unmount-safe timer check (click then unmount immediately before 2s expires)
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+
+      // Hidden when shares === 0 (entry <= stop)
+      renderPlanner({
+        spot: 190,
+        sma20: 190,
+        sma50: 190,
+        support: 190,
+        resistance: 220,
+      });
+      expect(
+        screen.queryByTestId("planner-share-card-btn"),
+      ).not.toBeInTheDocument();
+    } finally {
+      getContextSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+    }
+  });
+
+  it("BuyRealityCheckModal: renders buy-check-share-card-btn inside flex-wrap buy-check-footer-actions with print:hidden, zero truncation, and 2s emerald ✓ Saved PNG", async () => {
+    vi.useFakeTimers();
+
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-buy-check-card");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+
+    try {
+      render(
+        <BuyRealityCheckModal
+          open
+          onClose={vi.fn()}
+          ticker="0700.HK"
+          companyName="Tencent 騰訊"
+          spot={341}
+          sma20={336}
+          sma50={320}
+          stop={320}
+          target={390}
+          consensusSignal="BULLISH"
+          evidencePct={88}
+          daysToEarnings={35}
+        />,
+      );
+
+      const modal = screen.getByTestId("buy-reality-check-modal");
+      expect(modal.innerHTML).not.toContain("al-glass");
+      expect(modal.innerHTML).not.toContain("backdrop-blur");
+
+      const footerActions = screen.getByTestId("buy-check-footer-actions");
+      expect(footerActions.className).toContain("flex-wrap");
+      expect(footerActions.className).toContain("min-w-0");
+      expect(footerActions.className).toContain("max-w-full");
+
+      const shareBtn = within(footerActions).getByTestId(
+        "buy-check-share-card-btn",
+      );
+      expect(shareBtn).toHaveTextContent("Share Card");
+      expect(shareBtn.className).toContain("print:hidden");
+      expect(shareBtn.className).toContain("min-w-0");
+      expect(shareBtn.className).toContain("max-w-full");
+      expect(shareBtn.innerHTML).not.toContain("truncate");
+
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+      expect(shareBtn.className).toContain("emerald");
+
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(shareBtn).toHaveTextContent("Share Card");
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith(
+        "blob:mock-buy-check-card",
+      );
+    } finally {
+      getContextSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+    }
+  });
+
+  it("TradeJournalPanel: hides journal-share-card-btn when < 2 closed trades exist, shows Share Scorecard beside Print/PDF when >= 2 closed, and flips to emerald ✓ Saved PNG for 2s", async () => {
+    vi.useFakeTimers();
+
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-journal-card");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+
+    try {
+      // 0 closed trades -> hidden
+      render(<TradeJournalPanel />);
+      expect(
+        screen.queryByTestId("journal-share-card-btn"),
+      ).not.toBeInTheDocument();
+
+      // 1 closed trade -> still hidden
+      act(() => {
+        addTradeJournalEntry({
+          id: "sc-1",
+          createdAt: "2026-12-20T09:00:00Z",
+          ticker: "0700.HK",
+          currencyPrefix: "HK$",
+          direction: "LONG",
+          stance: "BULLISH",
+          entryPrice: 520,
+          stopPrice: 495,
+          targetPrice: 570,
+          plannedRr: 2.0,
+          shares: 100,
+          lots: 1,
+          lotSize: 100,
+          notional: 52_000,
+          riskAmount: 2_500,
+          riskPct: 1.0,
+          note: "HKEX breakout",
+          status: "hit_target",
+        });
+      });
+      expect(
+        screen.queryByTestId("journal-share-card-btn"),
+      ).not.toBeInTheDocument();
+
+      // 2 closed trades -> visible beside Print / PDF
+      act(() => {
+        addTradeJournalEntry({
+          id: "sc-2",
+          createdAt: "2026-12-21T09:00:00Z",
+          ticker: "NVDA",
+          currencyPrefix: "$",
+          direction: "LONG",
+          stance: "BULLISH",
+          entryPrice: 200,
+          stopPrice: 190,
+          targetPrice: 225,
+          plannedRr: 2.5,
+          shares: 25,
+          lots: null,
+          lotSize: null,
+          notional: 5_000,
+          riskAmount: 250,
+          riskPct: 1.0,
+          note: "Pullback entry",
+          status: "stopped",
+        });
+      });
+
+      const printBtn = screen.getByTestId("journal-print-btn");
+      const shareBtn = screen.getByTestId("journal-share-card-btn");
+      expect(shareBtn).toBeInTheDocument();
+      expect(shareBtn).toHaveTextContent("Share Scorecard");
+      expect(shareBtn.className).toContain("print:hidden");
+      expect(printBtn.nextElementSibling).toBe(shareBtn);
+
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+      expect(shareBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(shareBtn).toHaveTextContent("Share Scorecard");
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-journal-card");
+    } finally {
+      getContextSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+    }
+  });
+});

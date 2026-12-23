@@ -10,6 +10,7 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  ImageDown,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -21,6 +22,11 @@ import {
   removeTickerAlerts,
   useLevelAlerts,
 } from "@/lib/level-alerts-store";
+import {
+  buildBuyCheckShareCardSvg,
+  downloadShareCardPng,
+  shareCardFilename,
+} from "@/lib/share-card-export";
 import { addTradeJournalEntry } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 
@@ -891,16 +897,22 @@ export function BuyRealityCheckModal({
     value: string;
   } | null>(null);
   const [loggedKey, setLoggedKey] = React.useState<string | null>(null);
+  const [savedShareCard, setSavedShareCard] = React.useState(false);
   const [prevOpen, setPrevOpen] = React.useState(open);
 
   const closeBtnRef = React.useRef<HTMLButtonElement>(null);
   const previousFocusRef = React.useRef<HTMLElement | null>(null);
+  const shareCardTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const mountedRef = React.useRef(true);
 
   if (prevOpen !== open) {
     setPrevOpen(open);
     if (open) {
       setBudgetDraft(null);
       setLoggedKey(null);
+      setSavedShareCard(false);
       if (isPositiveFinite(initialBudget)) {
         setBudgetsByMarket((prev) =>
           isHk
@@ -910,6 +922,24 @@ export function BuyRealityCheckModal({
       }
     }
   }
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (shareCardTimerRef.current) {
+        clearTimeout(shareCardTimerRef.current);
+        shareCardTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (!open && shareCardTimerRef.current) {
+      clearTimeout(shareCardTimerRef.current);
+      shareCardTimerRef.current = null;
+    }
+  }, [open]);
 
   const activeBudget = isHk ? budgetsByMarket.hk : budgetsByMarket.us;
   const marketKey = isHk ? "HK" : "US";
@@ -1119,6 +1149,44 @@ export function BuyRealityCheckModal({
     });
 
     setLoggedKey(currentLogKey);
+  }
+
+  async function handleShareCard() {
+    const svg = buildBuyCheckShareCardSvg({
+      ticker: result.ticker,
+      companyName,
+      isHk: result.isHk,
+      currencyPrefix: result.currencyPrefix,
+      verdict: result.verdict,
+      verdictLabel: result.verdictLabel,
+      summary: result.summary,
+      budget: activeBudget,
+      spot: result.spot,
+      stop: result.stop,
+      target: result.target,
+      spotRr: result.spotRr,
+      recommendedLimitPrice: result.recommendedLimitPrice,
+      recommendedLimitBasis: result.recommendedLimitBasis,
+      pullbackRr: result.pullbackRr,
+      lotSize: result.lotSize,
+      minLotCost: result.minLotCost,
+      affordableShares: result.affordableShares,
+      affordableLots: result.affordableLots,
+      deployedCapital: result.deployedCapital,
+      remainingBuffer: result.remainingBuffer,
+      criteria: result.criteria,
+    });
+    const filename = shareCardFilename("buy-check", result.ticker);
+    const ok = await downloadShareCardPng(svg, filename);
+    if (!ok || !mountedRef.current) return;
+    setSavedShareCard(true);
+    if (shareCardTimerRef.current) clearTimeout(shareCardTimerRef.current);
+    shareCardTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedShareCard(false);
+      }
+      shareCardTimerRef.current = null;
+    }, 2000);
   }
 
   if (!isClient || !open) return null;
@@ -1489,6 +1557,32 @@ export function BuyRealityCheckModal({
                 <>
                   <BookOpen className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Log Plan</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="buy-check-share-card-btn"
+              onClick={() => void handleShareCard()}
+              title="Download 1200×630 institutional PNG share card"
+              className={cn(
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full flex-auto cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 sm:flex-1",
+                savedShareCard
+                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : "border-slate-300 bg-white text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] dark:border-slate-600 dark:bg-[#161e2e]",
+              )}
+            >
+              {savedShareCard ? (
+                <span>✓ Saved PNG</span>
+              ) : (
+                <>
+                  <ImageDown
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Share Card</span>
                 </>
               )}
             </button>
