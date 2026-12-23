@@ -14,18 +14,23 @@ import {
   Copy,
   Cpu,
   FileSearch,
+  Flame,
   Layers,
   Lock,
   Minus,
   Printer,
   Scale,
+  ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sunrise,
   TrendingUp,
+  Wallet,
   X,
 } from "lucide-react";
 
 import { fetchPerformance } from "@/lib/api";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 import { Pill } from "@/components/primitives";
@@ -143,6 +148,34 @@ const COMPARISON_ROWS: readonly ComparisonRow[] = [
     marketPulse: "Stage-2 TOC + 12/12 MD & PDF",
   },
   {
+    capability: "Personal Portfolio Co-Pilot & Idle Cash Audit (/portfolio)",
+    manual: "Static broker sheet",
+    genericAi: "Manual copy-paste",
+    terminal: "Enterprise add-on",
+    marketPulse: "HOLD / TRIM / ADD · -3%/-5% Guard",
+  },
+  {
+    capability: '1-Click "Should I Buy Now?" Anti-FOMO Gate',
+    manual: "Emotional chasing",
+    genericAi: "Generic opinion",
+    terminal: "No entry gate",
+    marketPulse: "5-Check Gate + Pullback Limit",
+  },
+  {
+    capability: "Guided 3-Step Daily Queue, Streak & Thesis Drift",
+    manual: "Ad-hoc routine",
+    genericAi: "Stateless chat",
+    terminal: "Alert fatigue",
+    marketPulse: "08:15/12:15/21:00 HKT · 30d Heatmap",
+  },
+  {
+    capability: "Mistake Autopsy Coach, 60fps What-If & Shareable PNGs",
+    manual: "Manual review",
+    genericAi: "None",
+    terminal: "No retail coach",
+    marketPulse: "Grade A–D · What-If · 1200×630 PNG",
+  },
+  {
     capability: "Typical Monthly Cost",
     manual: "15–30 hrs/mo",
     genericAi: "$20/mo (unverified)",
@@ -157,6 +190,7 @@ const STARTER_FEATURES: readonly string[] = [
   "3-stock Commute Brief & Morning Readiness Cockpit with 5/5 single-flight pre-warmed 7–12ms feeds (incl. live 3033.HK Tech ETF), Live Overnight 1D % Gap Alerts & Gaps ≥3% Filter",
   "Pre-Trade 4-Point Flight Check, Overnight Gap-Through-Stop Stress (-3%/-5%), 1R / 2R / 3R Scale-Out Ladder & 30s Blitz Watchlist Star, Log Plan + 1-Click Arm Alerts in 30s Blitz Drawer",
   "Full Track Record transparency, 1,435+ automated tests & 12/12 Full-App Structured Markdown + Print / PDF Parity",
+  'Personal Portfolio Co-Pilot (/portfolio) HKD/USD audit, 1-Click "Should I Buy Now?" 5-Check Anti-FOMO Gate, Guided 3-Step Daily Action Queue & 1-Click Shareable 1200×630 Institutional PNG Cards',
 ];
 
 const PRO_FEATURES: readonly string[] = [
@@ -164,6 +198,8 @@ const PRO_FEATURES: readonly string[] = [
   "Stage-2 Institutional Dossiers (Quick-Jump TOC + scan estimate), 1-Click Ask Desk Challenges, Resilient Evidence Chat + Copy Q&A & 12/12 Full-App Markdown + Print / PDF Parity",
   "Pre-Trade 4-Point Flight Check, Single-Trade Overnight Gap Stress (-3%/-5%), 1R / 2R / 3R Scale-Out Profit Ladder + 1-Click Armed Scale-Out Alerts (/tickers & /signals/[id])",
   "Live Earnings Event-Risk Guard (Skip Earnings ≤14d), Unified HK$/US$ FX Exposure Lens, Interactive Basket Checkboxes & Trade Journal (1-Click Lifecycle + 5s Undo)",
+  'Personal Portfolio Co-Pilot (/portfolio) with HOLD / TRIM / ADD / STOP AT RISK audit, overnight -3%/-5% drawdown guard, idle cash deployment recommender & 1-Click "Should I Buy Now?" 5-Check Anti-FOMO Gate',
+  'Guided 3-Step Daily Action Queue & Pre-Sleep Futu/IBKR Checklist (08:15 / 12:15 / 21:00 HKT), Sleep-Well Discipline Streak & 30-Day Heatmap, "Changed Since Last Visit" Thesis Drift, Mistake Autopsy Coach (Grade A–D), 60fps What-If Simulator & 1200×630 PNG Cards',
   "Managed Cloud Inference Credits (zero API setup · 1,435+ tests verified)",
 ];
 
@@ -171,6 +207,7 @@ const DESK_FEATURES: readonly string[] = [
   "Custom Specialist Analyst Prompts & Weighting Profiles",
   "Team Watchlist & Batch Nightly Scans (up to 100 tickers)",
   "Programmatic JSON/CSV Audit Ledger Export",
+  "Portfolio Co-Pilot Audit Views, Autopsy Discipline Grade Reporting & Shareable 1200×630 PNG Research Cards",
   "Dedicated On-Prem / Private Ollama Deployment Guide",
 ];
 
@@ -244,6 +281,80 @@ const HK_US_EDGE_CAPABILITIES: readonly HkUsCapability[] = [
     ctaText: "Verify Track Record",
     href: "/performance",
     icon: Cpu,
+  },
+];
+
+interface ProblemSolverPillar {
+  id: string;
+  badge: string;
+  title: string;
+  summary: string;
+  highlights: readonly string[];
+  ctaText: string;
+  href: string;
+  icon: typeof Wallet;
+}
+
+const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
+  {
+    id: "portfolio-copilot",
+    badge: "/portfolio · HKD / USD",
+    title: "Personal Portfolio Co-Pilot",
+    summary:
+      "Real-time HKD/USD holdings audit classifying every position into HOLD / TRIM / ADD / STOP AT RISK with overnight -3%/-5% drawdown guard & idle cash deployment recommender.",
+    highlights: [
+      "HOLD / TRIM / ADD / STOP AT RISK audit",
+      "Overnight -3%/-5% drawdown guard",
+      "Idle cash deployment recommender",
+    ],
+    ctaText: "Open Portfolio Co-Pilot",
+    href: "/portfolio",
+    icon: Wallet,
+  },
+  {
+    id: "anti-fomo-buy-gate",
+    badge: "5 Institutional Checks",
+    title: '1-Click "Should I Buy Now?" Anti-FOMO Gate',
+    summary:
+      "Runs 5 deterministic checks before you chase a rally — 20d SMA chase, Spot R:R, Earnings ≤14d, HKEX board-lot feasibility, and Desk alignment — outputting exact pullback limit pricing.",
+    highlights: [
+      "20d SMA chase · Spot R:R · Earnings ≤14d",
+      "HKEX board-lot feasibility & Desk alignment",
+      "Exact pullback limit pricing",
+    ],
+    ctaText: "Run Buy Check on Desk",
+    href: "/tickers",
+    icon: ShieldAlert,
+  },
+  {
+    id: "daily-queue-streak-drift",
+    badge: "08:15 / 12:15 / 21:00 HKT",
+    title: "Guided 3-Step Daily Action Queue & Discipline Streak",
+    summary:
+      'Structured HKT routine windows (08:15 / 12:15 / 21:00) with Pre-Sleep Futu/IBKR Checklist (/), Sleep-Well Discipline Streak & 30-Day Heatmap (/profile#discipline-heatmap), plus "Changed Since Last Visit" Thesis Drift Delta Engine.',
+    highlights: [
+      "Pre-Sleep Futu/IBKR Checklist (/)",
+      "Sleep-Well Discipline Streak & 30-Day Heatmap",
+      '"Changed Since Last Visit" Thesis Drift Delta Engine',
+    ],
+    ctaText: "Inspect 30-Day Heatmap",
+    href: "/profile#discipline-heatmap",
+    icon: Flame,
+  },
+  {
+    id: "autopsy-whatif-png",
+    badge: "Grade A–D · 60fps · 1200×630 PNG",
+    title: "Personal Edge & Mistake Autopsy Coach",
+    summary:
+      "Grades your trade journal Discipline Grade (A–D) with HKEX vs US edge split and oversized-risk leak detection, paired with an Interactive 60fps What-If Price Simulator and 1-click Shareable 1200×630 Institutional PNG Cards.",
+    highlights: [
+      "Discipline Grade (A–D) & HKEX vs US edge split",
+      "Oversized-risk leak detection & 60fps What-If Simulator",
+      "1-click Shareable 1200×630 Institutional PNG Cards",
+    ],
+    ctaText: "Open Mistake Autopsy Coach",
+    href: "/profile#trade-journal",
+    icon: SlidersHorizontal,
   },
 ];
 
@@ -394,6 +505,12 @@ function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
     "- **4-Desk Citation-Audited Consensus, 1-Click `Ask Desk` Specialist Challenges, Stage-2 Initiation Dossier (Quick-Jump Section TOC + `~X min scan`) & 12/12 Full-App Structured Markdown & Print / PDF Parity:** Parallel Supply Chain, Momentum, Value, and Risk desks with dissent capture, 1-click `Ask Desk` specialist challenges, Resilient Evidence Chat JSON recovery + 1-click `Copy Q&A`, click-through SEC/HKEX PageIndex quotes, per-section `Copy Section`, `Copy Profile`, `Copy Local .env`, and 12/12 Full-App Structured Markdown & Print / PDF Parity across every route.",
     "- **Zero-Cost Local Ollama (`$0.00`) · 6/6 Flagship Live Proof & Honest Methodology Disclosure:** Live local `qwen3.5:9b` ($0.00/board) verified across all six US + HKEX flagships (`MSFT 92% · LLY 92% · 0700.HK 91% · NVDA 89% · 9988.HK 88% · 1299.HK 82%` — 37/37 (100%) verified claims · 89.0% mean audited evidence · 75 live bilingual + global sources · 6/6 Stage-2 Dossiers at `$0.00` marginal API cost, including 91% Zero-API-Key Audited Evidence on `0700.HK`), 6-indicator zero-API-key macro fallback, public 5d CSV/JSON audit ledgers, and zero vendor lock-in.",
     "",
+    "## Practical Problem-Solver & Retention Suite",
+    "- **Personal Portfolio Co-Pilot (`/portfolio`):** HKD/USD holdings audit (`HOLD / TRIM / ADD / STOP AT RISK`), overnight `-3%/-5%` drawdown guard & idle cash deployment recommender.",
+    '- **1-Click `"Should I Buy Now?"` Anti-FOMO Gate:** 5 institutional checks (20d SMA chase, Spot R:R, Earnings ≤14d, HKEX board-lot feasibility, Desk alignment) with exact pullback limit pricing.',
+    '- **Guided 3-Step Daily Action Queue & Pre-Sleep Futu/IBKR Checklist (`/`):** HKT routine windows (`08:15 / 12:15 / 21:00`), Sleep-Well Discipline Streak & 30-Day Heatmap (`/profile#discipline-heatmap`), plus `"Changed Since Last Visit"` Thesis Drift Delta Engine.',
+    "- **Personal Edge & Mistake Autopsy Coach (`/profile#trade-journal`):** Discipline Grade (`A–D`), HKEX vs US edge split, oversized-risk leak detection, Interactive 60fps What-If Price Simulator, and 1-click Shareable `1200×630` Institutional PNG Cards.",
+    "",
     `## Membership Tiers (${input.currency} · ${cadenceLabel})`,
     "| Tier | Price | Billing | Highlights |",
     "| --- | --- | --- | --- |",
@@ -446,6 +563,8 @@ export default function PlansPage() {
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+  const magneticTileProps = useMagneticPointerProps<HTMLDivElement>();
+  const magneticTierProps = useMagneticPointerProps<HTMLElement>();
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -674,7 +793,10 @@ export default function PlansPage() {
             data-testid="plans-proof-strip"
             className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
           >
-            <div className="min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 p-4">
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-4"
+            >
               <div className="al-eyebrow">Zero-Lookahead Eval</div>
               <div
                 data-testid="proof-directional-hit"
@@ -698,7 +820,10 @@ export default function PlansPage() {
               ) : null}
             </div>
 
-            <div className="min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 p-4">
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-4"
+            >
               <div className="al-eyebrow">Citation Grounding</div>
               <div
                 data-testid="proof-citation-grounding"
@@ -711,7 +836,10 @@ export default function PlansPage() {
               </p>
             </div>
 
-            <div className="min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 p-4">
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-4"
+            >
               <div className="al-eyebrow">Lookahead Leaks</div>
               <div
                 data-testid="proof-lookahead-leaks"
@@ -724,7 +852,10 @@ export default function PlansPage() {
               </p>
             </div>
 
-            <div className="min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 p-4">
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-4"
+            >
               <div className="al-eyebrow">Research Compression</div>
               <div
                 data-testid="proof-research-compression"
@@ -1135,6 +1266,100 @@ export default function PlansPage() {
         </div>
       </section>
 
+      {/* Section 3A-2 — Practical Problem-Solver & Retention Suite */}
+      <section
+        data-testid="plans-problem-solver-suite"
+        aria-label="Practical problem-solver and retention suite"
+        className="min-w-0 space-y-4"
+      >
+        <div className="flex min-w-0 flex-wrap items-end justify-between gap-2">
+          <div className="min-w-0">
+            <div className="al-eyebrow">PROBLEM-SOLVER &amp; RETENTION SUITE</div>
+            <h2 className="mt-1 text-xl text-[var(--al-on-surface)]">
+              From holdings audit to anti-FOMO discipline — built for daily habits
+            </h2>
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+            <ShieldCheck
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden
+            />
+            <span>Portfolio Co-Pilot · Anti-FOMO Gate · Discipline Streak · Autopsy</span>
+          </span>
+        </div>
+
+        <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
+          {PROBLEM_SOLVER_PILLARS.map((pillar) => {
+            const Icon = pillar.icon;
+            return (
+              <article
+                key={pillar.id}
+                data-testid={`problem-solver-card-${pillar.id}`}
+                className="flex min-w-0 flex-col justify-between rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-2xs"
+              >
+                <div className="min-w-0 space-y-3">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex size-8 shrink-0 items-center justify-center rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]"
+                    >
+                      <Icon
+                        className="size-4"
+                        style={{ color: "var(--al-gold)" }}
+                      />
+                    </span>
+                    <span
+                      className="inline-flex max-w-full items-center truncate rounded-full border border-[var(--al-gold)]/35 bg-[var(--al-gold-container)]/35 px-2.5 py-0.5 font-mono text-[10px] font-bold tracking-tight tabular-nums"
+                      style={{ color: "var(--al-gold)" }}
+                    >
+                      {pillar.badge}
+                    </span>
+                  </div>
+
+                  <div className="min-w-0 space-y-1.5">
+                    <h3 className="text-sm font-extrabold leading-snug text-[var(--al-on-surface)]">
+                      {pillar.title}
+                    </h3>
+                    <p className="break-words text-xs leading-5 text-[var(--al-on-surface-muted)]">
+                      {pillar.summary}
+                    </p>
+                  </div>
+
+                  <ul className="space-y-1.5 pt-0.5 text-xs leading-5 text-[var(--al-on-surface)]">
+                    {pillar.highlights.map((item) => (
+                      <li key={item} className="flex items-start gap-2">
+                        <Check
+                          className="mt-0.5 size-3.5 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden
+                        />
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="mt-4 border-t border-[var(--al-outline)]/70 pt-3">
+                  <Link
+                    href={pillar.href}
+                    className="inline-flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-2 text-xs font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                  >
+                    <span className="truncate">{pillar.ctaText}</span>{" "}
+                    <span
+                      className="shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                    >
+                      →
+                    </span>
+                  </Link>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Section 3B — 3-Persona Workflow Showcase */}
       <section
         aria-label="How different investors use MarketPulse"
@@ -1359,8 +1584,9 @@ export default function PlansPage() {
         <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3">
           {/* Tier 1: Starter */}
           <article
+            {...magneticTierProps}
             data-testid="tier-card-starter"
-            className="al-glass flex min-w-0 flex-col justify-between p-5 sm:p-6"
+            className="al-magnetic-card flex min-w-0 flex-col justify-between rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-2xs sm:p-6"
           >
             <div className="space-y-4">
               <div className="space-y-1">
@@ -1416,8 +1642,9 @@ export default function PlansPage() {
 
           {/* Tier 2: Pro Commuter (Highlighted with refined gold border) */}
           <article
+            {...magneticTierProps}
             data-testid="tier-card-pro"
-            className="al-glass relative flex min-w-0 flex-col justify-between overflow-hidden border-[var(--al-gold)]/70 p-5 ring-1 ring-[var(--al-gold)]/25 sm:p-6"
+            className="al-magnetic-card relative flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border border-[var(--al-gold)]/70 bg-[var(--al-surface-card)] p-5 shadow-sm ring-1 ring-[var(--al-gold)]/25 sm:p-6"
           >
             <div
               aria-hidden
@@ -1495,8 +1722,9 @@ export default function PlansPage() {
 
           {/* Tier 3: Research Desk */}
           <article
+            {...magneticTierProps}
             data-testid="tier-card-desk"
-            className="al-glass flex min-w-0 flex-col justify-between p-5 sm:p-6"
+            className="al-magnetic-card flex min-w-0 flex-col justify-between rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-2xs sm:p-6"
           >
             <div className="space-y-4">
               <div className="space-y-1">

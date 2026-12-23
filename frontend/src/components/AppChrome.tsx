@@ -48,10 +48,10 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-full flex-col">
       <header className="sticky top-0 z-40 border-b border-border/80 bg-background/85 backdrop-blur-md">
-        <nav className="mx-auto flex max-w-7xl items-center gap-2 px-3 py-2.5 sm:gap-4 sm:px-4 sm:py-3">
+        <nav className="mx-auto flex w-full max-w-7xl items-center gap-1.5 px-3 py-2.5 sm:gap-2.5 sm:px-4 sm:py-3">
           <Link
             href="/"
-            className="group flex shrink-0 items-center gap-2 sm:mr-2 cursor-pointer"
+            className="group flex shrink-0 items-center gap-2 sm:mr-0.5 cursor-pointer"
             aria-label="MarketPulse — Desk"
           >
             <BrandMark size={24} aria-hidden />
@@ -60,11 +60,11 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
             </span>
           </Link>
 
-          <div className="hidden md:flex items-center gap-1">
+          <div className="hidden md:flex min-w-0 items-center gap-0.5">
             <AppNav />
           </div>
 
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <CommandPalette />
             <MarketToggle />
             <UserMenu />

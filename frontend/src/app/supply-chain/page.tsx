@@ -33,6 +33,7 @@ import type { Signal, SignalCard } from "@/types/api";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SupplyChainGraph } from "@/components/SupplyChainGraph";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
+import { TickerHoverPeek } from "@/components/TickerHoverPeek";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
 import { MetricChip, Pill, type PillVariant } from "@/components/primitives";
 import { HubSubNav } from "@/components/HubSubNav";
@@ -40,7 +41,12 @@ import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
-import { useMarket, MARKET_LABELS, type MarketId } from "@/lib/market-context";
+import {
+  marketForTicker,
+  useMarket,
+  MARKET_LABELS,
+  type MarketId,
+} from "@/lib/market-context";
 
 const NODE_COLORS = ["#64748b", "#5a7ea6", "#b8860b", "#7d72a1", "#5c8a72", "#94a3b8"];
 const SEGMENT_COLORS = ["#b8860b", "#64748b", "#475569", "#94a3b8", "#7c6f5b", "#526378"];
@@ -51,6 +57,10 @@ interface LiveSignalSummary {
   bullish: number;
   neutral: number;
   bearish: number;
+  avgConviction: number | null;
+  avgEvidencePct: number | null;
+  latestThesis: string | null;
+  deskSummary: string | null;
 }
 
 const SIGNAL_DOT_COLOR: Record<Signal, string> = {
@@ -108,11 +118,37 @@ function buildSignalConsensusMap(
     let bullish = 0;
     let neutral = 0;
     let bearish = 0;
+    let convictionSum = 0;
+    let convictionCount = 0;
+    let evidenceSum = 0;
+    let evidenceCount = 0;
+    let latestThesis: string | null = null;
     for (const card of deskCards) {
       const sig = normalizeSignal(card.signal);
       if (sig === "BULLISH") bullish += 1;
       else if (sig === "BEARISH") bearish += 1;
       else neutral += 1;
+
+      if (
+        card.conviction_stated !== false &&
+        typeof card.conviction === "number" &&
+        Number.isFinite(card.conviction) &&
+        card.conviction > 0
+      ) {
+        convictionSum += card.conviction;
+        convictionCount += 1;
+      }
+
+      if (typeof card.confidence === "number" && Number.isFinite(card.confidence)) {
+        const scaled = card.confidence <= 1 ? card.confidence * 100 : card.confidence;
+        evidenceSum += Math.max(0, Math.min(100, scaled));
+        evidenceCount += 1;
+      }
+
+      if (!latestThesis) {
+        const candidate = card.one_line?.trim() || card.key_catalyst?.trim() || "";
+        if (candidate) latestThesis = candidate;
+      }
     }
 
     const signal: Signal =
@@ -122,12 +158,27 @@ function buildSignalConsensusMap(
           ? "BEARISH"
           : "NEUTRAL";
 
+    const avgConviction =
+      convictionCount > 0 ? convictionSum / convictionCount : null;
+    const avgEvidencePct =
+      evidenceCount > 0 ? Math.round(evidenceSum / evidenceCount) : null;
+    const summaryParts: string[] = [];
+    if (bullish > 0) summaryParts.push(`${bullish} Bull`);
+    if (neutral > 0) summaryParts.push(`${neutral} Hold`);
+    if (bearish > 0) summaryParts.push(`${bearish} Bear`);
+    const deskSummary =
+      summaryParts.length > 0 ? summaryParts.join(" · ") : null;
+
     map.set(ticker, {
       signal,
       desks: deskCards.length,
       bullish,
       neutral,
       bearish,
+      avgConviction,
+      avgEvidencePct,
+      latestThesis,
+      deskSummary,
     });
   }
 
@@ -936,7 +987,13 @@ function buildCrossMarketBridge(
   return null;
 }
 
-function CrossMarketBridgeStrip({ bridge }: { bridge: CrossMarketBridgeSpec }) {
+function CrossMarketBridgeStrip({
+  bridge,
+  signalMap,
+}: {
+  bridge: CrossMarketBridgeSpec;
+  signalMap?: Map<string, LiveSignalSummary>;
+}) {
   return (
     <div
       data-testid="supply-chain-hkex-bridge"
@@ -964,29 +1021,45 @@ function CrossMarketBridgeStrip({ bridge }: { bridge: CrossMarketBridgeSpec }) {
       </div>
 
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 lg:shrink-0 lg:justify-end">
-        {bridge.counterparts.map((item) => (
-          <Link
-            key={item.ticker}
-            href={`/tickers?ticker=${encodeURIComponent(item.ticker)}`}
-            title={`Open ${item.ticker} (${item.name} — ${item.role}) on Decision Desk`}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
-          >
-            <span className="font-mono font-bold text-[var(--al-on-surface)]">
-              {item.ticker}
-            </span>
-            <span
-              className="truncate text-[11px] font-medium"
-              style={{ color: "var(--al-on-surface-muted)" }}
+        {bridge.counterparts.map((item) => {
+          const itemSignal = signalMap
+            ? getSignalForTicker(signalMap, item.ticker)
+            : null;
+          return (
+            <TickerHoverPeek
+              key={item.ticker}
+              ticker={item.ticker}
+              displayName={item.name}
+              market={marketForTicker(item.ticker)}
+              signal={itemSignal?.signal ?? null}
+              conviction={itemSignal?.avgConviction ?? null}
+              evidenceScore={itemSignal?.avgEvidencePct ?? null}
+              thesis={itemSignal?.latestThesis ?? null}
+              deskSummary={itemSignal?.deskSummary ?? null}
             >
-              {item.name}
-            </span>
-            <ArrowUpRight
-              className="size-3 shrink-0 opacity-70"
-              style={{ color: "var(--al-gold)" }}
-              aria-hidden
-            />
-          </Link>
-        ))}
+              <Link
+                href={`/tickers?ticker=${encodeURIComponent(item.ticker)}`}
+                title={`Open ${item.ticker} (${item.name} — ${item.role}) on Decision Desk`}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              >
+                <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                  {item.ticker}
+                </span>
+                <span
+                  className="truncate text-[11px] font-medium"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  {item.name}
+                </span>
+                <ArrowUpRight
+                  className="size-3 shrink-0 opacity-70"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden
+                />
+              </Link>
+            </TickerHoverPeek>
+          );
+        })}
       </div>
     </div>
   );
@@ -1562,7 +1635,7 @@ function RippleImpactSimulator({
       ) : null}
 
       {crossMarketBridge ? (
-        <CrossMarketBridgeStrip bridge={crossMarketBridge} />
+        <CrossMarketBridgeStrip bridge={crossMarketBridge} signalMap={signalMap} />
       ) : null}
     </section>
   );
@@ -1811,55 +1884,67 @@ function ValueChainPositionRail({
                         data-supply-chain-node={key}
                         className="inline-flex max-w-full flex-wrap items-center gap-1"
                       >
-                        <button
-                          type="button"
-                          onClick={() => onSelectCompany(company.ticker)}
-                          aria-pressed={isSelectedCompany}
-                          data-ripple-impact={impact?.label ?? "none"}
-                          title={
-                            impact
-                              ? `${company.ticker} (${company.name}) · ${impact.label}: ${impact.rationale}`
-                              : `${company.ticker} — ${company.name}`
-                          }
-                          className="inline-flex max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1 text-left text-xs transition-all hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
-                          style={{
-                            borderColor: impactStyle
-                              ? impactStyle.accentBorder
-                              : isSelectedCompany
-                                ? "var(--al-gold)"
-                                : "var(--al-outline)",
-                            background: impactStyle
-                              ? impactStyle.surfaceTint
-                              : isSelectedCompany
-                                ? "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))"
-                                : "var(--al-surface-elevated)",
-                            boxShadow: isSelectedCompany
-                              ? "0 0 0 1.5px color-mix(in srgb, var(--al-gold) 55%, transparent)"
-                              : undefined,
-                          }}
+                        <TickerHoverPeek
+                          ticker={company.ticker}
+                          displayName={company.name}
+                          market={marketForTicker(company.ticker)}
+                          signal={companySignal?.signal ?? null}
+                          conviction={companySignal?.avgConviction ?? null}
+                          evidenceScore={companySignal?.avgEvidencePct ?? null}
+                          thesis={companySignal?.latestThesis ?? null}
+                          deskSummary={companySignal?.deskSummary ?? null}
+                          footerHint="Click to inspect value-chain node →"
                         >
-                          {companySignal ? (
-                            <LiveSignalDot
-                              ticker={company.ticker}
-                              summary={companySignal}
-                              size="xs"
-                            />
-                          ) : null}
-                          <span className="font-mono font-bold text-[var(--al-on-surface)]">
-                            {company.ticker}
-                          </span>
-                          {isReviewed ? (
-                            <span
-                              data-testid={`supply-chain-reviewed-${key}`}
-                              aria-label="Reviewed today"
-                              title="Reviewed today"
-                              className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[9px] font-bold leading-none text-[var(--al-on-surface-muted)]"
-                            >
-                              ✓
+                          <button
+                            type="button"
+                            onClick={() => onSelectCompany(company.ticker)}
+                            aria-pressed={isSelectedCompany}
+                            data-ripple-impact={impact?.label ?? "none"}
+                            title={
+                              impact
+                                ? `${company.ticker} (${company.name}) · ${impact.label}: ${impact.rationale}`
+                                : `${company.ticker} — ${company.name}`
+                            }
+                            className="inline-flex max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1 text-left text-xs transition-all hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+                            style={{
+                              borderColor: impactStyle
+                                ? impactStyle.accentBorder
+                                : isSelectedCompany
+                                  ? "var(--al-gold)"
+                                  : "var(--al-outline)",
+                              background: impactStyle
+                                ? impactStyle.surfaceTint
+                                : isSelectedCompany
+                                  ? "color-mix(in srgb, var(--al-gold) 14%, var(--al-surface-elevated))"
+                                  : "var(--al-surface-elevated)",
+                              boxShadow: isSelectedCompany
+                                ? "0 0 0 1.5px color-mix(in srgb, var(--al-gold) 55%, transparent)"
+                                : undefined,
+                            }}
+                          >
+                            {companySignal ? (
+                              <LiveSignalDot
+                                ticker={company.ticker}
+                                summary={companySignal}
+                                size="xs"
+                              />
+                            ) : null}
+                            <span className="font-mono font-bold text-[var(--al-on-surface)]">
+                              {company.ticker}
                             </span>
-                          ) : null}
-                          {impact ? <RippleBadge impact={impact} compact /> : null}
-                        </button>
+                            {isReviewed ? (
+                              <span
+                                data-testid={`supply-chain-reviewed-${key}`}
+                                aria-label="Reviewed today"
+                                title="Reviewed today"
+                                className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[9px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                              >
+                                ✓
+                              </span>
+                            ) : null}
+                            {impact ? <RippleBadge impact={impact} compact /> : null}
+                          </button>
+                        </TickerHoverPeek>
                         {companySignal ? (
                           <button
                             type="button"
@@ -2000,12 +2085,23 @@ function CompanyAtGlance({
                 <span>30s Brief</span>
               </button>
             ) : null}
-            <Link
-              href={`/tickers?ticker=${encodeURIComponent(company.ticker)}`}
-              className="al-gold-gradient inline-flex w-fit items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+            <TickerHoverPeek
+              ticker={company.ticker}
+              displayName={company.name}
+              market={marketForTicker(company.ticker)}
+              signal={companySignal?.signal ?? null}
+              conviction={companySignal?.avgConviction ?? null}
+              evidenceScore={companySignal?.avgEvidencePct ?? null}
+              thesis={companySignal?.latestThesis ?? null}
+              deskSummary={companySignal?.deskSummary ?? null}
             >
-              Open Decision Desk →
-            </Link>
+              <Link
+                href={`/tickers?ticker=${encodeURIComponent(company.ticker)}`}
+                className="al-gold-gradient inline-flex w-fit items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-xs font-bold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/70"
+              >
+                Open Decision Desk →
+              </Link>
+            </TickerHoverPeek>
           </div>
           <div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap">
             <MetricChip label="Upstream" value={company.receives_from.length} className="min-w-0 sm:min-w-[92px]" />
@@ -2491,7 +2587,10 @@ export default function SupplyChainPage() {
           />
           {emptyStateBridge ? (
             <section className="al-glass min-w-0 p-4 sm:p-5">
-              <CrossMarketBridgeStrip bridge={emptyStateBridge} />
+              <CrossMarketBridgeStrip
+                bridge={emptyStateBridge}
+                signalMap={signalMap}
+              />
             </section>
           ) : null}
         </div>
@@ -2618,49 +2717,62 @@ export default function SupplyChainPage() {
                         : undefined,
                     }}
                   >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedCompany(company.ticker)}
-                      aria-pressed={isSelected}
-                      data-ripple-impact={impact?.label ?? "none"}
-                      className="min-w-0 w-full flex-1 cursor-pointer space-y-1.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                    <TickerHoverPeek
+                      ticker={company.ticker}
+                      displayName={company.name}
+                      market={marketForTicker(company.ticker)}
+                      signal={companySignal?.signal ?? null}
+                      conviction={companySignal?.avgConviction ?? null}
+                      evidenceScore={companySignal?.avgEvidencePct ?? null}
+                      thesis={companySignal?.latestThesis ?? null}
+                      deskSummary={companySignal?.deskSummary ?? null}
+                      className="block min-w-0 w-full flex-1"
+                      footerHint="Click to inspect value-chain node →"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate font-mono text-sm font-bold text-[var(--al-on-surface)]">
-                            {company.ticker}
-                          </span>
-                          {isReviewed ? (
-                            <span
-                              data-testid={`supply-chain-card-reviewed-${key}`}
-                              aria-label="Reviewed today"
-                              title="Reviewed today"
-                              className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
-                            >
-                              ✓
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCompany(company.ticker)}
+                        aria-pressed={isSelected}
+                        data-ripple-impact={impact?.label ?? "none"}
+                        className="min-w-0 w-full flex-1 cursor-pointer space-y-1.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate font-mono text-sm font-bold text-[var(--al-on-surface)]">
+                              {company.ticker}
                             </span>
+                            {isReviewed ? (
+                              <span
+                                data-testid={`supply-chain-card-reviewed-${key}`}
+                                aria-label="Reviewed today"
+                                title="Reviewed today"
+                                className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-[var(--al-outline)] bg-[var(--al-gray-bg)] text-[10px] font-bold leading-none text-[var(--al-on-surface-muted)]"
+                              >
+                                ✓
+                              </span>
+                            ) : null}
+                          </span>
+                          {companySignal ? (
+                            <LiveSignalDot ticker={company.ticker} summary={companySignal} size="xs" />
                           ) : null}
-                        </span>
-                        {companySignal ? (
-                          <LiveSignalDot ticker={company.ticker} summary={companySignal} size="xs" />
+                        </div>
+                        <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                          {company.name}
+                        </div>
+                        {impact ? (
+                          <div className="pt-0.5">
+                            <RippleBadge impact={impact} compact />
+                          </div>
+                        ) : company.layer ? (
+                          <div
+                            className="truncate text-[10px] font-medium"
+                            style={{ color: "var(--al-on-surface-muted)" }}
+                          >
+                            {company.layer}
+                          </div>
                         ) : null}
-                      </div>
-                      <div className="truncate text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                        {company.name}
-                      </div>
-                      {impact ? (
-                        <div className="pt-0.5">
-                          <RippleBadge impact={impact} compact />
-                        </div>
-                      ) : company.layer ? (
-                        <div
-                          className="truncate text-[10px] font-medium"
-                          style={{ color: "var(--al-on-surface-muted)" }}
-                        >
-                          {company.layer}
-                        </div>
-                      ) : null}
-                    </button>
+                      </button>
+                    </TickerHoverPeek>
 
                     {companySignal ? (
                       <div

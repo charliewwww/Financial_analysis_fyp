@@ -40,10 +40,11 @@ import {
 
 import * as api from "@/lib/api";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
-import { useMarket } from "@/lib/market-context";
+import { marketForTicker, useMarket } from "@/lib/market-context";
 import { BatchProgress, batchStatusFor, useActiveBatch } from "@/components/BatchProgress";
 import { hasHorizonCall, HorizonBadges } from "@/components/HorizonCalls";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
+import { TickerHoverPeek } from "@/components/TickerHoverPeek";
 import {
   PortfolioRiskAllocator,
   type AllocatorWatchlistRow,
@@ -3749,6 +3750,15 @@ function listCatalystPillStyle(tone: ListCatalystPillTone): CSSProperties {
   };
 }
 
+function formatDeskSummary(desk?: TickerDeskSummary): string | null {
+  if (!desk || desk.votes.length === 0) return null;
+  const parts: string[] = [];
+  if (desk.bullish > 0) parts.push(`${desk.bullish} Bull`);
+  if (desk.neutral > 0) parts.push(`${desk.neutral} Hold`);
+  if (desk.bearish > 0) parts.push(`${desk.bearish} Bear`);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 function QuoteLine({
   row,
   maxAbs1d,
@@ -3805,10 +3815,25 @@ function QuoteLine({
           "relative z-10 ring-2 ring-[var(--al-gold)]/70 ring-inset bg-[var(--al-gold-container)]/15",
       )}
     >
-      <Link
-        href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
-        className="group block min-w-0 flex-1 py-2.5 pl-3 pr-1 sm:pl-3.5 md:pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50"
+      <TickerHoverPeek
+        ticker={row.ticker}
+        displayName={TICKER_COMPANY_NAMES[tickerKey] ?? null}
+        market={marketForTicker(row.ticker)}
+        signal={desk?.consensus ?? null}
+        conviction={desk?.avgConviction ?? null}
+        evidenceScore={desk?.avgEvidencePct ?? null}
+        spotPrice={row.price}
+        changePct={row.change_1d_pct}
+        thesis={
+          desk?.latestCard?.one_line || desk?.latestCard?.key_catalyst || null
+        }
+        deskSummary={formatDeskSummary(desk)}
+        className="block min-w-0 flex-1"
       >
+        <Link
+          href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
+          className="group block min-w-0 flex-1 py-2.5 pl-3 pr-1 sm:pl-3.5 md:pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--al-gold)]/50"
+        >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 md:flex-nowrap md:gap-3">
           <span className="order-1 flex min-w-0 flex-1 items-center gap-1.5 md:order-1 md:w-28 md:flex-none md:shrink-0 md:gap-2 lg:w-36">
             <CompanyLogo ticker={row.ticker} />
@@ -3930,7 +3955,8 @@ function QuoteLine({
             </span>
           </span>
         </div>
-      </Link>
+        </Link>
+      </TickerHoverPeek>
       <RowActions
         ticker={row.ticker}
         covered={Boolean(desk)}

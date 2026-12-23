@@ -67,7 +67,7 @@ export function UserMenu() {
   const admin = isAdminRole(data?.role);
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-1.5">
       <ThemeToggle />
       <div className="relative" ref={ref}>
         <button
@@ -77,9 +77,12 @@ export function UserMenu() {
           aria-haspopup="menu"
           aria-expanded={open}
           aria-controls="user-account-menu"
+          aria-label={
+            email ? `Account menu (${email})` : "Account menu (guest)"
+          }
           title={email ?? "guest"}
           onClick={() => setOpen((v) => !v)}
-          className="flex items-center gap-2 rounded-full border border-border bg-background/60 hover:bg-muted/40 transition-colors px-1.5 py-1 xl:px-2"
+          className="flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-background/60 p-1 transition-colors hover:bg-muted/40 2xl:px-2 2xl:py-1"
         >
           <span
             className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
@@ -91,7 +94,8 @@ export function UserMenu() {
             {initial}
           </span>
           <span
-            className="hidden xl:inline max-w-[140px] truncate text-xs"
+            data-testid="user-menu-email"
+            className="hidden 2xl:inline max-w-[140px] truncate text-xs"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
             {email ?? "guest"}

@@ -256,7 +256,7 @@ export function MarketSessionPulseBar({
         title={pulse.detail}
         aria-label={`${pulse.label} (${pulse.hktClock})`}
         className={cn(
-          "inline-flex min-w-0 max-w-[144px] 2xl:max-w-[215px] shrink items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-medium leading-none whitespace-nowrap tabular-nums select-none transition-colors",
+          "inline-flex min-w-0 max-w-[136px] 2xl:max-w-[215px] shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap tabular-nums select-none transition-colors",
           pulse.isLive
             ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-500/12 dark:text-emerald-300"
             : "border-border/80 bg-muted/45 text-muted-foreground",

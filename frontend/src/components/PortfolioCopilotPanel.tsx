@@ -23,6 +23,7 @@ import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { Pill, type PillVariant } from "@/components/primitives";
 import * as api from "@/lib/api";
 import type { MarketCatalystItem } from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
 import {
   armTickerPlanAlerts,
   useLevelAlerts,
@@ -398,6 +399,7 @@ export function PortfolioCopilotPanel() {
 
   function handleToggleCurrency() {
     setDisplayCurrency((prev) => (prev === "HKD" ? "USD" : "HKD"));
+    playDeskSound("tick");
   }
 
   function handleSubmitHolding(e: React.FormEvent) {
@@ -425,6 +427,7 @@ export function PortfolioCopilotPanel() {
       avgCost,
       currency: inferPortfolioCurrency(sym),
     });
+    playDeskSound("complete");
     setTickerInput("");
     setSharesInput("");
     setAvgCostInput("");
@@ -468,6 +471,7 @@ export function PortfolioCopilotPanel() {
       targetPrice: row.targetPrice ?? existingTarget?.price ?? 0,
       armedSpot: row.spotPrice,
     });
+    playDeskSound("arm");
   }
 
   function handleArmRecommendationPullback(rec: IdleCashRecommendation) {
@@ -485,6 +489,7 @@ export function PortfolioCopilotPanel() {
       targetPrice: rec.targetPrice ?? 0,
       armedSpot: rec.spotPrice,
     });
+    playDeskSound("arm");
   }
 
   async function handleCopyPlan() {
@@ -814,7 +819,10 @@ export function PortfolioCopilotPanel() {
               <button
                 type="button"
                 data-testid="portfolio-load-sample-btn"
-                onClick={() => loadSampleHkUsPortfolio()}
+                onClick={() => {
+                  loadSampleHkUsPortfolio();
+                  playDeskSound("complete");
+                }}
                 className="al-gold-gradient inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
               >
                 <Sparkles className="size-4 shrink-0" aria-hidden="true" />
@@ -903,7 +911,10 @@ export function PortfolioCopilotPanel() {
                   data-testid="portfolio-kpi-idle-cash"
                   className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
                 >
-                  {fmtWholeMoney(totalIdleCashDisplay, displayPrefix)}
+                  <AnimatedNumber
+                    value={totalIdleCashDisplay}
+                    format={(val) => fmtWholeMoney(val, displayPrefix)}
+                  />
                 </div>
                 <div className="mt-2 grid grid-cols-2 gap-1.5 print:hidden">
                   <label className="flex min-w-0 items-center gap-1 rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2 py-1">

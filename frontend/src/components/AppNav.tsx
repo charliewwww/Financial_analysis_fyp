@@ -277,7 +277,7 @@ export function isToolsRouteActive(pathname: string): boolean {
 function linkClass(active: boolean, mobile = false): string {
   const base = mobile
     ? "inline-flex items-center gap-1.5 text-xs whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition-all duration-150 cursor-pointer"
-    : "inline-flex items-center gap-1.5 text-sm whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]";
+    : "inline-flex items-center gap-1 text-[13px] whitespace-nowrap rounded-full px-2.5 py-1.5 font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]";
   return active
     ? `${base} bg-muted/90 text-foreground font-semibold shadow-2xs ring-1 ring-border`
     : `${base} text-muted-foreground hover:bg-muted/55 hover:text-foreground`;
@@ -947,8 +947,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
           onClick={handleToggleAlerts}
           className={
             alertsOpen
-              ? "inline-flex items-center gap-1.5 rounded-full bg-muted/90 px-2.5 py-1.5 text-foreground shadow-2xs ring-1 ring-border transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
-              : "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-muted-foreground transition-all duration-150 cursor-pointer hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
+              ? "inline-flex items-center gap-1 rounded-full bg-muted/90 px-2 py-1.5 text-foreground shadow-2xs ring-1 ring-border transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
+              : "inline-flex items-center gap-1 rounded-full px-2 py-1.5 text-muted-foreground transition-all duration-150 cursor-pointer hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
           }
         >
           {hasActiveAttention ? (
@@ -1214,8 +1214,8 @@ export function AppNav({ mobile = false }: { mobile?: boolean }) {
         onClick={handleToggleDeskSound}
         className={
           soundOn
-            ? "inline-flex items-center justify-center rounded-full bg-muted/90 px-2 py-1.5 text-foreground shadow-2xs ring-1 ring-border transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
-            : "inline-flex items-center justify-center rounded-full px-2 py-1.5 text-muted-foreground transition-all duration-150 cursor-pointer hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
+            ? "inline-flex items-center justify-center rounded-full bg-muted/90 px-1.5 py-1.5 text-foreground shadow-2xs ring-1 ring-border transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
+            : "inline-flex items-center justify-center rounded-full px-1.5 py-1.5 text-muted-foreground transition-all duration-150 cursor-pointer hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 active:scale-[0.98]"
         }
       >
         {soundOn ? (

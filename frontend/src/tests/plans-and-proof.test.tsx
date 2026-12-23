@@ -1565,3 +1565,229 @@ describe("Cycle 64C Cycles 59–63 Verified Institutional Capabilities Proof Syn
     }
   });
 });
+
+describe("Cycle 72C Practical Problem-Solver Suite, Magnetic Specular Craft & Default-Only Export", () => {
+  it("showcases the Cycles 68–71 Practical Problem-Solver & Retention Suite across the dedicated strip, comparison matrix, tiers, and Copy Executive Brief Markdown", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      renderWithProviders(<PlansPage />);
+
+      const suite = screen.getByTestId("plans-problem-solver-suite");
+      expect(suite).toBeInTheDocument();
+      expect(suite.querySelector(".al-glass")).toBeNull();
+
+      // Pillar 1: Personal Portfolio Co-Pilot (/portfolio)
+      const portfolioCard = within(suite).getByTestId(
+        "problem-solver-card-portfolio-copilot",
+      );
+      expect(portfolioCard).toHaveTextContent("Personal Portfolio Co-Pilot");
+      expect(portfolioCard).toHaveTextContent("HOLD / TRIM / ADD / STOP AT RISK");
+      expect(portfolioCard).toHaveTextContent("-3%/-5%");
+      expect(portfolioCard).toHaveTextContent(/idle cash deployment recommender/i);
+      expect(
+        within(portfolioCard).getByRole("link", {
+          name: /Open Portfolio Co-Pilot/i,
+        }),
+      ).toHaveAttribute("href", "/portfolio");
+
+      // Pillar 2: 1-Click "Should I Buy Now?" Anti-FOMO Gate
+      const buyGateCard = within(suite).getByTestId(
+        "problem-solver-card-anti-fomo-buy-gate",
+      );
+      expect(buyGateCard).toHaveTextContent('1-Click "Should I Buy Now?" Anti-FOMO Gate');
+      expect(buyGateCard).toHaveTextContent("20d SMA chase");
+      expect(buyGateCard).toHaveTextContent("Spot R:R");
+      expect(buyGateCard).toHaveTextContent("Earnings ≤14d");
+      expect(buyGateCard).toHaveTextContent("HKEX board-lot feasibility");
+      expect(buyGateCard).toHaveTextContent("Desk alignment");
+      expect(buyGateCard).toHaveTextContent(/exact pullback limit pricing/i);
+      expect(
+        within(buyGateCard).getByRole("link", {
+          name: /Run Buy Check on Desk/i,
+        }),
+      ).toHaveAttribute("href", "/tickers");
+
+      // Pillar 3: Guided 3-Step Daily Action Queue, Discipline Streak & Thesis Drift
+      const queueCard = within(suite).getByTestId(
+        "problem-solver-card-daily-queue-streak-drift",
+      );
+      expect(queueCard).toHaveTextContent("08:15 / 12:15 / 21:00");
+      expect(queueCard).toHaveTextContent("Pre-Sleep Futu/IBKR Checklist");
+      expect(queueCard).toHaveTextContent(
+        "Sleep-Well Discipline Streak & 30-Day Heatmap",
+      );
+      expect(queueCard).toHaveTextContent(
+        '"Changed Since Last Visit" Thesis Drift Delta Engine',
+      );
+      expect(
+        within(queueCard).getByRole("link", {
+          name: /Inspect 30-Day Heatmap/i,
+        }),
+      ).toHaveAttribute("href", "/profile#discipline-heatmap");
+
+      // Pillar 4: Personal Edge & Mistake Autopsy Coach + 60fps What-If + 1200x630 PNG Cards
+      const autopsyCard = within(suite).getByTestId(
+        "problem-solver-card-autopsy-whatif-png",
+      );
+      expect(autopsyCard).toHaveTextContent("Personal Edge & Mistake Autopsy Coach");
+      expect(autopsyCard).toHaveTextContent("Discipline Grade (A–D)");
+      expect(autopsyCard).toHaveTextContent("HKEX vs US edge split");
+      expect(autopsyCard).toHaveTextContent("oversized-risk leak detection");
+      expect(autopsyCard).toHaveTextContent(
+        "Interactive 60fps What-If Price Simulator",
+      );
+      expect(autopsyCard).toHaveTextContent(
+        "Shareable 1200×630 Institutional PNG Cards",
+      );
+      expect(
+        within(autopsyCard).getByRole("link", {
+          name: /Open Mistake Autopsy Coach/i,
+        }),
+      ).toHaveAttribute("href", "/profile#trade-journal");
+
+      // Comparison Matrix includes all 4 Problem-Solver & Retention rows
+      const comparisonSection = screen.getByRole("region", {
+        name: /why marketpulse wins comparison matrix/i,
+      });
+      const table = within(comparisonSection).getByRole("table");
+      expect(table).toHaveTextContent("Personal Portfolio Co-Pilot & Idle Cash Audit (/portfolio)");
+      expect(table).toHaveTextContent('1-Click "Should I Buy Now?" Anti-FOMO Gate');
+      expect(table).toHaveTextContent("Guided 3-Step Daily Queue, Streak & Thesis Drift");
+      expect(table).toHaveTextContent("Mistake Autopsy Coach, 60fps What-If & Shareable PNGs");
+
+      // Copy Executive Brief Markdown stays cleanly synced
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("plans-copy-pitch-btn"));
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const briefMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(briefMd).toContain("## Practical Problem-Solver & Retention Suite");
+      expect(briefMd).toContain("Personal Portfolio Co-Pilot (`/portfolio`)");
+      expect(briefMd).toContain("HOLD / TRIM / ADD / STOP AT RISK");
+      expect(briefMd).toContain('1-Click `"Should I Buy Now?"` Anti-FOMO Gate');
+      expect(briefMd).toContain("HKEX board-lot feasibility");
+      expect(briefMd).toContain("Guided 3-Step Daily Action Queue & Pre-Sleep Futu/IBKR Checklist");
+      expect(briefMd).toContain("/profile#discipline-heatmap");
+      expect(briefMd).toContain("Thesis Drift Delta Engine");
+      expect(briefMd).toContain("Personal Edge & Mistake Autopsy Coach");
+      expect(briefMd).toContain("Interactive 60fps What-If Price Simulator");
+      expect(briefMd).toContain("`1200×630` Institutional PNG Cards");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("applies .al-magnetic-card specular craft with zero al-glass on all 4 Proof Strip tiles and 3 Tier cards and respects prefers-reduced-motion", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const originalMatchMedia = window.matchMedia;
+    const originalRaf = window.requestAnimationFrame;
+    let reducedMotion = false;
+
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches:
+          query === "(prefers-reduced-motion: reduce)" ? reducedMotion : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    }) as typeof window.requestAnimationFrame;
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      renderWithProviders(<PlansPage />);
+
+      const proofStrip = screen.getByTestId("plans-proof-strip");
+      const proofTiles = Array.from(proofStrip.children) as HTMLElement[];
+      expect(proofTiles).toHaveLength(4);
+      for (const tile of proofTiles) {
+        expect(tile).toHaveClass("al-magnetic-card");
+        expect(tile.className).not.toContain("al-glass");
+      }
+
+      const tierCards = [
+        screen.getByTestId("tier-card-starter"),
+        screen.getByTestId("tier-card-pro"),
+        screen.getByTestId("tier-card-desk"),
+      ];
+      for (const card of tierCards) {
+        expect(card).toHaveClass("al-magnetic-card");
+        expect(card.className).not.toContain("al-glass");
+        expect(card.querySelector(".al-glass")).toBeNull();
+      }
+
+      // Motion enabled -> pointer movement sets --mx / --my on proof tile & tier card
+      const firstTile = proofTiles[0]!;
+      vi.spyOn(firstTile, "getBoundingClientRect").mockReturnValue({
+        left: 100,
+        top: 50,
+        width: 240,
+        height: 120,
+        right: 340,
+        bottom: 170,
+        x: 100,
+        y: 50,
+        toJSON: () => ({}),
+      });
+      fireEvent.mouseMove(firstTile, { clientX: 145, clientY: 90 });
+      expect(firstTile.style.getPropertyValue("--mx")).toBe("45px");
+      expect(firstTile.style.getPropertyValue("--my")).toBe("40px");
+
+      // Reduced motion -> pointer tracking is suppressed on tier card
+      reducedMotion = true;
+      const proCard = tierCards[1]!;
+      vi.spyOn(proCard, "getBoundingClientRect").mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 300,
+        height: 400,
+        right: 300,
+        bottom: 400,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      fireEvent.mouseMove(proCard, { clientX: 80, clientY: 120 });
+      expect(proCard.style.getPropertyValue("--mx")).toBe("");
+      expect(proCard.style.getPropertyValue("--my")).toBe("");
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+      window.requestAnimationFrame = originalRaf;
+    }
+  });
+
+  it("exports strictly default ONLY from app/plans/page.tsx for Next.js 16 route compliance", async () => {
+    const PlansModule = await import("@/app/plans/page");
+    expect(Object.keys(PlansModule)).toEqual(["default"]);
+    expect(typeof PlansModule.default).toBe("function");
+  });
+});

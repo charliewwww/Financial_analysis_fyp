@@ -1,15 +1,18 @@
 import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppNav } from "@/components/AppNav";
+import { BuyRealityCheckModal } from "@/components/BuyRealityCheckModal";
 import {
   DailyActionQueuePanel,
   clearDailyActionQueueState,
@@ -20,6 +23,19 @@ import {
   computeLiveMarketSessionPulse,
 } from "@/components/MarketSessionPulseBar";
 import { MobileNav } from "@/components/MobileNav";
+import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
+import {
+  PortfolioRiskAllocator,
+  clearPortfolioAllocatorCache,
+  type AllocatorWatchlistRow,
+} from "@/components/PortfolioRiskAllocator";
+import {
+  TradeDisciplinePlanner,
+  clearPlannerCatalystCache,
+  clearPlannerRegimeCache,
+  clearTradePlannerFxCache,
+} from "@/components/TradeDisciplinePlanner";
+import { UserMenu } from "@/components/UserMenu";
 import {
   DESK_SOUND_CHANGE_EVENT,
   DESK_SOUND_STORAGE_KEY,
@@ -30,15 +46,43 @@ import {
   useDeskSoundEnabled,
 } from "@/lib/desk-audio";
 import { clearDisciplineHistory } from "@/lib/discipline-streak-store";
-import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
-import { clearPortfolioState } from "@/lib/portfolio-store";
+import {
+  armTickerPlanAlerts,
+  clearAllLevelAlerts,
+} from "@/lib/level-alerts-store";
+import {
+  clearPortfolioState,
+  loadSampleHkUsPortfolio,
+} from "@/lib/portfolio-store";
 import { clearTradeJournal } from "@/lib/trade-journal-store";
+import type { SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/",
 }));
 
 vi.mock("@/lib/api", () => ({
+  fetchMe: vi.fn().mockResolvedValue({
+    id: 1,
+    email: "dev@local",
+    username: "Dev",
+    saved_sectors: [],
+    preferences: {},
+    role: "admin",
+    status: "active",
+    picture: null,
+    last_login_at: null,
+    created_at: "2026-06-01T00:00:00Z",
+    updated_at: null,
+  }),
+  logout: vi.fn().mockResolvedValue(undefined),
+  fetchSignals: vi.fn().mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 100,
+  }),
+  fetchSignalCard: vi.fn().mockResolvedValue(null),
   fetchMarketQuotes: vi.fn().mockResolvedValue({
     market: { id: "us", name: "US Equities", currency: "USD" },
     scanned_at: 1_700_000_000,
@@ -52,6 +96,18 @@ vi.mock("@/lib/api", () => ({
     as_of: "2026-06-15T00:00:00Z",
     source: "fallback",
     cached: true,
+  }),
+  fetchMarketCatalysts: vi.fn().mockResolvedValue({
+    as_of: "2026-06-15T00:00:00Z",
+    items: [],
+  }),
+  fetchMarketRegime: vi.fn().mockResolvedValue({
+    as_of: "2026-06-15T00:00:00Z",
+    regime: "risk_on",
+    regime_label: "Risk-On",
+    regime_note: "Constructive breadth.",
+    vix_level: 16.5,
+    indices: [],
   }),
 }));
 
@@ -187,6 +243,10 @@ beforeEach(() => {
   clearPortfolioState();
   clearTradeJournal();
   clearAllLevelAlerts();
+  clearPortfolioAllocatorCache();
+  clearPlannerCatalystCache();
+  clearPlannerRegimeCache();
+  clearTradePlannerFxCache();
 });
 
 afterEach(() => {
@@ -198,6 +258,10 @@ afterEach(() => {
   clearPortfolioState();
   clearTradeJournal();
   clearAllLevelAlerts();
+  clearPortfolioAllocatorCache();
+  clearPlannerCatalystCache();
+  clearPlannerRegimeCache();
+  clearTradePlannerFxCache();
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -587,6 +651,342 @@ describe("AppNav, MobileNav & DailyActionQueuePanel integration", () => {
       const completeBadge = screen.getByTestId("action-queue-complete-badge");
       expect(completeBadge).toHaveClass("al-celebrate-shimmer");
       expect(completeBadge).toHaveTextContent("✓ Session Complete · Sleep Well");
+    } finally {
+      audio.restore();
+    }
+  });
+});
+
+function makeAllocatorTestRow(
+  ticker: string,
+  price: number,
+  support: number,
+): AllocatorWatchlistRow {
+  const card: SignalCard = {
+    id: ticker === "NVDA" ? 701 : 702,
+    ticker,
+    run_id: `run-${ticker}`,
+    agent_id: 1,
+    signal: "BULLISH",
+    signal_type: "equity",
+    confidence: 0.85,
+    conviction: 4,
+    conviction_stated: true,
+    one_line: `${ticker} trend intact`,
+    key_catalyst: "Momentum",
+    key_risk: "Support break",
+    validation_score: "verified",
+    supply_chain_impact: null,
+    sources: null,
+    numerical_claims: null,
+    sector_context: null,
+    created_at: "2026-06-15T08:00:00Z",
+    status: "active",
+    price_snapshot: [{ ticker, price, currency: "USD" }],
+    technical_snapshot: [{ ticker, support, sma50: support - 4 }],
+  };
+  return {
+    ticker,
+    name: ticker,
+    signal: "BULLISH",
+    conviction: 4,
+    confidencePct: 85,
+    leadCardId: card.id,
+    cards: [card],
+  };
+}
+
+describe("Cycle 72 Track 72B — 1440px AppNav Width-Budget Guard & Core Surface Tactile Audio", () => {
+  it("enforces compact responsive classes on UserMenu (2xl:inline email), AppNav pills, and MarketSessionPulseBar so 1440×900 never overflows", async () => {
+    loadSampleHkUsPortfolio();
+    armTickerPlanAlerts({
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      entryPrice: 195,
+      stopPrice: 190,
+      targetPrice: 220,
+      armedSpot: 200,
+    });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <div>
+          <AppNav />
+          <UserMenu />
+        </div>
+      </QueryClientProvider>,
+    );
+
+    // UserMenu: compact circular avatar at 1280–1535px (including 1440×900) with email hidden until 2xl:inline
+    const userTrigger = screen.getByTestId("user-menu-trigger");
+    await waitFor(() => {
+      expect(userTrigger).toHaveAttribute("title", "dev@local");
+    });
+    expect(userTrigger).toHaveAttribute("aria-label", "Account menu (dev@local)");
+    expect(userTrigger.className).toContain("p-1");
+    expect(userTrigger.className).toContain("2xl:px-2");
+
+    const userEmail = screen.getByTestId("user-menu-email");
+    expect(userEmail).toHaveTextContent("dev@local");
+    expect(userEmail.className.split(/\s+/)).toContain("hidden");
+    expect(userEmail.className.split(/\s+/)).toContain("2xl:inline");
+    expect(userEmail.className.split(/\s+/)).not.toContain("xl:inline");
+
+    // AppNav desktop links & Tools trigger use tight gap-1 / px-2.5 / text-[13px]
+    const portfolioLink = screen.getByTestId("nav-portfolio-link");
+    expect(portfolioLink.className).toContain("px-2.5");
+    expect(portfolioLink.className).toContain("gap-1");
+    expect(portfolioLink.className).toContain("text-[13px]");
+
+    const toolsBtn = screen.getByRole("button", { name: /tools/i });
+    expect(toolsBtn.className).toContain("px-2.5");
+    expect(toolsBtn.className).toContain("gap-1");
+    expect(toolsBtn.className).toContain("text-[13px]");
+
+    // Bell & Sound buttons stay compact
+    const bellBtn = screen.getByTestId("nav-alerts-bell");
+    expect(bellBtn.className).toContain("px-2");
+    expect(bellBtn.className).toContain("gap-1");
+
+    const soundBtn = screen.getByTestId("nav-sound-toggle");
+    expect(soundBtn.className).toContain("px-1.5");
+
+    // Compact MarketSessionPulseBar remains visible on xl+ and ultra-trim
+    const pulsePill = screen.getByTestId("live-session-pulse");
+    expect(pulsePill.className).toContain("hidden");
+    expect(pulsePill.className).toContain("xl:inline-flex");
+    expect(pulsePill.className).toContain("px-2");
+    expect(pulsePill.className).toContain("py-0.5");
+    expect(pulsePill.className).toContain("text-[10px]");
+    expect(pulsePill.className).toContain("gap-1");
+    expect(pulsePill.className).toContain("shrink-0");
+  });
+
+  it("stays 100% silent on Arm Stop and Log Plan when desk audio is muted by default", async () => {
+    const audio = installMockAudioContext();
+    try {
+      expect(isDeskSoundEnabled()).toBe(false);
+      loadSampleHkUsPortfolio();
+
+      render(
+        <div>
+          <PortfolioCopilotPanel />
+          <TradeDisciplinePlanner
+            ticker="NVDA"
+            currencyPrefix="$"
+            spot={200}
+            sma20={195}
+            sma50={192}
+            support={190}
+            resistance={220}
+            rsi14={54.2}
+            consensusSignal="BULLISH"
+            evidenceScorePct={88}
+          />
+          <BuyRealityCheckModal
+            open
+            onClose={vi.fn()}
+            ticker="NVDA"
+            spot={140}
+            sma20={138}
+            sma50={130}
+            stop={130}
+            target={165}
+            consensusSignal="BULLISH"
+            evidencePct={86}
+            daysToEarnings={35}
+          />
+          <PortfolioRiskAllocator
+            rows={[makeAllocatorTestRow("NVDA", 200, 190)]}
+            market="us"
+          />
+        </div>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      fireEvent.click(screen.getByTestId("portfolio-arm-stop-NVDA"));
+      fireEvent.click(screen.getByTestId("trade-planner-arm-alerts-btn"));
+      fireEvent.click(screen.getByTestId("planner-log-journal-btn"));
+      fireEvent.click(screen.getByTestId("buy-check-arm-trap-btn"));
+      fireEvent.click(screen.getByTestId("buy-check-log-plan-btn"));
+      fireEvent.click(screen.getByTestId("allocator-log-journal-btn"));
+
+      expect(audio.ctorCalls).toBe(0);
+      expect(audio.oscillators).toHaveLength(0);
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("fires distinct arm (660/990Hz), complete (C-E-G triad), and tick (880Hz) cues across PortfolioCopilotPanel, TradeDisciplinePlanner, BuyRealityCheckModal, and PortfolioRiskAllocator when enabled", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+      as_of: "2026-06-15T00:00:00Z",
+      items: [
+        {
+          ticker: "NVDA",
+          earnings_date: "2026-06-20",
+          days_to_earnings: 5,
+          is_earnings_estimate: false,
+          eps_estimate_avg: 1.05,
+          eps_estimate_low: 0.98,
+          eps_estimate_high: 1.12,
+          revenue_estimate_avg: null,
+          ex_dividend_date: null,
+          dividend_date: null,
+          days_to_dividend: null,
+          event_risk_level: "imminent",
+        },
+      ],
+    });
+
+    const audio = installMockAudioContext();
+    try {
+      setDeskSoundEnabled(true);
+
+      // 1. PortfolioCopilotPanel: Load Sample (complete) -> Currency toggle (tick) -> Arm Stop (arm)
+      const view1 = render(<PortfolioCopilotPanel />);
+
+      fireEvent.click(screen.getByTestId("portfolio-load-sample-btn"));
+      expect(audio.oscillators).toHaveLength(3);
+      expect(audio.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(
+        523.25,
+        1.25,
+      );
+
+      fireEvent.click(screen.getByTestId("portfolio-currency-toggle"));
+      expect(audio.oscillators).toHaveLength(4);
+      expect(audio.oscillators[3].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.25,
+      );
+
+      fireEvent.click(screen.getByTestId("portfolio-arm-stop-NVDA"));
+      expect(audio.oscillators).toHaveLength(6);
+      expect(audio.oscillators[4].frequency.setValueAtTime).toHaveBeenCalledWith(
+        660,
+        1.25,
+      );
+      expect(audio.oscillators[5].frequency.setValueAtTime).toHaveBeenCalledWith(
+        990,
+        expect.closeTo(1.28, 5),
+      );
+      view1.unmount();
+
+      // 2. TradeDisciplinePlanner: Risk % (tick) -> Anchor (tick) -> Arm Level Alerts (arm) -> Arm All 1R-3R (arm) -> Log Plan (complete)
+      const view2 = render(
+        <TradeDisciplinePlanner
+          ticker="NVDA"
+          currencyPrefix="$"
+          spot={200}
+          sma20={195}
+          sma50={192}
+          support={190}
+          resistance={220}
+          rsi14={54.2}
+          consensusSignal="BULLISH"
+          evidenceScorePct={88}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      clearAllLevelAlerts();
+      const countBeforePlanner = audio.oscillators.length;
+
+      const riskGroup = screen.getByRole("group", { name: /max risk per trade/i });
+      fireEvent.click(within(riskGroup).getByRole("button", { name: /2\.0%/i }));
+      expect(audio.oscillators).toHaveLength(countBeforePlanner + 1);
+      expect(
+        audio.oscillators[countBeforePlanner].frequency.setValueAtTime,
+      ).toHaveBeenCalledWith(880, 1.25);
+
+      const anchorGroup = screen.getByRole("group", { name: /entry anchor/i });
+      fireEvent.click(within(anchorGroup).getByRole("button", { name: "20d SMA" }));
+      expect(audio.oscillators).toHaveLength(countBeforePlanner + 2);
+
+      fireEvent.click(screen.getByTestId("trade-planner-arm-alerts-btn"));
+      expect(audio.oscillators).toHaveLength(countBeforePlanner + 4);
+      expect(
+        audio.oscillators[countBeforePlanner + 2].frequency.setValueAtTime,
+      ).toHaveBeenCalledWith(660, 1.25);
+
+      fireEvent.click(screen.getByTestId("planner-r-ladder-arm-all-btn"));
+      expect(audio.oscillators).toHaveLength(countBeforePlanner + 6);
+      expect(
+        audio.oscillators[countBeforePlanner + 4].frequency.setValueAtTime,
+      ).toHaveBeenCalledWith(660, 1.25);
+
+      fireEvent.click(screen.getByTestId("planner-log-journal-btn"));
+      expect(audio.oscillators).toHaveLength(countBeforePlanner + 9);
+      expect(
+        audio.oscillators[countBeforePlanner + 6].frequency.setValueAtTime,
+      ).toHaveBeenCalledWith(523.25, 1.25);
+      view2.unmount();
+
+      // 3. BuyRealityCheckModal: Set Pullback Alert (arm) -> Log Plan (complete)
+      clearAllLevelAlerts();
+      const countBeforeModal = audio.oscillators.length;
+      const view3 = render(
+        <BuyRealityCheckModal
+          open
+          onClose={vi.fn()}
+          ticker="NVDA"
+          spot={140}
+          sma20={138}
+          sma50={130}
+          stop={130}
+          target={165}
+          consensusSignal="BULLISH"
+          evidencePct={86}
+          daysToEarnings={35}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("buy-check-arm-trap-btn"));
+      expect(audio.oscillators).toHaveLength(countBeforeModal + 2);
+      expect(
+        audio.oscillators[countBeforeModal].frequency.setValueAtTime,
+      ).toHaveBeenCalledWith(660, 1.25);
+
+      fireEvent.click(screen.getByTestId("buy-check-log-plan-btn"));
+      expect(audio.oscillators).toHaveLength(countBeforeModal + 5);
+      expect(
+        audio.oscillators[countBeforeModal + 2].frequency.setValueAtTime,
+      ).toHaveBeenCalledWith(523.25, 1.25);
+      view3.unmount();
+
+      // 4. PortfolioRiskAllocator: Skip Earnings <=14d (tick) -> Log Sized Plans (complete)
+      const countBeforeAllocator = audio.oscillators.length;
+      render(
+        <PortfolioRiskAllocator
+          rows={[
+            makeAllocatorTestRow("NVDA", 200, 190),
+            makeAllocatorTestRow("MSFT", 450, 425),
+          ]}
+          market="us"
+        />,
+      );
+
+      const skipBtn = await screen.findByTestId("allocator-skip-earnings-btn");
+      fireEvent.click(skipBtn);
+      expect(audio.oscillators).toHaveLength(countBeforeAllocator + 1);
+      expect(
+        audio.oscillators[countBeforeAllocator].frequency.setValueAtTime,
+      ).toHaveBeenCalledWith(880, 1.25);
+
+      fireEvent.click(screen.getByTestId("allocator-log-journal-btn"));
+      expect(audio.oscillators).toHaveLength(countBeforeAllocator + 4);
+      expect(
+        audio.oscillators[countBeforeAllocator + 1].frequency.setValueAtTime,
+      ).toHaveBeenCalledWith(523.25, 1.25);
     } finally {
       audio.restore();
     }

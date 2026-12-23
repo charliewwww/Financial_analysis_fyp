@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
+import { playDeskSound } from "@/lib/desk-audio";
 import {
   armTickerPlanAlerts,
   removeTickerAlerts,
@@ -1068,6 +1069,7 @@ export function BuyRealityCheckModal({
   function handlePresetClick(amount: number) {
     setBudgetDraft(null);
     setBudgetValue(amount);
+    playDeskSound("tick");
   }
 
   function handleBudgetInputChange(raw: string) {
@@ -1100,6 +1102,7 @@ export function BuyRealityCheckModal({
       targetPrice: result.target ?? 0,
       armedSpot: result.spot,
     });
+    playDeskSound("arm");
   }
 
   function handleLogDisciplinedPlan() {
@@ -1148,10 +1151,12 @@ export function BuyRealityCheckModal({
       status: "planned",
     });
 
+    playDeskSound("complete");
     setLoggedKey(currentLogKey);
   }
 
   async function handleShareCard() {
+    playDeskSound("tick");
     const svg = buildBuyCheckShareCardSvg({
       ticker: result.ticker,
       companyName,

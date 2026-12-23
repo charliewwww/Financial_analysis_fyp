@@ -20,10 +20,12 @@ import {
   ShieldCheck,
 } from "lucide-react";
 
+import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { Pill } from "@/components/primitives";
 import { WhatIfPriceSimulator } from "@/components/WhatIfPriceSimulator";
 import * as api from "@/lib/api";
 import type { MarketCatalystItem, MarketRegimeLabel } from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
 import {
   armTickerPlanAlerts,
   removeLevelAlert,
@@ -259,11 +261,50 @@ function formatLotsLabel(boardLots: number): string {
   return `${boardLots.toLocaleString("en-US")} ${boardLots === 1 ? "lot" : "lots"}`;
 }
 
-function formatPositionSizeSummary(plan: ComputedTradePlan): string {
+function formatAnimatedCash(
+  target: number,
+  value: number,
+  prefix: string,
+): string {
+  const isWholeTarget = Math.abs(target - Math.round(target)) < 0.005;
+  return fmtCash(isWholeTarget ? Math.round(value) : value, prefix);
+}
+
+function renderAnimatedPositionSize(plan: ComputedTradePlan): React.ReactNode {
   if (plan.boardLotSize != null && plan.boardLots != null) {
-    return `${plan.shares.toLocaleString("en-US")} sh (${formatLotsLabel(plan.boardLots)}) · ${plan.allocationPct.toFixed(1)}%`;
+    return (
+      <>
+        <AnimatedNumber
+          value={plan.shares}
+          format={(v) => `${Math.round(v).toLocaleString("en-US")} sh`}
+        />{" "}
+        (
+        <AnimatedNumber
+          value={plan.boardLots}
+          format={(v) => formatLotsLabel(Math.round(v))}
+        />
+        ) ·{" "}
+        <AnimatedNumber
+          value={plan.allocationPct}
+          format={(v) => `${v.toFixed(1)}%`}
+        />
+      </>
+    );
   }
-  return `${plan.shares.toLocaleString("en-US")} shares (${plan.allocationPct.toFixed(1)}%)`;
+  return (
+    <>
+      <AnimatedNumber
+        value={plan.shares}
+        format={(v) => `${Math.round(v).toLocaleString("en-US")} shares`}
+      />{" "}
+      (
+      <AnimatedNumber
+        value={plan.allocationPct}
+        format={(v) => `${v.toFixed(1)}%`}
+      />
+      )
+    </>
+  );
 }
 
 function round2(value: number): number {
@@ -2019,6 +2060,7 @@ export function TradeDisciplinePlanner({
   function handlePresetSelect(amount: number) {
     setCustomDraft(null);
     updateAccountSize(amount);
+    playDeskSound("tick");
   }
 
   function handleCustomAccountChange(raw: string) {
@@ -2042,10 +2084,12 @@ export function TradeDisciplinePlanner({
     const nextPrefs: PersistedSizerPrefs = { ...prefs, riskPct: nextRisk };
     setPrefs(nextPrefs);
     writePersistedPrefs(nextPrefs);
+    playDeskSound("tick");
   }
 
   function handleAnchorSelect(nextAnchor: TradeEntryAnchor) {
     setAnchorSelection({ ticker, anchor: nextAnchor });
+    playDeskSound("tick");
   }
 
   function handleToggleLevelAlerts() {
@@ -2064,6 +2108,7 @@ export function TradeDisciplinePlanner({
       targetPrice: plan.baseTarget,
       armedSpot: spot,
     });
+    playDeskSound("arm");
   }
 
   function handleToggleAllLadderAlerts() {
@@ -2086,6 +2131,7 @@ export function TradeDisciplinePlanner({
         armedSpot: plan.entryPrice,
       });
     }
+    playDeskSound("arm");
   }
 
   async function handleCopyPlan() {
@@ -2197,6 +2243,7 @@ export function TradeDisciplinePlanner({
       status: "planned",
     });
 
+    playDeskSound("complete");
     setLoggedToJournal(true);
     if (journalTimerRef.current) clearTimeout(journalTimerRef.current);
     journalTimerRef.current = setTimeout(() => {
@@ -2339,7 +2386,12 @@ export function TradeDisciplinePlanner({
                   className="font-mono text-[11px] font-semibold tabular-nums"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
-                  {fmtCash(plan.accountSize, plan.currencyPrefix)}
+                  <AnimatedNumber
+                    value={plan.accountSize}
+                    format={(v) =>
+                      formatAnimatedCash(plan.accountSize, v, plan.currencyPrefix)
+                    }
+                  />
                 </span>
               </div>
               <div
@@ -2397,7 +2449,17 @@ export function TradeDisciplinePlanner({
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
                   {prefs.riskPct === 0.25 ? "0.25% · " : ""}
-                  {fmtCash(plan.maxRiskDollars, plan.currencyPrefix)} cap
+                  <AnimatedNumber
+                    value={plan.maxRiskDollars}
+                    format={(v) =>
+                      formatAnimatedCash(
+                        plan.maxRiskDollars,
+                        v,
+                        plan.currencyPrefix,
+                      )
+                    }
+                  />{" "}
+                  cap
                 </span>
               </div>
               <div
@@ -2469,7 +2531,10 @@ export function TradeDisciplinePlanner({
                   className="font-mono text-[11px] font-semibold tabular-nums"
                   style={{ color: "var(--al-on-surface-muted)" }}
                 >
-                  {fmtPrice(plan.entryPrice, plan.currencyPrefix)}
+                  <AnimatedNumber
+                    value={plan.entryPrice}
+                    format={(v) => fmtPrice(v, plan.currencyPrefix)}
+                  />
                 </span>
               </div>
               <div
@@ -2690,12 +2755,27 @@ export function TradeDisciplinePlanner({
                 <div className="flex items-center justify-between gap-2">
                   <Pill variant="gray">Limit Entry</Pill>
                   <span className="font-mono font-bold tabular-nums text-foreground">
-                    {fmtPrice(plan.entryPrice, plan.currencyPrefix)}
+                    <AnimatedNumber
+                      value={plan.entryPrice}
+                      format={(v) => fmtPrice(v, plan.currencyPrefix)}
+                    />
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 font-mono font-semibold tabular-nums text-foreground">
-                  <span>{formatPositionSizeSummary(plan)}</span>
-                  <span>Capital: {fmtCash(plan.positionCost, plan.currencyPrefix)}</span>
+                  <span>{renderAnimatedPositionSize(plan)}</span>
+                  <span>
+                    Capital:{" "}
+                    <AnimatedNumber
+                      value={plan.positionCost}
+                      format={(v) =>
+                        formatAnimatedCash(
+                          plan.positionCost,
+                          v,
+                          plan.currencyPrefix,
+                        )
+                      }
+                    />
+                  </span>
                 </div>
                 <div
                   className="text-[11px] leading-4"
@@ -2730,8 +2810,23 @@ export function TradeDisciplinePlanner({
                     className="font-mono font-bold tabular-nums"
                     style={{ color: "var(--al-red-fg)" }}
                   >
-                    Max Loss: -{fmtCash(plan.actualMaxLoss, plan.currencyPrefix)} (-
-                    {plan.actualRiskPct.toFixed(1)}%)
+                    Max Loss: -
+                    <AnimatedNumber
+                      value={plan.actualMaxLoss}
+                      format={(v) =>
+                        formatAnimatedCash(
+                          plan.actualMaxLoss,
+                          v,
+                          plan.currencyPrefix,
+                        )
+                      }
+                    />{" "}
+                    (-
+                    <AnimatedNumber
+                      value={plan.actualRiskPct}
+                      format={(v) => `${v.toFixed(1)}%`}
+                    />
+                    )
                   </span>
                 </div>
                 <div
@@ -2771,9 +2866,29 @@ export function TradeDisciplinePlanner({
                         : "var(--al-green-fg)",
                     }}
                   >
-                    {plan.isEntryInvalid
-                      ? "—"
-                      : `+${fmtCash(plan.rewardBase, plan.currencyPrefix)} (${plan.rrBase.toFixed(1)}:1 R)`}
+                    {plan.isEntryInvalid ? (
+                      "—"
+                    ) : (
+                      <>
+                        +
+                        <AnimatedNumber
+                          value={plan.rewardBase}
+                          format={(v) =>
+                            formatAnimatedCash(
+                              plan.rewardBase,
+                              v,
+                              plan.currencyPrefix,
+                            )
+                          }
+                        />{" "}
+                        (
+                        <AnimatedNumber
+                          value={plan.rrBase}
+                          format={(v) => `${v.toFixed(1)}:1 R`}
+                        />
+                        )
+                      </>
+                    )}
                   </span>
                 </div>
                 <div
@@ -2811,9 +2926,29 @@ export function TradeDisciplinePlanner({
                         : "var(--al-green-fg)",
                     }}
                   >
-                    {plan.isEntryInvalid
-                      ? "—"
-                      : `+${fmtCash(plan.rewardBull, plan.currencyPrefix)} (${plan.rrBull.toFixed(1)}:1 R)`}
+                    {plan.isEntryInvalid ? (
+                      "—"
+                    ) : (
+                      <>
+                        +
+                        <AnimatedNumber
+                          value={plan.rewardBull}
+                          format={(v) =>
+                            formatAnimatedCash(
+                              plan.rewardBull,
+                              v,
+                              plan.currencyPrefix,
+                            )
+                          }
+                        />{" "}
+                        (
+                        <AnimatedNumber
+                          value={plan.rrBull}
+                          format={(v) => `${v.toFixed(1)}:1 R`}
+                        />
+                        )
+                      </>
+                    )}
                   </span>
                 </div>
                 <div
@@ -2853,13 +2988,26 @@ export function TradeDisciplinePlanner({
                       <Pill variant="gray">Limit Entry</Pill>
                     </td>
                     <td className="px-3 py-3 font-mono font-bold tabular-nums text-foreground">
-                      {fmtPrice(plan.entryPrice, plan.currencyPrefix)}
+                      <AnimatedNumber
+                        value={plan.entryPrice}
+                        format={(v) => fmtPrice(v, plan.currencyPrefix)}
+                      />
                     </td>
                     <td className="px-3 py-3 font-mono font-semibold tabular-nums text-foreground">
-                      {formatPositionSizeSummary(plan)}
+                      {renderAnimatedPositionSize(plan)}
                     </td>
                     <td className="px-3 py-3 font-mono font-semibold tabular-nums text-foreground">
-                      Capital: {fmtCash(plan.positionCost, plan.currencyPrefix)}
+                      Capital:{" "}
+                      <AnimatedNumber
+                        value={plan.positionCost}
+                        format={(v) =>
+                          formatAnimatedCash(
+                            plan.positionCost,
+                            v,
+                            plan.currencyPrefix,
+                          )
+                        }
+                      />
                     </td>
                     <td
                       className="px-4 py-3 leading-5"
@@ -2892,8 +3040,23 @@ export function TradeDisciplinePlanner({
                       className="px-3 py-3 font-mono font-bold tabular-nums"
                       style={{ color: "var(--al-red-fg)" }}
                     >
-                      Max Loss: -{fmtCash(plan.actualMaxLoss, plan.currencyPrefix)} (-
-                      {plan.actualRiskPct.toFixed(1)}%)
+                      Max Loss: -
+                      <AnimatedNumber
+                        value={plan.actualMaxLoss}
+                        format={(v) =>
+                          formatAnimatedCash(
+                            plan.actualMaxLoss,
+                            v,
+                            plan.currencyPrefix,
+                          )
+                        }
+                      />{" "}
+                      (-
+                      <AnimatedNumber
+                        value={plan.actualRiskPct}
+                        format={(v) => `${v.toFixed(1)}%`}
+                      />
+                      )
                     </td>
                     <td
                       className="px-4 py-3 leading-5"
@@ -2928,9 +3091,29 @@ export function TradeDisciplinePlanner({
                           : "var(--al-green-fg)",
                       }}
                     >
-                      {plan.isEntryInvalid
-                        ? "—"
-                        : `+${fmtCash(plan.rewardBase, plan.currencyPrefix)} (${plan.rrBase.toFixed(1)}:1 R)`}
+                      {plan.isEntryInvalid ? (
+                        "—"
+                      ) : (
+                        <>
+                          +
+                          <AnimatedNumber
+                            value={plan.rewardBase}
+                            format={(v) =>
+                              formatAnimatedCash(
+                                plan.rewardBase,
+                                v,
+                                plan.currencyPrefix,
+                              )
+                            }
+                          />{" "}
+                          (
+                          <AnimatedNumber
+                            value={plan.rrBase}
+                            format={(v) => `${v.toFixed(1)}:1 R`}
+                          />
+                          )
+                        </>
+                      )}
                     </td>
                     <td
                       className="px-4 py-3 leading-5"
@@ -2965,9 +3148,29 @@ export function TradeDisciplinePlanner({
                           : "var(--al-green-fg)",
                       }}
                     >
-                      {plan.isEntryInvalid
-                        ? "—"
-                        : `+${fmtCash(plan.rewardBull, plan.currencyPrefix)} (${plan.rrBull.toFixed(1)}:1 R)`}
+                      {plan.isEntryInvalid ? (
+                        "—"
+                      ) : (
+                        <>
+                          +
+                          <AnimatedNumber
+                            value={plan.rewardBull}
+                            format={(v) =>
+                              formatAnimatedCash(
+                                plan.rewardBull,
+                                v,
+                                plan.currencyPrefix,
+                              )
+                            }
+                          />{" "}
+                          (
+                          <AnimatedNumber
+                            value={plan.rrBull}
+                            format={(v) => `${v.toFixed(1)}:1 R`}
+                          />
+                          )
+                        </>
+                      )}
                     </td>
                     <td
                       className="px-4 py-3 leading-5"
@@ -3093,6 +3296,7 @@ export function TradeDisciplinePlanner({
                                 currencyPrefix: plan.currencyPrefix,
                                 armedSpot: plan.entryPrice,
                               });
+                              playDeskSound("arm");
                             }
                           }}
                           className={cn(

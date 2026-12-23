@@ -15,10 +15,16 @@ import {
 import * as api from "@/lib/api";
 import type { QuoteRow, SectorRead } from "@/lib/api";
 import type { Signal, SignalCard } from "@/types/api";
-import { useMarket, MARKET_LABELS, type MarketId } from "@/lib/market-context";
+import {
+  marketForTicker,
+  useMarket,
+  MARKET_LABELS,
+  type MarketId,
+} from "@/lib/market-context";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
+import { TickerHoverPeek } from "@/components/TickerHoverPeek";
 import { MetricChip, Pill } from "@/components/primitives";
 import { ErrorState, EmptyState } from "@/components/StateMessage";
 import { ReportTable } from "@/components/ReportTable";
@@ -352,6 +358,10 @@ interface LiveSignalConsensus {
   bullish: number;
   neutral: number;
   bearish: number;
+  avgConviction: number | null;
+  avgEvidencePct: number | null;
+  latestThesis: string | null;
+  deskSummary: string | null;
 }
 
 const SIGNAL_DOT_COLOR: Record<Signal, string> = {
@@ -403,11 +413,37 @@ function buildSignalConsensusMap(
     let bullish = 0;
     let neutral = 0;
     let bearish = 0;
+    let convictionSum = 0;
+    let convictionCount = 0;
+    let evidenceSum = 0;
+    let evidenceCount = 0;
+    let latestThesis: string | null = null;
     for (const card of deskCards) {
       const sig = normalizeSignal(card.signal);
       if (sig === "BULLISH") bullish += 1;
       else if (sig === "BEARISH") bearish += 1;
       else neutral += 1;
+
+      if (
+        card.conviction_stated !== false &&
+        typeof card.conviction === "number" &&
+        Number.isFinite(card.conviction) &&
+        card.conviction > 0
+      ) {
+        convictionSum += card.conviction;
+        convictionCount += 1;
+      }
+
+      if (typeof card.confidence === "number" && Number.isFinite(card.confidence)) {
+        const scaled = card.confidence <= 1 ? card.confidence * 100 : card.confidence;
+        evidenceSum += Math.max(0, Math.min(100, scaled));
+        evidenceCount += 1;
+      }
+
+      if (!latestThesis) {
+        const candidate = card.one_line?.trim() || card.key_catalyst?.trim() || "";
+        if (candidate) latestThesis = candidate;
+      }
     }
 
     const signal: Signal =
@@ -417,12 +453,27 @@ function buildSignalConsensusMap(
           ? "BEARISH"
           : "NEUTRAL";
 
+    const avgConviction =
+      convictionCount > 0 ? convictionSum / convictionCount : null;
+    const avgEvidencePct =
+      evidenceCount > 0 ? Math.round(evidenceSum / evidenceCount) : null;
+    const summaryParts: string[] = [];
+    if (bullish > 0) summaryParts.push(`${bullish} Bull`);
+    if (neutral > 0) summaryParts.push(`${neutral} Hold`);
+    if (bearish > 0) summaryParts.push(`${bearish} Bear`);
+    const deskSummary =
+      summaryParts.length > 0 ? summaryParts.join(" · ") : null;
+
     map.set(ticker, {
       signal,
       desks: deskCards.length,
       bullish,
       neutral,
       bearish,
+      avgConviction,
+      avgEvidencePct,
+      latestThesis,
+      deskSummary,
     });
   }
 
@@ -1100,11 +1151,13 @@ function SectorRotationLeaderboard({
 function SectorPulseCard({
   sector,
   signalMap,
+  quoteByTicker,
   reviewedTickers,
   onOpenBrief,
 }: {
   sector: SectorRead;
   signalMap: Map<string, LiveSignalConsensus>;
+  quoteByTicker: Map<string, QuoteRow>;
   reviewedTickers: ReadonlySet<string>;
   onOpenBrief: (ticker: string) => void;
 }) {
@@ -1348,12 +1401,26 @@ function SectorPulseCard({
                 );
               }
 
+              const moverQuote = quoteByTicker.get(normTicker);
+
               return (
                 <span
                   key={`${m.slot}-${m.ticker}`}
                   className="inline-flex max-w-full items-center gap-1"
                 >
-                  {linkEl}
+                  <TickerHoverPeek
+                    ticker={m.ticker}
+                    market={marketForTicker(m.ticker)}
+                    signal={coverage.signal}
+                    conviction={coverage.avgConviction}
+                    evidenceScore={coverage.avgEvidencePct}
+                    spotPrice={moverQuote?.price ?? m.price ?? null}
+                    changePct={moverQuote?.change_1d_pct ?? null}
+                    thesis={coverage.latestThesis}
+                    deskSummary={coverage.deskSummary}
+                  >
+                    {linkEl}
+                  </TickerHoverPeek>
                   <button
                     type="button"
                     data-testid={`sector-card-brief-${sector.id}-${normTicker}`}
@@ -1511,6 +1578,15 @@ function SectorPulse() {
     }
     return map;
   }, [sectorCatalog?.sectors]);
+
+  const quoteByTicker = useMemo(() => {
+    const map = new Map<string, QuoteRow>();
+    for (const row of marketQuotes?.rows ?? []) {
+      const sym = row.ticker.trim().toUpperCase();
+      if (sym) map.set(sym, row);
+    }
+    return map;
+  }, [marketQuotes?.rows]);
 
   const stats1dBySector = useMemo(
     () =>
@@ -1735,6 +1811,7 @@ function SectorPulse() {
             key={s.id}
             sector={s}
             signalMap={signalMap}
+            quoteByTicker={quoteByTicker}
             reviewedTickers={reviewedTickers}
             onOpenBrief={handleOpenBrief}
           />

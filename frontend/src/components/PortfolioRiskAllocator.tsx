@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 
+import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { Pill, type PillVariant } from "@/components/primitives";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import {
@@ -30,6 +31,7 @@ import {
   OVERNIGHT_HEAT_RISK_STORAGE_KEY,
 } from "@/components/WatchlistRiskGuard";
 import * as api from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
 import {
   LEVEL_ALERTS_CHANGE_EVENT,
   LEVEL_ALERTS_STORAGE_KEY,
@@ -579,6 +581,15 @@ function fmtCash(value: number, prefix: string): string {
     minimumFractionDigits: hasCents ? 2 : 0,
     maximumFractionDigits: 2,
   })}`;
+}
+
+function formatAnimatedCash(
+  target: number,
+  value: number,
+  prefix: string,
+): string {
+  const isWholeTarget = Math.abs(target - Math.round(target)) < 0.005;
+  return fmtCash(isWholeTarget ? Math.round(value) : value, prefix);
 }
 
 function formatLotsLabel(lots: number): string {
@@ -2654,6 +2665,7 @@ export function PortfolioRiskAllocator({
   function handlePresetSelect(amount: number) {
     setCustomDraft(null);
     writeAccountSizeNonDestructively(market, amount);
+    playDeskSound("tick");
   }
 
   function handleCustomAccountChange(raw: string) {
@@ -2702,11 +2714,13 @@ export function PortfolioRiskAllocator({
       }
       return next;
     });
+    playDeskSound("tick");
   }
 
   function handleSelectAllTickers() {
     clearBasketActionFeedback();
     setExcludedTickers(new Set());
+    playDeskSound("tick");
   }
 
   function handleToggleSkipEarnings() {
@@ -2733,6 +2747,7 @@ export function PortfolioRiskAllocator({
       }
       return next;
     });
+    playDeskSound("tick");
   }
 
   async function handleCopyOrderTicket() {
@@ -2826,6 +2841,7 @@ export function PortfolioRiskAllocator({
     }
 
     if (newlySyncedCount === 0) return;
+    playDeskSound("arm");
     setArmStopsStatus(
       `Armed ${newlySyncedCount} ${newlySyncedCount === 1 ? "stop alert" : "stop alerts"} · synced to bell`,
     );
@@ -2878,6 +2894,7 @@ export function PortfolioRiskAllocator({
     }
 
     if (loggedCount === 0) return;
+    playDeskSound("complete");
     setLoggedPlansCount(loggedCount);
     if (logJournalTimerRef.current) clearTimeout(logJournalTimerRef.current);
     logJournalTimerRef.current = setTimeout(() => {
@@ -3029,7 +3046,10 @@ export function PortfolioRiskAllocator({
                 data-testid="allocator-halve-earnings-btn"
                 aria-pressed={halveEarningsRisk}
                 data-active={halveEarningsRisk ? "true" : "false"}
-                onClick={() => setHalveEarningsRisk((prev) => !prev)}
+                onClick={() => {
+                  setHalveEarningsRisk((prev) => !prev);
+                  playDeskSound("tick");
+                }}
                 title={
                   halveEarningsRisk
                     ? "Restore full risk budget for imminent-earnings setups"
@@ -3170,7 +3190,10 @@ export function PortfolioRiskAllocator({
                   data-testid={`allocator-risk-pct-${preset}`}
                   aria-pressed={active}
                   data-active={active ? "true" : "false"}
-                  onClick={() => writeHeatRisk(preset)}
+                  onClick={() => {
+                    writeHeatRisk(preset);
+                    playDeskSound("tick");
+                  }}
                   className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                 >
                   {preset}%
@@ -3203,7 +3226,10 @@ export function PortfolioRiskAllocator({
               data-testid="allocator-scope-directional"
               aria-pressed={!includeNeutral}
               data-active={!includeNeutral ? "true" : "false"}
-              onClick={() => setIncludeNeutral(false)}
+              onClick={() => {
+                setIncludeNeutral(false);
+                playDeskSound("tick");
+              }}
               className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
             >
               Directional only ({directionalRows.length})
@@ -3213,7 +3239,10 @@ export function PortfolioRiskAllocator({
               data-testid="allocator-scope-all"
               aria-pressed={includeNeutral}
               data-active={includeNeutral ? "true" : "false"}
-              onClick={() => setIncludeNeutral(true)}
+              onClick={() => {
+                setIncludeNeutral(true);
+                playDeskSound("tick");
+              }}
               className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
             >
               Include neutral ({directionalRows.length + neutralRows.length})
@@ -3256,7 +3285,10 @@ export function PortfolioRiskAllocator({
                   data-testid={`allocator-stress-${option.pct}`}
                   aria-pressed={active}
                   data-active={active ? "true" : "false"}
-                  onClick={() => setGapShockPct(option.pct)}
+                  onClick={() => {
+                    setGapShockPct(option.pct);
+                    playDeskSound("tick");
+                  }}
                   className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                 >
                   {option.label}
@@ -3275,7 +3307,12 @@ export function PortfolioRiskAllocator({
         >
           <div className="al-eyebrow">Account</div>
           <div className="mt-1 whitespace-normal break-words font-mono text-base font-bold leading-tight tabular-nums text-[var(--al-on-surface)]">
-            {fmtCash(allocation.accountSize, currencyPrefix)}
+            <AnimatedNumber
+              value={allocation.accountSize}
+              format={(v) =>
+                formatAnimatedCash(allocation.accountSize, v, currencyPrefix)
+              }
+            />
           </div>
           <div
             data-testid="allocator-kpi-account-subtext"
@@ -3292,15 +3329,30 @@ export function PortfolioRiskAllocator({
         >
           <div className="al-eyebrow">Total Deployed</div>
           <div className="mt-1 whitespace-normal break-words font-mono text-base font-bold leading-tight tabular-nums text-[var(--al-on-surface)]">
-            {fmtCash(allocation.totalDeployed, currencyPrefix)}
+            <AnimatedNumber
+              value={allocation.totalDeployed}
+              format={(v) =>
+                formatAnimatedCash(allocation.totalDeployed, v, currencyPrefix)
+              }
+            />
           </div>
           <div
             data-testid="allocator-kpi-deployed-subtext"
             className="mt-0.5 whitespace-normal break-words font-mono text-[11px] leading-snug tabular-nums"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            {allocation.deployedPct.toFixed(1)}% cash ·{" "}
-            {fmtCash(allocation.remainingCash, currencyPrefix)} free
+            <AnimatedNumber
+              value={allocation.deployedPct}
+              format={(v) => `${v.toFixed(1)}%`}
+            />{" "}
+            cash ·{" "}
+            <AnimatedNumber
+              value={allocation.remainingCash}
+              format={(v) =>
+                formatAnimatedCash(allocation.remainingCash, v, currencyPrefix)
+              }
+            />{" "}
+            free
           </div>
         </div>
 
@@ -3348,7 +3400,10 @@ export function PortfolioRiskAllocator({
                     : "var(--al-on-surface)",
             }}
           >
-            {displayedHeatPct.toFixed(2)}%{" "}
+            <AnimatedNumber
+              value={displayedHeatPct}
+              format={(v) => `${v.toFixed(2)}%`}
+            />{" "}
             <span
               className="text-xs font-medium"
               style={{ color: "var(--al-on-surface-muted)" }}
@@ -3370,7 +3425,13 @@ export function PortfolioRiskAllocator({
               className="shrink-0 font-mono text-[11px] font-semibold tabular-nums"
               style={{ color: "var(--al-red-fg)" }}
             >
-              -{fmtCash(displayedLossDollars, currencyPrefix)}
+              -
+              <AnimatedNumber
+                value={displayedLossDollars}
+                format={(v) =>
+                  formatAnimatedCash(displayedLossDollars, v, currencyPrefix)
+                }
+              />
             </span>
           </div>
           {stress.isStressed ? (
@@ -3396,7 +3457,10 @@ export function PortfolioRiskAllocator({
         >
           <div className="al-eyebrow">Sized Setups</div>
           <div className="mt-1 whitespace-normal break-words font-mono text-base font-bold leading-tight tabular-nums text-[var(--al-on-surface)]">
-            {allocation.sizedCount}{" "}
+            <AnimatedNumber
+              value={allocation.sizedCount}
+              format={(v) => String(Math.round(v))}
+            />{" "}
             <span
               className="text-xs font-medium"
               style={{ color: "var(--al-on-surface-muted)" }}
