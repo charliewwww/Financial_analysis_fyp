@@ -19,6 +19,7 @@ import { useParams } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import {
   AlertTriangle,
+  AlignCenter,
   ArrowLeft,
   ArrowUpRight,
   BarChart3,
@@ -26,7 +27,10 @@ import {
   Brain,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
   Copy,
   Download,
@@ -36,6 +40,7 @@ import {
   LayoutList,
   LineChart,
   LinkIcon,
+  Maximize2,
   Newspaper,
   Printer,
   ShieldAlert,
@@ -45,6 +50,7 @@ import {
 } from "lucide-react";
 
 import * as api from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
 import {
   extractSignals,
   extractThesis,
@@ -1994,6 +2000,10 @@ export default function ReportDetailPage() {
   const [activeLabel, setActiveLabel] = useState<string | null>(null);
   const [activeLens, setActiveLens] = useState<ProvenanceCategory>("all");
   const [viewMode, setViewMode] = useState<"compact" | "prose">("compact");
+  const [isFocusWidth, setIsFocusWidth] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState<
+    Record<string, boolean>
+  >({});
   const [activeSectionSelection, setActiveSectionSelection] = useState<{
     reportId: number;
     idx: number;
@@ -2105,9 +2115,78 @@ export default function ReportDetailPage() {
       ? activeSectionSelection.idx
       : 0;
 
+  const allCollapsed = useMemo(
+    () =>
+      structuredSections.length > 0 &&
+      structuredSections.every((_, idx) =>
+        Boolean(collapsedSections[`${reportId}:${idx}`]),
+      ),
+    [collapsedSections, reportId, structuredSections],
+  );
+
+  const handleToggleFocusWidth = useCallback(() => {
+    playDeskSound("tick");
+    setIsFocusWidth((prev) => !prev);
+  }, []);
+
+  const handleToggleCollapseAll = useCallback(() => {
+    if (structuredSections.length < 2) return;
+    playDeskSound("tick");
+    setCollapsedSections((prev) => {
+      const currentlyAllCollapsed = structuredSections.every((_, idx) =>
+        Boolean(prev[`${reportId}:${idx}`]),
+      );
+      const next = { ...prev };
+      if (currentlyAllCollapsed) {
+        for (let idx = 0; idx < structuredSections.length; idx += 1) {
+          delete next[`${reportId}:${idx}`];
+        }
+      } else {
+        for (let idx = 0; idx < structuredSections.length; idx += 1) {
+          next[`${reportId}:${idx}`] = true;
+        }
+      }
+      return next;
+    });
+  }, [reportId, structuredSections]);
+
+  const handleToggleSection = useCallback(
+    (idx: number) => {
+      playDeskSound("tick");
+      const scopedKey = `${reportId}:${idx}`;
+      setCollapsedSections((prev) => {
+        const next = { ...prev };
+        if (next[scopedKey]) {
+          delete next[scopedKey];
+        } else {
+          next[scopedKey] = true;
+        }
+        return next;
+      });
+    },
+    [reportId],
+  );
+
+  const handleSelectViewMode = useCallback(
+    (nextMode: "compact" | "prose") => {
+      if (nextMode === viewMode) return;
+      playDeskSound("tick");
+      setViewMode(nextMode);
+    },
+    [viewMode],
+  );
+
   const handleJumpToSection = useCallback(
     (idx: number) => {
+      playDeskSound("tick");
       setActiveSectionSelection({ reportId, idx });
+      setCollapsedSections((prev) => {
+        const scopedKey = `${reportId}:${idx}`;
+        if (!prev[scopedKey]) return prev;
+        const next = { ...prev };
+        delete next[scopedKey];
+        return next;
+      });
       if (typeof document === "undefined") return;
       const target = document.getElementById(`report-section-${idx}`);
       if (target && typeof target.scrollIntoView === "function") {
@@ -2630,58 +2709,146 @@ export default function ReportDetailPage() {
               </h2>
             </div>
 
-            <div
-              role="group"
-              aria-label="Report analysis view mode"
-              data-testid="report-view-toggle"
-              className="al-print-hide inline-flex items-center gap-0.5 rounded-full border p-0.5 print:hidden"
-              style={{
-                borderColor: "var(--al-outline)",
-                background: "var(--al-surface-elevated)",
-              }}
-            >
+            <div className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
               <button
                 type="button"
-                onClick={() => setViewMode("compact")}
-                aria-pressed={viewMode === "compact"}
-                data-active={viewMode === "compact" ? "true" : "false"}
-                className={
-                  viewMode === "compact"
-                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                data-testid="report-reading-width-toggle"
+                aria-pressed={isFocusWidth}
+                data-active={isFocusWidth ? "true" : "false"}
+                onClick={handleToggleFocusWidth}
+                title={
+                  isFocusWidth
+                    ? "Switch report sections back to full desk width"
+                    : "Switch report sections to comfortable ~72ch editorial reading width"
+                }
+                className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+                style={
+                  isFocusWidth
+                    ? {
+                        borderColor:
+                          "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
+                        background:
+                          "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                        color: "var(--al-on-surface)",
+                        boxShadow: "none",
+                      }
+                    : undefined
                 }
               >
-                <LayoutList
+                {isFocusWidth ? (
+                  <>
+                    <Maximize2
+                      className="size-3 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span>Full Width</span>
+                  </>
+                ) : (
+                  <>
+                    <AlignCenter className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Focus Width</span>
+                  </>
+                )}
+              </button>
+
+              {structuredSections.length >= 2 ? (
+                <button
+                  type="button"
+                  data-testid="report-collapse-all-btn"
+                  aria-pressed={allCollapsed}
+                  data-active={allCollapsed ? "true" : "false"}
+                  onClick={handleToggleCollapseAll}
+                  title={
+                    allCollapsed
+                      ? "Expand all report sections"
+                      : "Collapse all report sections"
+                  }
+                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+                  style={
+                    allCollapsed
+                      ? {
+                          borderColor:
+                            "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
+                          background:
+                            "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                          color: "var(--al-on-surface)",
+                          boxShadow: "none",
+                        }
+                      : undefined
+                  }
+                >
+                  {allCollapsed ? (
+                    <>
+                      <ChevronsUpDown
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>Expand All</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronsDownUp className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Collapse All</span>
+                    </>
+                  )}
+                </button>
+              ) : null}
+
+              <div
+                role="group"
+                aria-label="Report analysis view mode"
+                data-testid="report-view-toggle"
+                className="al-print-hide inline-flex items-center gap-0.5 rounded-full border p-0.5 print:hidden"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  background: "var(--al-surface-elevated)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSelectViewMode("compact")}
+                  aria-pressed={viewMode === "compact"}
+                  data-active={viewMode === "compact" ? "true" : "false"}
                   className={
                     viewMode === "compact"
-                      ? "size-3.5 shrink-0 text-[var(--al-gold)]"
-                      : "size-3.5 shrink-0"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                   }
-                  aria-hidden
-                />
-                <span>Compact View</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode("prose")}
-                aria-pressed={viewMode === "prose"}
-                data-active={viewMode === "prose" ? "true" : "false"}
-                className={
-                  viewMode === "prose"
-                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                }
-              >
-                <FileText
+                >
+                  <LayoutList
+                    className={
+                      viewMode === "compact"
+                        ? "size-3.5 shrink-0 text-[var(--al-gold)]"
+                        : "size-3.5 shrink-0"
+                    }
+                    aria-hidden
+                  />
+                  <span>Compact View</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectViewMode("prose")}
+                  aria-pressed={viewMode === "prose"}
+                  data-active={viewMode === "prose" ? "true" : "false"}
                   className={
                     viewMode === "prose"
-                      ? "size-3.5 shrink-0 text-[var(--al-gold)]"
-                      : "size-3.5 shrink-0"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                   }
-                  aria-hidden
-                />
-                <span>Full Prose</span>
-              </button>
+                >
+                  <FileText
+                    className={
+                      viewMode === "prose"
+                        ? "size-3.5 shrink-0 text-[var(--al-gold)]"
+                        : "size-3.5 shrink-0"
+                    }
+                    aria-hidden
+                  />
+                  <span>Full Prose</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -2770,11 +2937,20 @@ export default function ReportDetailPage() {
             </nav>
           ) : null}
 
-          <div className="space-y-3.5">
+          <div
+            data-testid="report-sections-container"
+            data-reading-width={isFocusWidth ? "focus" : "full"}
+            className={cn(
+              "min-w-0 space-y-3.5 transition-[max-width] duration-200 print:max-w-none",
+              isFocusWidth ? "mx-auto max-w-3xl" : "max-w-none",
+            )}
+          >
             {structuredSections.map((section, sectionIdx) => {
               const Icon = SECTION_ICONS[section.heading.toUpperCase()] ?? FileText;
               const { blocks, bulletCount, tableCount } = section.structured;
               const slug = section.heading.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+              const isCollapsed = Boolean(collapsedSections[`${reportId}:${sectionIdx}`]);
+              const bodyId = `report-section-body-${sectionIdx}`;
 
               return (
                 <article
@@ -2784,23 +2960,45 @@ export default function ReportDetailPage() {
                   className="al-print-block scroll-mt-24 min-w-0 max-w-full overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
                 >
                   <div
-                    className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 sm:px-5"
+                    className={cn(
+                      "flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-5",
+                      isCollapsed ? "border-b-0 print:border-b" : "border-b",
+                    )}
                     style={{
                       borderColor: "var(--al-outline)",
                       background: "var(--al-surface-elevated)",
                     }}
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Icon
-                        className="size-4 shrink-0 text-[var(--al-on-surface-muted)]"
-                        aria-hidden
-                      />
-                      <h3 className="min-w-0 break-words text-sm font-bold text-foreground">
-                        {section.heading}
-                      </h3>
-                    </div>
+                    <h3 className="min-w-0 flex-1 text-sm font-bold text-foreground">
+                      <button
+                        type="button"
+                        data-testid={`report-section-toggle-${sectionIdx}`}
+                        aria-expanded={!isCollapsed}
+                        aria-controls={bodyId}
+                        onClick={() => handleToggleSection(sectionIdx)}
+                        title={
+                          isCollapsed
+                            ? `Expand section: ${section.heading}`
+                            : `Collapse section: ${section.heading}`
+                        }
+                        className="group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-lg text-left transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      >
+                        <ChevronDown
+                          className={cn(
+                            "al-print-hide size-4 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:text-[var(--al-gold)] print:hidden",
+                            isCollapsed && "-rotate-90",
+                          )}
+                          aria-hidden="true"
+                        />
+                        <Icon
+                          className="size-4 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover:text-[var(--al-gold)]"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 break-words">{section.heading}</span>
+                      </button>
+                    </h3>
                     {viewMode === "compact" && (bulletCount > 0 || tableCount > 0) ? (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         {bulletCount > 0 ? (
                           <Pill variant="gray">
                             {bulletCount} {bulletCount === 1 ? "point" : "points"}
@@ -2815,7 +3013,15 @@ export default function ReportDetailPage() {
                     ) : null}
                   </div>
 
-                  <div className="p-4 sm:p-5">
+                  <div
+                    id={bodyId}
+                    data-testid={bodyId}
+                    data-collapsed={isCollapsed ? "true" : "false"}
+                    className={cn(
+                      "p-4 sm:p-5",
+                      isCollapsed ? "hidden print:block" : "block",
+                    )}
+                  >
                     {viewMode === "compact" && blocks.length > 0 ? (
                       <div className="space-y-3" data-testid="report-compact-view">
                         {blocks.map((block, bIdx) => {

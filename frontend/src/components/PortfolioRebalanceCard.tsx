@@ -7,6 +7,7 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   CheckCircle2,
+  Receipt,
   RotateCcw,
   Scale,
   Sparkles,
@@ -14,12 +15,18 @@ import {
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
+import {
+  computeTradeFeeEstimate,
+  getBrokerFeeProfileLabel,
+  resolveBrokerFeeProfile,
+} from "@/lib/broker-fees";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   DEFAULT_USD_HKD_FX,
   normalizePortfolioTicker,
   type PortfolioCurrency,
 } from "@/lib/portfolio-store";
+import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { cn } from "@/lib/utils";
 
 export const REBALANCE_CONCENTRATION_CAP_PCT = 30;
@@ -554,6 +561,10 @@ export function PortfolioRebalanceCard({
   onUndoRebalance,
   focusCommand,
 }: PortfolioRebalanceCardProps) {
+  const riskProfile = usePersonalRiskProfile();
+  const brokerFeeProfile = resolveBrokerFeeProfile(riskProfile.preferredBroker);
+  const brokerFeeLabel = getBrokerFeeProfileLabel(brokerFeeProfile);
+
   const [selectedTicker, setSelectedTicker] = useState<string>(() =>
     holdings[0] ? normalizePortfolioTicker(holdings[0].ticker) : "",
   );
@@ -663,6 +674,19 @@ export function PortfolioRebalanceCard({
     fxRate,
     displayCurrency,
   ]);
+
+  const oneWayFee = useMemo(() => {
+    if (!preview || !preview.canApply || preview.actionShares <= 0) {
+      return null;
+    }
+    return computeTradeFeeEstimate({
+      market: preview.currency === "HKD" ? "HKEX" : "US",
+      notional: preview.actionShares * preview.spotPrice,
+      shares: preview.actionShares,
+      broker: brokerFeeProfile,
+      sideCount: 1,
+    });
+  }, [preview, brokerFeeProfile]);
 
   if (!activeHolding && !activeUndoSummary) {
     return null;
@@ -1318,6 +1342,45 @@ export function PortfolioRebalanceCard({
           </>
         )}
       </div>
+
+      {/* Live 1-Way Execution Fee Caption */}
+      {preview.canApply && preview.actionShares > 0 && oneWayFee && (
+        <div
+          data-testid="rebalance-fee-caption"
+          data-broker={brokerFeeProfile}
+          data-market={preview.currency === "HKD" ? "HKEX" : "US"}
+          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-2 font-mono text-[11px] leading-5 tabular-nums"
+        >
+          <span
+            className="inline-flex min-w-0 flex-wrap items-center gap-1.5 break-words"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            <Receipt
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span>
+              Est. 1-way fee ({brokerFeeLabel}):{" "}
+              <strong className="text-[var(--al-on-surface)]">
+                {fmtPrice(oneWayFee.oneWayCost, preview.currencyPrefix)}
+              </strong>{" "}
+              ({oneWayFee.oneWayPct.toFixed(2)}%)
+              {preview.currency === "HKD"
+                ? ` (incl. HK$${oneWayFee.stampDutyOneWay.toLocaleString("en-US")} stamp duty)`
+                : ""}
+            </span>
+          </span>
+          <span
+            className="shrink-0 whitespace-nowrap font-semibold"
+            style={{ color: "var(--al-on-surface)" }}
+          >
+            {mode === "trim"
+              ? `Net freed: ${fmtPrice(Math.max(0, preview.cashFreedLocal - oneWayFee.oneWayCost), preview.currencyPrefix)}`
+              : `Total incl. fee: ${fmtPrice(preview.cashSpentLocal + oneWayFee.oneWayCost, preview.currencyPrefix)}`}
+          </span>
+        </div>
+      )}
 
       {/* Calm Amber Concentration Warning (>30% Single-Name Cap in Add Mode) */}
       {mode === "add" && preview.exceedsConcentrationCap && (

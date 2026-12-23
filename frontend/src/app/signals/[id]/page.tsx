@@ -1,12 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import {
   AlertTriangle,
+  AlignCenter,
   ArrowLeft,
   ArrowUpRight,
   BarChart3,
@@ -17,7 +26,10 @@ import {
   Brain,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   ClipboardCheck,
   Copy,
   Download,
@@ -25,6 +37,7 @@ import {
   FileText,
   Gauge,
   LayoutList,
+  Maximize2,
   MessageSquareText,
   Newspaper,
   Printer,
@@ -38,6 +51,7 @@ import {
 
 import * as api from "@/lib/api";
 import { openEvidenceChat } from "@/lib/chat-events";
+import { playDeskSound } from "@/lib/desk-audio";
 import { extractThesis, splitNamedSections, type NamedSection } from "@/lib/parse-analysis";
 import { confidenceToTen, formatScore } from "@/lib/format";
 import {
@@ -111,6 +125,7 @@ import {
   friendlyValidationStatus,
   type PillVariant,
 } from "@/components/primitives";
+import { cn } from "@/lib/utils";
 
 type SnapshotRow = Record<string, unknown>;
 
@@ -188,6 +203,86 @@ const ABBREVIATION_DOT_RE =
   /\b(U\.S|U\.K|E\.U|Inc|Corp|Ltd|Co|vs|e\.g|i\.e|Mr|Mrs|Ms|Dr|Sr|Jr|St|No|p|pp|Jan|Feb|Mar|Apr|Aug|Sept|Oct|Nov|Dec)\./gi;
 
 const LOG_PLAN_CONFIRM_MS = 2500;
+
+const MEMO_TOC_ACRONYMS = new Set([
+  "AI",
+  "US",
+  "UK",
+  "EU",
+  "HK",
+  "FX",
+  "ESG",
+  "GDP",
+  "CPI",
+  "FED",
+  "SEC",
+  "HKEX",
+  "GPU",
+  "CPU",
+  "LLM",
+  "EV",
+  "EPS",
+  "Q1",
+  "Q2",
+  "Q3",
+  "Q4",
+]);
+
+const MEMO_TOC_CONNECTORS = new Set([
+  "and",
+  "or",
+  "of",
+  "in",
+  "on",
+  "to",
+  "for",
+  "at",
+  "by",
+  "with",
+]);
+
+function formatMemoTocShortTitle(heading: string): string {
+  const stripped = heading
+    .replace(/[*_`#]+/g, "")
+    .replace(/^(?:section\s*)?\d+\s*[:.)\-–—]\s*/i, "")
+    .replace(/\s*\([^)]*\)\s*/g, " ")
+    .replace(/[:—–-]+\s*$/, "")
+    .trim();
+  if (!stripped) return "Section";
+
+  if (/^supply\s+chain(?:\s+analysis)?$/i.test(stripped)) {
+    return "Supply Chain";
+  }
+
+  const rawTokens = stripped
+    .split(/[\s/|—–:,]+/)
+    .map((tok) => tok.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ""))
+    .filter((tok) => tok.length > 0 && tok !== "&");
+
+  if (rawTokens.length === 0) return "Section";
+
+  const formatWord = (word: string, idx: number): string => {
+    const upper = word.toUpperCase();
+    if (MEMO_TOC_ACRONYMS.has(upper)) return upper;
+    const lower = word.toLowerCase();
+    if (idx > 0 && MEMO_TOC_CONNECTORS.has(lower)) return lower;
+    if (word !== upper && word !== lower) return word;
+    return lower.charAt(0).toUpperCase() + lower.slice(1);
+  };
+
+  const formatted = rawTokens.map((tok, idx) => formatWord(tok, idx));
+  let chosen = formatted.slice(0, 3);
+  if (chosen.length === 3 && chosen.join(" ").length > 24) {
+    chosen = formatted.slice(0, 2);
+  }
+  while (
+    chosen.length > 1 &&
+    MEMO_TOC_CONNECTORS.has(chosen[chosen.length - 1].toLowerCase())
+  ) {
+    chosen.pop();
+  }
+  return chosen.join(" ") || "Section";
+}
 
 function isPositiveFinite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -2264,6 +2359,14 @@ export default function SignalDetailPage() {
   const [activeSection, setActiveSection] = useState<string>("overview");
   const [activeLens, setActiveLens] = useState<ProvenanceCategory>("all");
   const [memoView, setMemoView] = useState<"compact" | "prose">("compact");
+  const [isFocusWidth, setIsFocusWidth] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState<
+    Record<string, boolean>
+  >({});
+  const [activeMemoSectionSelection, setActiveMemoSectionSelection] = useState<{
+    cardId: number;
+    idx: number;
+  }>({ cardId, idx: 0 });
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
   const [loggedPlanKey, setLoggedPlanKey] = useState<string | null>(null);
@@ -2522,6 +2625,105 @@ export default function SignalDetailPage() {
     }));
   }, [parsed.analysis, parsed.sections]);
 
+  const memoTocItems = useMemo(
+    () =>
+      structuredSections.map((sec, idx) => ({
+        idx,
+        number: String(idx + 1).padStart(2, "0"),
+        heading: sec.heading,
+        shortTitle: formatMemoTocShortTitle(sec.heading),
+      })),
+    [structuredSections],
+  );
+
+  const resolvedActiveMemoSectionIdx =
+    activeMemoSectionSelection.cardId === cardId &&
+    activeMemoSectionSelection.idx >= 0 &&
+    activeMemoSectionSelection.idx < structuredSections.length
+      ? activeMemoSectionSelection.idx
+      : 0;
+
+  const allSectionsCollapsed = useMemo(
+    () =>
+      structuredSections.length > 0 &&
+      structuredSections.every((_, idx) =>
+        Boolean(collapsedSections[`${cardId}:${idx}`]),
+      ),
+    [cardId, collapsedSections, structuredSections],
+  );
+
+  const handleToggleFocusWidth = useCallback(() => {
+    playDeskSound("tick");
+    setIsFocusWidth((prev) => !prev);
+  }, []);
+
+  const handleToggleCollapseAll = useCallback(() => {
+    if (structuredSections.length < 2) return;
+    playDeskSound("tick");
+    setCollapsedSections((prev) => {
+      const currentlyAllCollapsed = structuredSections.every((_, idx) =>
+        Boolean(prev[`${cardId}:${idx}`]),
+      );
+      const next = { ...prev };
+      if (currentlyAllCollapsed) {
+        for (let idx = 0; idx < structuredSections.length; idx += 1) {
+          delete next[`${cardId}:${idx}`];
+        }
+      } else {
+        for (let idx = 0; idx < structuredSections.length; idx += 1) {
+          next[`${cardId}:${idx}`] = true;
+        }
+      }
+      return next;
+    });
+  }, [cardId, structuredSections]);
+
+  const handleToggleSection = useCallback(
+    (idx: number) => {
+      playDeskSound("tick");
+      const scopedKey = `${cardId}:${idx}`;
+      setCollapsedSections((prev) => {
+        const next = { ...prev };
+        if (next[scopedKey]) {
+          delete next[scopedKey];
+        } else {
+          next[scopedKey] = true;
+        }
+        return next;
+      });
+    },
+    [cardId],
+  );
+
+  const handleSelectMemoView = useCallback(
+    (nextMode: "compact" | "prose") => {
+      if (nextMode === memoView) return;
+      playDeskSound("tick");
+      setMemoView(nextMode);
+    },
+    [memoView],
+  );
+
+  const handleJumpToMemoSection = useCallback(
+    (idx: number) => {
+      playDeskSound("tick");
+      setActiveMemoSectionSelection({ cardId, idx });
+      setCollapsedSections((prev) => {
+        const scopedKey = `${cardId}:${idx}`;
+        if (!prev[scopedKey]) return prev;
+        const next = { ...prev };
+        delete next[scopedKey];
+        return next;
+      });
+      if (typeof document === "undefined") return;
+      const target = document.getElementById(`signal-section-${idx}`);
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    },
+    [cardId],
+  );
+
   const quickJumpItems = useMemo<QuickJumpItem[]>(() => {
     if (!card) return [];
     const items: QuickJumpItem[] = [{ id: "overview", label: "Summary" }];
@@ -2649,7 +2851,17 @@ export default function SignalDetailPage() {
   }
 
   function handleQuickJump(sectionId: string) {
+    playDeskSound("tick");
     setActiveSection(sectionId);
+    if (sectionId === "full-memo" && allSectionsCollapsed) {
+      setCollapsedSections((prev) => {
+        const next = { ...prev };
+        for (let idx = 0; idx < structuredSections.length; idx += 1) {
+          delete next[`${cardId}:${idx}`];
+        }
+        return next;
+      });
+    }
     const target = document.getElementById(sectionId);
     if (target) {
       target.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -3496,58 +3708,146 @@ export default function SignalDetailPage() {
               </h2>
             </div>
 
-            <div
-              role="group"
-              aria-label="Analyst memo view mode"
-              data-testid="memo-view-toggle"
-              className="al-print-hide inline-flex items-center gap-0.5 rounded-full border p-0.5 print:hidden"
-              style={{
-                borderColor: "var(--al-outline)",
-                background: "var(--al-surface-elevated)",
-              }}
-            >
+            <div className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
               <button
                 type="button"
-                onClick={() => setMemoView("compact")}
-                aria-pressed={memoView === "compact"}
-                data-active={memoView === "compact" ? "true" : "false"}
-                className={
-                  memoView === "compact"
-                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                data-testid="signal-reading-width-toggle"
+                aria-pressed={isFocusWidth}
+                data-active={isFocusWidth ? "true" : "false"}
+                onClick={handleToggleFocusWidth}
+                title={
+                  isFocusWidth
+                    ? "Switch analyst memo back to full desk width"
+                    : "Switch analyst memo to comfortable ~72ch editorial reading width"
+                }
+                className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+                style={
+                  isFocusWidth
+                    ? {
+                        borderColor:
+                          "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
+                        background:
+                          "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                        color: "var(--al-on-surface)",
+                        boxShadow: "none",
+                      }
+                    : undefined
                 }
               >
-                <LayoutList
+                {isFocusWidth ? (
+                  <>
+                    <Maximize2
+                      className="size-3 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span>Full Width</span>
+                  </>
+                ) : (
+                  <>
+                    <AlignCenter className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Focus Width</span>
+                  </>
+                )}
+              </button>
+
+              {structuredSections.length >= 2 ? (
+                <button
+                  type="button"
+                  data-testid="signal-collapse-all-btn"
+                  aria-pressed={allSectionsCollapsed}
+                  data-active={allSectionsCollapsed ? "true" : "false"}
+                  onClick={handleToggleCollapseAll}
+                  title={
+                    allSectionsCollapsed
+                      ? "Expand all memo sections"
+                      : "Collapse all memo sections"
+                  }
+                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+                  style={
+                    allSectionsCollapsed
+                      ? {
+                          borderColor:
+                            "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
+                          background:
+                            "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                          color: "var(--al-on-surface)",
+                          boxShadow: "none",
+                        }
+                      : undefined
+                  }
+                >
+                  {allSectionsCollapsed ? (
+                    <>
+                      <ChevronsUpDown
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>Expand All</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronsDownUp className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Collapse All</span>
+                    </>
+                  )}
+                </button>
+              ) : null}
+
+              <div
+                role="group"
+                aria-label="Analyst memo view mode"
+                data-testid="memo-view-toggle"
+                className="al-print-hide inline-flex items-center gap-0.5 rounded-full border p-0.5 print:hidden"
+                style={{
+                  borderColor: "var(--al-outline)",
+                  background: "var(--al-surface-elevated)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSelectMemoView("compact")}
+                  aria-pressed={memoView === "compact"}
+                  data-active={memoView === "compact" ? "true" : "false"}
                   className={
                     memoView === "compact"
-                      ? "size-3.5 shrink-0 text-[var(--al-gold)]"
-                      : "size-3.5 shrink-0"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                   }
-                  aria-hidden
-                />
-                <span>Compact View</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMemoView("prose")}
-                aria-pressed={memoView === "prose"}
-                data-active={memoView === "prose" ? "true" : "false"}
-                className={
-                  memoView === "prose"
-                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                }
-              >
-                <FileText
+                >
+                  <LayoutList
+                    className={
+                      memoView === "compact"
+                        ? "size-3.5 shrink-0 text-[var(--al-gold)]"
+                        : "size-3.5 shrink-0"
+                    }
+                    aria-hidden
+                  />
+                  <span>Compact View</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectMemoView("prose")}
+                  aria-pressed={memoView === "prose"}
+                  data-active={memoView === "prose" ? "true" : "false"}
                   className={
                     memoView === "prose"
-                      ? "size-3.5 shrink-0 text-[var(--al-gold)]"
-                      : "size-3.5 shrink-0"
+                      ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[var(--al-gold-container)]/70 px-3 py-1 text-xs font-semibold text-[var(--al-on-surface)] shadow-2xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                   }
-                  aria-hidden
-                />
-                <span>Full Prose</span>
-              </button>
+                >
+                  <FileText
+                    className={
+                      memoView === "prose"
+                        ? "size-3.5 shrink-0 text-[var(--al-gold)]"
+                        : "size-3.5 shrink-0"
+                    }
+                    aria-hidden
+                  />
+                  <span>Full Prose</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -3577,41 +3877,132 @@ export default function SignalDetailPage() {
             </div>
           ) : null}
 
-          <div className="space-y-3.5">
+          {structuredSections.length >= 2 ? (
+            <nav
+              data-testid="signal-section-toc"
+              aria-label="Analyst memo sections"
+              className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-2 print:hidden"
+            >
+              <span className="mr-1 shrink-0 select-none text-[10px] font-bold uppercase tracking-[0.09em] text-[var(--al-on-surface-muted)]">
+                Jump to:
+              </span>
+              {memoTocItems.map((item) => {
+                const isActive = resolvedActiveMemoSectionIdx === item.idx;
+                return (
+                  <button
+                    key={`memo-toc-${item.idx}-${item.heading}`}
+                    type="button"
+                    data-testid={`signal-toc-btn-${item.idx}`}
+                    data-active={isActive ? "true" : "false"}
+                    aria-current={isActive ? "location" : undefined}
+                    onClick={() => handleJumpToMemoSection(item.idx)}
+                    title={`Jump to Section ${item.number}: ${item.heading}`}
+                    className="al-chip-btn max-w-full shrink-0 px-2.5 py-1 text-[11px] print:hidden"
+                    style={
+                      isActive
+                        ? {
+                            borderColor:
+                              "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
+                            background:
+                              "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                            color: "var(--al-on-surface)",
+                            boxShadow: "none",
+                          }
+                        : undefined
+                    }
+                  >
+                    <span
+                      className="font-mono text-[10px] font-bold tabular-nums"
+                      style={{
+                        color: isActive
+                          ? "var(--al-gold)"
+                          : "var(--al-on-surface-muted)",
+                      }}
+                    >
+                      {item.number}
+                    </span>{" "}
+                    <span>{item.shortTitle}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          ) : null}
+
+          <div
+            data-testid="signal-analysis-container"
+            data-reading-width={isFocusWidth ? "focus" : "full"}
+            className={cn(
+              "min-w-0 space-y-3.5 transition-[max-width] duration-200 print:max-w-none",
+              isFocusWidth ? "mx-auto max-w-3xl" : "max-w-none",
+            )}
+          >
             {structuredSections.map((section, sectionIdx) => {
               const Icon = SECTION_ICONS[section.heading.toUpperCase()] ?? FileText;
               const { blocks, bulletCount } = section.structured;
+              const isCollapsed = Boolean(collapsedSections[`${cardId}:${sectionIdx}`]);
+              const bodyId = `signal-section-body-${sectionIdx}`;
 
               return (
                 <article
                   key={`${section.heading}-${sectionIdx}`}
+                  id={`signal-section-${sectionIdx}`}
                   data-testid={`memo-section-${section.heading.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
-                  className="al-print-block min-w-0 max-w-full overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
+                  className="al-print-block scroll-mt-24 min-w-0 max-w-full overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
                 >
                   <div
-                    className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 sm:px-5"
+                    className={cn(
+                      "flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-5",
+                      isCollapsed ? "border-b-0 print:border-b" : "border-b",
+                    )}
                     style={{
                       borderColor: "var(--al-outline)",
                       background: "var(--al-surface-elevated)",
                     }}
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Icon
-                        className="size-4 shrink-0 text-[var(--al-on-surface-muted)]"
-                        aria-hidden
-                      />
-                      <h3 className="min-w-0 break-words text-sm font-bold text-foreground">
-                        {section.heading}
-                      </h3>
-                    </div>
+                    <h3 className="min-w-0 flex-1 text-sm font-bold text-foreground">
+                      <button
+                        type="button"
+                        data-testid={`signal-section-toggle-${sectionIdx}`}
+                        aria-expanded={!isCollapsed}
+                        aria-controls={bodyId}
+                        onClick={() => handleToggleSection(sectionIdx)}
+                        title={
+                          isCollapsed
+                            ? `Expand section: ${section.heading}`
+                            : `Collapse section: ${section.heading}`
+                        }
+                        className="group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-lg text-left transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      >
+                        <ChevronDown
+                          className={cn(
+                            "al-print-hide size-4 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:text-[var(--al-gold)] print:hidden",
+                            isCollapsed && "-rotate-90",
+                          )}
+                          aria-hidden="true"
+                        />
+                        <Icon
+                          className="size-4 shrink-0 text-[var(--al-on-surface-muted)] transition-colors group-hover:text-[var(--al-gold)]"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 break-words">{section.heading}</span>
+                      </button>
+                    </h3>
                     {memoView === "compact" && bulletCount > 0 ? (
-                      <Pill variant="gray">
+                      <Pill variant="gray" className="shrink-0">
                         {bulletCount} {bulletCount === 1 ? "point" : "points"}
                       </Pill>
                     ) : null}
                   </div>
 
-                  <div className="p-4 sm:p-5">
+                  <div
+                    id={bodyId}
+                    data-testid={bodyId}
+                    data-collapsed={isCollapsed ? "true" : "false"}
+                    className={cn(
+                      "p-4 sm:p-5",
+                      isCollapsed ? "hidden print:block" : "block",
+                    )}
+                  >
                     {memoView === "compact" && blocks.length > 0 ? (
                       <div className="space-y-3" data-testid="structured-bullet-view">
                         {blocks.map((block, bIdx) => {

@@ -9,6 +9,8 @@
  * - Clickable [1] citation opening CitationDrawer, Ask Chat event dispatch, and print-ready classes
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -16,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import SignalDetailPage from "@/app/signals/[id]/page";
 import { OPEN_EVIDENCE_CHAT_EVENT, type OpenEvidenceChatDetail } from "@/lib/chat-events";
+import * as deskAudio from "@/lib/desk-audio";
 import {
   LEVEL_ALERTS_STORAGE_KEY,
   armTickerPlanAlerts,
@@ -989,5 +992,175 @@ describe("SignalDetailPage 1-click Arm Alerts & Log Plan execution parity", () =
     });
     expect(screen.queryByTestId("signal-detail-log-plan-btn")).not.toBeInTheDocument();
     view.unmount();
+  });
+});
+
+describe("SignalDetailPage editorial reading ergonomics parity (Focus Width + Collapsible Sections)", () => {
+  it("toggles max-w-3xl Focus Width across Compact & Full Prose modes, collapses/expands memo sections with print:block, auto-expands on TOC jump, and fires opt-in playDeskSound('tick')", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { container } = renderPage();
+
+      const widthBtn = await screen.findByTestId("signal-reading-width-toggle");
+      const collapseAllBtn = screen.getByTestId("signal-collapse-all-btn");
+      const analysisContainer = screen.getByTestId("signal-analysis-container");
+      const sectionToc = screen.getByTestId("signal-section-toc");
+
+      // Zero legacy .al-glass in rendered DOM and source file
+      expect(container.querySelector(".al-glass")).toBeNull();
+      const pageSource = fs.readFileSync(
+        path.resolve(__dirname, "../app/signals/[id]/page.tsx"),
+        "utf8",
+      );
+      expect(pageSource).not.toMatch(/\bal-glass\b/);
+
+      // Next.js 16 route page contract: strictly default export ONLY
+      const pageModule = await import("@/app/signals/[id]/page");
+      expect(Object.keys(pageModule)).toEqual(["default"]);
+
+      // Mobile 390x844 safe wrapping & print:hidden chrome
+      expect(widthBtn.parentElement?.className).toContain("flex-wrap");
+      expect(widthBtn.parentElement?.className).toContain("min-w-0");
+      expect(widthBtn.parentElement?.className).toContain("max-w-full");
+      expect(widthBtn.className).toContain("print:hidden");
+      expect(widthBtn.className).toContain("al-print-hide");
+      expect(collapseAllBtn.className).toContain("print:hidden");
+      expect(collapseAllBtn.className).toContain("al-print-hide");
+      expect(sectionToc.className).toContain("print:hidden");
+      expect(sectionToc.className).toContain("flex-wrap");
+
+      // Initial reading width state: full width
+      expect(widthBtn).toHaveAttribute("aria-pressed", "false");
+      expect(widthBtn).toHaveTextContent("Focus Width");
+      expect(analysisContainer).toHaveAttribute("data-reading-width", "full");
+      expect(analysisContainer.className).toContain("transition-[max-width]");
+      expect(analysisContainer.className).toContain("duration-200");
+      expect(analysisContainer.className).toContain("print:max-w-none");
+      expect(analysisContainer.className).not.toContain("max-w-3xl");
+
+      // Toggle Focus Width ON -> max-w-3xl mx-auto + tick cue
+      fireEvent.click(widthBtn);
+      expect(widthBtn).toHaveAttribute("aria-pressed", "true");
+      expect(widthBtn).toHaveTextContent("Full Width");
+      expect(analysisContainer).toHaveAttribute("data-reading-width", "focus");
+      expect(analysisContainer.className).toContain("max-w-3xl");
+      expect(analysisContainer.className).toContain("mx-auto");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Both Compact View & Full Prose modes work smoothly with Focus Width
+      const memoToggle = screen.getByTestId("memo-view-toggle");
+      fireEvent.click(within(memoToggle).getByRole("button", { name: /full prose/i }));
+      expect(analysisContainer).toHaveAttribute("data-reading-width", "focus");
+      expect(analysisContainer.className).toContain("max-w-3xl");
+      expect(screen.getAllByTestId("full-prose-view").length).toBeGreaterThanOrEqual(1);
+
+      fireEvent.click(within(memoToggle).getByRole("button", { name: /compact view/i }));
+      expect(analysisContainer).toHaveAttribute("data-reading-width", "focus");
+      expect(screen.getAllByTestId("structured-bullet-view").length).toBeGreaterThanOrEqual(1);
+
+      // Toggle Focus Width OFF -> full desk width
+      soundSpy.mockClear();
+      fireEvent.click(widthBtn);
+      expect(widthBtn).toHaveAttribute("aria-pressed", "false");
+      expect(widthBtn).toHaveTextContent("Focus Width");
+      expect(analysisContainer).toHaveAttribute("data-reading-width", "full");
+      expect(analysisContainer.className).not.toContain("max-w-3xl");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Both memo sections (EVIDENCE = 0, RISK ASSESSMENT = 1) start expanded
+      const toggle0 = screen.getByTestId("signal-section-toggle-0");
+      const toggle1 = screen.getByTestId("signal-section-toggle-1");
+      const body0 = screen.getByTestId("signal-section-body-0");
+      const body1 = screen.getByTestId("signal-section-body-1");
+
+      expect(collapseAllBtn).toHaveAttribute("aria-pressed", "false");
+      expect(collapseAllBtn).toHaveTextContent("Collapse All");
+      expect(toggle0).toHaveAttribute("aria-expanded", "true");
+      expect(toggle1).toHaveAttribute("aria-expanded", "true");
+      expect(body0).toHaveAttribute("data-collapsed", "false");
+      expect(body1).toHaveAttribute("data-collapsed", "false");
+
+      // Collapse All -> hides bodies on screen with print:block so Print / PDF always expands all sections
+      soundSpy.mockClear();
+      fireEvent.click(collapseAllBtn);
+      expect(collapseAllBtn).toHaveAttribute("aria-pressed", "true");
+      expect(collapseAllBtn).toHaveTextContent("Expand All");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      for (const [toggle, body] of [
+        [toggle0, body0],
+        [toggle1, body1],
+      ] as const) {
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
+        expect(body).toHaveAttribute("data-collapsed", "true");
+        expect(body.className).toContain("hidden");
+        expect(body.className).toContain("print:block");
+      }
+
+      // Clicking a TOC jump pill for collapsed section 1 auto-expands section 1 before smooth-scrolling
+      const section1El = document.getElementById("signal-section-1") as HTMLElement;
+      expect(section1El).toBeTruthy();
+      const scrollSpy = vi.fn();
+      section1El.scrollIntoView = scrollSpy;
+
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("signal-toc-btn-1"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+      expect(toggle1).toHaveAttribute("aria-expanded", "true");
+      expect(body1).toHaveAttribute("data-collapsed", "false");
+      expect(body1.className).not.toContain("hidden");
+      // Section 0 remains collapsed and master button resets to Collapse All
+      expect(toggle0).toHaveAttribute("aria-expanded", "false");
+      expect(body0).toHaveAttribute("data-collapsed", "true");
+      expect(collapseAllBtn).toHaveAttribute("aria-pressed", "false");
+      expect(collapseAllBtn).toHaveTextContent("Collapse All");
+
+      // Per-section header toggle expands section 0 independently
+      soundSpy.mockClear();
+      fireEvent.click(toggle0);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(toggle0).toHaveAttribute("aria-expanded", "true");
+      expect(body0).toHaveAttribute("data-collapsed", "false");
+
+      // Collapse All then clicking top-level Analyst Memo quick-jump auto-expands collapsed sections
+      fireEvent.click(collapseAllBtn);
+      expect(collapseAllBtn).toHaveTextContent("Expand All");
+      const fullMemoEl = document.getElementById("full-memo") as HTMLElement;
+      const fullMemoScrollSpy = vi.fn();
+      fullMemoEl.scrollIntoView = fullMemoScrollSpy;
+
+      const quickNav = screen.getByRole("navigation", { name: /signal detail sections/i });
+      fireEvent.click(within(quickNav).getByRole("link", { name: /analyst memo/i }));
+      expect(fullMemoScrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+      expect(toggle0).toHaveAttribute("aria-expanded", "true");
+      expect(toggle1).toHaveAttribute("aria-expanded", "true");
+      expect(collapseAllBtn).toHaveTextContent("Collapse All");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("omits signal-collapse-all-btn and signal-section-toc when fewer than 2 memo sections exist while keeping signal-reading-width-toggle active", async () => {
+    const SINGLE_SECTION_CARD: RawStateCard = {
+      ...TEAR_SHEET_CARD,
+      analysis_text: [
+        "## EVIDENCE",
+        "Form 10-Q confirms Data Center revenue surged 42.5% YoY [1].",
+      ].join("\n"),
+    };
+    mockFetchSignalCard.mockResolvedValue(SINGLE_SECTION_CARD);
+
+    renderPage();
+
+    const widthBtn = await screen.findByTestId("signal-reading-width-toggle");
+    expect(widthBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("signal-collapse-all-btn")).toBeNull();
+    expect(screen.queryByTestId("signal-section-toc")).toBeNull();
+    expect(screen.getByTestId("signal-section-toggle-0")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
   });
 });

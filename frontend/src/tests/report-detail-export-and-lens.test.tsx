@@ -15,6 +15,8 @@
  * - SettingsPage selected gold preset badge high-contrast styling (bg-black/20 + dark:bg-black/15)
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -28,6 +30,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as deskAudio from "@/lib/desk-audio";
 import {
   buildReportRichSources,
   buildReportTearSheetMarkdown,
@@ -1083,5 +1086,159 @@ describe("ReportDetailPage Quick-Jump Section TOC & scan-time pill", () => {
     // Next.js 16 App Router page.tsx contract: strictly `export default` ONLY
     const pageModule = await import("@/app/reports/[id]/page");
     expect(Object.keys(pageModule)).toEqual(["default"]);
+  });
+});
+
+// ── 5. Editorial Reading Ergonomics Parity (Cycle 87C) ───────────────────────
+
+describe("ReportDetailPage editorial reading ergonomics parity (Focus Width + Collapsible Sections)", () => {
+  it("toggles max-w-3xl Focus Width across Compact & Full Prose modes, collapses/expands sections with print:block, auto-expands collapsed section on TOC click, and fires opt-in playDeskSound('tick')", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { container } = renderWithProviders(<ReportDetailPage />);
+
+      const widthBtn = await screen.findByTestId("report-reading-width-toggle");
+      const collapseAllBtn = screen.getByTestId("report-collapse-all-btn");
+      const sectionsContainer = screen.getByTestId("report-sections-container");
+
+      // Zero legacy .al-glass in rendered DOM and source file
+      expect(container.querySelector(".al-glass")).toBeNull();
+      const pageSource = fs.readFileSync(
+        path.resolve(__dirname, "../app/reports/[id]/page.tsx"),
+        "utf8",
+      );
+      expect(pageSource).not.toMatch(/\bal-glass\b/);
+
+      // Next.js 16 route page contract: strictly default export ONLY
+      const pageModule = await import("@/app/reports/[id]/page");
+      expect(Object.keys(pageModule)).toEqual(["default"]);
+
+      // Mobile 390x844 safe wrapping on control strip & print:hidden chrome
+      expect(widthBtn.parentElement?.className).toContain("flex-wrap");
+      expect(widthBtn.parentElement?.className).toContain("min-w-0");
+      expect(widthBtn.parentElement?.className).toContain("max-w-full");
+      expect(widthBtn.className).toContain("print:hidden");
+      expect(widthBtn.className).toContain("al-print-hide");
+      expect(collapseAllBtn.className).toContain("print:hidden");
+      expect(collapseAllBtn.className).toContain("al-print-hide");
+
+      // Initial reading width state: full width
+      expect(widthBtn).toHaveAttribute("aria-pressed", "false");
+      expect(widthBtn).toHaveTextContent("Focus Width");
+      expect(sectionsContainer).toHaveAttribute("data-reading-width", "full");
+      expect(sectionsContainer.className).toContain("transition-[max-width]");
+      expect(sectionsContainer.className).toContain("duration-200");
+      expect(sectionsContainer.className).toContain("print:max-w-none");
+      expect(sectionsContainer.className).not.toContain("max-w-3xl");
+
+      // Toggle Focus Width ON -> max-w-3xl mx-auto + tick cue
+      fireEvent.click(widthBtn);
+      expect(widthBtn).toHaveAttribute("aria-pressed", "true");
+      expect(widthBtn).toHaveTextContent("Full Width");
+      expect(sectionsContainer).toHaveAttribute("data-reading-width", "focus");
+      expect(sectionsContainer.className).toContain("max-w-3xl");
+      expect(sectionsContainer.className).toContain("mx-auto");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Switching to Full Prose preserves Focus Width cleanly
+      const toggleGroup = screen.getByTestId("report-view-toggle");
+      fireEvent.click(within(toggleGroup).getByRole("button", { name: /full prose/i }));
+      expect(sectionsContainer).toHaveAttribute("data-reading-width", "focus");
+      expect(sectionsContainer.className).toContain("max-w-3xl");
+      fireEvent.click(within(toggleGroup).getByRole("button", { name: /compact view/i }));
+
+      // Toggle Focus Width OFF -> full width
+      soundSpy.mockClear();
+      fireEvent.click(widthBtn);
+      expect(widthBtn).toHaveAttribute("aria-pressed", "false");
+      expect(widthBtn).toHaveTextContent("Focus Width");
+      expect(sectionsContainer).toHaveAttribute("data-reading-width", "full");
+      expect(sectionsContainer.className).not.toContain("max-w-3xl");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Both sections (KEY DEVELOPMENTS = 0, RISK FACTORS = 1) start expanded
+      const toggle0 = screen.getByTestId("report-section-toggle-0");
+      const toggle1 = screen.getByTestId("report-section-toggle-1");
+      const body0 = screen.getByTestId("report-section-body-0");
+      const body1 = screen.getByTestId("report-section-body-1");
+
+      expect(collapseAllBtn).toHaveAttribute("aria-pressed", "false");
+      expect(collapseAllBtn).toHaveTextContent("Collapse All");
+      expect(toggle0).toHaveAttribute("aria-expanded", "true");
+      expect(toggle1).toHaveAttribute("aria-expanded", "true");
+      expect(body0).toHaveAttribute("data-collapsed", "false");
+      expect(body1).toHaveAttribute("data-collapsed", "false");
+      expect(body0.className).not.toContain("hidden");
+
+      // Collapse All -> hides bodies on screen while preserving print:block for Print / PDF
+      soundSpy.mockClear();
+      fireEvent.click(collapseAllBtn);
+      expect(collapseAllBtn).toHaveAttribute("aria-pressed", "true");
+      expect(collapseAllBtn).toHaveTextContent("Expand All");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      for (const [toggle, body] of [
+        [toggle0, body0],
+        [toggle1, body1],
+      ] as const) {
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
+        expect(body).toHaveAttribute("data-collapsed", "true");
+        expect(body.className).toContain("hidden");
+        expect(body.className).toContain("print:block");
+      }
+
+      // Clicking a TOC jump pill for collapsed section 1 auto-expands section 1 before smooth-scrolling
+      const section1El = document.getElementById("report-section-1") as HTMLElement;
+      expect(section1El).toBeTruthy();
+      const scrollSpy = vi.fn();
+      section1El.scrollIntoView = scrollSpy;
+
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("report-toc-btn-1"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+      expect(toggle1).toHaveAttribute("aria-expanded", "true");
+      expect(body1).toHaveAttribute("data-collapsed", "false");
+      expect(body1.className).not.toContain("hidden");
+      // Section 0 remains collapsed & master toggle returns to Collapse All
+      expect(toggle0).toHaveAttribute("aria-expanded", "false");
+      expect(body0).toHaveAttribute("data-collapsed", "true");
+      expect(collapseAllBtn).toHaveAttribute("aria-pressed", "false");
+      expect(collapseAllBtn).toHaveTextContent("Collapse All");
+
+      // Per-section header toggle expands section 0 independently
+      soundSpy.mockClear();
+      fireEvent.click(toggle0);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(toggle0).toHaveAttribute("aria-expanded", "true");
+      expect(body0).toHaveAttribute("data-collapsed", "false");
+
+      // Collapse All then Expand All restores all sections cleanly
+      fireEvent.click(collapseAllBtn);
+      expect(collapseAllBtn).toHaveTextContent("Expand All");
+      fireEvent.click(collapseAllBtn);
+      expect(collapseAllBtn).toHaveTextContent("Collapse All");
+      expect(toggle0).toHaveAttribute("aria-expanded", "true");
+      expect(toggle1).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("omits report-collapse-all-btn when fewer than 2 sections exist while keeping report-reading-width-toggle available", async () => {
+    mockedParamsId = "3";
+    mockedPathname = "/reports/3";
+    mockFetchReport.mockResolvedValue(HK_SECTOR_REPORT);
+
+    renderWithProviders(<ReportDetailPage />);
+
+    const widthBtn = await screen.findByTestId("report-reading-width-toggle");
+    expect(widthBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("report-collapse-all-btn")).toBeNull();
+    expect(screen.getByTestId("report-section-toggle-0")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
   });
 });

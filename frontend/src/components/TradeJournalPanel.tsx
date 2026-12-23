@@ -11,14 +11,18 @@ import {
   Compass,
   Copy,
   Download,
+  Flame,
   ImageDown,
   NotebookPen,
   Printer,
   RotateCcw,
+  Search,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
 
+import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { Pill, type PillVariant } from "@/components/primitives";
 import * as api from "@/lib/api";
 import { playDeskSound } from "@/lib/desk-audio";
@@ -55,7 +59,19 @@ import { cn } from "@/lib/utils";
 
 export type JournalFilter = "all" | "active" | "closed" | "skipped";
 export type JournalCurrencyFilter = "all" | "usd" | "hkd";
+export type JournalOutcomeFilter = "all" | "wins" | "losses" | "oversized";
 type JournalUnifiedCurrency = "hkd" | "usd";
+
+export interface JournalStreakStats {
+  closedCount: number;
+  currentStreakType: "win" | "loss" | null;
+  currentStreakCount: number;
+  bestWinStreak: number;
+  disciplinedCount: number;
+  oversizedCount: number;
+  totalCount: number;
+  adherencePct: number;
+}
 
 export type JournalRCurvePointStatus = "baseline" | "hit_target" | "stopped";
 
@@ -288,6 +304,106 @@ function compareAscii(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
+function getEntryChronoTimestamp(entry: TradeJournalEntry): string {
+  const maybeUpdated = (
+    entry as TradeJournalEntry & { updatedAt?: string | null }
+  ).updatedAt;
+  if (typeof maybeUpdated === "string" && maybeUpdated.trim()) {
+    return maybeUpdated;
+  }
+  return entry.createdAt;
+}
+
+function compareClosedEntriesChronologically(
+  a: TradeJournalEntry,
+  b: TradeJournalEntry,
+): number {
+  const stampA = getEntryChronoTimestamp(a);
+  const stampB = getEntryChronoTimestamp(b);
+  const timeA = stampA ? Date.parse(stampA) : Number.NaN;
+  const timeB = stampB ? Date.parse(stampB) : Number.NaN;
+  const hasTimeA = Number.isFinite(timeA);
+  const hasTimeB = Number.isFinite(timeB);
+  if (hasTimeA && hasTimeB) {
+    if (timeA !== timeB) return timeA - timeB;
+    return compareAscii(a.id, b.id);
+  }
+  if (hasTimeA !== hasTimeB) {
+    return hasTimeA ? -1 : 1;
+  }
+  const stampCmp = compareAscii(stampA, stampB);
+  if (stampCmp !== 0) return stampCmp;
+  return compareAscii(a.id, b.id);
+}
+
+/**
+ * Pure computation of closed outcome streaks (current win/loss streak + best win streak)
+ * and per-trade risk sizing rule adherence (<= 1.5% risk vs oversized > 1.5% risk).
+ * Orders closed entries chronologically oldest-to-newest consistently with the R-Curve.
+ */
+export function computeJournalStreakStats(
+  entries: readonly TradeJournalEntry[],
+): JournalStreakStats {
+  const totalCount = entries.length;
+  let disciplinedCount = 0;
+  let oversizedCount = 0;
+  const closed: TradeJournalEntry[] = [];
+
+  for (const entry of entries) {
+    if (Number.isFinite(entry.riskPct) && entry.riskPct > 1.5) {
+      oversizedCount += 1;
+    } else {
+      disciplinedCount += 1;
+    }
+    if (entry.status === "hit_target" || entry.status === "stopped") {
+      closed.push(entry);
+    }
+  }
+
+  closed.sort(compareClosedEntriesChronologically);
+
+  let bestWinStreak = 0;
+  let runningWins = 0;
+  for (const entry of closed) {
+    if (entry.status === "hit_target") {
+      runningWins += 1;
+      if (runningWins > bestWinStreak) {
+        bestWinStreak = runningWins;
+      }
+    } else {
+      runningWins = 0;
+    }
+  }
+
+  let currentStreakType: "win" | "loss" | null = null;
+  let currentStreakCount = 0;
+  if (closed.length > 0) {
+    const latestStatus = closed[closed.length - 1].status;
+    currentStreakType = latestStatus === "hit_target" ? "win" : "loss";
+    for (let i = closed.length - 1; i >= 0; i -= 1) {
+      if (closed[i].status === latestStatus) {
+        currentStreakCount += 1;
+      } else {
+        break;
+      }
+    }
+  }
+
+  const adherencePct =
+    totalCount > 0 ? Math.round((disciplinedCount / totalCount) * 100) : 100;
+
+  return {
+    closedCount: closed.length,
+    currentStreakType,
+    currentStreakCount,
+    bestWinStreak,
+    disciplinedCount,
+    oversizedCount,
+    totalCount,
+    adherencePct,
+  };
+}
+
 /**
  * Pure computation of the chronological cumulative realized R-multiple equity curve
  * across closed trades (`hit_target` + `stopped`).
@@ -310,22 +426,9 @@ export function buildJournalCumulativeRSeries(
     });
   }
 
-  closedWithR.sort((a, b) => {
-    const timeA = a.entry.createdAt ? Date.parse(a.entry.createdAt) : Number.NaN;
-    const timeB = b.entry.createdAt ? Date.parse(b.entry.createdAt) : Number.NaN;
-    const hasTimeA = Number.isFinite(timeA);
-    const hasTimeB = Number.isFinite(timeB);
-    if (hasTimeA && hasTimeB) {
-      if (timeA !== timeB) return timeA - timeB;
-      return compareAscii(a.entry.id, b.entry.id);
-    }
-    if (hasTimeA !== hasTimeB) {
-      return hasTimeA ? -1 : 1;
-    }
-    const createdCmp = compareAscii(a.entry.createdAt, b.entry.createdAt);
-    if (createdCmp !== 0) return createdCmp;
-    return compareAscii(a.entry.id, b.entry.id);
-  });
+  closedWithR.sort((a, b) =>
+    compareClosedEntriesChronologically(a.entry, b.entry),
+  );
 
   const points: JournalRCurvePoint[] = [
     {
@@ -972,6 +1075,38 @@ function matchesFilter(
     return entry.status === "hit_target" || entry.status === "stopped";
   }
   return entry.status === "skipped";
+}
+
+function matchesOutcomeFilter(
+  entry: TradeJournalEntry,
+  outcomeFilter: JournalOutcomeFilter,
+): boolean {
+  if (outcomeFilter === "all") return true;
+  if (outcomeFilter === "wins") return entry.status === "hit_target";
+  if (outcomeFilter === "losses") return entry.status === "stopped";
+  return Number.isFinite(entry.riskPct) && entry.riskPct > 1.5;
+}
+
+function matchesSearchQuery(
+  entry: TradeJournalEntry,
+  normalizedQuery: string,
+): boolean {
+  if (!normalizedQuery) return true;
+  const maybeAnchorLabel = (
+    entry as TradeJournalEntry & { anchorLabel?: string | null }
+  ).anchorLabel;
+  const haystack = [
+    entry.ticker,
+    entry.lesson ?? "",
+    entry.note,
+    typeof maybeAnchorLabel === "string" ? maybeAnchorLabel : "",
+    entry.direction,
+    entry.status,
+    STATUS_DISPLAY_LABELS[entry.status],
+  ]
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(normalizedQuery);
 }
 
 function triggerCsvDownload(csv: string, filename: string): void {
@@ -1762,6 +1897,136 @@ function JournalEdgeAutopsyCard({
   );
 }
 
+function JournalStreakStrip({
+  stats,
+  outcomeFilter,
+  onToggleOversized,
+}: {
+  stats: JournalStreakStats;
+  outcomeFilter: JournalOutcomeFilter;
+  onToggleOversized: () => void;
+}) {
+  if (stats.totalCount === 0) return null;
+  if (stats.closedCount === 0 && stats.oversizedCount === 0) return null;
+
+  const isOversizedActive = outcomeFilter === "oversized";
+
+  return (
+    <div
+      data-testid="journal-streak-strip"
+      className="al-print-block flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2.5 text-xs"
+    >
+      {stats.closedCount > 0 && stats.currentStreakType ? (
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <span
+            data-testid="journal-current-streak"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold leading-tight tabular-nums"
+            style={
+              stats.currentStreakType === "win"
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                  }
+                : {
+                    backgroundColor: "var(--al-amber-bg)",
+                    color: "var(--al-amber-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-gold) 36%, transparent)",
+                  }
+            }
+          >
+            <Flame className="size-3 shrink-0" aria-hidden="true" />
+            <span>
+              {stats.currentStreakCount}
+              {stats.currentStreakType === "win" ? "W" : "L"} Streak
+            </span>
+          </span>
+          <span
+            data-testid="journal-best-streak"
+            className="inline-flex shrink-0 items-center whitespace-nowrap font-mono text-[11px] font-semibold tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Best:{" "}
+            <AnimatedNumber
+              value={stats.bestWinStreak}
+              format={(v) => `${Math.round(v)}W`}
+              className="ml-0.5 font-bold text-[var(--al-on-surface)]"
+            />
+          </span>
+        </div>
+      ) : null}
+
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+        <span
+          data-testid="journal-size-discipline"
+          className="inline-flex min-w-0 flex-wrap items-center gap-1 font-mono text-[11px] tabular-nums"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
+          <ShieldCheck
+            className="size-3.5 shrink-0"
+            style={{
+              color:
+                stats.oversizedCount === 0
+                  ? "var(--al-green-fg)"
+                  : "var(--al-amber-fg)",
+            }}
+            aria-hidden="true"
+          />
+          <span className="font-sans font-semibold text-[var(--al-on-surface)]">
+            Size Discipline:
+          </span>{" "}
+          <span
+            className="font-semibold"
+            style={{
+              color:
+                stats.oversizedCount === 0
+                  ? "var(--al-green-fg)"
+                  : "var(--al-on-surface)",
+            }}
+          >
+            {stats.disciplinedCount}/{stats.totalCount} sized ≤1.5% (
+            {stats.adherencePct}%)
+          </span>
+        </span>
+
+        {stats.oversizedCount > 0 ? (
+          <button
+            type="button"
+            data-testid="journal-streak-oversized-btn"
+            aria-pressed={isOversizedActive}
+            data-active={isOversizedActive ? "true" : "false"}
+            onClick={onToggleOversized}
+            title={
+              isOversizedActive
+                ? "Clear oversized risk filter"
+                : "Filter to oversized trades risking >1.5%"
+            }
+            className="al-chip-btn al-print-hide print:hidden h-6 max-w-full shrink-0 whitespace-nowrap px-2 py-0 font-mono text-[10px] font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            style={
+              isOversizedActive
+                ? {
+                    backgroundColor: "var(--al-amber-bg)",
+                    color: "var(--al-amber-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-gold) 45%, transparent)",
+                  }
+                : {
+                    color: "var(--al-amber-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-gold) 32%, var(--al-outline))",
+                  }
+            }
+          >
+            {stats.oversizedCount} oversized (&gt;1.5%)
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function TradeJournalPanel() {
   const entries = useTradeJournal();
   const levelAlerts = useLevelAlerts();
@@ -1769,6 +2034,9 @@ export function TradeJournalPanel() {
   const [filter, setFilter] = useState<JournalFilter>("all");
   const [currencyFilter, setCurrencyFilter] =
     useState<JournalCurrencyFilter>("all");
+  const [outcomeFilter, setOutcomeFilter] =
+    useState<JournalOutcomeFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
   const [unifiedCurrency, setUnifiedCurrency] =
     useState<JournalUnifiedCurrency>("hkd");
   const [fxRate, setFxRate] = useState<number | null>(() =>
@@ -1891,6 +2159,11 @@ export function TradeJournalPanel() {
     [currencyScopedEntries],
   );
 
+  const streakStats = useMemo(
+    () => computeJournalStreakStats(currencyScopedEntries),
+    [currencyScopedEntries],
+  );
+
   const rCurve = useMemo(
     () => buildJournalCumulativeRSeries(currencyScopedEntries),
     [currencyScopedEntries],
@@ -1998,6 +2271,8 @@ export function TradeJournalPanel() {
     let closed = 0;
     let skipped = 0;
     let hitTarget = 0;
+    let stopped = 0;
+    let oversized = 0;
     for (const entry of currencyScopedEntries) {
       if (entry.status === "planned" || entry.status === "open") {
         active += 1;
@@ -2006,8 +2281,12 @@ export function TradeJournalPanel() {
         hitTarget += 1;
       } else if (entry.status === "stopped") {
         closed += 1;
+        stopped += 1;
       } else if (entry.status === "skipped") {
         skipped += 1;
+      }
+      if (Number.isFinite(entry.riskPct) && entry.riskPct > 1.5) {
+        oversized += 1;
       }
     }
     return {
@@ -2016,12 +2295,24 @@ export function TradeJournalPanel() {
       closed,
       skipped,
       hitTarget,
+      stopped,
+      oversized,
     };
   }, [currencyScopedEntries]);
 
+  const normalizedSearchQuery = searchQuery.trim().toLowerCase();
+  const hasSearchOrOutcomeFilter =
+    normalizedSearchQuery.length > 0 || outcomeFilter !== "all";
+
   const visibleEntries = useMemo(
-    () => currencyScopedEntries.filter((entry) => matchesFilter(entry, filter)),
-    [currencyScopedEntries, filter],
+    () =>
+      currencyScopedEntries.filter(
+        (entry) =>
+          matchesFilter(entry, filter) &&
+          matchesOutcomeFilter(entry, outcomeFilter) &&
+          matchesSearchQuery(entry, normalizedSearchQuery),
+      ),
+    [currencyScopedEntries, filter, outcomeFilter, normalizedSearchQuery],
   );
 
   function handleExportCsv() {
@@ -2179,7 +2470,26 @@ export function TradeJournalPanel() {
 
   function handleClearJournal() {
     clearUndoBanner();
+    setSearchQuery("");
+    setOutcomeFilter("all");
     clearTradeJournal();
+  }
+
+  function handleSelectOutcomeFilter(next: JournalOutcomeFilter) {
+    playDeskSound("tick");
+    setOutcomeFilter(next);
+  }
+
+  function handleToggleOversizedFromStreak() {
+    playDeskSound("tick");
+    setOutcomeFilter((prev) => (prev === "oversized" ? "all" : "oversized"));
+  }
+
+  function handleResetSearchAndFilters() {
+    playDeskSound("tick");
+    setSearchQuery("");
+    setOutcomeFilter("all");
+    setFilter("all");
   }
 
   function handleArmEntryStop(entry: TradeJournalEntry) {
@@ -2238,6 +2548,17 @@ export function TradeJournalPanel() {
     { id: "all", label: "All", count: currencyCounts.all },
     { id: "usd", label: "USD ($)", count: currencyCounts.usd },
     { id: "hkd", label: "HKD (HK$)", count: currencyCounts.hkd },
+  ];
+
+  const outcomeOptions: ReadonlyArray<{
+    id: JournalOutcomeFilter;
+    label: string;
+    count: number | null;
+  }> = [
+    { id: "all", label: "All Outcomes", count: null },
+    { id: "wins", label: "Wins (+R)", count: counts.hitTarget },
+    { id: "losses", label: "Losses (-R)", count: counts.stopped },
+    { id: "oversized", label: "Oversized (>1.5%)", count: counts.oversized },
   ];
 
   const currencyScopeLabel = CURRENCY_SCOPE_LABELS[currencyFilter];
@@ -2663,6 +2984,16 @@ export function TradeJournalPanel() {
         ) : null}
       </div>
 
+      {/* Closed Discipline Streak & Rule-Adherence Micro-Strip */}
+      {currencyScopedEntries.length > 0 &&
+      (streakStats.closedCount > 0 || streakStats.oversizedCount > 0) ? (
+        <JournalStreakStrip
+          stats={streakStats}
+          outcomeFilter={outcomeFilter}
+          onToggleOversized={handleToggleOversizedFromStreak}
+        />
+      ) : null}
+
       {/* Institutional Inline SVG Cumulative Realized R-Multiple Equity Curve */}
       {rCurve.closedCount >= 2 ? <JournalRCurveStrip summary={rCurve} /> : null}
 
@@ -2748,6 +3079,103 @@ export function TradeJournalPanel() {
           })}
         </div>
       </div>
+
+      {/* Instant Search & Outcome/Mistake Filter Bar */}
+      {currencyScopedEntries.length > 0 ? (
+        <div
+          data-testid="journal-search-filter-row"
+          className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3 py-2"
+        >
+          <div className="relative flex min-w-0 flex-1 basis-[210px] max-w-full items-center">
+            <Search
+              className="pointer-events-none absolute left-2.5 size-3.5 shrink-0"
+              style={{ color: "var(--al-on-surface-muted)" }}
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              data-testid="journal-search-input"
+              aria-label="Search trade journal"
+              placeholder="Search ticker, lesson, or anchor..."
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              className="al-print-hide print:hidden h-8 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] pl-8 pr-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]/80 transition-colors focus:border-[var(--al-gold)]/55 focus:bg-[var(--al-surface-card)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/30"
+            />
+            {searchQuery.length > 0 ? (
+              <button
+                type="button"
+                data-testid="journal-search-clear"
+                aria-label="Clear journal search"
+                onClick={() => {
+                  playDeskSound("tick");
+                  setSearchQuery("");
+                }}
+                className="al-print-hide print:hidden absolute right-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-[var(--al-surface-card)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                <X className="size-3" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+
+          <div
+            data-testid="journal-outcome-filter-bar"
+            role="group"
+            aria-label="Filter trade journal by outcome or sizing"
+            className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            {outcomeOptions.map((opt) => {
+              const active = outcomeFilter === opt.id;
+              let activeStyle: React.CSSProperties | undefined;
+              if (active) {
+                if (opt.id === "wins") {
+                  activeStyle = {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                  };
+                } else if (opt.id === "losses") {
+                  activeStyle = {
+                    backgroundColor: "var(--al-surface-elevated)",
+                    color: "var(--al-on-surface)",
+                    borderColor: "var(--al-on-surface-muted)",
+                  };
+                } else if (opt.id === "oversized" && (opt.count ?? 0) > 0) {
+                  activeStyle = {
+                    backgroundColor: "var(--al-amber-bg)",
+                    color: "var(--al-amber-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-gold) 45%, transparent)",
+                  };
+                }
+              }
+
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`journal-outcome-${opt.id}`}
+                  aria-pressed={active}
+                  data-active={active ? "true" : "false"}
+                  onClick={() => handleSelectOutcomeFilter(opt.id)}
+                  style={activeStyle}
+                  className="al-chip-btn al-print-hide print:hidden max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  <span>{opt.label}</span>
+                  {opt.count !== null ? (
+                    <>
+                      {" "}
+                      <span className="font-mono text-[11px] opacity-75">
+                        {opt.count}
+                      </span>
+                    </>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       {/* 5-Second Calm Inline Undo Banner */}
       {undoState ? (
@@ -2869,21 +3297,41 @@ export function TradeJournalPanel() {
       ) : visibleEntries.length === 0 ? (
         <div
           data-testid="journal-filter-empty"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed px-4 py-3 text-xs"
+          className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-dashed px-4 py-3 text-xs"
           style={{
             borderColor: "var(--al-outline)",
             color: "var(--al-on-surface-muted)",
           }}
         >
-          <span>No plans match this filter yet.</span>
-          <button
-            type="button"
-            onClick={() => setFilter("all")}
-            className="font-semibold hover:underline"
-            style={{ color: "var(--al-gold)" }}
-          >
-            Show all ({currencyScopedEntries.length})
-          </button>
+          <span className="min-w-0">
+            {hasSearchOrOutcomeFilter
+              ? "No trade plans match your current search or outcome filter."
+              : "No plans match this filter yet."}
+          </span>
+          {hasSearchOrOutcomeFilter ? (
+            <button
+              type="button"
+              data-testid="journal-reset-search-filters"
+              onClick={handleResetSearchAndFilters}
+              className="al-chip-btn al-print-hide print:hidden shrink-0 px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={{
+                borderColor:
+                  "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                color: "var(--al-gold)",
+              }}
+            >
+              Reset search &amp; filters
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setFilter("all")}
+              className="font-semibold hover:underline"
+              style={{ color: "var(--al-gold)" }}
+            >
+              Show all ({currencyScopedEntries.length})
+            </button>
+          )}
         </div>
       ) : (
         <>

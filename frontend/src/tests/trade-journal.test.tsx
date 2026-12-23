@@ -40,10 +40,12 @@ import {
   buildTradeJournalBriefMarkdown,
   clearTradeJournalFxCache,
   computeJournalEdgeAutopsy,
+  computeJournalStreakStats,
   TradeJournalPanel,
 } from "@/components/TradeJournalPanel";
 import * as api from "@/lib/api";
 import type { MarketCatalystItem } from "@/lib/api";
+import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider } from "@/lib/market-context";
 import {
   LEVEL_ALERTS_STORAGE_KEY,
@@ -4577,5 +4579,1009 @@ describe("Personal Edge & Mistake Autopsy Coach (computeJournalEdgeAutopsy & jou
         value: originalClipboard,
       });
     }
+  });
+});
+
+// ── 7. Cycle 87B: Journal Search, Outcome/Mistake Filters & Streak Telemetry ─
+
+describe("Cycle 87B: Journal Search, Outcome/Mistake Filters & Streak Telemetry", () => {
+  function makeStreakEntry(
+    overrides: Partial<TradeJournalEntry> &
+      Pick<TradeJournalEntry, "id" | "ticker" | "status">,
+  ): TradeJournalEntry {
+    return {
+      createdAt: "2026-12-20T08:00:00Z",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 225,
+      plannedRr: 2.5,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 250,
+      riskPct: 1.0,
+      note: "Spot entry · Support floor",
+      lesson: null,
+      ...overrides,
+    };
+  }
+
+  it("computes win streaks, loss streaks, best win streak across interspersed losses, adherence math, and empty list cleanly in computeJournalStreakStats", () => {
+    // 1. Empty list
+    expect(computeJournalStreakStats([])).toEqual({
+      closedCount: 0,
+      currentStreakType: null,
+      currentStreakCount: 0,
+      bestWinStreak: 0,
+      disciplinedCount: 0,
+      oversizedCount: 0,
+      totalCount: 0,
+      adherencePct: 100,
+    });
+
+    // 2. Unclosed entries only + riskPct boundary (1.5 disciplined vs 1.51 oversized)
+    const unclosedOnly: TradeJournalEntry[] = [
+      makeStreakEntry({
+        id: "u-1",
+        ticker: "NVDA",
+        status: "planned",
+        riskPct: 1.5,
+      }),
+      makeStreakEntry({
+        id: "u-2",
+        ticker: "AAPL",
+        status: "open",
+        riskPct: 1.51,
+      }),
+      makeStreakEntry({
+        id: "u-3",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        status: "skipped",
+        riskPct: 0.75,
+      }),
+    ];
+    expect(computeJournalStreakStats(unclosedOnly)).toEqual({
+      closedCount: 0,
+      currentStreakType: null,
+      currentStreakCount: 0,
+      bestWinStreak: 0,
+      disciplinedCount: 2,
+      oversizedCount: 1,
+      totalCount: 3,
+      adherencePct: 67,
+    });
+
+    // 3. Out-of-order closed entries with interspersed loss: [W, W, W, L, W, W] + non-mutating check
+    const interspersed: TradeJournalEntry[] = [
+      makeStreakEntry({
+        id: "s-6",
+        ticker: "NVDA",
+        createdAt: "2026-12-23T10:00:00Z",
+        status: "hit_target",
+        riskPct: 1.0,
+      }),
+      makeStreakEntry({
+        id: "s-4",
+        ticker: "TSLA",
+        createdAt: "2026-12-21T10:00:00Z",
+        status: "stopped",
+        riskPct: 2.0,
+      }),
+      makeStreakEntry({
+        id: "s-2",
+        ticker: "MSFT",
+        createdAt: "2026-12-19T10:00:00Z",
+        status: "hit_target",
+        riskPct: 1.0,
+      }),
+      makeStreakEntry({
+        id: "s-5",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        createdAt: "2026-12-22T10:00:00Z",
+        status: "hit_target",
+        riskPct: 1.25,
+      }),
+      makeStreakEntry({
+        id: "s-1",
+        ticker: "AAPL",
+        createdAt: "2026-12-18T10:00:00Z",
+        status: "hit_target",
+        riskPct: 0.8,
+      }),
+      makeStreakEntry({
+        id: "s-3",
+        ticker: "META",
+        createdAt: "2026-12-20T10:00:00Z",
+        status: "hit_target",
+        riskPct: 1.5,
+      }),
+      makeStreakEntry({
+        id: "s-open",
+        ticker: "GOOGL",
+        createdAt: "2026-12-23T12:00:00Z",
+        status: "open",
+        riskPct: 1.0,
+      }),
+    ];
+    const originalIds = interspersed.map((e) => e.id);
+    const stats = computeJournalStreakStats(interspersed);
+    expect(interspersed.map((e) => e.id)).toEqual(originalIds);
+    expect(stats).toEqual({
+      closedCount: 6,
+      currentStreakType: "win",
+      currentStreakCount: 2,
+      bestWinStreak: 3,
+      disciplinedCount: 6,
+      oversizedCount: 1,
+      totalCount: 7,
+      adherencePct: 86,
+    });
+
+    // 4. Trailing loss streak preserves earlier bestWinStreak
+    const trailingLosses: TradeJournalEntry[] = [
+      makeStreakEntry({
+        id: "l-1",
+        ticker: "NVDA",
+        createdAt: "2026-12-18T08:00:00Z",
+        status: "hit_target",
+        riskPct: 1.0,
+      }),
+      makeStreakEntry({
+        id: "l-2",
+        ticker: "AAPL",
+        createdAt: "2026-12-19T08:00:00Z",
+        status: "hit_target",
+        riskPct: 1.0,
+      }),
+      makeStreakEntry({
+        id: "l-3",
+        ticker: "META",
+        createdAt: "2026-12-20T08:00:00Z",
+        status: "stopped",
+        riskPct: 2.0,
+      }),
+      makeStreakEntry({
+        id: "l-4",
+        ticker: "TSLA",
+        createdAt: "2026-12-21T08:00:00Z",
+        status: "stopped",
+        riskPct: 2.5,
+      }),
+    ];
+    expect(computeJournalStreakStats(trailingLosses)).toEqual({
+      closedCount: 4,
+      currentStreakType: "loss",
+      currentStreakCount: 2,
+      bestWinStreak: 2,
+      disciplinedCount: 2,
+      oversizedCount: 2,
+      totalCount: 4,
+      adherencePct: 50,
+    });
+
+    // 5. Pure loss streak yields bestWinStreak === 0
+    const pureLosses = trailingLosses.slice(2);
+    expect(computeJournalStreakStats(pureLosses)).toEqual({
+      closedCount: 2,
+      currentStreakType: "loss",
+      currentStreakCount: 2,
+      bestWinStreak: 0,
+      disciplinedCount: 0,
+      oversizedCount: 2,
+      totalCount: 2,
+      adherencePct: 0,
+    });
+  });
+
+  it("filters journal entries live via journal-search-input across ticker, lesson, thesis/anchor note, direction, and status, and clears cleanly via journal-search-clear", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      // Empty journal hides search/filter bar cleanly
+      const emptyView = render(<TradeJournalPanel />);
+      expect(
+        screen.queryByTestId("journal-search-filter-row"),
+      ).not.toBeInTheDocument();
+      emptyView.unmount();
+
+      addTradeJournalEntry({
+        id: "srch-nvda",
+        createdAt: "2026-12-18T08:00:00Z",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 200,
+        stopPrice: 190,
+        targetPrice: 225,
+        plannedRr: 2.5,
+        shares: 25,
+        lots: null,
+        lotSize: null,
+        notional: 5000,
+        riskAmount: 250,
+        riskPct: 1.0,
+        note: "Spot entry · Support $190 anchor",
+        lesson: "Waited patiently for 20d SMA reclaim",
+        status: "hit_target",
+      });
+
+      addTradeJournalEntry({
+        id: "srch-hk",
+        createdAt: "2026-12-19T08:00:00Z",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 520,
+        stopPrice: 495,
+        targetPrice: 570,
+        plannedRr: 2.0,
+        shares: 100,
+        lots: 1,
+        lotSize: 100,
+        notional: 52000,
+        riskAmount: 2500,
+        riskPct: 1.0,
+        note: "HKEX board lot pullback",
+        lesson: "Sized 1 lot cleanly into Tencent earnings",
+        status: "planned",
+      });
+
+      addTradeJournalEntry({
+        id: "srch-tsla",
+        createdAt: "2026-12-20T08:00:00Z",
+        ticker: "TSLA",
+        currencyPrefix: "$",
+        direction: "SHORT",
+        stance: "BEARISH",
+        entryPrice: 250,
+        stopPrice: 265,
+        targetPrice: 220,
+        plannedRr: 2.0,
+        shares: 15,
+        lots: null,
+        lotSize: null,
+        notional: 3750,
+        riskAmount: 225,
+        riskPct: 1.8,
+        note: "Resistance rejection fade",
+        lesson: "Honored hard stop above resistance",
+        status: "stopped",
+      });
+
+      render(<TradeJournalPanel />);
+
+      const searchInput = screen.getByTestId("journal-search-input");
+      expect(searchInput).toHaveAttribute(
+        "placeholder",
+        "Search ticker, lesson, or anchor...",
+      );
+      expect(searchInput).toHaveAttribute("aria-label", "Search trade journal");
+      expect(
+        screen.queryByTestId("journal-search-clear"),
+      ).not.toBeInTheDocument();
+
+      // 1. Ticker match (trimmed & case-insensitive)
+      fireEvent.change(searchInput, { target: { value: "  nvda  " } });
+      expect(screen.getByTestId("journal-row-srch-nvda")).toBeInTheDocument();
+      expect(
+        screen.getByTestId("journal-mobile-card-srch-nvda"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-srch-hk"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-srch-tsla"),
+      ).not.toBeInTheDocument();
+
+      const clearBtn = screen.getByTestId("journal-search-clear");
+      expect(clearBtn).toBeInTheDocument();
+
+      // 2. Lesson substring match
+      fireEvent.change(searchInput, { target: { value: "20d sma" } });
+      expect(screen.getByTestId("journal-row-srch-nvda")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-srch-hk"),
+      ).not.toBeInTheDocument();
+
+      // 3. Anchor / thesis note substring match
+      fireEvent.change(searchInput, { target: { value: "hkex board lot" } });
+      expect(screen.getByTestId("journal-row-srch-hk")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-srch-nvda"),
+      ).not.toBeInTheDocument();
+
+      // 4. Direction match
+      fireEvent.change(searchInput, { target: { value: "short" } });
+      expect(screen.getByTestId("journal-row-srch-tsla")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-srch-nvda"),
+      ).not.toBeInTheDocument();
+
+      // 5. Status match
+      fireEvent.change(searchInput, { target: { value: "hit_target" } });
+      expect(screen.getByTestId("journal-row-srch-nvda")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-srch-tsla"),
+      ).not.toBeInTheDocument();
+
+      // 6. Clear button resets input, fires subtle tick, and restores all 3 rows
+      soundSpy.mockClear();
+      fireEvent.click(clearBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(searchInput).toHaveValue("");
+      expect(
+        screen.queryByTestId("journal-search-clear"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("journal-row-srch-nvda")).toBeInTheDocument();
+      expect(screen.getByTestId("journal-row-srch-hk")).toBeInTheDocument();
+      expect(screen.getByTestId("journal-row-srch-tsla")).toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("filters by Outcome & Mistake chips (Wins (+R), Losses (-R), Oversized (>1.5%)) with live counts, subtle conditional amber tint, and opt-in playDeskSound('tick')", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      addTradeJournalEntry({
+        id: "oc-win-1",
+        createdAt: "2026-12-18T08:00:00Z",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 200,
+        stopPrice: 190,
+        targetPrice: 225,
+        plannedRr: 2.5,
+        shares: 25,
+        lots: null,
+        lotSize: null,
+        notional: 5000,
+        riskAmount: 250,
+        riskPct: 1.5, // exact 1.5% boundary -> NOT oversized
+        note: "Disciplined win at 1.5% cap",
+        status: "hit_target",
+      });
+
+      addTradeJournalEntry({
+        id: "oc-win-2",
+        createdAt: "2026-12-19T08:00:00Z",
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 500,
+        stopPrice: 490,
+        targetPrice: 525,
+        plannedRr: 2.5,
+        shares: 100,
+        lots: 1,
+        lotSize: 100,
+        notional: 50000,
+        riskAmount: 1000,
+        riskPct: 1.0,
+        note: "Disciplined HKEX win",
+        status: "hit_target",
+      });
+
+      addTradeJournalEntry({
+        id: "oc-loss-over",
+        createdAt: "2026-12-20T08:00:00Z",
+        ticker: "TSLA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "NEUTRAL",
+        entryPrice: 250,
+        stopPrice: 240,
+        targetPrice: 270,
+        plannedRr: 2.0,
+        shares: 40,
+        lots: null,
+        lotSize: null,
+        notional: 10000,
+        riskAmount: 400,
+        riskPct: 2.0, // oversized (>1.5%)
+        note: "Oversized breakout stop",
+        status: "stopped",
+      });
+
+      addTradeJournalEntry({
+        id: "oc-plan",
+        createdAt: "2026-12-21T08:00:00Z",
+        ticker: "AAPL",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 220,
+        stopPrice: 210,
+        targetPrice: 245,
+        plannedRr: 2.5,
+        shares: 20,
+        lots: null,
+        lotSize: null,
+        notional: 4400,
+        riskAmount: 200,
+        riskPct: 0.8,
+        note: "Planned pullback",
+        status: "planned",
+      });
+
+      render(<TradeJournalPanel />);
+
+      const bar = screen.getByTestId("journal-outcome-filter-bar");
+      const allChip = within(bar).getByTestId("journal-outcome-all");
+      const winsChip = within(bar).getByTestId("journal-outcome-wins");
+      const lossesChip = within(bar).getByTestId("journal-outcome-losses");
+      const oversizedChip = within(bar).getByTestId(
+        "journal-outcome-oversized",
+      );
+
+      expect(allChip).toHaveTextContent("All Outcomes");
+      expect(allChip).toHaveAttribute("aria-pressed", "true");
+      expect(winsChip).toHaveTextContent("Wins (+R) 2");
+      expect(lossesChip).toHaveTextContent("Losses (-R) 1");
+      expect(oversizedChip).toHaveTextContent("Oversized (>1.5%) 1");
+
+      // 1. Click Wins (+R) -> plays tick, emerald active style, shows only hit_target rows
+      soundSpy.mockClear();
+      fireEvent.click(winsChip);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(winsChip).toHaveAttribute("aria-pressed", "true");
+      expect(winsChip).toHaveStyle({
+        backgroundColor: "var(--al-green-bg)",
+        color: "var(--al-green-fg)",
+      });
+      expect(screen.getByTestId("journal-row-oc-win-1")).toBeInTheDocument();
+      expect(screen.getByTestId("journal-row-oc-win-2")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-oc-loss-over"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-oc-plan"),
+      ).not.toBeInTheDocument();
+
+      // 2. Click Losses (-R) -> plays tick, calm neutral style, shows only stopped rows
+      soundSpy.mockClear();
+      fireEvent.click(lossesChip);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(lossesChip).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("journal-row-oc-loss-over")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-oc-win-1"),
+      ).not.toBeInTheDocument();
+
+      // 3. Click Oversized (>1.5%) with count > 0 -> subtle amber tint active, matches only >1.5%
+      soundSpy.mockClear();
+      fireEvent.click(oversizedChip);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(oversizedChip).toHaveAttribute("aria-pressed", "true");
+      expect(oversizedChip).toHaveStyle({
+        backgroundColor: "var(--al-amber-bg)",
+        color: "var(--al-amber-fg)",
+      });
+      expect(screen.getByTestId("journal-row-oc-loss-over")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-oc-win-1"),
+      ).not.toBeInTheDocument();
+
+      // 4. Switch to HKD (HK$) where oversized count === 0 -> amber tint cleanly removed
+      fireEvent.click(screen.getByTestId("journal-currency-hkd"));
+      expect(oversizedChip).toHaveTextContent("Oversized (>1.5%) 0");
+      expect(oversizedChip.style.backgroundColor).toBe("");
+
+      // 5. Return to All currency & All Outcomes -> plays tick and restores all 4 rows
+      fireEvent.click(screen.getByTestId("journal-currency-all"));
+      soundSpy.mockClear();
+      fireEvent.click(allChip);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(allChip).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("journal-row-oc-win-1")).toBeInTheDocument();
+      expect(screen.getByTestId("journal-row-oc-win-2")).toBeInTheDocument();
+      expect(screen.getByTestId("journal-row-oc-loss-over")).toBeInTheDocument();
+      expect(screen.getByTestId("journal-row-oc-plan")).toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("recovers from composed empty filter/search states in 1 click via journal-reset-search-filters (clearing search, outcome filter, and status filter)", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      addTradeJournalEntry({
+        id: "rec-win",
+        createdAt: "2026-12-18T08:00:00Z",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 200,
+        stopPrice: 190,
+        targetPrice: 225,
+        plannedRr: 2.5,
+        shares: 25,
+        lots: null,
+        lotSize: null,
+        notional: 5000,
+        riskAmount: 250,
+        riskPct: 1.0,
+        note: "Closed breakout",
+        status: "hit_target",
+      });
+
+      addTradeJournalEntry({
+        id: "rec-planned",
+        createdAt: "2026-12-19T08:00:00Z",
+        ticker: "AAPL",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 220,
+        stopPrice: 210,
+        targetPrice: 245,
+        plannedRr: 2.5,
+        shares: 20,
+        lots: null,
+        lotSize: null,
+        notional: 4400,
+        riskAmount: 200,
+        riskPct: 1.0,
+        note: "Planned setup",
+        status: "planned",
+      });
+
+      render(<TradeJournalPanel />);
+
+      // Compose Active status filter + Wins (+R) outcome filter + non-matching search query -> 0 visible rows
+      fireEvent.click(screen.getByTestId("journal-filter-active"));
+      fireEvent.click(screen.getByTestId("journal-outcome-wins"));
+      fireEvent.change(screen.getByTestId("journal-search-input"), {
+        target: { value: "nonexistent-ticker" },
+      });
+
+      expect(screen.getByTestId("journal-filter-empty")).toHaveTextContent(
+        "No trade plans match your current search or outcome filter.",
+      );
+      const resetBtn = screen.getByTestId("journal-reset-search-filters");
+      expect(resetBtn).toHaveTextContent("Reset search & filters");
+
+      // 1-click Reset clears search, resets outcome filter to "all", AND resets status filter to "all"
+      soundSpy.mockClear();
+      fireEvent.click(resetBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      expect(screen.getByTestId("journal-search-input")).toHaveValue("");
+      expect(screen.getByTestId("journal-outcome-all")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(screen.getByTestId("journal-filter-all")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(screen.getByTestId("journal-row-rec-win")).toBeInTheDocument();
+      expect(screen.getByTestId("journal-row-rec-planned")).toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("renders journal-streak-strip cleanly and updates live across 1-click Hit +XR, Stopped -1R, Undo, oversized quick-toggle, and currency scope switches", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      // 1. Disciplined planned-only entry -> streak strip stays hidden (0 closed & 0 oversized)
+      addTradeJournalEntry({
+        id: "st-planned-ok",
+        createdAt: "2026-12-17T08:00:00Z",
+        ticker: "MSFT",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 400,
+        stopPrice: 390,
+        targetPrice: 420,
+        plannedRr: 2.0,
+        shares: 10,
+        lots: null,
+        lotSize: null,
+        notional: 4000,
+        riskAmount: 100,
+        riskPct: 1.0,
+        note: "Disciplined planned setup",
+        status: "planned",
+      });
+
+      render(<TradeJournalPanel />);
+      expect(
+        screen.queryByTestId("journal-streak-strip"),
+      ).not.toBeInTheDocument();
+
+      // 2. Add 1 closed win + 2 open trades (one oversized >1.5%) + 1 closed HKD loss
+      act(() => {
+        addTradeJournalEntry({
+          id: "st-win-1",
+          createdAt: "2026-12-18T08:00:00Z",
+          ticker: "NVDA",
+          currencyPrefix: "$",
+          direction: "LONG",
+          stance: "BULLISH",
+          entryPrice: 200,
+          stopPrice: 190,
+          targetPrice: 225,
+          plannedRr: 2.5,
+          shares: 25,
+          lots: null,
+          lotSize: null,
+          notional: 5000,
+          riskAmount: 250,
+          riskPct: 1.0,
+          note: "Initial win",
+          status: "hit_target",
+        });
+        addTradeJournalEntry({
+          id: "st-open-1",
+          createdAt: "2026-12-19T08:00:00Z",
+          ticker: "AAPL",
+          currencyPrefix: "$",
+          direction: "LONG",
+          stance: "BULLISH",
+          entryPrice: 220,
+          stopPrice: 210,
+          targetPrice: 245,
+          plannedRr: 2.5,
+          shares: 20,
+          lots: null,
+          lotSize: null,
+          notional: 4400,
+          riskAmount: 200,
+          riskPct: 1.0,
+          note: "Open USD breakout",
+          status: "open",
+        });
+        addTradeJournalEntry({
+          id: "st-open-over",
+          createdAt: "2026-12-20T08:00:00Z",
+          ticker: "TSLA",
+          currencyPrefix: "$",
+          direction: "LONG",
+          stance: "NEUTRAL",
+          entryPrice: 250,
+          stopPrice: 240,
+          targetPrice: 270,
+          plannedRr: 2.0,
+          shares: 40,
+          lots: null,
+          lotSize: null,
+          notional: 10000,
+          riskAmount: 400,
+          riskPct: 2.2, // oversized
+          note: "Open oversized trade",
+          status: "open",
+        });
+        addTradeJournalEntry({
+          id: "st-hk-loss",
+          createdAt: "2026-12-17T10:00:00Z",
+          ticker: "0700.HK",
+          currencyPrefix: "HK$",
+          direction: "LONG",
+          stance: "NEUTRAL",
+          entryPrice: 500,
+          stopPrice: 490,
+          targetPrice: 520,
+          plannedRr: 2.0,
+          shares: 100,
+          lots: 1,
+          lotSize: 100,
+          notional: 50000,
+          riskAmount: 1000,
+          riskPct: 1.0,
+          note: "Early HKEX stop",
+          status: "stopped",
+        });
+      });
+
+      await waitFor(() => {
+        expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+      });
+
+      // Under All scope: closed sequence oldest->newest is [0700.HK L, NVDA W] -> 1W Streak, Best: 1W, 4/5 sized <=1.5% (80%)
+      const strip = screen.getByTestId("journal-streak-strip");
+      expect(strip).toBeInTheDocument();
+      const currentStreak = screen.getByTestId("journal-current-streak");
+      expect(currentStreak).toHaveTextContent("1W Streak");
+      expect(currentStreak).toHaveStyle({
+        backgroundColor: "var(--al-green-bg)",
+        color: "var(--al-green-fg)",
+      });
+      expect(screen.getByTestId("journal-best-streak")).toHaveTextContent(
+        "Best: 1W",
+      );
+      expect(screen.getByTestId("journal-size-discipline")).toHaveTextContent(
+        "Size Discipline: 4/5 sized ≤1.5% (80%)",
+      );
+
+      // Clicking oversized warning chip inside streak strip toggles Oversized (>1.5%) filter directly
+      const oversizedToggle = screen.getByTestId("journal-streak-oversized-btn");
+      expect(oversizedToggle).toHaveTextContent("1 oversized (>1.5%)");
+      soundSpy.mockClear();
+      fireEvent.click(oversizedToggle);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(screen.getByTestId("journal-outcome-oversized")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(screen.getByTestId("journal-row-st-open-over")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("journal-row-st-open-1"),
+      ).not.toBeInTheDocument();
+
+      // Click again to toggle off
+      fireEvent.click(oversizedToggle);
+      expect(screen.getByTestId("journal-outcome-all")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+
+      // 3. Click 1-click Hit +2.5R on AAPL -> live upgrades to 2W Streak & Best: 2W
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("journal-quick-hit-st-open-1"));
+      });
+      expect(screen.getByTestId("journal-current-streak")).toHaveTextContent(
+        "2W Streak",
+      );
+      expect(screen.getByTestId("journal-best-streak")).toHaveTextContent(
+        "Best: 2W",
+      );
+
+      // 4. Click 1-click Stopped -1R on TSLA -> live flips to 1L Streak (calm amber) while preserving Best: 2W
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("journal-quick-stop-st-open-over"));
+      });
+      const lossStreak = screen.getByTestId("journal-current-streak");
+      expect(lossStreak).toHaveTextContent("1L Streak");
+      expect(lossStreak).toHaveStyle({
+        backgroundColor: "var(--al-amber-bg)",
+        color: "var(--al-amber-fg)",
+      });
+      expect(screen.getByTestId("journal-best-streak")).toHaveTextContent(
+        "Best: 2W",
+      );
+
+      // 5. Click Undo -> reverts TSLA back to open -> streak restores live to 2W Streak (emerald)
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("journal-undo-btn"));
+      });
+      expect(screen.getByTestId("journal-current-streak")).toHaveTextContent(
+        "2W Streak",
+      );
+      expect(screen.getByTestId("journal-current-streak")).toHaveStyle({
+        backgroundColor: "var(--al-green-bg)",
+        color: "var(--al-green-fg)",
+      });
+
+      // 6. Switch to HKD (HK$) scope -> 1 closed stop, 1/1 sized <=1.5% (100%), zero oversized toggle
+      fireEvent.click(screen.getByTestId("journal-currency-hkd"));
+      expect(screen.getByTestId("journal-current-streak")).toHaveTextContent(
+        "1L Streak",
+      );
+      expect(screen.getByTestId("journal-best-streak")).toHaveTextContent(
+        "Best: 0W",
+      );
+      expect(screen.getByTestId("journal-size-discipline")).toHaveTextContent(
+        "Size Discipline: 1/1 sized ≤1.5% (100%)",
+      );
+      expect(
+        screen.queryByTestId("journal-streak-oversized-btn"),
+      ).not.toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("enforces zero .al-glass, museum-editorial solid surfaces, print:hidden on interactive filter controls, and mobile-safe wrapping across Cycle 87B additions", () => {
+    addTradeJournalEntry({
+      id: "craft-win",
+      createdAt: "2026-12-18T08:00:00Z",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 225,
+      plannedRr: 2.5,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5000,
+      riskAmount: 250,
+      riskPct: 1.0,
+      note: "Clean support hold",
+      status: "hit_target",
+    });
+
+    addTradeJournalEntry({
+      id: "craft-over",
+      createdAt: "2026-12-19T08:00:00Z",
+      ticker: "TSLA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "NEUTRAL",
+      entryPrice: 250,
+      stopPrice: 240,
+      targetPrice: 275,
+      plannedRr: 2.5,
+      shares: 30,
+      lots: null,
+      lotSize: null,
+      notional: 7500,
+      riskAmount: 300,
+      riskPct: 2.0,
+      note: "Oversized setup",
+      status: "stopped",
+    });
+
+    const { container } = render(<TradeJournalPanel />);
+
+    // 100% zero .al-glass anywhere in the rendered TradeJournalPanel DOM
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    // Streak strip uses solid museum-editorial card surface & mobile-safe wrapping
+    const streakStrip = screen.getByTestId("journal-streak-strip");
+    expect(streakStrip.className).toContain("bg-[var(--al-surface-card)]");
+    expect(streakStrip.className).toContain("border-[var(--al-outline)]");
+    expect(streakStrip.className).toContain("flex-wrap");
+    expect(streakStrip.className).toContain("min-w-0");
+    expect(streakStrip.className).toContain("max-w-full");
+    expect(streakStrip.className).not.toContain("al-glass");
+
+    const streakOversizedBtn = screen.getByTestId("journal-streak-oversized-btn");
+    expect(streakOversizedBtn.className).toContain("print:hidden");
+
+    // Search & outcome filter row carries print:hidden, solid surface, and wrapping
+    const searchRow = screen.getByTestId("journal-search-filter-row");
+    expect(searchRow.className).toContain("print:hidden");
+    expect(searchRow.className).toContain("bg-[var(--al-surface-card)]");
+    expect(searchRow.className).toContain("flex-wrap");
+    expect(searchRow.className).toContain("min-w-0");
+    expect(searchRow.className).toContain("max-w-full");
+    expect(searchRow.className).not.toContain("al-glass");
+
+    const searchInput = screen.getByTestId("journal-search-input");
+    expect(searchInput.className).toContain("print:hidden");
+    expect(searchInput.className).toContain("min-w-0");
+
+    const outcomeBar = screen.getByTestId("journal-outcome-filter-bar");
+    expect(outcomeBar.className).toContain("print:hidden");
+    expect(outcomeBar.className).toContain("flex-wrap");
+    expect(outcomeBar.className).toContain("min-w-0");
+    for (const id of ["all", "wins", "losses", "oversized"] as const) {
+      const chip = screen.getByTestId(`journal-outcome-${id}`);
+      expect(chip.className).toContain("print:hidden");
+      expect(chip.className).toContain("whitespace-nowrap");
+    }
+
+    // Trigger empty search -> verify clear button & reset button also carry print:hidden
+    fireEvent.change(searchInput, { target: { value: "no-match-xyz" } });
+    expect(screen.getByTestId("journal-search-clear").className).toContain(
+      "print:hidden",
+    );
+    expect(
+      screen.getByTestId("journal-reset-search-filters").className,
+    ).toContain("print:hidden");
+  });
+
+  it("renders size-discipline-only journal-streak-strip when oversized trades exist without closed trades, stays chronologically aligned with R-curve tie-breaks, and resets search/outcome state on Clear", () => {
+    // 1. Chronological tie-break alignment with buildJournalCumulativeRSeries
+    const tiedEntries: TradeJournalEntry[] = [
+      makeStreakEntry({
+        id: "z-win",
+        ticker: "NVDA",
+        createdAt: "2026-12-20T08:00:00Z",
+        status: "hit_target",
+        riskPct: 1.0,
+      }),
+      makeStreakEntry({
+        id: "a-loss",
+        ticker: "META",
+        createdAt: "2026-12-20T08:00:00Z",
+        status: "stopped",
+        riskPct: 1.0,
+      }),
+    ];
+    const rSeries = buildJournalCumulativeRSeries(tiedEntries);
+    const streakFromTied = computeJournalStreakStats(tiedEntries);
+    const lastCurvePoint = rSeries.points[rSeries.points.length - 1];
+    expect(lastCurvePoint?.status).toBe("hit_target");
+    expect(streakFromTied.currentStreakType).toBe("win");
+    expect(streakFromTied.currentStreakCount).toBe(1);
+    expect(streakFromTied.bestWinStreak).toBe(1);
+
+    // 2. Oversized planned entry with 0 closed trades -> shows Size Discipline & oversized toggle, omits Current/Best Streak pills
+    addTradeJournalEntry({
+      id: "over-only-1",
+      createdAt: "2026-12-21T08:00:00Z",
+      ticker: "TSLA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 250,
+      stopPrice: 240,
+      targetPrice: 275,
+      plannedRr: 2.5,
+      shares: 40,
+      lots: null,
+      lotSize: null,
+      notional: 10000,
+      riskAmount: 400,
+      riskPct: 2.0,
+      note: "Oversized planned entry",
+      status: "planned",
+    });
+
+    render(<TradeJournalPanel />);
+
+    expect(screen.getByTestId("journal-streak-strip")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("journal-current-streak"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("journal-best-streak")).not.toBeInTheDocument();
+    expect(screen.getByTestId("journal-size-discipline")).toHaveTextContent(
+      "Size Discipline: 0/1 sized ≤1.5% (0%)",
+    );
+    expect(
+      screen.getByTestId("journal-streak-oversized-btn"),
+    ).toHaveTextContent("1 oversized (>1.5%)");
+
+    // 3. Set active search + outcome filter, click Clear, then log a new entry -> stale filters do not hide the fresh entry
+    fireEvent.change(screen.getByTestId("journal-search-input"), {
+      target: { value: "tsla" },
+    });
+    fireEvent.click(screen.getByTestId("journal-outcome-oversized"));
+    fireEvent.click(screen.getByTestId("journal-clear-btn"));
+    expect(screen.getByTestId("journal-empty-state")).toBeInTheDocument();
+
+    act(() => {
+      addTradeJournalEntry({
+        id: "fresh-after-clear",
+        createdAt: "2026-12-22T08:00:00Z",
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 200,
+        stopPrice: 190,
+        targetPrice: 225,
+        plannedRr: 2.5,
+        shares: 25,
+        lots: null,
+        lotSize: null,
+        notional: 5000,
+        riskAmount: 250,
+        riskPct: 1.0,
+        note: "Fresh disciplined setup",
+        status: "planned",
+      });
+    });
+
+    expect(screen.getByTestId("journal-search-input")).toHaveValue("");
+    expect(screen.getByTestId("journal-outcome-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.getByTestId("journal-row-fresh-after-clear"),
+    ).toBeInTheDocument();
   });
 });
