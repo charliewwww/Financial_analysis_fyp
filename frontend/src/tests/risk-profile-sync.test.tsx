@@ -23,7 +23,12 @@ import {
   clearDailyActionQueueState,
   resetDailyActionQueueMarketCache,
 } from "@/components/DailyActionQueuePanel";
-import { PersonalRiskDefaultsCard } from "@/components/PersonalRiskDefaultsCard";
+import {
+  DESK_RISK_PERSONAS,
+  PersonalRiskDefaultsCard,
+  buildRiskRulesMarkdown,
+  computeSizingCheatSheet,
+} from "@/components/PersonalRiskDefaultsCard";
 import {
   PortfolioExposureCard,
   type PortfolioExposureRowInput,
@@ -41,6 +46,7 @@ import {
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
 import * as deskAudio from "@/lib/desk-audio";
+import * as tearSheet from "@/lib/tear-sheet";
 import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
 import { clearPortfolioState } from "@/lib/portfolio-store";
@@ -349,9 +355,9 @@ describe("PersonalRiskDefaultsCard", () => {
       "US Max Loss: $250/trade · HKEX Max Loss: HK$2,500/trade",
     );
     expect(summary).toHaveTextContent("IBKR");
-    expect(screen.getByTestId("risk-profile-synced-indicator")).toHaveTextContent(
-      "✓ Synced",
-    );
+    const syncedBadge = screen.getByTestId("risk-profile-synced-indicator");
+    expect(syncedBadge).toHaveTextContent("Synced");
+    expect(syncedBadge.textContent).not.toContain("✓");
     expect(playSpy).toHaveBeenCalledWith("tick");
 
     // Switching to 1.5% Moderate updates live US & HKEX dollar risk preview
@@ -1143,5 +1149,556 @@ describe("Cycle 78 Track 78A — Complete Personal Risk Profile & Preferred Brok
     expect(
       within(step3).getByTestId("action-queue-copy-broker-btn"),
     ).toHaveTextContent("Copy Futu / IBKR Sheet");
+  });
+});
+
+// ── Part 5: Cycle 100 Track 100A — Desk Personas, Sizing Matrix & Copy Rules ─
+
+describe("Cycle 100 Track 100A — Desk Persona Presets, Position-Sizing Cheat Sheet & Copy Risk Rules", () => {
+  it("exports DESK_RISK_PERSONAS with all 3 realistic retail-desk presets and exact specs", () => {
+    expect(DESK_RISK_PERSONAS).toEqual([
+      {
+        id: "conservative",
+        label: "Office-Worker Conservative",
+        defaultRiskPct: 0.5,
+        maxSingleNameCapPct: 20,
+        summary: "0.5% risk · 20% cap",
+      },
+      {
+        id: "balanced",
+        label: "Balanced HK/US Swing",
+        defaultRiskPct: 1.0,
+        maxSingleNameCapPct: 30,
+        summary: "1.0% risk · 30% cap",
+      },
+      {
+        id: "active",
+        label: "Active Conviction",
+        defaultRiskPct: 1.5,
+        maxSingleNameCapPct: 35,
+        summary: "1.5% risk · 35% cap",
+      },
+    ]);
+  });
+
+  it("computeSizingCheatSheet calculates exact uncapped 5% / 8% / 10% position sizes and allocations", () => {
+    const sheet = computeSizingCheatSheet({
+      accountSize: 25_000,
+      riskPct: 1.0,
+      maxSingleNameCapPct: 30,
+    });
+
+    expect(sheet.maxRiskAmount).toBe(250);
+    expect(sheet.maxPositionCapAmount).toBe(7_500);
+    expect(sheet.rows).toHaveLength(3);
+
+    expect(sheet.rows[0]).toEqual({
+      stopPct: 5,
+      rawPositionSize: 5_000,
+      cappedPositionSize: 5_000,
+      isCapClamped: false,
+      allocationPct: 20,
+    });
+    expect(sheet.rows[1]).toEqual({
+      stopPct: 8,
+      rawPositionSize: 3_125,
+      cappedPositionSize: 3_125,
+      isCapClamped: false,
+      allocationPct: 12.5,
+    });
+    expect(sheet.rows[2]).toEqual({
+      stopPct: 10,
+      rawPositionSize: 2_500,
+      cappedPositionSize: 2_500,
+      isCapClamped: false,
+      allocationPct: 10,
+    });
+  });
+
+  it("computeSizingCheatSheet clamps tight stop-loss rows when rawPositionSize exceeds maxSingleNameCapPct", () => {
+    // $50,000 × 2.0% = $1,000 risk; 20% cap = $10,000
+    // 5% stop -> raw $20,000 (clamped to $10,000 / 20%)
+    // 8% stop -> raw $12,500 (clamped to $10,000 / 20%)
+    // 10% stop -> raw $10,000 (exact cap boundary -> NOT clamped)
+    const sheet = computeSizingCheatSheet({
+      accountSize: 50_000,
+      riskPct: 2.0,
+      maxSingleNameCapPct: 20,
+    });
+
+    expect(sheet.maxRiskAmount).toBe(1_000);
+    expect(sheet.maxPositionCapAmount).toBe(10_000);
+
+    expect(sheet.rows[0]).toEqual({
+      stopPct: 5,
+      rawPositionSize: 20_000,
+      cappedPositionSize: 10_000,
+      isCapClamped: true,
+      allocationPct: 20,
+    });
+    expect(sheet.rows[1]).toEqual({
+      stopPct: 8,
+      rawPositionSize: 12_500,
+      cappedPositionSize: 10_000,
+      isCapClamped: true,
+      allocationPct: 20,
+    });
+    expect(sheet.rows[2]).toEqual({
+      stopPct: 10,
+      rawPositionSize: 10_000,
+      cappedPositionSize: 10_000,
+      isCapClamped: false,
+      allocationPct: 20,
+    });
+  });
+
+  it("computeSizingCheatSheet guards IEEE-754 exact boundaries and zero/negative/non-finite inputs cleanly", () => {
+    // Exact boundary 1.4% risk / 5% stop = 28% cap (floating-point precision check)
+    const boundary = computeSizingCheatSheet({
+      accountSize: 100_000,
+      riskPct: 1.4,
+      maxSingleNameCapPct: 28,
+    });
+    expect(boundary.rows[0]?.isCapClamped).toBe(false);
+    expect(boundary.rows[0]?.cappedPositionSize).toBeCloseTo(28_000, 6);
+    expect(boundary.rows[0]?.allocationPct).toBeCloseTo(28, 6);
+
+    // Zero account size -> zero allocation without NaN/Infinity
+    const zeroAccount = computeSizingCheatSheet({
+      accountSize: 0,
+      riskPct: 1.0,
+      maxSingleNameCapPct: 30,
+    });
+    expect(zeroAccount.maxRiskAmount).toBe(0);
+    expect(zeroAccount.maxPositionCapAmount).toBe(0);
+    for (const row of zeroAccount.rows) {
+      expect(row.rawPositionSize).toBe(0);
+      expect(row.cappedPositionSize).toBe(0);
+      expect(row.isCapClamped).toBe(false);
+      expect(row.allocationPct).toBe(0);
+    }
+
+    // Negative / NaN / Infinity inputs sanitize cleanly to 0
+    const invalidInputs = computeSizingCheatSheet({
+      accountSize: -5_000,
+      riskPct: Number.NaN,
+      maxSingleNameCapPct: Number.POSITIVE_INFINITY,
+    });
+    expect(invalidInputs.maxRiskAmount).toBe(0);
+    expect(invalidInputs.maxPositionCapAmount).toBe(0);
+    expect(invalidInputs.rows.every((r) => r.cappedPositionSize === 0 && !r.isCapClamped)).toBe(
+      true,
+    );
+  });
+
+  it("computeSizingCheatSheet clamps all rows to 0 when single-name cap is 0% with positive risk", () => {
+    const zeroCap = computeSizingCheatSheet({
+      accountSize: 25_000,
+      riskPct: 1.0,
+      maxSingleNameCapPct: 0,
+    });
+
+    expect(zeroCap.maxRiskAmount).toBe(250);
+    expect(zeroCap.maxPositionCapAmount).toBe(0);
+    for (const row of zeroCap.rows) {
+      expect(row.rawPositionSize).toBeGreaterThan(0);
+      expect(row.cappedPositionSize).toBe(0);
+      expect(row.isCapClamped).toBe(true);
+      expect(row.allocationPct).toBe(0);
+    }
+  });
+
+  it("buildRiskRulesMarkdown builds Notion/Obsidian-ready Markdown with US & HKEX tables, broker, and persona", () => {
+    const md = buildRiskRulesMarkdown({
+      usAccountUsd: 50_000,
+      hkAccountHkd: 500_000,
+      defaultRiskPct: 0.5,
+      maxSingleNameCapPct: 20,
+      preferredBroker: "IBKR",
+    });
+
+    expect(md).toContain("# MarketPulse Personal Risk Rules & Sizing Matrix");
+    expect(md).toContain("Office-Worker Conservative (0.5% risk · 20% cap)");
+    expect(md).toContain("**Preferred Broker:** IBKR");
+    expect(md).toContain("**US Account ($):** $50,000");
+    expect(md).toContain("Max Risk/Trade: $250");
+    expect(md).toContain("Max Single-Name Cap: $10,000");
+    expect(md).toContain("**HKEX Account (HK$):** HK$500,000");
+    expect(md).toContain("Max Risk/Trade: HK$2,500");
+    expect(md).toContain("Max Single-Name Cap: HK$100,000");
+    expect(md).toContain("## US Desk ($) Sizing Matrix");
+    expect(md).toContain("| 5% Stop | $5,000 | 10.0% | Within cap |");
+    expect(md).toContain("| 8% Stop | $3,125 | 6.3% | Within cap |");
+    expect(md).toContain("| 10% Stop | $2,500 | 5.0% | Within cap |");
+    expect(md).toContain("## HKEX Desk (HK$) Sizing Matrix");
+    expect(md).toContain("| 5% Stop | HK$50,000 | 10.0% | Within cap |");
+    expect(md).toContain("| 8% Stop | HK$31,250 | 6.3% | Within cap |");
+    expect(md).toContain("| 10% Stop | HK$25,000 | 5.0% | Within cap |");
+    expect(md).toContain("Sizing Rule:");
+    expect(md).not.toContain("Cap Clamping Note:");
+  });
+
+  it("buildRiskRulesMarkdown includes cap-clamping status and note whenever stop tiers exceed single-name cap", () => {
+    const md = buildRiskRulesMarkdown({
+      usAccountUsd: 25_000,
+      hkAccountHkd: 250_000,
+      defaultRiskPct: 2.0,
+      maxSingleNameCapPct: 30,
+      preferredBroker: "Futu / Moomoo",
+    });
+
+    expect(md).toContain("Custom (2.0% risk · 30% cap)");
+    expect(md).toContain("**Preferred Broker:** Futu / Moomoo");
+    // 5% stop: raw $10,000 / HK$100,000 clamped to $7,500 / HK$75,000 (30.0%)
+    expect(md).toContain(
+      "| 5% Stop | $7,500 | 30.0% | Cap clamped (from $10,000) |",
+    );
+    expect(md).toContain("| 8% Stop | $6,250 | 25.0% | Within cap |");
+    expect(md).toContain("| 10% Stop | $5,000 | 20.0% | Within cap |");
+    expect(md).toContain(
+      "| 5% Stop | HK$75,000 | 30.0% | Cap clamped (from HK$100,000) |",
+    );
+    expect(md).toContain("**Cap Clamping Note:**");
+    expect(md).toContain("$7,500 US / HK$75,000 HKEX");
+  });
+
+  it("renders all 3 Desk Persona buttons with explicit high-contrast Light/Dark brushed-gold active styling and zero .al-chip-btn", () => {
+    render(<PersonalRiskDefaultsCard />);
+
+    const group = screen.getByTestId("risk-persona-group");
+    const conservativeBtn = within(group).getByTestId(
+      "risk-persona-conservative",
+    );
+    const balancedBtn = within(group).getByTestId("risk-persona-balanced");
+    const activeBtn = within(group).getByTestId("risk-persona-active");
+
+    expect(conservativeBtn).toHaveTextContent("Office-Worker Conservative");
+    expect(conservativeBtn).toHaveTextContent("0.5% risk · 20% cap");
+    expect(balancedBtn).toHaveTextContent("Balanced HK/US Swing");
+    expect(balancedBtn).toHaveTextContent("1.0% risk · 30% cap");
+    expect(activeBtn).toHaveTextContent("Active Conviction");
+    expect(activeBtn).toHaveTextContent("1.5% risk · 35% cap");
+
+    // Default profile (1.0% risk · 30% cap) activates Balanced HK/US Swing
+    expect(balancedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(conservativeBtn).toHaveAttribute("aria-pressed", "false");
+    expect(activeBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Explicit high-contrast Light & Dark brushed-gold active classes (NEVER .al-chip-btn!)
+    expect(balancedBtn).toHaveClass(
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    );
+    for (const btn of [conservativeBtn, balancedBtn, activeBtn]) {
+      expect(btn).not.toHaveClass("al-chip-btn");
+    }
+  });
+
+  it("clicking Office-Worker Conservative persists 0.5% risk + 20% cap, plays tick, updates styling, and recalculates US & HKEX matrix live", () => {
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<PersonalRiskDefaultsCard />);
+
+    const conservativeBtn = screen.getByTestId("risk-persona-conservative");
+    fireEvent.click(conservativeBtn);
+
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(readPersonalRiskProfile()).toMatchObject({
+      defaultRiskPct: 0.5,
+      maxSingleNameCapPct: 20,
+      customized: true,
+    });
+    expect(conservativeBtn).toHaveAttribute("aria-pressed", "true");
+    expect(conservativeBtn).toHaveClass(
+      "border-[var(--al-gold)]",
+      "bg-[#fef9eb]",
+      "text-[#7c5a00]",
+      "dark:bg-[#241d0c]",
+      "dark:text-[#f5d57a]",
+    );
+    expect(screen.getByTestId("risk-persona-balanced")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("risk-profile-risk-0.5")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("risk-profile-cap-20")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // US ($25k × 0.5% = $125 risk; 20% cap = $5,000): 5%=$2,500 (10.0%), 8%=$1,562.50 (6.3%), 10%=$1,250 (5.0%)
+    expect(screen.getByTestId("risk-matrix-us-5")).toHaveTextContent("$2,500");
+    expect(screen.getByTestId("risk-matrix-us-5")).toHaveTextContent("(10.0%)");
+    expect(screen.getByTestId("risk-matrix-us-8")).toHaveTextContent(
+      "$1,562.50",
+    );
+    expect(screen.getByTestId("risk-matrix-us-10")).toHaveTextContent("$1,250");
+
+    // HKEX (HK$250k × 0.5% = HK$1,250 risk; 20% cap = HK$50,000)
+    expect(screen.getByTestId("risk-matrix-hk-5")).toHaveTextContent(
+      "HK$25,000",
+    );
+    expect(screen.getByTestId("risk-matrix-hk-8")).toHaveTextContent(
+      "HK$15,625",
+    );
+    expect(screen.getByTestId("risk-matrix-hk-10")).toHaveTextContent(
+      "HK$12,500",
+    );
+  });
+
+  it("clicking Active Conviction and Balanced HK/US Swing persists both fields and recalculates the matrix cleanly", () => {
+    render(<PersonalRiskDefaultsCard />);
+
+    // Switch to Active Conviction (1.5% risk · 35% cap)
+    fireEvent.click(screen.getByTestId("risk-persona-active"));
+    expect(readPersonalRiskProfile()).toMatchObject({
+      defaultRiskPct: 1.5,
+      maxSingleNameCapPct: 35,
+      customized: true,
+    });
+    expect(screen.getByTestId("risk-persona-active")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("risk-profile-risk-1.5")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("risk-profile-cap-35")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    // $25k × 1.5% = $375 risk -> 5% stop = $7,500 (30.0%, <= 35% cap)
+    expect(screen.getByTestId("risk-matrix-us-5")).toHaveTextContent("$7,500");
+    expect(screen.getByTestId("risk-matrix-us-5")).toHaveTextContent("(30.0%)");
+    expect(screen.getByTestId("risk-matrix-us-5")).not.toHaveTextContent(
+      "Cap clamped",
+    );
+    expect(screen.getByTestId("risk-matrix-hk-5")).toHaveTextContent(
+      "HK$75,000",
+    );
+
+    // Switch back to Balanced HK/US Swing (1.0% risk · 30% cap)
+    fireEvent.click(screen.getByTestId("risk-persona-balanced"));
+    expect(readPersonalRiskProfile()).toMatchObject({
+      defaultRiskPct: 1.0,
+      maxSingleNameCapPct: 30,
+    });
+    expect(screen.getByTestId("risk-persona-balanced")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("risk-matrix-us-5")).toHaveTextContent("$5,000");
+    expect(screen.getByTestId("risk-matrix-hk-5")).toHaveTextContent(
+      "HK$50,000",
+    );
+  });
+
+  it("displays compact Cap clamped badges on clamped 5% & 8% matrix rows for both US and HKEX and clears persona highlight on custom mix", () => {
+    render(<PersonalRiskDefaultsCard />);
+
+    // Custom combination: 2.0% risk + 20% cap -> clamps 5% & 8% rows, leaves 10% exact cap unclamped
+    fireEvent.click(screen.getByTestId("risk-profile-risk-2"));
+    fireEvent.click(screen.getByTestId("risk-profile-cap-20"));
+
+    // None of the 3 presets match 2.0% / 20%
+    expect(screen.getByTestId("risk-persona-conservative")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("risk-persona-balanced")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("risk-persona-active")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    // US ($25k, 20% cap = $5,000): 5% & 8% clamped to $5,000 (20.0%); 10% = $5,000 unclamped
+    const us5 = screen.getByTestId("risk-matrix-us-5");
+    const us8 = screen.getByTestId("risk-matrix-us-8");
+    const us10 = screen.getByTestId("risk-matrix-us-10");
+    expect(us5).toHaveTextContent("Cap clamped");
+    expect(us5).toHaveTextContent("$5,000");
+    expect(us8).toHaveTextContent("Cap clamped");
+    expect(us8).toHaveTextContent("$5,000");
+    expect(us10).not.toHaveTextContent("Cap clamped");
+    expect(us10).toHaveTextContent("$5,000");
+
+    // HKEX (HK$250k, 20% cap = HK$50,000): 5% & 8% clamped to HK$50,000; 10% unclamped
+    const hk5 = screen.getByTestId("risk-matrix-hk-5");
+    const hk8 = screen.getByTestId("risk-matrix-hk-8");
+    const hk10 = screen.getByTestId("risk-matrix-hk-10");
+    expect(hk5).toHaveTextContent("Cap clamped");
+    expect(hk5).toHaveTextContent("HK$50,000");
+    expect(hk8).toHaveTextContent("Cap clamped");
+    expect(hk8).toHaveTextContent("HK$50,000");
+    expect(hk10).not.toHaveTextContent("Cap clamped");
+    expect(hk10).toHaveTextContent("HK$50,000");
+  });
+
+  it("recalculates US & HKEX matrix live when account equity presets change ($100k US / HK$1M HKEX)", () => {
+    render(<PersonalRiskDefaultsCard />);
+
+    fireEvent.click(screen.getByTestId("risk-profile-us-preset-100000"));
+    fireEvent.click(screen.getByTestId("risk-profile-hk-preset-1000000"));
+
+    // $100k × 1% = $1,000 risk -> 5%=$20,000, 8%=$12,500, 10%=$10,000
+    expect(screen.getByTestId("risk-matrix-us-column")).toHaveTextContent(
+      "Risk $1,000 · Cap $30,000",
+    );
+    expect(screen.getByTestId("risk-matrix-us-5")).toHaveTextContent("$20,000");
+    expect(screen.getByTestId("risk-matrix-us-8")).toHaveTextContent("$12,500");
+    expect(screen.getByTestId("risk-matrix-us-10")).toHaveTextContent(
+      "$10,000",
+    );
+
+    // HK$1M × 1% = HK$10,000 risk -> 5%=HK$200,000, 8%=HK$125,000, 10%=HK$100,000
+    expect(screen.getByTestId("risk-matrix-hk-column")).toHaveTextContent(
+      "Risk HK$10,000 · Cap HK$300,000",
+    );
+    expect(screen.getByTestId("risk-matrix-hk-5")).toHaveTextContent(
+      "HK$200,000",
+    );
+    expect(screen.getByTestId("risk-matrix-hk-8")).toHaveTextContent(
+      "HK$125,000",
+    );
+    expect(screen.getByTestId("risk-matrix-hk-10")).toHaveTextContent(
+      "HK$100,000",
+    );
+  });
+
+  it("Copy Risk Rules button copies Markdown via copyTextToClipboard, plays tick, shows single-check emerald Copied Rules for 2s without literal checkmark, and reverts", async () => {
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    savePersonalRiskProfile({
+      usAccountUsd: 50_000,
+      hkAccountHkd: 500_000,
+      defaultRiskPct: 0.5,
+      maxSingleNameCapPct: 20,
+      preferredBroker: "IBKR",
+    });
+
+    vi.useFakeTimers();
+
+    render(<PersonalRiskDefaultsCard />);
+
+    const copyBtn = screen.getByTestId("risk-profile-copy-btn");
+    expect(copyBtn).toHaveClass("print:hidden");
+    expect(copyBtn).toHaveTextContent("Copy Risk Rules");
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copiedMarkdown = copySpy.mock.calls[0]?.[0] as string;
+    expect(copiedMarkdown).toContain(
+      "# MarketPulse Personal Risk Rules & Sizing Matrix",
+    );
+    expect(copiedMarkdown).toContain("**Preferred Broker:** IBKR");
+    expect(copiedMarkdown).toContain("| 5% Stop | $5,000 | 10.0% | Within cap |");
+    expect(copiedMarkdown).toContain(
+      "| 5% Stop | HK$50,000 | 10.0% | Within cap |",
+    );
+    expect(playSpy).toHaveBeenCalledWith("tick");
+
+    // Emerald confirmation with <Check /> icon + "Copied Rules" and strictly ZERO literal "✓"
+    expect(copyBtn).toHaveTextContent("Copied Rules");
+    expect(copyBtn.textContent).not.toContain("✓");
+    expect(copyBtn.querySelector("svg")).not.toBeNull();
+    expect(copyBtn).toHaveClass(
+      "bg-emerald-50",
+      "text-emerald-700",
+      "dark:bg-emerald-950/60",
+      "dark:text-emerald-300",
+    );
+
+    // Holds through 1900ms, reverts cleanly after 2000ms
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(copyBtn).toHaveTextContent("Copied Rules");
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(copyBtn).toHaveTextContent("Copy Risk Rules");
+  });
+
+  it("cleans up pending Copy Risk Rules confirmation timer on unmount and skips confirmation when copy fails", async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const { unmount } = render(<PersonalRiskDefaultsCard />);
+    const copyBtn = screen.getByTestId("risk-profile-copy-btn");
+
+    // 1. Clipboard failure does not flip button, schedule timer, or play tick
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).not.toHaveBeenCalled();
+    expect(copyBtn).toHaveTextContent("Copy Risk Rules");
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 2. Clipboard success schedules 2s timer; unmounting clears it cleanly
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(copyBtn).toHaveTextContent("Copied Rules");
+    expect(vi.getTimerCount()).toBe(1);
+
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Advancing past 2s after unmount triggers no errors
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+  });
+
+  it("enforces solid opaque sizing matrix classes, zero .al-glass, and mobile min-w-0/max-w-full overflow safety", () => {
+    const { container } = render(<PersonalRiskDefaultsCard />);
+
+    const matrix = screen.getByTestId("risk-profile-sizing-matrix");
+    expect(matrix).toHaveClass(
+      "bg-slate-50",
+      "dark:bg-[#1e293b]",
+      "border",
+      "border-[var(--al-outline)]",
+      "rounded-xl",
+      "p-3.5",
+      "min-w-0",
+      "max-w-full",
+    );
+    expect(matrix.innerHTML).not.toContain("al-glass");
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.innerHTML).not.toContain("al-glass");
+
+    // Two-column responsive desk layout
+    const deskGrid = matrix.querySelector(".grid-cols-1.sm\\:grid-cols-2");
+    expect(deskGrid).not.toBeNull();
+    expect(within(matrix).getByText("US Desk ($)")).toBeInTheDocument();
+    expect(within(matrix).getByText("HKEX Desk (HK$)")).toBeInTheDocument();
   });
 });

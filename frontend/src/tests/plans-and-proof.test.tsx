@@ -2466,3 +2466,328 @@ describe("Cycle 95C Milestone Cycle 95 Executive Proof Sync", () => {
     }
   });
 });
+
+describe("Cycle 100C Milestone Cycle 100 Executive Proof Sync", () => {
+  it("renders plans-cycle-100-proof with all 4 landmark KPI tiles, solid opaque surface classes, updated suite banner, and preserved Cycle 80–95 callouts", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const { default: PlansPage } = await import("@/app/plans/page");
+    renderWithProviders(<PlansPage />);
+
+    // Updated Problem-Solver suite summary banner
+    const suite = screen.getByTestId("plans-problem-solver-suite");
+    expect(suite).toHaveTextContent(
+      "Milestone Cycle 100 · 2,000+ Tests (1,190+ UI) · 85+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Backup · 100.0% Zero-Glass (25 Routes)",
+    );
+
+    // Preserves earlier milestone callouts alongside Milestone Cycle 100 landmark
+    expect(screen.getByTestId("plans-cycle-80-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-85-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-90-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-95-proof")).toBeInTheDocument();
+
+    const cycle100Proof = screen.getByTestId("plans-cycle-100-proof");
+    expect(cycle100Proof).toBeInTheDocument();
+    expect(cycle100Proof.className).toContain("bg-white");
+    expect(cycle100Proof.className).toContain("dark:bg-[#161e2e]");
+    expect(cycle100Proof.className).not.toContain("al-glass");
+
+    // 4 magnetic KPI tiles + header badge
+    expect(cycle100Proof.querySelectorAll(".al-magnetic-card")).toHaveLength(4);
+    expect(cycle100Proof).toHaveTextContent("MILESTONE CYCLE 100 · LANDMARK EXECUTIVE PROOF");
+    expect(cycle100Proof).toHaveTextContent("2,000+ Tests · 85+ Green CI Cycles");
+    expect(cycle100Proof).toHaveTextContent("1,190+ frontend across 78 Vitest files");
+    expect(cycle100Proof).toHaveTextContent("813 backend (421 Core · 392 API)");
+    expect(cycle100Proof).toHaveTextContent("100.0% Zero-Glass across all 25 routes");
+    expect(cycle100Proof).toHaveTextContent("10 Cards");
+    expect(cycle100Proof).toHaveTextContent("Portfolio Stress-Test Survival Card (Hide $ default)");
+    expect(cycle100Proof).toHaveTextContent("9-Store .json");
+    expect(cycle100Proof).toHaveTextContent("deskWeights 9th store");
+    expect(cycle100Proof).toHaveTextContent("$0.00 Desk");
+    expect(cycle100Proof).toHaveTextContent("Cloud-API Counterfactual Savings Calculator on /spend");
+  });
+
+  it("highlights all Cycles 96–98 shipped capabilities inside plans-cycle-100-proof", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const { default: PlansPage } = await import("@/app/plans/page");
+    renderWithProviders(<PlansPage />);
+
+    const cycle100Proof = screen.getByTestId("plans-cycle-100-proof");
+
+    // Cycle 96 deliverables
+    expect(cycle100Proof).toHaveTextContent("WhatIfPriceSimulator Arm Alert @ Simulated Price & Copy What-If");
+    expect(cycle100Proof).toHaveTextContent("HK/US Passive Income & Dividend Tax Reality");
+    expect(cycle100Proof).toHaveTextContent("30% US W-8BEN / 0% HK Local / 10% H-Share");
+    expect(cycle100Proof).toHaveTextContent("monthly passive cashflow");
+    expect(cycle100Proof).toHaveTextContent("AgentGallery persistent desk weights (marketpulse-desk-weights-v1) & In Book chips");
+
+    // Cycle 97 deliverables
+    expect(cycle100Proof).toHaveTextContent("9-Store Full-Workspace Backup & Atomic Restore");
+    expect(cycle100Proof).toHaveTextContent("legacy 6/7/8-store compat");
+    expect(cycle100Proof).toHaveTextContent("Last backed up freshness badge");
+    expect(cycle100Proof).toHaveTextContent(
+      "PortfolioCatalystRadar Filter Chips (All, Earnings, Dividends, ≤14d Urgent) & Copy Brief (.md)",
+    );
+    expect(cycle100Proof).toHaveTextContent(
+      "portfolio-csv thesis_tag / buy_thesis Round-Trip & Download Template (.csv)",
+    );
+
+    // Cycle 98 deliverables
+    expect(cycle100Proof).toHaveTextContent("Interactive Dual-Market HKEX / US Session Clock & Ritual Popover");
+    expect(cycle100Proof).toHaveTextContent("MarketSessionPulseBar");
+    expect(cycle100Proof).toHaveTextContent("08:15/12:15/21:00 HKT office-worker rituals");
+    expect(cycle100Proof).toHaveTextContent(
+      "Exposure Single-Name Cap Quick-Tuner (20%/25%/30%/35%) & privacy-aware Copy Brief (.md)",
+    );
+    expect(cycle100Proof).toHaveTextContent(
+      "3-Line Futu/IBKR Broker Bracket Ticket & Net-After-Fee 1R/2R/3R Profit Ladder",
+    );
+    expect(cycle100Proof).toHaveTextContent("HKEX Rule 501 tick-snapped");
+  });
+
+  it("highlights all Cycles 99–100 landmark deliverables inside plans-cycle-100-proof", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const { default: PlansPage } = await import("@/app/plans/page");
+    renderWithProviders(<PlansPage />);
+
+    const cycle100Proof = screen.getByTestId("plans-cycle-100-proof");
+
+    // Cycle 99 deliverables
+    expect(cycle100Proof).toHaveTextContent("Quick Manual Trade Entry Modal");
+    expect(cycle100Proof).toHaveTextContent("/profile#trade-journal");
+    expect(cycle100Proof).toHaveTextContent("700 → 0700.HK auto-normalization & live R:R preview");
+    expect(cycle100Proof).toHaveTextContent(
+      "10th Shareable 1200×630 Retina PNG Card — Portfolio Stress-Test Survival Card",
+    );
+    expect(cycle100Proof).toHaveTextContent("PortfolioStressSimulator with Hide $ default privacy masking");
+    expect(cycle100Proof).toHaveTextContent("Local Ollama $0.00 Cloud-API Counterfactual Savings Calculator");
+    expect(cycle100Proof).toHaveTextContent("GPT-4o / Claude Sonnet / Gemini Pro live savings & 30-day desk projection");
+
+    // Cycle 100 deliverables
+    expect(cycle100Proof).toHaveTextContent(
+      "Desk Risk Persona Presets & Instant US/HKEX Position-Sizing Reference Matrix",
+    );
+    expect(cycle100Proof).toHaveTextContent("Copy Risk Rules (.md)");
+    expect(cycle100Proof).toHaveTextContent("/profile#risk-defaults");
+    expect(cycle100Proof).toHaveTextContent(
+      "Target-Weight 1-Click Share Solver (10%/15%/20%/Cap) & 3-Line Broker Order Ticket",
+    );
+    expect(cycle100Proof).toHaveTextContent("PortfolioRebalanceCard on /portfolio");
+  });
+
+  it("syncs all 3 tier cards, Problem-Solver pillars, and the 4-column Comparison Matrix to Milestone Cycle 100", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const { default: PlansPage } = await import("@/app/plans/page");
+    renderWithProviders(<PlansPage />);
+
+    for (const tierTestId of [
+      "tier-card-starter",
+      "tier-card-pro",
+      "tier-card-desk",
+    ] as const) {
+      const tierCard = screen.getByTestId(tierTestId);
+      expect(tierCard).toHaveTextContent("2,000+ automated tests");
+      expect(tierCard).toHaveTextContent("1,190+ frontend across 78 Vitest files");
+      expect(tierCard).toHaveTextContent("85+ consecutive green CI cycles");
+      expect(tierCard).toHaveTextContent("10 Shareable 1200×630 Retina PNG Cards");
+      expect(tierCard).toHaveTextContent("Portfolio Stress-Test Survival Card");
+      expect(tierCard).toHaveTextContent("9-Store Full-Workspace .json Backup & Atomic Restore");
+      expect(tierCard).toHaveTextContent("Dual-Market HKEX / US Session Clock & Ritual Popover");
+      expect(tierCard).toHaveTextContent("Quick Manual Trade Entry Modal");
+      expect(tierCard).toHaveTextContent("Local Ollama $0.00 Cloud-API Counterfactual Savings Calculator");
+      expect(tierCard).toHaveTextContent("Desk Risk Persona Presets");
+      expect(tierCard).toHaveTextContent("Target-Weight 1-Click Share Solver (10%/15%/20%/Cap)");
+    }
+
+    const comparisonSection = screen.getByRole("region", {
+      name: /why marketpulse wins comparison matrix/i,
+    });
+    const table = within(comparisonSection).getByRole("table");
+    expect(table).toHaveTextContent(
+      "Dual-Market HKT/ET Clock, Broker Bracket Tickets & Target-Weight Solver",
+    );
+    expect(table).toHaveTextContent("HKT/ET Rituals · 3-Line Bracket · 10%/15%/20% Solver");
+    expect(table).toHaveTextContent(
+      "10 Retina PNGs, 9-Store Backup, Manual Trade Modal & $0 Ollama Savings",
+    );
+    expect(table).toHaveTextContent("10 PNGs · 9-Store · Tax Reality · $0 Cloud Savings");
+
+    const autopsyCard = screen.getByTestId("problem-solver-card-autopsy-whatif-png");
+    expect(autopsyCard).toHaveTextContent("Grade A–D · 9-Store · 10 PNGs");
+    expect(autopsyCard).toHaveTextContent("Quick Manual Trade Entry Modal");
+  });
+
+  it("includes the full Milestone Cycle 100 executive proof section in Copy Executive Brief Markdown", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      renderWithProviders(<PlansPage />);
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("plans-copy-pitch-btn"));
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const briefMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+
+      expect(briefMd).toContain("## Milestone Cycle 100 Executive Proof (Cycles 96–100)");
+      expect(briefMd).toContain("Target-Weight 1-Click Share Solver (`10%/15%/20%/Cap`) & 3-Line Broker Order Ticket");
+      expect(briefMd).toContain("Desk Risk Persona Presets & Instant US/HKEX Position-Sizing Reference Matrix + `Copy Risk Rules (.md)`");
+      expect(briefMd).toContain("10th Shareable `1200×630` Retina PNG Card (Portfolio Stress-Test Survival Card)");
+      expect(briefMd).toContain("Local Ollama `$0.00` Cloud-API Counterfactual Savings Calculator");
+      expect(briefMd).toContain("Quick Manual Trade Entry Modal (`/profile#trade-journal`)");
+      expect(briefMd).toContain("3-Line Broker Bracket Ticket + Net-After-Fee `1R/2R/3R` Profit Ladder");
+      expect(briefMd).toContain("Interactive Dual-Market HKEX / US Session Clock & Ritual Popover");
+      expect(briefMd).toContain("9-Store Full-Workspace Backup & Atomic Restore");
+      expect(briefMd).toContain("`30% US W-8BEN / 0% HK Local / 10% H-Share`");
+      expect(briefMd).toContain("`2,000+` automated tests");
+      expect(briefMd).toContain("`1,190+` frontend across `78` Vitest files");
+      expect(briefMd).toContain("`85+` consecutive green GitHub CI cycles");
+      expect(briefMd).toContain("10 Shareable `1200×630` Retina PNG Cards");
+      expect(briefMd).toContain("100.0% Zero-Glass Solid Editorial Craft across all 25 Next.js routes");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("enforces the Next.js 16 SWC JSXText </strong>{\" \"} spacing invariant across every <strong> in plans/page.tsx source and rendered DOM", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const plansSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/plans/page.tsx"),
+      "utf8",
+    );
+
+    // Strict multiline source scan: every </strong> not immediately ending a </span> must be followed on the same line by {" "}
+    const sourceStrongMatches = Array.from(
+      plansSource.matchAll(/<\/strong>([\s\S]{0,24})/g),
+    );
+    expect(sourceStrongMatches.length).toBeGreaterThanOrEqual(40);
+    for (const match of sourceStrongMatches) {
+      const trailing = match[1] ?? "";
+      const isTerminalBeforeCloseSpan = trailing.trimStart().startsWith("</span");
+      if (!isTerminalBeforeCloseSpan) {
+        expect(
+          trailing.startsWith('{" "}'),
+          `Missing explicit {" "} immediately after </strong> in plans/page.tsx near: "${trailing.slice(0, 24)}"`,
+        ).toBe(true);
+      }
+    }
+
+    // Rendered DOM scan: verify zero glued words after every <strong> node
+    const { default: PlansPage } = await import("@/app/plans/page");
+    const { container } = renderWithProviders(<PlansPage />);
+    const strongEls = Array.from(container.querySelectorAll("strong"));
+    expect(strongEls.length).toBeGreaterThanOrEqual(40);
+
+    for (const strongEl of strongEls) {
+      const next = strongEl.nextSibling;
+      if (next && next.nodeType === Node.TEXT_NODE) {
+        const trailingText = next.textContent ?? "";
+        if (trailingText.length > 0 && !/^[.,:;!?)\]]/.test(trailingText)) {
+          expect(
+            trailingText,
+            `Glued inline text after <strong>${strongEl.textContent}</strong>: "${trailingText.slice(0, 24)}"`,
+          ).toMatch(/^\s/);
+        }
+      }
+    }
+
+    const cycle100Text = screen.getByTestId("plans-cycle-100-proof").textContent ?? "";
+    expect(cycle100Text).not.toContain("Modalinside");
+    expect(cycle100Text).not.toContain("Calculatoron");
+    expect(cycle100Text).not.toContain("Popoverin");
+    expect(cycle100Text).not.toContain("Restore(");
+    expect(cycle100Text).toContain("Modal inside /profile#trade-journal");
+    expect(cycle100Text).toContain("Calculator on /spend");
+    expect(cycle100Text).toContain("Popover in MarketSessionPulseBar");
+    expect(cycle100Text).toContain("Restore (deskWeights");
+  });
+
+  it("enforces the permanent Zero-.al-glass CI guard and strict Next.js 16 default-only export on app/plans/page.tsx", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const PlansModule = await import("@/app/plans/page");
+    expect(Object.keys(PlansModule)).toEqual(["default"]);
+    expect(typeof PlansModule.default).toBe("function");
+
+    const plansSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/plans/page.tsx"),
+      "utf8",
+    );
+    expect(plansSource).not.toMatch(/\bal-glass\b/);
+
+    const PlansPage = PlansModule.default;
+    const { container } = renderWithProviders(<PlansPage />);
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelectorAll('[class*="al-glass"]')).toHaveLength(0);
+  });
+
+  it("verifies README.md is fully synced to the Milestone Cycle 100 test ledger (2,000+ tests, 1,190+ UI across 78 files, 85+ CI cycles, 10 PNGs & 9-Store backup)", () => {
+    const readmeSource = fs.readFileSync(
+      path.resolve(__dirname, "../../../README.md"),
+      "utf8",
+    );
+
+    expect(readmeSource).toContain(
+      "Tests-2%2C000%2B%20%7C%20421%20Core%20%7C%20392%20API%20%7C%201%2C190%2B%20UI",
+    );
+    expect(readmeSource).toContain("Milestone Cycle 100");
+    expect(readmeSource).toContain("2,000+ passing automated tests");
+    expect(readmeSource).toContain("**1,190+** passing across **78** Vitest files");
+    expect(readmeSource).toContain("421");
+    expect(readmeSource).toContain("392");
+    expect(readmeSource).toContain("85+ consecutive green CI cycles");
+    expect(readmeSource).toContain("10 Institutional `1200×630` Retina PNG Cards");
+    expect(readmeSource).toContain("Privacy-Safe Portfolio Stress-Test Survival Card");
+    expect(readmeSource).toContain("9-Store Full-Workspace `.json` Backup & Atomic Restore");
+    expect(readmeSource).toContain("Dual-Market HKEX / US Session Clock & Ritual Popover");
+    expect(readmeSource).toContain("Quick Manual Trade Entry Modal");
+    expect(readmeSource).toContain("Local Ollama `$0.00` Cloud-API Counterfactual Savings Calculator");
+    expect(readmeSource).toContain("Desk Risk Persona Presets");
+    expect(readmeSource).toContain("Target-Weight 1-Click Share Solver (`10%/15%/20%/Cap`)");
+    expect(readmeSource).toContain("30% US W-8BEN / 0% HK Local / 10% H-Share");
+    expect(readmeSource).toContain("100.0% Zero-`.al-glass`");
+  });
+
+  it("prevents stale Cycle 95 test-badge regressions in README.md and maintains strict public privacy hygiene across README.md and plans/page.tsx", () => {
+    const readmeSource = fs.readFileSync(
+      path.resolve(__dirname, "../../../README.md"),
+      "utf8",
+    );
+    const plansSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/plans/page.tsx"),
+      "utf8",
+    );
+
+    // No stale Cycle 95 test counts remaining in README.md active metrics
+    expect(readmeSource).not.toContain("1,915+");
+    expect(readmeSource).not.toContain("1%2C915%2B");
+    expect(readmeSource).not.toContain("77+ Vitest files");
+    expect(readmeSource).not.toContain("Milestone Cycle 95");
+
+    // Zero leaked local machine paths in public docs/pages
+    expect(readmeSource).not.toMatch(/C:\\Users\\/i);
+    expect(plansSource).not.toMatch(/C:\\Users\\/i);
+  });
+});

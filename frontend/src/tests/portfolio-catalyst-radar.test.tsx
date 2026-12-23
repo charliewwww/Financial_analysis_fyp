@@ -1443,7 +1443,6 @@ describe("Cycle 97B: Catalyst Filter Chips & 1-Click Copy Brief (.md)", () => {
     const copySpy = vi
       .spyOn(tearSheet, "copyTextToClipboard")
       .mockResolvedValue(true);
-    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
 
     vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
       as_of: "2026-12-23T00:00:00Z",
@@ -1517,54 +1516,59 @@ describe("Cycle 97B: Catalyst Filter Chips & 1-Click Copy Brief (.md)", () => {
     soundSpy.mockClear();
 
     vi.useFakeTimers();
-    await act(async () => {
-      fireEvent.click(copyBtn);
-      await Promise.resolve();
-    });
+    try {
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
 
-    expect(soundSpy).toHaveBeenCalledWith("tick");
-    expect(copySpy).toHaveBeenCalledTimes(1);
-    const copiedMarkdown = copySpy.mock.calls[0]?.[0] ?? "";
-    expect(copiedMarkdown).toContain(
-      "# MarketPulse Holdings Catalyst Calendar (2026-12-23)",
-    );
-    expect(copiedMarkdown).toContain(
-      "| 2026-12-30 | In 7d | NVDA | Earnings (≤14d) | 15 sh ($2,250) | ±$180 | Unprotected |",
-    );
-    // Filtered out rows must NOT appear in copied Markdown
-    expect(copiedMarkdown).not.toContain("0700.HK");
-    expect(copiedMarkdown).not.toContain("1299.HK");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copiedMarkdown = copySpy.mock.calls[0]?.[0] ?? "";
+      expect(copiedMarkdown).toContain(
+        "# MarketPulse Holdings Catalyst Calendar (2026-12-23)",
+      );
+      expect(copiedMarkdown).toContain(
+        "| 2026-12-30 | In 7d | NVDA | Earnings (≤14d) | 15 sh ($2,250) | ±$180 | Unprotected |",
+      );
+      // Filtered out rows must NOT appear in copied Markdown
+      expect(copiedMarkdown).not.toContain("0700.HK");
+      expect(copiedMarkdown).not.toContain("1299.HK");
 
-    // Emerald <Check /> Copied brief feedback with ZERO duplicate literal "✓"
-    expect(copyBtn).toHaveTextContent("Copied brief");
-    expect(copyBtn.textContent).not.toContain("✓");
-    expect(copyBtn.querySelector("svg")).not.toBeNull();
-    expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
-    expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+      // Emerald <Check /> Copied brief feedback with ZERO duplicate literal "✓"
+      expect(copyBtn).toHaveTextContent("Copied brief");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelector("svg")).not.toBeNull();
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
 
-    act(() => {
-      vi.advanceTimersByTime(1900);
-    });
-    expect(copyBtn).toHaveTextContent("Copied brief");
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(copyBtn).toHaveTextContent("Copied brief");
 
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
-    expect(copyBtn).toHaveTextContent("Copy Brief");
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Brief");
 
-    // Re-trigger copy and unmount before 2s timer finishes -> timer cleaned up safely
-    clearTimeoutSpy.mockClear();
-    await act(async () => {
-      fireEvent.click(copyBtn);
-      await Promise.resolve();
-    });
-    expect(copyBtn).toHaveTextContent("Copied brief");
+      // Re-trigger copy and unmount before 2s timer finishes -> timer cleaned up safely
+      clearTimeoutSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(copyBtn).toHaveTextContent("Copied brief");
 
-    unmount();
-    expect(clearTimeoutSpy).toHaveBeenCalled();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
 
-    act(() => {
-      vi.advanceTimersByTime(2500);
-    });
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

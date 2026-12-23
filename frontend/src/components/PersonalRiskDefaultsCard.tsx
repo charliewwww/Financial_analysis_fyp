@@ -3,10 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Building2,
+  Calculator,
   Check,
+  Copy,
   PieChart,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 
 import { playDeskSound } from "@/lib/desk-audio";
@@ -17,9 +20,228 @@ import {
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
   usePersonalRiskProfile,
+  type PersonalRiskProfile,
   type PreferredBroker,
 } from "@/lib/risk-profile-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
+
+export type DeskRiskPersonaId = "conservative" | "balanced" | "active";
+
+export interface DeskRiskPersona {
+  id: DeskRiskPersonaId;
+  label: string;
+  defaultRiskPct: number;
+  maxSingleNameCapPct: number;
+  summary: string;
+}
+
+export const DESK_RISK_PERSONAS: readonly DeskRiskPersona[] = [
+  {
+    id: "conservative",
+    label: "Office-Worker Conservative",
+    defaultRiskPct: 0.5,
+    maxSingleNameCapPct: 20,
+    summary: "0.5% risk · 20% cap",
+  },
+  {
+    id: "balanced",
+    label: "Balanced HK/US Swing",
+    defaultRiskPct: 1.0,
+    maxSingleNameCapPct: 30,
+    summary: "1.0% risk · 30% cap",
+  },
+  {
+    id: "active",
+    label: "Active Conviction",
+    defaultRiskPct: 1.5,
+    maxSingleNameCapPct: 35,
+    summary: "1.5% risk · 35% cap",
+  },
+] as const;
+
+export const SIZING_STOP_WIDTHS = [5, 8, 10] as const;
+export type SizingStopWidthPct = (typeof SIZING_STOP_WIDTHS)[number];
+
+export interface SizingCheatSheetInput {
+  accountSize: number;
+  riskPct: number;
+  maxSingleNameCapPct: number;
+}
+
+export interface SizingCheatSheetRow {
+  stopPct: SizingStopWidthPct;
+  rawPositionSize: number;
+  cappedPositionSize: number;
+  isCapClamped: boolean;
+  allocationPct: number;
+}
+
+export interface SizingCheatSheetResult {
+  accountSize: number;
+  riskPct: number;
+  maxSingleNameCapPct: number;
+  maxRiskAmount: number;
+  maxPositionCapAmount: number;
+  rows: SizingCheatSheetRow[];
+}
+
+function sanitizePositiveNumber(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Pure position-sizing matrix helper for 5%, 8%, and 10% stop-loss widths.
+ * Clamps each tier to the user's Max Single-Name Cap when tight stops would
+ * otherwise exceed single-position concentration limits.
+ */
+export function computeSizingCheatSheet({
+  accountSize,
+  riskPct,
+  maxSingleNameCapPct,
+}: SizingCheatSheetInput): SizingCheatSheetResult {
+  const safeAccountSize = sanitizePositiveNumber(accountSize);
+  const safeRiskPct = sanitizePositiveNumber(riskPct);
+  const safeCapPct = sanitizePositiveNumber(maxSingleNameCapPct);
+
+  const maxRiskAmount = safeAccountSize * (safeRiskPct / 100);
+  const maxPositionCapAmount = safeAccountSize * (safeCapPct / 100);
+
+  const rows: SizingCheatSheetRow[] = SIZING_STOP_WIDTHS.map((stopPct) => {
+    const rawPositionSize = maxRiskAmount / (stopPct / 100);
+    const isCapClamped = rawPositionSize > maxPositionCapAmount + 1e-9;
+    const cappedPositionSize = Math.min(rawPositionSize, maxPositionCapAmount);
+    const allocationPct =
+      safeAccountSize > 0 ? (cappedPositionSize / safeAccountSize) * 100 : 0;
+
+    return {
+      stopPct,
+      rawPositionSize,
+      cappedPositionSize,
+      isCapClamped,
+      allocationPct,
+    };
+  });
+
+  return {
+    accountSize: safeAccountSize,
+    riskPct: safeRiskPct,
+    maxSingleNameCapPct: safeCapPct,
+    maxRiskAmount,
+    maxPositionCapAmount,
+    rows,
+  };
+}
+
+function findMatchingPersona(
+  defaultRiskPct: number,
+  maxSingleNameCapPct: number,
+): DeskRiskPersona | null {
+  return (
+    DESK_RISK_PERSONAS.find(
+      (persona) =>
+        Math.abs(persona.defaultRiskPct - defaultRiskPct) < 0.001 &&
+        persona.maxSingleNameCapPct === maxSingleNameCapPct,
+    ) ?? null
+  );
+}
+
+function fmtRiskPct(value: number): string {
+  if (!Number.isFinite(value)) return "0.0";
+  return value.toFixed(
+    Math.abs(value * 10 - Math.round(value * 10)) >= 0.01 ? 2 : 1,
+  );
+}
+
+function fmtAllocPct(value: number): string {
+  if (!Number.isFinite(value)) return "0.0";
+  return value.toFixed(1);
+}
+
+function fmtCash(value: number, prefix: "$" | "HK$"): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  const abs = Math.round((Math.abs(value) + Number.EPSILON) * 100) / 100;
+  const hasCents = Math.abs(abs - Math.round(abs)) >= 0.005;
+  return `${prefix}${abs.toLocaleString("en-US", {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+/**
+ * Builds a Notion/Obsidian-ready Markdown risk rulebook containing the user's
+ * US ($) and HKEX (HK$) accounts, preferred broker, risk/concentration caps,
+ * and 5% / 8% / 10% stop-width position-sizing tables.
+ */
+export function buildRiskRulesMarkdown(
+  profile: Pick<
+    PersonalRiskProfile,
+    | "usAccountUsd"
+    | "hkAccountHkd"
+    | "defaultRiskPct"
+    | "maxSingleNameCapPct"
+    | "preferredBroker"
+  >,
+): string {
+  const usSheet = computeSizingCheatSheet({
+    accountSize: profile.usAccountUsd,
+    riskPct: profile.defaultRiskPct,
+    maxSingleNameCapPct: profile.maxSingleNameCapPct,
+  });
+  const hkSheet = computeSizingCheatSheet({
+    accountSize: profile.hkAccountHkd,
+    riskPct: profile.defaultRiskPct,
+    maxSingleNameCapPct: profile.maxSingleNameCapPct,
+  });
+  const matchedPersona = findMatchingPersona(
+    profile.defaultRiskPct,
+    profile.maxSingleNameCapPct,
+  );
+  const anyClamped =
+    usSheet.rows.some((row) => row.isCapClamped) ||
+    hkSheet.rows.some((row) => row.isCapClamped);
+
+  const renderTable = (
+    sheet: SizingCheatSheetResult,
+    prefix: "$" | "HK$",
+  ): string[] => [
+    `| Stop-Loss Width | Deployable Position (${prefix}) | Portfolio Weight | Cap Status |`,
+    "| --- | ---: | ---: | --- |",
+    ...sheet.rows.map((row) => {
+      const status = row.isCapClamped
+        ? `Cap clamped (from ${fmtCash(row.rawPositionSize, prefix)})`
+        : "Within cap";
+      return `| ${row.stopPct}% Stop | ${fmtCash(row.cappedPositionSize, prefix)} | ${fmtAllocPct(row.allocationPct)}% | ${status} |`;
+    }),
+  ];
+
+  const lines: string[] = [
+    "# MarketPulse Personal Risk Rules & Sizing Matrix",
+    "",
+    `- **Desk Persona:** ${matchedPersona ? `${matchedPersona.label} (${matchedPersona.summary})` : `Custom (${fmtRiskPct(profile.defaultRiskPct)}% risk · ${profile.maxSingleNameCapPct}% cap)`}`,
+    `- **Preferred Broker:** ${profile.preferredBroker}`,
+    `- **US Account ($):** ${fmtCash(usSheet.accountSize, "$")} · Max Risk/Trade: ${fmtCash(usSheet.maxRiskAmount, "$")} · Max Single-Name Cap: ${fmtCash(usSheet.maxPositionCapAmount, "$")}`,
+    `- **HKEX Account (HK$):** ${fmtCash(hkSheet.accountSize, "HK$")} · Max Risk/Trade: ${fmtCash(hkSheet.maxRiskAmount, "HK$")} · Max Single-Name Cap: ${fmtCash(hkSheet.maxPositionCapAmount, "HK$")}`,
+    `- **Default Risk per Trade:** ${fmtRiskPct(usSheet.riskPct)}%`,
+    `- **Max Single-Name Cap:** ${usSheet.maxSingleNameCapPct}%`,
+    "",
+    "## US Desk ($) Sizing Matrix",
+    "",
+    ...renderTable(usSheet, "$"),
+    "",
+    "## HKEX Desk (HK$) Sizing Matrix",
+    "",
+    ...renderTable(hkSheet, "HK$"),
+    "",
+    anyClamped
+      ? `> **Cap Clamping Note:** Stop-width tiers marked **Cap clamped** are automatically capped at your ${usSheet.maxSingleNameCapPct}% Max Single-Name Cap (${fmtCash(usSheet.maxPositionCapAmount, "$")} US / ${fmtCash(hkSheet.maxPositionCapAmount, "HK$")} HKEX) so tight stop-losses never breach position concentration limits.`
+      : `> **Sizing Rule:** Deployable capital = min(Max Risk / Stop-Loss %, ${usSheet.maxSingleNameCapPct}% Single-Name Cap). All 5% / 8% / 10% stop-width tiers currently fit within your single-name concentration cap.`,
+    "",
+    "_Generated from MarketPulse Personal Risk Defaults. For educational & personal risk planning only._",
+  ];
+
+  return lines.join("\n");
+}
 
 const US_ACCOUNT_CHIPS: ReadonlyArray<{ label: string; value: number }> = [
   { label: "$10k", value: 10_000 },
@@ -57,16 +279,6 @@ const SINGLE_NAME_CAP_OPTIONS: ReadonlyArray<{
   { value: 35, label: "35%", tag: "Concentrated" },
 ];
 
-function fmtCash(value: number, prefix: "$" | "HK$"): string {
-  if (!Number.isFinite(value)) return `${prefix}0`;
-  const abs = Math.round((Math.abs(value) + Number.EPSILON) * 100) / 100;
-  const hasCents = Math.abs(abs - Math.round(abs)) >= 0.005;
-  return `${prefix}${abs.toLocaleString("en-US", {
-    minimumFractionDigits: hasCents ? 2 : 0,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
 export function PersonalRiskDefaultsCard() {
   const profile = usePersonalRiskProfile();
   const magneticProps = useMagneticPointerProps<HTMLElement>();
@@ -74,9 +286,11 @@ export function PersonalRiskDefaultsCard() {
   const [usDraft, setUsDraft] = useState<string | null>(null);
   const [hkDraft, setHkDraft] = useState<string | null>(null);
   const [syncedFlash, setSyncedFlash] = useState(false);
+  const [copiedRules, setCopiedRules] = useState(false);
 
   const mountedRef = useRef(true);
   const syncedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -85,6 +299,10 @@ export function PersonalRiskDefaultsCard() {
       if (syncedTimerRef.current !== null) {
         clearTimeout(syncedTimerRef.current);
         syncedTimerRef.current = null;
+      }
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
     };
   }, []);
@@ -101,6 +319,31 @@ export function PersonalRiskDefaultsCard() {
       }
       syncedTimerRef.current = null;
     }, 2500);
+  }
+
+  async function handleCopyRiskRules() {
+    const markdown = buildRiskRulesMarkdown(profile);
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !mountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedRules(true);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedRules(false);
+      }
+      copyTimerRef.current = null;
+    }, 2000);
+  }
+
+  function handlePersonaSelect(persona: DeskRiskPersona) {
+    savePersonalRiskProfile({
+      defaultRiskPct: persona.defaultRiskPct,
+      maxSingleNameCapPct: persona.maxSingleNameCapPct,
+    });
+    triggerSyncedFeedback();
   }
 
   function handleUsInputChange(raw: string) {
@@ -189,10 +432,32 @@ export function PersonalRiskDefaultsCard() {
     triggerSyncedFeedback();
   }
 
-  const usMaxLoss = profile.usAccountUsd * (profile.defaultRiskPct / 100);
-  const hkMaxLoss = profile.hkAccountHkd * (profile.defaultRiskPct / 100);
+  const usSheet = computeSizingCheatSheet({
+    accountSize: profile.usAccountUsd,
+    riskPct: profile.defaultRiskPct,
+    maxSingleNameCapPct: profile.maxSingleNameCapPct,
+  });
+  const hkSheet = computeSizingCheatSheet({
+    accountSize: profile.hkAccountHkd,
+    riskPct: profile.defaultRiskPct,
+    maxSingleNameCapPct: profile.maxSingleNameCapPct,
+  });
+  const activePersona = findMatchingPersona(
+    profile.defaultRiskPct,
+    profile.maxSingleNameCapPct,
+  );
   const usDisplayValue = usDraft ?? String(profile.usAccountUsd);
   const hkDisplayValue = hkDraft ?? String(profile.hkAccountHkd);
+
+  const sizingDesks: ReadonlyArray<{
+    key: "us" | "hk";
+    title: string;
+    prefix: "$" | "HK$";
+    sheet: SizingCheatSheetResult;
+  }> = [
+    { key: "us", title: "US Desk ($)", prefix: "$", sheet: usSheet },
+    { key: "hk", title: "HKEX Desk (HK$)", prefix: "HK$", sheet: hkSheet },
+  ];
 
   return (
     <section
@@ -247,7 +512,7 @@ export function PersonalRiskDefaultsCard() {
                 className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
               >
                 <Check className="size-3 shrink-0" aria-hidden="true" />
-                <span>✓ Synced</span>
+                <span>Synced</span>
               </span>
             ) : profile.customized ? (
               <span
@@ -265,6 +530,36 @@ export function PersonalRiskDefaultsCard() {
 
             <button
               type="button"
+              data-testid="risk-profile-copy-btn"
+              onClick={() => void handleCopyRiskRules()}
+              title="Copy Personal Risk Rules & Sizing Matrix as Markdown"
+              aria-label={
+                copiedRules
+                  ? "Copied Personal Risk Rules as Markdown"
+                  : "Copy Personal Risk Rules as Markdown"
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                copiedRules
+                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+              )}
+            >
+              {copiedRules ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copied Rules</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copy Risk Rules</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               data-testid="risk-profile-reset-btn"
               onClick={handleResetDefaults}
               className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
@@ -272,6 +567,77 @@ export function PersonalRiskDefaultsCard() {
               <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
               <span>Reset Defaults</span>
             </button>
+          </div>
+        </div>
+
+        {/* 1-Click Desk Persona Presets */}
+        <div className="min-w-0 max-w-full space-y-2">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <span className="al-eyebrow flex items-center gap-1.5">
+              <Sparkles
+                className="size-3 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span>Desk Persona Presets</span>
+            </span>
+            <span
+              className="font-mono text-[11px] font-semibold tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {activePersona
+                ? `Active: ${activePersona.label}`
+                : `Custom · ${fmtRiskPct(profile.defaultRiskPct)}% risk · ${profile.maxSingleNameCapPct}% cap`}
+            </span>
+          </div>
+
+          <div
+            role="group"
+            data-testid="risk-persona-group"
+            aria-label="Desk risk persona presets"
+            className="grid min-w-0 max-w-full grid-cols-1 gap-2 sm:grid-cols-3"
+          >
+            {DESK_RISK_PERSONAS.map((persona) => {
+              const isActive = activePersona?.id === persona.id;
+              return (
+                <button
+                  key={persona.id}
+                  type="button"
+                  data-testid={`risk-persona-${persona.id}`}
+                  aria-pressed={isActive}
+                  data-active={isActive ? "true" : "false"}
+                  onClick={() => handlePersonaSelect(persona)}
+                  className={cn(
+                    "flex min-w-0 max-w-full cursor-pointer select-none flex-col items-start gap-0.5 rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    isActive
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60 dark:bg-[#0f172a]",
+                  )}
+                >
+                  <span className="flex w-full min-w-0 items-center justify-between gap-1.5">
+                    <span className="min-w-0 break-words text-xs font-bold leading-snug">
+                      {persona.label}
+                    </span>
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="inline-block size-1.5 shrink-0 rounded-full bg-[var(--al-gold)]"
+                      />
+                    )}
+                  </span>
+                  <span
+                    className={cn(
+                      "font-mono text-[11px] font-semibold tabular-nums",
+                      isActive
+                        ? "text-[#7c5a00]/90 dark:text-[#f5d57a]/90"
+                        : "text-[var(--al-on-surface-muted)]",
+                    )}
+                  >
+                    {persona.summary}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -430,15 +796,7 @@ export function PersonalRiskDefaultsCard() {
               className="font-mono text-[11px] font-semibold tabular-nums"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
-              {profile.defaultRiskPct.toFixed(
-                Math.abs(
-                  profile.defaultRiskPct * 10 -
-                    Math.round(profile.defaultRiskPct * 10),
-                ) >= 0.01
-                  ? 2
-                  : 1,
-              )}
-              % per stop-loss
+              {fmtRiskPct(profile.defaultRiskPct)}% per stop-loss
             </span>
           </div>
           <div
@@ -552,6 +910,96 @@ export function PersonalRiskDefaultsCard() {
           </div>
         </div>
 
+        {/* Instant US & HKEX Position-Sizing Reference Matrix */}
+        <div
+          data-testid="risk-profile-sizing-matrix"
+          aria-label="US and HKEX position-sizing cheat sheet"
+          className="min-w-0 max-w-full space-y-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="al-eyebrow flex items-center gap-1.5">
+                <Calculator
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Instant Position-Sizing Cheat Sheet</span>
+              </div>
+              <p
+                className="mt-0.5 text-[11px] leading-4"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Deployable capital per trade at 5%, 8%, and 10% stop-loss
+                widths, auto-clamped at your {profile.maxSingleNameCapPct}%
+                single-name cap.
+              </p>
+            </div>
+            <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+              {fmtRiskPct(profile.defaultRiskPct)}% risk ·{" "}
+              {profile.maxSingleNameCapPct}% cap
+            </span>
+          </div>
+
+          <div className="grid min-w-0 max-w-full grid-cols-1 gap-3 sm:grid-cols-2">
+            {sizingDesks.map((desk) => (
+              <div
+                key={desk.key}
+                data-testid={`risk-matrix-${desk.key}-column`}
+                className="min-w-0 max-w-full space-y-2.5 rounded-lg border border-[var(--al-outline)] bg-white p-3 dark:bg-[#0f172a]"
+              >
+                <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-b border-[var(--al-outline)] pb-2">
+                  <span className="text-xs font-bold text-[var(--al-on-surface)]">
+                    {desk.title}
+                  </span>
+                  <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                    Risk {fmtCash(desk.sheet.maxRiskAmount, desk.prefix)} · Cap{" "}
+                    {fmtCash(desk.sheet.maxPositionCapAmount, desk.prefix)}
+                  </span>
+                </div>
+
+                <div className="min-w-0 max-w-full space-y-1.5">
+                  {desk.sheet.rows.map((row) => (
+                    <div
+                      key={row.stopPct}
+                      data-testid={`risk-matrix-${desk.key}-${row.stopPct}`}
+                      title={
+                        row.isCapClamped
+                          ? `Raw risk size ${fmtCash(row.rawPositionSize, desk.prefix)} clamped to ${profile.maxSingleNameCapPct}% single-name cap (${fmtCash(desk.sheet.maxPositionCapAmount, desk.prefix)})`
+                          : `${row.stopPct}% stop-loss allows ${fmtCash(row.cappedPositionSize, desk.prefix)} (${fmtAllocPct(row.allocationPct)}% of account)`
+                      }
+                      className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md border border-[var(--al-outline)]/70 bg-slate-50/80 px-2.5 py-1.5 text-xs dark:bg-[#161e2e]"
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                          {row.stopPct}% Stop
+                        </span>
+                        {row.isCapClamped && (
+                          <span
+                            data-testid={`risk-matrix-${desk.key}-${row.stopPct}-clamped`}
+                            className="inline-flex shrink-0 items-center rounded-full border border-amber-500/45 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold leading-none text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-200"
+                          >
+                            Cap clamped
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-baseline gap-1.5 font-mono tabular-nums">
+                        <span className="font-bold text-[var(--al-on-surface)]">
+                          {fmtCash(row.cappedPositionSize, desk.prefix)}
+                        </span>
+                        <span className="text-[11px] font-medium text-[var(--al-on-surface-muted)]">
+                          ({fmtAllocPct(row.allocationPct)}%)
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
         {/* Live Max Dollar Risk Summary Strip */}
         <div
           data-testid="risk-profile-summary-strip"
@@ -560,11 +1008,11 @@ export function PersonalRiskDefaultsCard() {
           <span className="min-w-0 break-words text-[var(--al-on-surface-muted)]">
             US Max Loss:{" "}
             <strong className="font-mono font-bold text-[var(--al-on-surface)]">
-              {fmtCash(usMaxLoss, "$")}/trade
+              {fmtCash(usSheet.maxRiskAmount, "$")}/trade
             </strong>{" "}
             · HKEX Max Loss:{" "}
             <strong className="font-mono font-bold text-[var(--al-on-surface)]">
-              {fmtCash(hkMaxLoss, "HK$")}/trade
+              {fmtCash(hkSheet.maxRiskAmount, "HK$")}/trade
             </strong>
           </span>
           <span className="shrink-0 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)]">

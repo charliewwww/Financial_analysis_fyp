@@ -6,11 +6,14 @@ import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
+  Check,
   CheckCircle2,
+  Copy,
   Receipt,
   RotateCcw,
   Scale,
   Sparkles,
+  Target,
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
@@ -22,16 +25,23 @@ import {
 } from "@/lib/broker-fees";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
+  formatHkexTickSize,
+  getHkexTickSize,
+  roundToHkexTick,
+} from "@/lib/hkex-ticks";
+import {
   DEFAULT_USD_HKD_FX,
   normalizePortfolioTicker,
   type PortfolioCurrency,
 } from "@/lib/portfolio-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 export const REBALANCE_CONCENTRATION_CAP_PCT = 30;
 export const REBALANCE_UNDO_DURATION_MS = 5000;
 export const REBALANCE_FOCUS_HIGHLIGHT_MS = 1200;
+export const REBALANCE_COPY_FEEDBACK_MS = 2000;
 
 export type RebalanceMode = "trim" | "add";
 
@@ -113,6 +123,43 @@ export interface RebalanceApplyPayload {
   spotPrice: number;
 }
 
+export interface TargetWeightSolveInput {
+  currentShares: number;
+  executionPrice: number;
+  currentPositionValueDisplay: number;
+  totalEquityDisplay: number;
+  targetWeightPct: number;
+  boardLotSize: number | null;
+  fxRate: number;
+  holdingCurrency: PortfolioCurrency;
+  displayCurrency: PortfolioCurrency;
+}
+
+export interface TargetWeightSolveResult {
+  mode: RebalanceMode;
+  deltaShares: number;
+  resultingWeightPct: number;
+  alreadyAtTarget: boolean;
+}
+
+export interface RebalanceBrokerOrderTicketInput {
+  ticker: string;
+  mode: RebalanceMode;
+  deltaShares: number;
+  executionPrice: number;
+  currency: PortfolioCurrency;
+  boardLotSize?: number | null;
+  postTradeShares: number;
+  newAvgCost?: number | null;
+  realizedPnlLocal?: number | null;
+  newWeightPct: number;
+  brokerLabel?: string;
+  estimatedFeeLocal?: number | null;
+  stampDutyOneWay?: number | null;
+}
+
+export type TargetWeightPresetId = "10" | "15" | "20" | "cap";
+
 export interface PortfolioRebalanceCardProps {
   holdings: readonly RebalanceHoldingInput[];
   idleCashUsd: number;
@@ -120,6 +167,8 @@ export interface PortfolioRebalanceCardProps {
   totalPortfolioEquityDisplay: number;
   fxRate: number;
   displayCurrency: PortfolioCurrency;
+  /** Optional single-name concentration cap override (defaults to user's risk-profile cap). */
+  concentrationCapPct?: number;
   onApplyRebalance?: (payload: RebalanceApplyPayload) => void;
   /** Controlled 5-second undo banner summary from parent (undefined = component-managed). */
   undoSummary?: string | null;
@@ -511,6 +560,387 @@ function fmtSignedMoney(value: number, prefix: "$" | "HK$"): string {
   })}`;
 }
 
+function fmtSignedCompactMoney(value: number, prefix: "$" | "HK$"): string {
+  if (!Number.isFinite(value)) return `${prefix}0.00`;
+  const rounded = round2(value);
+  if (rounded === 0) return `${prefix}0.00`;
+  const sign = rounded > 0 ? "+" : "-";
+  const abs = Math.abs(rounded);
+  const isWhole = Math.abs(abs - Math.round(abs)) < 0.005;
+  return `${sign}${prefix}${abs.toLocaleString("en-US", {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function fmtHkexOrderPrice(
+  price: number,
+  prefix: "$" | "HK$",
+  tickSize: number,
+): string {
+  if (!Number.isFinite(price)) return `${prefix}0.00`;
+  const scaledTick = Math.round(tickSize * 1000);
+  const decimals = scaledTick % 10 !== 0 ? 3 : 2;
+  return `${prefix}${price.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
+}
+
+function formatLotAwareShares(shares: number, boardLot: number | null): string {
+  const base = `${fmtShares(shares)} sh`;
+  if (boardLot == null || boardLot <= 0 || shares <= FLOAT_EPSILON) {
+    return base;
+  }
+  const exactLots = shares / boardLot;
+  const roundedLots = Math.round(exactLots);
+  if (roundedLots >= 1 && Math.abs(exactLots - roundedLots) < 1e-6) {
+    return `${base} (${roundedLots} ${roundedLots === 1 ? "lot" : "lots"})`;
+  }
+  return `${base} (odd lot)`;
+}
+
+/**
+ * Pure 1-click target-weight share solver.
+ *
+ * Solves how many shares to `add` or `trim` so a holding reaches `targetWeightPct`
+ * of total portfolio equity, snapping automatically to authentic HKEX board lots:
+ * - When trimming (e.g. down to single-name cap), snaps UP enough lots to land at
+ *   or below the target weight without exceeding `currentShares`.
+ * - When adding, snaps DOWN to valid board lots (or whole US shares) so the trade
+ *   never overshoots the target weight.
+ */
+export function solveRebalanceForTargetWeight({
+  currentShares,
+  executionPrice,
+  currentPositionValueDisplay,
+  totalEquityDisplay,
+  targetWeightPct,
+  boardLotSize,
+  fxRate,
+  holdingCurrency,
+  displayCurrency,
+}: TargetWeightSolveInput): TargetWeightSolveResult {
+  const safeCurrentShares =
+    typeof currentShares === "number" &&
+    Number.isFinite(currentShares) &&
+    currentShares > 0
+      ? currentShares
+      : 0;
+  const safePrice =
+    typeof executionPrice === "number" &&
+    Number.isFinite(executionPrice) &&
+    executionPrice > 0
+      ? executionPrice
+      : 0;
+  const safeFx =
+    typeof fxRate === "number" && Number.isFinite(fxRate) && fxRate > 0
+      ? fxRate
+      : DEFAULT_USD_HKD_FX;
+  const safeBoardLot =
+    typeof boardLotSize === "number" &&
+    Number.isFinite(boardLotSize) &&
+    boardLotSize > 0
+      ? Math.floor(boardLotSize)
+      : null;
+  const safeTotalEquity =
+    typeof totalEquityDisplay === "number" &&
+    Number.isFinite(totalEquityDisplay) &&
+    totalEquityDisplay > 0
+      ? totalEquityDisplay
+      : 0;
+  const clampedTargetWeight =
+    typeof targetWeightPct === "number" && Number.isFinite(targetWeightPct)
+      ? Math.min(100, Math.max(0, targetWeightPct))
+      : 0;
+
+  if (safePrice <= 0 || safeTotalEquity <= 0) {
+    return {
+      mode: "trim",
+      deltaShares: 0,
+      resultingWeightPct: 0,
+      alreadyAtTarget: true,
+    };
+  }
+
+  const priceDisplay = toDisplayAmount(
+    safePrice,
+    holdingCurrency,
+    displayCurrency,
+    safeFx,
+  );
+  if (priceDisplay <= 0) {
+    return {
+      mode: "trim",
+      deltaShares: 0,
+      resultingWeightPct: 0,
+      alreadyAtTarget: true,
+    };
+  }
+
+  const currentValDisplay =
+    typeof currentPositionValueDisplay === "number" &&
+    Number.isFinite(currentPositionValueDisplay) &&
+    currentPositionValueDisplay >= 0
+      ? currentPositionValueDisplay
+      : safeCurrentShares * priceDisplay;
+
+  const currentWeightExact = (currentValDisplay / safeTotalEquity) * 100;
+  const currentWeightRounded = round1(
+    Math.min(100, Math.max(0, currentWeightExact)),
+  );
+
+  if (clampedTargetWeight <= FLOAT_EPSILON) {
+    if (safeCurrentShares <= FLOAT_EPSILON) {
+      return {
+        mode: "trim",
+        deltaShares: 0,
+        resultingWeightPct: 0,
+        alreadyAtTarget: true,
+      };
+    }
+    return {
+      mode: "trim",
+      deltaShares: round2(safeCurrentShares),
+      resultingWeightPct: 0,
+      alreadyAtTarget: false,
+    };
+  }
+
+  const targetValDisplay = safeTotalEquity * (clampedTargetWeight / 100);
+  const deltaValDisplay = targetValDisplay - currentValDisplay;
+
+  if (
+    Math.abs(deltaValDisplay) <= FLOAT_EPSILON ||
+    Math.abs(currentWeightExact - clampedTargetWeight) < 0.05
+  ) {
+    return {
+      mode: deltaValDisplay < 0 ? "trim" : "add",
+      deltaShares: 0,
+      resultingWeightPct: currentWeightRounded,
+      alreadyAtTarget: true,
+    };
+  }
+
+  // TRIM path: position currently exceeds target weight
+  if (deltaValDisplay < 0) {
+    if (safeCurrentShares <= FLOAT_EPSILON) {
+      return {
+        mode: "trim",
+        deltaShares: 0,
+        resultingWeightPct: 0,
+        alreadyAtTarget: true,
+      };
+    }
+
+    const rawTrimShares = Math.abs(deltaValDisplay) / priceDisplay;
+    let deltaShares: number;
+
+    if (safeBoardLot != null) {
+      const neededLots = Math.ceil(
+        Math.max(0, rawTrimShares - 1e-6) / safeBoardLot,
+      );
+      deltaShares = round2(
+        Math.min(safeCurrentShares, neededLots * safeBoardLot),
+      );
+    } else if (safeCurrentShares >= 1) {
+      const wholeTrimShares = Math.ceil(Math.max(0, rawTrimShares - 1e-6));
+      deltaShares = round2(Math.min(safeCurrentShares, wholeTrimShares));
+    } else {
+      deltaShares = round2(Math.min(safeCurrentShares, rawTrimShares));
+    }
+
+    if (deltaShares <= FLOAT_EPSILON) {
+      return {
+        mode: "trim",
+        deltaShares: 0,
+        resultingWeightPct: currentWeightRounded,
+        alreadyAtTarget: true,
+      };
+    }
+
+    const postValDisplay =
+      deltaShares >= safeCurrentShares - FLOAT_EPSILON
+        ? 0
+        : Math.max(0, currentValDisplay - deltaShares * priceDisplay);
+    const denomEquity = Math.max(safeTotalEquity, postValDisplay);
+    const resultingWeightPct =
+      denomEquity > 0 ? round1((postValDisplay / denomEquity) * 100) : 0;
+
+    return {
+      mode: "trim",
+      deltaShares,
+      resultingWeightPct,
+      alreadyAtTarget: false,
+    };
+  }
+
+  // ADD path: position currently sits below target weight
+  const rawAddShares = deltaValDisplay / priceDisplay;
+  let deltaShares: number;
+
+  if (safeBoardLot != null) {
+    const addLots = Math.floor((rawAddShares + 1e-6) / safeBoardLot);
+    deltaShares = addLots * safeBoardLot;
+  } else {
+    deltaShares = Math.floor(rawAddShares + 1e-6);
+  }
+
+  if (deltaShares <= FLOAT_EPSILON) {
+    return {
+      mode: "add",
+      deltaShares: 0,
+      resultingWeightPct: currentWeightRounded,
+      alreadyAtTarget: true,
+    };
+  }
+
+  const postValDisplay = currentValDisplay + deltaShares * priceDisplay;
+  const denomEquity = Math.max(safeTotalEquity, postValDisplay);
+  const resultingWeightPct =
+    denomEquity > 0 ? round1((postValDisplay / denomEquity) * 100) : 0;
+
+  return {
+    mode: "add",
+    deltaShares,
+    resultingWeightPct,
+    alreadyAtTarget: false,
+  };
+}
+
+/**
+ * Builds a crisp 3-line Futu / Moomoo / IBKR broker-ready rebalance order ticket
+ * with official HKEX Rule 501 price-tick snapping, board-lot sizing, post-trade
+ * blended avg cost / realized P&L, and 1-way broker / stamp duty fee breakdown.
+ */
+export function buildRebalanceBrokerOrderTicket({
+  ticker,
+  mode,
+  deltaShares,
+  executionPrice,
+  currency,
+  boardLotSize,
+  postTradeShares,
+  newAvgCost,
+  realizedPnlLocal,
+  newWeightPct,
+  brokerLabel,
+  estimatedFeeLocal,
+  stampDutyOneWay,
+}: RebalanceBrokerOrderTicketInput): string {
+  const sym = normalizePortfolioTicker(ticker) || ticker.trim().toUpperCase();
+  const isHkex = currency === "HKD" || sym.endsWith(".HK");
+  const prefix: "$" | "HK$" = currency === "HKD" ? "HK$" : "$";
+
+  const resolvedBoardLot =
+    boardLotSize === undefined
+      ? isHkex
+        ? (getHkexBoardLotSize(sym) ?? 100)
+        : null
+      : typeof boardLotSize === "number" &&
+          Number.isFinite(boardLotSize) &&
+          boardLotSize > 0
+        ? Math.floor(boardLotSize)
+        : null;
+
+  const safeDeltaShares =
+    typeof deltaShares === "number" &&
+    Number.isFinite(deltaShares) &&
+    deltaShares > 0
+      ? round2(deltaShares)
+      : 0;
+  const safePostShares =
+    typeof postTradeShares === "number" &&
+    Number.isFinite(postTradeShares) &&
+    postTradeShares > 0
+      ? round2(postTradeShares)
+      : 0;
+  const safeExecPrice =
+    typeof executionPrice === "number" &&
+    Number.isFinite(executionPrice) &&
+    executionPrice > 0
+      ? executionPrice
+      : 0;
+  const safeNewWeightPct =
+    typeof newWeightPct === "number" && Number.isFinite(newWeightPct)
+      ? round1(Math.max(0, newWeightPct))
+      : 0;
+
+  const actionLabel = mode === "add" ? "BUY (ADD)" : "SELL (TRIM)";
+  const orderQtyText = formatLotAwareShares(safeDeltaShares, resolvedBoardLot);
+
+  let effectiveOrderPrice = safeExecPrice;
+  let priceSegment: string;
+  if (isHkex && safeExecPrice > 0) {
+    const snappedPrice = roundToHkexTick(safeExecPrice, "nearest");
+    const tickSize = getHkexTickSize(snappedPrice);
+    effectiveOrderPrice = snappedPrice;
+    priceSegment = `${fmtHkexOrderPrice(snappedPrice, prefix, tickSize)} (HKEX tick ${formatHkexTickSize(tickSize)})`;
+  } else {
+    priceSegment = fmtPrice(safeExecPrice, prefix);
+  }
+
+  const line1 = `${actionLabel} ${sym} · ${orderQtyText} @ ${priceSegment}`;
+
+  let line2: string;
+  if (mode === "add") {
+    const postQtyText = formatLotAwareShares(safePostShares, resolvedBoardLot);
+    const safeAvg =
+      typeof newAvgCost === "number" &&
+      Number.isFinite(newAvgCost) &&
+      newAvgCost > 0
+        ? newAvgCost
+        : effectiveOrderPrice;
+    line2 = `POST-TRADE: ${postQtyText} · New Avg Cost ${fmtPrice(safeAvg, prefix)} · New Weight ${safeNewWeightPct.toFixed(1)}%`;
+  } else {
+    const postQtyBase =
+      safePostShares > FLOAT_EPSILON &&
+      resolvedBoardLot != null &&
+      Math.abs(
+        safePostShares / resolvedBoardLot -
+          Math.round(safePostShares / resolvedBoardLot),
+      ) < 1e-6 &&
+      safePostShares >= resolvedBoardLot
+        ? formatLotAwareShares(safePostShares, resolvedBoardLot)
+        : `${fmtShares(safePostShares)} sh`;
+    const safeRealized =
+      typeof realizedPnlLocal === "number" && Number.isFinite(realizedPnlLocal)
+        ? realizedPnlLocal
+        : 0;
+    line2 = `POST-TRADE: ${postQtyBase} remaining · Realized P&L ${fmtSignedCompactMoney(safeRealized, prefix)} · New Weight ${safeNewWeightPct.toFixed(1)}%`;
+  }
+
+  const brokerText =
+    brokerLabel && brokerLabel.trim().length > 0
+      ? brokerLabel.trim()
+      : "Futu / Moomoo";
+  const orderValue = round2(safeDeltaShares * effectiveOrderPrice);
+  const hasFee =
+    typeof estimatedFeeLocal === "number" &&
+    Number.isFinite(estimatedFeeLocal) &&
+    estimatedFeeLocal > 0;
+
+  let line3: string;
+  if (hasFee) {
+    if (isHkex) {
+      const hasStampAmount =
+        typeof stampDutyOneWay === "number" &&
+        Number.isFinite(stampDutyOneWay) &&
+        stampDutyOneWay > 0;
+      const stampSuffix = hasStampAmount
+        ? ` (incl. HKEX 0.10% stamp duty ${fmtMoney(stampDutyOneWay as number, prefix)})`
+        : " (incl. HKEX 0.10% stamp duty)";
+      line3 = `BROKER: ${brokerText} · Est. Fees ${fmtPrice(estimatedFeeLocal as number, prefix)}${stampSuffix}`;
+    } else {
+      line3 = `BROKER: ${brokerText} · Est. Fees ${fmtPrice(estimatedFeeLocal as number, prefix)} · Order Value ${fmtMoney(orderValue, prefix)}`;
+    }
+  } else {
+    line3 = `BROKER: ${brokerText} · Order Value ${fmtMoney(orderValue, prefix)}`;
+  }
+
+  return `${line1}\n${line2}\n${line3}`;
+}
+
 function fmtSignedPct(value: number): string {
   if (!Number.isFinite(value)) return "0.0%";
   const rounded = round1(value);
@@ -556,6 +986,7 @@ export function PortfolioRebalanceCard({
   totalPortfolioEquityDisplay,
   fxRate,
   displayCurrency,
+  concentrationCapPct,
   onApplyRebalance,
   undoSummary,
   onUndoRebalance,
@@ -564,6 +995,16 @@ export function PortfolioRebalanceCard({
   const riskProfile = usePersonalRiskProfile();
   const brokerFeeProfile = resolveBrokerFeeProfile(riskProfile.preferredBroker);
   const brokerFeeLabel = getBrokerFeeProfileLabel(brokerFeeProfile);
+  const effectiveCapPct =
+    typeof concentrationCapPct === "number" &&
+    Number.isFinite(concentrationCapPct) &&
+    concentrationCapPct > 0
+      ? Math.min(100, concentrationCapPct)
+      : typeof riskProfile.maxSingleNameCapPct === "number" &&
+          Number.isFinite(riskProfile.maxSingleNameCapPct) &&
+          riskProfile.maxSingleNameCapPct > 0
+        ? riskProfile.maxSingleNameCapPct
+        : REBALANCE_CONCENTRATION_CAP_PCT;
 
   const [selectedTicker, setSelectedTicker] = useState<string>(() =>
     holdings[0] ? normalizePortfolioTicker(holdings[0].ticker) : "",
@@ -572,12 +1013,16 @@ export function PortfolioRebalanceCard({
   const [sharesInput, setSharesInput] = useState<string>(() =>
     holdings[0] ? String(computeTrimPresetShares(holdings[0], 0.25)) : "0",
   );
+  const [activeTargetPreset, setActiveTargetPreset] =
+    useState<TargetWeightPresetId | null>(null);
+  const [orderCopied, setOrderCopied] = useState(false);
   const [lastFocusSeq, setLastFocusSeq] = useState<number | null>(null);
   const [highlightedFocusSeq, setHighlightedFocusSeq] = useState<
     number | null
   >(null);
   const [localUndoSummary, setLocalUndoSummary] = useState<string | null>(null);
   const localUndoTimerRef = useRef<number | null>(null);
+  const copyOrderTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
   if (focusCommand && focusCommand.seq !== lastFocusSeq) {
@@ -603,6 +1048,7 @@ export function PortfolioRebalanceCard({
       setSelectedTicker(normalizePortfolioTicker(matchedHolding.ticker));
     }
     setMode(focusCommand.mode);
+    setActiveTargetPreset(null);
     if (targetHolding) {
       const nextShares =
         focusCommand.mode === "trim"
@@ -620,6 +1066,10 @@ export function PortfolioRebalanceCard({
       if (localUndoTimerRef.current !== null) {
         window.clearTimeout(localUndoTimerRef.current);
         localUndoTimerRef.current = null;
+      }
+      if (copyOrderTimerRef.current !== null) {
+        window.clearTimeout(copyOrderTimerRef.current);
+        copyOrderTimerRef.current = null;
       }
     };
   }, []);
@@ -768,6 +1218,7 @@ export function PortfolioRebalanceCard({
     const nextSym = normalizePortfolioTicker(holding.ticker);
     if (nextSym === activeSym) return;
     setSelectedTicker(nextSym);
+    setActiveTargetPreset(null);
     const nextShares =
       mode === "trim"
         ? computeTrimPresetShares(holding, 0.25)
@@ -779,6 +1230,7 @@ export function PortfolioRebalanceCard({
   function handleSwitchMode(nextMode: RebalanceMode) {
     if (nextMode === mode || !activeHolding) return;
     setMode(nextMode);
+    setActiveTargetPreset(null);
     const nextShares =
       nextMode === "trim"
         ? computeTrimPresetShares(activeHolding, 0.25)
@@ -789,6 +1241,7 @@ export function PortfolioRebalanceCard({
 
   function handleTrimPreset(pct: number) {
     if (!activeHolding) return;
+    setActiveTargetPreset(null);
     const nextShares = computeTrimPresetShares(activeHolding, pct);
     setSharesInput(String(nextShares));
     playDeskSound("tick");
@@ -796,6 +1249,7 @@ export function PortfolioRebalanceCard({
 
   function handleAddCashPreset(pct: number) {
     if (!activeHolding) return;
+    setActiveTargetPreset(null);
     const nextShares = computeAddCashPresetShares(
       activeHolding,
       availableIdleCashLocal,
@@ -803,6 +1257,115 @@ export function PortfolioRebalanceCard({
     );
     setSharesInput(String(nextShares));
     playDeskSound("tick");
+  }
+
+  const targetWeightPresets: readonly {
+    id: TargetWeightPresetId;
+    label: string;
+    pct: number;
+  }[] = [
+    { id: "10", label: "10%", pct: 10 },
+    { id: "15", label: "15%", pct: 15 },
+    { id: "20", label: "20%", pct: 20 },
+    { id: "cap", label: `At Cap (${effectiveCapPct}%)`, pct: effectiveCapPct },
+  ];
+
+  const safeFx =
+    typeof fxRate === "number" && Number.isFinite(fxRate) && fxRate > 0
+      ? fxRate
+      : DEFAULT_USD_HKD_FX;
+  const currentPositionValueDisplay = toDisplayAmount(
+    preview.currentShares * preview.spotPrice,
+    preview.currency,
+    displayCurrency,
+    safeFx,
+  );
+  const effectiveTotalEquityDisplay =
+    typeof totalPortfolioEquityDisplay === "number" &&
+    Number.isFinite(totalPortfolioEquityDisplay) &&
+    totalPortfolioEquityDisplay > 0
+      ? totalPortfolioEquityDisplay
+      : currentPositionValueDisplay;
+
+  const activeTargetSolution = activeTargetPreset
+    ? solveRebalanceForTargetWeight({
+        currentShares: preview.currentShares,
+        executionPrice: preview.spotPrice,
+        currentPositionValueDisplay,
+        totalEquityDisplay: effectiveTotalEquityDisplay,
+        targetWeightPct:
+          targetWeightPresets.find((p) => p.id === activeTargetPreset)?.pct ??
+          effectiveCapPct,
+        boardLotSize: preview.boardLot,
+        fxRate: safeFx,
+        holdingCurrency: preview.currency,
+        displayCurrency,
+      })
+    : null;
+
+  function handleTargetWeightPreset(preset: {
+    id: TargetWeightPresetId;
+    pct: number;
+  }) {
+    if (!preview) return;
+    const solution = solveRebalanceForTargetWeight({
+      currentShares: preview.currentShares,
+      executionPrice: preview.spotPrice,
+      currentPositionValueDisplay,
+      totalEquityDisplay: effectiveTotalEquityDisplay,
+      targetWeightPct: preset.pct,
+      boardLotSize: preview.boardLot,
+      fxRate: safeFx,
+      holdingCurrency: preview.currency,
+      displayCurrency,
+    });
+    setActiveTargetPreset(preset.id);
+    setMode(solution.mode);
+    setSharesInput(String(solution.deltaShares));
+    playDeskSound("tick");
+  }
+
+  async function handleCopyBrokerOrder() {
+    if (!preview || !preview.canApply || preview.actionShares <= 0) return;
+
+    const ticket = buildRebalanceBrokerOrderTicket({
+      ticker: preview.ticker,
+      mode: preview.mode,
+      deltaShares: preview.actionShares,
+      executionPrice: preview.spotPrice,
+      currency: preview.currency,
+      boardLotSize: preview.boardLot,
+      postTradeShares:
+        preview.mode === "trim" ? preview.remainingShares : preview.newShares,
+      newAvgCost: preview.mode === "add" ? preview.newAvgCost : null,
+      realizedPnlLocal:
+        preview.mode === "trim" ? preview.realizedPnlLocal : null,
+      newWeightPct: preview.newWeightPct,
+      brokerLabel: brokerFeeLabel,
+      estimatedFeeLocal: oneWayFee ? oneWayFee.oneWayCost : null,
+      stampDutyOneWay: oneWayFee ? oneWayFee.stampDutyOneWay : null,
+    });
+
+    playDeskSound("tick");
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(ticket);
+    } catch {
+      copied = false;
+    }
+
+    if (!mountedRef.current || !copied) return;
+    setOrderCopied(true);
+    if (copyOrderTimerRef.current !== null) {
+      window.clearTimeout(copyOrderTimerRef.current);
+    }
+    copyOrderTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setOrderCopied(false);
+      }
+      copyOrderTimerRef.current = null;
+    }, REBALANCE_COPY_FEEDBACK_MS);
   }
 
   function handleApplyClick() {
@@ -840,6 +1403,7 @@ export function PortfolioRebalanceCard({
           };
 
     onApplyRebalance?.(payload);
+    setActiveTargetPreset(null);
     playDeskSound("complete");
 
     // In uncontrolled/standalone mode, manage the 5-second Undo banner locally.
@@ -1105,7 +1669,10 @@ export function PortfolioRebalanceCard({
             step={mode === "add" && preview.boardLot ? preview.boardLot : "any"}
             data-testid="rebalance-shares-input"
             value={sharesInput}
-            onChange={(e) => setSharesInput(e.target.value)}
+            onChange={(e) => {
+              setActiveTargetPreset(null);
+              setSharesInput(e.target.value);
+            }}
             className="h-9 w-full min-w-0 rounded-lg border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 font-mono text-xs font-semibold tabular-nums text-[var(--al-on-surface)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
           />
           {mode === "add" && preview.wasSnappedToBoardLot && (
@@ -1120,6 +1687,57 @@ export function PortfolioRebalanceCard({
             </span>
           )}
         </label>
+      </div>
+
+      {/* Target Weight 1-Click Share Solver Strip */}
+      <div
+        data-testid="rebalance-target-weight-group"
+        role="group"
+        aria-label="Target weight 1-click solver"
+        className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3 py-2"
+      >
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+            <Target
+              className="size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span>Target Weight</span>
+          </span>
+          {targetWeightPresets.map((preset) => {
+            const isActive = activeTargetPreset === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                data-testid={`rebalance-target-weight-${preset.id}`}
+                aria-pressed={isActive}
+                onClick={() => handleTargetWeightPreset(preset)}
+                className={cn(
+                  "inline-flex shrink-0 items-center justify-center rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  isActive
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-white dark:bg-[#161e2e] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <span
+          data-testid="rebalance-target-weight-status"
+          className="min-w-0 break-words font-mono text-[11px] tabular-nums"
+          style={{ color: "var(--al-on-surface-muted)" }}
+        >
+          {activeTargetSolution
+            ? activeTargetSolution.alreadyAtTarget
+              ? `Already at target (${activeTargetSolution.resultingWeightPct.toFixed(1)}%)`
+              : `${activeTargetSolution.mode === "trim" ? "Trim" : "Add"} ${fmtShares(activeTargetSolution.deltaShares)} sh → ${activeTargetSolution.resultingWeightPct.toFixed(1)}%`
+            : `Current ${preview.currentWeightPct.toFixed(1)}%`}
+        </span>
       </div>
 
       {/* Live AnimatedNumber KPI Strip */}
@@ -1447,9 +2065,9 @@ export function PortfolioRebalanceCard({
       )}
 
       {/* Footer CTA Row */}
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-t border-[var(--al-outline)]/70 pt-3">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3 border-t border-[var(--al-outline)]/70 pt-3">
         <span
-          className="min-w-0 break-words font-mono text-[11px] tabular-nums"
+          className="min-w-0 flex-1 basis-56 break-words font-mono text-[11px] tabular-nums"
           style={{ color: "var(--al-on-surface-muted)" }}
         >
           {preview.canApply
@@ -1461,28 +2079,67 @@ export function PortfolioRebalanceCard({
               : "Enter a share quantity above 0 to apply rebalance."}
         </span>
 
-        <button
-          type="button"
-          data-testid="rebalance-apply-btn"
-          disabled={!preview.canApply}
-          onClick={handleApplyClick}
-          className={cn(
-            "al-gold-gradient inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
-            !preview.canApply && "cursor-not-allowed opacity-45",
-          )}
-        >
-          {mode === "trim" ? (
-            <>
-              <ArrowDownRight className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Apply Trim</span>
-            </>
-          ) : (
-            <>
-              <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Apply Add</span>
-            </>
-          )}
-        </button>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="rebalance-copy-order-btn"
+            disabled={!preview.canApply || preview.actionShares <= 0}
+            onClick={handleCopyBrokerOrder}
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              orderCopied
+                ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-950/60 dark:text-emerald-200"
+                : "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55",
+              (!preview.canApply || preview.actionShares <= 0) &&
+                "cursor-not-allowed opacity-45",
+            )}
+          >
+            {orderCopied ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Order Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Copy Broker Order</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="rebalance-apply-btn"
+            disabled={!preview.canApply}
+            onClick={handleApplyClick}
+            className={cn(
+              "al-gold-gradient inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+              !preview.canApply && "cursor-not-allowed opacity-45",
+            )}
+          >
+            {mode === "trim" ? (
+              <>
+                <ArrowDownRight
+                  className="size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>Apply Trim</span>
+              </>
+            ) : (
+              <>
+                <ArrowUpRight
+                  className="size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>Apply Add</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
     </section>
   );

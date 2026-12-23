@@ -32,12 +32,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
+  buildRebalanceBrokerOrderTicket,
   computeAddCashPresetShares,
   computeRebalancePreview,
   computeTrimPresetShares,
   PortfolioRebalanceCard,
+  REBALANCE_COPY_FEEDBACK_MS,
   REBALANCE_UNDO_DURATION_MS,
   resolveEffectiveBoardLot,
+  solveRebalanceForTargetWeight,
   type RebalanceHoldingInput,
 } from "@/components/PortfolioRebalanceCard";
 import * as api from "@/lib/api";
@@ -50,6 +53,10 @@ import {
   setPortfolioIdleCash,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import type { Signal, SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
@@ -143,6 +150,7 @@ const AIA_HOLDING: RebalanceHoldingInput = {
 beforeEach(() => {
   vi.clearAllMocks();
   window.localStorage.clear();
+  resetPersonalRiskProfile();
   clearPortfolioState();
   clearAllLevelAlerts();
   clearPortfolioCatalystCache();
@@ -278,6 +286,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   window.localStorage.clear();
+  resetPersonalRiskProfile();
   clearPortfolioState();
   clearAllLevelAlerts();
   clearPortfolioCatalystCache();
@@ -692,5 +701,737 @@ describe("PortfolioRebalanceCard integration inside PortfolioCopilotPanel", () =
       expect(restored.holdings[0].shares).toBe(10);
       expect(restored.idleCashUsd).toBe(5_000);
     });
+  });
+});
+
+// ── 4. Cycle 100 Track 100B: Target-Weight 1-Click Share Solver Math ─────────
+
+describe("solveRebalanceForTargetWeight pure solver", () => {
+  it("solves exact US trim (snapping up to stay <= target) and US add (snapping down to never overshoot)", () => {
+    // NVDA 100 sh @ $150 = $15,000 on $50,000 equity (30.0%) -> target 20% ($10,000)
+    // Raw trim = $5,000 / $150 = 33.33 -> snaps UP to 34 sh -> remaining 66 sh ($9,900 = 19.8% <= 20%)
+    const usTrim20 = solveRebalanceForTargetWeight({
+      currentShares: 100,
+      executionPrice: 150,
+      currentPositionValueDisplay: 15_000,
+      totalEquityDisplay: 50_000,
+      targetWeightPct: 20,
+      boardLotSize: null,
+      fxRate: 7.78,
+      holdingCurrency: "USD",
+      displayCurrency: "USD",
+    });
+    expect(usTrim20).toEqual({
+      mode: "trim",
+      deltaShares: 34,
+      resultingWeightPct: 19.8,
+      alreadyAtTarget: false,
+    });
+
+    // Exact integer trim: 30% -> 15% ($7,500) = exactly 50 sh
+    const usTrim15 = solveRebalanceForTargetWeight({
+      currentShares: 100,
+      executionPrice: 150,
+      currentPositionValueDisplay: 15_000,
+      totalEquityDisplay: 50_000,
+      targetWeightPct: 15,
+      boardLotSize: null,
+      fxRate: 7.78,
+      holdingCurrency: "USD",
+      displayCurrency: "USD",
+    });
+    expect(usTrim15).toEqual({
+      mode: "trim",
+      deltaShares: 50,
+      resultingWeightPct: 15,
+      alreadyAtTarget: false,
+    });
+
+    // US Add: 20 sh @ $150 = $3,000 on $50,000 equity (6.0%) -> target 10% ($5,000)
+    // Raw add = $2,000 / $150 = 13.33 -> snaps DOWN to 13 sh -> 33 sh ($4,950 = 9.9%)
+    const usAdd10 = solveRebalanceForTargetWeight({
+      currentShares: 20,
+      executionPrice: 150,
+      currentPositionValueDisplay: 3_000,
+      totalEquityDisplay: 50_000,
+      targetWeightPct: 10,
+      boardLotSize: null,
+      fxRate: 7.78,
+      holdingCurrency: "USD",
+      displayCurrency: "USD",
+    });
+    expect(usAdd10).toEqual({
+      mode: "add",
+      deltaShares: 13,
+      resultingWeightPct: 9.9,
+      alreadyAtTarget: false,
+    });
+  });
+
+  it("snaps 0700.HK (100 sh/lot) up to whole board lots when trimming to cap and down when adding", () => {
+    // 0700.HK: 400 sh @ HK$400 = HK$160k on HK$500k equity (32.0%) -> cap 25% (HK$125k)
+    // Raw trim = 87.5 sh -> snaps UP to 1 lot (100 sh) -> 300 sh (HK$120k = 24.0% <= 25%)
+    const hkTrimToCap = solveRebalanceForTargetWeight({
+      currentShares: 400,
+      executionPrice: 400,
+      currentPositionValueDisplay: 160_000,
+      totalEquityDisplay: 500_000,
+      targetWeightPct: 25,
+      boardLotSize: 100,
+      fxRate: 7.78,
+      holdingCurrency: "HKD",
+      displayCurrency: "HKD",
+    });
+    expect(hkTrimToCap).toEqual({
+      mode: "trim",
+      deltaShares: 100,
+      resultingWeightPct: 24,
+      alreadyAtTarget: false,
+    });
+
+    // 0700.HK: 200 sh @ HK$400 = HK$80k on HK$500k equity (16.0%) -> cap 25% (HK$125k)
+    // Raw add = 112.5 sh -> snaps DOWN to 1 lot (100 sh) -> 300 sh (HK$120k = 24.0%)
+    const hkAddToCap = solveRebalanceForTargetWeight({
+      currentShares: 200,
+      executionPrice: 400,
+      currentPositionValueDisplay: 80_000,
+      totalEquityDisplay: 500_000,
+      targetWeightPct: 25,
+      boardLotSize: 100,
+      fxRate: 7.78,
+      holdingCurrency: "HKD",
+      displayCurrency: "HKD",
+    });
+    expect(hkAddToCap).toEqual({
+      mode: "add",
+      deltaShares: 100,
+      resultingWeightPct: 24,
+      alreadyAtTarget: false,
+    });
+  });
+
+  it("solves 1299.HK (200 sh/lot) accurately across HKD->USD FX conversion for both Add and Trim", () => {
+    // 1299.HK: 1000 sh @ HK$72 = HK$72,000; FX 7.8 -> $9,230.77 USD on $100,000 USD equity (9.23%)
+    // Target 20% ($20,000 USD = HK$156,000) -> delta HK$84,000 = 1,166.67 sh -> snaps DOWN to 5 lots (1,000 sh)
+    const hkAddInUsdDisplay = solveRebalanceForTargetWeight({
+      currentShares: 1_000,
+      executionPrice: 72,
+      currentPositionValueDisplay: (1_000 * 72) / 7.8,
+      totalEquityDisplay: 100_000,
+      targetWeightPct: 20,
+      boardLotSize: 200,
+      fxRate: 7.8,
+      holdingCurrency: "HKD",
+      displayCurrency: "USD",
+    });
+    expect(hkAddInUsdDisplay).toEqual({
+      mode: "add",
+      deltaShares: 1_000,
+      resultingWeightPct: 18.5,
+      alreadyAtTarget: false,
+    });
+
+    // 1299.HK Trim: 1000 sh @ HK$72 = HK$72k on HK$240k equity (30.0%) -> cap 25% (HK$60k)
+    // Raw trim = 166.67 sh -> snaps UP to 1 lot (200 sh) -> 800 sh (HK$57.6k = 24.0%)
+    const hkTrimInHkd = solveRebalanceForTargetWeight({
+      currentShares: 1_000,
+      executionPrice: 72,
+      currentPositionValueDisplay: 72_000,
+      totalEquityDisplay: 240_000,
+      targetWeightPct: 25,
+      boardLotSize: 200,
+      fxRate: 7.8,
+      holdingCurrency: "HKD",
+      displayCurrency: "HKD",
+    });
+    expect(hkTrimInHkd).toEqual({
+      mode: "trim",
+      deltaShares: 200,
+      resultingWeightPct: 24,
+      alreadyAtTarget: false,
+    });
+  });
+
+  it("reports alreadyAtTarget when exact weight matches, within 0.05% display rounding, or HKEX add delta is below 1 board lot", () => {
+    // Exact 20.0% weight
+    const exactMatch = solveRebalanceForTargetWeight({
+      currentShares: 100,
+      executionPrice: 100,
+      currentPositionValueDisplay: 10_000,
+      totalEquityDisplay: 50_000,
+      targetWeightPct: 20,
+      boardLotSize: null,
+      fxRate: 7.78,
+      holdingCurrency: "USD",
+      displayCurrency: "USD",
+    });
+    expect(exactMatch).toEqual({
+      mode: "add",
+      deltaShares: 0,
+      resultingWeightPct: 20,
+      alreadyAtTarget: true,
+    });
+
+    // 1299.HK at 14.4% targeting 15%: HK$3,000 delta = 41.67 sh < 1 lot (200 sh) -> 0 add
+    const subOneLot = solveRebalanceForTargetWeight({
+      currentShares: 1_000,
+      executionPrice: 72,
+      currentPositionValueDisplay: 72_000,
+      totalEquityDisplay: 500_000,
+      targetWeightPct: 15,
+      boardLotSize: 200,
+      fxRate: 7.78,
+      holdingCurrency: "HKD",
+      displayCurrency: "HKD",
+    });
+    expect(subOneLot).toEqual({
+      mode: "add",
+      deltaShares: 0,
+      resultingWeightPct: 14.4,
+      alreadyAtTarget: true,
+    });
+  });
+
+  it("clamps zero/negative/over-100% targets cleanly and never trims beyond currentShares on odd-lot HKEX holdings", () => {
+    // Target 0% -> full exit
+    const fullExit = solveRebalanceForTargetWeight({
+      currentShares: 200,
+      executionPrice: 400,
+      currentPositionValueDisplay: 80_000,
+      totalEquityDisplay: 400_000,
+      targetWeightPct: 0,
+      boardLotSize: 100,
+      fxRate: 7.78,
+      holdingCurrency: "HKD",
+      displayCurrency: "HKD",
+    });
+    expect(fullExit).toEqual({
+      mode: "trim",
+      deltaShares: 200,
+      resultingWeightPct: 0,
+      alreadyAtTarget: false,
+    });
+
+    // Negative target clamps to 0% full exit
+    const negativeTarget = solveRebalanceForTargetWeight({
+      currentShares: 50,
+      executionPrice: 100,
+      currentPositionValueDisplay: 5_000,
+      totalEquityDisplay: 50_000,
+      targetWeightPct: -10,
+      boardLotSize: null,
+      fxRate: 7.78,
+      holdingCurrency: "USD",
+      displayCurrency: "USD",
+    });
+    expect(negativeTarget).toEqual({
+      mode: "trim",
+      deltaShares: 50,
+      resultingWeightPct: 0,
+      alreadyAtTarget: false,
+    });
+
+    // Odd-lot HKEX holding (50 sh < 100-sh board lot) trimming from 40% to 10% clamps cleanly to 50 sh
+    const oddLotClamped = solveRebalanceForTargetWeight({
+      currentShares: 50,
+      executionPrice: 400,
+      currentPositionValueDisplay: 20_000,
+      totalEquityDisplay: 50_000,
+      targetWeightPct: 10,
+      boardLotSize: 100,
+      fxRate: 7.78,
+      holdingCurrency: "HKD",
+      displayCurrency: "HKD",
+    });
+    expect(oddLotClamped).toEqual({
+      mode: "trim",
+      deltaShares: 50,
+      resultingWeightPct: 0,
+      alreadyAtTarget: false,
+    });
+
+    // Target > 100% clamps to 100%
+    const over100 = solveRebalanceForTargetWeight({
+      currentShares: 50,
+      executionPrice: 100,
+      currentPositionValueDisplay: 5_000,
+      totalEquityDisplay: 10_000,
+      targetWeightPct: 150,
+      boardLotSize: null,
+      fxRate: 7.78,
+      holdingCurrency: "USD",
+      displayCurrency: "USD",
+    });
+    expect(over100).toEqual({
+      mode: "add",
+      deltaShares: 50,
+      resultingWeightPct: 100,
+      alreadyAtTarget: false,
+    });
+  });
+
+  it("guards against zero/non-positive/NaN price or equity inputs with zero NaN leakage", () => {
+    for (const bad of [
+      { executionPrice: 0, totalEquityDisplay: 50_000 },
+      { executionPrice: 150, totalEquityDisplay: 0 },
+      { executionPrice: Number.NaN, totalEquityDisplay: 50_000 },
+      { executionPrice: 150, totalEquityDisplay: Number.POSITIVE_INFINITY },
+    ]) {
+      const res = solveRebalanceForTargetWeight({
+        currentShares: 100,
+        executionPrice: bad.executionPrice,
+        currentPositionValueDisplay: 15_000,
+        totalEquityDisplay: bad.totalEquityDisplay,
+        targetWeightPct: 20,
+        boardLotSize: null,
+        fxRate: 7.78,
+        holdingCurrency: "USD",
+        displayCurrency: "USD",
+      });
+      expect(res).toEqual({
+        mode: "trim",
+        deltaShares: 0,
+        resultingWeightPct: 0,
+        alreadyAtTarget: true,
+      });
+    }
+  });
+});
+
+// ── 5. Cycle 100 Track 100B: 3-Line Broker Order Ticket Builder ──────────────
+
+describe("buildRebalanceBrokerOrderTicket pure builder", () => {
+  it("builds a crisp 3-line HKEX Add ticket with Rule 501 tick snapping (0700.HK HK$0.20 grid), board lots, blended avg cost, and HKEX stamp duty", () => {
+    const ticket = buildRebalanceBrokerOrderTicket({
+      ticker: "0700.HK",
+      mode: "add",
+      deltaShares: 100,
+      executionPrice: 352.08, // snaps on HK$0.20 Rule 501 grid to HK$352.00
+      currency: "HKD",
+      boardLotSize: 100,
+      postTradeShares: 300,
+      newAvgCost: 350.67,
+      newWeightPct: 24.8,
+      brokerLabel: "Futu / Moomoo",
+      estimatedFeeLocal: 48.5,
+      stampDutyOneWay: 36,
+    });
+
+    const lines = ticket.split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe(
+      "BUY (ADD) 0700.HK · 100 sh (1 lot) @ HK$352.00 (HKEX tick HK$0.20)",
+    );
+    expect(lines[1]).toBe(
+      "POST-TRADE: 300 sh (3 lots) · New Avg Cost HK$350.67 · New Weight 24.8%",
+    );
+    expect(lines[2]).toBe(
+      "BROKER: Futu / Moomoo · Est. Fees HK$48.50 (incl. HKEX 0.10% stamp duty HK$36)",
+    );
+  });
+
+  it("builds HKEX Trim tickets with Rule 501 tick precision for 1299.HK (HK$0.05 grid) and sub-HK$0.50 penny spreads (3 decimals)", () => {
+    const aiaTrim = buildRebalanceBrokerOrderTicket({
+      ticker: "1299.HK",
+      mode: "trim",
+      deltaShares: 200,
+      executionPrice: 72.03, // snaps to HK$72.05 on HK$0.05 spread
+      currency: "HKD",
+      boardLotSize: 200,
+      postTradeShares: 800,
+      realizedPnlLocal: 800,
+      newWeightPct: 24.0,
+      brokerLabel: "IBKR",
+      estimatedFeeLocal: 35.22,
+    });
+
+    const lines = aiaTrim.split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe(
+      "SELL (TRIM) 1299.HK · 200 sh (1 lot) @ HK$72.05 (HKEX tick HK$0.05)",
+    );
+    expect(lines[1]).toBe(
+      "POST-TRADE: 800 sh (4 lots) remaining · Realized P&L +HK$800 · New Weight 24.0%",
+    );
+    expect(lines[2]).toBe(
+      "BROKER: IBKR · Est. Fees HK$35.22 (incl. HKEX 0.10% stamp duty)",
+    );
+
+    // Sub-HK$0.50 penny stock -> 3-decimal HK$0.005 spread formatting
+    const pennyTicket = buildRebalanceBrokerOrderTicket({
+      ticker: "1810.HK",
+      mode: "add",
+      deltaShares: 200,
+      executionPrice: 0.353,
+      currency: "HKD",
+      boardLotSize: 200,
+      postTradeShares: 400,
+      newAvgCost: 0.35,
+      newWeightPct: 5.0,
+      brokerLabel: "Futu / Moomoo",
+      estimatedFeeLocal: 0,
+    });
+    expect(pennyTicket.split("\n")[0]).toBe(
+      "BUY (ADD) 1810.HK · 200 sh (1 lot) @ HK$0.355 (HKEX tick HK$0.005)",
+    );
+    expect(pennyTicket.split("\n")[2]).toBe(
+      "BROKER: Futu / Moomoo · Order Value HK$71",
+    );
+  });
+
+  it("builds US Trim and Add order tickets cleanly with Est. Fees or Order Value fallback when fees are zero/omitted", () => {
+    const usTrim = buildRebalanceBrokerOrderTicket({
+      ticker: "NVDA",
+      mode: "trim",
+      deltaShares: 10,
+      executionPrice: 140,
+      currency: "USD",
+      boardLotSize: null,
+      postTradeShares: 10,
+      realizedPnlLocal: 250,
+      newWeightPct: 14.2,
+      brokerLabel: "Futu / Moomoo",
+      estimatedFeeLocal: 1.99,
+    });
+
+    expect(usTrim.split("\n")).toEqual([
+      "SELL (TRIM) NVDA · 10 sh @ $140.00",
+      "POST-TRADE: 10 sh remaining · Realized P&L +$250 · New Weight 14.2%",
+      "BROKER: Futu / Moomoo · Est. Fees $1.99 · Order Value $1,400",
+    ]);
+
+    const usAddZeroFee = buildRebalanceBrokerOrderTicket({
+      ticker: "NVDA",
+      mode: "add",
+      deltaShares: 25,
+      executionPrice: 140,
+      currency: "USD",
+      boardLotSize: null,
+      postTradeShares: 75,
+      newAvgCost: 128.5,
+      newWeightPct: 21.0,
+      brokerLabel: "$0 Comm",
+      estimatedFeeLocal: 0,
+    });
+
+    expect(usAddZeroFee.split("\n")).toEqual([
+      "BUY (ADD) NVDA · 25 sh @ $140.00",
+      "POST-TRADE: 75 sh · New Avg Cost $128.50 · New Weight 21.0%",
+      "BROKER: $0 Comm · Order Value $3,500",
+    ]);
+  });
+
+  it("formats HKEX odd-lot trims, negative realized P&L, and full exits cleanly", () => {
+    const oddLotTrim = buildRebalanceBrokerOrderTicket({
+      ticker: "0700.HK",
+      mode: "trim",
+      deltaShares: 50,
+      executionPrice: 400,
+      currency: "HKD",
+      boardLotSize: 100,
+      postTradeShares: 0,
+      realizedPnlLocal: -1_250.5,
+      newWeightPct: 0,
+      brokerLabel: "Futu / Moomoo",
+      estimatedFeeLocal: 38.7,
+    });
+
+    expect(oddLotTrim.split("\n")).toEqual([
+      "SELL (TRIM) 0700.HK · 50 sh (odd lot) @ HK$400.00 (HKEX tick HK$0.20)",
+      "POST-TRADE: 0 sh remaining · Realized P&L -HK$1,250.50 · New Weight 0.0%",
+      "BROKER: Futu / Moomoo · Est. Fees HK$38.70 (incl. HKEX 0.10% stamp duty)",
+    ]);
+  });
+});
+
+// ── 6. Cycle 100 Track 100B: Target-Weight UI & Copy Broker Order Integration ─
+
+describe("PortfolioRebalanceCard target-weight solver UI & 1-click Copy Broker Order", () => {
+  it("auto-switches Trim <-> Add mode and lot-snapped shares when clicking 10%/15%/20%/At Cap presets with tick audio and high-contrast brushed-gold styling", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    savePersonalRiskProfile({ maxSingleNameCapPct: 25 });
+
+    // 0700.HK: 400 sh @ HK$400 = HK$160k on HK$500k equity (32.0% -> above 25% cap!)
+    // 1299.HK: 400 sh @ HK$72 = HK$28.8k on HK$500k equity (5.8% -> below 10%/15%/20%!)
+    const overweightTencent: RebalanceHoldingInput = {
+      ...TENCENT_HOLDING,
+      shares: 400,
+    };
+    const underweightAia: RebalanceHoldingInput = {
+      ...AIA_HOLDING,
+      shares: 400,
+    };
+
+    render(
+      <PortfolioRebalanceCard
+        holdings={[overweightTencent, underweightAia]}
+        idleCashUsd={12_000}
+        idleCashHkd={200_000}
+        totalPortfolioEquityDisplay={500_000}
+        fxRate={7.78}
+        displayCurrency="HKD"
+      />,
+    );
+
+    const group = screen.getByTestId("rebalance-target-weight-group");
+    expect(group).toHaveClass("print:hidden");
+    expect(screen.getByTestId("rebalance-target-weight-10")).toHaveTextContent("10%");
+    expect(screen.getByTestId("rebalance-target-weight-15")).toHaveTextContent("15%");
+    expect(screen.getByTestId("rebalance-target-weight-20")).toHaveTextContent("20%");
+    const capBtn = screen.getByTestId("rebalance-target-weight-cap");
+    expect(capBtn).toHaveTextContent("At Cap (25%)");
+
+    // Start in Add mode manually so we verify At Cap (25%) auto-switches back to Trim!
+    fireEvent.click(screen.getByTestId("rebalance-mode-add"));
+    expect(screen.getByTestId("rebalance-mode-add")).toHaveAttribute("aria-pressed", "true");
+
+    // Click At Cap (25%) -> switches to Trim, sets shares to 100 (1 lot -> 24.0%), plays tick, highlights gold
+    fireEvent.click(capBtn);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.getByTestId("rebalance-mode-trim")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("rebalance-shares-input")).toHaveValue(100);
+    expect(screen.getByTestId("rebalance-target-weight-status")).toHaveTextContent(
+      "Trim 100 sh → 24.0%",
+    );
+    expect(capBtn).toHaveAttribute("aria-pressed", "true");
+    expect(capBtn.className).toContain("border-[var(--al-gold)]");
+    expect(capBtn.className).toContain("bg-[#fef9eb]");
+    expect(capBtn.className).toContain("text-[#7c5a00]");
+    expect(capBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(capBtn.className).toContain("dark:text-[#f5d57a]");
+
+    // Switch to underweight 1299.HK (5.8%) and click 20% -> auto-switches Trim -> Add, solves 800 sh (4 lots -> 17.3%? Wait: 28.8k + 800*72 = 86.4k -> 17.3%; 1000*72=72k -> 100.8k > 100k!)
+    fireEvent.click(screen.getByTestId("rebalance-holding-1299.HK"));
+    expect(capBtn).toHaveAttribute("aria-pressed", "false");
+
+    const btn20 = screen.getByTestId("rebalance-target-weight-20");
+    fireEvent.click(btn20);
+    expect(screen.getByTestId("rebalance-mode-add")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("rebalance-shares-input")).toHaveValue(800);
+    expect(screen.getByTestId("rebalance-apply-btn")).toHaveTextContent("Apply Add");
+    expect(btn20).toHaveAttribute("aria-pressed", "true");
+    expect(btn20.className).toContain("bg-[#fef9eb]");
+    expect(btn20.className).toContain("dark:bg-[#241d0c]");
+
+    // Manually editing shares input clears active target preset highlight
+    fireEvent.change(screen.getByTestId("rebalance-shares-input"), {
+      target: { value: "400" },
+    });
+    expect(btn20).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("handles already-at-target presets gracefully by setting 0 shares, showing status text, and disabling order actions", () => {
+    // NVDA: 100 sh @ $100 = $10,000 on $50,000 equity -> exact 20.0%
+    const atTwentyNvda: RebalanceHoldingInput = {
+      ...NVDA_HOLDING,
+      shares: 100,
+      spotPrice: 100,
+    };
+
+    render(
+      <PortfolioRebalanceCard
+        holdings={[atTwentyNvda]}
+        idleCashUsd={10_000}
+        idleCashHkd={0}
+        totalPortfolioEquityDisplay={50_000}
+        fxRate={7.78}
+        displayCurrency="USD"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("rebalance-target-weight-20"));
+    expect(screen.getByTestId("rebalance-shares-input")).toHaveValue(0);
+    expect(screen.getByTestId("rebalance-target-weight-status")).toHaveTextContent(
+      "Already at target (20.0%)",
+    );
+    expect(screen.getByTestId("rebalance-copy-order-btn")).toBeDisabled();
+    expect(screen.getByTestId("rebalance-apply-btn")).toBeDisabled();
+  });
+
+  it("copies a 3-line HKEX broker order ticket with Rule 501 tick snapping & stamp duty, shows 2s single-check emerald confirmation (no literal checkmark), and reverts cleanly", async () => {
+    vi.useFakeTimers();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    // 0700.HK @ HK$352.08 (off-tick spot -> snaps to HK$352.00 on HK$0.20 Rule 501 grid)
+    const tickTestTencent: RebalanceHoldingInput = {
+      ...TENCENT_HOLDING,
+      shares: 200,
+      avgCost: 350,
+      spotPrice: 352.08,
+    };
+
+    render(
+      <PortfolioRebalanceCard
+        holdings={[tickTestTencent]}
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        totalPortfolioEquityDisplay={450_000}
+        fxRate={7.78}
+        displayCurrency="HKD"
+      />,
+    );
+
+    const copyBtn = screen.getByTestId("rebalance-copy-order-btn");
+    expect(copyBtn).toHaveClass("print:hidden");
+    expect(copyBtn).toHaveTextContent("Copy Broker Order");
+    expect(copyBtn).not.toBeDisabled();
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedTicket = writeText.mock.calls[0][0] as string;
+    const lines = copiedTicket.split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe(
+      "SELL (TRIM) 0700.HK · 100 sh (1 lot) @ HK$352.00 (HKEX tick HK$0.20)",
+    );
+    expect(lines[1]).toContain("POST-TRADE: 100 sh (1 lot) remaining");
+    expect(lines[1]).toContain("Realized P&L +HK$208");
+    expect(lines[2]).toContain("BROKER: Futu / Moomoo");
+    expect(lines[2]).toContain("incl. HKEX 0.10% stamp duty");
+
+    // 2s high-contrast emerald confirmation with single <Check /> icon and NO literal "✓"
+    expect(copyBtn).toHaveTextContent("Order Copied");
+    expect(copyBtn.textContent).not.toContain("✓");
+    expect(copyBtn.querySelector("svg")).not.toBeNull();
+    expect(copyBtn.className).toContain("bg-emerald-50");
+    expect(copyBtn.className).toContain("text-emerald-800");
+    expect(copyBtn.className).toContain("dark:bg-emerald-950/60");
+    expect(copyBtn.className).toContain("dark:text-emerald-200");
+
+    // Still visible just before 2s
+    act(() => {
+      vi.advanceTimersByTime(REBALANCE_COPY_FEEDBACK_MS - 100);
+    });
+    expect(copyBtn).toHaveTextContent("Order Copied");
+
+    // Reverts after 2s
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(copyBtn).toHaveTextContent("Copy Broker Order");
+  });
+
+  it("copies US Add ticket synced to live IBKR broker profile and disables Copy Broker Order when simulated delta shares <= 0", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    savePersonalRiskProfile({ preferredBroker: "IBKR" });
+
+    render(
+      <PortfolioRebalanceCard
+        holdings={[NVDA_HOLDING, TENCENT_HOLDING]}
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        totalPortfolioEquityDisplay={50_000}
+        fxRate={7.78}
+        displayCurrency="USD"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("rebalance-mode-add"));
+    fireEvent.change(screen.getByTestId("rebalance-shares-input"), {
+      target: { value: "10" },
+    });
+
+    const copyBtn = screen.getByTestId("rebalance-copy-order-btn");
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const lines = (writeText.mock.calls[0][0] as string).split("\n");
+    expect(lines).toEqual([
+      "BUY (ADD) NVDA · 10 sh @ $150.00",
+      "POST-TRADE: 110 sh · New Avg Cost $104.55 · New Weight 33.0%",
+      "BROKER: IBKR · Est. Fees $1.00 · Order Value $1,500",
+    ]);
+
+    // Zero shares disables Copy Broker Order and blocks clipboard calls
+    fireEvent.change(screen.getByTestId("rebalance-shares-input"), {
+      target: { value: "0" },
+    });
+    expect(copyBtn).toBeDisabled();
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+  });
+
+  it("cleans up the Copy Broker Order confirmation timer cleanly on unmount", async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { unmount } = render(
+      <PortfolioRebalanceCard
+        holdings={[NVDA_HOLDING]}
+        idleCashUsd={12_000}
+        idleCashHkd={0}
+        totalPortfolioEquityDisplay={50_000}
+        fxRate={7.78}
+        displayCurrency="USD"
+      />,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("rebalance-copy-order-btn"));
+    });
+    expect(screen.getByTestId("rebalance-copy-order-btn")).toHaveTextContent(
+      "Order Copied",
+    );
+
+    clearTimeoutSpy.mockClear();
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+
+    // Advancing past feedback timer after unmount throws no errors
+    act(() => {
+      vi.advanceTimersByTime(REBALANCE_COPY_FEEDBACK_MS + 500);
+    });
+  });
+
+  it("enforces zero .al-glass, print:hidden, and responsive min-w-0 max-w-full layout across the solver strip and order button", () => {
+    const { container } = render(
+      <PortfolioRebalanceCard
+        holdings={[TENCENT_HOLDING, NVDA_HOLDING]}
+        idleCashUsd={12_000}
+        idleCashHkd={120_000}
+        totalPortfolioEquityDisplay={450_000}
+        fxRate={7.78}
+        displayCurrency="HKD"
+        concentrationCapPct={25}
+      />,
+    );
+
+    const card = screen.getByTestId("portfolio-rebalance-card");
+    const solverStrip = screen.getByTestId("rebalance-target-weight-group");
+    const copyBtn = screen.getByTestId("rebalance-copy-order-btn");
+
+    expect(screen.getByTestId("rebalance-target-weight-cap")).toHaveTextContent(
+      "At Cap (25%)",
+    );
+    expect(solverStrip.className).toContain("print:hidden");
+    expect(solverStrip.className).toContain("min-w-0");
+    expect(solverStrip.className).toContain("max-w-full");
+    expect(solverStrip.className).toContain("flex-wrap");
+    expect(copyBtn.className).toContain("print:hidden");
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
   });
 });

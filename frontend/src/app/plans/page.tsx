@@ -235,6 +235,22 @@ const COMPARISON_ROWS: readonly ComparisonRow[] = [
     marketPulse: "vs SPY/^HSI · 9 PNGs · 10/10 Surfaces · Save Note",
   },
   {
+    capability:
+      "Dual-Market HKT/ET Clock, Broker Bracket Tickets & Target-Weight Solver",
+    manual: "Manual calc & clocks",
+    genericAi: "No live session/lot",
+    terminal: "Enterprise OMS",
+    marketPulse: "HKT/ET Rituals · 3-Line Bracket · 10%/15%/20% Solver",
+  },
+  {
+    capability:
+      "10 Retina PNGs, 9-Store Backup, Manual Trade Modal & $0 Ollama Savings",
+    manual: "Fragile sheets",
+    genericAi: "Paid cloud only",
+    terminal: "Desktop screenshots",
+    marketPulse: "10 PNGs · 9-Store · Tax Reality · $0 Cloud Savings",
+  },
+  {
     capability: "Typical Monthly Cost",
     manual: "15–30 hrs/mo",
     genericAi: "$20/mo (unverified)",
@@ -254,6 +270,7 @@ const STARTER_FEATURES: readonly string[] = [
   "Risk-Capped 3-Tranche Scaled Entry Planner (50/50, 40/35/25, 25/35/40, guaranteed Max Loss ≤ Cap, HKEX board-lot snapping & 1-click Arm Pullback Entry alert), Live In Book · N sh Personal Holdings Awareness Everywhere (/tickers + Track Holding, /list + In Book (N) filter, 30s Blitz + Arm Stop), AppNav + Quick Alert Creator (700 → 0700.HK), Idle Cash Yield & Dry Powder Runway (PortfolioIncomeCard), Underwater Loss-Asymmetry Recovery Strip (Avg-Down Sim / Trim Sim → & Log Journal), Private 8-Store Full-Workspace .json Backup & Atomic Restore (incl. Private Per-Ticker Investment Notebook; BYO API keys excluded) & ★ Pinned Stock Ideas",
   "HKEX Stamp Duty (0.10%) & US/HK Broker Fee Reality Engine (TradeDisciplinePlanner + PortfolioRebalanceCard, live-synced to preferredBroker), Portfolio Sector Concentration & Tech/AI Cluster Guard (>50% single-sector / >65% Tech-Beta + Compare Top 2 + Copy Mix), Monthly Payday DCA Allocator (Rebalance Underweight, Balance Non-Tech, Top Conviction with HKEX board-lot progress & max single-name cap), Private Per-Ticker Investment Notebook (/tickers Jump Bar, / Pinned Ideas Ribbon, TickerHoverPeek, 30s Blitz, Cmd+K bilingual 筆記/備忘 YOUR NOTES search, /profile Notebook Hub & 8-Store Backup/Guided Demo), Trade Journal Instant Search, Outcome/Mistake Filters (Wins +R, Losses -R, Oversized >1.5%) & Discipline Streak Telemetry, AppNav Alerts Proximity Gauge, Inline Price Edit & 1-Click Re-Arm ±2% Ladder Step, Watchlist /list Row ★ Pin Sync, Pinned (N) Filter, Evidence/Conviction Sort + Buy Check Pin-to-Stalk & Pullback Nudge, and Editorial Reading Ergonomics (Focus Width max-w-3xl + Collapse All / Expand All + TOC auto-expand across Dossier, /reports/[id] & /signals/[id]) — 1,825+ automated tests (1,015+ frontend) · 75+ consecutive green CI cycles",
   'Milestone Cycle 95 Suite (1,915+ automated tests · 1,100+ frontend · 80+ consecutive green CI cycles): Live Pre-Buy Your Book Impact Guard inside "Should I Buy Now?" (weight shift vs cap, Tech/AI cluster beta & idle USD/HKD cash shortfall), Interactive Paper-Equity Track Record Simulator ($10k–$50k / HK$100k–$500k vs SPY/^HSI + broker fee toggle) & 9 Shareable 1200×630 Retina PNG Cards (adding the Audited Track Record Proof Card on /performance), Official HKEX Rule 501 Spread Table Tick Engine (hkex-ticks.ts, 11 bands HK$0.001–HK$5.00) across Trade Planner, Scaled Entry & Multi-Stock Basket Allocator + Multi-Stock Basket Broker Fees (0.10% HKEX Stamp Duty + Futu/IBKR) across /list, 100% App-Wide Portfolio, Pin & Private-Note Awareness across all 10 stock surfaces (/, /tickers, /list, /signals, /sectors, /supply-chain, Compare Cockpit, 30s Blitz, Cmd+K & FloatingEvidenceChat), Evidence Chat 1-Click Save to Note & Copy Thread (.md), Discipline Habit Milestones (3d / 7d / 14d / 30d) & Quick Check-In + Home Daily Queue 1-Click Arm Missing Stops (N), Portfolio Stress Macro Crash Scenarios (HK Tech Selloff, US AI Correction, Fed Hawkish Shock) & Copy Stress Report (.md), and Unified ? Keyboard Shortcuts Hub (Open Search ⌘K)',
+  "Milestone Cycle 100 Landmark (2,000+ automated tests · 1,190+ frontend across 78 Vitest files · 813 backend · 85+ consecutive green CI cycles · 100.0% Zero-Glass across 25 routes): 10 Shareable 1200×630 Retina PNG Cards (adding the Privacy-Safe Portfolio Stress-Test Survival Card with Hide $ default privacy masking), 9-Store Full-Workspace .json Backup & Atomic Restore (deskWeights 9th store + legacy 6/7/8-store compat + Last backed up freshness badge + Guided Demo sync), Interactive Dual-Market HKEX / US Session Clock & Ritual Popover (live HKT & New York ET clocks, 08:15/12:15/21:00 HKT rituals), Quick Manual Trade Entry Modal (/profile#trade-journal, 700 → 0700.HK auto-normalization + live R:R preview), Local Ollama $0.00 Cloud-API Counterfactual Savings Calculator on /spend (GPT-4o / Claude Sonnet / Gemini Pro live savings & 30-day projection), Desk Risk Persona Presets & Instant US/HKEX Position-Sizing Reference Matrix + Copy Risk Rules (.md) on /profile#risk-defaults, Target-Weight 1-Click Share Solver (10%/15%/20%/Cap) & 3-Line Broker Order Ticket on /portfolio, What-If Arm Alert @ Simulated Price & Copy What-If, HK/US Passive Income & Dividend Tax Reality (30% US W-8BEN / 0% HK Local / 10% H-Share), /agents persistent desk weights + In Book chips, Catalyst Radar filter chips + Copy Brief (.md), CSV thesis_tag round-trip + Template download, Exposure Single-Name Cap Quick-Tuner (20%/25%/30%/35%), and 3-Line Futu/IBKR Broker Bracket Ticket + Net-After-Fee 1R/2R/3R Profit Ladder",
 ];
 
 const PRO_FEATURES: readonly string[] = [
@@ -266,7 +283,8 @@ const PRO_FEATURES: readonly string[] = [
   "Position Trim/Add Rebalance Simulator (HKEX board-lot snapping, House Money cushion, 5s Undo), HKEX Stamp Duty (0.10%) & US/HK Broker Fee Reality Engine (TradeDisciplinePlanner + PortfolioRebalanceCard, live-synced to preferredBroker), Holding Buy-Thesis Tags & 1-Click Arm All Missing Stops, Personal Risk Profile & Broker Defaults Global Sync (US $, HKEX HK$, Risk %, Max Single-Name Cap %, Preferred Broker across Trade Planner, Allocator, Buy Check, Exposure Guard & Daily Queue), 1-Click Weekly Review Executive Packet (Grade A–D, Notion/Obsidian .md Copy & Download), 1-Click Full Interactive HK/US Guided Demo Mode (/, /plans, Cmd+K), 8 Shareable 1200×630 Retina PNG Cards (adding privacy-safe Weekly Executive Review Scorecard) & 100.0% Zero-Glass Solid Editorial Craft across all 25 Next.js routes",
   "Risk-Capped 3-Tranche Scaled Entry Planner (50/50, 40/35/25, 25/35/40, guaranteed Max Loss ≤ Cap, HKEX board-lot snapping & 1-click Arm Pullback Entry alert), Live In Book · N sh Personal Holdings Awareness Everywhere (/tickers Decision Hero + 1-click + Track Holding, /list overlay + In Book (N) & Pinned (N) filters + Row ★ Pin Sync + Evidence/Conviction Sort, 30s Blitz Drawer + 1-click Arm Stop), AppNav + Quick Alert Creator (700 → 0700.HK), Proximity Gauge, Inline Price Edit & 1-Click Re-Arm ±2% Ladder Step, Idle Cash Yield & Dry Powder Runway (PortfolioIncomeCard), Underwater Loss-Asymmetry Recovery Strip with mind-reading Avg-Down Sim / Trim Sim → auto-focus bridges & 1-click Log Journal, Private Per-Ticker Investment Notebook (/tickers Jump Bar, / Pinned Ideas Ribbon, TickerHoverPeek, 30s Blitz, Cmd+K bilingual 筆記/備忘 YOUR NOTES search & /profile Notebook Hub), Private 8-Store Full-Workspace .json Backup & Atomic Restore (BYO API keys excluded) & ★ Pinned Stock Ideas (1,825+ automated tests · 1,015+ frontend · 75+ consecutive green CI cycles)",
   'Milestone Cycle 95 Suite (1,915+ automated tests · 1,100+ frontend · 80+ consecutive green CI cycles): Live Pre-Buy Your Book Impact Guard inside "Should I Buy Now?" (real-time weight shift vs cap, Tech/AI cluster beta & idle USD/HKD cash shortfall), Interactive Paper-Equity Track Record Simulator ($10k–$50k / HK$100k–$500k vs SPY/^HSI + broker fee toggle) & 9 Shareable 1200×630 Retina PNG Cards (adding the Audited Track Record Proof Card on /performance), Official HKEX Rule 501 Spread Table Tick Engine (11 bands HK$0.001–HK$5.00) + Multi-Stock Basket Broker Fees (0.10% HKEX Stamp Duty + Futu/IBKR), 100% App-Wide Portfolio, Pin & Private-Note Awareness across all 10 stock surfaces (/, /tickers, /list, /signals, /sectors, /supply-chain, Compare Cockpit, 30s Blitz, Cmd+K & FloatingEvidenceChat), Evidence Chat 1-Click Save to Note & Copy Thread (.md), Discipline Habit Milestones (3d / 7d / 14d / 30d) & Quick Check-In + Home Daily Queue Arm Missing Stops (N), Portfolio Stress Macro Crash Scenarios (HK Tech Selloff, US AI Correction, Fed Hawkish Shock) & Copy Stress Report (.md), and Unified ? Keyboard Shortcuts Hub (Open Search ⌘K)',
-  "Managed Cloud Inference Credits (zero API setup · 1,435+ tests verified · now 1,915+ total)",
+  "Milestone Cycle 100 Landmark (2,000+ automated tests · 1,190+ frontend across 78 Vitest files · 813 backend · 85+ consecutive green CI cycles · 100.0% Zero-Glass across 25 routes): 10 Shareable 1200×630 Retina PNG Cards (adding the Privacy-Safe Portfolio Stress-Test Survival Card with Hide $ default privacy masking), 9-Store Full-Workspace .json Backup & Atomic Restore (deskWeights 9th store + legacy 6/7/8-store compat + Last backed up freshness badge), Interactive Dual-Market HKEX / US Session Clock & Ritual Popover (live HKT & New York ET clocks, 08:15/12:15/21:00 HKT rituals), Quick Manual Trade Entry Modal (/profile#trade-journal, 700 → 0700.HK auto-normalization + live R:R preview), Local Ollama $0.00 Cloud-API Counterfactual Savings Calculator on /spend (GPT-4o / Claude Sonnet / Gemini Pro live savings & 30-day projection), Desk Risk Persona Presets & Instant US/HKEX Position-Sizing Reference Matrix + Copy Risk Rules (.md) on /profile#risk-defaults, Target-Weight 1-Click Share Solver (10%/15%/20%/Cap) & 3-Line Broker Order Ticket on /portfolio, What-If Arm Alert @ Simulated Price (Rule 501 ticks) & Copy What-If, HK/US Passive Income & Dividend Tax Reality (30% US W-8BEN / 0% HK Local / 10% H-Share), /agents persistent desk weights + In Book chips, Catalyst Radar filter chips + Copy Brief (.md), CSV thesis_tag round-trip + Template download, Exposure Cap Quick-Tuner (20%/25%/30%/35%) & privacy-aware Copy Brief (.md), and 3-Line Futu/IBKR Broker Bracket Ticket + Net-After-Fee 1R/2R/3R Profit Ladder",
+  "Managed Cloud Inference Credits (zero API setup · 1,435+ tests verified · now 2,000+ total)",
 ];
 
 const DESK_FEATURES: readonly string[] = [
@@ -275,6 +293,7 @@ const DESK_FEATURES: readonly string[] = [
   "Programmatic JSON/CSV Audit Ledger Export",
   "Portfolio Co-Pilot Rebalance Simulator, HKEX Stamp Duty (0.10%) & US/HK Broker Fee Reality Engine (preferredBroker sync), Portfolio Sector Concentration & Tech/AI Cluster Guard (>50% / >65% + Compare Top 2 + Copy Mix), Monthly Payday DCA Allocator (Rebalance Underweight, Balance Non-Tech, Top Conviction), Risk-Capped 3-Tranche Scaled Entry Planner, Live In Book Awareness, Idle Cash Yield & Runway, Underwater Loss-Asymmetry Recovery + Avg-Down/Trim Sim Bridges, Stress/FX & Exposure Guard Views, Futu/IBKR CSV Sync, Private Per-Ticker Investment Notebook (Cmd+K 筆記/備忘 YOUR NOTES + /profile Notebook Hub), Private 8-Store Full-Workspace .json Backup & Atomic Restore (BYO API keys excluded), ★ Pinned Stock Ideas + /list Row Pin Sync & Evidence/Conviction Sort, AppNav Alerts Proximity Gauge / Inline Edit / Re-Arm ±2%, Trade Journal Search/Filters & Streak Telemetry, Editorial Reading Ergonomics (Focus Width max-w-3xl + Collapse All / Expand All), Global Risk Profile & Broker Sync, Weekly Review Executive Packet (.md), Autopsy Discipline Grade Reporting & all 8 Shareable 1200×630 Retina PNG Cards (Trade Plan, Anti-FOMO Buy Check, Journal Scorecard, Discipline Streak, Privacy-Safe Portfolio Health, Head-to-Head Compare, Daily Commute Brief & Privacy-Safe Weekly Executive Review Scorecard)",
   'Milestone Cycle 95 Institutional Suite (1,915+ automated tests · 1,100+ frontend · 80+ consecutive green CI cycles): Expanded to 9 Shareable 1200×630 Retina PNG Cards (adding the Audited Track Record Proof Card on /performance), Interactive Paper-Equity Track Record Simulator ($10k–$50k / HK$100k–$500k vs SPY/^HSI + broker fee toggle), Official HKEX Rule 501 Spread Table Tick Engine (11 bands HK$0.001–HK$5.00) + Multi-Stock Basket Broker Fees (0.10% HKEX Stamp Duty + Futu/IBKR), Live Pre-Buy Your Book Impact Guard, 100% App-Wide Portfolio, Pin & Private-Note Awareness across all 10 stock surfaces, Evidence Chat 1-Click Save to Note & Copy Thread (.md), Portfolio Stress Macro Crash Scenarios (HK Tech Selloff, US AI Correction, Fed Hawkish Shock) & Copy Stress Report (.md), Discipline Habit Milestones (3d / 7d / 14d / 30d) + Arm Missing Stops (N), and Unified ? Keyboard Shortcuts Hub (Open Search ⌘K)',
+  "Milestone Cycle 100 Institutional Landmark (2,000+ automated tests · 1,190+ frontend across 78 Vitest files · 813 backend · 85+ consecutive green CI cycles): Expanded to 10 Shareable 1200×630 Retina PNG Cards (adding the Privacy-Safe Portfolio Stress-Test Survival Card with Hide $ default privacy masking), 9-Store Full-Workspace .json Backup & Atomic Restore (deskWeights 9th store + legacy 6/7/8-store compat + Last backed up badge), Interactive Dual-Market HKEX / US Session Clock & Ritual Popover, Quick Manual Trade Entry Modal (/profile#trade-journal), Local Ollama $0.00 Cloud-API Counterfactual Savings Calculator (/spend, GPT-4o / Claude Sonnet / Gemini Pro), Desk Risk Persona Presets & Instant US/HKEX Position-Sizing Reference Matrix + Copy Risk Rules (.md), Target-Weight 1-Click Share Solver (10%/15%/20%/Cap) & 3-Line Broker Order Ticket, 3-Line Futu/IBKR Broker Bracket Ticket + Net-After-Fee 1R/2R/3R Profit Ladder, HK/US Passive Income & Dividend Tax Reality (30% US W-8BEN / 0% HK Local / 10% H-Share), /agents persistent desk weights + In Book chips, Exposure Cap Quick-Tuner (20%/25%/30%/35%), Catalyst Radar filter chips, CSV thesis_tag round-trip + Template download, and What-If Arm Alert @ Simulated Price",
   "Dedicated On-Prem / Private Ollama Deployment Guide",
 ];
 
@@ -377,6 +396,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "Idle Cash Yield & Dry Powder Runway (PortfolioIncomeCard), Underwater Loss-Asymmetry Recovery Strip with mind-reading Avg-Down Sim / Trim Sim → auto-focus bridges & 1-click Log Journal, plus Private 8-Store Full-Workspace .json Backup & Atomic Restore (BYO API keys excluded)",
       "HKEX Stamp Duty (0.10%) & US/HK Broker Fee Reality Engine (PortfolioRebalanceCard, live-synced to preferredBroker), Portfolio Sector Concentration & Tech/AI Cluster Guard (>50% single-sector / >65% Tech-Beta warning + same-sector Compare Top 2 + Copy Mix), and Monthly Payday DCA Allocator (Rebalance Underweight, Balance Non-Tech, Top Conviction with HKEX board-lot progress & max single-name cap)",
       "Portfolio Stress Macro Crash Scenarios (HK Tech Selloff, US AI Correction, Fed Hawkish Shock) & Copy Stress Report (.md) + Multi-Stock Basket Broker Fees (0.10% HKEX Stamp Duty + Futu/IBKR) across /list",
+      "Target-Weight 1-Click Share Solver (10%/15%/20%/Cap) & 3-Line Broker Order Ticket (PortfolioRebalanceCard), HK/US Passive Income & Dividend Tax Reality (30% US W-8BEN / 0% HK Local / 10% H-Share), Exposure Single-Name Cap Quick-Tuner (20%/25%/30%/35%) & privacy-aware Copy Brief (.md), Catalyst Radar filter chips (All, Earnings, Dividends, ≤14d Urgent) + Copy Brief (.md), CSV thesis_tag / buy_thesis round-trip + Download Template (.csv), and 10th Retina PNG Card (Privacy-Safe Portfolio Stress-Test Survival Card with Hide $ default)",
     ],
     ctaText: "Open Portfolio Co-Pilot",
     href: "/portfolio",
@@ -396,6 +416,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "Risk-Capped 3-Tranche Scaled Entry Planner (50/50, 40/35/25, 25/35/40, guaranteed Max Loss ≤ Cap, HKEX board-lot snapping & 1-click Arm Pullback Entry alert) + AppNav + Quick Alert Creator (700 → 0700.HK), Proximity Gauge, Inline Price Edit & 1-Click Re-Arm ±2% Ladder Step",
       "HKEX Stamp Duty (0.10%) & US/HK Broker Fee Reality Engine (TradeDisciplinePlanner, live-synced to preferredBroker), Buy Reality Check Pin-to-Stalk & Pullback Nudge, Watchlist /list Row ★ Pin Sync, Pinned (N) Filter & Evidence/Conviction Sort Keys, plus Editorial Reading Ergonomics (Focus Width max-w-3xl + Collapse All / Expand All + TOC auto-expand across Dossier, /reports/[id] & /signals/[id])",
       'Live Pre-Buy Your Book Impact Guard inside "Should I Buy Now?" (real-time weight shift vs cap, Tech/AI cluster beta & idle USD/HKD cash shortfall) + Official HKEX Rule 501 Spread Table Tick Engine (hkex-ticks.ts, 11 bands HK$0.001–HK$5.00) across Trade Planner, Scaled Entry & Multi-Stock Basket Allocator',
+      "TradeDisciplinePlanner 1-Click 3-Line Futu/IBKR Broker Bracket Ticket (HKEX Rule 501 tick-snapped) + Net-After-Fee 1R/2R/3R Profit Ladder, WhatIfPriceSimulator 1-click Arm Alert @ Simulated Price & Copy What-If, plus Desk Risk Persona Presets & Instant US/HKEX Position-Sizing Reference Matrix + Copy Risk Rules (.md) on /profile#risk-defaults",
     ],
     ctaText: "Run Buy Check on Desk",
     href: "/tickers",
@@ -415,6 +436,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "Live In Book · N sh Personal Holdings Awareness Everywhere (/tickers Decision Hero + 1-click + Track Holding, /list overlay + In Book (N) filter, 30s Blitz Drawer + 1-click Arm Stop) + ★ Pinned Stock Ideas across /, /tickers, 30s Blitz & Cmd+K",
       "Private Per-Ticker Investment Notebook synced across /tickers Jump Bar, / Pinned Ideas Ribbon, TickerHoverPeek, 30s Blitz Drawer, Cmd+K bilingual (筆記/備忘) YOUR NOTES search, /profile Notebook Hub & 8-Store Backup/Guided Demo",
       "100% App-Wide Portfolio, Pin & Private-Note Awareness across all 10 stock surfaces (/, /tickers, /list, /signals, /sectors, /supply-chain, Compare Cockpit, 30s Blitz, Cmd+K & FloatingEvidenceChat), Evidence Chat 1-Click Save to Note & Copy Thread (.md), Discipline Habit Milestones (3d / 7d / 14d / 30d) & Quick Check-In, Home Daily Queue 1-Click Arm Missing Stops (N) & Unified ? Keyboard Shortcuts Hub (Open Search ⌘K)",
+      "Interactive Dual-Market HKEX / US Session Clock & Ritual Popover in MarketSessionPulseBar (live HKT & New York ET clocks, HKEX/NYSE status, 08:15/12:15/21:00 HKT office-worker rituals) + AgentGallery (/agents) persistent custom desk weights (marketpulse-desk-weights-v1) & Portfolio In Book ticker chip awareness",
     ],
     ctaText: "Inspect 30-Day Heatmap",
     href: "/profile#discipline-heatmap",
@@ -422,7 +444,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
   },
   {
     id: "autopsy-whatif-png",
-    badge: "Grade A–D · 8-Store · 9 PNGs",
+    badge: "Grade A–D · 9-Store · 10 PNGs",
     title: "Personal Edge & Mistake Autopsy Coach",
     summary:
       "Grades your trade journal Discipline Grade (A–D) with HKEX vs US edge split and oversized-risk leak detection, paired with an Interactive 60fps What-If Price Simulator and 1-click Shareable 1200×630 Institutional PNG Cards.",
@@ -433,6 +455,7 @@ const PROBLEM_SOLVER_PILLARS: readonly ProblemSolverPillar[] = [
       "8 Shareable 1200×630 Retina PNG Cards: Trade Plan, Anti-FOMO Buy Check, Journal Scorecard, Discipline Streak, Privacy-Safe Portfolio Health, Head-to-Head Compare, Daily Commute Brief & Privacy-Safe Weekly Executive Review Scorecard",
       "Interactive Paper-Equity Track Record Simulator on /performance ($10k–$50k / HK$100k–$500k vs SPY/^HSI, broker fee toggle) + 9th Shareable 1200×630 Retina PNG Card (Audited Track Record Proof Card)",
       "Private 8-Store Full-Workspace .json Backup & Atomic Restore (incl. Private Per-Ticker Investment Notebook; BYO API keys excluded) + 1,915+ automated tests (1,100+ frontend + 421 Core + 392 API) & 80+ consecutive green CI cycles",
+      "Quick Manual Trade Entry Modal (/profile#trade-journal, 700 → 0700.HK auto-normalization + live R:R preview), 10th Shareable 1200×630 Retina PNG Card (Privacy-Safe Portfolio Stress-Test Survival Card with Hide $), Local Ollama $0.00 Cloud-API Counterfactual Savings Calculator on /spend (GPT-4o / Claude Sonnet / Gemini Pro), and 9-Store Full-Workspace .json Backup & Atomic Restore (deskWeights 9th store + legacy 6/7/8-store compat + Last backed up freshness badge) — 2,000+ automated tests (1,190+ frontend across 78 Vitest files + 813 backend) & 85+ consecutive green CI cycles",
     ],
     ctaText: "Open Mistake Autopsy Coach",
     href: "/profile#trade-journal",
@@ -620,6 +643,14 @@ function buildPlansExecutiveBriefMarkdown(input: ExecutiveBriefInput): string {
     "- **100% App-Wide Portfolio, Pin & Private-Note Awareness (`10/10` Surfaces) & Evidence Chat Export:** Unifies live `In Book`, `★ Pin`, and Private Note context across `/`, `/tickers`, `/list`, `/signals`, `/sectors`, `/supply-chain`, Compare Cockpit, `30s` Blitz, `Cmd+K`, and `FloatingEvidenceChat` — plus **Evidence Chat 1-Click `Save to Note` & `Copy Thread (.md)`**.",
     "- **Discipline Habit Milestones, Home `Arm Missing Stops (N)`, Stress Macro Crash Scenarios & Unified `?` Shortcuts Hub:** Adds **Discipline Habit Milestones (`3d / 7d / 14d / 30d`) & Quick Check-In** on `/profile#discipline-heatmap`, **Home Daily Queue 1-Click `Arm Missing Stops (N)`**, **Portfolio Stress Macro Crash Scenarios (`HK Tech Selloff`, `US AI Correction`, `Fed Hawkish Shock`) & `Copy Stress Report (.md)`**, and the **Unified `?` Keyboard Shortcuts Hub (`Open Search ⌘K`)**.",
     "- **9 Shareable `1200×630` Retina PNG Cards, `1,915+` Automated Tests & 80+ Consecutive Green CI Cycles:** **`1,915+` automated tests** (`1,100+` frontend + `421` Core + `392` API), **80+ consecutive green CI cycles**, **9 Shareable `1200×630` Retina PNG Cards**, and **100.0% Zero-Glass Solid Editorial Craft across all 25 Next.js routes**.",
+    "",
+    "## Milestone Cycle 100 Executive Proof (Cycles 96–100)",
+    "- **Target-Weight 1-Click Share Solver (`10%/15%/20%/Cap`) & 3-Line Broker Order Ticket (`PortfolioRebalanceCard` on `/portfolio`):** Instantly solves exact share deltas (with HKEX board-lot & Rule 501 tick precision) and emits a copy-ready 3-line Futu/IBKR order ticket.",
+    "- **Desk Risk Persona Presets & Instant US/HKEX Position-Sizing Reference Matrix + `Copy Risk Rules (.md)` (`/profile#risk-defaults`):** 1-click risk persona presets paired with a live US/HKEX sizing matrix and Markdown risk-rules brief synced across the workspace.",
+    "- **10th Shareable `1200×630` Retina PNG Card (Portfolio Stress-Test Survival Card) & Local Ollama `$0.00` Cloud-API Counterfactual Savings Calculator (`/spend`):** Privacy-safe stress survival PNG card (`Hide $` default privacy masking in `PortfolioStressSimulator`) plus live `GPT-4o / Claude Sonnet / Gemini Pro` savings & 30-day desk projection on `/spend`.",
+    "- **Quick Manual Trade Entry Modal (`/profile#trade-journal`) & 3-Line Broker Bracket Ticket + Net-After-Fee `1R/2R/3R` Profit Ladder (`TradeDisciplinePlanner`):** Log manual trades with `700 → 0700.HK` auto-normalization & live R:R preview, and copy Rule 501 tick-snapped 3-line Futu/IBKR bracket tickets with net-after-fee `1R/2R/3R` profit math.",
+    "- **Interactive Dual-Market HKEX / US Session Clock & Ritual Popover (`MarketSessionPulseBar`), 9-Store Full-Workspace Backup & Atomic Restore & HK/US Dividend Tax Reality:** Live HKT & New York ET clocks with `08:15/12:15/21:00 HKT` office-worker rituals; **9-Store** `.json` backup adding `deskWeights` (`marketpulse-desk-weights-v1`), legacy `6/7/8`-store compat, `Last backed up` freshness badge & Guided Demo sync; `PortfolioIncomeCard` HK/US Passive Income & Dividend Tax Reality (`30% US W-8BEN / 0% HK Local / 10% H-Share` + monthly passive cashflow); `WhatIfPriceSimulator` 1-click `Arm Alert @ Simulated Price` (Rule 501 ticks) & `Copy What-If`; `AgentGallery` persistent desk weights + `In Book` chips; `PortfolioCatalystRadar` filter chips (`All`, `Earnings`, `Dividends`, `≤14d Urgent`) + `Copy Brief (.md)`; `PortfolioExposureCard` two-way Single-Name Cap Quick-Tuner (`20%/25%/30%/35%`) & privacy-aware `Copy Brief (.md)`; and `portfolio-csv` `thesis_tag` / `buy_thesis` round-trip + `Download Template (.csv)`.",
+    "- **`2,000+` Automated Tests, `85+` Consecutive Green GitHub CI Cycles, 10 Retina PNG Cards & 100.0% Zero-Glass:** **`2,000+` automated tests** (`1,190+` frontend across `78` Vitest files + `421` Core + `392` API = `813` backend), **`85+` consecutive green GitHub CI cycles**, **10 Shareable `1200×630` Retina PNG Cards**, **9-Store Full-Workspace Backup**, and **100.0% Zero-Glass Solid Editorial Craft across all 25 Next.js routes**.",
     "",
     `## Membership Tiers (${input.currency} · ${cadenceLabel})`,
     "| Tier | Price | Billing | Highlights |",
@@ -1397,7 +1428,7 @@ export default function PlansPage() {
               aria-hidden
             />
             <span>
-              Milestone Cycle 95 · 1,915+ Tests (1,100+ UI) · 80+ Green CI Cycles · 9 Retina PNG Cards · 10/10 Surfaces · Rule 501 · 100.0% Zero-Glass (25 Routes)
+              Milestone Cycle 100 · 2,000+ Tests (1,190+ UI) · 85+ Green CI Cycles · 10 Retina PNG Cards · 9-Store Backup · 100.0% Zero-Glass (25 Routes)
             </span>
           </span>
         </div>
@@ -1470,6 +1501,206 @@ export default function PlansPage() {
               </article>
             );
           })}
+        </div>
+
+        {/* Milestone Cycle 100 Executive Proof Callout (Solid Opaque Editorial Surface · Zero-Glass) */}
+        <div
+          data-testid="plans-cycle-100-proof"
+          className="min-w-0 space-y-4 rounded-2xl border border-[var(--al-gold)]/80 bg-white p-5 shadow-sm dark:bg-[#161e2e]"
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="al-eyebrow">MILESTONE CYCLE 100 · LANDMARK EXECUTIVE PROOF</div>
+              <h3 className="mt-1 text-base font-extrabold text-[var(--al-on-surface)]">
+                Cycles 96–100 Landmark — 2,000+ Automated Tests, 85+ Consecutive Green CI Cycles, 10 Retina PNG Cards &amp; 9-Store Backup
+              </h3>
+            </div>
+            <span
+              className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)]/35 px-3 py-1 font-mono text-[11px] font-bold tabular-nums"
+              style={{ color: "var(--al-gold)" }}
+            >
+              2,000+ Tests · 85+ Green CI Cycles
+            </span>
+          </div>
+
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="al-eyebrow">Tests &amp; Green CI</div>
+              <div
+                className="mt-1 font-heading text-xl font-extrabold tabular-nums"
+                style={{ color: "var(--al-green-fg)" }}
+              >
+                2,000+ Tests
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                1,190+ frontend across 78 Vitest files · 813 backend (421 Core · 392 API) · 85+ Green CI Cycles · 100.0% Zero-Glass across all 25 routes
+              </p>
+            </div>
+
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="al-eyebrow">Retina PNG Suite</div>
+              <div
+                className="mt-1 font-heading text-xl font-extrabold tabular-nums"
+                style={{ color: "var(--al-gold)" }}
+              >
+                10 Cards
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                1200×630 Retina PNG Suite incl. Privacy-Safe Portfolio Stress-Test Survival Card (Hide $ default)
+              </p>
+            </div>
+
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="al-eyebrow">Workspace Portability</div>
+              <div className="mt-1 font-heading text-xl font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                9-Store .json
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                Atomic Restore incl. deskWeights 9th store, legacy 6/7/8-store compat &amp; Last backed up freshness badge
+              </p>
+            </div>
+
+            <div
+              {...magneticTileProps}
+              className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="al-eyebrow">Local Ollama Savings</div>
+              <div className="mt-1 font-heading text-xl font-extrabold tabular-nums text-[var(--al-on-surface)]">
+                $0.00 Desk
+              </div>
+              <p className="mt-0.5 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
+                Cloud-API Counterfactual Savings Calculator on /spend (GPT-4o / Claude Sonnet / Gemini Pro)
+              </p>
+            </div>
+          </div>
+
+          <ul className="grid min-w-0 grid-cols-1 gap-2 border-t border-[var(--al-outline)]/70 pt-3.5 text-xs leading-5 text-[var(--al-on-surface)] md:grid-cols-2">
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Target-Weight 1-Click Share Solver (10%/15%/20%/Cap) &amp; 3-Line Broker Order Ticket</strong>{" "}
+                inside PortfolioRebalanceCard on /portfolio with HKEX Rule 501 tick &amp; board-lot precision
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Desk Risk Persona Presets &amp; Instant US/HKEX Position-Sizing Reference Matrix</strong>{" "}
+                +{" "}
+                <strong>Copy Risk Rules (.md)</strong>{" "}
+                on /profile#risk-defaults synced across the workspace
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>10th Shareable 1200×630 Retina PNG Card — Portfolio Stress-Test Survival Card</strong>{" "}
+                in PortfolioStressSimulator with Hide $ default privacy masking
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Local Ollama $0.00 Cloud-API Counterfactual Savings Calculator</strong>{" "}
+                on /spend tracking GPT-4o / Claude Sonnet / Gemini Pro live savings &amp; 30-day desk projection
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Quick Manual Trade Entry Modal</strong>{" "}
+                inside /profile#trade-journal with 700 → 0700.HK auto-normalization &amp; live R:R preview
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>Interactive Dual-Market HKEX / US Session Clock &amp; Ritual Popover</strong>{" "}
+                in MarketSessionPulseBar (live HKT &amp; New York ET clocks, HKEX/NYSE status, 08:15/12:15/21:00 HKT office-worker rituals)
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>3-Line Futu/IBKR Broker Bracket Ticket &amp; Net-After-Fee 1R/2R/3R Profit Ladder</strong>{" "}
+                in TradeDisciplinePlanner (HKEX Rule 501 tick-snapped) +{" "}
+                <strong>WhatIfPriceSimulator Arm Alert @ Simulated Price &amp; Copy What-If</strong>
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>HK/US Passive Income &amp; Dividend Tax Reality</strong>{" "}
+                in PortfolioIncomeCard (30% US W-8BEN / 0% HK Local / 10% H-Share + monthly passive cashflow) +{" "}
+                <strong>Exposure Single-Name Cap Quick-Tuner (20%/25%/30%/35%) &amp; privacy-aware Copy Brief (.md)</strong>
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>9-Store Full-Workspace Backup &amp; Atomic Restore</strong>{" "}
+                (deskWeights 9th store + legacy 6/7/8-store compat + Last backed up freshness badge + Guided Demo sync) +{" "}
+                <strong>AgentGallery persistent desk weights (marketpulse-desk-weights-v1) &amp; In Book chips</strong>
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check
+                className="mt-0.5 size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden
+              />
+              <span>
+                <strong>PortfolioCatalystRadar Filter Chips (All, Earnings, Dividends, ≤14d Urgent) &amp; Copy Brief (.md)</strong>{" "}
+                +{" "}
+                <strong>portfolio-csv thesis_tag / buy_thesis Round-Trip &amp; Download Template (.csv)</strong>
+              </span>
+            </li>
+          </ul>
         </div>
 
         {/* Milestone Cycle 95 Executive Proof Callout (Solid Editorial Surface · Zero-Glass) */}
