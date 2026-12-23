@@ -5,7 +5,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
+  ClipboardPaste,
   Clock,
+  Copy,
   Download,
   HardDrive,
   Lock,
@@ -13,6 +15,7 @@ import {
   Upload,
 } from "lucide-react";
 
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useDisciplineHistory } from "@/lib/discipline-streak-store";
 import { useLevelAlerts } from "@/lib/level-alerts-store";
@@ -20,12 +23,15 @@ import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { usePinnedTickers } from "@/lib/pinned-tickers-store";
 import { usePortfolioState } from "@/lib/portfolio-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { useTickerNotes } from "@/lib/ticker-notes-store";
 import { useTradeJournal } from "@/lib/trade-journal-store";
 import {
   countCompletedDisciplineDays,
+  createWorkspaceBackupSnapshot,
   downloadWorkspaceBackupJson,
   formatWorkspaceBackupCounts,
+  recordLastBackupTimestamp,
   restoreWorkspaceBackupSnapshot,
   useLastBackupTimestamp,
   useStoredDeskWeights,
@@ -60,19 +66,25 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const levelAlerts = useLevelAlerts();
   const pinnedTickers = usePinnedTickers();
   const tickerNotes = useTickerNotes();
+  const { reviewedTickers } = useCommuteReviewed();
   const storedDeskWeights = useStoredDeskWeights();
   const lastBackupAt = useLastBackupTimestamp();
   const tickerNotesCount = Object.keys(tickerNotes).length;
+  const commuteReviewedCount = reviewedTickers.size;
   const hasCustomDeskWeights = storedDeskWeights !== null;
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
 
   const [savedBackup, setSavedBackup] = useState(false);
+  const [copiedJson, setCopiedJson] = useState(false);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteJson, setPasteJson] = useState("");
   const [restoreStatus, setRestoreStatus] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const savedTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -81,6 +93,10 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       if (savedTimerRef.current !== null && typeof window !== "undefined") {
         window.clearTimeout(savedTimerRef.current);
         savedTimerRef.current = null;
+      }
+      if (copiedTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
       }
     };
   }, []);
@@ -111,6 +127,76 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const liveSummaryLabel = useMemo(
     () => formatWorkspaceBackupCounts(liveCounts),
     [liveCounts],
+  );
+
+  const storeInventory = useMemo(
+    () =>
+      [
+        {
+          id: "holdings",
+          label: "Holdings",
+          status: `${liveCounts.holdings} ${liveCounts.holdings === 1 ? "item" : "items"}`,
+          active: liveCounts.holdings > 0,
+          tone: liveCounts.holdings > 0 ? "emerald" : "muted",
+        },
+        {
+          id: "trade-journal",
+          label: "Trade Journal",
+          status: `${liveCounts.trades} ${liveCounts.trades === 1 ? "item" : "items"}`,
+          active: liveCounts.trades > 0,
+          tone: liveCounts.trades > 0 ? "emerald" : "muted",
+        },
+        {
+          id: "discipline-streak",
+          label: "Discipline Streak",
+          status: `${liveCounts.streakDays} ${liveCounts.streakDays === 1 ? "day" : "days"}`,
+          active: liveCounts.streakDays > 0,
+          tone: liveCounts.streakDays > 0 ? "emerald" : "muted",
+        },
+        {
+          id: "price-alerts",
+          label: "Price Alerts",
+          status: `${liveCounts.alerts} ${liveCounts.alerts === 1 ? "item" : "items"}`,
+          active: liveCounts.alerts > 0,
+          tone: liveCounts.alerts > 0 ? "emerald" : "muted",
+        },
+        {
+          id: "risk-rules",
+          label: "Risk Rules",
+          status: liveCounts.riskCustomized ? "Custom" : "Default",
+          active: liveCounts.riskCustomized,
+          tone: liveCounts.riskCustomized ? "gold" : "muted",
+        },
+        {
+          id: "pinned-ideas",
+          label: "Pinned Ideas",
+          status: `${liveCounts.pinnedTickers} ${liveCounts.pinnedTickers === 1 ? "item" : "items"}`,
+          active: liveCounts.pinnedTickers > 0,
+          tone: liveCounts.pinnedTickers > 0 ? "emerald" : "muted",
+        },
+        {
+          id: "private-notebook",
+          label: "Private Notebook",
+          status: `${liveCounts.tickerNotes} ${liveCounts.tickerNotes === 1 ? "item" : "items"}`,
+          active: liveCounts.tickerNotes > 0,
+          tone: liveCounts.tickerNotes > 0 ? "emerald" : "muted",
+        },
+        {
+          id: "commute-triage",
+          label: "Commute Triage",
+          status: `${commuteReviewedCount} ${commuteReviewedCount === 1 ? "item" : "items"}`,
+          active: commuteReviewedCount > 0,
+          tone: commuteReviewedCount > 0 ? "emerald" : "muted",
+        },
+        {
+          id: "desk-weights",
+          label: "Desk Weights",
+          status: liveCounts.hasCustomDeskWeights ? "Custom" : "Default",
+          active: liveCounts.hasCustomDeskWeights,
+          tone: liveCounts.hasCustomDeskWeights ? "gold" : "muted",
+        },
+      ] as const,
+    [liveCounts, commuteReviewedCount],
   );
 
   const hasPersonalDataToProtect =
@@ -154,6 +240,75 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       }, 2000);
     }
   }, [now]);
+
+  const handleCopyJson = useCallback(async () => {
+    const { snapshot } = createWorkspaceBackupSnapshot(now);
+    const json = JSON.stringify(snapshot, null, 2);
+    const copied = await copyTextToClipboard(json);
+
+    if (!copied) {
+      if (!mountedRef.current) return;
+      setRestoreStatus(null);
+      setRestoreError(
+        "Could not copy backup JSON to clipboard. Use Export Backup (.json) instead.",
+      );
+      return;
+    }
+
+    recordLastBackupTimestamp(now);
+    playDeskSound("tick");
+
+    if (!mountedRef.current) return;
+    setRestoreError(null);
+    setCopiedJson(true);
+
+    if (typeof window !== "undefined") {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setCopiedJson(false);
+        }
+        copiedTimerRef.current = null;
+      }, 2000);
+    }
+  }, [now]);
+
+  const handleTogglePaste = useCallback(() => {
+    setPasteOpen((prev) => !prev);
+  }, []);
+
+  const handleRestorePastedJson = useCallback(() => {
+    const trimmed = pasteJson.trim();
+    if (!trimmed) return;
+
+    const validation = validateAndParseWorkspaceBackup(trimmed);
+    if (!validation.ok) {
+      setRestoreStatus(null);
+      setRestoreError(validation.error);
+      return;
+    }
+
+    try {
+      const restoredCounts = restoreWorkspaceBackupSnapshot(
+        validation.snapshot,
+      );
+      playDeskSound("complete");
+
+      setRestoreError(null);
+      setRestoreStatus(
+        `✓ Restored ${formatWorkspaceBackupCounts(restoredCounts)}`,
+      );
+      setPasteJson("");
+      setPasteOpen(false);
+    } catch {
+      setRestoreStatus(null);
+      setRestoreError(
+        "Unable to save restored backup to browser storage. Your existing workspace data was left untouched.",
+      );
+    }
+  }, [pasteJson]);
 
   const handleTriggerImport = useCallback(() => {
     fileInputRef.current?.click();
@@ -250,7 +405,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
               risk defaults, price alerts, pinned ideas, private ticker notes,
               specialist desk weights, and commute routine to a single local{" "}
               <code className="font-mono font-semibold">.json</code> file — or
-              restore instantaneously on any browser with zero server upload.
+              copy/paste JSON instantaneously across devices with zero server
+              upload.
             </p>
           </div>
 
@@ -304,7 +460,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                   liveCounts.alerts > 0 ||
                   liveCounts.pinnedTickers > 0 ||
                   liveCounts.tickerNotes > 0 ||
-                  liveCounts.hasCustomDeskWeights
+                  liveCounts.hasCustomDeskWeights ||
+                  commuteReviewedCount > 0
                     ? "var(--al-gold)"
                     : "var(--al-on-surface-muted)",
               }}
@@ -324,7 +481,50 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
           </span>
         </div>
 
-        {/* Action Controls: Export (.json) & Restore (.json) */}
+        {/* 9-Store Live Inventory Grid */}
+        <div
+          data-testid="workspace-store-inventory"
+          aria-label="9-store live workspace inventory"
+          className="grid min-w-0 max-w-full grid-cols-2 gap-2 sm:grid-cols-3"
+        >
+          {storeInventory.map((store) => (
+            <div
+              key={store.id}
+              data-testid={`workspace-store-item-${store.id}`}
+              data-store-active={store.active ? "true" : "false"}
+              className="flex min-w-0 flex-col justify-between gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-2.5 dark:bg-[#1e293b]"
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="inline-block size-1.5 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: store.active
+                      ? "var(--al-gold)"
+                      : "var(--al-on-surface-muted)",
+                  }}
+                />
+                <span className="min-w-0 truncate text-[11px] font-semibold text-[var(--al-on-surface)]">
+                  {store.label}
+                </span>
+              </div>
+              <span
+                data-testid={`workspace-store-status-${store.id}`}
+                className={`inline-flex w-fit max-w-full items-center truncate rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+                  store.tone === "gold"
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : store.active
+                      ? "border-emerald-500/35 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
+                      : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] dark:bg-[#0f172a]"
+                }`}
+              >
+                {store.status}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {/* Action Controls: Export (.json), Copy JSON, Restore (.json) & Paste JSON */}
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5 print:hidden">
           <button
             type="button"
@@ -358,6 +558,33 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
 
           <button
             type="button"
+            data-testid="workspace-copy-json-btn"
+            onClick={() => void handleCopyJson()}
+            className={
+              copiedJson
+                ? "print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-emerald-500/35 dark:bg-[#0f2922] dark:text-emerald-200"
+                : "al-chip-btn print:hidden max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            }
+          >
+            {copiedJson ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copied JSON</span>
+              </>
+            ) : (
+              <>
+                <Copy
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Copy JSON</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
             data-testid="workspace-backup-import-btn"
             onClick={handleTriggerImport}
             className="al-chip-btn max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
@@ -370,6 +597,26 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             <span>Restore Backup (.json)</span>
           </button>
 
+          <button
+            type="button"
+            data-testid="workspace-paste-toggle-btn"
+            aria-expanded={pasteOpen}
+            aria-controls="workspace-paste-drawer"
+            onClick={handleTogglePaste}
+            className={
+              pasteOpen
+                ? "print:hidden inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2 text-xs font-semibold text-[#7c5a00] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "al-chip-btn print:hidden max-w-full whitespace-nowrap px-3.5 py-2 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+            }
+          >
+            <ClipboardPaste
+              className="size-3.5 shrink-0"
+              style={pasteOpen ? undefined : { color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <span>Paste JSON</span>
+          </button>
+
           <input
             ref={fileInputRef}
             type="file"
@@ -380,6 +627,48 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
             className="sr-only"
           />
         </div>
+
+        {/* Collapsible Inline Paste JSON Restore Drawer */}
+        {pasteOpen ? (
+          <div
+            id="workspace-paste-drawer"
+            data-testid="workspace-paste-panel"
+            className="print:hidden min-w-0 max-w-full space-y-2 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3 dark:bg-[#0f172a]"
+          >
+            <label
+              htmlFor="workspace-paste-textarea"
+              className="block text-[11px] font-semibold text-[var(--al-on-surface-muted)]"
+            >
+              Paste 9-store workspace JSON copied from another browser or device
+            </label>
+            <textarea
+              id="workspace-paste-textarea"
+              data-testid="workspace-paste-textarea"
+              value={pasteJson}
+              onChange={(e) => setPasteJson(e.target.value)}
+              rows={5}
+              spellCheck={false}
+              placeholder="Paste your 9-store MarketPulse workspace JSON here..."
+              className="w-full min-w-0 max-w-full resize-y rounded-lg border border-[var(--al-outline)] bg-white p-2.5 font-mono text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+            />
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+              <span className="min-w-0 break-words text-[11px] text-[var(--al-on-surface-muted)]">
+                Validated atomically before writing — existing data is untouched
+                on error.
+              </span>
+              <button
+                type="button"
+                data-testid="workspace-paste-submit-btn"
+                disabled={pasteJson.trim().length === 0}
+                onClick={handleRestorePastedJson}
+                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-1.5 text-xs font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#31270f]"
+              >
+                <Upload className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Restore Pasted JSON</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {/* Instant Restore Confirmation Banner */}
         {restoreStatus ? (

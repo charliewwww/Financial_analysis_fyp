@@ -29,6 +29,7 @@ import {
   buildWhatIfScenarioSummary,
   computeWhatIfBounds,
   evaluateWhatIfPrice,
+  evaluateWhatIfWithFees,
   WhatIfPriceSimulator,
 } from "@/components/WhatIfPriceSimulator";
 import * as deskAudio from "@/lib/desk-audio";
@@ -38,6 +39,10 @@ import {
   LEVEL_ALERTS_STORAGE_KEY,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/tickers",
@@ -68,6 +73,7 @@ function renderPlanner(overrides: Partial<TradeDisciplinePlannerProps> = {}) {
 
 beforeEach(() => {
   window.localStorage.clear();
+  resetPersonalRiskProfile();
   clearAllLevelAlerts();
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
@@ -76,6 +82,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetPersonalRiskProfile();
   clearAllLevelAlerts();
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
@@ -1149,5 +1156,449 @@ describe("Cycle 96 Track 96A: What-If instant execution triggers (Arm Alert & Co
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("Cycle 105 Track 105A: Broker Fee Reality toggle & net after-fee What-If evaluation", () => {
+  it("evaluates exact 2-way broker fees, HKEX 0.10% stamp duty, net P&L, and break-even for 0700.HK (Futu) vs NVDA (IBKR)", () => {
+    // 1. HKEX 0700.HK LONG (Futu / Moomoo): 100 sh @ HK$520 -> HK$545 (+1R = +HK$2,500 gross)
+    const hkEval = evaluateWhatIfPrice({
+      simulatedPrice: 545,
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+    });
+    const hkFees = evaluateWhatIfWithFees({
+      ticker: "0700.HK",
+      entryPrice: 520,
+      simulatedPrice: 545,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+      evaluation: hkEval,
+      broker: "futu",
+    });
+
+    expect(hkFees).toEqual({
+      entryFees: 73.42,
+      exitFees: 76.63,
+      roundTripFees: 150.05,
+      stampDutyTotal: 107,
+      netPnlAmount: 2349.95,
+      netAccountImpactPct: 0.94,
+      feeAdjustedBreakEvenPrice: 521.5,
+      brokerLabel: "Futu / Moomoo",
+    });
+
+    // 2. US NVDA LONG (IBKR): 25 sh @ $200 -> $210 (+1R = +$250 gross, zero stamp duty)
+    const usEval = evaluateWhatIfPrice({
+      simulatedPrice: 210,
+      entryPrice: 200,
+      stopPrice: 190,
+      shares: 25,
+      direction: "LONG",
+      accountSize: 25_000,
+    });
+    const usFees = evaluateWhatIfWithFees({
+      ticker: "NVDA",
+      entryPrice: 200,
+      simulatedPrice: 210,
+      shares: 25,
+      direction: "LONG",
+      accountSize: 25_000,
+      evaluation: usEval,
+      broker: "ibkr",
+    });
+
+    expect(usFees).toEqual({
+      entryFees: 1,
+      exitFees: 1,
+      roundTripFees: 2,
+      stampDutyTotal: 0,
+      netPnlAmount: 248,
+      netAccountImpactPct: 0.99,
+      feeAdjustedBreakEvenPrice: 200.08,
+      brokerLabel: "IBKR",
+    });
+
+    // 3. Defensive zero-account & zero-shares guard returns finite zeroes with zero NaN
+    const zeroFees = evaluateWhatIfWithFees({
+      ticker: "NVDA",
+      entryPrice: 200,
+      simulatedPrice: 210,
+      shares: 0,
+      direction: "LONG",
+      accountSize: 0,
+      evaluation: {
+        ...usEval,
+        pnlAmount: 0,
+      },
+      broker: "ibkr",
+    });
+    expect(zeroFees.roundTripFees).toBe(0);
+    expect(zeroFees.netAccountImpactPct).toBe(0);
+    expect(zeroFees.feeAdjustedBreakEvenPrice).toBe(200);
+    expect(Number.isFinite(zeroFees.netPnlAmount)).toBe(true);
+  });
+
+  it("computes directional LONG vs SHORT fee-adjusted break-even and reveals gross-profit-to-net-loss fee drag", () => {
+    // LONG 0700.HK: small +HK$1.00 move (+HK$100 gross) flips to a NET LOSS after HKEX stamp duty + Futu fees
+    const smallGreenEval = evaluateWhatIfPrice({
+      simulatedPrice: 521,
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+    });
+    const hkDrag = evaluateWhatIfWithFees({
+      ticker: "0700.HK",
+      entryPrice: 520,
+      simulatedPrice: 521,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+      evaluation: smallGreenEval,
+      broker: "Futu / Moomoo",
+    });
+    expect(smallGreenEval.pnlAmount).toBe(100);
+    expect(hkDrag.roundTripFees).toBe(147.85);
+    expect(hkDrag.stampDutyTotal).toBe(105);
+    expect(hkDrag.netPnlAmount).toBe(-47.85);
+    expect(hkDrag.feeAdjustedBreakEvenPrice).toBe(521.48);
+    expect(hkDrag.feeAdjustedBreakEvenPrice).toBeGreaterThan(520);
+
+    // SHORT TSLA (Futu): break-even sits BELOW entry price because fees require extra downside
+    const shortEval = evaluateWhatIfPrice({
+      simulatedPrice: 190,
+      entryPrice: 200,
+      stopPrice: 210,
+      shares: 25,
+      direction: "SHORT",
+      accountSize: 25_000,
+    });
+    const shortFees = evaluateWhatIfWithFees({
+      ticker: "TSLA",
+      entryPrice: 200,
+      simulatedPrice: 190,
+      shares: 25,
+      direction: "SHORT",
+      accountSize: 25_000,
+      evaluation: shortEval,
+      broker: "futu",
+    });
+    expect(shortFees.roundTripFees).toBe(3.98);
+    expect(shortFees.netPnlAmount).toBe(246.02);
+    expect(shortFees.feeAdjustedBreakEvenPrice).toBe(199.84);
+    expect(shortFees.feeAdjustedBreakEvenPrice).toBeLessThan(200);
+
+    // Extreme low-price SHORT clamps break-even safely at 0 (never negative)
+    const pennyShort = evaluateWhatIfWithFees({
+      ticker: "PENNY",
+      entryPrice: 0.05,
+      simulatedPrice: 0.04,
+      shares: 10,
+      direction: "SHORT",
+      accountSize: 10_000,
+      evaluation: evaluateWhatIfPrice({
+        simulatedPrice: 0.04,
+        entryPrice: 0.05,
+        stopPrice: 0.06,
+        shares: 10,
+        direction: "SHORT",
+        accountSize: 10_000,
+      }),
+      broker: "hsbc",
+    });
+    expect(pennyShort.feeAdjustedBreakEvenPrice).toBe(0);
+  });
+
+  it("keeps buildWhatIfScenarioSummary backward-compatible and appends net fee line only when feeImpact is passed", () => {
+    const hkEval = evaluateWhatIfPrice({
+      simulatedPrice: 545,
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+    });
+    const hkFeeImpact = evaluateWhatIfWithFees({
+      ticker: "0700.HK",
+      entryPrice: 520,
+      simulatedPrice: 545,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+      evaluation: hkEval,
+      broker: "futu",
+    });
+
+    const grossOnly = buildWhatIfScenarioSummary({
+      ticker: "0700.HK",
+      direction: "LONG",
+      currencyPrefix: "HK$",
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      evaluation: hkEval,
+      boardLotSize: 100,
+      boardLots: 1,
+    });
+    expect(grossOnly).not.toContain("Net after");
+    expect(grossOnly).not.toContain("Fee break-even");
+
+    const withFees = buildWhatIfScenarioSummary({
+      ticker: "0700.HK",
+      direction: "LONG",
+      currencyPrefix: "HK$",
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      evaluation: hkEval,
+      boardLotSize: 100,
+      boardLots: 1,
+      feeImpact: hkFeeImpact,
+    });
+    expect(withFees.startsWith(grossOnly)).toBe(true);
+    expect(withFees).toContain(
+      "Net after Futu / Moomoo fees (-HK$150.05): +HK$2,349.95 · Fee break-even HK$521.50",
+    );
+  });
+
+  it("toggles whatif-fee-toggle ON/OFF on 0700.HK to show/hide whatif-fee-breakdown, live Net P&L, HKEX stamp duty, break-even, and plays 'tick' sound", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <WhatIfPriceSimulator
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        shares={100}
+        direction="LONG"
+        accountSize={250_000}
+        boardLotSize={100}
+        boardLots={1}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    const feeToggle = within(simulator).getByTestId("whatif-fee-toggle");
+
+    // Defaults to OFF -> calm initial density, no fee strip rendered
+    expect(feeToggle).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(simulator).queryByTestId("whatif-fee-breakdown"),
+    ).not.toBeInTheDocument();
+
+    // Toggle ON -> plays "tick" and mounts solid fee breakdown for 0700.HK +1R (HK$545)
+    fireEvent.click(feeToggle);
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(feeToggle).toHaveAttribute("aria-pressed", "true");
+
+    const breakdown = within(simulator).getByTestId("whatif-fee-breakdown");
+    const netPnl = within(breakdown).getByTestId("whatif-net-pnl");
+    const roundTrip = within(breakdown).getByTestId("whatif-roundtrip-fees");
+    const breakEven = within(breakdown).getByTestId("whatif-breakeven-price");
+
+    expect(breakdown).toHaveAttribute("data-broker", "futu");
+    expect(breakdown).toHaveAttribute("data-market", "HKEX");
+    expect(netPnl).toHaveTextContent("+HK$2,349.95");
+    expect(netPnl.className).toContain("text-emerald-700");
+    expect(roundTrip).toHaveTextContent("-HK$150.05");
+    expect(roundTrip).toHaveTextContent("incl. HKEX stamp duty");
+    expect(breakEven).toHaveTextContent("HK$521.50");
+
+    // Snap to Entry 0R (HK$520) -> gross $0 becomes red net loss -HK$146.84 after fees
+    fireEvent.click(within(simulator).getByTestId("what-if-preset-entry"));
+    expect(netPnl).toHaveTextContent("-HK$146.84");
+    expect(netPnl.className).toContain("text-red-700");
+    expect(roundTrip).toHaveTextContent("-HK$146.84");
+    expect(breakEven).toHaveTextContent("HK$521.47");
+
+    // Toggle OFF -> plays "tick" again and unmounts breakdown cleanly
+    fireEvent.click(feeToggle);
+    expect(soundSpy).toHaveBeenCalledTimes(2);
+    expect(soundSpy).toHaveBeenLastCalledWith("tick");
+    expect(feeToggle).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(simulator).queryByTestId("whatif-fee-breakdown"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("syncs fee schedule live to preferredBroker in risk-profile-store for US NVDA and SHORT TSLA", () => {
+    savePersonalRiskProfile({ preferredBroker: "IBKR" });
+
+    const usView = render(
+      <WhatIfPriceSimulator
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        shares={25}
+        direction="LONG"
+        accountSize={25_000}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    fireEvent.click(within(simulator).getByTestId("whatif-fee-toggle"));
+
+    const breakdown = within(simulator).getByTestId("whatif-fee-breakdown");
+    expect(breakdown).toHaveAttribute("data-broker", "ibkr");
+    expect(breakdown).toHaveAttribute("data-market", "US");
+    expect(breakdown).toHaveTextContent("IBKR");
+    expect(within(breakdown).getByTestId("whatif-net-pnl")).toHaveTextContent("+$248");
+    expect(within(breakdown).getByTestId("whatif-roundtrip-fees")).toHaveTextContent(
+      "-$2.00",
+    );
+    expect(
+      within(breakdown).getByTestId("whatif-roundtrip-fees"),
+    ).not.toHaveTextContent("HKEX stamp duty");
+    expect(within(breakdown).getByTestId("whatif-breakeven-price")).toHaveTextContent(
+      "$200.08",
+    );
+
+    // Switching saved preferredBroker in risk-profile-store reactively updates live breakdown
+    act(() => {
+      savePersonalRiskProfile({ preferredBroker: "Futu / Moomoo" });
+    });
+    expect(breakdown).toHaveAttribute("data-broker", "futu");
+    expect(within(breakdown).getByTestId("whatif-net-pnl")).toHaveTextContent(
+      "+$246.02",
+    );
+    expect(within(breakdown).getByTestId("whatif-roundtrip-fees")).toHaveTextContent(
+      "-$3.98",
+    );
+    expect(within(breakdown).getByTestId("whatif-breakeven-price")).toHaveTextContent(
+      "$200.16",
+    );
+    usView.unmount();
+
+    // SHORT TSLA displays fee-adjusted break-even below entry ($199.84)
+    render(
+      <WhatIfPriceSimulator
+        ticker="TSLA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={210}
+        shares={25}
+        direction="SHORT"
+        accountSize={25_000}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("whatif-fee-toggle"));
+    expect(screen.getByTestId("whatif-breakeven-price")).toHaveTextContent("$199.84");
+    expect(screen.getByTestId("whatif-net-pnl")).toHaveTextContent("+$246.02");
+  });
+
+  it("includes net after-fee summary in Copy What-If clipboard output ONLY when Est. Fees is toggled ON", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    render(
+      <WhatIfPriceSimulator
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        shares={100}
+        direction="LONG"
+        accountSize={250_000}
+        boardLotSize={100}
+        boardLots={1}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    const copyBtn = within(simulator).getByTestId("what-if-copy-btn");
+    const feeToggle = within(simulator).getByTestId("whatif-fee-toggle");
+
+    // 1. Copy while Est. Fees is OFF -> gross-only 1-line summary
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const grossPayload = writeText.mock.calls[0][0] as string;
+    expect(grossPayload).toContain("**0700.HK (LONG What-If)**");
+    expect(grossPayload).not.toContain("Net after");
+    expect(grossPayload).not.toContain("Fee break-even");
+
+    // 2. Toggle Est. Fees ON and copy -> appends crisp net-after-fee line
+    fireEvent.click(feeToggle);
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    const netPayload = writeText.mock.calls[1][0] as string;
+    expect(netPayload).toContain(
+      "Net after Futu / Moomoo fees (-HK$150.05): +HK$2,349.95 · Fee break-even HK$521.50",
+    );
+
+    // 3. Toggle Est. Fees back OFF and copy -> returns to gross-only summary
+    fireEvent.click(feeToggle);
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(3);
+    const revertedPayload = writeText.mock.calls[2][0] as string;
+    expect(revertedPayload).not.toContain("Net after");
+    expect(revertedPayload).not.toContain("Fee break-even");
+  });
+
+  it("enforces explicit Light & Dark high-contrast toggle styling (zero .al-chip-btn), solid opaque breakdown, mobile wrap guards, and zero .al-glass", () => {
+    render(
+      <WhatIfPriceSimulator
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        shares={100}
+        direction="LONG"
+        accountSize={250_000}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    const feeToggle = within(simulator).getByTestId("whatif-fee-toggle");
+
+    // Inactive neutral styling + print:hidden + zero .al-chip-btn / zero .al-glass
+    expect(feeToggle.className).toContain("print:hidden");
+    expect(feeToggle.className).toContain("border-[var(--al-outline)]");
+    expect(feeToggle.className).toContain("bg-slate-50");
+    expect(feeToggle.className).toContain("text-slate-700");
+    expect(feeToggle.className).toContain("dark:bg-[#1e293b]");
+    expect(feeToggle.className).toContain("dark:text-slate-200");
+    expect(feeToggle.className).not.toContain("al-chip-btn");
+    expect(feeToggle.className).not.toContain("al-glass");
+
+    // Active brushed-gold high-contrast Light & Dark styling + zero .al-chip-btn
+    fireEvent.click(feeToggle);
+    expect(feeToggle.className).toContain("border-[var(--al-gold)]");
+    expect(feeToggle.className).toContain("bg-[#fef9eb]");
+    expect(feeToggle.className).toContain("text-[#7c5a00]");
+    expect(feeToggle.className).toContain("dark:bg-[#241d0c]");
+    expect(feeToggle.className).toContain("dark:text-[#f5d57a]");
+    expect(feeToggle.className).not.toContain("al-chip-btn");
+    expect(feeToggle.className).not.toContain("al-glass");
+
+    // Solid opaque breakdown panel + zero .al-glass anywhere in simulator + mobile overflow guards
+    const breakdown = within(simulator).getByTestId("whatif-fee-breakdown");
+    expect(breakdown.className).toContain("bg-white");
+    expect(breakdown.className).toContain("dark:bg-[#161e2e]");
+    expect(breakdown.className).toContain("tabular-nums");
+    expect(breakdown.className).toContain("min-w-0");
+    expect(breakdown.className).toContain("max-w-full");
+    expect(breakdown.className).not.toContain("al-glass");
+    expect(simulator.querySelector(".al-glass")).toBeNull();
   });
 });

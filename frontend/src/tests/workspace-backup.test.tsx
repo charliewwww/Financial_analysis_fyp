@@ -20,11 +20,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceBackupCard } from "@/components/WorkspaceBackupCard";
 import * as api from "@/lib/api";
 import {
+  COMMUTE_REVIEWED_CHANGED_EVENT,
+  getCommuteReviewedStorageKey,
+} from "@/lib/commute-review-store";
+import {
   GUIDED_DEMO_PRE_DESK_WEIGHTS_BACKUP_KEY,
   resetGuidedDemoWorkspace,
   seedGuidedHkUsDemoWorkspace,
 } from "@/lib/demo-workspace-seed";
 import * as deskAudio from "@/lib/desk-audio";
+import * as tearSheet from "@/lib/tear-sheet";
 import {
   clearDisciplineHistory,
   DISCIPLINE_STREAK_EVENT,
@@ -122,6 +127,7 @@ function resetAllPersonalStores() {
   clearAllLevelAlerts();
   clearPinnedTickers();
   clearTickerNotes();
+  window.dispatchEvent(new Event(COMMUTE_REVIEWED_CHANGED_EVENT));
 }
 
 function LiveWorkspaceHookProbe() {
@@ -1401,5 +1407,400 @@ describe("Cycle 97 Track 97A: 9-store backup (deskWeights), freshness telemetry 
     expect(
       window.localStorage.getItem(GUIDED_DEMO_PRE_DESK_WEIGHTS_BACKUP_KEY),
     ).toBeNull();
+  });
+});
+
+// ── 6. Cycle 105 Track 105B: 9-Store Live Inventory Grid, Copy JSON & Inline Paste JSON ──
+
+describe("Cycle 105 Track 105B: 9-Store Live Inventory Grid, Copy JSON & Inline Paste JSON Restore", () => {
+  it("renders all 9 stores with accurate live counts and real-time updates inside workspace-store-inventory (including Commute Triage & Desk Weights)", () => {
+    render(<WorkspaceBackupCard />);
+
+    const inventory = screen.getByTestId("workspace-store-inventory");
+    expect(inventory.className).toContain("grid-cols-2");
+    expect(inventory.className).toContain("sm:grid-cols-3");
+    expect(inventory.className).toContain("gap-2");
+    expect(inventory.className).toContain("min-w-0");
+    expect(inventory.className).toContain("max-w-full");
+
+    const expectedLabels = [
+      "Holdings",
+      "Trade Journal",
+      "Discipline Streak",
+      "Price Alerts",
+      "Risk Rules",
+      "Pinned Ideas",
+      "Private Notebook",
+      "Commute Triage",
+      "Desk Weights",
+    ];
+    for (const label of expectedLabels) {
+      expect(inventory).toHaveTextContent(label);
+    }
+
+    // Initial empty defaults for all 9 stores
+    expect(screen.getByTestId("workspace-store-status-holdings")).toHaveTextContent("0 items");
+    expect(screen.getByTestId("workspace-store-status-trade-journal")).toHaveTextContent("0 items");
+    expect(screen.getByTestId("workspace-store-status-discipline-streak")).toHaveTextContent("0 days");
+    expect(screen.getByTestId("workspace-store-status-price-alerts")).toHaveTextContent("0 items");
+    expect(screen.getByTestId("workspace-store-status-risk-rules")).toHaveTextContent("Default");
+    expect(screen.getByTestId("workspace-store-status-pinned-ideas")).toHaveTextContent("0 items");
+    expect(screen.getByTestId("workspace-store-status-private-notebook")).toHaveTextContent("0 items");
+    expect(screen.getByTestId("workspace-store-status-commute-triage")).toHaveTextContent("0 items");
+    expect(screen.getByTestId("workspace-store-status-desk-weights")).toHaveTextContent("Default");
+
+    // Mutate all 9 stores live (including Commute Triage + Desk Weights)
+    const fixedNow = new Date("2026-12-23T14:00:00.000Z");
+    act(() => {
+      seedGuidedHkUsDemoWorkspace(fixedNow);
+      window.localStorage.setItem(
+        getCommuteReviewedStorageKey(),
+        JSON.stringify(["NVDA", "0700.HK"]),
+      );
+      window.dispatchEvent(new Event(COMMUTE_REVIEWED_CHANGED_EVENT));
+      window.localStorage.setItem(
+        DESK_WEIGHTS_STORAGE_KEY,
+        JSON.stringify({
+          supply_chain: 1.5,
+          momentum: 1.0,
+          value: 1.25,
+          risk: 2.0,
+          preset: "custom",
+        }),
+      );
+      window.dispatchEvent(new Event(DESK_WEIGHTS_CHANGE_EVENT));
+    });
+
+    expect(screen.getByTestId("workspace-store-status-holdings")).toHaveTextContent("4 items");
+    expect(screen.getByTestId("workspace-store-status-trade-journal")).toHaveTextContent("4 items");
+    expect(screen.getByTestId("workspace-store-status-discipline-streak")).toHaveTextContent("5 days");
+    expect(screen.getByTestId("workspace-store-status-price-alerts")).toHaveTextContent("2 items");
+    expect(screen.getByTestId("workspace-store-status-risk-rules")).toHaveTextContent("Custom");
+    expect(screen.getByTestId("workspace-store-status-pinned-ideas")).toHaveTextContent("2 items");
+    expect(screen.getByTestId("workspace-store-status-private-notebook")).toHaveTextContent("3 items");
+    expect(screen.getByTestId("workspace-store-status-commute-triage")).toHaveTextContent("2 items");
+    expect(screen.getByTestId("workspace-store-status-desk-weights")).toHaveTextContent("Custom");
+
+    // Every status badge uses crisp font-mono tabular-nums and every tile uses solid opaque slate surfaces
+    const tileIds = [
+      "holdings",
+      "trade-journal",
+      "discipline-streak",
+      "price-alerts",
+      "risk-rules",
+      "pinned-ideas",
+      "private-notebook",
+      "commute-triage",
+      "desk-weights",
+    ];
+    for (const id of tileIds) {
+      const tile = screen.getByTestId(`workspace-store-item-${id}`);
+      expect(tile.className).toContain("bg-slate-50");
+      expect(tile.className).toContain("dark:bg-[#1e293b]");
+      expect(tile.className).toContain("rounded-xl");
+      expect(tile.className).toContain("p-2.5");
+      expect(tile).toHaveAttribute("data-store-active", "true");
+
+      const statusBadge = screen.getByTestId(`workspace-store-status-${id}`);
+      expect(statusBadge.className).toContain("font-mono");
+      expect(statusBadge.className).toContain("tabular-nums");
+    }
+  });
+
+  it("copies valid 9-store JSON excluding BYO API keys, flips Last backed up badge, shows single-check Copied JSON for 2s, and cleans up timeout on unmount", async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const fixedNow = new Date("2026-12-23T14:20:00.000Z");
+      seedGuidedHkUsDemoWorkspace(fixedNow);
+      const customWeights = {
+        supply_chain: 1.5,
+        momentum: 1.0,
+        value: 1.25,
+        risk: 2.0,
+        preset: "custom" as const,
+      };
+      window.localStorage.setItem(
+        DESK_WEIGHTS_STORAGE_KEY,
+        JSON.stringify(customWeights),
+      );
+      window.localStorage.setItem(
+        LLM_CREDS_STORAGE_KEY,
+        JSON.stringify({
+          apiKey: "sk-secret-copy-json-must-exclude",
+          baseUrl: "https://openrouter.ai/api/v1",
+        }),
+      );
+
+      const { unmount } = render(<WorkspaceBackupCard now={fixedNow} />);
+
+      const copyBtn = screen.getByTestId("workspace-copy-json-btn");
+      const badge = screen.getByTestId("workspace-last-backup-badge");
+      expect(copyBtn).toHaveTextContent("Copy JSON");
+      expect(copyBtn.className).toContain("print:hidden");
+      expect(badge).toHaveTextContent("Not backed up yet");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      // 1. Valid 9-store JSON copied to clipboard with ZERO BYO API keys
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copiedText = copySpy.mock.calls[0]?.[0] ?? "";
+      expect(copiedText).not.toContain("sk-secret-copy-json-must-exclude");
+      const parsed = validateAndParseWorkspaceBackup(copiedText);
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) {
+        expect(parsed.snapshot.app).toBe("MarketPulse");
+        expect(parsed.snapshot.schemaVersion).toBe(1);
+        expect(parsed.snapshot.exportedAt).toBe("2026-12-23T14:20:00.000Z");
+        expect(parsed.snapshot.stores.portfolio.holdings).toHaveLength(4);
+        expect(parsed.snapshot.stores.deskWeights).toEqual(customWeights);
+      }
+
+      // 2. Updates Last backed up badge & plays tick sound
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(readLastBackupTimestamp()).toBe("2026-12-23T14:20:00.000Z");
+      expect(badge).toHaveAttribute("data-backup-state", "backed-up");
+      expect(badge).toHaveTextContent("Last backed up · 2026-12-23");
+
+      // 3. Flips to emerald single-check "Copied JSON" (Lucide <Check /> ONLY — NO literal "✓")
+      expect(copyBtn).toHaveTextContent("Copied JSON");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelector("svg")).not.toBeNull();
+      expect(copyBtn.className).toContain("bg-emerald-50");
+      expect(copyBtn.className).toContain("dark:bg-[#0f2922]");
+
+      // Still showing Copied JSON at 1900ms, reverts cleanly at 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(copyBtn).toHaveTextContent("Copied JSON");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(copyBtn).toHaveTextContent("Copy JSON");
+
+      // 4. Unmount mid-timer invokes window.clearTimeout cleanly with zero React warnings
+      clearTimeoutSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+      expect(copyBtn).toHaveTextContent("Copied JSON");
+
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("shows an inline error and avoids false Copied JSON state or timestamp write when clipboard copy fails", async () => {
+    vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(false);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<WorkspaceBackupCard />);
+
+    const copyBtn = screen.getByTestId("workspace-copy-json-btn");
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+
+    expect(copyBtn).toHaveTextContent("Copy JSON");
+    expect(readLastBackupTimestamp()).toBeNull();
+    expect(soundSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId("workspace-backup-error")).toHaveTextContent(
+      /clipboard/i,
+    );
+  });
+
+  it("toggles collapsible Paste JSON drawer with high-contrast Light/Dark brushed-gold active styling and disables submit when blank", () => {
+    render(<WorkspaceBackupCard />);
+
+    const toggleBtn = screen.getByTestId("workspace-paste-toggle-btn");
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(toggleBtn.className).toContain("print:hidden");
+    expect(screen.queryByTestId("workspace-paste-panel")).toBeNull();
+
+    // Open drawer -> explicit Light & Dark brushed-gold active classes applied
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    expect(toggleBtn.className).toContain("border-[var(--al-gold)]");
+    expect(toggleBtn.className).toContain("bg-[#fef9eb]");
+    expect(toggleBtn.className).toContain("text-[#7c5a00]");
+    expect(toggleBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(toggleBtn.className).toContain("dark:text-[#f5d57a]");
+
+    const panel = screen.getByTestId("workspace-paste-panel");
+    expect(panel.className).toContain("bg-slate-50");
+    expect(panel.className).toContain("dark:bg-[#0f172a]");
+    expect(panel.className).toContain("rounded-xl");
+    expect(panel.className).toContain("p-3");
+    expect(panel.className).toContain("print:hidden");
+
+    const textarea = screen.getByTestId("workspace-paste-textarea");
+    expect(textarea).toHaveAttribute(
+      "placeholder",
+      "Paste your 9-store MarketPulse workspace JSON here...",
+    );
+
+    const submitBtn = screen.getByTestId("workspace-paste-submit-btn");
+    expect(submitBtn).toBeDisabled();
+
+    // Whitespace-only input stays disabled
+    fireEvent.change(textarea, { target: { value: "   \n  " } });
+    expect(submitBtn).toBeDisabled();
+
+    // Non-blank input enables submit button
+    fireEvent.change(textarea, { target: { value: '{"app":"MarketPulse"}' } });
+    expect(submitBtn).not.toBeDisabled();
+
+    // Clicking toggle again collapses cleanly
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("workspace-paste-panel")).toBeNull();
+  });
+
+  it("restores valid pasted 9-store JSON atomically, plays complete cue, updates live inventory, clears textarea, and collapses drawer", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const fixedNow = new Date("2026-12-23T15:00:00.000Z");
+
+    // Snapshot a populated 9-store workspace including custom Desk Weights, then wipe
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    const customWeights = {
+      supply_chain: 1.75,
+      momentum: 0.75,
+      value: 1.0,
+      risk: 2.0,
+      preset: "custom" as const,
+    };
+    window.localStorage.setItem(
+      DESK_WEIGHTS_STORAGE_KEY,
+      JSON.stringify(customWeights),
+    );
+    const { snapshot } = createWorkspaceBackupSnapshot(fixedNow);
+    const serialized = JSON.stringify(snapshot, null, 2);
+    resetAllPersonalStores();
+
+    render(<WorkspaceBackupCard now={fixedNow} />);
+
+    expect(screen.getByTestId("workspace-store-status-holdings")).toHaveTextContent("0 items");
+    expect(screen.getByTestId("workspace-store-status-desk-weights")).toHaveTextContent("Default");
+
+    fireEvent.click(screen.getByTestId("workspace-paste-toggle-btn"));
+    const textarea = screen.getByTestId("workspace-paste-textarea");
+    fireEvent.change(textarea, { target: { value: serialized } });
+
+    act(() => {
+      fireEvent.click(screen.getByTestId("workspace-paste-submit-btn"));
+    });
+
+    // Complete cue, confirmation banner, collapsed drawer, and live inventory sync
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(screen.getByTestId("workspace-backup-status")).toHaveTextContent(
+      "✓ Restored 4 holdings · 4 trades · 5 streak days · 2 alerts · 2 pinned · 3 notes · Custom Weights",
+    );
+    expect(screen.queryByTestId("workspace-backup-error")).toBeNull();
+    expect(screen.queryByTestId("workspace-paste-panel")).toBeNull();
+    expect(screen.getByTestId("workspace-paste-toggle-btn")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
+    expect(screen.getByTestId("workspace-store-status-holdings")).toHaveTextContent("4 items");
+    expect(screen.getByTestId("workspace-store-status-trade-journal")).toHaveTextContent("4 items");
+    expect(screen.getByTestId("workspace-store-status-discipline-streak")).toHaveTextContent("5 days");
+    expect(screen.getByTestId("workspace-store-status-price-alerts")).toHaveTextContent("2 items");
+    expect(screen.getByTestId("workspace-store-status-risk-rules")).toHaveTextContent("Custom");
+    expect(screen.getByTestId("workspace-store-status-pinned-ideas")).toHaveTextContent("2 items");
+    expect(screen.getByTestId("workspace-store-status-private-notebook")).toHaveTextContent("3 items");
+    expect(screen.getByTestId("workspace-store-status-desk-weights")).toHaveTextContent("Custom");
+    expect(readStoredDeskWeights()).toEqual(customWeights);
+
+    // Re-opening drawer confirms textarea was cleared on success
+    fireEvent.click(screen.getByTestId("workspace-paste-toggle-btn"));
+    expect(screen.getByTestId("workspace-paste-textarea")).toHaveValue("");
+  });
+
+  it("rejects malformed or wrong-app pasted JSON with inline error, preserves existing workspace data, and keeps paste drawer open", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // Pre-populate a holding so we prove existing data stays 100% untouched on invalid paste
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 390,
+      currency: "HKD",
+    });
+
+    render(<WorkspaceBackupCard />);
+    expect(screen.getByTestId("workspace-store-status-holdings")).toHaveTextContent("1 item");
+
+    fireEvent.click(screen.getByTestId("workspace-paste-toggle-btn"));
+    const textarea = screen.getByTestId("workspace-paste-textarea");
+    const submitBtn = screen.getByTestId("workspace-paste-submit-btn");
+
+    // 1. Malformed JSON syntax
+    fireEvent.change(textarea, { target: { value: "{not valid json!!!" } });
+    fireEvent.click(submitBtn);
+
+    expect(soundSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId("workspace-backup-error")).toHaveTextContent(
+      /malformed json/i,
+    );
+    expect(screen.queryByTestId("workspace-backup-status")).toBeNull();
+    expect(screen.getByTestId("workspace-paste-panel")).toBeInTheDocument();
+    expect(textarea).toHaveValue("{not valid json!!!");
+    expect(getPortfolioState().holdings).toHaveLength(1);
+    expect(getPortfolioState().holdings[0]?.ticker).toBe("0700.HK");
+
+    // 2. Syntactically valid JSON but wrong app identifier
+    fireEvent.change(textarea, {
+      target: {
+        value: JSON.stringify({
+          schemaVersion: 1,
+          app: "OtherApp",
+          stores: {},
+        }),
+      },
+    });
+    fireEvent.click(submitBtn);
+
+    expect(soundSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId("workspace-backup-error")).toHaveTextContent(
+      /MarketPulse/,
+    );
+    expect(screen.getByTestId("workspace-paste-panel")).toBeInTheDocument();
+    expect(getPortfolioState().holdings).toHaveLength(1);
+  });
+
+  it("enforces zero .al-glass / backdrop-blur across the expanded inventory grid and open Paste JSON drawer", () => {
+    const cardSource = fs.readFileSync(
+      path.resolve(__dirname, "../components/WorkspaceBackupCard.tsx"),
+      "utf8",
+    );
+    expect(cardSource).not.toMatch(/\bal-glass\b/);
+    expect(cardSource).not.toMatch(/\bbackdrop-blur\b/);
+
+    render(<WorkspaceBackupCard />);
+    fireEvent.click(screen.getByTestId("workspace-paste-toggle-btn"));
+
+    const card = screen.getByTestId("workspace-backup-card");
+    expect(card.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
   });
 });

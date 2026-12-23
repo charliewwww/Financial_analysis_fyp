@@ -2,9 +2,22 @@
 
 import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bell, Check, Copy, RotateCcw, SlidersHorizontal } from "lucide-react";
+import {
+  Bell,
+  Check,
+  Copy,
+  Receipt,
+  RotateCcw,
+  SlidersHorizontal,
+} from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
+import {
+  computeTradeFeeEstimate,
+  getBrokerFeeProfileLabel,
+  resolveBrokerFeeProfile,
+  type BrokerFeeProfileId,
+} from "@/lib/broker-fees";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   formatHkexTickSize,
@@ -18,6 +31,7 @@ import {
   type LevelAlertDirection,
   type LevelAlertKind,
 } from "@/lib/level-alerts-store";
+import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
@@ -64,6 +78,28 @@ export interface WhatIfEvaluation {
   zone: WhatIfZone;
 }
 
+export interface EvaluateWhatIfWithFeesInput {
+  ticker: string;
+  entryPrice: number;
+  simulatedPrice: number;
+  shares: number;
+  direction: WhatIfDirection;
+  accountSize: number;
+  evaluation: WhatIfEvaluation;
+  broker?: BrokerFeeProfileId | string | null;
+}
+
+export interface WhatIfFeeEvaluation {
+  roundTripFees: number;
+  entryFees: number;
+  exitFees: number;
+  stampDutyTotal: number;
+  netPnlAmount: number;
+  netAccountImpactPct: number;
+  feeAdjustedBreakEvenPrice: number;
+  brokerLabel: string;
+}
+
 export interface BuildWhatIfAlertSpecInput {
   ticker: string;
   simulatedPrice: number;
@@ -94,6 +130,7 @@ export interface BuildWhatIfScenarioSummaryInput {
   evaluation: WhatIfEvaluation;
   boardLotSize?: number | null;
   boardLots?: number | null;
+  feeImpact?: WhatIfFeeEvaluation | null;
 }
 
 export interface WhatIfPriceSimulatorProps {
@@ -392,6 +429,81 @@ export function evaluateWhatIfPrice(
 }
 
 /**
+ * Evaluates exact 2-way broker commissions, statutory levies, and HKEX 0.10%
+ * stamp duty for the simulated entry + exit legs, computing net after-fee P&L,
+ * net account equity impact, and the true fee-adjusted break-even price.
+ */
+export function evaluateWhatIfWithFees(
+  input: EvaluateWhatIfWithFeesInput,
+): WhatIfFeeEvaluation {
+  const {
+    ticker,
+    entryPrice,
+    simulatedPrice,
+    shares,
+    direction,
+    accountSize,
+    evaluation,
+    broker,
+  } = input;
+
+  const isHk = ticker.trim().toUpperCase().endsWith(".HK");
+  const market: "HKEX" | "US" = isHk ? "HKEX" : "US";
+  const brokerProfile = resolveBrokerFeeProfile(broker);
+  const brokerLabel = getBrokerFeeProfileLabel(brokerProfile);
+
+  const safeEntry = isPositiveFinite(entryPrice) ? entryPrice : 0;
+  const safeSimulated = isPositiveFinite(simulatedPrice) ? simulatedPrice : 0;
+  const safeShares = isPositiveFinite(shares) ? shares : 0;
+
+  const entryEstimate = computeTradeFeeEstimate({
+    market,
+    notional: safeEntry * safeShares,
+    shares: safeShares,
+    broker: brokerProfile,
+    sideCount: 1,
+  });
+  const exitEstimate = computeTradeFeeEstimate({
+    market,
+    notional: safeSimulated * safeShares,
+    shares: safeShares,
+    broker: brokerProfile,
+    sideCount: 1,
+  });
+
+  const entryFees = round2(entryEstimate.totalCost);
+  const exitFees = round2(exitEstimate.totalCost);
+  const roundTripFees = round2(entryFees + exitFees);
+  const stampDutyTotal = round2(
+    entryEstimate.stampDutyOneWay + exitEstimate.stampDutyOneWay,
+  );
+  const netPnlAmount = round2(evaluation.pnlAmount - roundTripFees);
+  const netAccountImpactPct =
+    isPositiveFinite(accountSize)
+      ? round2((netPnlAmount / accountSize) * 100)
+      : 0;
+
+  let feeAdjustedBreakEvenPrice = round2(safeEntry);
+  if (safeEntry > 0 && safeShares > 0) {
+    feeAdjustedBreakEvenPrice =
+      direction === "SHORT"
+        ? round2(Math.max(0, safeEntry - roundTripFees / safeShares))
+        : round2(safeEntry + roundTripFees / safeShares);
+  }
+
+  return {
+    roundTripFees,
+    entryFees,
+    exitFees,
+    stampDutyTotal,
+    netPnlAmount,
+    netAccountImpactPct,
+    feeAdjustedBreakEvenPrice,
+    brokerLabel,
+  };
+}
+
+/**
  * Builds a deterministic, HKEX Rule 501 tick-snapped price-alert specification
  * from any simulated What-If price distinct from the plan entry price.
  */
@@ -487,6 +599,7 @@ export function buildWhatIfScenarioSummary(
     evaluation,
     boardLotSize,
     boardLots,
+    feeImpact,
   } = input;
 
   const normalizedTicker = ticker.trim().toUpperCase() || "TICKER";
@@ -514,7 +627,17 @@ export function buildWhatIfScenarioSummary(
     hkexSegment = ` · HKEX Tick ${fmtHkexTickPrice(snappedPrice, prefix)} (${formatHkexTickSize(tickSize)} grid)`;
   }
 
-  return `**${normalizedTicker} (${direction} What-If)** @ ${simPriceText} (${moveText} vs ${entryText} entry${hkexSegment}) | P&L ${pnlText} (${rText}, ${acctText} acct) | Stop ${stopText} · ${sizeText} [${zoneLabel}]`;
+  const baseSummary = `**${normalizedTicker} (${direction} What-If)** @ ${simPriceText} (${moveText} vs ${entryText} entry${hkexSegment}) | P&L ${pnlText} (${rText}, ${acctText} acct) | Stop ${stopText} · ${sizeText} [${zoneLabel}]`;
+
+  if (!feeImpact) {
+    return baseSummary;
+  }
+
+  const feesText = fmtPrice(feeImpact.roundTripFees, prefix);
+  const netPnlText = formatSignedPnl(feeImpact.netPnlAmount, prefix);
+  const bePriceText = fmtPrice(feeImpact.feeAdjustedBreakEvenPrice, prefix);
+
+  return `${baseSummary}\nNet after ${feeImpact.brokerLabel} fees (-${feesText}): ${netPnlText} · Fee break-even ${bePriceText}`;
 }
 
 export function WhatIfPriceSimulator({
@@ -539,10 +662,14 @@ export function WhatIfPriceSimulator({
   );
 
   const levelAlerts = useLevelAlerts();
+  const riskProfile = usePersonalRiskProfile();
   const normalizedTicker = ticker.trim().toUpperCase();
+  const isHk = normalizedTicker.endsWith(".HK");
   const resolvedCurrencyPrefix =
     currencyPrefix.trim() ||
     (isHkexInstrument(normalizedTicker, currencyPrefix) ? "HK$" : "$");
+  const brokerProfile = resolveBrokerFeeProfile(riskProfile.preferredBroker);
+  const brokerLabel = getBrokerFeeProfileLabel(brokerProfile);
 
   const anchorKey = `${normalizedTicker}|${direction}|${round2(entryPrice)}|${round2(stopPrice)}`;
 
@@ -550,6 +677,7 @@ export function WhatIfPriceSimulator({
     anchorKey: string;
     price: number;
   } | null>(null);
+  const [includeFees, setIncludeFees] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -583,6 +711,19 @@ export function WhatIfPriceSimulator({
     accountSize,
   });
 
+  const feeImpact = includeFees
+    ? evaluateWhatIfWithFees({
+        ticker: normalizedTicker,
+        entryPrice,
+        simulatedPrice: evaluation.simulatedPrice,
+        shares,
+        direction,
+        accountSize,
+        evaluation,
+        broker: brokerProfile,
+      })
+    : null;
+
   const alertSpec = buildWhatIfAlertSpec({
     ticker: normalizedTicker,
     simulatedPrice: evaluation.simulatedPrice,
@@ -596,7 +737,7 @@ export function WhatIfPriceSimulator({
     alertSpec && levelAlerts.some((rule) => rule.id === alertSpec.id),
   );
 
-  const activeCopyKey = `${anchorKey}|${evaluation.simulatedPrice}|${shares}|${round2(accountSize)}`;
+  const activeCopyKey = `${anchorKey}|${evaluation.simulatedPrice}|${shares}|${round2(accountSize)}|${includeFees ? brokerProfile : "gross"}`;
   const isCopied = copiedKey === activeCopyKey;
 
   const isMovedOffDefault = Math.abs(simulatedPrice - bounds.defaultPrice) >= 0.005;
@@ -699,6 +840,11 @@ export function WhatIfPriceSimulator({
     playDeskSound("arm");
   }
 
+  function handleToggleFees() {
+    setIncludeFees((prev) => !prev);
+    playDeskSound("tick");
+  }
+
   async function handleCopyScenario() {
     const summary = buildWhatIfScenarioSummary({
       ticker: normalizedTicker,
@@ -710,6 +856,7 @@ export function WhatIfPriceSimulator({
       evaluation,
       boardLotSize,
       boardLots,
+      feeImpact: includeFees ? feeImpact : null,
     });
 
     const ok = await copyTextToClipboard(summary);
@@ -770,6 +917,27 @@ export function WhatIfPriceSimulator({
           >
             {formattedReadout}
           </span>
+          <button
+            type="button"
+            data-testid="whatif-fee-toggle"
+            aria-pressed={includeFees}
+            data-active={includeFees ? "true" : "false"}
+            onClick={handleToggleFees}
+            title={
+              includeFees
+                ? `Hide estimated ${brokerLabel} fees`
+                : `Show net after-fee P&L & fee break-even (${isHk ? `HKEX stamp duty + ${brokerLabel}` : brokerLabel})`
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              includeFees
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-[var(--al-gold)]/55 dark:bg-[#1e293b] dark:text-slate-200",
+            )}
+          >
+            <Receipt className="size-3 shrink-0" aria-hidden="true" />
+            <span>Est. Fees</span>
+          </button>
           {isMovedOffDefault ? (
             <button
               type="button"
@@ -856,6 +1024,97 @@ export function WhatIfPriceSimulator({
           </div>
         </div>
       </div>
+
+      {/* Live Fee-Adjusted Reality Strip */}
+      {includeFees && feeImpact ? (
+        <div
+          data-testid="whatif-fee-breakdown"
+          data-broker={brokerProfile}
+          data-market={isHk ? "HKEX" : "US"}
+          aria-label="Estimated broker fee impact"
+          className="min-w-0 max-w-full space-y-2 rounded-lg border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-3 py-2 font-mono text-[11px] tabular-nums"
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--al-outline)]/70 pb-1.5">
+            <span className="inline-flex min-w-0 items-center gap-1 font-sans text-[10px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              <Receipt
+                className="size-3 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span className="truncate">
+                {`${feeImpact.brokerLabel} · Net Fee Reality`}
+              </span>
+            </span>
+            <span className="min-w-0 break-words text-[10px] text-slate-500 dark:text-slate-400">
+              {isHk
+                ? `incl. HKEX 0.10% stamp duty (${fmtPrice(feeImpact.stampDutyTotal, resolvedCurrencyPrefix)})`
+                : `Entry ${fmtPrice(feeImpact.entryFees, resolvedCurrencyPrefix)} + Exit ${fmtPrice(feeImpact.exitFees, resolvedCurrencyPrefix)}`}
+            </span>
+          </div>
+
+          <div className="grid min-w-0 max-w-full grid-cols-1 gap-1.5 sm:grid-cols-3 sm:gap-2">
+            <div className="flex min-w-0 items-baseline justify-between gap-2 sm:block">
+              <div className="shrink-0 font-sans text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Net P&amp;L
+              </div>
+              <div
+                data-testid="whatif-net-pnl"
+                className={cn(
+                  "min-w-0 truncate font-mono text-xs font-bold tabular-nums",
+                  feeImpact.netPnlAmount > 0
+                    ? "text-emerald-700 dark:text-emerald-400"
+                    : feeImpact.netPnlAmount < 0
+                      ? "text-red-700 dark:text-red-400"
+                      : "text-slate-600 dark:text-slate-300",
+                )}
+              >
+                <AnimatedNumber
+                  value={feeImpact.netPnlAmount}
+                  format={(val) => formatSignedPnl(val, resolvedCurrencyPrefix)}
+                />
+                <span className="ml-1 text-[10px] font-medium opacity-80">
+                  {`(${formatSignedPct(feeImpact.netAccountImpactPct)})`}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex min-w-0 items-baseline justify-between gap-2 sm:block">
+              <div className="shrink-0 font-sans text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                2-Way Est. Fees
+              </div>
+              <div
+                data-testid="whatif-roundtrip-fees"
+                className="min-w-0 break-words font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100"
+              >
+                <AnimatedNumber
+                  value={feeImpact.roundTripFees}
+                  format={(val) => `-${fmtPrice(val, resolvedCurrencyPrefix)}`}
+                />
+                {isHk ? (
+                  <span className="ml-1 font-sans text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                    incl. HKEX stamp duty
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="flex min-w-0 items-baseline justify-between gap-2 sm:block">
+              <div className="shrink-0 font-sans text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Fee Break-Even
+              </div>
+              <div
+                data-testid="whatif-breakeven-price"
+                className="min-w-0 truncate font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100"
+              >
+                <AnimatedNumber
+                  value={feeImpact.feeAdjustedBreakEvenPrice}
+                  format={(val) => fmtPrice(val, resolvedCurrencyPrefix)}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* Silky Interactive Range Slider layered over Zone Track */}
       <div className="min-w-0 max-w-full space-y-1.5 pt-0.5">
