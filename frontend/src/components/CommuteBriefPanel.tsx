@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
 } from "react";
 import {
   QueryClient,
@@ -35,6 +36,7 @@ import {
 
 import * as api from "@/lib/api";
 import { stripCitationTags } from "@/lib/citations";
+import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { armTickerPlanAlerts, useLevelAlerts } from "@/lib/level-alerts-store";
 import { marketForTicker, type MarketId } from "@/lib/market-context";
 import {
@@ -53,6 +55,7 @@ import { useTradeJournal } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 import type { Signal, SignalCard } from "@/types/api";
 import { Pill, type PillVariant } from "@/components/primitives";
+import { TickerHoverPeek } from "@/components/TickerHoverPeek";
 
 export const COMMUTE_ROUTINE_STORAGE_KEY = "marketpulse-commute-routine";
 const COMMUTE_ROUTINE_EVENT = "marketpulse-commute-routine-change";
@@ -117,6 +120,7 @@ export interface CommuteBriefRow {
   bearish: number;
   deskCount: number;
   avgEvidencePct: number | null;
+  avgConviction?: number | null;
   bottomLine: string;
   catalyst?: string | null;
   cards?: SignalCard[];
@@ -561,6 +565,8 @@ export function buildCommuteBriefRows(
     let bearish = 0;
     let evidenceSum = 0;
     let evidenceCount = 0;
+    let convictionSum = 0;
+    let convictionCount = 0;
 
     for (const card of deskCards) {
       const sig = normalizeSignal(card.signal);
@@ -572,6 +578,16 @@ export function buildCommuteBriefRows(
       if (pct != null) {
         evidenceSum += pct;
         evidenceCount += 1;
+      }
+
+      if (
+        card.conviction_stated !== false &&
+        typeof card.conviction === "number" &&
+        Number.isFinite(card.conviction) &&
+        card.conviction > 0
+      ) {
+        convictionSum += card.conviction;
+        convictionCount += 1;
       }
     }
 
@@ -586,6 +602,10 @@ export function buildCommuteBriefRows(
 
     const avgEvidencePct =
       evidenceCount > 0 ? Math.round(evidenceSum / evidenceCount) : null;
+    const avgConviction =
+      convictionCount > 0
+        ? Math.round((convictionSum / convictionCount) * 10) / 10
+        : null;
 
     const rawThesis =
       (leadCard.one_line?.trim() ? leadCard.one_line : null) ??
@@ -633,6 +653,7 @@ export function buildCommuteBriefRows(
       bearish,
       deskCount: deskCards.length,
       avgEvidencePct,
+      avgConviction,
       bottomLine: cleanBottomLine,
       catalyst: cleanCatalyst,
       cards: orderedRowCards,
@@ -1972,6 +1993,14 @@ function formatLevelPrice(value: number, prefix: string): string {
   })}`;
 }
 
+function formatCommuteDeskSummary(row: CommuteBriefRow): string | null {
+  const parts: string[] = [];
+  if (row.bullish > 0) parts.push(`${row.bullish} Bull`);
+  if (row.neutral > 0) parts.push(`${row.neutral} Hold`);
+  if (row.bearish > 0) parts.push(`${row.bearish} Bear`);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 function formatKeyLevelsCell(
   levels: ExtractedPriceLevels,
   market: MarketId,
@@ -2657,6 +2686,14 @@ export function CommuteBriefPanel({
 
   const allAlerts = useLevelAlerts();
   const journalEntries = useTradeJournal();
+  const {
+    reviewedTickers: storeReviewedTickers,
+    clearReviewed: storeClearReviewed,
+  } = useCommuteReviewed();
+  const effectiveReviewedTickers = reviewedTickers ?? storeReviewedTickers;
+  const effectiveClearReviewed =
+    onClearReviewed ??
+    (reviewedTickers === undefined ? storeClearReviewed : undefined);
   const activeJournalCount = useMemo(
     () =>
       journalEntries.filter(
@@ -3292,13 +3329,13 @@ export function CommuteBriefPanel({
 
   const normalizedReviewed = useMemo(() => {
     const out = new Set<string>();
-    if (!reviewedTickers) return out;
-    for (const sym of reviewedTickers) {
+    if (!effectiveReviewedTickers) return out;
+    for (const sym of effectiveReviewedTickers) {
       const cleaned = sym.trim().toUpperCase();
       if (cleaned) out.add(cleaned);
     }
     return out;
-  }, [reviewedTickers]);
+  }, [effectiveReviewedTickers]);
 
   const reviewedCount = useMemo(() => {
     if (normalizedReviewed.size === 0 || rows.length === 0) return 0;
@@ -3308,6 +3345,22 @@ export function CommuteBriefPanel({
     }
     return count;
   }, [rows, normalizedReviewed]);
+
+  const visibleReviewedCount = useMemo(() => {
+    if (normalizedReviewed.size === 0 || visibleRows.length === 0) return 0;
+    let count = 0;
+    for (const row of visibleRows) {
+      if (normalizedReviewed.has(row.ticker)) count += 1;
+    }
+    return count;
+  }, [visibleRows, normalizedReviewed]);
+
+  const visibleReviewedPct =
+    visibleRows.length > 0
+      ? Math.round((visibleReviewedCount / visibleRows.length) * 100)
+      : 0;
+  const isVisibleAllReviewed =
+    visibleRows.length > 0 && visibleReviewedCount >= visibleRows.length;
 
   const readinessSummary = useMemo(
     () =>
@@ -4207,10 +4260,10 @@ export function CommuteBriefPanel({
               <span>
                 {reviewedCount}/{rows.length} reviewed
               </span>
-              {onClearReviewed ? (
+              {effectiveClearReviewed ? (
                 <button
                   type="button"
-                  onClick={onClearReviewed}
+                  onClick={effectiveClearReviewed}
                   className="cursor-pointer font-sans text-[10px] font-semibold text-[var(--al-on-surface-muted)] underline decoration-[var(--al-outline)] underline-offset-2 transition-colors hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                 >
                   Reset
@@ -4220,6 +4273,73 @@ export function CommuteBriefPanel({
           ) : null}
         </div>
       </div>
+
+      {/* Ambient HKT Reviewed Triage Progress Hairline */}
+      {!isLoading && visibleRows.length > 0 ? (
+        <div
+          data-testid="commute-triage-progress"
+          data-complete={isVisibleAllReviewed ? "true" : "false"}
+          data-reviewed-count={visibleReviewedCount}
+          data-total-count={visibleRows.length}
+          aria-label={`Reviewed ${visibleReviewedCount} of ${visibleRows.length} visible setups`}
+          className="al-print-hide border-b border-[var(--al-outline)]/65 bg-[var(--al-surface-elevated)]/25 px-4 py-2 print:hidden sm:px-5"
+        >
+          <div className="flex min-w-0 items-center justify-between gap-2 text-[11px] leading-4">
+            <span className="inline-flex min-w-0 items-center gap-1.5 font-mono font-medium tabular-nums text-[var(--al-on-surface-muted)]">
+              {isVisibleAllReviewed ? (
+                <Check
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-green-bold)" }}
+                  aria-hidden="true"
+                />
+              ) : null}
+              <span
+                className={cn(isVisibleAllReviewed && "font-semibold")}
+                style={
+                  isVisibleAllReviewed
+                    ? { color: "var(--al-green-fg)" }
+                    : undefined
+                }
+              >
+                {`Reviewed ${visibleReviewedCount} / ${visibleRows.length} ${visibleRows.length === 1 ? "setup" : "setups"}`}
+              </span>
+            </span>
+            <span
+              data-testid="commute-triage-progress-pct"
+              className="shrink-0 font-mono text-[10.5px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]"
+              style={
+                isVisibleAllReviewed
+                  ? { color: "var(--al-green-fg)" }
+                  : undefined
+              }
+            >
+              {isVisibleAllReviewed
+                ? "100% · All reviewed"
+                : `${visibleReviewedPct}%`}
+            </span>
+          </div>
+          <div
+            role="progressbar"
+            aria-label="Commute brief triage progress"
+            aria-valuemin={0}
+            aria-valuemax={visibleRows.length}
+            aria-valuenow={visibleReviewedCount}
+            className="mt-1.5 h-[2px] w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+          >
+            <div
+              data-testid="commute-triage-progress-fill"
+              data-tone={isVisibleAllReviewed ? "emerald" : "gold"}
+              className="h-full rounded-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
+              style={{
+                width: `${visibleReviewedPct}%`,
+                background: isVisibleAllReviewed
+                  ? "var(--al-green-bold)"
+                  : "linear-gradient(90deg, var(--al-gold), var(--al-gold-light))",
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
 
       {/* Compact Overnight Cross-Market Regime Tape (omitted when unavailable/empty) */}
       {regimeTape ? (
@@ -4367,33 +4487,68 @@ export function CommuteBriefPanel({
             </div>
 
             <ul
+              key={`${marketScope}:${activeFilter}`}
               role="list"
               aria-label="Commute brief tickers"
               className="mt-1 space-y-2.5 md:mt-0 md:space-y-0 md:divide-y md:divide-[var(--al-outline)]/65"
             >
-              {visibleRows.map((row) => {
+              {visibleRows.map((row, idx) => {
                 const splitText = `${row.bullish}B · ${row.neutral}H · ${row.bearish}S`;
                 const isReviewed = normalizedReviewed.has(row.ticker);
+                const liveQuote = scopedQuotesMap.get(row.ticker);
                 const move1dView = buildCommuteMove1dView(
-                  scopedQuotesMap.get(row.ticker)?.change1dPct,
+                  liveQuote?.change1dPct,
                 );
                 const rowDrift = driftMap.get(row.ticker) ?? null;
                 const rowLevels =
                   row.bucket === "action"
                     ? buildCommuteRowLevelsView(row)
                     : null;
+                const extractedSpot = isPositiveFinite(liveQuote?.price)
+                  ? liveQuote.price
+                  : resolveRowPriceLevels(
+                      row.cards,
+                      row.ticker,
+                      row.consensusSignal,
+                    ).spotPrice;
+                const rowSpotPrice = isPositiveFinite(extractedSpot)
+                  ? extractedSpot
+                  : null;
+                const rowDeskSummary = formatCommuteDeskSummary(row);
+                const staggerIdx = Math.min(idx, 8);
                 return (
                   <li
                     key={row.ticker}
                     data-testid={`commute-row-${row.ticker}`}
-                    className="al-print-block grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3 transition-colors md:grid-cols-[minmax(126px,1.15fr)_92px_90px_62px_minmax(0,1.9fr)_224px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)]"
+                    style={
+                      { "--stagger-idx": staggerIdx } as CSSProperties
+                    }
+                    className="al-print-block al-stagger-in grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 p-3 transition-colors md:grid-cols-[minmax(126px,1.15fr)_92px_90px_62px_minmax(0,1.9fr)_224px] md:items-center md:gap-3 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-2.5 md:hover:bg-[var(--al-hover)]"
                   >
                     {/* Stock */}
                     <div className="min-w-0">
                       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                        <span className="truncate font-mono text-xs font-extrabold tracking-tight text-[var(--al-on-surface)]">
-                          {row.ticker}
-                        </span>
+                        <TickerHoverPeek
+                          ticker={row.ticker}
+                          displayName={row.displayName}
+                          market={row.market}
+                          signal={row.consensusSignal}
+                          conviction={row.avgConviction ?? null}
+                          evidenceScore={row.avgEvidencePct}
+                          spotPrice={rowSpotPrice}
+                          changePct={liveQuote?.change1dPct ?? null}
+                          thesis={row.bottomLine}
+                          deskSummary={rowDeskSummary}
+                          className="min-w-0"
+                        >
+                          <Link
+                            href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
+                            data-testid={`commute-ticker-link-${row.ticker}`}
+                            className="truncate rounded font-mono text-xs font-extrabold tracking-tight text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                          >
+                            {row.ticker}
+                          </Link>
+                        </TickerHoverPeek>
                         <span
                           data-testid={`commute-row-market-${row.ticker}`}
                           title={row.market === "hk" ? "HKEX" : "US"}
@@ -4607,14 +4762,27 @@ export function CommuteBriefPanel({
                           <span>30s Read</span>
                         </button>
                       ) : null}
-                      <Link
-                        href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
-                        aria-label={`Open ${row.ticker} from commute brief`}
-                        className="inline-flex items-center gap-1 whitespace-nowrap rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                        style={{ color: "var(--al-gold)" }}
+                      <TickerHoverPeek
+                        ticker={row.ticker}
+                        displayName={row.displayName}
+                        market={row.market}
+                        signal={row.consensusSignal}
+                        conviction={row.avgConviction ?? null}
+                        evidenceScore={row.avgEvidencePct}
+                        spotPrice={rowSpotPrice}
+                        changePct={liveQuote?.change1dPct ?? null}
+                        thesis={row.bottomLine}
+                        deskSummary={rowDeskSummary}
                       >
-                        <span>Open →</span>
-                      </Link>
+                        <Link
+                          href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
+                          aria-label={`Open ${row.ticker} from commute brief`}
+                          className="inline-flex items-center gap-1 whitespace-nowrap rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                          style={{ color: "var(--al-gold)" }}
+                        >
+                          <span>Open →</span>
+                        </Link>
+                      </TickerHoverPeek>
                       <Link
                         href={`/tickers?ticker=${encodeURIComponent(row.ticker)}&compare=${encodeURIComponent(row.comparePeer)}`}
                         aria-label={`Compare ${row.ticker} with ${row.comparePeer} from commute brief`}

@@ -124,9 +124,11 @@ describe("TickerHoverPeek", () => {
     expect(card).toHaveAttribute("data-ticker", "NVDA");
     expect(card).toHaveAttribute("data-placement", "below");
 
-    // 100% solid opaque surface: zero al-glass, pointer-events-none, opacity: 1, isolation: isolate
+    // 100% solid opaque surface: zero al-glass, w-80 (320px), pointer-events-none, opacity: 1, isolation: isolate
     expect(card.className).not.toContain("al-glass");
     expect(card.className).not.toContain("backdrop-blur");
+    expect(card.className).toContain("w-80");
+    expect(card.className).not.toContain("w-72");
     expect(card.className).toContain("bg-white");
     expect(card.className).toContain("dark:bg-[#161e2e]");
     expect(card.className).toContain("opacity-100");
@@ -155,7 +157,51 @@ describe("TickerHoverPeek", () => {
 
     // Footer
     expect(within(card).getByText("3 Bull · 1 Hold")).toBeInTheDocument();
-    expect(within(card).getByText("Click to open Decision Desk →")).toBeInTheDocument();
+    const footerHint = within(card).getByText("Open Desk →");
+    expect(footerHint).toBeInTheDocument();
+    expect(footerHint.className).toContain("shrink-0");
+    expect(footerHint.className).toContain("whitespace-nowrap");
+  });
+
+  it("renders 3-way consensus breakdown ('1 Bull · 2 Hold · 1 Bear') cleanly alongside 'Open Desk →' on the widened 320px (w-80) card", () => {
+    render(
+      <TickerHoverPeek
+        ticker="MSFT"
+        displayName="Microsoft"
+        market="us"
+        signal="NEUTRAL"
+        conviction={3.5}
+        evidenceScore={84}
+        spotPrice={448.2}
+        changePct={0.8}
+        thesis="Azure backlog stays resilient while capex ramps."
+        deskSummary="1 Bull · 2 Hold · 1 Bear"
+      >
+        <a href="/tickers?ticker=MSFT">MSFT</a>
+      </TickerHoverPeek>,
+    );
+
+    const link = screen.getByRole("link", { name: "MSFT" });
+    mockElementRect(link.parentElement!, { top: 100, bottom: 132, left: 80 });
+
+    fireEvent.mouseEnter(link);
+    act(() => {
+      vi.advanceTimersByTime(260);
+    });
+
+    const card = screen.getByTestId("ticker-hover-peek");
+    expect(card.className).toContain("w-80");
+    const deskSummaryEl = within(card).getByTestId(
+      "ticker-hover-peek-desk-summary",
+    );
+    expect(deskSummaryEl).toHaveTextContent("1 Bull · 2 Hold · 1 Bear");
+    const footerHintEl = within(card).getByTestId(
+      "ticker-hover-peek-footer-hint",
+    );
+    expect(footerHintEl).toHaveTextContent("Open Desk →");
+    expect(footerHintEl.className).toContain("shrink-0");
+    expect(footerHintEl.className).toContain("whitespace-nowrap");
+    expect(card.textContent).not.toContain("Click to open Decision Desk");
   });
 
   it("cancels opening on early mouseLeave and dismisses immediately on mouseDown or click", () => {
@@ -334,7 +380,7 @@ describe("TickerHoverPeek", () => {
     expect(within(card).getByTestId("ticker-hover-peek-evidence")).toHaveTextContent("Evid 91%");
   });
 
-  it("clamps card left coordinate inside [12, innerWidth - 288 - 12] and flips above when bottom would overflow viewport", () => {
+  it("clamps card left coordinate inside [12, innerWidth - 320 - 12] and flips above when bottom would overflow viewport", () => {
     mockViewport(1024, 600);
 
     // 1. Right-edge clamp + bottom-edge flip above
@@ -358,8 +404,8 @@ describe("TickerHoverPeek", () => {
     });
 
     const card = screen.getByTestId("ticker-hover-peek");
-    // maxLeft = 1024 - 288 - 12 = 724
-    expect(card.style.left).toBe("724px");
+    // maxLeft = 1024 - 320 - 12 = 692
+    expect(card.style.left).toBe("692px");
     // Flip above: 520 - 180 - 8 = 332
     expect(card).toHaveAttribute("data-placement", "above");
     expect(card.style.top).toBe("332px");

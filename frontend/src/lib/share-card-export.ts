@@ -13,7 +13,14 @@ const RETINA_SCALE = 2;
 export const SHARE_CARD_WATERMARK =
   "MarketPulse · Institutional US+HKEX Equity Desk · Not financial advice";
 
-export type ShareCardKind = "plan" | "buy-check" | "scorecard";
+export const DISCIPLINE_STREAK_WATERMARK =
+  "Process over FOMO · Pre-sleep discipline verified on MarketPulse · Not financial advice";
+
+export type ShareCardKind =
+  | "plan"
+  | "buy-check"
+  | "scorecard"
+  | "discipline-streak";
 
 export interface TradePlanShareCardLadderRung {
   multiple: 1 | 2 | 3;
@@ -127,6 +134,29 @@ export interface JournalScorecardShareCardPayload {
   now?: Date;
 }
 
+export interface DisciplineStreakShareCardCell {
+  dateKey: string;
+  shortLabel?: string;
+  stepsDone?: number;
+  completed: boolean;
+  level?: 0 | 1 | 2 | 3;
+  isToday?: boolean;
+}
+
+export interface DisciplineStreakShareCardInput {
+  currentStreakDays: number;
+  bestStreakDays: number;
+  completedLast30Days: number;
+  consistencyPct?: number;
+  completedLast7Days?: number;
+  totalCompletedDays?: number;
+  todayCompleted?: boolean;
+  todayHktKey?: string;
+  traderLabel?: string;
+  cells: readonly DisciplineStreakShareCardCell[];
+  now?: Date;
+}
+
 const FONT_SANS =
   "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 const FONT_MONO =
@@ -214,6 +244,18 @@ export function shareCardFilename(
   return `marketpulse-${kind}-${safeSlug}-${stamp}.png`;
 }
 
+/** Build a clean download filename for the Discipline Streak PNG card: `marketpulse-discipline-streak-YYYY-MM-DD.png`. */
+export function disciplineStreakShareCardFilename(
+  todayHktKey?: string,
+  now?: Date,
+): string {
+  const trimmed = typeof todayHktKey === "string" ? todayHktKey.trim() : "";
+  const safeStamp = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+    ? trimmed
+    : formatHktDateStamp(now).slice(0, 10);
+  return `marketpulse-discipline-streak-${safeStamp}.png`;
+}
+
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
   const r = Math.round((value + Number.EPSILON) * 100) / 100;
@@ -261,11 +303,20 @@ function fmtSignedR(value: number, fixed2 = false): string {
 
 function renderCardChrome(params: {
   eyebrow: string;
+  eyebrowColor?: string;
   hktStamp: string;
+  footerLeft?: string;
   footerRight: string;
   bodySvg: string;
 }): string {
-  const { eyebrow, hktStamp, footerRight, bodySvg } = params;
+  const {
+    eyebrow,
+    eyebrowColor = COLORS.textMuted,
+    hktStamp,
+    footerLeft = SHARE_CARD_WATERMARK,
+    footerRight,
+    bodySvg,
+  } = params;
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${SHARE_CARD_WIDTH}" height="${SHARE_CARD_HEIGHT}" viewBox="0 0 ${SHARE_CARD_WIDTH} ${SHARE_CARD_HEIGHT}" role="img">`,
     `  <defs>`,
@@ -289,14 +340,14 @@ function renderCardChrome(params: {
     `    <polygon points="56,30 62,36 56,42 50,36" fill="${COLORS.gold}" />`,
     `    <text x="72" y="40" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="12" font-weight="700" letter-spacing="2.2">MARKETPULSE</text>`,
     `    <text x="206" y="40" fill="${COLORS.textSubtle}" font-family="${FONT_MONO}" font-size="12" font-weight="600">·</text>`,
-    `    <text x="220" y="40" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="12" font-weight="600" letter-spacing="1.4">${escapeXml(eyebrow)}</text>`,
+    `    <text x="220" y="40" fill="${eyebrowColor}" font-family="${FONT_MONO}" font-size="12" font-weight="600" letter-spacing="1.4">${escapeXml(eyebrow)}</text>`,
     `    <rect x="912" y="21" width="240" height="28" rx="14" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1" />`,
     `    <text x="1032" y="39" text-anchor="middle" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="11.5" font-weight="600">${escapeXml(hktStamp)}</text>`,
     `  </g>`,
     bodySvg,
     `  <!-- Institutional Footer Watermark -->`,
     `  <line x1="48" y1="572" x2="1152" y2="572" stroke="${COLORS.frame}" stroke-width="1" />`,
-    `  <text x="48" y="603" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="12.5" font-weight="500">${escapeXml(SHARE_CARD_WATERMARK)}</text>`,
+    `  <text x="48" y="603" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="12.5" font-weight="500">${escapeXml(footerLeft)}</text>`,
     `  <text x="1152" y="603" text-anchor="end" fill="${COLORS.textSubtle}" font-family="${FONT_MONO}" font-size="11.5" font-weight="600" letter-spacing="1"><tspan fill="${COLORS.gold}">◆ </tspan>${escapeXml(footerRight)}</text>`,
     `</svg>`,
   ].join("\n");
@@ -1034,6 +1085,293 @@ export function buildJournalScorecardShareCardSvg(
     footerRight: `DISCIPLINE GRADE ${payload.edgeGrade}`,
     bodySvg,
   });
+}
+
+function clampNonNegativeInt(value: number | undefined, fallback = 0): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.round(value));
+}
+
+function normalizeDisciplineHeatmapCells(
+  cells: readonly DisciplineStreakShareCardCell[],
+  todayHktKey?: string,
+): Array<{
+  dateKey: string;
+  shortLabel: string;
+  completed: boolean;
+  level: 0 | 1 | 2 | 3;
+  isToday: boolean;
+}> {
+  const slice = cells.slice(-30);
+  const padCount = Math.max(0, 30 - slice.length);
+  const padded: Array<{
+    dateKey: string;
+    shortLabel: string;
+    completed: boolean;
+    level: 0 | 1 | 2 | 3;
+    isToday: boolean;
+  }> = [];
+
+  for (let i = 0; i < padCount; i += 1) {
+    padded.push({
+      dateKey: "",
+      shortLabel: "",
+      completed: false,
+      level: 0,
+      isToday: false,
+    });
+  }
+
+  for (const raw of slice) {
+    const rawLevel =
+      typeof raw.level === "number" && Number.isFinite(raw.level)
+        ? Math.max(0, Math.min(3, Math.floor(raw.level)))
+        : typeof raw.stepsDone === "number" && Number.isFinite(raw.stepsDone)
+          ? Math.max(0, Math.min(3, Math.floor(raw.stepsDone)))
+          : raw.completed
+            ? 3
+            : 0;
+    const completed = raw.completed === true || rawLevel >= 3;
+    const level = (completed ? 3 : rawLevel) as 0 | 1 | 2 | 3;
+    padded.push({
+      dateKey: typeof raw.dateKey === "string" ? raw.dateKey.trim() : "",
+      shortLabel:
+        typeof raw.shortLabel === "string" ? raw.shortLabel.trim() : "",
+      completed,
+      level,
+      isToday: raw.isToday === true,
+    });
+  }
+
+  let todayIdx = padded.findIndex((cell) => cell.isToday);
+  if (todayIdx === -1 && todayHktKey) {
+    const cleanKey = todayHktKey.trim();
+    todayIdx = padded.findIndex((cell) => cell.dateKey === cleanKey);
+  }
+  if (todayIdx === -1) {
+    todayIdx = padded.length - 1;
+  }
+
+  return padded.map((cell, idx) => ({
+    ...cell,
+    isToday: idx === todayIdx,
+  }));
+}
+
+function disciplineTileVisual(
+  completed: boolean,
+  level: 0 | 1 | 2 | 3,
+): { fill: string; stroke: string } {
+  if (completed || level === 3) {
+    return { fill: COLORS.gold, stroke: "#f0cf65" };
+  }
+  if (level === 2) {
+    return { fill: "#7c651e", stroke: "#b8942d" };
+  }
+  if (level === 1) {
+    return { fill: "#3d3214", stroke: "#6b571d" };
+  }
+  return { fill: COLORS.frame, stroke: "#2b3b54" };
+}
+
+/**
+ * 4. Sleep-Well Discipline Streak Certificate Institutional Share Card (1200×630 SVG).
+ */
+export function buildDisciplineStreakShareCardSvg(
+  input: DisciplineStreakShareCardInput,
+): string {
+  const normalizedCells = normalizeDisciplineHeatmapCells(
+    input.cells ?? [],
+    input.todayHktKey,
+  );
+  const currentStreak = clampNonNegativeInt(input.currentStreakDays, 0);
+  const bestStreak = Math.max(
+    currentStreak,
+    clampNonNegativeInt(input.bestStreakDays, 0),
+  );
+  const completedLast30 = Math.min(
+    30,
+    clampNonNegativeInt(input.completedLast30Days, 0),
+  );
+  const consistencyPct = Math.min(
+    100,
+    typeof input.consistencyPct === "number" &&
+      Number.isFinite(input.consistencyPct)
+      ? Math.max(0, Math.round(input.consistencyPct))
+      : Math.round((completedLast30 / 30) * 100),
+  );
+  const computedLast7 = normalizedCells
+    .slice(-7)
+    .filter((cell) => cell.completed).length;
+  const completedLast7 = Math.min(
+    7,
+    typeof input.completedLast7Days === "number" &&
+      Number.isFinite(input.completedLast7Days)
+      ? Math.max(0, Math.round(input.completedLast7Days))
+      : computedLast7,
+  );
+  const totalCompletedDays =
+    typeof input.totalCompletedDays === "number" &&
+    Number.isFinite(input.totalCompletedDays)
+      ? Math.max(completedLast30, Math.round(input.totalCompletedDays))
+      : null;
+  const todayCell =
+    normalizedCells.find((cell) => cell.isToday) ??
+    normalizedCells[normalizedCells.length - 1];
+  const todayCompleted =
+    typeof input.todayCompleted === "boolean"
+      ? input.todayCompleted
+      : Boolean(todayCell?.completed);
+
+  const firstDatedCell = normalizedCells.find(
+    (cell) => cell.shortLabel || cell.dateKey,
+  );
+  const lastDatedCell = [...normalizedCells]
+    .reverse()
+    .find((cell) => cell.shortLabel || cell.dateKey);
+  const rangeStartLabel =
+    firstDatedCell?.shortLabel || firstDatedCell?.dateKey || "Day 1";
+  const rangeEndLabel =
+    lastDatedCell?.shortLabel || lastDatedCell?.dateKey || "Today";
+  const rangeSummary = `${rangeStartLabel} → ${rangeEndLabel} · ${completedLast30}/30 complete`;
+
+  const subtitleText = input.traderLabel?.trim()
+    ? `${input.traderLabel.trim()} · 30-Day Pre-Sleep Execution Verification`
+    : "30-Day Pre-Sleep Execution Verification · Stops, Limits & Anti-FOMO Ritual";
+
+  const statusTone = todayCompleted
+    ? {
+        bg: COLORS.emeraldBg,
+        border: COLORS.emerald,
+        titleColor: COLORS.emeraldText,
+        title: "✓ TODAY COMPLETE",
+      }
+    : {
+        bg: COLORS.goldSoftBg,
+        border: COLORS.gold,
+        titleColor: COLORS.goldText,
+        title: "SLEEP-WELL RITUAL",
+      };
+
+  // 3 Institutional KPI Blocks (x=48..1152, width 356 each, gap 18)
+  const kpiY = 170;
+  const kpiH = 142;
+  const kpiW = 356;
+  const kpiGap = 18;
+  const kpiX = (idx: number) => 48 + idx * (kpiW + kpiGap);
+
+  const consistencyColor =
+    consistencyPct >= 70
+      ? COLORS.emeraldText
+      : consistencyPct >= 40
+        ? COLORS.goldText
+        : COLORS.textPrimary;
+
+  // 30-Day Heatmap Grid: 15 columns × 2 rows inside panel (x=48..1152, y=332..552)
+  const gridPanelY = 332;
+  const gridPanelH = 220;
+  const cols = 15;
+  const tileW = 58;
+  const tileH = 44;
+  const gapX = 12;
+  const gapY = 14;
+  const gridStartX = 81;
+  const gridStartY = 392;
+
+  let todayRingSvg = "";
+  const tilesSvg = normalizedCells
+    .map((cell, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const tx = gridStartX + col * (tileW + gapX);
+      const ty = gridStartY + row * (tileH + gapY);
+      const tone = disciplineTileVisual(cell.completed, cell.level);
+      const dateAttr = cell.dateKey
+        ? ` data-date="${escapeXml(cell.dateKey)}"`
+        : "";
+      const todayAttr = cell.isToday ? ' data-today="true"' : "";
+
+      if (cell.isToday) {
+        todayRingSvg = `    <rect x="${tx - 3}" y="${ty - 3}" width="${tileW + 6}" height="${tileH + 6}" rx="10" fill="none" stroke="${COLORS.textPrimary}" stroke-opacity="0.82" stroke-width="2" data-today-ring="true" />`;
+      }
+
+      return `    <rect x="${tx}" y="${ty}" width="${tileW}" height="${tileH}" rx="8" fill="${tone.fill}" stroke="${tone.stroke}" stroke-width="1" data-heatmap-tile="true" data-completed="${cell.completed ? "true" : "false"}" data-level="${cell.level}"${todayAttr}${dateAttr} />`;
+    })
+    .join("\n");
+
+  const bodySvg = [
+    `  <!-- Hero Title & Ritual Status -->`,
+    `  <text x="48" y="114" fill="${COLORS.textPrimary}" font-family="${FONT_SANS}" font-size="38" font-weight="800" letter-spacing="-0.8">Discipline Streak Certificate</text>`,
+    `  <text x="48" y="146" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="14" font-weight="500">${truncateAndEscape(subtitleText, 78)}</text>`,
+    `  <rect x="864" y="72" width="288" height="78" rx="14" fill="${statusTone.bg}" stroke="${statusTone.border}" stroke-width="1.6" />`,
+    `  <text x="1008" y="106" text-anchor="middle" fill="${statusTone.titleColor}" font-family="${FONT_MONO}" font-size="15.5" font-weight="800" letter-spacing="1">${escapeXml(statusTone.title)}</text>`,
+    `  <text x="1008" y="132" text-anchor="middle" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12.5" font-weight="600">${escapeXml(`Last 7d: ${completedLast7}/7 · 30d: ${consistencyPct}%`)}</text>`,
+    ``,
+    `  <!-- 3 Bold Institutional KPI Blocks -->`,
+    `  <!-- 1. Current Streak -->`,
+    `  <rect x="${kpiX(0)}" y="${kpiY}" width="${kpiW}" height="${kpiH}" rx="12" fill="${COLORS.panel}" stroke="${currentStreak > 0 ? COLORS.goldSoftBorder : COLORS.frame}" stroke-width="1.2" />`,
+    `  <text x="${kpiX(0) + 24}" y="${kpiY + 32}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11.5" font-weight="700" letter-spacing="1.4">CURRENT STREAK</text>`,
+    `  <text x="${kpiX(0) + 24}" y="${kpiY + 90}" fill="${currentStreak > 0 ? COLORS.goldText : COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="44" font-weight="800">${escapeXml(`${currentStreak}d`)}</text>`,
+    `  <text x="${kpiX(0) + 24}" y="${kpiY + 122}" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="13">${escapeXml(currentStreak > 0 ? "Consecutive Sleep-Well nights" : "Ready to start today's streak")}</text>`,
+    ``,
+    `  <!-- 2. Best Streak -->`,
+    `  <rect x="${kpiX(1)}" y="${kpiY}" width="${kpiW}" height="${kpiH}" rx="12" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1.2" />`,
+    `  <text x="${kpiX(1) + 24}" y="${kpiY + 32}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11.5" font-weight="700" letter-spacing="1.4">BEST STREAK</text>`,
+    `  <text x="${kpiX(1) + 24}" y="${kpiY + 90}" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="44" font-weight="800">${escapeXml(`${bestStreak}d`)}</text>`,
+    `  <text x="${kpiX(1) + 24}" y="${kpiY + 122}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="12.5">${escapeXml(totalCompletedDays != null ? `${totalCompletedDays} total Sleep-Well days` : "All-time consecutive record")}</text>`,
+    ``,
+    `  <!-- 3. 30-Day Consistency -->`,
+    `  <rect x="${kpiX(2)}" y="${kpiY}" width="${kpiW}" height="${kpiH}" rx="12" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1.2" />`,
+    `  <text x="${kpiX(2) + 24}" y="${kpiY + 32}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11.5" font-weight="700" letter-spacing="1.4">30-DAY CONSISTENCY</text>`,
+    `  <text x="${kpiX(2) + 24}" y="${kpiY + 90}" fill="${consistencyColor}" font-family="${FONT_MONO}" font-size="44" font-weight="800">${escapeXml(`${consistencyPct}%`)}</text>`,
+    `  <text x="${kpiX(2) + 24}" y="${kpiY + 122}" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12.5" font-weight="600">${escapeXml(`${completedLast30}/30 days · Last 7d: ${completedLast7}/7`)}</text>`,
+    ``,
+    `  <!-- 30-Day Inline SVG Heatmap Grid -->`,
+    `  <rect x="48" y="${gridPanelY}" width="1104" height="${gridPanelH}" rx="14" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1.2" />`,
+    `  <text x="81" y="${gridPanelY + 34}" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="11.5" font-weight="700" letter-spacing="1.4">30-DAY EXECUTION HEATMAP (HKT)</text>`,
+    `  <text x="1119" y="${gridPanelY + 34}" text-anchor="end" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12" font-weight="600">${truncateAndEscape(rangeSummary, 54)}</text>`,
+    `  <g id="discipline-heatmap-tiles">`,
+    tilesSvg,
+    `  </g>`,
+    `  <g id="discipline-today-ring">`,
+    todayRingSvg,
+    `  </g>`,
+    `  <g id="discipline-heatmap-legend">`,
+    `    <circle cx="87" cy="527" r="5" fill="${COLORS.gold}" />`,
+    `    <text x="99" y="531" fill="${COLORS.textSecondary}" font-family="${FONT_SANS}" font-size="12" font-weight="500">Completed (3/3)</text>`,
+    `    <circle cx="222" cy="527" r="5" fill="#7c651e" />`,
+    `    <text x="234" y="531" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="12" font-weight="500">Partial (1–2/3)</text>`,
+    `    <circle cx="348" cy="527" r="5" fill="${COLORS.frame}" stroke="#2b3b54" stroke-width="1" />`,
+    `    <text x="360" y="531" fill="${COLORS.textMuted}" font-family="${FONT_SANS}" font-size="12" font-weight="500">Missed / Rest</text>`,
+    `    <circle cx="468" cy="527" r="5" fill="none" stroke="${COLORS.textPrimary}" stroke-opacity="0.82" stroke-width="1.6" />`,
+    `    <text x="480" y="531" fill="${COLORS.textSecondary}" font-family="${FONT_SANS}" font-size="12" font-weight="500">Today (HKT)</text>`,
+    `    <text x="1119" y="531" text-anchor="end" fill="${COLORS.textSubtle}" font-family="${FONT_MONO}" font-size="11.5" font-weight="600">Stops checked · FOMO skipped · GTC staged</text>`,
+    `  </g>`,
+  ].join("\n");
+
+  return renderCardChrome({
+    eyebrow: "SLEEP-WELL DISCIPLINE RECORD",
+    eyebrowColor: COLORS.goldText,
+    hktStamp: formatHktDateStamp(input.now),
+    footerLeft: DISCIPLINE_STREAK_WATERMARK,
+    footerRight: `${currentStreak}D STREAK · ${consistencyPct}% 30D`,
+    bodySvg,
+  });
+}
+
+/**
+ * Build and download the 1200×630 2× Retina Discipline Streak Certificate PNG
+ * (`marketpulse-discipline-streak-YYYY-MM-DD.png`) with graceful `.svg` fallback.
+ */
+export async function downloadDisciplineStreakShareCardPng(
+  input: DisciplineStreakShareCardInput,
+): Promise<boolean> {
+  const svg = buildDisciplineStreakShareCardSvg(input);
+  const filename = disciplineStreakShareCardFilename(
+    input.todayHktKey,
+    input.now,
+  );
+  return downloadShareCardPng(svg, filename);
 }
 
 function revokeObjectUrlSafely(url: string): void {

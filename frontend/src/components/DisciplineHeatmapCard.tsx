@@ -1,15 +1,25 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo } from "react";
-import { ArrowRight, Flame, Moon, ShieldCheck } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowRight,
+  Flame,
+  ImageDown,
+  Moon,
+  ShieldCheck,
+} from "lucide-react";
 
+import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { playDeskSound } from "@/lib/desk-audio";
 import {
   computeDisciplineStreak,
   getDisciplineHktDateKey,
   useDisciplineHistory,
   type DisciplineHeatmapCell,
 } from "@/lib/discipline-streak-store";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import { downloadDisciplineStreakShareCardPng } from "@/lib/share-card-export";
 import { cn } from "@/lib/utils";
 
 export interface DisciplineHeatmapCardProps {
@@ -20,9 +30,9 @@ export interface DisciplineHeatmapCardProps {
 }
 
 const CELL_LEVEL_CLASS: Readonly<Record<0 | 1 | 2 | 3, string>> = {
-  0: "bg-[var(--al-surface-card)] border border-[var(--al-outline)]/70",
-  1: "bg-[var(--al-gold)]/20 border border-[var(--al-gold)]/30",
-  2: "bg-[var(--al-gold)]/55 border border-[var(--al-gold)]/60",
+  0: "bg-[var(--al-surface-elevated)] border border-[var(--al-outline)]",
+  1: "bg-[color-mix(in_srgb,var(--al-gold)_22%,var(--al-surface-elevated))] border border-[color-mix(in_srgb,var(--al-gold)_38%,var(--al-outline))]",
+  2: "bg-[color-mix(in_srgb,var(--al-gold)_55%,var(--al-surface-elevated))] border border-[color-mix(in_srgb,var(--al-gold)_68%,var(--al-outline))]",
   3: "bg-[var(--al-gold)] border border-[var(--al-gold)]",
 };
 
@@ -32,11 +42,40 @@ function formatCellTooltip(cell: DisciplineHeatmapCell): string {
   }`;
 }
 
+function formatInspectedDayStatus(cell: DisciplineHeatmapCell): string {
+  if (cell.completed) {
+    return `${cell.dateKey} · ✓ Sleep-Well Routine Completed`;
+  }
+  if (cell.stepsDone > 0) {
+    return `${cell.dateKey} · ${cell.stepsDone}/3 steps logged`;
+  }
+  return `${cell.dateKey} · No check-in logged`;
+}
+
 export function DisciplineHeatmapCard({
   todayHktKey,
   now,
 }: DisciplineHeatmapCardProps = {}) {
   const history = useDisciplineHistory();
+  const magneticCardProps = useMagneticPointerProps<HTMLDivElement>();
+
+  const [hoveredDateKey, setHoveredDateKey] = useState<string | null>(null);
+  const [pinnedDateKey, setPinnedDateKey] = useState<string | null>(null);
+  const [savedShareCard, setSavedShareCard] = useState(false);
+
+  const mountedRef = useRef(true);
+  const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (savedTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const resolvedTodayKey = useMemo(() => {
     if (todayHktKey) return todayHktKey;
@@ -48,15 +87,85 @@ export function DisciplineHeatmapCard({
     [history, resolvedTodayKey],
   );
 
+  const completedLast7Days = useMemo(
+    () => summary.cells.slice(-7).filter((cell) => cell.completed).length,
+    [summary.cells],
+  );
+
+  const totalSleepWellDays = useMemo(() => {
+    let total = 0;
+    for (const [dateKey, record] of Object.entries(history)) {
+      if (!record || dateKey > resolvedTodayKey) continue;
+      if (record.completed === true || record.stepsDone >= 3) {
+        total += 1;
+      }
+    }
+    return Math.max(total, summary.completedLast30Days);
+  }, [history, resolvedTodayKey, summary.completedLast30Days]);
+
   const firstCell = summary.cells[0];
   const lastCell = summary.cells[summary.cells.length - 1];
+
+  const inspectedDateKey =
+    hoveredDateKey ?? pinnedDateKey ?? summary.todayKey;
+
+  const inspectedCell = useMemo(
+    () =>
+      summary.cells.find((cell) => cell.dateKey === inspectedDateKey) ??
+      lastCell,
+    [summary.cells, inspectedDateKey, lastCell],
+  );
+
+  const handleShareStreak = useCallback(async () => {
+    playDeskSound("tick");
+    const ok = await downloadDisciplineStreakShareCardPng({
+      currentStreakDays: summary.currentStreakDays,
+      bestStreakDays: summary.bestStreakDays,
+      completedLast30Days: summary.completedLast30Days,
+      consistencyPct: summary.consistencyPct,
+      completedLast7Days,
+      totalCompletedDays: totalSleepWellDays,
+      todayCompleted: summary.todayCompleted,
+      todayHktKey: summary.todayKey,
+      cells: summary.cells,
+      now,
+    });
+
+    if (!ok || !mountedRef.current) return;
+    setSavedShareCard(true);
+    if (savedTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(savedTimerRef.current);
+    }
+    if (typeof window !== "undefined") {
+      savedTimerRef.current = window.setTimeout(() => {
+        if (!mountedRef.current) return;
+        setSavedShareCard(false);
+        savedTimerRef.current = null;
+      }, 2000);
+    }
+  }, [
+    summary.currentStreakDays,
+    summary.bestStreakDays,
+    summary.completedLast30Days,
+    summary.consistencyPct,
+    summary.todayCompleted,
+    summary.todayKey,
+    summary.cells,
+    completedLast7Days,
+    totalSleepWellDays,
+    now,
+  ]);
+
+  const formatDays = useCallback((v: number) => `${Math.round(v)}d`, []);
+  const formatWhole = useCallback((v: number) => `${Math.round(v)}`, []);
+  const formatPct = useCallback((v: number) => `${Math.round(v)}%`, []);
 
   return (
     <section
       id="discipline-heatmap"
       data-testid="discipline-heatmap-card"
       aria-label="30-Day Execution Consistency heatmap"
-      className="al-print-block scroll-mt-24 min-w-0 max-w-full overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
+      className="al-print-block scroll-mt-24 min-w-0 max-w-full overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] shadow-[var(--al-shadow-premium)]"
     >
       {/* Brushed-gold institutional accent hairline */}
       <div
@@ -69,12 +178,40 @@ export function DisciplineHeatmapCard({
         }}
       />
 
-      <div className="min-w-0 max-w-full space-y-4 p-5 sm:p-6">
-        {/* Header & 3 Crisp Tabular-Nums Mini-Stats */}
-        <div className="flex min-w-0 max-w-full flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
+      <div className="min-w-0 max-w-full space-y-4 p-4 sm:p-6">
+        {/* Header Row: Eyebrow, Consistency Momentum Pill & Share Streak PNG Action */}
+        <div className="flex min-w-0 max-w-full flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               <span className="al-eyebrow">Sleep-Well Discipline Ritual</span>
+              <span
+                data-testid="discipline-consistency-pill"
+                className={cn(
+                  "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
+                  completedLast7Days >= 5 || summary.consistencyPct >= 70
+                    ? "border-[var(--al-bullish)]/35 bg-[var(--al-green-bg)] text-[var(--al-green-fg)]"
+                    : completedLast7Days > 0 || summary.completedLast30Days > 0
+                      ? "border-[var(--al-gold)]/45 bg-[var(--al-surface)] text-[var(--al-on-surface)]"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface-muted)]",
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-block size-1.5 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor:
+                      completedLast7Days >= 5 || summary.consistencyPct >= 70
+                        ? "var(--al-bullish)"
+                        : completedLast7Days > 0
+                          ? "var(--al-gold)"
+                          : "var(--al-on-surface-muted)",
+                  }}
+                />
+                <span>
+                  Last 7d: {completedLast7Days}/7 · 30d:{" "}
+                  {summary.consistencyPct}%
+                </span>
+              </span>
               {summary.todayCompleted ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-[var(--al-bullish)]/35 bg-[var(--al-green-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--al-green-fg)]">
                   <Moon className="size-3 shrink-0" aria-hidden="true" />
@@ -94,54 +231,134 @@ export function DisciplineHeatmapCard({
             </p>
           </div>
 
-          <div className="grid min-w-0 shrink-0 grid-cols-3 gap-2">
-            <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3 py-2">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                Current Streak
-              </div>
-              <div
-                data-testid="heatmap-current-streak"
-                className="mt-0.5 flex items-center gap-1 font-heading text-lg font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
-              >
-                {summary.currentStreakDays > 0 ? (
-                  <Flame
-                    className="size-4 shrink-0"
+          <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="discipline-share-streak-btn"
+              onClick={() => void handleShareStreak()}
+              title="Download 1200×630 institutional Discipline Streak PNG certificate"
+              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap bg-[var(--al-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              style={
+                savedShareCard
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {savedShareCard ? (
+                <span>✓ Saved PNG</span>
+              ) : (
+                <>
+                  <ImageDown
+                    className="size-3.5 shrink-0"
                     style={{ color: "var(--al-gold)" }}
                     aria-hidden="true"
                   />
-                ) : null}
-                <span>{summary.currentStreakDays}d</span>
-              </div>
-            </div>
+                  <span>Share Streak</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
 
-            <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3 py-2">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                Best Streak
-              </div>
-              <div
-                data-testid="heatmap-best-streak"
-                className="mt-0.5 font-heading text-lg font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
-              >
-                {summary.bestStreakDays}d
-              </div>
+        {/* 4 Magnetic Brushed-Gold KPI Stat Tiles */}
+        <div
+          data-testid="discipline-kpi-grid"
+          className="grid min-w-0 max-w-full grid-cols-2 gap-2.5 sm:grid-cols-4"
+        >
+          <div
+            {...magneticCardProps}
+            data-testid="discipline-kpi-current-streak"
+            className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] px-3 py-2.5"
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+              Current Streak
             </div>
+            <div
+              data-testid="heatmap-current-streak"
+              className="mt-0.5 flex items-center gap-1 font-heading text-lg font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
+            >
+              {summary.currentStreakDays > 0 ? (
+                <Flame
+                  className="size-4 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+              ) : null}
+              <AnimatedNumber
+                value={summary.currentStreakDays}
+                format={formatDays}
+              />
+            </div>
+          </div>
 
-            <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3 py-2">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                30-Day Rate
-              </div>
-              <div
-                data-testid="heatmap-consistency-pct"
-                className="mt-0.5 font-heading text-lg font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
-              >
-                {summary.consistencyPct}%
-              </div>
+          <div
+            {...magneticCardProps}
+            data-testid="discipline-kpi-best-streak"
+            className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] px-3 py-2.5"
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+              Best Streak
+            </div>
+            <div
+              data-testid="heatmap-best-streak"
+              className="mt-0.5 font-heading text-lg font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
+            >
+              <AnimatedNumber
+                value={summary.bestStreakDays}
+                format={formatDays}
+              />
+            </div>
+          </div>
+
+          <div
+            {...magneticCardProps}
+            data-testid="discipline-kpi-total-days"
+            className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] px-3 py-2.5"
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+              Total Sleep-Well
+            </div>
+            <div
+              data-testid="heatmap-total-days"
+              className="mt-0.5 flex items-baseline gap-1 font-heading text-lg font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
+            >
+              <AnimatedNumber
+                value={totalSleepWellDays}
+                format={formatWhole}
+              />{" "}
+              <span className="text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
+                {totalSleepWellDays === 1 ? "day" : "days"}
+              </span>
+            </div>
+          </div>
+
+          <div
+            {...magneticCardProps}
+            data-testid="discipline-kpi-consistency"
+            className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] px-3 py-2.5"
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+              30-Day Rate
+            </div>
+            <div
+              data-testid="heatmap-consistency-pct"
+              className="mt-0.5 font-heading text-lg font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
+            >
+              <AnimatedNumber
+                value={summary.consistencyPct}
+                format={formatPct}
+              />
             </div>
           </div>
         </div>
 
         {/* Rolling 30-Day Brushed-Gold Heatmap Grid */}
-        <div className="min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)]/80 bg-[var(--al-surface-elevated)]/75 p-3.5">
+        <div className="min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface)] p-3.5">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
             <span>
               {firstCell?.shortLabel ?? "30d ago"} →{" "}
@@ -155,28 +372,80 @@ export function DisciplineHeatmapCard({
           <div
             role="grid"
             aria-label="30-day Sleep-Well discipline heatmap"
+            onMouseLeave={() => setHoveredDateKey(null)}
             className="grid min-w-0 max-w-full grid-cols-10 gap-1.5 sm:grid-cols-15"
           >
             {summary.cells.map((cell) => {
               const tooltip = formatCellTooltip(cell);
+              const isInspected = inspectedCell?.dateKey === cell.dateKey;
               return (
-                <div
+                <button
                   key={cell.dateKey}
+                  type="button"
                   role="gridcell"
                   data-testid={`heatmap-cell-${cell.dateKey}`}
                   data-level={cell.level}
                   data-today={cell.isToday ? "true" : undefined}
+                  data-selected={isInspected ? "true" : undefined}
+                  aria-selected={isInspected}
                   title={tooltip}
                   aria-label={tooltip}
+                  onMouseEnter={() => setHoveredDateKey(cell.dateKey)}
+                  onFocus={() => setPinnedDateKey(cell.dateKey)}
+                  onClick={() => {
+                    setPinnedDateKey(cell.dateKey);
+                    playDeskSound("tick");
+                  }}
                   className={cn(
-                    "aspect-square min-h-[20px] w-full rounded-md transition-colors",
+                    "aspect-square min-h-[20px] w-full cursor-pointer rounded-md p-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]",
                     CELL_LEVEL_CLASS[cell.level],
                     cell.isToday && "ring-2 ring-[var(--al-on-surface)]/40",
+                    isInspected &&
+                      !cell.isToday &&
+                      "ring-2 ring-[var(--al-gold)]",
                   )}
                 />
               );
             })}
           </div>
+
+          {/* Interactive Day Focus/Hover Inspection Pill (zero layout shift) */}
+          {inspectedCell ? (
+            <div
+              data-testid="discipline-selected-day-pill"
+              aria-live="polite"
+              className="flex min-h-[36px] min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className="inline-block size-2 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: inspectedCell.completed
+                      ? "var(--al-gold)"
+                      : inspectedCell.stepsDone > 0
+                        ? "var(--al-amber-bold)"
+                        : "var(--al-on-surface-muted)",
+                  }}
+                />
+                <span
+                  className={cn(
+                    "min-w-0 break-words font-mono text-[11.5px] font-semibold tabular-nums",
+                    inspectedCell.completed
+                      ? "text-[var(--al-on-surface)]"
+                      : "text-[var(--al-on-surface-muted)]",
+                  )}
+                >
+                  {formatInspectedDayStatus(inspectedCell)}
+                </span>
+              </div>
+              <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
+                {inspectedCell.isToday
+                  ? "Today · HKT"
+                  : `${inspectedCell.shortLabel} · ${inspectedCell.stepsDone}/3`}
+              </span>
+            </div>
+          ) : null}
 
           {/* Intensity Legend & Action Link */}
           <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--al-on-surface-muted)]">
@@ -200,7 +469,11 @@ export function DisciplineHeatmapCard({
                       CELL_LEVEL_CLASS[lvl],
                     )}
                   />
-                  {lvl === 0 ? <span>0</span> : lvl === 3 ? <span>3/3</span> : null}
+                  {lvl === 0 ? (
+                    <span>0</span>
+                  ) : lvl === 3 ? (
+                    <span>3/3</span>
+                  ) : null}
                 </span>
               ))}
             </div>

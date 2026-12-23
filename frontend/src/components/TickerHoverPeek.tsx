@@ -8,7 +8,7 @@ import { marketForTicker } from "@/lib/market-context";
 import { cn } from "@/lib/utils";
 
 const HOVER_INTENT_DELAY_MS = 250;
-const PEEK_CARD_WIDTH = 288;
+const PEEK_CARD_WIDTH = 320;
 const PEEK_ESTIMATED_HEIGHT = 180;
 const PEEK_VIEWPORT_MARGIN = 12;
 const PEEK_ANCHOR_GAP = 8;
@@ -313,7 +313,7 @@ export function TickerHoverPeek({
   deskSummary,
   disabled = false,
   className,
-  footerHint = "Click to open Decision Desk →",
+  footerHint = "Open Desk →",
   children,
 }: TickerHoverPeekProps) {
   const triggerRef = React.useRef<HTMLSpanElement | null>(null);
@@ -455,7 +455,7 @@ export function TickerHoverPeek({
             data-ticker={normalizedTicker}
             data-placement={position.placement}
             role="tooltip"
-            className="fixed z-[75] w-72 overflow-hidden rounded-xl border border-slate-200 bg-white p-3 text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] pointer-events-none print:hidden"
+            className="fixed z-[75] w-80 overflow-hidden rounded-xl border border-slate-200 bg-white p-3 text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] pointer-events-none print:hidden"
             style={{
               top: position.top,
               left: position.left,
@@ -571,11 +571,22 @@ export function TickerHoverPeek({
             {/* Footer */}
             <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-200 pt-1.5 text-[10px] text-[var(--al-on-surface-muted)] dark:border-slate-700">
               {cleanDeskSummary ? (
-                <span className="truncate font-mono font-medium">
+                <span
+                  data-testid="ticker-hover-peek-desk-summary"
+                  className="min-w-0 truncate font-mono font-medium"
+                >
                   {cleanDeskSummary}
                 </span>
               ) : null}
-              <span className="shrink-0 font-medium">{footerHint}</span>
+              <span
+                data-testid="ticker-hover-peek-footer-hint"
+                className={cn(
+                  "shrink-0 whitespace-nowrap font-medium",
+                  !cleanDeskSummary && "ml-auto",
+                )}
+              >
+                {footerHint}
+              </span>
             </div>
           </div>,
           document.body,

@@ -1,0 +1,797 @@
+/**
+ * Comprehensive unit & component tests for Cycle 73 Track 73A:
+ * - RFC-4180 Portfolio CSV Export & Tolerant Futu/IBKR Import (`portfolio-csv.ts`)
+ * - Interactive 60fps Portfolio Stress-Test & FX Shock Simulator (`PortfolioStressSimulator.tsx`)
+ * - PortfolioCopilotPanel CSV Export/Import modal & Stress Simulator integration
+ */
+
+import React from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
+import {
+  computePortfolioStress,
+  PortfolioStressSimulator,
+  type PortfolioStressRowInput,
+} from "@/components/PortfolioStressSimulator";
+import * as api from "@/lib/api";
+import * as deskAudio from "@/lib/desk-audio";
+import {
+  clearAllLevelAlerts,
+  LEVEL_ALERTS_STORAGE_KEY,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
+import {
+  buildPortfolioHoldingsCsv,
+  downloadPortfolioHoldingsCsv,
+  normalizeCsvTicker,
+  parsePortfolioHoldingsCsv,
+  PORTFOLIO_CSV_HEADER,
+} from "@/lib/portfolio-csv";
+import {
+  clearPortfolioState,
+  getPortfolioState,
+  loadSampleHkUsPortfolio,
+  PORTFOLIO_STORAGE_KEY,
+} from "@/lib/portfolio-store";
+import type { Signal, SignalCard } from "@/types/api";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/portfolio",
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchSignals: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
+  fetchMarketFx: vi.fn(),
+  fetchMarketCatalysts: vi.fn(),
+}));
+
+function makeCard(
+  overrides: Partial<SignalCard> & {
+    ticker: string;
+    signal: Signal;
+    spot?: number;
+    support?: number;
+    resistance?: number;
+    sma20?: number;
+  },
+): SignalCard {
+  const { ticker, signal, spot, support, resistance, sma20, ...rest } =
+    overrides;
+  const currency = ticker.toUpperCase().endsWith(".HK") ? "HKD" : "USD";
+  const price_snapshot =
+    spot != null ? [{ ticker, price: spot, currency }] : [];
+  const techRow: Record<string, unknown> = { ticker };
+  if (spot != null) techRow.current_price = spot;
+  if (support != null) techRow.support_level = support;
+  if (resistance != null) techRow.resistance_level = resistance;
+  if (sma20 != null) techRow.sma_20 = sma20;
+
+  return {
+    id: 1,
+    ticker,
+    run_id: "run-73a",
+    agent_id: 1,
+    signal,
+    conviction: 4,
+    one_line: `${ticker} thesis`,
+    key_catalyst: "Earnings momentum",
+    key_risk: null,
+    confidence: 0.85,
+    signal_type: "equity",
+    conviction_stated: true,
+    validation_score: "PASSED",
+    supply_chain_impact: null,
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    price_snapshot,
+    technical_snapshot: Object.keys(techRow).length > 1 ? [techRow] : [],
+    created_at: "2026-12-23T00:00:00Z",
+    status: "published",
+    ...rest,
+  };
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  clearPortfolioState();
+  clearAllLevelAlerts();
+
+  vi.mocked(api.fetchSignals).mockResolvedValue({
+    items: [
+      makeCard({
+        id: 201,
+        ticker: "0700.HK",
+        signal: "BULLISH",
+        spot: 360,
+        sma20: 350,
+        support: 335,
+        resistance: 410,
+      }),
+      makeCard({
+        id: 202,
+        ticker: "NVDA",
+        signal: "BULLISH",
+        spot: 145,
+        sma20: 140,
+        support: 132,
+        resistance: 175,
+      }),
+      makeCard({
+        id: 203,
+        ticker: "MSFT",
+        signal: "NEUTRAL",
+        spot: 440,
+        support: 415,
+        resistance: 470,
+      }),
+      makeCard({
+        id: 204,
+        ticker: "1299.HK",
+        signal: "BULLISH",
+        spot: 70,
+        support: 64,
+        resistance: 82,
+      }),
+    ],
+    total: 4,
+    page: 1,
+    page_size: 100,
+  });
+
+  vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+    if (market === "hk") {
+      return {
+        market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+        scanned_at: 1766500000,
+        count: 2,
+        rows: [
+          {
+            ticker: "0700.HK",
+            sectors: [],
+            price: 360,
+            change_1d_pct: 1.0,
+            change_1w_pct: 2.0,
+            volume: 10000000,
+            error: null,
+          },
+          {
+            ticker: "1299.HK",
+            sectors: [],
+            price: 70,
+            change_1d_pct: 0.5,
+            change_1w_pct: 1.2,
+            volume: 8000000,
+            error: null,
+          },
+        ],
+      };
+    }
+    return {
+      market: { id: "us", name: "US Equities", currency: "USD" },
+      scanned_at: 1766500000,
+      count: 2,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: [],
+          price: 145,
+          change_1d_pct: 1.5,
+          change_1w_pct: 3.5,
+          volume: 40000000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: [],
+          price: 440,
+          change_1d_pct: 0.4,
+          change_1w_pct: 1.0,
+          volume: 15000000,
+          error: null,
+        },
+      ],
+    };
+  });
+
+  vi.mocked(api.fetchMarketFx).mockResolvedValue({
+    pair: "USDHKD",
+    rate: 7.78,
+    inverse_rate: 1 / 7.78,
+    as_of: "2026-12-23T00:00:00Z",
+    source: "yfinance",
+    cached: true,
+  });
+
+  vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+    as_of: "2026-12-23T00:00:00Z",
+    items: [],
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  window.localStorage.clear();
+  clearPortfolioState();
+  clearAllLevelAlerts();
+  vi.restoreAllMocks();
+});
+
+// ── 1. RFC-4180 Portfolio CSV Export & Tolerant Futu/IBKR Import ─────────────
+
+describe("portfolio-csv (RFC-4180 export & tolerant Futu/IBKR parser)", () => {
+  it("normalizes HK numeric codes, exchange prefixes, and US tickers accurately", () => {
+    expect(normalizeCsvTicker("700")).toEqual({
+      ticker: "0700.HK",
+      market: "hk",
+      currency: "HKD",
+    });
+    expect(normalizeCsvTicker("00700")).toEqual({
+      ticker: "0700.HK",
+      market: "hk",
+      currency: "HKD",
+    });
+    expect(normalizeCsvTicker("HK.00700")).toEqual({
+      ticker: "0700.HK",
+      market: "hk",
+      currency: "HKD",
+    });
+    expect(normalizeCsvTicker("HKEX:700")).toEqual({
+      ticker: "0700.HK",
+      market: "hk",
+      currency: "HKD",
+    });
+    expect(normalizeCsvTicker("9988")).toEqual({
+      ticker: "9988.HK",
+      market: "hk",
+      currency: "HKD",
+    });
+    expect(normalizeCsvTicker("01299")).toEqual({
+      ticker: "1299.HK",
+      market: "hk",
+      currency: "HKD",
+    });
+    expect(normalizeCsvTicker("12345")).toEqual({
+      ticker: "12345.HK",
+      market: "hk",
+      currency: "HKD",
+    });
+    expect(normalizeCsvTicker("NASDAQ:NVDA")).toEqual({
+      ticker: "NVDA",
+      market: "us",
+      currency: "USD",
+    });
+    expect(normalizeCsvTicker("NASDAQ:MSFT")).toEqual({
+      ticker: "MSFT",
+      market: "us",
+      currency: "USD",
+    });
+    expect(normalizeCsvTicker("US.AAPL")).toEqual({
+      ticker: "AAPL",
+      market: "us",
+      currency: "USD",
+    });
+  });
+
+  it("parses Futu/IBKR header aliases, currency/comma stripping, TSV rows, and deduplication", () => {
+    const futuChineseTsv = [
+      "代號\t持股\t成本\t止損\t備註",
+      "HK.00700\t1,200\tHK$342.50\tHK$318.00\t核心科技",
+      "01299\t2,000\t$68.25\t62.00\t友邦保險",
+      "NASDAQ:NVDA\t25\tUS$136.50\t$124.00\tAI compute",
+      "700\t1,500\tHK$345.00\tHK$320.00\tUpdated Tencent row",
+    ].join("\n");
+
+    const parsed = parsePortfolioHoldingsCsv(futuChineseTsv);
+    expect(parsed.skippedCount).toBe(0);
+    expect(parsed.errors).toHaveLength(0);
+    expect(parsed.holdings).toHaveLength(3);
+
+    // Latest duplicate row for 0700.HK wins
+    const tencent = parsed.holdings.find((h) => h.ticker === "0700.HK")!;
+    expect(tencent).toEqual({
+      ticker: "0700.HK",
+      market: "hk",
+      currency: "HKD",
+      shares: 1500,
+      avgCost: 345,
+      stopPrice: 320,
+      notes: "Updated Tencent row",
+    });
+
+    const aia = parsed.holdings.find((h) => h.ticker === "1299.HK")!;
+    expect(aia).toMatchObject({
+      ticker: "1299.HK",
+      market: "hk",
+      currency: "HKD",
+      shares: 2000,
+      avgCost: 68.25,
+      stopPrice: 62,
+    });
+
+    const nvda = parsed.holdings.find((h) => h.ticker === "NVDA")!;
+    expect(nvda).toEqual({
+      ticker: "NVDA",
+      market: "us",
+      currency: "USD",
+      shares: 25,
+      avgCost: 136.5,
+      stopPrice: 124,
+      notes: "AI compute",
+    });
+  });
+
+  it("handles IBKR aliases, quoted commas, blank lines, and malformed rows gracefully", () => {
+    const ibkrCsv = [
+      "Symbol,Position,Cost Basis,Stop Loss,Memo",
+      'US.AAPL,"1,000","$215.50","$198.00","Core, ""US"" holding"',
+      "",
+      "HKEX:9988,500,HK$92.40,,Alibaba swing",
+      "BAD_SHARES,not-a-number,100,,",
+      ",50,120,,missing ticker",
+      "MSFT,10,-50,,negative cost",
+    ].join("\r\n");
+
+    const parsed = parsePortfolioHoldingsCsv(ibkrCsv);
+    expect(parsed.holdings).toHaveLength(2);
+    expect(parsed.skippedCount).toBe(3);
+    expect(parsed.errors).toHaveLength(3);
+
+    expect(parsed.holdings[0]).toEqual({
+      ticker: "AAPL",
+      market: "us",
+      currency: "USD",
+      shares: 1000,
+      avgCost: 215.5,
+      stopPrice: 198,
+      notes: 'Core, "US" holding',
+    });
+    expect(parsed.holdings[1]).toEqual({
+      ticker: "9988.HK",
+      market: "hk",
+      currency: "HKD",
+      shares: 500,
+      avgCost: 92.4,
+      notes: "Alibaba swing",
+    });
+  });
+
+  it("builds RFC-4180 quoted CSV with UTF-8 BOM, exact header, and round-trips cleanly", () => {
+    const csv = buildPortfolioHoldingsCsv(
+      [
+        {
+          ticker: "0700.HK",
+          shares: 200,
+          avgCost: 352,
+          currency: "HKD",
+          stopPrice: 318,
+          note: 'Core, "HKEX" anchor',
+        },
+        {
+          ticker: "NVDA",
+          shares: 15,
+          avgCost: 136.5,
+          currency: "USD",
+          stopPrice: null,
+          notes: "AI growth",
+        },
+      ],
+      120000,
+      12000,
+    );
+
+    // UTF-8 BOM prefix + CRLF RFC-4180 rows
+    expect(csv.startsWith("\uFEFF")).toBe(true);
+    const lines = csv.slice(1).split("\r\n");
+    expect(lines[0]).toBe(PORTFOLIO_CSV_HEADER);
+    expect(lines[1]).toBe(
+      '0700.HK,hk,HKD,200,352.00,318.00,"Core, ""HKEX"" anchor"',
+    );
+    expect(lines[2]).toBe("NVDA,us,USD,15,136.50,,AI growth");
+    expect(lines[3]).toContain("CASH_HKD,hk,HKD,120000.00");
+    expect(lines[4]).toContain("CASH_USD,us,USD,12000.00");
+
+    // Round-trip parse restores holdings & cash cleanly without bogus cash tickers
+    const roundTripped = parsePortfolioHoldingsCsv(csv);
+    expect(roundTripped.skippedCount).toBe(0);
+    expect(roundTripped.holdings).toHaveLength(2);
+    expect(roundTripped.holdings[0].notes).toBe('Core, "HKEX" anchor');
+    expect(roundTripped.holdings[0].stopPrice).toBe(318);
+    expect(roundTripped.holdings[1].stopPrice).toBeUndefined();
+    expect(roundTripped.idleCashHkd).toBe(120000);
+    expect(roundTripped.idleCashUsd).toBe(12000);
+  });
+
+  it("triggers browser download with dated marketpulse-portfolio-YYYY-MM-DD.csv filename", () => {
+    const createObjectURL = vi.fn(() => "blob:mock-csv");
+    const revokeObjectURL = vi.fn();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+
+    let capturedDownloadAttr: string | null = null;
+    const origAppend = document.body.appendChild.bind(document.body);
+    const appendSpy = vi
+      .spyOn(document.body, "appendChild")
+      .mockImplementation((node: Node) => {
+        if (node instanceof HTMLAnchorElement) {
+          capturedDownloadAttr = node.getAttribute("download");
+        }
+        return origAppend(node);
+      });
+
+    try {
+      const csv = downloadPortfolioHoldingsCsv(
+        [{ ticker: "NVDA", shares: 10, avgCost: 140, currency: "USD" }],
+        0,
+        5000,
+        new Date("2026-12-23T09:30:00Z"),
+      );
+      expect(csv).toContain("NVDA,us,USD,10,140.00");
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock-csv");
+      expect(capturedDownloadAttr).toBe("marketpulse-portfolio-2026-12-23.csv");
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+      appendSpy.mockRestore();
+      clickSpy.mockRestore();
+    }
+  });
+});
+
+// ── 2. PortfolioStressSimulator Unit & Component Tests ───────────────────────
+
+describe("PortfolioStressSimulator (60fps shock, split US/HKEX, FX peg, stop breaches)", () => {
+  const sampleRows: PortfolioStressRowInput[] = [
+    {
+      ticker: "0700.HK",
+      currency: "HKD",
+      currencyPrefix: "HK$",
+      shares: 200,
+      avgCost: 340,
+      spotPrice: 350, // base = HK$70,000; at -10% = 315 <= 318 -> BREACHED
+      stopPrice: 318,
+    },
+    {
+      ticker: "NVDA",
+      currency: "USD",
+      currencyPrefix: "$",
+      shares: 100,
+      avgCost: 130,
+      spotPrice: 140, // base = $14,000 -> HK$108,920 @ 7.78; no stop set
+      stopPrice: null,
+    },
+    {
+      ticker: "MSFT",
+      currency: "USD",
+      currencyPrefix: "$",
+      shares: 10,
+      avgCost: 420,
+      spotPrice: 440, // base = $4,400; at -10% = 396 <= 410 -> BREACHED
+      stopPrice: 410,
+    },
+  ];
+
+  it("computes exact equity shock, split US/HKEX shock, FX peg impact, and stop breaches", () => {
+    const stressed = computePortfolioStress({
+      rows: sampleRows,
+      idleCashUsd: 10000,
+      idleCashHkd: 50000,
+      displayCurrency: "HKD",
+      liveFxRate: 7.78,
+      simulatedFxRate: 7.85,
+      usShockPct: -5,
+      hkShockPct: -10,
+    });
+
+    // 0700.HK at -10% -> 315 <= 318 (breached)
+    // MSFT at -5% -> 418 > 410 (safe!)
+    // NVDA -> no stop set
+    expect(stressed.totalWithStops).toBe(2);
+    expect(stressed.breachedStops.map((b) => b.ticker)).toEqual(["0700.HK"]);
+    expect(stressed.noStopHoldings.map((n) => n.ticker)).toEqual(["NVDA"]);
+    expect(stressed.deltaDisplay).toBeLessThan(0);
+  });
+
+  it("renders with print:hidden, zero al-glass, snaps presets, handles split mode, FX slider, and stop chips", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioStressSimulator
+        rows={sampleRows}
+        idleCashUsd={10000}
+        idleCashHkd={50000}
+        displayCurrency="HKD"
+        liveFxRate={7.78}
+      />,
+    );
+
+    const container = screen.getByTestId("portfolio-stress-simulator");
+    expect(container).toBeInTheDocument();
+    expect(container.className).toContain("print:hidden");
+    expect(container.className).not.toContain("al-glass");
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    // Baseline 0%: 0 / 2 stops breached + NVDA no stop chip visible
+    expect(
+      screen.getByTestId("portfolio-stress-stops-breached"),
+    ).toHaveTextContent("0 / 2 stops breached");
+    expect(
+      screen.getByTestId("portfolio-stress-nostop-NVDA"),
+    ).toHaveTextContent("NVDA — no stop set");
+
+    const baseEquityText =
+      screen.getByTestId("portfolio-stress-equity").textContent;
+
+    // Click "Crash -10%" preset -> snaps slider, plays tick, breaches BOTH 0700.HK and MSFT stops!
+    fireEvent.click(screen.getByTestId("portfolio-shock-preset--10"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(
+      (screen.getByTestId("portfolio-shock-slider") as HTMLInputElement).value,
+    ).toBe("-10");
+    expect(
+      screen.getByTestId("portfolio-stress-stops-breached"),
+    ).toHaveTextContent("2 / 2 stops breached");
+    expect(
+      screen.getByTestId("portfolio-stress-breach-0700.HK"),
+    ).toHaveTextContent("0700.HK breaches HK$318.00");
+    expect(
+      screen.getByTestId("portfolio-stress-breach-MSFT"),
+    ).toHaveTextContent("MSFT breaches $410.00");
+    expect(
+      screen.getByTestId("portfolio-stress-delta").textContent,
+    ).toMatch(/^-/);
+
+    // Click "Rally +5%" preset -> positive delta, 0 stops breached
+    fireEvent.click(screen.getByTestId("portfolio-shock-preset-5"));
+    expect(
+      (screen.getByTestId("portfolio-shock-slider") as HTMLInputElement).value,
+    ).toBe("5");
+    expect(
+      screen.getByTestId("portfolio-stress-stops-breached"),
+    ).toHaveTextContent("0 / 2 stops breached");
+    expect(
+      screen.getByTestId("portfolio-stress-delta").textContent,
+    ).toMatch(/^\+/);
+
+    // Drag unified slider to -8% -> only MSFT (440 * 0.92 = 404.8 <= 410) breaches; 0700.HK (350 * 0.92 = 322 > 318) safe
+    fireEvent.change(screen.getByTestId("portfolio-shock-slider"), {
+      target: { value: "-8" },
+    });
+    expect(
+      screen.getByTestId("portfolio-stress-stops-breached"),
+    ).toHaveTextContent("1 / 2 stops breached");
+    expect(
+      screen.getByTestId("portfolio-stress-breach-MSFT"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("portfolio-stress-breach-0700.HK"),
+    ).not.toBeInTheDocument();
+
+    // Toggle Split US / HKEX Shock mode
+    fireEvent.click(screen.getByTestId("portfolio-split-shock-toggle"));
+    const usSlider = screen.getByTestId("portfolio-us-shock-slider");
+    const hkSlider = screen.getByTestId("portfolio-hk-shock-slider");
+    fireEvent.change(usSlider, { target: { value: "-2" } }); // MSFT safe
+    fireEvent.change(hkSlider, { target: { value: "-10" } }); // 0700.HK breached
+    expect(
+      screen.getByTestId("portfolio-stress-stops-breached"),
+    ).toHaveTextContent("1 / 2 stops breached");
+    expect(
+      screen.getByTestId("portfolio-stress-breach-0700.HK"),
+    ).toBeInTheDocument();
+
+    // Reset to 0% restores baseline equity
+    fireEvent.click(screen.getByTestId("portfolio-stress-reset-btn"));
+    expect(
+      screen.getByTestId("portfolio-stress-equity").textContent,
+    ).toBe(baseEquityText);
+    expect(
+      screen.getByTestId("portfolio-stress-stops-breached"),
+    ).toHaveTextContent("0 / 2 stops breached");
+
+    // Drag USD/HKD Peg slider to 7.85 (weak HKD -> USD assets worth more in HK$)
+    const fxSlider = screen.getByTestId("portfolio-fx-slider");
+    fireEvent.change(fxSlider, { target: { value: "7.85" } });
+    expect(screen.getByTestId("portfolio-fx-readout")).toHaveTextContent(
+      "7.85",
+    );
+    expect(
+      screen.getByTestId("portfolio-stress-delta").textContent,
+    ).toMatch(/^\+HK\$/);
+  });
+});
+
+// ── 3. PortfolioCopilotPanel CSV Export + Import Modal + Simulator Flow ──────
+
+describe("PortfolioCopilotPanel CSV Export/Import modal & Stress Simulator wiring", () => {
+  it("exports CSV with 2s emerald feedback, imports via Merge & Replace into localStorage, and closes on Escape", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const createObjectURL = vi.fn(() => "blob:mock-export");
+    const revokeObjectURL = vi.fn();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+
+    try {
+      loadSampleHkUsPortfolio();
+      render(<PortfolioCopilotPanel />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("portfolio-stress-simulator"),
+        ).toBeInTheDocument();
+      });
+
+      // Export CSV -> downloads + flips to emerald "✓ Saved CSV" for 2s + plays tick
+      vi.useFakeTimers();
+      const exportBtn = screen.getByTestId("portfolio-export-csv-btn");
+      expect(exportBtn).toHaveTextContent("Export CSV");
+      fireEvent.click(exportBtn);
+
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(exportBtn).toHaveTextContent("✓ Saved CSV");
+
+      await act(async () => {
+        vi.advanceTimersByTime(2100);
+      });
+      expect(exportBtn).toHaveTextContent("Export CSV");
+      vi.useRealTimers();
+
+      // Open Import CSV modal -> verify solid opaque surface, isolation: isolate, role="dialog", zero al-glass
+      fireEvent.click(screen.getByTestId("portfolio-import-csv-btn"));
+      const modal = screen.getByTestId("portfolio-import-csv-modal");
+      expect(modal).toBeInTheDocument();
+      expect(modal).toHaveAttribute("role", "dialog");
+      expect(modal.className).toContain("bg-white");
+      expect(modal.className).toContain("dark:bg-[#161e2e]");
+      expect(modal.className).not.toContain("al-glass");
+      expect(modal.querySelector(".al-glass")).toBeNull();
+      expect(modal.style.isolation).toBe("isolate");
+
+      // Escape key closes modal cleanly
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(
+        screen.queryByTestId("portfolio-import-csv-modal"),
+      ).not.toBeInTheDocument();
+
+      // Re-open modal & test Merge mode paste
+      fireEvent.click(screen.getByTestId("portfolio-import-csv-btn"));
+      const textarea = screen.getByTestId("portfolio-import-textarea");
+      fireEvent.change(textarea, {
+        target: {
+          value: "9988, 300, 95, 86\nNASDAQ:AAPL, 20, 220, 205",
+        },
+      });
+
+      expect(
+        screen.getByTestId("portfolio-import-preview-count"),
+      ).toHaveTextContent("Ready to import 2 holdings");
+
+      // Merge mode is default -> keeps existing 4 sample holdings + adds 9988.HK & AAPL
+      fireEvent.click(screen.getByTestId("portfolio-import-submit-btn"));
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(
+        screen.queryByTestId("portfolio-import-csv-modal"),
+      ).not.toBeInTheDocument();
+
+      const mergedState = getPortfolioState();
+      expect(mergedState.holdings.map((h) => h.ticker)).toEqual(
+        expect.arrayContaining([
+          "0700.HK",
+          "NVDA",
+          "MSFT",
+          "1299.HK",
+          "9988.HK",
+          "AAPL",
+        ]),
+      );
+      expect(window.localStorage.getItem(PORTFOLIO_STORAGE_KEY)).toContain(
+        "9988.HK",
+      );
+
+      // CSV stops persisted into level-alerts-store
+      const storedAlerts = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) || "[]",
+      ) as LevelAlertRule[];
+      expect(
+        storedAlerts.some(
+          (rule) =>
+            rule.ticker === "9988.HK" &&
+            rule.kind === "stop" &&
+            rule.price === 86,
+        ),
+      ).toBe(true);
+
+      // Re-open modal & test Replace portfolio mode
+      fireEvent.click(screen.getByTestId("portfolio-import-csv-btn"));
+      fireEvent.change(screen.getByTestId("portfolio-import-textarea"), {
+        target: {
+          value: "0700.HK, 200, 340, 318\nNVDA, 15, 138, 126",
+        },
+      });
+      fireEvent.click(screen.getByTestId("portfolio-import-mode-replace"));
+      fireEvent.click(screen.getByTestId("portfolio-import-submit-btn"));
+
+      const replacedState = getPortfolioState();
+      expect(replacedState.holdings.map((h) => h.ticker)).toEqual([
+        "0700.HK",
+        "NVDA",
+      ]);
+      expect(window.localStorage.getItem(PORTFOLIO_STORAGE_KEY)).not.toContain(
+        "MSFT",
+      );
+      expect(screen.queryByTestId("portfolio-row-MSFT")).not.toBeInTheDocument();
+      expect(screen.getByTestId("portfolio-row-0700.HK")).toBeInTheDocument();
+      expect(screen.getByTestId("portfolio-row-NVDA")).toBeInTheDocument();
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+      clickSpy.mockRestore();
+    }
+  });
+
+  it("hides stress simulator when portfolio is empty and imports via file upload", async () => {
+    render(<PortfolioCopilotPanel />);
+    expect(
+      screen.queryByTestId("portfolio-stress-simulator"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-export-csv-btn")).toBeDisabled();
+
+    // Open Import CSV even from empty state and upload a .csv file
+    fireEvent.click(screen.getByTestId("portfolio-import-csv-btn"));
+    const fileInput = screen.getByTestId(
+      "portfolio-import-file-input",
+    ) as HTMLInputElement;
+    const csvFile = new File(
+      ["Stock Code,Qty,Avg Cost\nHK.00700,400,HK$350.00"],
+      "futu-holdings.csv",
+      { type: "text/csv" },
+    );
+    fireEvent.change(fileInput, { target: { files: [csvFile] } });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("portfolio-import-preview-count"),
+      ).toHaveTextContent("Ready to import 1 holding");
+    });
+
+    fireEvent.click(screen.getByTestId("portfolio-import-submit-btn"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("portfolio-stress-simulator"),
+      ).toBeInTheDocument();
+    });
+    expect(getPortfolioState().holdings).toHaveLength(1);
+    expect(getPortfolioState().holdings[0]).toMatchObject({
+      ticker: "0700.HK",
+      shares: 400,
+      avgCost: 350,
+      currency: "HKD",
+    });
+  });
+});

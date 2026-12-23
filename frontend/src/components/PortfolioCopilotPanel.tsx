@@ -10,26 +10,35 @@ import {
   BellRing,
   Briefcase,
   Copy,
+  Download,
+  FileSpreadsheet,
   Plus,
   Printer,
   ShieldAlert,
   Sparkles,
   Trash2,
+  Upload,
   Wallet,
   X,
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { PortfolioStressSimulator } from "@/components/PortfolioStressSimulator";
 import { Pill, type PillVariant } from "@/components/primitives";
 import * as api from "@/lib/api";
 import type { MarketCatalystItem } from "@/lib/api";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   armTickerPlanAlerts,
+  upsertSingleLevelAlert,
   useLevelAlerts,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import {
+  downloadPortfolioHoldingsCsv,
+  parsePortfolioHoldingsCsv,
+} from "@/lib/portfolio-csv";
 import {
   buildPortfolioCopilotMarkdown,
   clearPortfolioState,
@@ -182,10 +191,19 @@ export function PortfolioCopilotPanel() {
   const [avgCostInput, setAvgCostInput] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Copy Plan feedback state
+  // Copy Plan & Export CSV feedback state
   const [copiedPlan, setCopiedPlan] = useState(false);
+  const [savedCsv, setSavedCsv] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const csvTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
+
+  // Import CSV modal state
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importFileName, setImportFileName] = useState<string | null>(null);
+  const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -195,8 +213,25 @@ export function PortfolioCopilotPanel() {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
       }
+      if (csvTimerRef.current !== null) {
+        window.clearTimeout(csvTimerRef.current);
+        csvTimerRef.current = null;
+      }
     };
   }, []);
+
+  // Close Import CSV modal cleanly on Escape
+  useEffect(() => {
+    if (!importModalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setImportModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [importModalOpen]);
 
   // Hydrate live signals, US & HK quotes, and FX rate safely on mount.
   useEffect(() => {
@@ -364,6 +399,40 @@ export function PortfolioCopilotPanel() {
     ],
   );
 
+  const armedStopByTicker = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const rule of levelAlerts) {
+      if (
+        rule.kind === "stop" &&
+        typeof rule.price === "number" &&
+        Number.isFinite(rule.price) &&
+        rule.price > 0
+      ) {
+        map.set(normalizePortfolioTicker(rule.ticker), rule.price);
+      }
+    }
+    return map;
+  }, [levelAlerts]);
+
+  const stressRows = useMemo(
+    () =>
+      evaluation.rows.map((row) => ({
+        ticker: row.ticker,
+        currency: row.currency,
+        currencyPrefix: row.currencyPrefix,
+        shares: row.shares,
+        avgCost: row.avgCost,
+        spotPrice: row.spotPrice,
+        stopPrice: armedStopByTicker.get(row.ticker) ?? row.stopPrice,
+      })),
+    [evaluation.rows, armedStopByTicker],
+  );
+
+  const parsedCsv = useMemo(
+    () => parsePortfolioHoldingsCsv(importText),
+    [importText],
+  );
+
   const isEmpty = portfolio.holdings.length === 0;
   const isHkd = displayCurrency === "HKD";
   const displayPrefix: "$" | "HK$" = isHkd ? "HK$" : "$";
@@ -528,6 +597,121 @@ export function PortfolioCopilotPanel() {
     if (typeof window !== "undefined" && typeof window.print === "function") {
       window.print();
     }
+  }
+
+  function handleExportCsv() {
+    if (portfolio.holdings.length === 0) return;
+    const rowsForExport = evaluation.rows.map((row) => ({
+      ticker: row.ticker,
+      shares: row.shares,
+      avgCost: row.avgCost,
+      currency: row.currency,
+      stopPrice: armedStopByTicker.get(row.ticker) ?? row.stopPrice,
+      notes: row.holding.note,
+    }));
+    downloadPortfolioHoldingsCsv(
+      rowsForExport,
+      portfolio.idleCashHkd,
+      portfolio.idleCashUsd,
+    );
+    playDeskSound("tick");
+
+    if (!mountedRef.current) return;
+    setSavedCsv(true);
+    if (csvTimerRef.current !== null) {
+      window.clearTimeout(csvTimerRef.current);
+    }
+    csvTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedCsv(false);
+      }
+      csvTimerRef.current = null;
+    }, 2000);
+  }
+
+  function handleOpenImportModal() {
+    setImportModalOpen(true);
+    playDeskSound("tick");
+  }
+
+  function handleImportFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportFileName(file.name);
+
+    const readText = (): Promise<string> => {
+      if (typeof file.text === "function") {
+        return file.text();
+      }
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () =>
+          resolve(typeof reader.result === "string" ? reader.result : "");
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(file);
+      });
+    };
+
+    void readText()
+      .then((content) => {
+        if (mountedRef.current) {
+          setImportText(content);
+        }
+      })
+      .catch(() => {
+        /* ignore unreadable file errors gracefully */
+      });
+
+    e.target.value = "";
+  }
+
+  function handleConfirmCsvImport() {
+    if (parsedCsv.holdings.length === 0) return;
+
+    if (importMode === "replace") {
+      clearPortfolioState();
+    }
+
+    for (const holding of parsedCsv.holdings) {
+      upsertPortfolioHolding({
+        ticker: holding.ticker,
+        shares: holding.shares,
+        avgCost: holding.avgCost,
+        currency: holding.currency,
+        note: holding.notes,
+      });
+
+      if (holding.stopPrice != null && holding.stopPrice > 0) {
+        upsertSingleLevelAlert({
+          id: `${holding.ticker}:stop`,
+          ticker: holding.ticker,
+          kind: "stop",
+          label: "CSV Hard Stop",
+          price: holding.stopPrice,
+          direction: "below",
+          currencyPrefix: holding.currency === "HKD" ? "HK$" : "$",
+        });
+      }
+    }
+
+    if (
+      parsedCsv.idleCashHkd !== undefined ||
+      parsedCsv.idleCashUsd !== undefined
+    ) {
+      setPortfolioIdleCash({
+        ...(parsedCsv.idleCashHkd !== undefined
+          ? { idleCashHkd: parsedCsv.idleCashHkd }
+          : {}),
+        ...(parsedCsv.idleCashUsd !== undefined
+          ? { idleCashUsd: parsedCsv.idleCashUsd }
+          : {}),
+      });
+    }
+
+    playDeskSound("complete");
+    setImportModalOpen(false);
+    setImportText("");
+    setImportFileName(null);
   }
 
   const addHoldingForm = (
@@ -738,6 +922,46 @@ export function PortfolioCopilotPanel() {
                 @ {fxRate.toFixed(2)}
                 {fxSourceLive ? "" : " est"}
               </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="portfolio-import-csv-btn"
+              onClick={handleOpenImportModal}
+              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              <Upload className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Import CSV</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="portfolio-export-csv-btn"
+              onClick={handleExportCsv}
+              disabled={isEmpty}
+              className={cn(
+                "al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                isEmpty && "cursor-not-allowed opacity-45",
+              )}
+              style={
+                savedCsv
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {savedCsv ? (
+                <span>✓ Saved CSV</span>
+              ) : (
+                <>
+                  <Download className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Export CSV</span>
+                </>
+              )}
             </button>
 
             <button
@@ -1360,6 +1584,17 @@ export function PortfolioCopilotPanel() {
         )}
       </section>
 
+      {/* Interactive 60fps Portfolio Stress-Test & FX Shock Simulator */}
+      {!isEmpty && (
+        <PortfolioStressSimulator
+          rows={stressRows}
+          idleCashUsd={portfolio.idleCashUsd}
+          idleCashHkd={portfolio.idleCashHkd}
+          displayCurrency={displayCurrency}
+          liveFxRate={fxRate}
+        />
+      )}
+
       {/* Best Use of Idle Cash Module */}
       <section
         data-testid="portfolio-cash-recommendations"
@@ -1536,6 +1771,242 @@ export function PortfolioCopilotPanel() {
           </div>
         )}
       </section>
+
+      {/* 1-Click Futu / IBKR / Excel CSV Import Modal (100% solid opaque Light/Dark surface) */}
+      {importModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 print:hidden"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setImportModalOpen(false);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="portfolio-import-csv-title"
+            data-testid="portfolio-import-csv-modal"
+            style={{ isolation: "isolate" }}
+            className="w-full max-w-xl rounded-2xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 sm:p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <div
+                  className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border"
+                  style={{
+                    borderColor:
+                      "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
+                    backgroundColor: "var(--al-gold-container)",
+                    color: "var(--al-gold)",
+                  }}
+                >
+                  <FileSpreadsheet className="size-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <div className="al-eyebrow">Futu / Moomoo · IBKR · Excel</div>
+                  <h2
+                    id="portfolio-import-csv-title"
+                    className="mt-0.5 text-base font-bold text-[var(--al-on-surface)]"
+                  >
+                    Import Portfolio CSV
+                  </h2>
+                  <p
+                    className="mt-0.5 text-xs"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Upload a CSV/TSV file or paste rows directly. HK numeric codes auto-normalize to <code className="font-mono">0700.HK</code>.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                aria-label="Close CSV import modal"
+                data-testid="portfolio-import-close-btn"
+                onClick={() => setImportModalOpen(false)}
+                className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {/* File Upload Zone */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] px-3.5 py-2.5">
+              <div className="min-w-0 text-xs">
+                <span className="font-semibold text-[var(--al-on-surface)]">
+                  {importFileName ? importFileName : "Upload .csv, .tsv, or .txt"}
+                </span>
+                <span
+                  className="ml-2 text-[11px]"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Comma or tab separated
+                </span>
+              </div>
+              <input
+                ref={importFileInputRef}
+                type="file"
+                accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain"
+                data-testid="portfolio-import-file-input"
+                onChange={handleImportFileChange}
+                className="sr-only"
+              />
+              <button
+                type="button"
+                onClick={() => importFileInputRef.current?.click()}
+                className="al-chip-btn whitespace-nowrap px-3 py-1 text-xs font-semibold"
+              >
+                <Upload className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Choose File</span>
+              </button>
+            </div>
+
+            {/* Direct Paste Textarea */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="portfolio-import-csv-textarea"
+                className="text-xs font-semibold text-[var(--al-on-surface)]"
+              >
+                Or paste holdings directly
+              </label>
+              <textarea
+                id="portfolio-import-csv-textarea"
+                data-testid="portfolio-import-textarea"
+                rows={5}
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                placeholder={"0700.HK, 200, 340, 318\nNVDA, 15, 138, 126"}
+                className="w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3 font-mono text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25"
+              />
+            </div>
+
+            {/* Live Preview Strip */}
+            <div className="rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span
+                  data-testid="portfolio-import-preview-count"
+                  className="font-mono text-xs font-bold tabular-nums"
+                  style={{
+                    color:
+                      parsedCsv.holdings.length > 0
+                        ? "var(--al-green-fg)"
+                        : "var(--al-on-surface-muted)",
+                  }}
+                >
+                  {parsedCsv.holdings.length > 0
+                    ? `Ready to import ${parsedCsv.holdings.length} ${parsedCsv.holdings.length === 1 ? "holding" : "holdings"}`
+                    : "Ready to import 0 holdings"}
+                </span>
+
+                {parsedCsv.skippedCount > 0 && (
+                  <span
+                    className="font-mono text-[11px] font-semibold"
+                    style={{ color: "var(--al-amber-fg)" }}
+                  >
+                    {parsedCsv.skippedCount} skipped
+                  </span>
+                )}
+              </div>
+
+              {parsedCsv.holdings.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {parsedCsv.holdings.slice(0, 6).map((h) => {
+                    const prefix = h.currency === "HKD" ? "HK$" : "$";
+                    return (
+                      <span
+                        key={h.ticker}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--al-on-surface)]"
+                      >
+                        <strong>{h.ticker}</strong>
+                        <span style={{ color: "var(--al-on-surface-muted)" }}>
+                          {h.shares} @ {prefix}
+                          {h.avgCost.toFixed(2)}
+                        </span>
+                        {h.stopPrice != null && (
+                          <span style={{ color: "var(--al-amber-fg)" }}>
+                            · stop {prefix}
+                            {h.stopPrice.toFixed(2)}
+                          </span>
+                        )}
+                      </span>
+                    );
+                  })}
+                  {parsedCsv.holdings.length > 6 && (
+                    <span
+                      className="font-mono text-[11px]"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      +{parsedCsv.holdings.length - 6} more
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {parsedCsv.errors.length > 0 && (
+                <p
+                  className="text-[11px]"
+                  style={{ color: "var(--al-amber-fg)" }}
+                >
+                  {parsedCsv.errors.slice(0, 2).join(" · ")}
+                </p>
+              )}
+            </div>
+
+            {/* Import Mode Toggle */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--al-on-surface)]">
+                Import Mode
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="portfolio-import-mode-merge"
+                  data-active={importMode === "merge" ? "true" : "false"}
+                  onClick={() => setImportMode("merge")}
+                  className="al-chip-btn whitespace-nowrap px-3 py-1.5 text-xs font-semibold"
+                >
+                  Merge / Update existing
+                </button>
+                <button
+                  type="button"
+                  data-testid="portfolio-import-mode-replace"
+                  data-active={importMode === "replace" ? "true" : "false"}
+                  onClick={() => setImportMode("replace")}
+                  className="al-chip-btn whitespace-nowrap px-3 py-1.5 text-xs font-semibold"
+                >
+                  Replace portfolio
+                </button>
+              </div>
+            </div>
+
+            {/* Footer Actions */}
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                className="al-chip-btn whitespace-nowrap px-3.5 py-2 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="portfolio-import-submit-btn"
+                disabled={parsedCsv.holdings.length === 0}
+                onClick={handleConfirmCsvImport}
+                className={cn(
+                  "al-gold-gradient inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  parsedCsv.holdings.length === 0 &&
+                    "cursor-not-allowed opacity-45",
+                )}
+              >
+                <Upload className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Import Holdings</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

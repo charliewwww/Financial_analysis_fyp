@@ -41,11 +41,16 @@ import * as api from "@/lib/api";
 import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
 import {
   buildBuyCheckShareCardSvg,
+  buildDisciplineStreakShareCardSvg,
   buildJournalScorecardShareCardSvg,
   buildTradePlanShareCardSvg,
+  DISCIPLINE_STREAK_WATERMARK,
+  disciplineStreakShareCardFilename,
+  downloadDisciplineStreakShareCardPng,
   downloadShareCardPng,
   SHARE_CARD_WATERMARK,
   shareCardFilename,
+  type DisciplineStreakShareCardCell,
 } from "@/lib/share-card-export";
 import {
   addTradeJournalEntry,
@@ -422,6 +427,126 @@ describe("share-card-export SVG builders & filename helpers", () => {
     expect(svg).not.toContain("Third Insight Should Be Capped");
     expect(svg).toContain("2026-12-23 · 22:47 HKT");
   });
+
+  it("builds a well-formed 1200×630 Discipline Streak Certificate SVG with 30 heatmap rect tiles, gold completed tiles, today ring, XML escaping, and zero <script>", () => {
+    const completedOffsets = new Set([0, 1, 2, 10, 11, 12, 13, 14, 24, 25, 26, 27, 28, 29]);
+    const cells: DisciplineStreakShareCardCell[] = Array.from(
+      { length: 30 },
+      (_, idx) => {
+        const dayNum = idx + 1;
+        const completed = completedOffsets.has(idx);
+        const partial = !completed && (idx === 5 || idx === 19);
+        const level = (completed ? 3 : partial ? 2 : 0) as 0 | 1 | 2 | 3;
+        return {
+          dateKey: `2026-12-${String(dayNum).padStart(2, "0")}`,
+          shortLabel: `Dec ${dayNum}`,
+          stepsDone: level,
+          completed,
+          level,
+          isToday: idx === 29,
+        };
+      },
+    );
+
+    expect(disciplineStreakShareCardFilename("2026-12-23", FIXED_NOW)).toBe(
+      "marketpulse-discipline-streak-2026-12-23.png",
+    );
+    expect(disciplineStreakShareCardFilename(undefined, FIXED_NOW)).toBe(
+      "marketpulse-discipline-streak-2026-12-23.png",
+    );
+
+    const svg = buildDisciplineStreakShareCardSvg({
+      currentStreakDays: 6,
+      bestStreakDays: 11,
+      completedLast30Days: 14,
+      consistencyPct: 47,
+      completedLast7Days: 6,
+      totalCompletedDays: 29,
+      todayCompleted: true,
+      todayHktKey: "2026-12-23",
+      traderLabel: 'HK Desk <script>alert("xss")</script> & "Alpha"',
+      cells,
+      now: FIXED_NOW,
+    });
+
+    expect(svg).toContain('width="1200"');
+    expect(svg).toContain('height="630"');
+    expect(svg).toContain('viewBox="0 0 1200 630"');
+    expect(svg).toContain("#0c1322");
+    expect(svg).toContain("#d4af37");
+    expect(svg).toContain("#1e293b");
+    expect(svg).toContain("MARKETPULSE");
+    expect(svg).toContain("SLEEP-WELL DISCIPLINE RECORD");
+    expect(svg).toContain("2026-12-23 · 22:47 HKT");
+    expect(svg).toContain("CURRENT STREAK");
+    expect(svg).toContain("6d");
+    expect(svg).toContain("BEST STREAK");
+    expect(svg).toContain("11d");
+    expect(svg).toContain("30-DAY CONSISTENCY");
+    expect(svg).toContain("47%");
+    expect(svg).toContain("14/30 days · Last 7d: 6/7");
+    expect(svg).toContain("29 total Sleep-Well days");
+    expect(svg).toContain(DISCIPLINE_STREAK_WATERMARK);
+
+    // Strict XML well-formedness & zero executable <script> tags
+    const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
+    expect(parsed.querySelector("parsererror")).toBeNull();
+    expect(parsed.querySelectorAll("script")).toHaveLength(0);
+    expect(svg).not.toContain("<script>");
+    expect(svg).toContain("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;");
+    expect(svg).toContain("&amp;");
+
+    // Exactly 30 inline SVG <rect> heatmap tiles with brushed-gold completed & slate missed fills + today ring
+    const tiles = Array.from(
+      parsed.querySelectorAll('#discipline-heatmap-tiles rect[data-heatmap-tile="true"]'),
+    );
+    expect(tiles).toHaveLength(30);
+
+    const goldTiles = tiles.filter((el) => el.getAttribute("fill") === "#d4af37");
+    expect(goldTiles).toHaveLength(14);
+    expect(
+      goldTiles.every((el) => el.getAttribute("data-completed") === "true"),
+    ).toBe(true);
+
+    const missedSlateTiles = tiles.filter(
+      (el) => el.getAttribute("fill") === "#1e293b",
+    );
+    expect(missedSlateTiles).toHaveLength(14);
+
+    const todayRing = parsed.querySelector(
+      '#discipline-today-ring rect[data-today-ring="true"]',
+    );
+    expect(todayRing).not.toBeNull();
+    expect(tiles[29]?.getAttribute("data-today")).toBe("true");
+
+    // Partial cells input still pads cleanly to 30 <rect> tiles
+    const paddedSvg = buildDisciplineStreakShareCardSvg({
+      currentStreakDays: 1,
+      bestStreakDays: 1,
+      completedLast30Days: 1,
+      cells: [
+        {
+          dateKey: "2026-12-23",
+          shortLabel: "Dec 23",
+          stepsDone: 3,
+          completed: true,
+          level: 3,
+          isToday: true,
+        },
+      ],
+      now: FIXED_NOW,
+    });
+    const paddedParsed = new DOMParser().parseFromString(
+      paddedSvg,
+      "image/svg+xml",
+    );
+    expect(paddedParsed.querySelector("parsererror")).toBeNull();
+    expect(
+      paddedParsed.querySelectorAll('#discipline-heatmap-tiles rect'),
+    ).toHaveLength(30);
+    expect(paddedSvg).toContain("3%");
+    expect(paddedSvg).toContain("1/30 days · Last 7d: 1/7");
+  });
 });
 
 // ── 2. downloadShareCardPng (Canvas PNG + jsdom SVG Fallback) ─────────────────
@@ -656,6 +781,126 @@ describe("downloadShareCardPng", () => {
       anchorClickSpy.mockRestore();
       revokeObjectUrlSpy.mockRestore();
       createObjectUrlSpy.mockRestore();
+    }
+  });
+
+  it("downloadDisciplineStreakShareCardPng downloads marketpulse-discipline-streak-YYYY-MM-DD.png in Canvas mode and .svg in jsdom fallback", async () => {
+    vi.useFakeTimers();
+
+    const sampleInput = {
+      currentStreakDays: 4,
+      bestStreakDays: 7,
+      completedLast30Days: 12,
+      consistencyPct: 40,
+      completedLast7Days: 5,
+      todayCompleted: true,
+      todayHktKey: "2026-12-23",
+      cells: [
+        {
+          dateKey: "2026-12-23",
+          shortLabel: "Dec 23",
+          stepsDone: 3,
+          completed: true,
+          level: 3 as const,
+          isToday: true,
+        },
+      ],
+      now: FIXED_NOW,
+    };
+
+    // 1. jsdom fallback (.svg)
+    const createUrlFallback = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-discipline-svg");
+    const revokeUrlFallback = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const downloads: string[] = [];
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+    const ctxFallbackSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+
+    try {
+      const okFallback = await downloadDisciplineStreakShareCardPng(sampleInput);
+      expect(okFallback).toBe(true);
+      expect(downloads).toEqual([
+        "marketpulse-discipline-streak-2026-12-23.svg",
+      ]);
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlFallback).toHaveBeenCalledWith("blob:mock-discipline-svg");
+    } finally {
+      ctxFallbackSpy.mockRestore();
+      clickSpy.mockRestore();
+      revokeUrlFallback.mockRestore();
+      createUrlFallback.mockRestore();
+    }
+
+    // 2. 2× Retina Canvas -> PNG mode
+    let counter = 0;
+    const createUrlPng = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation(() => {
+        counter += 1;
+        return `blob:mock-discipline-png-${counter}`;
+      });
+    const revokeUrlPng = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const pngDownloads: string[] = [];
+    const clickPngSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        pngDownloads.push(this.download);
+      });
+    const ctxPngSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({
+        fillStyle: "",
+        scale: vi.fn(),
+        fillRect: vi.fn(),
+        drawImage: vi.fn(),
+      } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((cb) => {
+        cb(new Blob(["png-bytes"], { type: "image/png" }));
+      });
+    const OriginalImage = globalThis.Image;
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      decoding = "";
+      set src(_value: string) {
+        queueMicrotask(() => {
+          this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+
+    try {
+      const okPng = await downloadDisciplineStreakShareCardPng(sampleInput);
+      expect(okPng).toBe(true);
+      expect(pngDownloads).toEqual([
+        "marketpulse-discipline-streak-2026-12-23.png",
+      ]);
+      expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-discipline-png-1");
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-discipline-png-2");
+    } finally {
+      vi.stubGlobal("Image", OriginalImage);
+      toBlobSpy.mockRestore();
+      ctxPngSpy.mockRestore();
+      clickPngSpy.mockRestore();
+      revokeUrlPng.mockRestore();
+      createUrlPng.mockRestore();
     }
   });
 });

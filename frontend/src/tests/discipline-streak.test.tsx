@@ -1,8 +1,9 @@
 import React from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DisciplineHeatmapCard } from "@/components/DisciplineHeatmapCard";
+import * as deskAudio from "@/lib/desk-audio";
 import {
   DISCIPLINE_STREAK_EVENT,
   DISCIPLINE_STREAK_STORAGE_KEY,
@@ -42,6 +43,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   clearDisciplineHistory();
   vi.restoreAllMocks();
 });
@@ -263,5 +265,162 @@ describe("DisciplineHeatmapCard UI", () => {
       "2d",
     );
     expect(screen.getByTestId("heatmap-best-streak")).toHaveTextContent("9d");
+  });
+
+  it("renders magnetic KPI tiles with AnimatedNumber totals, weekly/monthly consistency pill, and zero al-glass or backdrop-blur", () => {
+    // 1 historical day outside 30d window + 2 days in last 7d -> 3 total Sleep-Well days, 2/7 weekly, 2/30 = 7% 30d
+    recordDailyDisciplineProgress("2026-04-01", 3);
+    recordDailyDisciplineProgress("2026-06-14", 3);
+    recordDailyDisciplineProgress("2026-06-15", 3);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-06-15" />);
+
+    const card = screen.getByTestId("discipline-heatmap-card");
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    // Weekly & Monthly Consistency Momentum Pill
+    const consistencyPill = screen.getByTestId("discipline-consistency-pill");
+    expect(consistencyPill).toHaveTextContent("Last 7d: 2/7 · 30d: 7%");
+
+    // All 4 KPI stat tiles use .al-magnetic-card + AnimatedNumber tabular values
+    const kpiIds = [
+      "discipline-kpi-current-streak",
+      "discipline-kpi-best-streak",
+      "discipline-kpi-total-days",
+      "discipline-kpi-consistency",
+    ] as const;
+    for (const id of kpiIds) {
+      const tile = screen.getByTestId(id);
+      expect(tile.className).toContain("al-magnetic-card");
+      expect(tile.className).toContain("min-w-0");
+    }
+
+    expect(screen.getByTestId("heatmap-current-streak")).toHaveTextContent("2d");
+    expect(screen.getByTestId("heatmap-best-streak")).toHaveTextContent("2d");
+    expect(screen.getByTestId("heatmap-total-days")).toHaveTextContent("3 days");
+    expect(screen.getByTestId("heatmap-consistency-pct")).toHaveTextContent("7%");
+  });
+
+  it("updates discipline-selected-day-pill cleanly on hover, focus, and click across completed, partial, and missed tiles", () => {
+    recordDailyDisciplineProgress("2026-06-10", 2);
+    recordDailyDisciplineProgress("2026-06-14", 3);
+    recordDailyDisciplineProgress("2026-06-15", 3);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-06-15" />);
+
+    const selectedPill = screen.getByTestId("discipline-selected-day-pill");
+    // Defaults to today HKT (zero layout shift on initial render)
+    expect(selectedPill).toHaveTextContent(
+      "2026-06-15 · ✓ Sleep-Well Routine Completed",
+    );
+
+    const missedCell = screen.getByTestId("heatmap-cell-2026-06-01");
+    const partialCell = screen.getByTestId("heatmap-cell-2026-06-10");
+    const completedCell = screen.getByTestId("heatmap-cell-2026-06-14");
+
+    // Keyboard accessible button tiles with role="gridcell"
+    expect(missedCell.tagName).toBe("BUTTON");
+    expect(missedCell).toHaveAttribute("aria-label", "2026-06-01 · 0/3 steps");
+
+    // Hover updates pill immediately, mouseLeave restores pinned/today date
+    fireEvent.mouseEnter(missedCell);
+    expect(selectedPill).toHaveTextContent("2026-06-01 · No check-in logged");
+
+    const grid = screen.getByRole("grid", {
+      name: /30-day sleep-well discipline heatmap/i,
+    });
+    fireEvent.mouseLeave(grid);
+    expect(selectedPill).toHaveTextContent(
+      "2026-06-15 · ✓ Sleep-Well Routine Completed",
+    );
+
+    // Focus updates pill for keyboard users
+    fireEvent.focus(partialCell);
+    expect(selectedPill).toHaveTextContent("2026-06-10 · 2/3 steps logged");
+
+    // Click pins the selected historical day and plays subtle tick cue
+    fireEvent.click(completedCell);
+    expect(selectedPill).toHaveTextContent(
+      "2026-06-14 · ✓ Sleep-Well Routine Completed",
+    );
+    expect(completedCell).toHaveAttribute("aria-selected", "true");
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+  });
+
+  it("renders Share Streak button (print:hidden), downloads PNG card, plays desk tick sound, and flips to emerald ✓ Saved PNG for 2s", async () => {
+    vi.useFakeTimers();
+
+    recordDailyDisciplineProgress("2026-06-14", 3);
+    recordDailyDisciplineProgress("2026-06-15", 3);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-streak-card");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const downloads: string[] = [];
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+
+    try {
+      const { unmount } = render(
+        <DisciplineHeatmapCard todayHktKey="2026-06-15" />,
+      );
+
+      const shareBtn = screen.getByTestId("discipline-share-streak-btn");
+      expect(shareBtn).toHaveTextContent("Share Streak");
+      expect(shareBtn.className).toContain("print:hidden");
+
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(downloads).toEqual([
+        "marketpulse-discipline-streak-2026-06-15.svg",
+      ]);
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+      expect(shareBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+
+      // Holds emerald confirmation for 2s, then reverts cleanly
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(shareBtn).toHaveTextContent("Share Streak");
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-streak-card");
+
+      // Unmount mid-timer leaves zero errors
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+      expect(shareBtn).toHaveTextContent("✓ Saved PNG");
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+    } finally {
+      getContextSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+    }
   });
 });
