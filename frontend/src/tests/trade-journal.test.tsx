@@ -37,12 +37,14 @@ import {
 } from "@/components/TradeDisciplinePlanner";
 import {
   buildJournalCumulativeRSeries,
+  buildJournalEdgeAutopsyMarkdown,
   buildTradeJournalBriefMarkdown,
   clearTradeJournalFxCache,
   computeJournalEdgeAutopsy,
   computeJournalStreakStats,
   normalizeManualTradeInput,
   TradeJournalPanel,
+  type JournalEdgeAutopsySummary,
 } from "@/components/TradeJournalPanel";
 import * as api from "@/lib/api";
 import type { MarketCatalystItem } from "@/lib/api";
@@ -53,6 +55,11 @@ import {
   clearAllLevelAlerts,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import {
+  readPersonalRiskProfile,
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import {
   addTradeJournalEntry,
   buildTradeJournalCsv,
@@ -128,6 +135,7 @@ beforeEach(() => {
   window.localStorage.clear();
   clearTradeJournal();
   clearAllLevelAlerts();
+  resetPersonalRiskProfile();
   clearPlannerCatalystCache();
   clearTradeJournalFxCache();
   vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
@@ -148,6 +156,7 @@ afterEach(() => {
   window.localStorage.clear();
   clearTradeJournal();
   clearAllLevelAlerts();
+  resetPersonalRiskProfile();
   clearPlannerCatalystCache();
   clearTradeJournalFxCache();
   vi.clearAllMocks();
@@ -6074,5 +6083,414 @@ describe("Cycle 99A: TradeJournalPanel Quick Manual Trade Entry modal", () => {
     } finally {
       soundSpy.mockRestore();
     }
+  });
+});
+
+// ── Cycle 116B: Edge Autopsy 1-Click Copy (.md) & 0.5% Defensive Risk Cap ───
+
+describe("Cycle 116B: Edge Autopsy 1-Click Copy (.md) & 0.5% Defensive Risk Cap", () => {
+  function seedLeakJournalEntries() {
+    addTradeJournalEntry({
+      id: "c116b-hk-win",
+      createdAt: "2026-12-18T08:00:00Z",
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 500,
+      stopPrice: 490,
+      targetPrice: 525,
+      plannedRr: 2.5,
+      shares: 100,
+      lots: 1,
+      lotSize: 100,
+      notional: 50_000,
+      riskAmount: 1_000,
+      riskPct: 1.0,
+      note: "Disciplined HKEX winner",
+      status: "hit_target",
+    });
+
+    addTradeJournalEntry({
+      id: "c116b-us-leak",
+      createdAt: "2026-12-19T08:00:00Z",
+      ticker: "TSLA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "NEUTRAL",
+      entryPrice: 250,
+      stopPrice: 240,
+      targetPrice: 275,
+      plannedRr: 2.5,
+      shares: 50,
+      lots: null,
+      lotSize: null,
+      notional: 12_500,
+      riskAmount: 500,
+      riskPct: 2.0, // >1.5% oversized risk leak + US market leak
+      note: "Oversized US stop",
+      status: "stopped",
+    });
+  }
+
+  function seedCleanGradeAEntries() {
+    addTradeJournalEntry({
+      id: "c116b-clean-1",
+      createdAt: "2026-12-18T08:00:00Z",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 200,
+      stopPrice: 190,
+      targetPrice: 225,
+      plannedRr: 2.5,
+      shares: 25,
+      lots: null,
+      lotSize: null,
+      notional: 5_000,
+      riskAmount: 250,
+      riskPct: 1.0,
+      note: "Clean support breakout",
+      status: "hit_target",
+    });
+
+    addTradeJournalEntry({
+      id: "c116b-clean-2",
+      createdAt: "2026-12-19T08:00:00Z",
+      ticker: "AAPL",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 220,
+      stopPrice: 210,
+      targetPrice: 245,
+      plannedRr: 2.5,
+      shares: 20,
+      lots: null,
+      lotSize: null,
+      notional: 4_400,
+      riskAmount: 200,
+      riskPct: 0.8,
+      note: "Disciplined pullback win",
+      status: "hit_target",
+    });
+  }
+
+  it("buildJournalEdgeAutopsyMarkdown formats heading (with & without scopeLabel), closed count, and EDGE/LEAK/RULE prescription bullets", () => {
+    const sampleSummary: JournalEdgeAutopsySummary = {
+      closedCount: 5,
+      edgeGrade: "B",
+      insights: [
+        {
+          id: "risk-sizing",
+          kind: "leak",
+          title: "Oversized Risk Leak",
+          metric: ">1.5% risk -1.0R vs ≤1.0% +2.5R",
+          prescription:
+            "Trades risking >1.5% avg -1.0R — cap per-trade risk at 1.0%.",
+        },
+        {
+          id: "market-edge",
+          kind: "strength",
+          title: "HKEX Edge",
+          metric: "HKEX +2.5R (100%) vs US +0.5R (50%)",
+          prescription:
+            "Press HKEX setups as primary edge while refining US entries.",
+        },
+        {
+          id: "asymmetry-discipline",
+          kind: "rule",
+          title: "Raise Minimum R:R Floor",
+          metric: "Avg planned R:R 1.6:1 · Exp +0.4R",
+          prescription:
+            "Avg planned R:R 1.6:1 — require ≥2.0:1 setups before entry.",
+        },
+      ],
+    };
+
+    const baseMd = buildJournalEdgeAutopsyMarkdown(sampleSummary);
+    expect(baseMd).toBe(
+      [
+        "# Personal Edge & Mistake Autopsy Coach — Grade B",
+        "",
+        "Based on 5 closed trades",
+        "",
+        "- **[LEAK] Oversized Risk Leak** (>1.5% risk -1.0R vs ≤1.0% +2.5R) — Prescription: Trades risking >1.5% avg -1.0R — cap per-trade risk at 1.0%.",
+        "- **[EDGE] HKEX Edge** (HKEX +2.5R (100%) vs US +0.5R (50%)) — Prescription: Press HKEX setups as primary edge while refining US entries.",
+        "- **[RULE] Raise Minimum R:R Floor** (Avg planned R:R 1.6:1 · Exp +0.4R) — Prescription: Avg planned R:R 1.6:1 — require ≥2.0:1 setups before entry.",
+      ].join("\n"),
+    );
+
+    const scopedMd = buildJournalEdgeAutopsyMarkdown(sampleSummary, "HKEX");
+    expect(scopedMd.split("\n")[0]).toBe(
+      "# Personal Edge & Mistake Autopsy Coach — Grade B (HKEX)",
+    );
+    expect(scopedMd).toContain("Based on 5 closed trades");
+
+    // Whitespace-only scopeLabel is ignored cleanly
+    const blankScopeMd = buildJournalEdgeAutopsyMarkdown(sampleSummary, "   ");
+    expect(blankScopeMd.split("\n")[0]).toBe(
+      "# Personal Edge & Mistake Autopsy Coach — Grade B",
+    );
+  });
+
+  it("journal-copy-autopsy-btn copies coaching Markdown, plays tick, shows Check + Copied with zero duplicate checkmark, and resets after 1800ms", async () => {
+    const originalClipboard = navigator.clipboard;
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      vi.useFakeTimers();
+      seedLeakJournalEntries();
+
+      render(<TradeJournalPanel />);
+      const copyBtn = screen.getByTestId("journal-copy-autopsy-btn");
+      expect(copyBtn).toHaveTextContent("Copy Autopsy");
+      expect(copyBtn.className).toContain("print:hidden");
+
+      const expectedSummary = computeJournalEdgeAutopsy(readTradeJournal());
+      expect(expectedSummary).not.toBeNull();
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      expect(writeTextMock.mock.calls[0]?.[0]).toBe(
+        buildJournalEdgeAutopsyMarkdown(expectedSummary!),
+      );
+
+      // Flips to <Check /> icon + "Copied" with ZERO duplicate "✓ " text prefix
+      expect(copyBtn).toHaveTextContent("Copied");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelector("svg")).not.toBeNull();
+      expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(copyBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Still "Copied" just before 1800ms
+      act(() => {
+        vi.advanceTimersByTime(1750);
+      });
+      expect(copyBtn).toHaveTextContent("Copied");
+
+      // Resets cleanly after 1800ms
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Autopsy");
+    } finally {
+      vi.useRealTimers();
+      soundSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("journal-copy-autopsy-btn clears pending 1800ms timeout cleanly on unmount", async () => {
+    const originalClipboard = navigator.clipboard;
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      vi.useFakeTimers();
+      const setTimeoutSpy = vi.spyOn(window, "setTimeout");
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+      seedLeakJournalEntries();
+      const { unmount } = render(<TradeJournalPanel />);
+
+      setTimeoutSpy.mockClear();
+      const copyBtn = screen.getByTestId("journal-copy-autopsy-btn");
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+      expect(copyBtn).toHaveTextContent("Copied");
+
+      const timerIdx = setTimeoutSpy.mock.calls.findIndex(
+        (call) => call[1] === 1800,
+      );
+      expect(timerIdx).toBeGreaterThanOrEqual(0);
+      const pendingTimerId = setTimeoutSpy.mock.results[timerIdx]?.value;
+      expect(pendingTimerId).toBeDefined();
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(pendingTimerId);
+
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("journal-apply-defensive-risk-btn renders when a leak exists & defaultRiskPct > 0.5, tightens risk-profile-store to 0.5, plays complete, and flips live to journal-defensive-cap-active", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      savePersonalRiskProfile({
+        usAccountUsd: 50_000,
+        hkAccountHkd: 400_000,
+        defaultRiskPct: 1.5,
+        maxSingleNameCapPct: 25,
+        preferredBroker: "IBKR",
+      });
+      seedLeakJournalEntries();
+
+      render(<TradeJournalPanel />);
+
+      const applyBtn = screen.getByTestId("journal-apply-defensive-risk-btn");
+      expect(applyBtn).toHaveTextContent("Apply 0.5% Defensive Cap");
+      expect(applyBtn.className).toContain("print:hidden");
+      expect(applyBtn.className).toContain("border-[var(--al-gold)]");
+      expect(applyBtn.className).toContain("bg-[#fef9eb]");
+      expect(applyBtn.className).toContain("text-[#7c5a00]");
+      expect(applyBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(applyBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(
+        screen.queryByTestId("journal-defensive-cap-active"),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(applyBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+
+      const updatedProfile = readPersonalRiskProfile();
+      expect(updatedProfile).toMatchObject({
+        usAccountUsd: 50_000,
+        hkAccountHkd: 400_000,
+        defaultRiskPct: 0.5,
+        maxSingleNameCapPct: 25,
+        preferredBroker: "IBKR",
+        customized: true,
+      });
+
+      expect(
+        screen.queryByTestId("journal-apply-defensive-risk-btn"),
+      ).not.toBeInTheDocument();
+
+      const activePill = screen.getByTestId("journal-defensive-cap-active");
+      expect(activePill).toHaveTextContent("0.5% Defensive Cap Active");
+      expect(activePill.textContent).not.toContain("✓");
+      expect(activePill.querySelector("svg")).not.toBeNull();
+      expect(activePill.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(activePill.style.color).toBe("var(--al-green-fg)");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("renders journal-defensive-cap-active immediately when a leak exists & defaultRiskPct <= 0.5 and syncs live on external risk profile changes", () => {
+    savePersonalRiskProfile({ defaultRiskPct: 0.5 });
+    seedLeakJournalEntries();
+
+    render(<TradeJournalPanel />);
+
+    expect(
+      screen.queryByTestId("journal-apply-defensive-risk-btn"),
+    ).not.toBeInTheDocument();
+    const activePill = screen.getByTestId("journal-defensive-cap-active");
+    expect(activePill).toHaveTextContent("0.5% Defensive Cap Active");
+    expect(activePill.textContent).not.toContain("✓");
+
+    // 0.25% floor stays in active defensive cap state
+    act(() => {
+      savePersonalRiskProfile({ defaultRiskPct: 0.25 });
+    });
+    expect(
+      screen.getByTestId("journal-defensive-cap-active"),
+    ).toBeInTheDocument();
+
+    // Raising defaultRiskPct back above 0.5% flips live back to the brushed-gold action button
+    act(() => {
+      savePersonalRiskProfile({ defaultRiskPct: 1.0 });
+    });
+    expect(
+      screen.queryByTestId("journal-defensive-cap-active"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("journal-apply-defensive-risk-btn"),
+    ).toHaveTextContent("Apply 0.5% Defensive Cap");
+  });
+
+  it("hides defensive cap action & pill when edgeAutopsy has zero leaks (Grade A clean edge) while keeping Copy Autopsy available", () => {
+    savePersonalRiskProfile({ defaultRiskPct: 1.0 });
+    seedCleanGradeAEntries();
+
+    render(<TradeJournalPanel />);
+
+    expect(screen.getByTestId("journal-edge-autopsy")).toBeInTheDocument();
+    expect(screen.getByTestId("journal-edge-grade")).toHaveTextContent(
+      "Discipline Grade A",
+    );
+    expect(screen.getByTestId("journal-copy-autopsy-btn")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("journal-apply-defensive-risk-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("journal-defensive-cap-active"),
+    ).not.toBeInTheDocument();
+
+    // Even when risk is already <= 0.5%, clean Grade A edge with zero leaks stays uncluttered
+    act(() => {
+      savePersonalRiskProfile({ defaultRiskPct: 0.5 });
+    });
+    expect(
+      screen.queryByTestId("journal-apply-defensive-risk-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("journal-defensive-cap-active"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("enforces zero .al-glass tokens and mobile-safe wrapping across JournalEdgeAutopsyCard controls in both action and active-cap states", () => {
+    seedLeakJournalEntries();
+
+    const { container } = render(<TradeJournalPanel />);
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    const autopsy = screen.getByTestId("journal-edge-autopsy");
+    expect(autopsy.className).toContain("min-w-0");
+    expect(autopsy.className).toContain("max-w-full");
+    expect(autopsy.className).not.toContain("al-glass");
+
+    const applyBtn = screen.getByTestId("journal-apply-defensive-risk-btn");
+    const copyBtn = screen.getByTestId("journal-copy-autopsy-btn");
+    expect(applyBtn.parentElement?.className).toContain("flex-wrap");
+    expect(applyBtn.parentElement?.className).toContain("min-w-0");
+    expect(applyBtn.parentElement?.className).toContain("max-w-full");
+    expect(applyBtn.className).toContain("max-w-full");
+    expect(applyBtn.className).toContain("print:hidden");
+    expect(applyBtn.className).not.toContain("al-glass");
+    expect(copyBtn.className).toContain("max-w-full");
+    expect(copyBtn.className).toContain("print:hidden");
+    expect(copyBtn.className).not.toContain("al-glass");
+
+    fireEvent.click(applyBtn);
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    const activePill = screen.getByTestId("journal-defensive-cap-active");
+    expect(activePill.className).toContain("max-w-full");
+    expect(activePill.className).not.toContain("al-glass");
   });
 });

@@ -10,6 +10,7 @@ import {
   Bell,
   BellRing,
   BookOpen,
+  Check,
   Compass,
   Copy,
   Download,
@@ -38,7 +39,10 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
-import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
+import {
+  savePersonalRiskProfile,
+  usePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import {
   buildJournalScorecardShareCardSvg,
   downloadShareCardPng,
@@ -1186,6 +1190,39 @@ export function computeJournalEdgeAutopsy(
   };
 }
 
+/**
+ * Formats a clean Markdown coaching brief from a `JournalEdgeAutopsySummary`
+ * suitable for 1-click clipboard copy or weekly review notes.
+ */
+export function buildJournalEdgeAutopsyMarkdown(
+  summary: JournalEdgeAutopsySummary,
+  scopeLabel?: string,
+): string {
+  const trimmedScope =
+    typeof scopeLabel === "string" ? scopeLabel.trim() : "";
+  const heading = trimmedScope
+    ? `# Personal Edge & Mistake Autopsy Coach — Grade ${summary.edgeGrade} (${trimmedScope})`
+    : `# Personal Edge & Mistake Autopsy Coach — Grade ${summary.edgeGrade}`;
+
+  const lines: string[] = [
+    heading,
+    "",
+    `Based on ${summary.closedCount} closed trades`,
+  ];
+
+  if (summary.insights.length > 0) {
+    lines.push("");
+    for (const insight of summary.insights) {
+      const kindLabel = EDGE_AUTOPSY_TAG_LABELS[insight.kind];
+      lines.push(
+        `- **[${kindLabel}] ${insight.title}** (${insight.metric}) — Prescription: ${insight.prescription}`,
+      );
+    }
+  }
+
+  return lines.join("\n");
+}
+
 function normalizeTicker(ticker: string): string {
   return ticker.trim().toUpperCase();
 }
@@ -2132,6 +2169,64 @@ function JournalEdgeAutopsyCard({
 }: {
   summary: JournalEdgeAutopsySummary;
 }) {
+  const riskProfile = usePersonalRiskProfile();
+  const [copiedAutopsy, setCopiedAutopsy] = useState(false);
+  const copyAutopsyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyAutopsyTimerRef.current !== null) {
+        window.clearTimeout(copyAutopsyTimerRef.current);
+        copyAutopsyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const hasLeak = summary.insights.some((insight) => insight.kind === "leak");
+  const defensiveCapActive = riskProfile.defaultRiskPct <= 0.5;
+
+  async function handleCopyAutopsy() {
+    const markdown = buildJournalEdgeAutopsyMarkdown(summary);
+    if (!markdown) return;
+
+    playDeskSound("tick");
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      copyWithFocusedTextareaFallback(markdown);
+    }
+
+    if (!mountedRef.current) return;
+    setCopiedAutopsy(true);
+    if (copyAutopsyTimerRef.current !== null) {
+      window.clearTimeout(copyAutopsyTimerRef.current);
+    }
+    copyAutopsyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedAutopsy(false);
+      }
+      copyAutopsyTimerRef.current = null;
+    }, 1800);
+  }
+
+  function handleApplyDefensiveCap() {
+    savePersonalRiskProfile({
+      ...riskProfile,
+      defaultRiskPct: 0.5,
+      customized: true,
+    });
+    playDeskSound("complete");
+  }
+
   return (
     <div
       data-testid="journal-edge-autopsy"
@@ -2150,9 +2245,71 @@ function JournalEdgeAutopsyCard({
             Discipline Grade {summary.edgeGrade}
           </span>
         </div>
-        <span className="min-w-0 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
-          {summary.closedCount} closed analyzed
-        </span>
+
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <span className="min-w-0 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
+            {summary.closedCount} closed analyzed
+          </span>
+
+          {hasLeak ? (
+            defensiveCapActive ? (
+              <span
+                data-testid="journal-defensive-cap-active"
+                className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight"
+                style={{
+                  backgroundColor: "var(--al-green-bg)",
+                  color: "var(--al-green-fg)",
+                  borderColor:
+                    "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                }}
+              >
+                <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />
+                <span>0.5% Defensive Cap Active</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                data-testid="journal-apply-defensive-risk-btn"
+                onClick={handleApplyDefensiveCap}
+                title="Tighten personal default risk per trade to 0.5% across sizing tools"
+                className="al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-[11px] font-bold leading-tight text-[#7c5a00] transition-colors hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              >
+                <ShieldCheck className="size-3 shrink-0" aria-hidden="true" />
+                <span>Apply 0.5% Defensive Cap</span>
+              </button>
+            )
+          ) : null}
+
+          <button
+            type="button"
+            data-testid="journal-copy-autopsy-btn"
+            onClick={() => void handleCopyAutopsy()}
+            title="Copy Personal Edge & Mistake Autopsy coaching brief as Markdown"
+            className="al-chip-btn al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            style={
+              copiedAutopsy
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                  }
+                : undefined
+            }
+          >
+            {copiedAutopsy ? (
+              <>
+                <Check className="size-3 shrink-0" aria-hidden="true" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3 shrink-0" aria-hidden="true" />
+                <span>Copy Autopsy</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       <div className="mt-2.5 grid min-w-0 max-w-full grid-cols-1 gap-2 md:grid-cols-3">

@@ -29,7 +29,10 @@ import {
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
-import { usePinnedTickers } from "@/lib/pinned-tickers-store";
+import {
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
 import { usePortfolioState } from "@/lib/portfolio-store";
 import {
   normalizeNoteTicker,
@@ -53,7 +56,7 @@ const DESK_ORDER: Record<string, number> = {
 
 interface QuickJumpTicker {
   ticker: string;
-  source: "book" | "pin";
+  source: "book" | "pin" | "note";
 }
 
 interface SpecialistOption {
@@ -418,6 +421,18 @@ export function FloatingEvidenceChat() {
     [activeTicker],
   );
 
+  const effectiveTicker = activeTicker;
+
+  const matchedPinnedSymbol = useMemo(() => {
+    if (!activeTickerKey) return null;
+    return (
+      pinnedTickers.find((sym) => canonicalTickerKey(sym) === activeTickerKey) ??
+      null
+    );
+  }, [pinnedTickers, activeTickerKey]);
+
+  const isActivePinned = matchedPinnedSymbol != null;
+
   const quickTickers = useMemo<QuickJumpTicker[]>(() => {
     const seen = new Set<string>();
     const list: QuickJumpTicker[] = [];
@@ -442,8 +457,27 @@ export function FloatingEvidenceChat() {
       list.push({ ticker: sym, source: "pin" });
     }
 
+    const noteEntries = Object.values(tickerNotes).sort((a, b) =>
+      (b.updatedAt || "").localeCompare(a.updatedAt || ""),
+    );
+
+    for (const entry of noteEntries) {
+      if (list.length >= MAX_QUICK_TICKERS) break;
+      const sym = normalizeTicker(entry.ticker);
+      if (!sym) continue;
+      const key = canonicalTickerKey(sym);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({ ticker: sym, source: "note" });
+    }
+
     return list;
-  }, [portfolioState.holdings, pinnedTickers]);
+  }, [portfolioState.holdings, pinnedTickers, tickerNotes]);
+
+  const hasNotedQuickTickers = useMemo(
+    () => quickTickers.some((item) => item.source === "note"),
+    [quickTickers],
+  );
 
   const activeSavedNote = useMemo(() => {
     const noteKey = normalizeNoteTicker(activeTicker);
@@ -504,6 +538,12 @@ export function FloatingEvidenceChat() {
     setTicker(normalized);
     setDraftTicker(normalized);
     setSelectedCardState({ scope: `ticker:${normalized}`, cardId: null });
+  }
+
+  function handleToggleActivePin() {
+    if (!effectiveTicker) return;
+    togglePinnedTicker(matchedPinnedSymbol ?? effectiveTicker);
+    playDeskSound("tick");
   }
 
   if (!open) {
@@ -658,6 +698,56 @@ export function FloatingEvidenceChat() {
             </Pill>
           </div>
 
+          {effectiveTicker ? (
+            <div
+              data-testid="floating-chat-header-actions"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              <button
+                type="button"
+                data-testid="floating-chat-pin-btn"
+                aria-pressed={isActivePinned}
+                onClick={handleToggleActivePin}
+                title={
+                  isActivePinned
+                    ? `Unpin ${effectiveTicker}`
+                    : `Pin ${effectiveTicker} for quick access`
+                }
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-colors duration-150 active:scale-[0.97]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  isActivePinned
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/60 hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                <Star
+                  className={cn(
+                    "size-3 shrink-0",
+                    isActivePinned && "fill-current",
+                  )}
+                  style={isActivePinned ? undefined : { color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>{isActivePinned ? "Pinned" : "Pin"}</span>
+              </button>
+
+              <Link
+                href={`/tickers?ticker=${encodeURIComponent(effectiveTicker)}`}
+                data-testid="floating-chat-open-desk-link"
+                onClick={() => setOpen(false)}
+                title={`Open ${effectiveTicker} Decision Desk & Trade Plan`}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-[11px] font-semibold leading-tight text-[var(--al-on-surface)] transition-colors duration-150 active:scale-[0.97]",
+                  "hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                )}
+              >
+                <span>Open Desk →</span>
+              </Link>
+            </div>
+          ) : null}
+
           {effectiveRouteCardId == null ? (
             <form onSubmit={submitTicker} className="flex gap-2">
               <input
@@ -688,10 +778,18 @@ export function FloatingEvidenceChat() {
               data-testid="chat-portfolio-pills"
               className="min-w-0 space-y-1.5 rounded-xl border border-[var(--al-outline)] bg-white p-2.5 dark:bg-[#161e2e]"
             >
-              <div className="al-eyebrow">Your Book &amp; Pins</div>
+              <div className="al-eyebrow">
+                {hasNotedQuickTickers
+                  ? "Your Book & Pins · Notes"
+                  : "Your Book & Pins"}
+              </div>
               <div
                 role="group"
-                aria-label="Your Book and Pins"
+                aria-label={
+                  hasNotedQuickTickers
+                    ? "Your Book and Pins and Notes"
+                    : "Your Book and Pins"
+                }
                 className="flex min-w-0 flex-wrap gap-1.5"
               >
                 {quickTickers.map((item) => {
@@ -699,18 +797,25 @@ export function FloatingEvidenceChat() {
                     activeTickerKey.length > 0 &&
                     canonicalTickerKey(item.ticker) === activeTickerKey;
                   const isBook = item.source === "book";
+                  const isNote = item.source === "note";
                   return (
                     <button
                       key={`${item.source}:${item.ticker}`}
                       type="button"
-                      data-testid={`chat-quick-ticker-${item.ticker}`}
+                      data-testid={
+                        isNote
+                          ? `floating-chat-quick-note-${item.ticker}`
+                          : `chat-quick-ticker-${item.ticker}`
+                      }
                       data-source={item.source}
                       aria-pressed={isActive}
                       onClick={() => selectQuickTicker(item.ticker)}
                       title={
                         isBook
                           ? `${item.ticker} · In your book`
-                          : `${item.ticker} · Pinned idea`
+                          : isNote
+                            ? `${item.ticker} · Saved note`
+                            : `${item.ticker} · Pinned idea`
                       }
                       className={cn(
                         "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-[11px] leading-tight transition-colors duration-150 active:scale-[0.97]",
@@ -722,6 +827,12 @@ export function FloatingEvidenceChat() {
                     >
                       {isBook ? (
                         <Briefcase
+                          className="size-3 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                      ) : isNote ? (
+                        <NotebookPen
                           className="size-3 shrink-0"
                           style={{ color: "var(--al-gold)" }}
                           aria-hidden="true"

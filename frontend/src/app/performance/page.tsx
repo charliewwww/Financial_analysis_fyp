@@ -9,6 +9,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  Briefcase,
   Check,
   ChevronDown,
   Copy,
@@ -56,7 +57,12 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+} from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { cn } from "@/lib/utils";
 
 type PerformanceReportWithHorizon = PerformanceReport & {
   by_horizon?: PerformanceBreakdown[];
@@ -160,6 +166,13 @@ function normalizeHorizonKey(raw: string): "5" | "63" | "252" | null {
     return stripped;
   }
   return null;
+}
+
+function normalizeCanonicalTicker(raw: string | null | undefined): string {
+  const norm = normalizePortfolioTicker(raw ?? "");
+  if (!norm) return "";
+  const hkShort = /^(\d{1,3})\.HK$/.exec(norm);
+  return hkShort ? `${hkShort[1].padStart(4, "0")}.HK` : norm;
 }
 
 function horizonChipLabel(value: string): string {
@@ -852,11 +865,15 @@ function computeBestVsWorstPair(
 function PerTickerAttribution({
   rows,
   selectedTicker,
+  ownedTickerSet,
+  myBookOnly,
   onToggleTicker,
   onClearTicker,
 }: {
   rows: TickerAttributionRow[];
   selectedTicker: string | null;
+  ownedTickerSet: ReadonlySet<string>;
+  myBookOnly: boolean;
   onToggleTicker: (ticker: string) => void;
   onClearTicker: () => void;
 }) {
@@ -872,6 +889,15 @@ function PerTickerAttribution({
           <div className="al-eyebrow">Attribution matrix</div>
           <div className="mt-0.5 flex flex-wrap items-center gap-2">
             <h2 className="text-lg">Per-Ticker Attribution</h2>
+            {myBookOnly ? (
+              <span
+                data-testid="ticker-attribution-my-book-badge"
+                className="inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              >
+                My Book · {rows.length}{" "}
+                {rows.length === 1 ? "ticker" : "tickers"}
+              </span>
+            ) : null}
             {selectedTicker ? (
               <span
                 data-testid="ticker-attribution-active-badge"
@@ -940,7 +966,11 @@ function PerTickerAttribution({
           {rows.map((row) => {
             const isSelected =
               selectedTicker != null &&
-              selectedTicker.trim().toUpperCase() === row.ticker;
+              normalizeCanonicalTicker(selectedTicker) ===
+                normalizeCanonicalTicker(row.ticker);
+            const isOwned = ownedTickerSet.has(
+              normalizeCanonicalTicker(row.ticker),
+            );
             const pctValue =
               row.hitRate == null || !Number.isFinite(row.hitRate)
                 ? 0
@@ -983,6 +1013,14 @@ function PerTickerAttribution({
                       <span className="font-mono text-sm font-bold text-[var(--al-on-surface)]">
                         {row.ticker}
                       </span>
+                      {isOwned ? (
+                        <span
+                          data-testid={`perf-in-book-badge-${row.ticker}`}
+                          className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        >
+                          In Book
+                        </span>
+                      ) : null}
                       {row.pending > 0 ? (
                         <span
                           className="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold"
@@ -1335,6 +1373,7 @@ interface TrackRecordMarkdownInput {
   source: string;
   analyst: string;
   selectedTicker: string | null;
+  myBookOnly?: boolean;
   dateFrom: string;
   dateTo: string;
   visibleCalls: PerformanceCall[];
@@ -1349,6 +1388,7 @@ function buildTrackRecordMarkdown({
   source,
   analyst,
   selectedTicker,
+  myBookOnly = false,
   dateFrom,
   dateTo,
   visibleCalls,
@@ -1431,6 +1471,9 @@ function buildTrackRecordMarkdown({
   ];
   if (trimmedAnalyst) {
     filterMeta.push(`**Analyst:** ${escapeMarkdownCell(trimmedAnalyst)}`);
+  }
+  if (myBookOnly) {
+    filterMeta.push("**Scope:** My Book");
   }
   if (normalizedTicker) {
     filterMeta.push(`**Ticker:** ${escapeMarkdownCell(normalizedTicker)}`);
@@ -1753,11 +1796,14 @@ export default function PerformancePage() {
   const { market } = useMarket();
   const queryClient = useQueryClient();
   const magneticKpiProps = useMagneticPointerProps<HTMLDivElement>();
+  const portfolioState = usePortfolioState();
   const [source, setSource] = useState("all");
   const [horizon, setHorizon] = useState("all");
   const [agent, setAgent] = useState<string>(() => readAnalystFromLocation());
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [myBookFilterMarket, setMyBookFilterMarket] =
+    useState<MarketId | null>(null);
   const [tickerSelection, setTickerSelection] = useState<{
     market: MarketId;
     symbol: string;
@@ -1843,19 +1889,71 @@ export default function PerformancePage() {
 
   const reportCalls = report.data?.calls;
 
+  const ownedTickerSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const holding of portfolioState.holdings) {
+      if (!Number.isFinite(holding.shares) || holding.shares <= 0) continue;
+      const canonical = normalizeCanonicalTicker(holding.ticker);
+      if (canonical) set.add(canonical);
+    }
+    return set;
+  }, [portfolioState.holdings]);
+
+  const { ownedCallsCount, ownedTickerMatchCount } = useMemo(() => {
+    const allCalls = reportCalls ?? [];
+    if (ownedTickerSet.size === 0 || allCalls.length === 0) {
+      return { ownedCallsCount: 0, ownedTickerMatchCount: 0 };
+    }
+    let callsMatched = 0;
+    const matchedTickers = new Set<string>();
+    for (const call of allCalls) {
+      const canonical = normalizeCanonicalTicker(call.ticker);
+      if (canonical && ownedTickerSet.has(canonical)) {
+        callsMatched += 1;
+        matchedTickers.add(canonical);
+      }
+    }
+    return {
+      ownedCallsCount: callsMatched,
+      ownedTickerMatchCount: matchedTickers.size,
+    };
+  }, [reportCalls, ownedTickerSet]);
+
+  const effectiveMyBookOnly =
+    myBookFilterMarket === market && ownedCallsCount > 0;
+
+  const effectiveSelectedTicker =
+    selectedTicker &&
+    (!effectiveMyBookOnly ||
+      ownedTickerSet.has(normalizeCanonicalTicker(selectedTicker)))
+      ? selectedTicker
+      : null;
+
   const tickerAttributionRows = useMemo(
     () => aggregateTickerAttribution(reportCalls ?? []),
     [reportCalls],
   );
 
+  const visibleTickerAttributionRows = useMemo(() => {
+    if (!effectiveMyBookOnly) return tickerAttributionRows;
+    return tickerAttributionRows.filter((row) =>
+      ownedTickerSet.has(normalizeCanonicalTicker(row.ticker)),
+    );
+  }, [tickerAttributionRows, effectiveMyBookOnly, ownedTickerSet]);
+
   const visibleCalls = useMemo(() => {
     const allCalls = reportCalls ?? [];
-    if (!selectedTicker) return allCalls;
-    const target = selectedTicker.trim().toUpperCase();
-    return allCalls.filter(
-      (call) => (call.ticker ?? "").trim().toUpperCase() === target,
+    const scopedCalls = effectiveMyBookOnly
+      ? allCalls.filter((call) =>
+          ownedTickerSet.has(normalizeCanonicalTicker(call.ticker)),
+        )
+      : allCalls;
+    if (!effectiveSelectedTicker) return scopedCalls;
+    const target = normalizeCanonicalTicker(effectiveSelectedTicker);
+    return scopedCalls.filter(
+      (call) => normalizeCanonicalTicker(call.ticker) === target,
     );
-  }, [reportCalls, selectedTicker]);
+  }, [reportCalls, effectiveMyBookOnly, ownedTickerSet, effectiveSelectedTicker]);
 
   if (report.isLoading) {
     return (
@@ -1883,6 +1981,20 @@ export default function PerformancePage() {
       : byHorizonRows.find((row) => normalizeHorizonKey(row.key) === horizon)?.key ??
         horizon;
 
+  const handleToggleMyBookOnly = () => {
+    if (ownedCallsCount === 0 && !effectiveMyBookOnly) return;
+    playDeskSound("tick");
+    const nextActive = !effectiveMyBookOnly;
+    setMyBookFilterMarket(nextActive ? market : null);
+    if (
+      nextActive &&
+      selectedTicker &&
+      !ownedTickerSet.has(normalizeCanonicalTicker(selectedTicker))
+    ) {
+      setTickerSelection(null);
+    }
+  };
+
   const handleToggleTicker = (ticker: string) => {
     playDeskSound("tick");
     const normalized = ticker.trim().toUpperCase();
@@ -1899,6 +2011,7 @@ export default function PerformancePage() {
     setAgent("");
     setHorizon("all");
     setSource("all");
+    setMyBookFilterMarket(null);
     setTickerSelection(null);
     setDateFrom("");
     setDateTo("");
@@ -1976,11 +2089,12 @@ export default function PerformancePage() {
       horizon,
       source,
       analyst: trimmedAgent,
-      selectedTicker,
+      selectedTicker: effectiveSelectedTicker,
+      myBookOnly: effectiveMyBookOnly,
       dateFrom,
       dateTo,
       visibleCalls,
-      tickerAttributionRows,
+      tickerAttributionRows: visibleTickerAttributionRows,
     });
     if (!markdown) return;
 
@@ -2051,12 +2165,24 @@ export default function PerformancePage() {
       onRemove: () => setSource("all"),
     });
   }
-  if (selectedTicker) {
+  if (effectiveMyBookOnly) {
+    activeFilterChips.push({
+      id: "myBook",
+      label: "Scope",
+      value: `My Book (${ownedTickerMatchCount} ${ownedTickerMatchCount === 1 ? "ticker" : "tickers"})`,
+      ariaLabel: "Remove My Book filter",
+      onRemove: () => {
+        playDeskSound("tick");
+        setMyBookFilterMarket(null);
+      },
+    });
+  }
+  if (effectiveSelectedTicker) {
     activeFilterChips.push({
       id: "ticker",
       label: "Ticker",
-      value: selectedTicker,
-      ariaLabel: `Remove ticker filter ${selectedTicker}`,
+      value: effectiveSelectedTicker,
+      ariaLabel: `Remove ticker filter ${effectiveSelectedTicker}`,
       onRemove: () => setTickerSelection(null),
     });
   }
@@ -2128,12 +2254,21 @@ export default function PerformancePage() {
               </span>
             </>
           ) : null}
-          {selectedTicker ? (
+          {effectiveMyBookOnly ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="font-semibold text-[var(--al-on-surface)]">Scope:</strong>{" "}
+                My Book ({ownedCallsCount})
+              </span>
+            </>
+          ) : null}
+          {effectiveSelectedTicker ? (
             <>
               <span aria-hidden="true">·</span>
               <span>
                 <strong className="font-semibold text-[var(--al-on-surface)]">Ticker:</strong>{" "}
-                {selectedTicker}
+                {effectiveSelectedTicker}
               </span>
             </>
           ) : null}
@@ -2295,6 +2430,42 @@ export default function PerformancePage() {
               </button>
             ))}
           </div>
+
+          {ownedCallsCount > 0 || effectiveMyBookOnly ? (
+            <>
+              <span
+                aria-hidden="true"
+                className="hidden h-5 w-px shrink-0 bg-[var(--al-outline)] sm:inline-block"
+              />
+              <div
+                role="group"
+                aria-label="Filter by personal portfolio"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
+                <button
+                  type="button"
+                  data-testid="performance-my-book-filter-btn"
+                  aria-pressed={effectiveMyBookOnly}
+                  data-active={effectiveMyBookOnly ? "true" : "false"}
+                  onClick={handleToggleMyBookOnly}
+                  title={
+                    effectiveMyBookOnly
+                      ? "Show all track record calls"
+                      : `Filter Track Record to your ${ownedTickerMatchCount} held ${ownedTickerMatchCount === 1 ? "ticker" : "tickers"} (${ownedCallsCount} ${ownedCallsCount === 1 ? "call" : "calls"})`
+                  }
+                  className={cn(
+                    "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 print:hidden",
+                    effectiveMyBookOnly
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                  )}
+                >
+                  <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{`My Book (${ownedCallsCount})`}</span>
+                </button>
+              </div>
+            </>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 border-t border-[var(--al-outline)]/70 pt-2.5">
@@ -2581,8 +2752,10 @@ export default function PerformancePage() {
       <PerformanceEquitySimulator calls={visibleCalls} market={market} />
 
       <PerTickerAttribution
-        rows={tickerAttributionRows}
-        selectedTicker={selectedTicker}
+        rows={visibleTickerAttributionRows}
+        selectedTicker={effectiveSelectedTicker}
+        ownedTickerSet={ownedTickerSet}
+        myBookOnly={effectiveMyBookOnly}
         onToggleTicker={handleToggleTicker}
         onClearTicker={() => setTickerSelection(null)}
       />
@@ -2590,7 +2763,7 @@ export default function PerformancePage() {
       <section className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg">Recent outcome streak</h2>
-          {selectedTicker ? (
+          {effectiveSelectedTicker || effectiveMyBookOnly ? (
             <span
               className="tabular-nums text-xs font-medium"
               style={{ color: "var(--al-on-surface-muted)" }}
@@ -2601,7 +2774,9 @@ export default function PerformancePage() {
         </div>
         <OutcomeStreakRibbon
           calls={visibleCalls}
-          activeFilterLabel={selectedTicker}
+          activeFilterLabel={
+            effectiveSelectedTicker ?? (effectiveMyBookOnly ? "My Book" : null)
+          }
         />
       </section>
 
@@ -2612,7 +2787,7 @@ export default function PerformancePage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-lg">Calls</h2>
-            {selectedTicker ? (
+            {effectiveSelectedTicker ? (
               <span
                 data-testid="calls-ticker-badge"
                 className="inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold"
@@ -2624,7 +2799,14 @@ export default function PerformancePage() {
                   color: "var(--al-on-surface)",
                 }}
               >
-                {selectedTicker} · {visibleCalls.length} of {data.calls.length}
+                {effectiveSelectedTicker} · {visibleCalls.length} of {data.calls.length}
+              </span>
+            ) : effectiveMyBookOnly ? (
+              <span
+                data-testid="calls-my-book-badge"
+                className="inline-flex items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-bold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              >
+                My Book · {visibleCalls.length} of {data.calls.length}
               </span>
             ) : (
               <span
@@ -2640,8 +2822,8 @@ export default function PerformancePage() {
         <div className="space-y-2">
           {visibleCalls.length === 0 ? (
             <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
-              {selectedTicker
-                ? `No calls for ${selectedTicker} in this filter yet.`
+              {effectiveSelectedTicker
+                ? `No calls for ${effectiveSelectedTicker} in this filter yet.`
                 : "No directional calls in this filter yet."}
             </p>
           ) : (
@@ -2651,13 +2833,24 @@ export default function PerformancePage() {
               const companyLabel =
                 TICKER_COMPANY_LABELS[(call.ticker ?? "").trim().toUpperCase()] ??
                 null;
+              const isOwnedCall = ownedTickerSet.has(
+                normalizeCanonicalTicker(call.ticker),
+              );
               const signalCardId = call.signal_card_id;
               const identityBlock = (
                 <>
-                  <div className="flex min-w-0 items-baseline gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     <span className="shrink-0 font-mono text-sm font-semibold">
                       {call.ticker}
                     </span>
+                    {isOwnedCall ? (
+                      <span
+                        data-testid={`perf-call-in-book-badge-${rowKey}`}
+                        className="inline-flex shrink-0 items-center rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      >
+                        In Book
+                      </span>
+                    ) : null}
                     {companyLabel ? (
                       <span
                         className="truncate text-xs"
