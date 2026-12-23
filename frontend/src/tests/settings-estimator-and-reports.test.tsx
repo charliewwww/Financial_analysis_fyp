@@ -17,11 +17,29 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as deskAudio from "@/lib/desk-audio";
+import {
+  LLM_CREDS_STORAGE_KEY,
+  readLlmCreds,
+  writeLlmCreds,
+} from "@/lib/llm-creds";
 import { MarketProvider } from "@/lib/market-context";
 import {
+  readPersonalRiskProfile,
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
+import {
+  applyTheme,
+  getThemeSnapshot,
+  THEME_STORAGE_KEY,
+} from "@/lib/theme";
+import {
+  createWorkspaceBackupSnapshot,
+  restoreWorkspaceBackupSnapshot,
+  WORKSPACE_BACKUP_APP_NAME,
+  WORKSPACE_BACKUP_SCHEMA_VERSION,
+  type WorkspaceBackupSnapshot,
+} from "@/lib/workspace-backup";
 import type { ReportSummary, SignalCard } from "@/types/api";
 
 let mockedPathname = "/settings";
@@ -86,6 +104,7 @@ function makeReport(overrides: Partial<ReportSummary> = {}): ReportSummary {
 const originalFetch = globalThis.fetch;
 
 beforeEach(() => {
+  applyTheme("light");
   deskAudio.setDeskSoundEnabled(false);
   resetPersonalRiskProfile();
   window.localStorage.clear();
@@ -1179,5 +1198,630 @@ describe("Cycle 101C: /settings Desk Experience, Audio Sound-Check Palette & Act
     const grid = defaultsStrip.querySelector(".grid");
     expect(grid?.className).toContain("grid-cols-1");
     expect(grid?.className).toContain("sm:grid-cols-3");
+  });
+});
+
+// ── Cycle 118B: Copy Desk Diagnostics (.md) & Reset UI / Audio Defaults ──────
+
+function makeSeededWorkspaceBackup(): WorkspaceBackupSnapshot {
+  return {
+    schemaVersion: WORKSPACE_BACKUP_SCHEMA_VERSION,
+    exportedAt: "2026-12-23T12:00:00.000Z",
+    app: WORKSPACE_BACKUP_APP_NAME,
+    stores: {
+      portfolio: {
+        holdings: [
+          {
+            id: "pf-nvda",
+            ticker: "NVDA",
+            shares: 40,
+            avgCost: 120,
+            currency: "USD",
+            thesisTag: "Compounder",
+            addedAt: "2026-11-01T00:00:00Z",
+          },
+          {
+            id: "pf-0700-hk",
+            ticker: "0700.HK",
+            shares: 200,
+            avgCost: 390,
+            currency: "HKD",
+            thesisTag: "Compounder",
+            addedAt: "2026-11-05T00:00:00Z",
+          },
+        ],
+        idleCashUsd: 5000,
+        idleCashHkd: 40000,
+      },
+      tradeJournal: [
+        {
+          id: "tj-1",
+          createdAt: "2026-12-10T09:00:00Z",
+          ticker: "NVDA",
+          currencyPrefix: "$",
+          direction: "LONG",
+          stance: "BULLISH",
+          entryPrice: 135,
+          stopPrice: 125,
+          targetPrice: 165,
+          plannedRr: 3,
+          shares: 10,
+          lots: null,
+          lotSize: null,
+          notional: 1350,
+          riskAmount: 100,
+          riskPct: 1,
+          note: "Pullback entry",
+          lesson: null,
+          status: "planned",
+        },
+      ],
+      disciplineStreak: {
+        "2026-12-21": {
+          stepsDone: 3,
+          completed: true,
+          updatedAt: "2026-12-21T10:00:00Z",
+        },
+        "2026-12-22": {
+          stepsDone: 3,
+          completed: true,
+          updatedAt: "2026-12-22T10:00:00Z",
+        },
+      },
+      riskProfile: {
+        usAccountUsd: 50_000,
+        hkAccountHkd: 400_000,
+        defaultRiskPct: 1.5,
+        maxSingleNameCapPct: 25,
+        preferredBroker: "IBKR",
+        customized: true,
+      },
+      levelAlerts: [
+        {
+          id: "al-1",
+          ticker: "0700.HK",
+          kind: "entry",
+          label: "Limit Entry",
+          price: 380,
+          direction: "below",
+          currencyPrefix: "HK$",
+          createdAt: "2026-12-20T08:00:00Z",
+        },
+      ],
+      commuteRoutine: {
+        post_us_close: true,
+        hkex_lunch: true,
+        pre_us_open: false,
+      },
+      pinnedTickers: ["NVDA", "0700.HK"],
+      tickerNotes: {
+        NVDA: {
+          ticker: "NVDA",
+          note: "Watch CoWoS supply updates.",
+          updatedAt: "2026-12-22T11:00:00Z",
+        },
+      },
+      deskWeights: {
+        supply_chain: 1.25,
+        momentum: 1.0,
+        value: 1.0,
+        risk: 1.5,
+        preset: "custom",
+      },
+    },
+  };
+}
+
+describe("Cycle 118B: /settings Desk Diagnostics (.md) Copy & Reset UI/Audio Defaults", () => {
+  it("copies a complete Desk Diagnostics (.md) snapshot with routing, board cost, Ollama runtime, preferences, and 9-store counts, fires tick audio, and flips to emerald for 2s", async () => {
+    mockedPathname = "/settings";
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchLocalLlmRuntime).mockResolvedValue({
+      reachable: true,
+      base_url: "http://127.0.0.1:11434/v1",
+      server_provider: "ollama",
+      server_model: "qwen3.5:9b",
+      llm_max_concurrency: 4,
+      deepseek_disabled: true,
+      models: [
+        { name: "qwen3.5:9b", size_gb: 6.1, family: "qwen3" },
+        { name: "llama3.2:8b", size_gb: 4.7, family: "llama" },
+      ],
+    });
+
+    window.localStorage.setItem("marketpulse-market", "hk");
+    applyTheme("dark");
+    deskAudio.setDeskSoundEnabled(true);
+    restoreWorkspaceBackupSnapshot(makeSeededWorkspaceBackup());
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const { default: SettingsPage } = await import("@/app/settings/page");
+      const { unmount } = renderWithProviders(<SettingsPage />);
+
+      // Wait for local runtime probe to hydrate
+      await screen.findByTestId("settings-ollama-model-qwen3.5:9b");
+
+      vi.useFakeTimers();
+
+      const card = screen.getByTestId("settings-desk-experience-card");
+      const copyBtn = within(card).getByTestId("settings-copy-diagnostics-btn");
+      expect(copyBtn).toHaveTextContent("Copy Desk Diagnostics (.md)");
+
+      soundSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+
+      const markdown = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(markdown).toContain("# MarketPulse Desk Diagnostics");
+      expect(markdown).toContain("Platform Default");
+      expect(markdown).toContain("Platform endpoint");
+      expect(markdown).toContain("Platform default");
+      expect(markdown).toContain("Not set (managed / local)");
+      expect(markdown).toContain("Managed");
+      expect(markdown).toContain("ollama · qwen3.5:9b");
+      expect(markdown).toContain("4 slots");
+      expect(markdown).toContain("Ollama live · 2 local models");
+      expect(markdown).toContain("HKEX Hong Kong");
+      expect(markdown).toContain("Dark");
+      expect(markdown).toContain("ON");
+      expect(markdown).toContain("IBKR");
+      expect(markdown).toContain("1.5% risk · 25% cap");
+      expect(markdown).toContain("**Holdings:** 2");
+      expect(markdown).toContain("**Journal Trades:** 1");
+      expect(markdown).toContain("**Streak Days:** 2");
+      expect(markdown).toContain("**Armed Alerts:** 1");
+      expect(markdown).toContain("**Pinned Ideas:** 2");
+      expect(markdown).toContain("**Private Notes:** 1");
+      expect(markdown).toContain("**Custom Desk Weights:** Yes");
+
+      // Solid emerald feedback with Check icon only (zero literal "✓")
+      expect(copyBtn).toHaveTextContent("Copied diagnostics");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.className).toContain("bg-emerald-700");
+      expect(copyBtn.className).toContain("text-white");
+      expect(copyBtn.querySelector("svg")).not.toBeNull();
+
+      // Reverts cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Desk Diagnostics (.md)");
+
+      // Unmounting mid-timer clears timeout without warnings
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      soundSpy.mockRestore();
+      errorSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("strictly redacts saved and unsaved API keys in Copy Desk Diagnostics (.md) and never leaks secret values", async () => {
+    mockedPathname = "/settings";
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: SettingsPage } = await import("@/app/settings/page");
+      renderWithProviders(<SettingsPage />);
+
+      const geminiBtn = screen.getByTestId("settings-preset-gemini");
+      fireEvent.click(geminiBtn);
+
+      const secretKey = "sk-super-secret-do-not-leak-999";
+      fireEvent.change(screen.getByPlaceholderText("sk-..."), {
+        target: { value: secretKey },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+      expect(readLlmCreds().apiKey).toBe(secretKey);
+
+      const copyBtn = screen.getByTestId("settings-copy-diagnostics-btn");
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      const savedMarkdown = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(savedMarkdown).toContain("Custom Browser-Local Provider");
+      expect(savedMarkdown).toContain("generativelanguage.googleapis.com");
+      expect(savedMarkdown).toContain("gemini-2.5-flash");
+      expect(savedMarkdown).toContain("~$0.0065 / board");
+      expect(savedMarkdown).toContain("Configured (redacted · browser-local only)");
+      expect(savedMarkdown).toContain("redacted");
+      expect(savedMarkdown).not.toContain(secretKey);
+
+      // Unsaved draft secret key is also strictly redacted
+      const draftSecret = "sk-unsaved-draft-secret-777";
+      fireEvent.change(screen.getByPlaceholderText("sk-..."), {
+        target: { value: draftSecret },
+      });
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      const draftMarkdown = String(writeTextMock.mock.calls[1]?.[0] ?? "");
+      expect(draftMarkdown).toContain("Configured (redacted · browser-local only)");
+      expect(draftMarkdown).not.toContain(draftSecret);
+      expect(draftMarkdown).not.toContain(secretKey);
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("reports offline and unprobed server runtime states cleanly in Copy Desk Diagnostics (.md)", async () => {
+    mockedPathname = "/settings";
+    const api = await import("@/lib/api");
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      // 1. Unprobed / rejected runtime probe -> "Not probed / offline"
+      vi.mocked(api.fetchLocalLlmRuntime).mockRejectedValueOnce(
+        new Error("Backend unreachable"),
+      );
+      const { default: SettingsPage } = await import("@/app/settings/page");
+      const first = renderWithProviders(<SettingsPage />);
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("settings-copy-diagnostics-btn"));
+      });
+
+      const unprobedMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(unprobedMd).toContain("Not probed / offline");
+      expect(unprobedMd).toContain("US Equities");
+      expect(unprobedMd).toContain("Light");
+      expect(unprobedMd).toContain("Muted");
+      expect(unprobedMd).toContain("**Custom Desk Weights:** No");
+      first.unmount();
+
+      // 2. Loaded runtime with Ollama offline -> provider/model/slots + "Ollama offline"
+      vi.mocked(api.fetchLocalLlmRuntime).mockResolvedValueOnce({
+        reachable: false,
+        base_url: "http://127.0.0.1:11434/v1",
+        server_provider: "openrouter",
+        server_model: "google/gemma-4-31b-it",
+        llm_max_concurrency: 2,
+        deepseek_disabled: false,
+        models: [],
+      });
+
+      renderWithProviders(<SettingsPage />);
+      await screen.findByText(/Ollama offline/i);
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("settings-copy-diagnostics-btn"));
+      });
+
+      const offlineMd = String(writeTextMock.mock.calls[1]?.[0] ?? "");
+      expect(offlineMd).toContain("openrouter · google/gemma-4-31b-it");
+      expect(offlineMd).toContain("2 slots");
+      expect(offlineMd).toContain("Ollama offline");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("falls back to document.execCommand('copy') when navigator.clipboard.writeText rejects on Copy Desk Diagnostics (.md)", async () => {
+    mockedPathname = "/settings";
+    const writeTextMock = vi
+      .fn()
+      .mockRejectedValue(new Error("Clipboard permission denied"));
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const originalExecCommand = Object.getOwnPropertyDescriptor(
+      document,
+      "execCommand",
+    );
+    const execCommandMock = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      writable: true,
+      value: execCommandMock,
+    });
+
+    try {
+      vi.useFakeTimers();
+      const { default: SettingsPage } = await import("@/app/settings/page");
+      renderWithProviders(<SettingsPage />);
+
+      const copyBtn = screen.getByTestId("settings-copy-diagnostics-btn");
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      expect(execCommandMock).toHaveBeenCalledWith("copy");
+      expect(copyBtn).toHaveTextContent("Copied diagnostics");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.className).toContain("bg-emerald-700");
+
+      act(() => {
+        vi.advanceTimersByTime(2050);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Desk Diagnostics (.md)");
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+      if (originalExecCommand) {
+        Object.defineProperty(document, "execCommand", originalExecCommand);
+      } else {
+        delete (document as { execCommand?: unknown }).execCommand;
+      }
+    }
+  });
+
+  it("resets UI & Audio defaults cleanly: fires tick right before muting, switches theme to light, clears active cue/muted hint, and displays 2.5s status pill", async () => {
+    mockedPathname = "/settings";
+    applyTheme("dark");
+    deskAudio.setDeskSoundEnabled(true);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      vi.useFakeTimers();
+      const { default: SettingsPage } = await import("@/app/settings/page");
+      const { unmount } = renderWithProviders(<SettingsPage />);
+
+      expect(getThemeSnapshot()).toBe("dark");
+      expect(screen.getByTestId("settings-audio-toggle-btn")).toHaveTextContent(
+        "Desk Audio: ON",
+      );
+
+      // Start an active audition cue before resetting
+      fireEvent.click(screen.getByTestId("settings-sound-test-tick"));
+      expect(screen.getByTestId("settings-audio-playing-badge")).toHaveTextContent(
+        "Playing: Tick",
+      );
+
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("settings-reset-ui-btn"));
+
+      // Fires tick right before muting when audio was ON
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Mutes desk audio, clears audition badge, and applies light theme
+      expect(deskAudio.isDeskSoundEnabled()).toBe(false);
+      expect(screen.getByTestId("settings-audio-toggle-btn")).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+      expect(screen.getByTestId("settings-audio-toggle-btn")).toHaveTextContent(
+        "Desk Audio: Muted",
+      );
+      expect(screen.queryByTestId("settings-audio-playing-badge")).toBeNull();
+      expect(getThemeSnapshot()).toBe("light");
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+      expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
+
+      // Inline 2.5s status pill with Check icon only (zero literal "✓")
+      const notice = screen.getByTestId("settings-reset-ui-notice");
+      expect(notice).toHaveAttribute("role", "status");
+      expect(notice).toHaveTextContent("UI & audio reset · data untouched");
+      expect(notice.textContent).not.toContain("✓");
+      expect(notice.querySelector("svg")).not.toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(2550);
+      });
+      expect(screen.queryByTestId("settings-reset-ui-notice")).toBeNull();
+
+      // Trigger muted audition hint, then click reset while already muted -> no tick & hint cleared
+      fireEvent.click(screen.getByTestId("settings-sound-test-arm"));
+      expect(screen.getByTestId("settings-audio-muted-hint")).toBeInTheDocument();
+
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("settings-reset-ui-btn"));
+      expect(soundSpy).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("settings-audio-muted-hint")).toBeNull();
+      expect(screen.getByTestId("settings-reset-ui-notice")).toBeInTheDocument();
+
+      // Clean unmount mid-timer with zero React console warnings
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      soundSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("preserves saved API credentials, portfolio holdings, journal, alerts, notes, and risk profile when Reset UI & Audio Defaults is clicked", async () => {
+    mockedPathname = "/settings";
+    writeLlmCreds({
+      apiKey: "sk-keep-my-key-safe-555",
+      baseUrl: "https://openrouter.ai/api/v1",
+      model: "google/gemini-2.5-flash",
+    });
+    restoreWorkspaceBackupSnapshot(makeSeededWorkspaceBackup());
+    applyTheme("dark");
+    deskAudio.setDeskSoundEnabled(true);
+
+    const { default: SettingsPage } = await import("@/app/settings/page");
+    renderWithProviders(<SettingsPage />);
+
+    fireEvent.click(screen.getByTestId("settings-reset-ui-btn"));
+
+    // UI + audio reset happened
+    expect(deskAudio.isDeskSoundEnabled()).toBe(false);
+    expect(getThemeSnapshot()).toBe("light");
+
+    // API credentials untouched in localStorage
+    expect(window.localStorage.getItem(LLM_CREDS_STORAGE_KEY)).not.toBeNull();
+    expect(readLlmCreds()).toEqual({
+      apiKey: "sk-keep-my-key-safe-555",
+      baseUrl: "https://openrouter.ai/api/v1",
+      model: "google/gemini-2.5-flash",
+    });
+
+    // Portfolio, journal, streak, alerts, pinned, notes, custom weights & risk profile untouched
+    const afterBackup = createWorkspaceBackupSnapshot();
+    expect(afterBackup.counts).toEqual({
+      holdings: 2,
+      trades: 1,
+      streakDays: 2,
+      alerts: 1,
+      pinnedTickers: 2,
+      tickerNotes: 1,
+      riskCustomized: true,
+      hasCustomDeskWeights: true,
+    });
+    const afterRisk = readPersonalRiskProfile();
+    expect(afterRisk.preferredBroker).toBe("IBKR");
+    expect(afterRisk.defaultRiskPct).toBe(1.5);
+    expect(afterRisk.maxSingleNameCapPct).toBe(25);
+  });
+
+  it("updates Active Theme reactively in Copy Desk Diagnostics (.md) after Reset UI & Audio Defaults flips dark to light", async () => {
+    mockedPathname = "/settings";
+    applyTheme("dark");
+    deskAudio.setDeskSoundEnabled(true);
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: SettingsPage } = await import("@/app/settings/page");
+      renderWithProviders(<SettingsPage />);
+
+      const copyBtn = screen.getByTestId("settings-copy-diagnostics-btn");
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+      expect(String(writeTextMock.mock.calls[0]?.[0] ?? "")).toContain(
+        "**Active Theme:** Dark",
+      );
+
+      fireEvent.click(screen.getByTestId("settings-reset-ui-btn"));
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+      const afterResetMd = String(writeTextMock.mock.calls[1]?.[0] ?? "");
+      expect(afterResetMd).toContain("**Active Theme:** Light");
+      expect(afterResetMd).toContain("**Opt-In Desk Audio:** Muted");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("enforces Cycle 118B craft invariants: strict default-only export, zero .al-glass/backdrop-blur, mobile-safe footer strip, and zero duplicate checkmarks", async () => {
+    const settingsModule = await import("@/app/settings/page");
+    expect(Object.keys(settingsModule)).toEqual(["default"]);
+    expect(typeof settingsModule.default).toBe("function");
+
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../app/settings/page.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bbackdrop-blur\b/);
+    expect(source).not.toMatch(/export\s+(function|const|class|interface|type)\s+/);
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const SettingsPage = settingsModule.default;
+      const { container } = renderWithProviders(<SettingsPage />);
+
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      const utilitiesStrip = screen.getByTestId("settings-desk-utilities-strip");
+      expect(utilitiesStrip.className).toContain("min-w-0");
+      expect(utilitiesStrip.className).toContain("max-w-full");
+      expect(utilitiesStrip.className).toContain("flex-wrap");
+
+      const copyBtn = within(utilitiesStrip).getByTestId(
+        "settings-copy-diagnostics-btn",
+      );
+      const resetBtn = within(utilitiesStrip).getByTestId("settings-reset-ui-btn");
+      expect(copyBtn.className).toContain("bg-slate-50");
+      expect(copyBtn.className).toContain("dark:bg-[#1e293b]");
+      expect(resetBtn.className).toContain("bg-slate-50");
+      expect(resetBtn.className).toContain("dark:bg-[#1e293b]");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+      });
+      fireEvent.click(resetBtn);
+
+      // Zero duplicate checkmarks: Check SVG icon ONLY, zero literal "✓"
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelectorAll("svg")).toHaveLength(1);
+
+      const notice = within(utilitiesStrip).getByTestId("settings-reset-ui-notice");
+      expect(notice.textContent).not.toContain("✓");
+      expect(notice.querySelectorAll("svg")).toHaveLength(1);
+      expect(notice.className).toContain("border-[var(--al-gold)]");
+      expect(notice.className).toContain("bg-[#fef9eb]");
+      expect(notice.className).toContain("text-[#7c5a00]");
+      expect(notice.className).toContain("dark:bg-[#241d0c]");
+      expect(notice.className).toContain("dark:text-[#f5d57a]");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
   });
 });

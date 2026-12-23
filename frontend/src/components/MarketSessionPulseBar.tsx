@@ -805,7 +805,7 @@ export function MarketSessionPulseBar({
             data-testid="session-clock-popover"
             role="dialog"
             aria-label="HKEX and US market desk clock"
-            className="fixed z-[75] w-[320px] max-w-[calc(100vw-24px)] rounded-2xl border border-[var(--al-outline)] bg-white p-4 text-[var(--al-on-surface)] shadow-xl dark:bg-[#161e2e]"
+            className="fixed z-[90] w-[320px] max-w-[calc(100vw-24px)] rounded-2xl border border-[var(--al-outline)] bg-white p-4 text-[var(--al-on-surface)] shadow-xl dark:bg-[#161e2e]"
             style={{
               top: popoverPos.top,
               ...(popoverPos.left != null

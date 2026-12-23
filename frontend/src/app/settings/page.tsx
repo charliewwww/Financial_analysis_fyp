@@ -26,6 +26,7 @@ import {
   Play,
   Radio,
   RefreshCw,
+  RotateCcw,
   Save,
   Server,
   ShieldCheck,
@@ -57,9 +58,23 @@ import {
 } from "@/lib/llm-creds";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { useMarket } from "@/lib/market-context";
-import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
+import {
+  usePersonalRiskProfile,
+  type PersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  applyTheme,
+  getServerThemeSnapshot,
+  getThemeSnapshot,
+  subscribeTheme,
+  type Theme,
+} from "@/lib/theme";
 import { formatCostUsd, priceForModel } from "@/lib/token-cost";
+import {
+  createWorkspaceBackupSnapshot,
+  type WorkspaceBackupCounts,
+} from "@/lib/workspace-backup";
 
 interface ProviderPreset {
   id: string;
@@ -485,6 +500,91 @@ function formatBoardEstimateUsd(value: number): string {
   return formatCostUsd(Math.max(0, value));
 }
 
+interface DeskDiagnosticsInput {
+  isCustomRouting: boolean;
+  host: string;
+  model: string;
+  hasApiKey: boolean;
+  boardCostBadge: string;
+  localRuntime: LocalLlmRuntimeSnapshot | null;
+  market: "us" | "hk";
+  theme: Theme;
+  audioEnabled: boolean;
+  riskProfile: PersonalRiskProfile;
+  counts: WorkspaceBackupCounts;
+}
+
+function buildDeskDiagnosticsMarkdown(input: DeskDiagnosticsInput): string {
+  const {
+    isCustomRouting,
+    host,
+    model,
+    hasApiKey,
+    boardCostBadge,
+    localRuntime,
+    market,
+    theme,
+    audioEnabled,
+    riskProfile,
+    counts,
+  } = input;
+
+  const routingMode = isCustomRouting
+    ? "Custom Browser-Local Provider"
+    : "Platform Default";
+  const activeModel = model.trim() || "Platform default";
+  const apiKeyStatus = hasApiKey
+    ? "Configured (redacted · browser-local only)"
+    : "Not set (managed / local)";
+
+  const serverRuntimeLines = localRuntime
+    ? [
+        `- **Server Provider / Model:** ${localRuntime.server_provider} · ${localRuntime.server_model}`,
+        `- **Concurrency:** ${localRuntime.llm_max_concurrency} ${localRuntime.llm_max_concurrency === 1 ? "slot" : "slots"}`,
+        `- **Local Ollama:** ${
+          localRuntime.reachable
+            ? `Ollama live · ${localRuntime.models.length} ${localRuntime.models.length === 1 ? "local model" : "local models"}`
+            : "Ollama offline"
+        }`,
+      ]
+    : ["- **Status:** Not probed / offline"];
+
+  const activeMarketLabel = market === "hk" ? "HKEX Hong Kong" : "US Equities";
+  const activeThemeLabel = theme === "dark" ? "Dark" : "Light";
+  const audioLabel = audioEnabled ? "ON" : "Muted";
+  const riskBudgetLabel = `${riskProfile.defaultRiskPct}% risk · ${riskProfile.maxSingleNameCapPct}% cap`;
+
+  return [
+    "# MarketPulse Desk Diagnostics",
+    "",
+    "## Active Routing & Board Cost",
+    `- **Routing Mode:** ${routingMode}`,
+    `- **Host:** ${host}`,
+    `- **Model:** ${activeModel}`,
+    `- **API Key:** ${apiKeyStatus}`,
+    `- **Est. 4-Desk Board Cost (~29k tok):** ${boardCostBadge}`,
+    "",
+    "## Server Runtime & Local Ollama",
+    ...serverRuntimeLines,
+    "",
+    "## Desk Preferences",
+    `- **Active Market:** ${activeMarketLabel}`,
+    `- **Active Theme:** ${activeThemeLabel}`,
+    `- **Opt-In Desk Audio:** ${audioLabel}`,
+    `- **Preferred Broker:** ${riskProfile.preferredBroker}`,
+    `- **Risk Budget:** ${riskBudgetLabel}`,
+    "",
+    "## 9-Store Workspace Inventory",
+    `- **Holdings:** ${counts.holdings}`,
+    `- **Journal Trades:** ${counts.trades}`,
+    `- **Streak Days:** ${counts.streakDays}`,
+    `- **Armed Alerts:** ${counts.alerts}`,
+    `- **Pinned Ideas:** ${counts.pinnedTickers}`,
+    `- **Private Notes:** ${counts.tickerNotes}`,
+    `- **Custom Desk Weights:** ${counts.hasCustomDeskWeights ? "Yes" : "No"}`,
+  ].join("\n");
+}
+
 type AuditionCueId = "tick" | "arm" | "complete";
 
 interface DeskAudioCueSpec {
@@ -522,6 +622,11 @@ export default function SettingsPage() {
   const { market } = useMarket();
   const riskProfile = usePersonalRiskProfile();
   const audioEnabled = useDeskSoundEnabled();
+  const activeTheme = useSyncExternalStore(
+    subscribeTheme,
+    getThemeSnapshot,
+    getServerThemeSnapshot,
+  );
 
   const savedRaw = useSyncExternalStore(
     subscribeCreds,
@@ -540,9 +645,13 @@ export default function SettingsPage() {
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<ReadinessReport | null>(null);
   const [copiedOllamaEnv, setCopiedOllamaEnv] = useState(false);
+  const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
+  const [resetUiNotice, setResetUiNotice] = useState(false);
   const [activeAuditionCue, setActiveAuditionCue] = useState<AuditionCueId | null>(null);
   const [showMutedAuditionHint, setShowMutedAuditionHint] = useState(false);
   const copyOllamaEnvTimerRef = useRef<number | null>(null);
+  const copyDiagnosticsTimerRef = useRef<number | null>(null);
+  const resetUiTimerRef = useRef<number | null>(null);
   const auditionCueTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const presetMagneticProps = useMagneticPointerProps<HTMLButtonElement>();
@@ -555,6 +664,14 @@ export default function SettingsPage() {
       if (copyOllamaEnvTimerRef.current != null) {
         window.clearTimeout(copyOllamaEnvTimerRef.current);
         copyOllamaEnvTimerRef.current = null;
+      }
+      if (copyDiagnosticsTimerRef.current != null) {
+        window.clearTimeout(copyDiagnosticsTimerRef.current);
+        copyDiagnosticsTimerRef.current = null;
+      }
+      if (resetUiTimerRef.current != null) {
+        window.clearTimeout(resetUiTimerRef.current);
+        resetUiTimerRef.current = null;
       }
       if (auditionCueTimerRef.current != null) {
         window.clearTimeout(auditionCueTimerRef.current);
@@ -756,6 +873,81 @@ export default function SettingsPage() {
       }
       setActiveAuditionCue(null);
     }
+  }
+
+  const handleCopyDiagnostics = useCallback(async () => {
+    const { counts } = createWorkspaceBackupSnapshot();
+    const markdown = buildDeskDiagnosticsMarkdown({
+      isCustomRouting: hasCustomConfig(creds),
+      host: formatHost(creds.baseUrl),
+      model: creds.model,
+      hasApiKey: Boolean(creds.apiKey.trim()),
+      boardCostBadge: liveCostEstimate.badgeLabel,
+      localRuntime,
+      market,
+      theme: activeTheme,
+      audioEnabled,
+      riskProfile,
+      counts,
+    });
+    if (!markdown) return;
+    playDeskSound("tick");
+
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      copyWithFocusedTextareaFallback(markdown);
+    }
+
+    if (!mountedRef.current) return;
+    setCopiedDiagnostics(true);
+    if (copyDiagnosticsTimerRef.current != null) {
+      window.clearTimeout(copyDiagnosticsTimerRef.current);
+    }
+    copyDiagnosticsTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedDiagnostics(false);
+      }
+      copyDiagnosticsTimerRef.current = null;
+    }, 2000);
+  }, [
+    activeTheme,
+    audioEnabled,
+    creds,
+    liveCostEstimate.badgeLabel,
+    localRuntime,
+    market,
+    riskProfile,
+  ]);
+
+  function handleResetUiAndAudioDefaults() {
+    if (audioEnabled) {
+      playDeskSound("tick");
+    }
+    setDeskSoundEnabled(false);
+    if (auditionCueTimerRef.current != null) {
+      window.clearTimeout(auditionCueTimerRef.current);
+      auditionCueTimerRef.current = null;
+    }
+    setActiveAuditionCue(null);
+    setShowMutedAuditionHint(false);
+    applyTheme("light");
+
+    setResetUiNotice(true);
+    if (resetUiTimerRef.current != null) {
+      window.clearTimeout(resetUiTimerRef.current);
+    }
+    resetUiTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setResetUiNotice(false);
+      }
+      resetUiTimerRef.current = null;
+    }, 2500);
   }
 
   function handleAuditionCue(cueId: AuditionCueId) {
@@ -1668,7 +1860,7 @@ export default function SettingsPage() {
             </div>
           </div>
 
-          <div className="flex min-w-0 flex-wrap items-center gap-2.5 border-t border-[var(--al-outline)] pt-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5 pt-0.5">
             <Link
               href="/profile#risk-defaults"
               data-testid="settings-link-risk-defaults"
@@ -1684,6 +1876,57 @@ export default function SettingsPage() {
               9-Store Workspace Backup →
             </Link>
           </div>
+        </div>
+
+        {/* Footer Utility Strip: Desk Diagnostics Copy & Safe UI/Audio Reset */}
+        <div
+          data-testid="settings-desk-utilities-strip"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5 border-t border-[var(--al-outline)] pt-3.5"
+        >
+          <button
+            type="button"
+            data-testid="settings-copy-diagnostics-btn"
+            onClick={() => void handleCopyDiagnostics()}
+            className={
+              copiedDiagnostics
+                ? "inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 dark:border-emerald-500 dark:bg-emerald-600 dark:text-white"
+                : "inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+            }
+          >
+            {copiedDiagnostics ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden />
+                <span>Copied diagnostics</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3.5 shrink-0" aria-hidden />
+                <span>Copy Desk Diagnostics (.md)</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="settings-reset-ui-btn"
+            onClick={handleResetUiAndAudioDefaults}
+            className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:bg-[#1e293b] dark:text-slate-100 dark:hover:border-[var(--al-gold)] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]"
+          >
+            <RotateCcw className="size-3.5 shrink-0" aria-hidden />
+            <span>Reset UI &amp; Audio Defaults</span>
+          </button>
+
+          {resetUiNotice ? (
+            <span
+              data-testid="settings-reset-ui-notice"
+              role="status"
+              aria-live="polite"
+              className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 text-xs font-semibold text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+            >
+              <Check className="size-3.5 shrink-0" aria-hidden />
+              <span>UI &amp; audio reset · data untouched</span>
+            </span>
+          ) : null}
         </div>
       </section>
     </div>

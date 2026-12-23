@@ -24,6 +24,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -34,6 +35,7 @@ import * as deskAudio from "@/lib/desk-audio";
 import {
   clearAllLevelAlerts,
   LEVEL_ALERTS_STORAGE_KEY,
+  upsertSingleLevelAlert,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import {
@@ -1584,5 +1586,559 @@ describe("Cycle 79 Track 79A: Buy-Thesis Tags, Anti-Panic Notes & 1-Click Arm Al
       "0700.HK",
       "MSFT",
     ]);
+  });
+});
+
+// ── 7. Cycle 118 Track 118A: Holdings Quick Filter & Instant Search Strip ────
+
+describe("Cycle 118 Track 118A: Holdings Quick Filter & Instant Search Strip", () => {
+  it("renders filter bar only when holdings exist, displays accurate slice counts, and omits conditional chips with 0 count", async () => {
+    // Empty portfolio -> filter bar MUST NOT render
+    const { unmount } = render(<PortfolioCopilotPanel />);
+    expect(
+      screen.queryByTestId("portfolio-holdings-filter-bar"),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    // US-only profitable holdings (1 with armed stop, 1 without) -> omits HKEX and Underwater
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 120,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "MSFT",
+      shares: 10,
+      avgCost: 400,
+      currency: "USD",
+    });
+    upsertSingleLevelAlert({
+      id: "NVDA:stop",
+      ticker: "NVDA",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 134,
+      direction: "below",
+      currencyPrefix: "$",
+      armedSpot: 150,
+    });
+
+    const { unmount: unmountUsOnly } = render(<PortfolioCopilotPanel />);
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-row-NVDA")).toBeInTheDocument();
+    });
+
+    const usFilterBar = screen.getByTestId("portfolio-holdings-filter-bar");
+    expect(usFilterBar).toBeInTheDocument();
+    const usGroup = within(usFilterBar).getByRole("group", {
+      name: "Filter holdings",
+    });
+    expect(within(usGroup).getByTestId("portfolio-filter-all")).toHaveTextContent(
+      "All (2)",
+    );
+    expect(within(usGroup).getByTestId("portfolio-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(usGroup).getByTestId("portfolio-filter-us")).toHaveTextContent(
+      "US (2)",
+    );
+    expect(
+      within(usGroup).getByTestId("portfolio-filter-no-stop"),
+    ).toHaveTextContent("No Stop (1)");
+    expect(screen.queryByTestId("portfolio-filter-hk")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("portfolio-filter-underwater"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("portfolio-holdings-filtered-count"),
+    ).not.toBeInTheDocument();
+    unmountUsOnly();
+
+    // Full sample HK/US portfolio (all 4 profitable on default mock quotes, 0 armed stops)
+    clearPortfolioState();
+    clearAllLevelAlerts();
+    loadSampleHkUsPortfolio();
+
+    render(<PortfolioCopilotPanel />);
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-row-0700.HK")).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId("portfolio-filter-all")).toHaveTextContent(
+      "All (4)",
+    );
+    expect(screen.getByTestId("portfolio-filter-hk")).toHaveTextContent(
+      "HKEX (2)",
+    );
+    expect(screen.getByTestId("portfolio-filter-us")).toHaveTextContent(
+      "US (2)",
+    );
+    expect(screen.getByTestId("portfolio-filter-no-stop")).toHaveTextContent(
+      "No Stop (4)",
+    );
+    expect(
+      screen.queryByTestId("portfolio-filter-underwater"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Current Holdings (4)" }),
+    ).toBeInTheDocument();
+  });
+
+  it("filters both desktop rows and mobile cards by HKEX, US, Underwater, and No Stop with live Showing X of Y readout", async () => {
+    // Make 1299.HK underwater (spot HK$60 vs avgCost HK$67.50)
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+      if (market === "hk") {
+        return {
+          market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+          scanned_at: 1766500000,
+          count: 2,
+          rows: [
+            {
+              ticker: "0700.HK",
+              sectors: [],
+              price: 395,
+              change_1d_pct: 1.4,
+              change_1w_pct: 3.1,
+              volume: 12000000,
+              error: null,
+            },
+            {
+              ticker: "1299.HK",
+              sectors: [],
+              price: 60,
+              change_1d_pct: -3.2,
+              change_1w_pct: -5.4,
+              volume: 9000000,
+              error: null,
+            },
+          ],
+        };
+      }
+      return {
+        market: { id: "us", name: "US Equities", currency: "USD" },
+        scanned_at: 1766500000,
+        count: 2,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: [],
+            price: 150,
+            change_1d_pct: 1.8,
+            change_1w_pct: 4.5,
+            volume: 45000000,
+            error: null,
+          },
+          {
+            ticker: "MSFT",
+            sectors: [],
+            price: 445,
+            change_1d_pct: 0.5,
+            change_1w_pct: 1.2,
+            volume: 18000000,
+            error: null,
+          },
+        ],
+      };
+    });
+
+    loadSampleHkUsPortfolio();
+    upsertSingleLevelAlert({
+      id: "NVDA:stop",
+      ticker: "NVDA",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 134,
+      direction: "below",
+      currencyPrefix: "$",
+      armedSpot: 150,
+    });
+
+    const { container } = render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("portfolio-filter-underwater"),
+      ).toHaveTextContent("Underwater (1)");
+    });
+
+    const getDesktopTickers = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>('[data-testid^="portfolio-row-"]'),
+      )
+        .map((el) => el.getAttribute("data-testid")!.replace("portfolio-row-", ""))
+        .sort();
+
+    const getMobileTickers = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-testid^="portfolio-mobile-card-"]',
+        ),
+      )
+        .map((el) =>
+          el.getAttribute("data-testid")!.replace("portfolio-mobile-card-", ""),
+        )
+        .sort();
+
+    // HKEX (2)
+    fireEvent.click(screen.getByTestId("portfolio-filter-hk"));
+    expect(screen.getByTestId("portfolio-filter-hk")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(getDesktopTickers()).toEqual(["0700.HK", "1299.HK"]);
+    expect(getMobileTickers()).toEqual(["0700.HK", "1299.HK"]);
+    expect(
+      screen.getByTestId("portfolio-holdings-filtered-count"),
+    ).toHaveTextContent("Showing 2 of 4");
+    expect(
+      screen.getByRole("heading", { name: "Current Holdings (4)" }),
+    ).toBeInTheDocument();
+
+    // US (2)
+    fireEvent.click(screen.getByTestId("portfolio-filter-us"));
+    expect(getDesktopTickers()).toEqual(["MSFT", "NVDA"]);
+    expect(getMobileTickers()).toEqual(["MSFT", "NVDA"]);
+    expect(
+      screen.getByTestId("portfolio-holdings-filtered-count"),
+    ).toHaveTextContent("Showing 2 of 4");
+
+    // Underwater (1)
+    fireEvent.click(screen.getByTestId("portfolio-filter-underwater"));
+    expect(getDesktopTickers()).toEqual(["1299.HK"]);
+    expect(getMobileTickers()).toEqual(["1299.HK"]);
+    expect(
+      screen.getByTestId("portfolio-holdings-filtered-count"),
+    ).toHaveTextContent("Showing 1 of 4");
+
+    // No Stop (3) -> excludes armed NVDA
+    fireEvent.click(screen.getByTestId("portfolio-filter-no-stop"));
+    expect(screen.getByTestId("portfolio-filter-no-stop")).toHaveTextContent(
+      "No Stop (3)",
+    );
+    expect(getDesktopTickers()).toEqual(["0700.HK", "1299.HK", "MSFT"]);
+    expect(getMobileTickers()).toEqual(["0700.HK", "1299.HK", "MSFT"]);
+    expect(
+      screen.getByTestId("portfolio-holdings-filtered-count"),
+    ).toHaveTextContent("Showing 3 of 4");
+
+    // Back to All (4)
+    fireEvent.click(screen.getByTestId("portfolio-filter-all"));
+    expect(getDesktopTickers()).toEqual(["0700.HK", "1299.HK", "MSFT", "NVDA"]);
+    expect(getMobileTickers()).toEqual(["0700.HK", "1299.HK", "MSFT", "NVDA"]);
+    expect(
+      screen.queryByTestId("portfolio-holdings-filtered-count"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("auto-falls back to All cleanly when active No Stop filter drops to 0 after arming all stops", async () => {
+    loadSampleHkUsPortfolio();
+    render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-filter-no-stop")).toHaveTextContent(
+        "No Stop (4)",
+      );
+    });
+
+    // Activate No Stop filter
+    fireEvent.click(screen.getByTestId("portfolio-filter-no-stop"));
+    expect(screen.getByTestId("portfolio-filter-no-stop")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("portfolio-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(
+      screen.getByTestId("portfolio-holdings-filtered-count"),
+    ).toHaveTextContent("Showing 4 of 4");
+
+    // Click Arm All Stops -> No Stop count hits 0, chip hides, effective filter auto-falls back to All
+    fireEvent.click(screen.getByTestId("portfolio-arm-all-stops-btn"));
+
+    expect(
+      screen.queryByTestId("portfolio-filter-no-stop"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.queryByTestId("portfolio-holdings-filtered-count"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-row-0700.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-row-NVDA")).toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-mobile-card-0700.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-mobile-card-NVDA")).toBeInTheDocument();
+
+    // Adding a new unarmed holding resurfaces No Stop (1) without snapping away from All (5)
+    fireEvent.change(screen.getByTestId("portfolio-input-ticker"), {
+      target: { value: "AAPL" },
+    });
+    fireEvent.change(screen.getByTestId("portfolio-input-shares"), {
+      target: { value: "10" },
+    });
+    fireEvent.change(screen.getByTestId("portfolio-input-avg-cost"), {
+      target: { value: "215" },
+    });
+    fireEvent.submit(screen.getByTestId("portfolio-add-form"));
+
+    expect(screen.getByTestId("portfolio-filter-no-stop")).toHaveTextContent(
+      "No Stop (1)",
+    );
+    expect(screen.getByTestId("portfolio-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("portfolio-row-0700.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-row-AAPL")).toBeInTheDocument();
+  });
+
+  it("filters case-insensitively across ticker, thesis tag, and thesis note, and clears cleanly via the clear button", async () => {
+    loadSampleHkUsPortfolio();
+    render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-row-0700.HK")).toBeInTheDocument();
+    });
+
+    const searchInput = screen.getByTestId("portfolio-holdings-search");
+    expect(
+      screen.queryByTestId("portfolio-holdings-search-clear"),
+    ).not.toBeInTheDocument();
+
+    // Case-insensitive ticker search
+    fireEvent.change(searchInput, { target: { value: "nvda" } });
+    expect(screen.getByTestId("portfolio-row-NVDA")).toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-mobile-card-NVDA")).toBeInTheDocument();
+    expect(screen.queryByTestId("portfolio-row-0700.HK")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("portfolio-row-MSFT")).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("portfolio-holdings-filtered-count"),
+    ).toHaveTextContent("Showing 1 of 4");
+    expect(
+      screen.getByTestId("portfolio-holdings-search-clear"),
+    ).toBeInTheDocument();
+
+    // Case-insensitive thesis tag search ("Dividend" -> 1299.HK)
+    fireEvent.change(searchInput, { target: { value: "DIVIDEND" } });
+    expect(screen.getByTestId("portfolio-row-1299.HK")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("portfolio-mobile-card-1299.HK"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("portfolio-row-NVDA")).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("portfolio-holdings-filtered-count"),
+    ).toHaveTextContent("Showing 1 of 4");
+
+    // Case-insensitive thesis note search ("copilot" -> MSFT note)
+    fireEvent.change(searchInput, { target: { value: "copilot" } });
+    expect(screen.getByTestId("portfolio-row-MSFT")).toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-mobile-card-MSFT")).toBeInTheDocument();
+    expect(screen.queryByTestId("portfolio-row-1299.HK")).not.toBeInTheDocument();
+
+    // Clear search button resets input & restores all 4 rows
+    fireEvent.click(screen.getByTestId("portfolio-holdings-search-clear"));
+    expect(searchInput).toHaveValue("");
+    expect(
+      screen.queryByTestId("portfolio-holdings-search-clear"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("portfolio-holdings-filtered-count"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-row-0700.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-row-NVDA")).toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-row-MSFT")).toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-row-1299.HK")).toBeInTheDocument();
+  });
+
+  it("shows solid empty-filter state with 1-click Reset Filters when combined filter and search yield 0 rows", async () => {
+    loadSampleHkUsPortfolio();
+    const { container } = render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-row-0700.HK")).toBeInTheDocument();
+    });
+
+    // Combine HKEX filter + US-only search ("copilot") -> 0 matches
+    fireEvent.click(screen.getByTestId("portfolio-filter-hk"));
+    fireEvent.change(screen.getByTestId("portfolio-holdings-search"), {
+      target: { value: "copilot" },
+    });
+
+    const emptyFilter = screen.getByTestId("portfolio-holdings-empty-filter");
+    expect(emptyFilter).toBeInTheDocument();
+    expect(
+      screen.getByTestId("portfolio-holdings-filtered-count"),
+    ).toHaveTextContent("Showing 0 of 4");
+    expect(
+      container.querySelectorAll('[data-testid^="portfolio-row-"]'),
+    ).toHaveLength(0);
+    expect(
+      container.querySelectorAll('[data-testid^="portfolio-mobile-card-"]'),
+    ).toHaveLength(0);
+    expect(container.querySelector("table")).toBeNull();
+
+    // 1-click Reset Filters restores default All filter, clears search, and brings back rows
+    const resetBtn = screen.getByTestId("portfolio-holdings-reset-filter-btn");
+    expect(resetBtn).toHaveTextContent("Reset Filters");
+    fireEvent.click(resetBtn);
+
+    expect(
+      screen.queryByTestId("portfolio-holdings-empty-filter"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("portfolio-holdings-search")).toHaveValue("");
+    expect(
+      screen.queryByTestId("portfolio-holdings-filtered-count"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-row-0700.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-row-NVDA")).toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-row-MSFT")).toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-row-1299.HK")).toBeInTheDocument();
+  });
+
+  it("fires playDeskSound('tick') on filter chip selection, search clear, and Reset Filters", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      loadSampleHkUsPortfolio();
+      render(<PortfolioCopilotPanel />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("portfolio-filter-hk")).toBeInTheDocument();
+      });
+
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("portfolio-filter-hk"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+
+      soundSpy.mockClear();
+      fireEvent.change(screen.getByTestId("portfolio-holdings-search"), {
+        target: { value: "nonexistent-ticker" },
+      });
+      fireEvent.click(screen.getByTestId("portfolio-holdings-search-clear"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+
+      soundSpy.mockClear();
+      fireEvent.change(screen.getByTestId("portfolio-holdings-search"), {
+        target: { value: "nonexistent-ticker" },
+      });
+      fireEvent.click(
+        screen.getByTestId("portfolio-holdings-reset-filter-btn"),
+      );
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("preserves frozenRowOrder during inline thesis editing even when a holdings filter is active", async () => {
+    loadSampleHkUsPortfolio();
+    const { container } = render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-row-0700.HK")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("portfolio-filter-hk"));
+    const getVisibleDesktopOrder = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>('[data-testid^="portfolio-row-"]'),
+      ).map((el) =>
+        el.getAttribute("data-testid")!.replace("portfolio-row-", ""),
+      );
+
+    const beforeEditOrder = getVisibleDesktopOrder();
+    expect(beforeEditOrder).toHaveLength(2);
+    expect(beforeEditOrder).toContain("0700.HK");
+    expect(beforeEditOrder).toContain("1299.HK");
+
+    fireEvent.click(screen.getByTestId("portfolio-edit-thesis-0700.HK"));
+    expect(
+      screen.getByTestId("portfolio-thesis-editor-0700.HK"),
+    ).toBeInTheDocument();
+    expect(getVisibleDesktopOrder()).toEqual(beforeEditOrder);
+
+    fireEvent.click(screen.getByTestId("portfolio-thesis-cancel-0700.HK"));
+    expect(getVisibleDesktopOrder()).toEqual(beforeEditOrder);
+  });
+
+  it("enforces craft invariants: print:hidden, zero .al-glass/backdrop-blur, high-contrast Light/Dark gold active pills without .al-chip-btn, and mobile-safe search sizing", async () => {
+    loadSampleHkUsPortfolio();
+    render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("portfolio-holdings-filter-bar"),
+      ).toBeInTheDocument();
+    });
+
+    const filterBar = screen.getByTestId("portfolio-holdings-filter-bar");
+    expect(filterBar.className).toContain("print:hidden");
+    expect(filterBar.className).toContain("min-w-0");
+    expect(filterBar.className).toContain("max-w-full");
+    expect(filterBar.className).toContain("flex-col");
+    expect(filterBar.className).toContain("sm:flex-row");
+    expect(filterBar.className).not.toContain("al-glass");
+    expect(filterBar.className).not.toContain("backdrop-blur");
+    expect(filterBar.querySelector(".al-glass")).toBeNull();
+    expect(filterBar.innerHTML).not.toContain("al-glass");
+    expect(filterBar.innerHTML).not.toContain("backdrop-blur");
+
+    // Active gold pill uses exact high-contrast Light & Dark tokens without .al-chip-btn
+    const allChip = screen.getByTestId("portfolio-filter-all");
+    const hkChip = screen.getByTestId("portfolio-filter-hk");
+    expect(allChip.className).toContain("border-[var(--al-gold)]");
+    expect(allChip.className).toContain("bg-[#fef9eb]");
+    expect(allChip.className).toContain("text-[#7c5a00]");
+    expect(allChip.className).toContain("dark:bg-[#241d0c]");
+    expect(allChip.className).toContain("dark:text-[#f5d57a]");
+    expect(allChip.className).not.toContain("al-chip-btn");
+    expect(allChip.className).not.toContain("al-glass");
+
+    // Inactive chip uses solid neutral Light & Dark tokens
+    expect(hkChip.className).toContain("border-[var(--al-outline)]");
+    expect(hkChip.className).toContain("bg-slate-50");
+    expect(hkChip.className).toContain("text-slate-700");
+    expect(hkChip.className).toContain("dark:bg-[#1e293b]");
+    expect(hkChip.className).toContain("dark:text-slate-200");
+    expect(hkChip.className).not.toContain("al-glass");
+
+    // Search input & wrapper sizing inside flex-col sm:flex-row (no bare flex-1!)
+    const searchInput = screen.getByTestId("portfolio-holdings-search");
+    expect(searchInput).toHaveAttribute(
+      "placeholder",
+      "Search ticker or thesis...",
+    );
+    expect(searchInput).toHaveAttribute("aria-label", "Search holdings");
+    expect(searchInput.className).toContain("min-h-9");
+    expect(searchInput.className).toContain("shrink-0");
+    expect(searchInput.className).toContain("sm:w-52");
+
+    const searchWrapper = searchInput.parentElement!;
+    expect(searchWrapper.className).toContain("w-full");
+    expect(searchWrapper.className).toContain("min-h-9");
+    expect(searchWrapper.className).toContain("shrink-0");
+    expect(searchWrapper.className).toContain("sm:w-52");
+    expect(searchWrapper.className).not.toMatch(/\bflex-1\b/);
+
+    // Trigger empty state and verify solid surface & zero .al-glass/backdrop-blur
+    fireEvent.change(searchInput, { target: { value: "zz-no-match" } });
+    const emptyState = screen.getByTestId("portfolio-holdings-empty-filter");
+    expect(emptyState.className).toContain("bg-[var(--al-surface-card)]");
+    expect(emptyState.className).not.toContain("al-glass");
+    expect(emptyState.className).not.toContain("backdrop-blur");
+    expect(emptyState.innerHTML).not.toContain("al-glass");
+    expect(emptyState.innerHTML).not.toContain("backdrop-blur");
   });
 });

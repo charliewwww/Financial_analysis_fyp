@@ -1178,7 +1178,7 @@ describe("Cycle 98 Track 98A — computeDualMarketDeskSchedule & Interactive Des
       // Solid museum-editorial surface guard: zero .al-glass & zero backdrop-blur
       expect(popover.className).toContain("bg-white");
       expect(popover.className).toContain("dark:bg-[#161e2e]");
-      expect(popover.className).toContain("z-[75]");
+      expect(popover.className).toContain("z-[90]");
       expect(popover.outerHTML).not.toContain("al-glass");
       expect(popover.outerHTML).not.toContain("backdrop-blur");
 
@@ -1539,6 +1539,7 @@ describe("Cycle 117 Track 117C — Global Ritual Check-In & Copy Desk Schedule P
     fireEvent.click(screen.getByTestId("live-session-pulse"));
     const popover = screen.getByTestId("session-clock-popover");
 
+    expect(popover.className).toContain("z-[90]");
     expect(popover.className).toContain("w-[320px]");
     expect(popover.className).toContain("max-w-[calc(100vw-24px)]");
     expect(popover.outerHTML).not.toMatch(/\bal-glass\b/);

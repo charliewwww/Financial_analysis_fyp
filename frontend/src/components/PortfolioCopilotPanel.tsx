@@ -17,6 +17,7 @@ import {
   Pencil,
   Plus,
   Printer,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -260,6 +261,8 @@ function getThesisTagBadgeAppearance(tag: HoldingThesisTag): {
   }
 }
 
+type HoldingsFilter = "all" | "hk" | "us" | "underwater" | "no_stop";
+
 export function PortfolioCopilotPanel() {
   const portfolio = usePortfolioState();
   const levelAlerts = useLevelAlerts();
@@ -312,6 +315,10 @@ export function PortfolioCopilotPanel() {
     HoldingThesisTag | undefined
   >(undefined);
   const [draftThesisNote, setDraftThesisNote] = useState("");
+
+  // Holdings quick filter & instant search state
+  const [holdingsFilter, setHoldingsFilter] = useState<HoldingsFilter>("all");
+  const [holdingsSearch, setHoldingsSearch] = useState("");
 
   // Import CSV modal state
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -547,6 +554,82 @@ export function PortfolioCopilotPanel() {
     });
   }, [evaluation.rows, editingThesisTicker, frozenRowOrder]);
 
+  const holdingsFilterCounts = useMemo(() => {
+    let hk = 0;
+    let us = 0;
+    let underwater = 0;
+    let noStop = 0;
+    for (const row of evaluation.rows) {
+      if (row.currency === "HKD") hk += 1;
+      if (row.currency === "USD") us += 1;
+      if (row.unrealizedPnl < 0) underwater += 1;
+      if (!hasArmedStop(row.ticker, levelAlerts)) noStop += 1;
+    }
+    return {
+      all: evaluation.rows.length,
+      hk,
+      us,
+      underwater,
+      no_stop: noStop,
+    };
+  }, [evaluation.rows, levelAlerts]);
+
+  const effectiveHoldingsFilter: HoldingsFilter =
+    holdingsFilter !== "all" && holdingsFilterCounts[holdingsFilter] === 0
+      ? "all"
+      : holdingsFilter;
+
+  const normalizedHoldingsQuery = holdingsSearch.trim().toLowerCase();
+  const isHoldingsFiltered =
+    effectiveHoldingsFilter !== "all" || normalizedHoldingsQuery !== "";
+
+  const filteredRows = useMemo(() => {
+    if (
+      effectiveHoldingsFilter === "all" &&
+      normalizedHoldingsQuery === ""
+    ) {
+      return renderedRows;
+    }
+    return renderedRows.filter((row) => {
+      if (effectiveHoldingsFilter === "hk" && row.currency !== "HKD") {
+        return false;
+      }
+      if (effectiveHoldingsFilter === "us" && row.currency !== "USD") {
+        return false;
+      }
+      if (
+        effectiveHoldingsFilter === "underwater" &&
+        !(row.unrealizedPnl < 0)
+      ) {
+        return false;
+      }
+      if (
+        effectiveHoldingsFilter === "no_stop" &&
+        hasArmedStop(row.ticker, levelAlerts)
+      ) {
+        return false;
+      }
+      if (normalizedHoldingsQuery !== "") {
+        const tickerMatch = row.ticker
+          .toLowerCase()
+          .includes(normalizedHoldingsQuery);
+        const tagMatch = (row.holding.thesisTag ?? "")
+          .toLowerCase()
+          .includes(normalizedHoldingsQuery);
+        const noteMatch = (row.holding.note ?? "")
+          .toLowerCase()
+          .includes(normalizedHoldingsQuery);
+        if (!tickerMatch && !tagMatch && !noteMatch) return false;
+      }
+      return true;
+    });
+  }, [
+    renderedRows,
+    effectiveHoldingsFilter,
+    normalizedHoldingsQuery,
+    levelAlerts,
+  ]);
+
   const recommendations = useMemo(
     () =>
       recommendIdleCashDeployment({
@@ -769,11 +852,30 @@ export function PortfolioCopilotPanel() {
       avgCost,
       currency: inferPortfolioCurrency(sym),
     });
+    if (effectiveHoldingsFilter === "all" && holdingsFilter !== "all") {
+      setHoldingsFilter("all");
+    }
     playDeskSound("complete");
     setTickerInput("");
     setSharesInput("");
     setAvgCostInput("");
     setFormError(null);
+  }
+
+  function handleSelectHoldingsFilter(next: HoldingsFilter) {
+    setHoldingsFilter(next);
+    playDeskSound("tick");
+  }
+
+  function handleClearHoldingsSearch() {
+    setHoldingsSearch("");
+    playDeskSound("tick");
+  }
+
+  function handleResetHoldingsFilters() {
+    setHoldingsFilter("all");
+    setHoldingsSearch("");
+    playDeskSound("tick");
   }
 
   function handleCashChange(field: "idleCashUsd" | "idleCashHkd", raw: string) {
@@ -1326,7 +1428,11 @@ export function PortfolioCopilotPanel() {
     if (importMode === "replace") {
       setEditingThesis(null);
       setFrozenRowOrder(null);
+      setHoldingsFilter("all");
+      setHoldingsSearch("");
       clearPortfolioState();
+    } else if (effectiveHoldingsFilter === "all" && holdingsFilter !== "all") {
+      setHoldingsFilter("all");
     }
 
     for (const holding of parsedCsv.holdings) {
@@ -1822,6 +1928,8 @@ export function PortfolioCopilotPanel() {
                   setJustArmedAllStops(false);
                   setEditingThesis(null);
                   setFrozenRowOrder(null);
+                  setHoldingsFilter("all");
+                  setHoldingsSearch("");
                   clearPortfolioState();
                 }}
                 title="Clear saved portfolio holdings and idle cash"
@@ -1857,6 +1965,8 @@ export function PortfolioCopilotPanel() {
                 type="button"
                 data-testid="portfolio-load-sample-btn"
                 onClick={() => {
+                  setHoldingsFilter("all");
+                  setHoldingsSearch("");
                   loadSampleHkUsPortfolio();
                   playDeskSound("complete");
                 }}
@@ -2141,24 +2251,179 @@ export function PortfolioCopilotPanel() {
                 </div>
               </div>
 
-              {/* Desktop Institutional Table */}
-              <div className="hidden overflow-x-auto rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] md:block">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
-                      <th className="px-3.5 py-2.5">Ticker</th>
-                      <th className="px-3 py-2.5 text-right">Position</th>
-                      <th className="px-3 py-2.5 text-right">Spot &amp; P&amp;L</th>
-                      <th className="px-3 py-2.5 text-right">Weight</th>
-                      <th className="px-3 py-2.5">Action Verdict</th>
-                      <th className="px-3 py-2.5">Prescription</th>
-                      <th className="px-3 py-2.5 text-right print:hidden">
-                        Guard
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--al-outline)]">
-                    {renderedRows.map((row) => {
+              {/* Holdings Quick Filter & Instant Search Strip */}
+              {evaluation.rows.length > 0 && (
+                <div
+                  data-testid="portfolio-holdings-filter-bar"
+                  className="al-print-hide print:hidden flex min-w-0 max-w-full flex-col gap-2.5 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                    <div
+                      role="group"
+                      aria-label="Filter holdings"
+                      className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                    >
+                      {(
+                        [
+                          {
+                            id: "all" as const,
+                            label: "All",
+                            count: holdingsFilterCounts.all,
+                            testId: "portfolio-filter-all",
+                            alwaysShow: true,
+                          },
+                          {
+                            id: "hk" as const,
+                            label: "HKEX",
+                            count: holdingsFilterCounts.hk,
+                            testId: "portfolio-filter-hk",
+                            alwaysShow: false,
+                          },
+                          {
+                            id: "us" as const,
+                            label: "US",
+                            count: holdingsFilterCounts.us,
+                            testId: "portfolio-filter-us",
+                            alwaysShow: false,
+                          },
+                          {
+                            id: "underwater" as const,
+                            label: "Underwater",
+                            count: holdingsFilterCounts.underwater,
+                            testId: "portfolio-filter-underwater",
+                            alwaysShow: false,
+                          },
+                          {
+                            id: "no_stop" as const,
+                            label: "No Stop",
+                            count: holdingsFilterCounts.no_stop,
+                            testId: "portfolio-filter-no-stop",
+                            alwaysShow: false,
+                          },
+                        ] as const
+                      )
+                        .filter((chip) => chip.alwaysShow || chip.count > 0)
+                        .map((chip) => {
+                          const active = effectiveHoldingsFilter === chip.id;
+                          return (
+                            <button
+                              key={chip.id}
+                              type="button"
+                              data-testid={chip.testId}
+                              aria-pressed={active}
+                              onClick={() =>
+                                handleSelectHoldingsFilter(chip.id)
+                              }
+                              className={cn(
+                                "inline-flex max-w-full items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold tabular-nums whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                                active
+                                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                                  : "border-[var(--al-outline)] bg-slate-50 text-slate-700 hover:border-slate-300 dark:bg-[#1e293b] dark:text-slate-200 dark:hover:border-slate-600",
+                              )}
+                            >
+                              {chip.label} ({chip.count})
+                            </button>
+                          );
+                        })}
+                    </div>
+
+                    {isHoldingsFiltered && (
+                      <span
+                        data-testid="portfolio-holdings-filtered-count"
+                        className="font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        Showing {filteredRows.length} of{" "}
+                        {evaluation.rows.length}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="relative flex w-full min-w-0 max-w-full min-h-9 shrink-0 items-center sm:w-52">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 size-3.5 shrink-0 text-[var(--al-on-surface-muted)]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      data-testid="portfolio-holdings-search"
+                      aria-label="Search holdings"
+                      placeholder="Search ticker or thesis..."
+                      value={holdingsSearch}
+                      onChange={(e) => setHoldingsSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && holdingsSearch.length > 0) {
+                          e.preventDefault();
+                          handleClearHoldingsSearch();
+                        }
+                      }}
+                      className={cn(
+                        "w-full min-w-0 max-w-full min-h-9 shrink-0 sm:w-52 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] py-1.5 pl-8 text-xs text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25",
+                        holdingsSearch.length > 0 ? "pr-8" : "pr-3",
+                      )}
+                    />
+                    {holdingsSearch.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="portfolio-holdings-search-clear"
+                        aria-label="Clear holdings search"
+                        onClick={handleClearHoldingsSearch}
+                        className="absolute right-1.5 inline-flex size-6 items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] dark:hover:bg-[#1e293b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                      >
+                        <X className="size-3.5 shrink-0" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {filteredRows.length === 0 ? (
+                <div
+                  data-testid="portfolio-holdings-empty-filter"
+                  className="flex min-w-0 max-w-full flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-8 text-center"
+                >
+                  <div className="space-y-1">
+                    <div className="text-sm font-bold text-[var(--al-on-surface)]">
+                      No holdings match your current filter
+                    </div>
+                    <p
+                      className="text-xs"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      Clear your search or switch back to all{" "}
+                      {evaluation.rows.length}{" "}
+                      {evaluation.rows.length === 1 ? "holding" : "holdings"}.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="portfolio-holdings-reset-filter-btn"
+                    onClick={handleResetHoldingsFilters}
+                    className="print:hidden inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-bold text-[#7c5a00] transition-colors hover:opacity-90 dark:bg-[#241d0c] dark:text-[#f5d57a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  >
+                    Reset Filters
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {/* Desktop Institutional Table */}
+                  <div className="hidden overflow-x-auto rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] md:block">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[10px] font-bold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                          <th className="px-3.5 py-2.5">Ticker</th>
+                          <th className="px-3 py-2.5 text-right">Position</th>
+                          <th className="px-3 py-2.5 text-right">Spot &amp; P&amp;L</th>
+                          <th className="px-3 py-2.5 text-right">Weight</th>
+                          <th className="px-3 py-2.5">Action Verdict</th>
+                          <th className="px-3 py-2.5">Prescription</th>
+                          <th className="px-3 py-2.5 text-right print:hidden">
+                            Guard
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--al-outline)]">
+                        {filteredRows.map((row) => {
                       const meta = ACTION_META[row.action];
                       const armed = hasArmedStop(row.ticker, levelAlerts);
                       const effectiveStop =
@@ -2339,7 +2604,7 @@ export function PortfolioCopilotPanel() {
 
               {/* Mobile Stacked Cards (390x844 0px overflow) */}
               <div className="space-y-3 md:hidden">
-                {renderedRows.map((row) => {
+                {filteredRows.map((row) => {
                   const meta = ACTION_META[row.action];
                   const armed = hasArmedStop(row.ticker, levelAlerts);
                   const effectiveStop =
@@ -2461,6 +2726,8 @@ export function PortfolioCopilotPanel() {
                   );
                 })}
               </div>
+                </>
+              )}
             </div>
 
             {/* Inline Quick-Add / Edit Form */}

@@ -34,6 +34,7 @@ import {
   partitionWaterfallStages,
   type IndexedObservabilityStage,
   type PipelineBottleneckDiagnosis,
+  type PipelineSlaForecast,
   type PipelineSlaTargetSeconds,
 } from "@/lib/observability-diagnosis";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
@@ -66,9 +67,14 @@ function escapeMarkdownCell(text: string): string {
   return text.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
 }
 
+type StageFilterMode = "all" | "llm" | "slow" | "errors";
+type StageSortMode = "order" | "duration" | "tokens";
+
 function buildObservabilityTelemetryMarkdown(
   summary: ObservabilitySummary,
   diagnosis: PipelineBottleneckDiagnosis | null,
+  slaForecast?: PipelineSlaForecast | null,
+  slaTargetSeconds?: PipelineSlaTargetSeconds,
 ): string {
   const snapshotDate = new Date().toISOString().slice(0, 10);
   const runs = summary.runs ?? 0;
@@ -174,6 +180,43 @@ function buildObservabilityTelemetryMarkdown(
         `| ${escapeMarkdownCell(formatStageLabel(stage.node_name))} | ${durationText} | ${shareText} | ${tokensText} | ${failuresText} |`,
       );
     }
+  }
+
+  if (slaForecast) {
+    const activeTarget = slaTargetSeconds ?? slaForecast.targetSeconds;
+    const activePreset = PIPELINE_SLA_PRESETS.find((p) => p.seconds === activeTarget);
+    const targetText = activePreset ? activePreset.label : `${activeTarget}s`;
+    const statusLabel =
+      slaForecast.status === "on_budget"
+        ? "ON BUDGET"
+        : slaForecast.status === "near_limit"
+          ? "NEAR LIMIT"
+          : "OVER SLA";
+    const headroomText =
+      slaForecast.headroomSeconds >= 0
+        ? `${slaForecast.headroomSeconds.toFixed(1)}s headroom`
+        : `+${Math.abs(slaForecast.headroomSeconds).toFixed(1)}s over`;
+    const utilizationText = `${Math.round(slaForecast.budgetUtilizationPct)}% (${slaForecast.totalAvgSeconds.toFixed(1)}s / ${activeTarget}s)`;
+    const throughputText =
+      slaForecast.totalAvgSeconds > 0
+        ? `~${slaForecast.boardsPerHourSequential.toLocaleString("en-US")} / ~${slaForecast.boardsPerHourConcurrent2x.toLocaleString("en-US")} boards/hr`
+        : "0 / 0 boards/hr";
+    const topConsumerText = slaForecast.slowestStageLabel
+      ? `${slaForecast.slowestStageLabel} (${slaForecast.slowestStagePctOfBudget}% of SLA)`
+      : "No timed stage (0% of SLA)";
+
+    lines.push(
+      "",
+      "## SLA Budget & Throughput Forecast",
+      "",
+      "| Metric | Value |",
+      "| --- | --- |",
+      `| Active SLA Target | ${escapeMarkdownCell(targetText)} |`,
+      `| Status | ${escapeMarkdownCell(`${statusLabel} · ${headroomText}`)} |`,
+      `| Budget Utilization | ${escapeMarkdownCell(utilizationText)} |`,
+      `| Estimated Throughput (1× / 2× Concurrency) | ${escapeMarkdownCell(throughputText)} |`,
+      `| Top Budget Consumer | ${escapeMarkdownCell(topConsumerText)} |`,
+    );
   }
 
   lines.push(
@@ -638,6 +681,8 @@ function HorizonAccuracySection({
 export default function ObservabilityPage() {
   const [hoveredTokenStage, setHoveredTokenStage] = useState<string | null>(null);
   const [showFastStages, setShowFastStages] = useState(false);
+  const [stageFilter, setStageFilter] = useState<StageFilterMode>("all");
+  const [stageSort, setStageSort] = useState<StageSortMode>("order");
   const [slaTargetSeconds, setSlaTargetSeconds] = useState<PipelineSlaTargetSeconds>(60);
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
@@ -676,14 +721,22 @@ export default function ObservabilityPage() {
   }
 
   const data = report.data;
+  const stages = data.stages;
   const healthGauges = buildHealthGauges(data);
   const diagnosis = diagnosePipelineBottleneck(data);
+  const slaForecast = computePipelineSlaForecast(stages, slaTargetSeconds);
+  const slaClampedPct = Math.min(100, Math.max(0, slaForecast.budgetUtilizationPct));
   const printDateStamp = new Date().toISOString().slice(0, 10);
 
   async function handleCopyTelemetryBrief() {
     if (isExportDisabled) return;
     playDeskSound("tick");
-    const markdown = buildObservabilityTelemetryMarkdown(data, diagnosis);
+    const markdown = buildObservabilityTelemetryMarkdown(
+      data,
+      diagnosis,
+      stages.length > 0 ? slaForecast : null,
+      slaTargetSeconds,
+    );
     if (!markdown) return;
 
     let copied = false;
@@ -716,10 +769,84 @@ export default function ObservabilityPage() {
     }
   }
 
-  const stages = data.stages;
-  const slaForecast = computePipelineSlaForecast(stages, slaTargetSeconds);
-  const slaClampedPct = Math.min(100, Math.max(0, slaForecast.budgetUtilizationPct));
   const { primaryStages, fastStages } = partitionWaterfallStages(stages);
+  const indexedStages: IndexedObservabilityStage[] = stages.map((stage, idx) => ({
+    stage,
+    stageNumber: idx + 1,
+  }));
+  const totalStageCount = indexedStages.length;
+  const llmStageCount = indexedStages.filter(
+    ({ stage }) => (stage.prompt_tokens ?? 0) + (stage.completion_tokens ?? 0) > 0,
+  ).length;
+  const slowStageCount = indexedStages.filter(
+    ({ stage }) => (stage.avg_seconds ?? 0) >= 5,
+  ).length;
+  const errorStageCount = indexedStages.filter(
+    ({ stage }) => (stage.failures ?? 0) > 0,
+  ).length;
+  const effectiveStageFilter: StageFilterMode =
+    stageFilter === "errors" && errorStageCount === 0 ? "all" : stageFilter;
+  const isDefaultStageView = effectiveStageFilter === "all" && stageSort === "order";
+
+  const filteredSortedStages: IndexedObservabilityStage[] = (() => {
+    const filtered = indexedStages.filter(({ stage }) => {
+      if (effectiveStageFilter === "llm") {
+        return (stage.prompt_tokens ?? 0) + (stage.completion_tokens ?? 0) > 0;
+      }
+      if (effectiveStageFilter === "slow") {
+        return (stage.avg_seconds ?? 0) >= 5;
+      }
+      if (effectiveStageFilter === "errors") {
+        return (stage.failures ?? 0) > 0;
+      }
+      return true;
+    });
+
+    if (stageSort === "duration") {
+      return [...filtered].sort((a, b) => {
+        const diff = (b.stage.avg_seconds ?? 0) - (a.stage.avg_seconds ?? 0);
+        return diff !== 0 ? diff : a.stageNumber - b.stageNumber;
+      });
+    }
+    if (stageSort === "tokens") {
+      return [...filtered].sort((a, b) => {
+        const tokensB = (b.stage.prompt_tokens ?? 0) + (b.stage.completion_tokens ?? 0);
+        const tokensA = (a.stage.prompt_tokens ?? 0) + (a.stage.completion_tokens ?? 0);
+        const diff = tokensB - tokensA;
+        return diff !== 0 ? diff : a.stageNumber - b.stageNumber;
+      });
+    }
+    return filtered;
+  })();
+
+  const stageFilterOptions: Array<{
+    id: StageFilterMode;
+    testId: string;
+    label: string;
+  }> = [
+    { id: "all", testId: "obs-stage-filter-all", label: `All (${totalStageCount})` },
+    { id: "llm", testId: "obs-stage-filter-llm", label: `LLM Only (${llmStageCount})` },
+    { id: "slow", testId: "obs-stage-filter-slow", label: `Slow ≥5s (${slowStageCount})` },
+    ...(errorStageCount > 0
+      ? [
+          {
+            id: "errors" as const,
+            testId: "obs-stage-filter-errors",
+            label: `With Errors (${errorStageCount})`,
+          },
+        ]
+      : []),
+  ];
+
+  const stageSortOptions: Array<{
+    id: StageSortMode;
+    testId: string;
+    label: string;
+  }> = [
+    { id: "order", testId: "obs-stage-sort-order", label: "Pipeline Order" },
+    { id: "duration", testId: "obs-stage-sort-duration", label: "Slowest First" },
+    { id: "tokens", testId: "obs-stage-sort-tokens", label: "Most Tokens" },
+  ];
   const maxStageSeconds = stages.reduce(
     (max, s) => Math.max(max, s.avg_seconds ?? 0),
     0,
@@ -1430,6 +1557,82 @@ export default function ObservabilityPage() {
           </p>
         ) : (
           <>
+            {/* Waterfall Stage Focus Filters & Sort Modes */}
+            <div
+              data-testid="obs-stage-controls"
+              className="al-print-hide flex min-w-0 max-w-full flex-col gap-2.5 rounded-xl border border-[var(--al-outline)] bg-white p-3 dark:bg-[#161e2e] lg:flex-row lg:items-center lg:justify-between print:hidden"
+            >
+              <div
+                role="group"
+                aria-label="Filter pipeline stages"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
+                <span
+                  className="mr-1 text-[10px] font-bold uppercase tracking-[0.08em]"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Filter
+                </span>
+                {stageFilterOptions.map((option) => {
+                  const isActive = effectiveStageFilter === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      data-testid={option.testId}
+                      aria-pressed={isActive}
+                      onClick={() => {
+                        playDeskSound("tick");
+                        setStageFilter(option.id);
+                      }}
+                      className={`inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${
+                        isActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                role="group"
+                aria-label="Sort pipeline stages"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
+                <span
+                  className="mr-1 text-[10px] font-bold uppercase tracking-[0.08em]"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Sort
+                </span>
+                {stageSortOptions.map((option) => {
+                  const isActive = stageSort === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      data-testid={option.testId}
+                      aria-pressed={isActive}
+                      onClick={() => {
+                        playDeskSound("tick");
+                        setStageSort(option.id);
+                      }}
+                      className={`inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 ${
+                        isActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-200"
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Legend strip */}
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]" style={{ color: "var(--al-on-surface-muted)" }}>
               <span className="inline-flex items-center gap-1.5">
@@ -1458,50 +1661,87 @@ export default function ObservabilityPage() {
             </div>
 
             {/* Stage Waterfall Rows */}
-            <div className="space-y-2.5" data-testid="obs-primary-stages-list">
-              {primaryStages.map((item) => renderStageRow(item))}
-            </div>
-
-            {fastStages.length > 0 ? (
-              <div className="min-w-0 space-y-2.5 pt-1">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="obs-toggle-fast-stages"
-                    aria-expanded={showFastStages}
-                    onClick={() => {
-                      playDeskSound("tick");
-                      setShowFastStages((prev) => !prev);
-                    }}
-                    className="al-chip-btn max-w-full whitespace-normal text-left"
-                  >
-                    {showFastStages ? (
-                      <>
-                        <ChevronUp className="size-3.5 shrink-0" aria-hidden />
-                        <span>
-                          Hide {fastStages.length} sub-100ms{" "}
-                          {fastStages.length === 1 ? "stage" : "stages"}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <ChevronDown className="size-3.5 shrink-0" aria-hidden />
-                        <span>
-                          Show {fastStages.length} sub-100ms{" "}
-                          {fastStages.length === 1 ? "stage" : "stages"} (0.0s · 0 errors)
-                        </span>
-                      </>
-                    )}
-                  </button>
+            {isDefaultStageView ? (
+              <>
+                <div className="space-y-2.5" data-testid="obs-primary-stages-list">
+                  {primaryStages.map((item) => renderStageRow(item))}
                 </div>
 
-                {showFastStages ? (
-                  <div className="space-y-2.5" data-testid="obs-fast-stages-list">
-                    {fastStages.map((item) => renderStageRow(item))}
+                {fastStages.length > 0 ? (
+                  <div className="min-w-0 space-y-2.5 pt-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="obs-toggle-fast-stages"
+                        aria-expanded={showFastStages}
+                        onClick={() => {
+                          playDeskSound("tick");
+                          setShowFastStages((prev) => !prev);
+                        }}
+                        className="al-chip-btn max-w-full whitespace-normal text-left"
+                      >
+                        {showFastStages ? (
+                          <>
+                            <ChevronUp className="size-3.5 shrink-0" aria-hidden />
+                            <span>
+                              Hide {fastStages.length} sub-100ms{" "}
+                              {fastStages.length === 1 ? "stage" : "stages"}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+                            <span>
+                              Show {fastStages.length} sub-100ms{" "}
+                              {fastStages.length === 1 ? "stage" : "stages"} (0.0s · 0 errors)
+                            </span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {showFastStages ? (
+                      <div className="space-y-2.5" data-testid="obs-fast-stages-list">
+                        {fastStages.map((item) => renderStageRow(item))}
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
+              </>
+            ) : filteredSortedStages.length > 0 ? (
+              <div className="space-y-2.5" data-testid="obs-primary-stages-list">
+                {filteredSortedStages.map((item) => renderStageRow(item))}
               </div>
-            ) : null}
+            ) : (
+              <div
+                data-testid="obs-stage-filter-empty"
+                className="flex min-w-0 max-w-full flex-col items-start justify-between gap-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-4 dark:bg-[#1e293b] sm:flex-row sm:items-center"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-sm font-bold text-[var(--al-on-surface)]">
+                    No pipeline stages match the active filter
+                  </p>
+                  <p
+                    className="text-xs leading-5"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    Switch filter chips or reset to restore the full pipeline waterfall.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="obs-stage-reset-btn"
+                  onClick={() => {
+                    playDeskSound("tick");
+                    setStageFilter("all");
+                    setStageSort("order");
+                  }}
+                  className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1.5 text-xs font-bold text-[#7c5a00] transition-colors hover:bg-[#fcf2d4] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#312810] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                >
+                  Reset Stage View
+                </button>
+              </div>
+            )}
 
             {/* Stacked Token Distribution Bar */}
             <div
