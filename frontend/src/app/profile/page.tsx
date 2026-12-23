@@ -54,6 +54,7 @@ import { DisciplineHeatmapCard } from "@/components/DisciplineHeatmapCard";
 import { PersonalRiskDefaultsCard } from "@/components/PersonalRiskDefaultsCard";
 import { Pill } from "@/components/primitives";
 import { TradeJournalPanel } from "@/components/TradeJournalPanel";
+import { WeeklyReviewPacketCard } from "@/components/WeeklyReviewPacketCard";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -1601,7 +1602,10 @@ export default function ProfilePage() {
       {/* 6. Sleep-Well Discipline Ritual & 30-Day Heatmap */}
       <DisciplineHeatmapCard />
 
-      {/* 7. Personal Trade Plan Journal & Discipline Ledger */}
+      {/* 7. 1-Click Weekly Review Executive Packet */}
+      <WeeklyReviewPacketCard />
+
+      {/* 8. Personal Trade Plan Journal & Discipline Ledger */}
       <TradeJournalPanel />
 
       {/* 7. Workspace Preferences & Model Routing Card */}

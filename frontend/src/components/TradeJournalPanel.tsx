@@ -21,6 +21,7 @@ import {
 
 import { Pill, type PillVariant } from "@/components/primitives";
 import * as api from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
 import {
   LEVEL_ALERTS_CHANGE_EVENT,
   LEVEL_ALERTS_STORAGE_KEY,
@@ -28,6 +29,7 @@ import {
   useLevelAlerts,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
   buildJournalScorecardShareCardSvg,
   downloadShareCardPng,
@@ -1763,6 +1765,7 @@ function JournalEdgeAutopsyCard({
 export function TradeJournalPanel() {
   const entries = useTradeJournal();
   const levelAlerts = useLevelAlerts();
+  const magneticKpiProps = useMagneticPointerProps<HTMLDivElement>();
   const [filter, setFilter] = useState<JournalFilter>("all");
   const [currencyFilter, setCurrencyFilter] =
     useState<JournalCurrencyFilter>("all");
@@ -2042,6 +2045,8 @@ export function TradeJournalPanel() {
     });
     if (!markdown) return;
 
+    playDeskSound("tick");
+
     let copied = false;
     try {
       copied = await copyTextToClipboard(markdown);
@@ -2119,7 +2124,13 @@ export function TradeJournalPanel() {
     if (undoState?.entryId === id) {
       clearUndoBanner();
     }
-    updateTradeJournalStatus(id, value as TradeJournalStatus);
+    const nextStatus = value as TradeJournalStatus;
+    if (nextStatus === "hit_target") {
+      playDeskSound("complete");
+    } else if (nextStatus === "stopped") {
+      playDeskSound("tick");
+    }
+    updateTradeJournalStatus(id, nextStatus);
   }
 
   function handleQuickStatusTransition(
@@ -2127,6 +2138,11 @@ export function TradeJournalPanel() {
     nextStatus: TradeJournalStatus,
   ) {
     if (entry.status === nextStatus) return;
+    if (nextStatus === "hit_target") {
+      playDeskSound("complete");
+    } else if (nextStatus === "stopped") {
+      playDeskSound("tick");
+    }
     const fromStatus = entry.status;
     updateTradeJournalStatus(entry.id, nextStatus);
     setUndoState({
@@ -2148,6 +2164,7 @@ export function TradeJournalPanel() {
 
   function handleUndoStatusTransition() {
     if (!undoState) return;
+    playDeskSound("tick");
     const { entryId, fromStatus } = undoState;
     clearUndoBanner();
     updateTradeJournalStatus(entryId, fromStatus);
@@ -2167,6 +2184,7 @@ export function TradeJournalPanel() {
 
   function handleArmEntryStop(entry: TradeJournalEntry) {
     if (!canArmJournalStop(entry)) return;
+    playDeskSound("arm");
     const sym = normalizeTicker(entry.ticker);
     const prefix =
       entry.currencyPrefix.trim() || (sym.endsWith(".HK") ? "HK$" : "$");
@@ -2232,7 +2250,7 @@ export function TradeJournalPanel() {
       id="trade-journal"
       data-testid="trade-journal-panel"
       aria-label="Personal Trade Plan Journal"
-      className="al-glass scroll-mt-24 min-w-0 max-w-full overflow-hidden p-5 sm:p-6 space-y-4"
+      className="scroll-mt-24 min-w-0 max-w-full overflow-hidden rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:p-6 space-y-4"
     >
       {/* Print-Only Institutional Discipline Ledger Masthead (uses <section> so @media print preserves it) */}
       <section
@@ -2419,8 +2437,9 @@ export function TradeJournalPanel() {
         className="grid min-w-0 grid-cols-2 gap-2.5 lg:grid-cols-4"
       >
         <div
+          {...magneticKpiProps}
           data-testid="journal-kpi-total"
-          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
         >
           <div className="al-eyebrow truncate">Logged Plans</div>
           <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
@@ -2435,8 +2454,9 @@ export function TradeJournalPanel() {
         </div>
 
         <div
+          {...magneticKpiProps}
           data-testid="journal-kpi-stop-pct"
-          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
         >
           <div className="al-eyebrow truncate">Defined Stop %</div>
           <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
@@ -2460,8 +2480,9 @@ export function TradeJournalPanel() {
         </div>
 
         <div
+          {...magneticKpiProps}
           data-testid="journal-kpi-avg-rr"
-          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
         >
           <div className="al-eyebrow truncate">Avg Planned R:R</div>
           <div className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]">
@@ -2477,8 +2498,9 @@ export function TradeJournalPanel() {
         </div>
 
         <div
+          {...magneticKpiProps}
           data-testid="journal-kpi-win-rate"
-          className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
+          className="al-magnetic-card min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/85 px-3.5 py-3"
         >
           <div className="al-eyebrow truncate">Closed Win Rate</div>
           <div
@@ -2690,7 +2712,10 @@ export function TradeJournalPanel() {
                 data-testid={`journal-currency-${opt.id}`}
                 aria-pressed={active}
                 data-active={active ? "true" : "false"}
-                onClick={() => setCurrencyFilter(opt.id)}
+                onClick={() => {
+                  playDeskSound("tick");
+                  setCurrencyFilter(opt.id);
+                }}
                 className={cn(
                   "inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                   active
@@ -2827,7 +2852,10 @@ export function TradeJournalPanel() {
           <button
             type="button"
             data-testid="journal-reset-currency-btn"
-            onClick={() => setCurrencyFilter("all")}
+            onClick={() => {
+              playDeskSound("tick");
+              setCurrencyFilter("all");
+            }}
             className="al-chip-btn shrink-0 px-3 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
             style={{
               borderColor:

@@ -44,6 +44,7 @@ import {
   normalizePortfolioTicker,
   usePortfolioState,
 } from "@/lib/portfolio-store";
+import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   useTradeJournal,
@@ -967,15 +968,22 @@ export function buildFutuIbkrOrderChecklistText(
   sessionLabel: string,
   now?: Date,
   checkedIds?: ReadonlySet<string> | readonly string[],
+  brokerLabel?: string,
 ): string {
   const dateKey = getHktDateKey(now);
   const checkedSet =
     checkedIds instanceof Set
       ? checkedIds
       : new Set<string>(checkedIds ?? []);
+  const customBroker =
+    brokerLabel && brokerLabel.trim() && brokerLabel !== "Futu / IBKR"
+      ? brokerLabel.trim()
+      : null;
+  const headingBroker = customBroker ?? "Futu MooMoo / IBKR";
+  const footerBroker = customBroker ?? "Futu/IBKR";
 
   const lines: string[] = [
-    "# MarketPulse Pre-Sleep Order Sheet (Futu MooMoo / IBKR)",
+    `# MarketPulse Pre-Sleep Order Sheet (${headingBroker})`,
     `Session: ${sessionLabel} · ${dateKey} HKT`,
     "Broker Mode: Limit + Attached Stop-Loss · Time-in-Force: GTC",
     "",
@@ -994,7 +1002,7 @@ export function buildFutuIbkrOrderChecklistText(
 
   lines.push("");
   lines.push(
-    "> Verify HKEX board-lot multiples and tick sizes in Futu/IBKR before submitting. Not financial advice.",
+    `> Verify HKEX board-lot multiples and tick sizes in ${footerBroker} before submitting. Not financial advice.`,
   );
 
   return lines.join("\n");
@@ -1042,6 +1050,18 @@ export function DailyActionQueuePanel({
   const portfolioState = usePortfolioState();
   const journalEntries = useTradeJournal();
   const levelAlerts = useLevelAlerts();
+  const riskProfile = usePersonalRiskProfile();
+
+  const brokerLabel =
+    riskProfile.preferredBroker === "Generic"
+      ? "Futu / IBKR"
+      : riskProfile.customized
+        ? riskProfile.preferredBroker
+        : "Futu / IBKR";
+  const sessionSubtitle =
+    sessionWindow.id === "pre_us_open" && brokerLabel !== "Futu / IBKR"
+      ? `Pre-sleep routine · check stops and stage ${brokerLabel} GTC limit orders before US open.`
+      : sessionWindow.subtitle;
 
   const hasHoldings = portfolioState.holdings.length > 0;
   const [liveMarketState, setLiveMarketState] = useState<{
@@ -1296,6 +1316,7 @@ export function DailyActionQueuePanel({
       sessionWindow.label,
       resolvedNow ?? undefined,
       checkedBrokerSet,
+      brokerLabel,
     );
     const ok = await copyTextToClipboard(text);
     if (ok) {
@@ -1345,7 +1366,7 @@ export function DailyActionQueuePanel({
               </span>
             </div>
             <p className="text-xs leading-5 text-[var(--al-on-surface-muted)]">
-              {sessionWindow.subtitle}
+              {sessionSubtitle}
             </p>
           </div>
 
@@ -1713,7 +1734,7 @@ export function DailyActionQueuePanel({
                       )}
                     </span>
                     <h3 className="truncate text-sm font-bold text-[var(--al-on-surface)]">
-                      Pre-Sleep Futu / IBKR Orders
+                      {`Pre-Sleep ${brokerLabel} Orders`}
                     </h3>
                   </div>
                   <ClipboardCheck
@@ -1795,7 +1816,7 @@ export function DailyActionQueuePanel({
                     ) : (
                       <>
                         <Copy className="size-3 shrink-0" aria-hidden />
-                        <span>Copy Futu / IBKR Sheet</span>
+                        <span>{`Copy ${brokerLabel} Sheet`}</span>
                       </>
                     )}
                   </button>

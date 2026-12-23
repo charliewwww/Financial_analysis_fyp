@@ -14,8 +14,9 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider } from "@/lib/market-context";
-import type { ReportSummary } from "@/types/api";
+import type { ReportSummary, SignalCard } from "@/types/api";
 
 let mockedPathname = "/settings";
 
@@ -559,5 +560,302 @@ describe("ReportsPage (Archive Health Strip, Search & Validation Filter Chips)",
     fireEvent.click(screen.getByRole("button", { name: /show all reports/i }));
     expect(screen.getByRole("link", { name: /AI & Semiconductors/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /HK Financials/i })).toBeInTheDocument();
+  });
+});
+
+// ── Cycle 78B: Zero-Glass Craft, Magnetic Hover, Odometers & Desk Audio ───────
+
+function makeSpendCard(overrides: Partial<SignalCard> = {}): SignalCard {
+  return {
+    id: 1,
+    ticker: "NVDA",
+    run_id: "run-spend-1",
+    agent_id: 1,
+    signal: "BULLISH",
+    conviction: 4,
+    one_line: "Strong hyperscaler demand.",
+    key_catalyst: "CoWoS expansion",
+    key_risk: "Export controls",
+    confidence: 0.85,
+    signal_type: "supply_chain",
+    conviction_stated: true,
+    validation_score: "PASSED",
+    supply_chain_impact: [],
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    llm_model: "qwen3.5:9b",
+    llm_prompt_tokens: 10_000,
+    llm_completion_tokens: 2_500,
+    created_at: new Date().toISOString(),
+    status: "active",
+    ...overrides,
+  };
+}
+
+describe("Cycle 78B: /settings & SpendBoard zero-glass craft, magnetic specular hover, AnimatedNumber odometers, desk audio & default-only exports", () => {
+  it("enforces default-only export on /settings, zero .al-glass, .al-magnetic-card on presets & cost estimator, smooth AnimatedNumber cost transitions, and tick/complete desk audio", async () => {
+    mockedPathname = "/settings";
+    const settingsModule = await import("@/app/settings/page");
+    expect(Object.keys(settingsModule)).toEqual(["default"]);
+    expect(typeof settingsModule.default).toBe("function");
+    const SettingsPage = settingsModule.default;
+
+    let reduceMotion = false;
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches:
+          query === "(prefers-reduced-motion: reduce)" ? reduceMotion : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    let rafNow = 0;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafNow += 300;
+        cb(rafNow);
+        return rafNow;
+      });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { container } = renderWithProviders(<SettingsPage />);
+
+      // Zero legacy .al-glass anywhere on /settings
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      // Preset cards and Live 4-Desk Cost Estimator card carry .al-magnetic-card
+      for (const presetId of ["gemini", "openrouter", "ollama", "default"]) {
+        const presetBtn = screen.getByTestId(`settings-preset-${presetId}`);
+        expect(presetBtn).toHaveClass("al-magnetic-card");
+        expect(presetBtn.className).not.toContain("al-glass");
+      }
+
+      const estimatorCard = screen.getByTestId("settings-cost-estimator-card");
+      expect(estimatorCard).toHaveClass("al-magnetic-card");
+      expect(estimatorCard.className).toContain("bg-[var(--al-surface-card)]");
+      expect(estimatorCard.className).toContain("border-[var(--al-outline)]");
+      expect(estimatorCard.className).not.toContain("al-glass");
+
+      // Specular pointer tracking updates --mx/--my and honors prefers-reduced-motion
+      vi.spyOn(estimatorCard, "getBoundingClientRect").mockReturnValue({
+        left: 20,
+        top: 40,
+        right: 420,
+        bottom: 200,
+        width: 400,
+        height: 160,
+        x: 20,
+        y: 40,
+        toJSON: () => ({}),
+      });
+      fireEvent.mouseMove(estimatorCard, { clientX: 140, clientY: 110 });
+      expect(estimatorCard.style.getPropertyValue("--mx")).toBe("120px");
+      expect(estimatorCard.style.getPropertyValue("--my")).toBe("70px");
+
+      reduceMotion = true;
+      fireEvent.mouseMove(estimatorCard, { clientX: 220, clientY: 150 });
+      expect(estimatorCard.style.getPropertyValue("--mx")).toBe("120px");
+      expect(estimatorCard.style.getPropertyValue("--my")).toBe("70px");
+      reduceMotion = false;
+
+      // Preset clicks fire opt-in playDeskSound("tick") and roll AnimatedNumber cost odometer
+      const geminiPreset = screen.getByTestId("settings-preset-gemini");
+      const ollamaPreset = screen.getByTestId("settings-preset-ollama");
+      const liveCost = screen.getByTestId("live-board-cost-estimate");
+
+      soundSpy.mockClear();
+      fireEvent.click(geminiPreset);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      const odometerAfterGemini = screen.getByTestId("live-board-cost-odometer");
+      expect(odometerAfterGemini).toHaveTextContent("$0.0065");
+      expect(liveCost).toHaveTextContent("~$0.0065 / board");
+
+      // Switching from Gemini ($0.0065) to Ollama ($0.00) keeps the same odometer node and rolls cleanly
+      soundSpy.mockClear();
+      fireEvent.click(ollamaPreset);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      const odometerAfterOllama = screen.getByTestId("live-board-cost-odometer");
+      expect(odometerAfterOllama).toBe(odometerAfterGemini);
+      expect(odometerAfterOllama).toHaveTextContent("$0.00");
+      expect(liveCost).toHaveTextContent("$0.00 · Local");
+
+      // Save fires opt-in playDeskSound("complete")
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+    } finally {
+      soundSpy.mockRestore();
+      rafSpy.mockRestore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+    }
+  });
+
+  it("renders SpendBoard with zero .al-glass, .al-magnetic-card on top KPI summary cards, rolling AnimatedNumber KPI figures, and opt-in tick on time-range and tier filters", async () => {
+    mockedPathname = "/spend";
+    const api = await import("@/lib/api");
+    const nowIso = new Date().toISOString();
+    const cards: SignalCard[] = [
+      makeSpendCard({
+        id: 701,
+        ticker: "NVDA",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+        created_at: nowIso,
+      }),
+      makeSpendCard({
+        id: 702,
+        ticker: "MSFT",
+        llm_model: "qwen3.5:9b",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+        created_at: nowIso,
+      }),
+      makeSpendCard({
+        id: 703,
+        ticker: "AAPL",
+        llm_model: "google/gemini-2.5-flash",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+        created_at: nowIso,
+      }),
+      makeSpendCard({
+        id: 704,
+        ticker: "LLY",
+        llm_model: "google/gemini-2.5-flash",
+        llm_prompt_tokens: 10_000,
+        llm_completion_tokens: 2_500,
+        created_at: nowIso,
+      }),
+    ];
+
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: cards,
+      total: cards.length,
+      page: 1,
+      page_size: 100,
+    });
+
+    let reduceMotion = false;
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches:
+          query === "(prefers-reduced-motion: reduce)" ? reduceMotion : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    let rafNow = 0;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafNow += 300;
+        cb(rafNow);
+        return rafNow;
+      });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { SpendBoard } = await import("@/components/SpendBoard");
+      const { container } = renderWithProviders(<SpendBoard />);
+
+      await screen.findByTestId("spend-unit-economics");
+
+      // Zero legacy .al-glass anywhere in SpendBoard
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      // Top 4 KPI summary cards carry .al-magnetic-card on solid editorial surfaces
+      for (const cardId of [
+        "spend-kpi-card-total",
+        "spend-kpi-card-today",
+        "spend-kpi-card-tokens",
+        "spend-kpi-card-avg",
+      ]) {
+        const card = screen.getByTestId(cardId);
+        expect(card).toHaveClass("al-magnetic-card");
+        expect(card.className).toContain("bg-[var(--al-surface-card)]");
+        expect(card.className).toContain("border-[var(--al-outline)]");
+        expect(card.className).not.toContain("al-glass");
+      }
+
+      // Specular pointer tracking respects prefers-reduced-motion
+      const totalCard = screen.getByTestId("spend-kpi-card-total");
+      vi.spyOn(totalCard, "getBoundingClientRect").mockReturnValue({
+        left: 15,
+        top: 25,
+        right: 265,
+        bottom: 145,
+        width: 250,
+        height: 120,
+        x: 15,
+        y: 25,
+        toJSON: () => ({}),
+      });
+      fireEvent.mouseMove(totalCard, { clientX: 95, clientY: 85 });
+      expect(totalCard.style.getPropertyValue("--mx")).toBe("80px");
+      expect(totalCard.style.getPropertyValue("--my")).toBe("60px");
+
+      reduceMotion = true;
+      fireEvent.mouseMove(totalCard, { clientX: 195, clientY: 125 });
+      expect(totalCard.style.getPropertyValue("--mx")).toBe("80px");
+      expect(totalCard.style.getPropertyValue("--my")).toBe("60px");
+      reduceMotion = false;
+
+      // Headline AnimatedNumber KPI values render exact formatted figures
+      expect(screen.getByTestId("spend-kpi-total-cost")).toHaveTextContent("$0.0060");
+      expect(screen.getByTestId("spend-kpi-total-tokens")).toHaveTextContent("50,000");
+      expect(screen.getByTestId("spend-kpi-avg-cost")).toHaveTextContent("$0.0015");
+
+      // Time-range & cost-tier filter toggles fire opt-in playDeskSound("tick") and roll odometers
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("spend-range-7d"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(screen.getByTestId("spend-range-7d")).toHaveAttribute("aria-pressed", "true");
+
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("spend-tier-local"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(screen.getByTestId("spend-kpi-total-cost")).toHaveTextContent("$0.00");
+      expect(screen.getByTestId("spend-kpi-total-tokens")).toHaveTextContent("25,000");
+
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("spend-tier-all"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(screen.getByTestId("spend-kpi-total-cost")).toHaveTextContent("$0.0060");
+      expect(screen.getByTestId("spend-kpi-total-tokens")).toHaveTextContent("50,000");
+    } finally {
+      soundSpy.mockRestore();
+      rafSpy.mockRestore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+    }
   });
 });

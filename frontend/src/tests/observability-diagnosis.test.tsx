@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ObservabilitySummary } from "@/lib/api";
+import * as deskAudio from "@/lib/desk-audio";
 import {
   diagnosePipelineBottleneck,
   partitionWaterfallStages,
@@ -490,6 +491,114 @@ describe("ObservabilityPage Copy Telemetry Brief, Print / PDF & print masthead",
       } else {
         delete (document as unknown as Record<string, unknown>).execCommand;
       }
+    }
+  });
+});
+
+// ── 4. Cycle 78B: Zero-Glass Editorial Craft, Specular Hover & Desk Audio ─────
+
+describe("Cycle 78B: ObservabilityPage zero-glass craft, magnetic specular hover, desk audio & default-only export", () => {
+  it("exports strictly default only, renders zero .al-glass, applies .al-magnetic-card to KPI tiles and diagnosis panel respecting reduced motion, and fires opt-in tick on refresh/filter toggles", async () => {
+    const observabilityModule = await import("@/app/observability/page");
+    expect(Object.keys(observabilityModule)).toEqual(["default"]);
+    expect(typeof observabilityModule.default).toBe("function");
+
+    let reduceMotion = false;
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches:
+          query === "(prefers-reduced-motion: reduce)" ? reduceMotion : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    let rafId = 0;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafId += 1;
+        cb(rafId * 16);
+        return rafId;
+      });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { container } = renderWithQueryClient(<ObservabilityPage />);
+
+      const banner = await screen.findByTestId("observability-bottleneck-banner");
+
+      // Zero legacy .al-glass anywhere on /observability
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      // Top telemetry KPI tiles & diagnosis panel carry .al-magnetic-card on solid editorial surfaces
+      for (const kpiId of [
+        "obs-kpi-runs",
+        "obs-kpi-refetch",
+        "obs-kpi-articles",
+        "obs-kpi-precision",
+      ]) {
+        const tile = screen.getByTestId(kpiId);
+        expect(tile).toHaveClass("al-magnetic-card");
+        expect(tile.className).toContain("bg-[var(--al-surface-card)]");
+        expect(tile.className).toContain("border-[var(--al-outline)]");
+        expect(tile.className).not.toContain("al-glass");
+      }
+
+      expect(banner).toHaveClass("al-magnetic-card");
+      expect(banner.className).toContain("bg-[var(--al-surface-card)]");
+      expect(banner.className).not.toContain("al-glass");
+
+      // Magnetic pointer tracking writes --mx/--my and honors prefers-reduced-motion
+      const runsTile = screen.getByTestId("obs-kpi-runs");
+      vi.spyOn(runsTile, "getBoundingClientRect").mockReturnValue({
+        left: 10,
+        top: 20,
+        right: 250,
+        bottom: 140,
+        width: 240,
+        height: 120,
+        x: 10,
+        y: 20,
+        toJSON: () => ({}),
+      });
+      fireEvent.mouseMove(runsTile, { clientX: 85, clientY: 70 });
+      expect(runsTile.style.getPropertyValue("--mx")).toBe("75px");
+      expect(runsTile.style.getPropertyValue("--my")).toBe("50px");
+
+      reduceMotion = true;
+      fireEvent.mouseMove(runsTile, { clientX: 160, clientY: 100 });
+      expect(runsTile.style.getPropertyValue("--mx")).toBe("75px");
+      expect(runsTile.style.getPropertyValue("--my")).toBe("50px");
+      reduceMotion = false;
+
+      // Refresh button fires opt-in playDeskSound("tick") and refetches telemetry
+      soundSpy.mockClear();
+      const callsBeforeRefresh = mockFetchObservability.mock.calls.length;
+      fireEvent.click(screen.getByTestId("observability-refresh-btn"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(mockFetchObservability.mock.calls.length).toBeGreaterThan(callsBeforeRefresh);
+
+      // Sub-100ms stage filter toggle fires opt-in playDeskSound("tick")
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("obs-toggle-fast-stages"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+    } finally {
+      soundSpy.mockRestore();
+      rafSpy.mockRestore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
     }
   });
 });

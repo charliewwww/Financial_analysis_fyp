@@ -17,11 +17,14 @@ import {
   Gauge,
   Layers,
   Printer,
+  RefreshCw,
   SlidersHorizontal,
   Target,
 } from "lucide-react";
 
 import { downloadObservabilityCsv, fetchObservability, type ObservabilitySummary } from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import {
   diagnosePipelineBottleneck,
   formatStageDuration,
@@ -257,6 +260,7 @@ interface HealthGaugeProps {
   pillLabel: string;
   pillVariant: PillVariant;
   ariaLabel: string;
+  testId?: string;
 }
 
 function HealthGaugeCard({
@@ -268,11 +272,17 @@ function HealthGaugeCard({
   pillLabel,
   pillVariant,
   ariaLabel,
+  testId,
 }: HealthGaugeProps) {
   const clamped = Math.max(0, Math.min(100, Number.isFinite(progressPct) ? progressPct : 0));
+  const magneticProps = useMagneticPointerProps<HTMLDivElement>();
 
   return (
-    <div className="al-glass relative flex min-w-0 flex-col justify-between gap-3 overflow-hidden p-4">
+    <div
+      data-testid={testId}
+      {...magneticProps}
+      className="al-magnetic-card relative flex min-w-0 flex-col justify-between gap-3 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)]"
+    >
       <span
         aria-hidden="true"
         className="absolute inset-x-0 top-0 h-[1.5px]"
@@ -333,6 +343,7 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
     pillLabel: runs >= 10 ? "Active sample" : runs > 0 ? "Warming up" : "No runs",
     pillVariant: "gray",
     ariaLabel: `Runs with stats: ${runs}`,
+    testId: "obs-kpi-runs",
   };
 
   const refetchRate = data.refetch_rate;
@@ -369,6 +380,7 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
             ? "amber"
             : "red",
     ariaLabel: `Refetch rate: ${refetchRate == null ? "unavailable" : `${refetchPct.toFixed(0)}%`}`,
+    testId: "obs-kpi-refetch",
   };
 
   const articles = data.articles_per_card;
@@ -401,6 +413,7 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
     pillVariant:
       articles == null ? "gray" : articlesRich ? "gray" : articlesMod ? "amber" : "red",
     ariaLabel: `Articles per card: ${num(articles)}`,
+    testId: "obs-kpi-articles",
   };
 
   const precision = data.avg_same_ticker_share;
@@ -431,6 +444,7 @@ function buildHealthGauges(data: ObservabilitySummary): HealthGaugeProps[] {
     pillVariant:
       precision == null ? "gray" : precisionHigh ? "gray" : precisionMid ? "amber" : "red",
     ariaLabel: `Same-ticker precision: ${precision == null ? "unavailable" : `${precisionPct.toFixed(0)}%`}`,
+    testId: "obs-kpi-precision",
   };
 
   return [runsGauge, refetchGauge, articlesGauge, precisionGauge];
@@ -487,7 +501,7 @@ function HorizonAccuracySection({
   }, [accuracy]);
 
   return (
-    <section className="al-glass min-w-0 space-y-4 p-5">
+    <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="al-eyebrow">Calibration Check</div>
@@ -624,6 +638,8 @@ export default function ObservabilityPage() {
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+  const diagnosisMagneticProps = useMagneticPointerProps<HTMLElement>();
+  const waterfallKpiMagneticProps = useMagneticPointerProps<HTMLDivElement>();
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -662,6 +678,7 @@ export default function ObservabilityPage() {
 
   async function handleCopyTelemetryBrief() {
     if (isExportDisabled) return;
+    playDeskSound("tick");
     const markdown = buildObservabilityTelemetryMarkdown(data, diagnosis);
     if (!markdown) return;
 
@@ -963,6 +980,23 @@ export default function ObservabilityPage() {
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden">
           <button
             type="button"
+            data-testid="observability-refresh-btn"
+            onClick={() => {
+              playDeskSound("tick");
+              void report.refetch();
+            }}
+            disabled={report.isFetching}
+            title="Refresh pipeline telemetry"
+            className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap print:hidden disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+          >
+            <RefreshCw
+              className={`size-3.5 shrink-0 ${report.isFetching ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+            <span>Refresh</span>
+          </button>
+          <button
+            type="button"
             className="al-chip-btn max-w-full whitespace-normal text-left sm:whitespace-nowrap print:hidden"
             onClick={() => downloadObservabilityCsv("/observability/stage-metrics.csv", "run_stage_metrics.csv")}
           >
@@ -1036,7 +1070,8 @@ export default function ObservabilityPage() {
         <section
           data-testid="observability-bottleneck-banner"
           aria-label="Pipeline bottleneck diagnosis"
-          className="al-glass relative min-w-0 max-w-full overflow-hidden p-4 sm:px-5"
+          {...diagnosisMagneticProps}
+          className="al-magnetic-card relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:px-5"
           style={{
             borderLeft:
               diagnosis.slotWaitSharePct !== null && diagnosis.slotWaitSharePct >= 30
@@ -1094,7 +1129,7 @@ export default function ObservabilityPage() {
       ) : null}
 
       {/* Pipeline Latency Waterfall + Stacked Token Distribution */}
-      <section className="al-glass min-w-0 space-y-5 p-4 sm:p-5">
+      <section className="min-w-0 space-y-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0">
             <div className="al-eyebrow flex items-center gap-1.5">
@@ -1110,7 +1145,8 @@ export default function ObservabilityPage() {
           {/* Total Pipeline Avg Duration KPI Header */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:shrink-0">
             <div
-              className="flex min-w-0 flex-col justify-between rounded-xl border px-3.5 py-2.5"
+              {...waterfallKpiMagneticProps}
+              className="al-magnetic-card flex min-w-0 flex-col justify-between rounded-xl border px-3.5 py-2.5"
               style={{
                 borderColor: "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
                 backgroundColor: "color-mix(in srgb, var(--al-gold) 8%, var(--al-surface-elevated))",
@@ -1132,7 +1168,10 @@ export default function ObservabilityPage() {
               </div>
             </div>
 
-            <div className="flex min-w-0 flex-col justify-between rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 px-3.5 py-2.5">
+            <div
+              {...waterfallKpiMagneticProps}
+              className="al-magnetic-card flex min-w-0 flex-col justify-between rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 px-3.5 py-2.5"
+            >
               <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.08em]" style={{ color: "var(--al-on-surface-muted)" }}>
                 <Coins className="size-3 shrink-0" aria-hidden />
                 Total Stage Tokens
@@ -1147,7 +1186,10 @@ export default function ObservabilityPage() {
               </div>
             </div>
 
-            <div className="flex min-w-0 flex-col justify-between rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 px-3.5 py-2.5">
+            <div
+              {...waterfallKpiMagneticProps}
+              className="al-magnetic-card flex min-w-0 flex-col justify-between rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/70 px-3.5 py-2.5"
+            >
               <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.08em]" style={{ color: "var(--al-on-surface-muted)" }}>
                 <Gauge className="size-3 shrink-0" aria-hidden />
                 Reliability
@@ -1214,7 +1256,10 @@ export default function ObservabilityPage() {
                     type="button"
                     data-testid="obs-toggle-fast-stages"
                     aria-expanded={showFastStages}
-                    onClick={() => setShowFastStages((prev) => !prev)}
+                    onClick={() => {
+                      playDeskSound("tick");
+                      setShowFastStages((prev) => !prev);
+                    }}
                     className="al-chip-btn max-w-full whitespace-normal text-left"
                   >
                     {showFastStages ? (

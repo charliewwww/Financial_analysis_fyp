@@ -30,10 +30,12 @@ import {
   Trash2,
 } from "lucide-react";
 
+import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { HubSubNav } from "@/components/HubSubNav";
 import { Pill } from "@/components/primitives";
 import * as api from "@/lib/api";
 import type { LocalLlmRuntimeSnapshot, LocalOllamaModel } from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
 import { SYSTEM_SUB_NAV } from "@/lib/hub-nav";
 import {
   EMPTY_LLM_CREDS,
@@ -43,6 +45,7 @@ import {
   writeLlmCreds,
   type LlmCreds,
 } from "@/lib/llm-creds";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { formatCostUsd, priceForModel } from "@/lib/token-cost";
 
@@ -466,6 +469,10 @@ function copyWithFocusedTextareaFallback(text: string): boolean {
   }
 }
 
+function formatBoardEstimateUsd(value: number): string {
+  return formatCostUsd(Math.max(0, value));
+}
+
 const INPUT_CLASS =
   "w-full min-w-0 rounded-xl border border-[var(--al-outline)] bg-background/50 px-3.5 py-2.5 text-sm outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-[var(--al-gold)] focus:ring-2 focus:ring-[var(--al-gold)]/25";
 
@@ -489,6 +496,8 @@ export default function SettingsPage() {
   const [copiedOllamaEnv, setCopiedOllamaEnv] = useState(false);
   const copyOllamaEnvTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
+  const presetMagneticProps = useMagneticPointerProps<HTMLButtonElement>();
+  const estimatorMagneticProps = useMagneticPointerProps<HTMLElement>();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -585,6 +594,7 @@ export default function SettingsPage() {
   const handleCopyLocalOllamaEnv = useCallback(async () => {
     const snippet = buildLocalOllamaEnvSnippet(activeOllamaModel);
     if (!snippet) return;
+    playDeskSound("tick");
 
     let copied = false;
     try {
@@ -629,6 +639,7 @@ export default function SettingsPage() {
   }
 
   function applyPreset(preset: ProviderPreset) {
+    playDeskSound("tick");
     if (preset.clearsAll) {
       setDraft({ ...EMPTY_LLM_CREDS });
       setSelectedPresetId(null);
@@ -645,6 +656,7 @@ export default function SettingsPage() {
   }
 
   function applyLocalOllamaModel(model: LocalOllamaModel) {
+    playDeskSound("tick");
     const targetBaseUrl = localRuntime?.base_url?.trim() || "http://127.0.0.1:11434/v1";
     setDraft((prev) => ({
       ...(prev ?? savedCreds),
@@ -657,6 +669,7 @@ export default function SettingsPage() {
   }
 
   function handleVerifyConfiguration() {
+    playDeskSound("tick");
     setReadiness(evaluateConfiguration(creds));
   }
 
@@ -666,9 +679,11 @@ export default function SettingsPage() {
     setDraft(null);
     setSelectedPresetId(null);
     setSavedNotice(true);
+    playDeskSound("complete");
   }
 
   function handleClear() {
+    playDeskSound("tick");
     clearLlmCreds();
     notifyCredsChange();
     setDraft(null);
@@ -704,7 +719,7 @@ export default function SettingsPage() {
       {/* Active Routing Status Banner */}
       <section
         aria-label="Active routing status"
-        className="al-glass p-4 sm:p-5"
+        className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
         style={{
           borderColor: customActive
             ? "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))"
@@ -780,7 +795,7 @@ export default function SettingsPage() {
       <section
         data-testid="settings-local-ollama-probe"
         aria-label="Active Server Runtime & Local Ollama Probe"
-        className="al-glass min-w-0 max-w-full space-y-3.5 overflow-hidden p-4 sm:p-5"
+        className="min-w-0 max-w-full space-y-3.5 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
         style={{
           borderColor: localRuntime?.reachable
             ? "color-mix(in srgb, var(--al-green-bold) 35%, var(--al-outline))"
@@ -798,7 +813,10 @@ export default function SettingsPage() {
           </div>
           <button
             type="button"
-            onClick={() => void localRuntimeQuery.refetch()}
+            onClick={() => {
+              playDeskSound("tick");
+              void localRuntimeQuery.refetch();
+            }}
             disabled={!canProbeLocalLlm || localRuntimeQuery.isFetching}
             className="al-chip-btn shrink-0 rounded-xl px-2.5 py-1 text-xs"
           >
@@ -1013,7 +1031,7 @@ export default function SettingsPage() {
       </section>
 
       {/* Provider & Model Command Form */}
-      <section className="al-glass p-4 sm:p-6">
+      <section className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-6">
         <div
           className="mb-5 rounded-xl border px-3.5 py-3 text-xs leading-relaxed"
           style={{
@@ -1065,10 +1083,12 @@ export default function SettingsPage() {
                 <button
                   key={preset.id}
                   type="button"
+                  data-testid={`settings-preset-${preset.id}`}
+                  {...presetMagneticProps}
                   onClick={() => applyPreset(preset)}
                   data-active={isActive ? "true" : undefined}
                   aria-pressed={isActive}
-                  className="al-chip-btn flex w-full min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-xl px-3 py-2 text-left"
+                  className="al-chip-btn al-magnetic-card flex w-full min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-xl px-3 py-2 text-left"
                 >
                   <span className="min-w-0 break-words font-semibold">{preset.label}</span>
                   <span
@@ -1111,8 +1131,10 @@ export default function SettingsPage() {
 
         {/* Routing Readiness & Cost Preview */}
         <section
+          data-testid="settings-cost-estimator-card"
           aria-label="Routing Readiness & Cost Preview"
-          className="al-glass mb-5 p-3.5 sm:p-4"
+          {...estimatorMagneticProps}
+          className="al-magnetic-card mb-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 shadow-[var(--al-shadow-premium)] sm:p-4"
           style={{
             borderColor:
               liveCostEstimate.kind === "local"
@@ -1170,20 +1192,24 @@ export default function SettingsPage() {
               </p>
             </div>
             <div className="shrink-0" data-testid="live-board-cost-estimate">
-              {liveCostEstimate.kind === "local" ? (
-                <Pill variant="green" className="normal-case tabular-nums font-bold">
-                  {liveCostEstimate.badgeLabel}
-                </Pill>
-              ) : liveCostEstimate.kind === "priced" ? (
-                <Pill variant="gold" className="normal-case tabular-nums font-bold">
-                  {liveCostEstimate.badgeLabel}
-                </Pill>
-              ) : liveCostEstimate.kind === "managed" ? (
-                <Pill variant="green" className="normal-case font-bold">
-                  {liveCostEstimate.badgeLabel}
+              {liveCostEstimate.costUsd !== null ? (
+                <Pill
+                  variant={liveCostEstimate.kind === "local" ? "green" : "gold"}
+                  className="normal-case tabular-nums font-bold"
+                >
+                  {liveCostEstimate.kind === "priced" ? "~" : ""}
+                  <AnimatedNumber
+                    value={liveCostEstimate.costUsd}
+                    format={formatBoardEstimateUsd}
+                    testId="live-board-cost-odometer"
+                  />
+                  {liveCostEstimate.kind === "local" ? " · Local" : " / board"}
                 </Pill>
               ) : (
-                <Pill variant="amber" className="normal-case font-bold">
+                <Pill
+                  variant={liveCostEstimate.kind === "managed" ? "green" : "amber"}
+                  className="normal-case font-bold"
+                >
                   {liveCostEstimate.badgeLabel}
                 </Pill>
               )}

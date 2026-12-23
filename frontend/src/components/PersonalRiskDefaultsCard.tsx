@@ -1,7 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Building2, Check, RotateCcw, ShieldCheck } from "lucide-react";
+import {
+  Building2,
+  Check,
+  PieChart,
+  RotateCcw,
+  ShieldCheck,
+} from "lucide-react";
 
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
@@ -38,6 +44,17 @@ const RISK_PILL_OPTIONS: ReadonlyArray<{
   { value: 1, label: "1.0%", tag: "Standard" },
   { value: 1.5, label: "1.5%", tag: "Moderate" },
   { value: 2, label: "2.0%", tag: "Active" },
+];
+
+const SINGLE_NAME_CAP_OPTIONS: ReadonlyArray<{
+  value: number;
+  label: string;
+  tag: string;
+}> = [
+  { value: 20, label: "20%", tag: "Strict" },
+  { value: 25, label: "25%", tag: "Disciplined" },
+  { value: 30, label: "30%", tag: "Standard" },
+  { value: 35, label: "35%", tag: "Concentrated" },
 ];
 
 function fmtCash(value: number, prefix: "$" | "HK$"): string {
@@ -152,6 +169,11 @@ export function PersonalRiskDefaultsCard() {
 
   function handleRiskSelect(riskPct: number) {
     savePersonalRiskProfile({ defaultRiskPct: riskPct });
+    triggerSyncedFeedback();
+  }
+
+  function handleMaxCapSelect(capPct: number) {
+    savePersonalRiskProfile({ maxSingleNameCapPct: capPct });
     triggerSyncedFeedback();
   }
 
@@ -445,6 +467,49 @@ export function PersonalRiskDefaultsCard() {
           </div>
         </div>
 
+        {/* Max Single-Name Cap */}
+        <div className="min-w-0 max-w-full space-y-2">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <span className="al-eyebrow flex items-center gap-1.5">
+              <PieChart
+                className="size-3 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span>Max Single-Name Cap</span>
+            </span>
+            <span
+              className="font-mono text-[11px] font-semibold tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Flags holdings &gt; {profile.maxSingleNameCapPct}% on Portfolio
+            </span>
+          </div>
+          <div
+            role="group"
+            aria-label="Max single-name concentration cap"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+          >
+            {SINGLE_NAME_CAP_OPTIONS.map((opt) => {
+              const active = profile.maxSingleNameCapPct === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  data-testid={`risk-profile-cap-${opt.value}`}
+                  aria-pressed={active}
+                  data-active={active ? "true" : "false"}
+                  onClick={() => handleMaxCapSelect(opt.value)}
+                  className="al-chip-btn max-w-full px-3 py-1.5 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  <span className="font-mono font-bold">{opt.label}</span>
+                  <span className="font-medium opacity-85">{opt.tag}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Preferred Broker */}
         <div className="min-w-0 max-w-full space-y-2">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -503,7 +568,7 @@ export function PersonalRiskDefaultsCard() {
             </strong>
           </span>
           <span className="shrink-0 font-mono text-[11px] font-semibold text-[var(--al-on-surface-muted)]">
-            {profile.preferredBroker}
+            {`${profile.maxSingleNameCapPct}% cap · ${profile.preferredBroker}`}
           </span>
         </div>
       </div>

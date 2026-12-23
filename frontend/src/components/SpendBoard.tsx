@@ -1,7 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowUpRight,
@@ -19,7 +26,9 @@ import {
 } from "lucide-react";
 
 import { fetchSignals } from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
 import { EMPTY_LLM_CREDS, readLlmCreds, type LlmCreds } from "@/lib/llm-creds";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import type { SignalCard } from "@/types/api";
 import {
@@ -30,7 +39,8 @@ import {
   type SpendLine,
   type SpendSummary,
 } from "@/lib/token-cost";
-import { KpiCard, Pill } from "@/components/primitives";
+import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { Pill } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -155,6 +165,73 @@ export interface ModelBreakdownItem {
 }
 
 const ACTIVE_SPEND_SCOPE_LABEL = "All Recorded Runs";
+
+type SpendTimeRange = "all" | "30d" | "7d" | "24h";
+type SpendTierFilter = "all" | "local" | "cloud";
+
+const TIME_RANGE_OPTIONS: readonly {
+  id: SpendTimeRange;
+  label: string;
+  scopeLabel: string;
+  days: number | null;
+}[] = [
+  { id: "all", label: "All time", scopeLabel: ACTIVE_SPEND_SCOPE_LABEL, days: null },
+  { id: "30d", label: "30d", scopeLabel: "Last 30 Days", days: 30 },
+  { id: "7d", label: "7d", scopeLabel: "Last 7 Days", days: 7 },
+  { id: "24h", label: "24h", scopeLabel: "Last 24 Hours", days: 1 },
+];
+
+const TIER_FILTER_OPTIONS: readonly {
+  id: SpendTierFilter;
+  label: string;
+}[] = [
+  { id: "all", label: "All tiers" },
+  { id: "local", label: "Local $0.00" },
+  { id: "cloud", label: "Cloud" },
+];
+
+function formatCostUsdNonNegative(value: number): string {
+  return formatCostUsd(Math.max(0, value));
+}
+
+function formatRoundedTokens(value: number): string {
+  return formatTokens(Math.max(0, Math.round(value)));
+}
+
+interface SpendKpiCardProps {
+  label: string;
+  value: ReactNode;
+  sub?: ReactNode;
+  adornment?: ReactNode;
+  testId?: string;
+}
+
+function SpendKpiCard({ label, value, sub, adornment, testId }: SpendKpiCardProps) {
+  const magneticProps = useMagneticPointerProps<HTMLDivElement>();
+  return (
+    <div
+      data-testid={testId}
+      {...magneticProps}
+      className="al-magnetic-card flex min-w-0 flex-col gap-1 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)]"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <span className="al-eyebrow">{label}</span>
+        {adornment ? <div className="shrink-0">{adornment}</div> : null}
+      </div>
+      <div
+        className="font-heading text-2xl font-extrabold tracking-tight tabular-nums"
+        style={{ color: "var(--al-on-surface)" }}
+      >
+        {value}
+      </div>
+      {sub ? (
+        <div className="text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+          {sub}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 function escapeMarkdownCell(text: string): string {
   return text.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
@@ -482,6 +559,9 @@ function RunRow({ line, isByoModel }: { line: SpendLine; isByoModel: boolean }) 
 
 export function SpendBoard() {
   const [hoveredModel, setHoveredModel] = useState<string | null>(null);
+  const [timeRange, setTimeRange] = useState<SpendTimeRange>("all");
+  const [rangeCutoffMs, setRangeCutoffMs] = useState<number | null>(null);
+  const [tierFilter, setTierFilter] = useState<SpendTierFilter>("all");
   const [copiedBrief, setCopiedBrief] = useState(false);
   const copyBriefTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
@@ -509,16 +589,50 @@ export function SpendBoard() {
     queryFn: fetchAllSignals,
   });
 
+  const rawSignals = signals.data;
+  const filteredSignals = useMemo(() => {
+    if (!rawSignals) return null;
+    if (rangeCutoffMs == null && tierFilter === "all") return rawSignals;
+    return rawSignals.filter((card) => {
+      if (rangeCutoffMs != null) {
+        const ts = new Date(card.created_at).getTime();
+        if (Number.isNaN(ts) || ts < rangeCutoffMs) return false;
+      }
+      if (tierFilter === "local") {
+        return isLocalZeroCostModel(card.llm_model);
+      }
+      if (tierFilter === "cloud") {
+        return !isLocalZeroCostModel(card.llm_model);
+      }
+      return true;
+    });
+  }, [rawSignals, rangeCutoffMs, tierFilter]);
+
   const summary: SpendSummary | null = useMemo(
-    () => (signals.data ? summarizeSpend(signals.data) : null),
-    [signals.data],
+    () => (filteredSignals ? summarizeSpend(filteredSignals) : null),
+    [filteredSignals],
   );
 
   const breakdown = useMemo(
     () =>
-      summary ? buildModelBreakdown(summary.lines, summary.totalTokens, signals.data ?? []) : [],
-    [summary, signals.data],
+      summary
+        ? buildModelBreakdown(summary.lines, summary.totalTokens, filteredSignals ?? [])
+        : [],
+    [summary, filteredSignals],
   );
+
+  const activeRangeOpt =
+    TIME_RANGE_OPTIONS.find((opt) => opt.id === timeRange) ?? TIME_RANGE_OPTIONS[0];
+  const activeTierOpt =
+    TIER_FILTER_OPTIONS.find((opt) => opt.id === tierFilter) ?? TIER_FILTER_OPTIONS[0];
+  const hasActiveFilter = timeRange !== "all" || tierFilter !== "all";
+  const activeScopeLabel = !hasActiveFilter
+    ? ACTIVE_SPEND_SCOPE_LABEL
+    : tierFilter === "all"
+      ? activeRangeOpt.scopeLabel
+      : timeRange === "all"
+        ? activeTierOpt.label
+        : `${activeRangeOpt.scopeLabel} · ${activeTierOpt.label}`;
 
   const now = new Date();
   const printDateStamp = now.toISOString().slice(0, 10);
@@ -526,6 +640,7 @@ export function SpendBoard() {
 
   async function handleCopySpendBrief() {
     if (!summary) return;
+    playDeskSound("tick");
     const markdown = buildSpendSummaryMarkdown(summary, {
       breakdown,
     });
@@ -655,7 +770,7 @@ export function SpendBoard() {
             <strong className="font-semibold text-[var(--al-on-surface)]">
               Window:
             </strong>{" "}
-            {ACTIVE_SPEND_SCOPE_LABEL} ({hasByoKey ? "BYO API key" : "Default provider key"})
+            {activeScopeLabel} ({hasByoKey ? "BYO API key" : "Default provider key"})
           </span>
           <span aria-hidden="true">·</span>
           <span>
@@ -781,7 +896,7 @@ export function SpendBoard() {
       ) : null}
 
       {signals.isError ? (
-        <div className="al-glass flex flex-col items-start justify-between gap-3 p-5 sm:flex-row sm:items-center">
+        <div className="flex flex-col items-start justify-between gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center">
           <div>
             <p className="text-sm font-semibold text-destructive">Couldn’t load run history.</p>
             <p className="mt-0.5 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -800,10 +915,79 @@ export function SpendBoard() {
 
       {summary ? (
         <>
+          {(rawSignals?.length ?? 0) > 0 ? (
+            <div
+              data-testid="spend-filter-bar"
+              className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 print:hidden"
+            >
+              <div
+                className="flex min-w-0 flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label="Spend time range"
+              >
+                {TIME_RANGE_OPTIONS.map((opt) => {
+                  const active = timeRange === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`spend-range-${opt.id}`}
+                      data-active={active ? "true" : undefined}
+                      aria-pressed={active}
+                      onClick={() => {
+                        playDeskSound("tick");
+                        setTimeRange(opt.id);
+                        setRangeCutoffMs(
+                          opt.days != null ? Date.now() - opt.days * 86_400_000 : null,
+                        );
+                      }}
+                      className="al-chip-btn shrink-0 whitespace-nowrap"
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                className="flex min-w-0 flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label="Filter runs by cost tier"
+              >
+                {TIER_FILTER_OPTIONS.map((opt) => {
+                  const active = tierFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`spend-tier-${opt.id}`}
+                      data-active={active ? "true" : undefined}
+                      aria-pressed={active}
+                      onClick={() => {
+                        playDeskSound("tick");
+                        setTierFilter(opt.id);
+                      }}
+                      className="al-chip-btn shrink-0 whitespace-nowrap"
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <KpiCard
-              label="All recorded runs"
-              value={formatCostUsd(summary.estimatedCostUsd)}
+            <SpendKpiCard
+              testId="spend-kpi-card-total"
+              label={hasActiveFilter ? activeScopeLabel : "All recorded runs"}
+              value={
+                <AnimatedNumber
+                  value={summary.estimatedCostUsd}
+                  format={formatCostUsdNonNegative}
+                  testId="spend-kpi-total-cost"
+                />
+              }
               sub={
                 <span className="tabular-nums">
                   {summary.recordedRuns.toLocaleString("en-US")} run
@@ -819,9 +1003,16 @@ export function SpendBoard() {
                 )
               }
             />
-            <KpiCard
+            <SpendKpiCard
+              testId="spend-kpi-card-today"
               label="Today"
-              value={formatCostUsd(todayCost)}
+              value={
+                <AnimatedNumber
+                  value={todayCost}
+                  format={formatCostUsdNonNegative}
+                  testId="spend-kpi-today-cost"
+                />
+              }
               sub={
                 <span className="tabular-nums">
                   {todayLines.length.toLocaleString("en-US")} run
@@ -834,9 +1025,16 @@ export function SpendBoard() {
                 ) : null
               }
             />
-            <KpiCard
+            <SpendKpiCard
+              testId="spend-kpi-card-tokens"
               label="Tokens"
-              value={formatTokens(summary.totalTokens)}
+              value={
+                <AnimatedNumber
+                  value={summary.totalTokens}
+                  format={formatRoundedTokens}
+                  testId="spend-kpi-total-tokens"
+                />
+              }
               sub={
                 <div className="mt-1 space-y-1">
                   <div className="bar-track h-1.5">
@@ -849,9 +1047,20 @@ export function SpendBoard() {
               }
               adornment={<Layers className="size-4" style={{ color: "var(--al-gold)" }} aria-hidden />}
             />
-            <KpiCard
+            <SpendKpiCard
+              testId="spend-kpi-card-avg"
               label="Avg per run"
-              value={avgCostPerRun == null ? "—" : formatCostUsd(avgCostPerRun)}
+              value={
+                avgCostPerRun == null ? (
+                  "—"
+                ) : (
+                  <AnimatedNumber
+                    value={avgCostPerRun}
+                    format={formatCostUsdNonNegative}
+                    testId="spend-kpi-avg-cost"
+                  />
+                )
+              }
               sub={
                 <span className="tabular-nums">
                   {breakdown.length.toLocaleString("en-US")} model
@@ -866,7 +1075,7 @@ export function SpendBoard() {
             <section
               data-testid="spend-unit-economics"
               aria-label="Full Board Unit Economics"
-              className="al-glass al-print-block min-w-0 max-w-full space-y-4 p-4 sm:p-5"
+              className="al-print-block min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -1001,7 +1210,7 @@ export function SpendBoard() {
 
           {breakdown.length > 0 ? (
             <section
-              className="al-glass al-print-block min-w-0 space-y-4 p-4 sm:p-5"
+              className="al-print-block min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
               onMouseLeave={() => setHoveredModel(null)}
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1104,6 +1313,10 @@ export function SpendBoard() {
                       <button
                         key={item.model}
                         type="button"
+                        onClick={() => {
+                          playDeskSound("tick");
+                          setHoveredModel((prev) => (prev === item.model ? null : item.model));
+                        }}
                         onMouseEnter={() => setHoveredModel(item.model)}
                         onFocus={() => setHoveredModel(item.model)}
                         onBlur={() => setHoveredModel(null)}
@@ -1132,6 +1345,10 @@ export function SpendBoard() {
                       <button
                         key={item.model}
                         type="button"
+                        onClick={() => {
+                          playDeskSound("tick");
+                          setHoveredModel((prev) => (prev === item.model ? null : item.model));
+                        }}
                         onMouseEnter={() => setHoveredModel(item.model)}
                         onFocus={() => setHoveredModel(item.model)}
                         onBlur={() => setHoveredModel(null)}
@@ -1307,22 +1524,46 @@ export function SpendBoard() {
           ) : null}
 
           {summary.lines.length === 0 ? (
-            <section className="al-glass flex flex-col items-center justify-center gap-3 p-10 text-center">
-              <Receipt className="size-8" style={{ color: "var(--al-gold)" }} aria-hidden />
-              <div>
-                <p className="text-sm font-semibold">No analysis runs yet.</p>
-                <p className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
-                  Start an analyst board run from the Decision Desk and token accounting will appear here.
-                </p>
-              </div>
-              <Link href="/tickers">
-                <Button className="al-gold-gradient rounded-full border-0 px-4 font-semibold text-[var(--al-gold-on)] hover:text-[var(--al-gold-on)]">
-                  Open Decision Desk
-                </Button>
-              </Link>
-            </section>
+            hasActiveFilter ? (
+              <section className="flex flex-col items-center justify-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-10 text-center shadow-[var(--al-shadow-premium)]">
+                <Receipt className="size-8" style={{ color: "var(--al-gold)" }} aria-hidden />
+                <div>
+                  <p className="text-sm font-semibold">No runs match the active filter.</p>
+                  <p className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                    Try widening the time window or switching back to all tiers.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    playDeskSound("tick");
+                    setTimeRange("all");
+                    setRangeCutoffMs(null);
+                    setTierFilter("all");
+                  }}
+                  className="al-chip-btn px-4 py-1.5"
+                >
+                  Reset filters
+                </button>
+              </section>
+            ) : (
+              <section className="flex flex-col items-center justify-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-10 text-center shadow-[var(--al-shadow-premium)]">
+                <Receipt className="size-8" style={{ color: "var(--al-gold)" }} aria-hidden />
+                <div>
+                  <p className="text-sm font-semibold">No analysis runs yet.</p>
+                  <p className="mt-1 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
+                    Start an analyst board run from the Decision Desk and token accounting will appear here.
+                  </p>
+                </div>
+                <Link href="/tickers">
+                  <Button className="al-gold-gradient rounded-full border-0 px-4 font-semibold text-[var(--al-gold-on)] hover:text-[var(--al-gold-on)]">
+                    Open Decision Desk
+                  </Button>
+                </Link>
+              </section>
+            )
           ) : (
-            <section className="al-glass min-w-0 overflow-hidden">
+            <section className="min-w-0 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]">
               <div className="flex items-center justify-between gap-2 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 px-4 py-3">
                 <span className="al-eyebrow">Recent runs</span>
                 <span className="font-mono text-xs tabular-nums" style={{ color: "var(--al-on-surface-muted)" }}>

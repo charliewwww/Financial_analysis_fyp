@@ -8,6 +8,7 @@ import {
   Bell,
   BellRing,
   BookOpen,
+  Building2,
   Check,
   CheckCircle2,
   ImageDown,
@@ -23,6 +24,7 @@ import {
   removeTickerAlerts,
   useLevelAlerts,
 } from "@/lib/level-alerts-store";
+import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import {
   buildBuyCheckShareCardSvg,
   downloadShareCardPng,
@@ -148,6 +150,19 @@ function useIsClient(): boolean {
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function computeProfileDefaultBudget(
+  accountSize: number,
+  isHk: boolean,
+): number {
+  const step = isHk ? 1_000 : 100;
+  const minBudget = isHk ? 1_000 : 100;
+  const raw = accountSize * 0.2;
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return isHk ? DEFAULT_HK_BUDGET : DEFAULT_US_BUDGET;
+  }
+  return Math.max(minBudget, Math.round(raw / step) * step);
 }
 
 function isPositiveFinite(value: unknown): value is number {
@@ -875,24 +890,25 @@ export function BuyRealityCheckModal({
   initialBudget,
 }: BuyRealityCheckModalProps) {
   const isClient = useIsClient();
+  const riskProfile = usePersonalRiskProfile();
   const normalizedTicker = normalizeTickerSymbol(ticker) || "TICKER";
   const isHk = getHkexBoardLotSize(normalizedTicker) != null;
   const presets = isHk ? HK_BUDGET_PRESETS : US_BUDGET_PRESETS;
   const currencyPrefix: "HK$" | "$" = isHk ? "HK$" : "$";
 
-  const [budgetsByMarket, setBudgetsByMarket] = React.useState<{
-    us: number;
-    hk: number;
-  }>(() => ({
-    us:
-      !isHk && isPositiveFinite(initialBudget)
-        ? initialBudget
-        : DEFAULT_US_BUDGET,
-    hk:
-      isHk && isPositiveFinite(initialBudget)
-        ? initialBudget
-        : DEFAULT_HK_BUDGET,
-  }));
+  const profileBudgetSyncKey = `${riskProfile.usAccountUsd}|${riskProfile.hkAccountHkd}|${riskProfile.customized ? 1 : 0}`;
+  const defaultUsBudget = riskProfile.customized
+    ? computeProfileDefaultBudget(riskProfile.usAccountUsd, false)
+    : DEFAULT_US_BUDGET;
+  const defaultHkBudget = riskProfile.customized
+    ? computeProfileDefaultBudget(riskProfile.hkAccountHkd, true)
+    : DEFAULT_HK_BUDGET;
+
+  const [customBudgets, setCustomBudgets] = React.useState<{
+    syncKey: string;
+    us?: number;
+    hk?: number;
+  } | null>(null);
   const [budgetDraft, setBudgetDraft] = React.useState<{
     key: string;
     value: string;
@@ -915,11 +931,12 @@ export function BuyRealityCheckModal({
       setLoggedKey(null);
       setSavedShareCard(false);
       if (isPositiveFinite(initialBudget)) {
-        setBudgetsByMarket((prev) =>
-          isHk
-            ? { ...prev, hk: initialBudget }
-            : { ...prev, us: initialBudget },
-        );
+        setCustomBudgets((prev) => ({
+          ...(prev && prev.syncKey === profileBudgetSyncKey
+            ? prev
+            : { syncKey: profileBudgetSyncKey }),
+          ...(isHk ? { hk: initialBudget } : { us: initialBudget }),
+        }));
       }
     }
   }
@@ -942,7 +959,15 @@ export function BuyRealityCheckModal({
     }
   }, [open]);
 
-  const activeBudget = isHk ? budgetsByMarket.hk : budgetsByMarket.us;
+  const activeCustomBudgets =
+    customBudgets != null && customBudgets.syncKey === profileBudgetSyncKey
+      ? customBudgets
+      : null;
+  const activeBudget = isHk
+    ? activeCustomBudgets?.hk ??
+      (isPositiveFinite(initialBudget) ? initialBudget : defaultHkBudget)
+    : activeCustomBudgets?.us ??
+      (isPositiveFinite(initialBudget) ? initialBudget : defaultUsBudget);
   const marketKey = isHk ? "HK" : "US";
   const currentLogKey = `${normalizedTicker}:${activeBudget}`;
   const isLogged = loggedKey === currentLogKey;
@@ -1061,9 +1086,12 @@ export function BuyRealityCheckModal({
       Number.isFinite(nextAmount) && nextAmount >= 0
         ? Math.round(nextAmount)
         : 0;
-    setBudgetsByMarket((prev) =>
-      isHk ? { ...prev, hk: clean } : { ...prev, us: clean },
-    );
+    setCustomBudgets((prev) => ({
+      ...(prev && prev.syncKey === profileBudgetSyncKey
+        ? prev
+        : { syncKey: profileBudgetSyncKey }),
+      ...(isHk ? { hk: clean } : { us: clean }),
+    }));
   }
 
   function handlePresetClick(amount: number) {
@@ -1304,14 +1332,30 @@ export function BuyRealityCheckModal({
             )}
           >
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-              <span
-                className={cn(
-                  "inline-flex items-center rounded-full border px-3 py-1 font-mono text-xs font-extrabold tracking-wide",
-                  bannerTone.badge,
-                )}
-              >
-                {result.verdictLabel}
-              </span>
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span
+                  className={cn(
+                    "inline-flex items-center rounded-full border px-3 py-1 font-mono text-xs font-extrabold tracking-wide",
+                    bannerTone.badge,
+                  )}
+                >
+                  {result.verdictLabel}
+                </span>
+                {riskProfile.customized &&
+                riskProfile.preferredBroker !== "Generic" ? (
+                  <span
+                    data-testid="buy-check-broker-pill"
+                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]"
+                  >
+                    <Building2
+                      className="size-3 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span>{`Limit Order · ${riskProfile.preferredBroker}`}</span>
+                  </span>
+                ) : null}
+              </div>
               <span className="font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
                 {`${result.passedCount}/5 pass`}
                 {result.cautionCount > 0

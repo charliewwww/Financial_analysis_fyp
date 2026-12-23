@@ -21,6 +21,7 @@ import {
   DEFAULT_USD_HKD_FX,
   type PortfolioCurrency,
 } from "@/lib/portfolio-store";
+import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import {
   downloadPortfolioHealthShareCardPng,
   type PortfolioHealthTopHolding,
@@ -71,6 +72,7 @@ export interface PortfolioExposureSummary {
   rankedHoldings: RankedExposureHolding[];
   overCapHoldings: RankedExposureHolding[];
   maxHolding: RankedExposureHolding | null;
+  singleStockCapPct: number;
   protectedCount: number;
   totalHoldingsCount: number;
   stopCoveragePct: number;
@@ -115,8 +117,8 @@ function fmtWholeMoney(value: number, prefix: "$" | "HK$"): string {
 }
 
 /**
- * Pure portfolio market/cash split, single-stock concentration guard (>30% cap),
- * stop protection coverage, and Top-2 comparison calculator.
+ * Pure portfolio market/cash split, single-stock concentration guard (default >30% cap,
+ * personalizable via `maxSingleNameCapPct`), stop protection coverage, and Top-2 comparison calculator.
  */
 export function computePortfolioExposure({
   rows,
@@ -125,6 +127,7 @@ export function computePortfolioExposure({
   displayCurrency,
   fxRate,
   overnightShock5Display,
+  maxSingleNameCapPct = SINGLE_STOCK_CAP_PCT,
 }: {
   rows: readonly PortfolioExposureRowInput[];
   idleCashUsd: number;
@@ -132,7 +135,14 @@ export function computePortfolioExposure({
   displayCurrency: PortfolioCurrency;
   fxRate: number;
   overnightShock5Display?: number;
+  maxSingleNameCapPct?: number;
 }): PortfolioExposureSummary {
+  const effectiveCapPct =
+    typeof maxSingleNameCapPct === "number" &&
+    Number.isFinite(maxSingleNameCapPct) &&
+    maxSingleNameCapPct > 0
+      ? Math.round(maxSingleNameCapPct)
+      : SINGLE_STOCK_CAP_PCT;
   const safeFx =
     Number.isFinite(fxRate) && fxRate > 0 ? fxRate : DEFAULT_USD_HKD_FX;
   const safeUsdCash =
@@ -230,7 +240,7 @@ export function computePortfolioExposure({
         ...item,
         weightOfTotalPct,
         weightOfInvestedPct,
-        exceedsCap: weightOfTotalPct > SINGLE_STOCK_CAP_PCT,
+        exceedsCap: weightOfTotalPct > effectiveCapPct,
       };
     })
     .sort((a, b) => {
@@ -288,6 +298,7 @@ export function computePortfolioExposure({
     rankedHoldings,
     overCapHoldings,
     maxHolding,
+    singleStockCapPct: effectiveCapPct,
     protectedCount,
     totalHoldingsCount,
     stopCoveragePct,
@@ -309,6 +320,10 @@ export function PortfolioExposureCard({
   overnightShock5Display,
 }: PortfolioExposureCardProps) {
   const magneticBucketProps = useMagneticPointerProps<HTMLButtonElement>();
+  const riskProfile = usePersonalRiskProfile();
+  const singleNameCapPct = riskProfile.customized
+    ? riskProfile.maxSingleNameCapPct
+    : SINGLE_STOCK_CAP_PCT;
 
   // Privacy-safe by default: mask exact balances so users never accidentally leak $ amounts.
   const [maskBalances, setMaskBalances] = useState<boolean>(true);
@@ -343,6 +358,7 @@ export function PortfolioExposureCard({
         displayCurrency,
         fxRate,
         overnightShock5Display,
+        maxSingleNameCapPct: singleNameCapPct,
       }),
     [
       rows,
@@ -351,6 +367,7 @@ export function PortfolioExposureCard({
       displayCurrency,
       fxRate,
       overnightShock5Display,
+      singleNameCapPct,
     ],
   );
 
@@ -504,7 +521,7 @@ export function PortfolioExposureCard({
               className="mt-0.5 text-xs"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
-              HKEX / US / Cash balance, 30% single-name guard, stop coverage, and privacy-safe 1200×630 PNG export.
+              HKEX / US / Cash balance, {singleNameCapPct}% single-name guard, stop coverage, and privacy-safe 1200×630 PNG export.
             </p>
           </div>
         </div>
@@ -596,7 +613,7 @@ export function PortfolioExposureCard({
           >
             <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="font-mono tabular-nums">
-              {primaryOverCap.ticker} {primaryOverCap.weightOfTotalPct.toFixed(1)}% · Above {SINGLE_STOCK_CAP_PCT}% single-name cap
+              {primaryOverCap.ticker} {primaryOverCap.weightOfTotalPct.toFixed(1)}% · Above {singleNameCapPct}% single-name cap
               {exposure.overCapHoldings.length > 1
                 ? ` (+${exposure.overCapHoldings.length - 1} more)`
                 : ""}
@@ -615,7 +632,8 @@ export function PortfolioExposureCard({
             />
             <span className="font-mono tabular-nums">
               Balanced · Max single-name{" "}
-              {(exposure.maxHolding?.weightOfTotalPct ?? 0).toFixed(1)}%
+              {(exposure.maxHolding?.weightOfTotalPct ?? 0).toFixed(1)}% (≤
+              {singleNameCapPct}% cap)
             </span>
           </div>
         )}
@@ -755,7 +773,9 @@ export function PortfolioExposureCard({
       {/* Single-Stock Weight Breakdown (% of Total & % of Invested Equity) */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="al-eyebrow">Single-Name Weights (30% cap)</span>
+          <span className="al-eyebrow">
+            Single-Name Weights ({singleNameCapPct}% cap)
+          </span>
           <span
             className="font-mono text-[11px]"
             style={{ color: "var(--al-on-surface-muted)" }}

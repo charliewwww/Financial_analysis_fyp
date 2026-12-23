@@ -17,7 +17,22 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { BuyRealityCheckModal } from "@/components/BuyRealityCheckModal";
+import {
+  DailyActionQueuePanel,
+  clearDailyActionQueueState,
+  resetDailyActionQueueMarketCache,
+} from "@/components/DailyActionQueuePanel";
 import { PersonalRiskDefaultsCard } from "@/components/PersonalRiskDefaultsCard";
+import {
+  PortfolioExposureCard,
+  type PortfolioExposureRowInput,
+} from "@/components/PortfolioExposureCard";
+import {
+  PortfolioRiskAllocator,
+  clearPortfolioAllocatorCache,
+  type AllocatorWatchlistRow,
+} from "@/components/PortfolioRiskAllocator";
 import {
   clearPlannerCatalystCache,
   clearPlannerRegimeCache,
@@ -28,6 +43,7 @@ import {
 import * as deskAudio from "@/lib/desk-audio";
 import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
+import { clearPortfolioState } from "@/lib/portfolio-store";
 import {
   DEFAULT_RISK_PROFILE,
   RISK_PROFILE_CHANGE_EVENT,
@@ -38,6 +54,11 @@ import {
   usePersonalRiskProfile,
   type PreferredBroker,
 } from "@/lib/risk-profile-store";
+import {
+  addTradeJournalEntry,
+  clearTradeJournal,
+} from "@/lib/trade-journal-store";
+import type { SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/profile",
@@ -48,9 +69,11 @@ vi.mock("@/lib/api", () => ({
   fetchAuthConfig: vi.fn(),
   fetchMarketCatalysts: vi.fn(),
   fetchMarketFx: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
   fetchMarketRegime: vi.fn(),
   fetchMe: vi.fn(),
   fetchPerformance: vi.fn(),
+  fetchSignalCard: vi.fn(),
   fetchSignals: vi.fn(),
   fetchWatchlist: vi.fn(),
   updateMe: vi.fn(),
@@ -86,6 +109,11 @@ beforeEach(() => {
   window.localStorage.clear();
   resetPersonalRiskProfile();
   clearAllLevelAlerts();
+  clearTradeJournal();
+  clearPortfolioState();
+  clearPortfolioAllocatorCache();
+  clearDailyActionQueueState();
+  resetDailyActionQueueMarketCache();
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
   clearTradePlannerFxCache();
@@ -95,9 +123,15 @@ afterEach(() => {
   cleanup();
   resetPersonalRiskProfile();
   clearAllLevelAlerts();
+  clearTradeJournal();
+  clearPortfolioState();
+  clearPortfolioAllocatorCache();
+  clearDailyActionQueueState();
+  resetDailyActionQueueMarketCache();
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
   clearTradePlannerFxCache();
+  document.body.style.overflow = "";
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -652,5 +686,462 @@ describe("End-to-end sync between PersonalRiskDefaultsCard and TradeDisciplinePl
       preferredBroker: "SoFi / Saxo",
       customized: true,
     });
+  });
+});
+
+// ── Part 4: Cycle 78 Track 78A — Full Cross-Surface Risk & Broker Propagation ─
+
+function makeAllocatorSignalCard(
+  overrides: Partial<SignalCard> & { id: number; ticker: string },
+): SignalCard {
+  return {
+    run_id: `run-${overrides.id}`,
+    agent_id: 1,
+    signal: "BULLISH",
+    signal_type: "equity",
+    confidence: 0.85,
+    conviction: 4,
+    conviction_stated: true,
+    one_line: "Clean institutional trend above support.",
+    key_catalyst: "Demand acceleration.",
+    key_risk: "Break below support invalidates setup.",
+    validation_score: "PASSED",
+    supply_chain_impact: null,
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    created_at: "2026-12-23T08:00:00Z",
+    status: "active",
+    price_snapshot: [{ ticker: overrides.ticker, price: 200, currency: "USD" }],
+    technical_snapshot: [{ ticker: overrides.ticker, support: 190, sma50: 185 }],
+    ...overrides,
+  };
+}
+
+function makeAllocatorUsRow(): AllocatorWatchlistRow {
+  const card = makeAllocatorSignalCard({
+    id: 7801,
+    ticker: "NVDA",
+    price_snapshot: [{ ticker: "NVDA", price: 200, currency: "USD" }],
+    technical_snapshot: [{ ticker: "NVDA", support: 190, sma50: 188 }],
+  });
+  return {
+    ticker: "NVDA",
+    name: "NVIDIA",
+    signal: "BULLISH",
+    conviction: 4,
+    confidencePct: 86,
+    leadCardId: card.id,
+    cards: [card],
+  };
+}
+
+function makeAllocatorHkRow(): AllocatorWatchlistRow {
+  const card = makeAllocatorSignalCard({
+    id: 7802,
+    ticker: "0700.HK",
+    price_snapshot: [{ ticker: "0700.HK", price: 520, currency: "HKD" }],
+    technical_snapshot: [{ ticker: "0700.HK", support: 495, sma50: 490 }],
+  });
+  return {
+    ticker: "0700.HK",
+    name: "Tencent 騰訊",
+    signal: "BULLISH",
+    conviction: 4,
+    confidencePct: 88,
+    leadCardId: card.id,
+    cards: [card],
+  };
+}
+
+describe("Cycle 78 Track 78A — Complete Personal Risk Profile & Preferred Broker Propagation", () => {
+  it("propagates PersonalRiskDefaultsCard 20% Max Single-Name Cap live into PortfolioExposureCard (flagging a 24% holding as Above 20% single-name cap)", () => {
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // Total equity = $100,000 ($24k NVDA = 24.0%, $20k MSFT = 20.0%, $16k 0700.HK = 16.0%, $40k cash = 40.0%)
+    const rows24Pct: PortfolioExposureRowInput[] = [
+      {
+        ticker: "NVDA",
+        currency: "USD",
+        marketValueUsd: 24_000,
+        marketValueHkd: 186_720,
+        unrealizedPnlPct: 11.2,
+        stopPrice: 132,
+      },
+      {
+        ticker: "MSFT",
+        currency: "USD",
+        marketValueUsd: 20_000,
+        marketValueHkd: 155_600,
+        unrealizedPnlPct: 5.4,
+        stopPrice: 415,
+      },
+      {
+        ticker: "0700.HK",
+        currency: "HKD",
+        marketValueUsd: 16_000,
+        marketValueHkd: 124_480,
+        unrealizedPnlPct: 8.1,
+        stopPrice: 360,
+      },
+    ];
+
+    const { rerender } = render(
+      <>
+        <PersonalRiskDefaultsCard />
+        <PortfolioExposureCard
+          rows={rows24Pct}
+          idleCashUsd={40_000}
+          idleCashHkd={0}
+          displayCurrency="USD"
+          fxRate={7.78}
+          unrealizedPnlDisplay={5_400}
+          unrealizedPnlPct={9.0}
+        />
+      </>,
+    );
+
+    // All 4 Max Single-Name Cap pills exist; 30% is active by default
+    expect(screen.getByTestId("risk-profile-cap-20")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("risk-profile-cap-25")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("risk-profile-cap-30")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("risk-profile-cap-35")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    // Under default 30% cap, 24.0% holding is Balanced
+    expect(
+      screen.getByTestId("exposure-concentration-balanced"),
+    ).toHaveTextContent("Balanced · Max single-name 24.0% (≤30% cap)");
+    expect(
+      screen.queryByTestId("exposure-concentration-warning"),
+    ).not.toBeInTheDocument();
+
+    // Select 20% single-name cap on PersonalRiskDefaultsCard -> plays tick + immediately flags 24% holding!
+    fireEvent.click(screen.getByTestId("risk-profile-cap-20"));
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(screen.getByTestId("risk-profile-cap-20")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(readPersonalRiskProfile().maxSingleNameCapPct).toBe(20);
+
+    expect(
+      screen.getByTestId("exposure-concentration-warning"),
+    ).toHaveTextContent("NVDA 24.0% · Above 20% single-name cap");
+    expect(
+      screen.queryByTestId("exposure-concentration-balanced"),
+    ).not.toBeInTheDocument();
+
+    // When largest holding is 18.0% (<= 20%), Balanced badge shows (≤20% cap)
+    const rowsUnder20Pct: PortfolioExposureRowInput[] = [
+      {
+        ticker: "NVDA",
+        currency: "USD",
+        marketValueUsd: 18_000,
+        marketValueHkd: 140_040,
+        unrealizedPnlPct: 7.5,
+        stopPrice: 132,
+      },
+      {
+        ticker: "MSFT",
+        currency: "USD",
+        marketValueUsd: 17_000,
+        marketValueHkd: 132_260,
+        unrealizedPnlPct: 4.0,
+        stopPrice: 415,
+      },
+    ];
+    rerender(
+      <>
+        <PersonalRiskDefaultsCard />
+        <PortfolioExposureCard
+          rows={rowsUnder20Pct}
+          idleCashUsd={65_000}
+          idleCashHkd={0}
+          displayCurrency="USD"
+          fxRate={7.78}
+          unrealizedPnlDisplay={2_100}
+          unrealizedPnlPct={6.0}
+        />
+      </>,
+    );
+    expect(
+      screen.getByTestId("exposure-concentration-balanced"),
+    ).toHaveTextContent("Balanced · Max single-name 18.0% (≤20% cap)");
+
+    // Reset Defaults restores 30% cap cleanly
+    fireEvent.click(screen.getByTestId("risk-profile-reset-btn"));
+    expect(screen.getByTestId("risk-profile-cap-30")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.getByTestId("exposure-concentration-balanced"),
+    ).toHaveTextContent("Balanced · Max single-name 18.0% (≤30% cap)");
+  });
+
+  it("propagates customized profile ($50,000, HK$500,000, 0.5%, IBKR) into PortfolioRiskAllocator with allocator-profile-synced-pill and local override support", () => {
+    const profileView = render(<PersonalRiskDefaultsCard />);
+    fireEvent.click(screen.getByRole("button", { name: "$50k" }));
+    fireEvent.click(screen.getByRole("button", { name: "HK$500k" }));
+    fireEvent.click(screen.getByTestId("risk-profile-risk-0.5"));
+    fireEvent.click(screen.getByTestId("risk-profile-broker-IBKR"));
+    profileView.unmount();
+
+    // 1. US market: $50,000 × 0.5% = $250 risk budget ÷ $10/sh = 25 sh ($5,000 = 10.0% cash, 0.50% heat)
+    const usView = render(
+      <PortfolioRiskAllocator rows={[makeAllocatorUsRow()]} market="us" />,
+    );
+    expect(
+      screen.getByTestId("allocator-profile-synced-pill"),
+    ).toHaveTextContent("Profile Default · IBKR");
+    expect(screen.getByTestId("allocator-kpi-account")).toHaveTextContent(
+      "$50,000",
+    );
+    expect(screen.getByTestId("allocator-risk-pct-0.5")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("allocator-kpi-deployed")).toHaveTextContent(
+      "$5,000",
+    );
+    expect(screen.getByTestId("allocator-kpi-heat")).toHaveTextContent(
+      "0.50% / 5.0% cap",
+    );
+
+    // Local override during current session works without mutating profile store
+    fireEvent.click(screen.getByTestId("allocator-account-preset-100000"));
+    expect(screen.getByTestId("allocator-kpi-account")).toHaveTextContent(
+      "$100,000",
+    );
+    expect(screen.getByTestId("allocator-row-NVDA")).toHaveTextContent("50 sh");
+    expect(readPersonalRiskProfile().usAccountUsd).toBe(50_000);
+    usView.unmount();
+
+    // 2. HKEX market: HK$500,000 × 0.5% = HK$2,500 ÷ HK$25/sh = 100 sh (1 lot)
+    const hkView = render(
+      <PortfolioRiskAllocator rows={[makeAllocatorHkRow()]} market="hk" />,
+    );
+    expect(
+      screen.getByTestId("allocator-profile-synced-pill"),
+    ).toHaveTextContent("Profile Default · IBKR");
+    expect(screen.getByTestId("allocator-kpi-account")).toHaveTextContent(
+      "HK$500,000",
+    );
+    expect(screen.getByTestId("allocator-row-0700.HK")).toHaveTextContent(
+      "100 sh",
+    );
+    expect(screen.getByTestId("allocator-row-0700.HK")).toHaveTextContent(
+      "1 lot",
+    );
+    hkView.unmount();
+
+    // 3. Uncustomized profile omits allocator-profile-synced-pill and preserves $25k / 1% defaults
+    resetPersonalRiskProfile();
+    window.localStorage.clear();
+    render(
+      <PortfolioRiskAllocator rows={[makeAllocatorUsRow()]} market="us" />,
+    );
+    expect(
+      screen.queryByTestId("allocator-profile-synced-pill"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("allocator-kpi-account")).toHaveTextContent(
+      "$25,000",
+    );
+    expect(screen.getByTestId("allocator-risk-pct-1")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("propagates customized profile ($50,000, HK$500,000, 0.5%, IBKR) into BuyRealityCheckModal broker pill and initial budget scaling", () => {
+    savePersonalRiskProfile({
+      usAccountUsd: 50_000,
+      hkAccountHkd: 500_000,
+      defaultRiskPct: 0.5,
+      preferredBroker: "IBKR",
+    });
+
+    // US ticker: shows Limit Order · IBKR pill + scales default budget to $10,000 (20% of $50k)
+    const usModal = render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="NVDA"
+        companyName="NVIDIA"
+        spot={140}
+        sma20={138}
+        sma50={130}
+        stop={130}
+        target={165}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={35}
+      />,
+    );
+
+    const brokerPill = screen.getByTestId("buy-check-broker-pill");
+    expect(brokerPill).toHaveTextContent("Limit Order · IBKR");
+    expect(screen.getByTestId("buy-check-preset-10000")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      (screen.getByTestId("buy-check-budget-input") as HTMLInputElement).value,
+    ).toBe("10000");
+
+    // Modal stays 100% solid opaque (zero al-glass, zero backdrop-blur)
+    const modalEl = screen.getByTestId("buy-reality-check-modal");
+    expect(modalEl.innerHTML).not.toContain("al-glass");
+    expect(modalEl.innerHTML).not.toContain("backdrop-blur");
+
+    // Local preset override takes effect immediately
+    fireEvent.click(screen.getByTestId("buy-check-preset-25000"));
+    expect(
+      (screen.getByTestId("buy-check-budget-input") as HTMLInputElement).value,
+    ).toBe("25000");
+    usModal.unmount();
+
+    // HKEX ticker: scales default budget to HK$100,000 (20% of HK$500k) + shows IBKR pill
+    const hkModal = render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="0700.HK"
+        companyName="Tencent 騰訊"
+        spot={341}
+        sma20={336}
+        sma50={320}
+        stop={320}
+        target={390}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={35}
+      />,
+    );
+    expect(screen.getByTestId("buy-check-broker-pill")).toHaveTextContent(
+      "Limit Order · IBKR",
+    );
+    expect(screen.getByTestId("buy-check-preset-100000")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    hkModal.unmount();
+
+    // Generic broker hides buy-check-broker-pill cleanly
+    savePersonalRiskProfile({ preferredBroker: "Generic" });
+    const genericModal = render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="NVDA"
+        spot={140}
+        sma20={138}
+        sma50={130}
+        stop={130}
+        target={165}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={35}
+      />,
+    );
+    expect(
+      screen.queryByTestId("buy-check-broker-pill"),
+    ).not.toBeInTheDocument();
+    genericModal.unmount();
+  });
+
+  it("propagates preferred broker (IBKR) into DailyActionQueuePanel Step 3 heading & Copy Sheet button while keeping Futu / IBKR default for Generic/uncustomized", async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    addTradeJournalEntry({
+      id: "tj-78a-nvda",
+      ticker: "NVDA",
+      currencyPrefix: "$",
+      direction: "LONG",
+      stance: "BULLISH",
+      entryPrice: 138,
+      stopPrice: 130,
+      targetPrice: 165,
+      plannedRr: 3.38,
+      shares: 30,
+      notional: 4_140,
+      riskAmount: 240,
+      riskPct: 0.5,
+      status: "planned",
+    });
+
+    savePersonalRiskProfile({
+      usAccountUsd: 50_000,
+      defaultRiskPct: 0.5,
+      preferredBroker: "IBKR",
+    });
+
+    const sampleCard = makeAllocatorSignalCard({
+      id: 7803,
+      ticker: "NVDA",
+      signal: "BULLISH",
+    });
+    const fixedEvening = new Date("2026-06-15T13:00:00Z"); // 21:00 HKT
+
+    render(
+      <DailyActionQueuePanel cards={[sampleCard]} now={fixedEvening} />,
+    );
+
+    const step3 = screen.getByTestId("action-queue-step-3");
+    expect(step3).toHaveTextContent("Pre-Sleep IBKR Orders");
+
+    const copyBtn = within(step3).getByTestId("action-queue-copy-broker-btn");
+    expect(copyBtn).toHaveTextContent("Copy IBKR Sheet");
+
+    vi.useFakeTimers();
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+    expect(writeTextMock).toHaveBeenCalledTimes(1);
+    expect(writeTextMock.mock.calls[0]?.[0] as string).toContain(
+      "# MarketPulse Pre-Sleep Order Sheet (IBKR)",
+    );
+    expect(copyBtn).toHaveTextContent("✓ Copied sheet");
+
+    act(() => {
+      vi.advanceTimersByTime(2100);
+    });
+    expect(copyBtn).toHaveTextContent("Copy IBKR Sheet");
+
+    // Switching broker to Generic falls back cleanly to Futu / IBKR
+    act(() => {
+      savePersonalRiskProfile({ preferredBroker: "Generic" });
+    });
+    expect(step3).toHaveTextContent("Pre-Sleep Futu / IBKR Orders");
+    expect(
+      within(step3).getByTestId("action-queue-copy-broker-btn"),
+    ).toHaveTextContent("Copy Futu / IBKR Sheet");
+
+    // Resetting profile to uncustomized also keeps Futu / IBKR default
+    act(() => {
+      resetPersonalRiskProfile();
+    });
+    expect(step3).toHaveTextContent("Pre-Sleep Futu / IBKR Orders");
+    expect(
+      within(step3).getByTestId("action-queue-copy-broker-btn"),
+    ).toHaveTextContent("Copy Futu / IBKR Sheet");
   });
 });

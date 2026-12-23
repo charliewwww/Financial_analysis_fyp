@@ -16,6 +16,7 @@ import {
   BookOpen,
   Calculator,
   Calendar,
+  Check,
   Copy,
   Download,
   LoaderCircle,
@@ -40,6 +41,7 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import { extractPriceLevels } from "@/lib/price-levels";
+import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   addTradeJournalEntry,
@@ -422,19 +424,11 @@ function parseRiskPct(raw: string | null): AllocatorRiskPct | null {
   return null;
 }
 
-function sanitizeRiskPct(value: number): AllocatorRiskPct {
+function sanitizeRiskPct(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return DEFAULT_RISK_PCT;
   if (value === 0.5 || value === 1 || value === 2) return value;
-  let closest: AllocatorRiskPct = DEFAULT_RISK_PCT;
-  let bestDist = Infinity;
-  for (const preset of OVERNIGHT_HEAT_RISK_PRESETS) {
-    const dist = Math.abs(preset - value);
-    if (dist < bestDist) {
-      bestDist = dist;
-      closest = preset;
-    }
-  }
-  return closest;
+  const clamped = Math.min(5, Math.max(0.25, value));
+  return Math.round((clamped + Number.EPSILON) * 100) / 100;
 }
 
 function subscribeHeatRisk(onStoreChange: () => void): () => void {
@@ -2143,7 +2137,7 @@ export function PortfolioRiskAllocator({
   const presets = isHk ? HK_ACCOUNT_PRESETS : US_ACCOUNT_PRESETS;
   const currencyPrefix: "$" | "HK$" = isHk ? "HK$" : "$";
 
-  const riskPerTradePct = useSyncExternalStore(
+  const storedRiskPerTradePct = useSyncExternalStore(
     subscribeHeatRisk,
     getHeatRiskSnapshot,
     getServerHeatRiskSnapshot,
@@ -2157,9 +2151,34 @@ export function PortfolioRiskAllocator({
     () => parseTradeSizerPrefs(rawTradeSizer),
     [rawTradeSizer],
   );
+  const riskProfile = usePersonalRiskProfile();
+  const profileSyncKey = `${riskProfile.usAccountUsd}|${riskProfile.hkAccountHkd}|${riskProfile.defaultRiskPct}|${riskProfile.customized ? 1 : 0}`;
+  const [localOverride, setLocalOverride] = useState<{
+    syncKey: string;
+    accountUsd?: number;
+    accountHkd?: number;
+    riskPct?: AllocatorRiskPct;
+  } | null>(null);
+  const activeOverride =
+    localOverride != null && localOverride.syncKey === profileSyncKey
+      ? localOverride
+      : null;
+
   const activeAccountSize = isHk
-    ? tradeSizerPrefs.accountHkd
-    : tradeSizerPrefs.accountUsd;
+    ? activeOverride?.accountHkd ??
+      (riskProfile.customized
+        ? riskProfile.hkAccountHkd
+        : tradeSizerPrefs.accountHkd)
+    : activeOverride?.accountUsd ??
+      (riskProfile.customized
+        ? riskProfile.usAccountUsd
+        : tradeSizerPrefs.accountUsd);
+
+  const riskPerTradePct =
+    activeOverride?.riskPct ??
+    (riskProfile.customized
+      ? riskProfile.defaultRiskPct
+      : storedRiskPerTradePct);
 
   const [includeNeutral, setIncludeNeutral] = useState(false);
   const [excludedTickers, setExcludedTickers] = useState<Set<string>>(
@@ -2662,9 +2681,25 @@ export function PortfolioRiskAllocator({
       ? customDraft.value
       : String(activeAccountSize);
 
+  function applyAccountSizeChange(nextAmount: number) {
+    const clamped =
+      Number.isFinite(nextAmount) && nextAmount >= 0
+        ? Math.round(nextAmount)
+        : 0;
+    if (riskProfile.customized) {
+      setLocalOverride((prev) => ({
+        ...(prev && prev.syncKey === profileSyncKey
+          ? prev
+          : { syncKey: profileSyncKey }),
+        ...(isHk ? { accountHkd: clamped } : { accountUsd: clamped }),
+      }));
+    }
+    writeAccountSizeNonDestructively(market, clamped);
+  }
+
   function handlePresetSelect(amount: number) {
     setCustomDraft(null);
-    writeAccountSizeNonDestructively(market, amount);
+    applyAccountSizeChange(amount);
     playDeskSound("tick");
   }
 
@@ -2672,13 +2707,26 @@ export function PortfolioRiskAllocator({
     setCustomDraft({ market, value: raw });
     const cleaned = raw.replaceAll(",", "").trim();
     if (!cleaned) {
-      writeAccountSizeNonDestructively(market, 0);
+      applyAccountSizeChange(0);
       return;
     }
     const parsed = Number(cleaned);
     if (Number.isFinite(parsed) && parsed >= 0) {
-      writeAccountSizeNonDestructively(market, parsed);
+      applyAccountSizeChange(parsed);
     }
+  }
+
+  function handleRiskPresetSelect(preset: AllocatorRiskPct) {
+    if (riskProfile.customized) {
+      setLocalOverride((prev) => ({
+        ...(prev && prev.syncKey === profileSyncKey
+          ? prev
+          : { syncKey: profileSyncKey }),
+        riskPct: preset,
+      }));
+    }
+    writeHeatRisk(preset);
+    playDeskSound("tick");
   }
 
   function handleCustomAccountBlur() {
@@ -2977,6 +3025,22 @@ export function PortfolioRiskAllocator({
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {riskProfile.customized ? (
+            <span
+              data-testid="allocator-profile-synced-pill"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--al-on-surface-muted)]"
+            >
+              <Check
+                className="size-3 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span className="truncate">
+                {`Profile Default · ${riskProfile.preferredBroker}`}
+              </span>
+            </span>
+          ) : null}
+
           {excludedCount > 0 ? (
             <button
               type="button"
@@ -3181,8 +3245,22 @@ export function PortfolioRiskAllocator({
             aria-label="Allocator risk per trade"
             className="flex flex-wrap items-center gap-1.5"
           >
+            {!OVERNIGHT_HEAT_RISK_PRESETS.includes(
+              riskPerTradePct as AllocatorRiskPct,
+            ) ? (
+              <button
+                type="button"
+                data-testid={`allocator-risk-pct-${riskPerTradePct}`}
+                aria-pressed={true}
+                data-active="true"
+                onClick={() => playDeskSound("tick")}
+                className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              >
+                {riskPerTradePct}%
+              </button>
+            ) : null}
             {OVERNIGHT_HEAT_RISK_PRESETS.map((preset) => {
-              const active = riskPerTradePct === preset;
+              const active = Math.abs(riskPerTradePct - preset) < 0.001;
               return (
                 <button
                   key={preset}
@@ -3190,10 +3268,7 @@ export function PortfolioRiskAllocator({
                   data-testid={`allocator-risk-pct-${preset}`}
                   aria-pressed={active}
                   data-active={active ? "true" : "false"}
-                  onClick={() => {
-                    writeHeatRisk(preset);
-                    playDeskSound("tick");
-                  }}
+                  onClick={() => handleRiskPresetSelect(preset)}
                   className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                 >
                   {preset}%
