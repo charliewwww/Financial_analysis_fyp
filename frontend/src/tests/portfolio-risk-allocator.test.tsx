@@ -14,6 +14,8 @@
  *   plus TTL cache behavior & reset via `clearPortfolioAllocatorCache()`
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import {
   act,
@@ -32,15 +34,21 @@ import {
   buildAllocatorBasketCsv,
   buildPortfolioOrderTicketText,
   clearPortfolioAllocatorCache,
+  computeBasketFeeSummary,
   computePortfolioAllocation,
   type AllocatorWatchlistRow,
 } from "@/components/PortfolioRiskAllocator";
 import * as api from "@/lib/api";
+import * as deskAudio from "@/lib/desk-audio";
 import {
   LEVEL_ALERTS_STORAGE_KEY,
   clearAllLevelAlerts,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import {
   TRADE_JOURNAL_STORAGE_KEY,
   clearTradeJournal,
@@ -1295,5 +1303,344 @@ describe("PortfolioRiskAllocator 1-Click RFC-4180 Export CSV & Broker GTC Column
       revokeObjectUrlSpy.mockRestore();
       anchorClickSpy.mockRestore();
     }
+  });
+});
+
+describe("PortfolioRiskAllocator Real Broker Fee Reality & HKEX Rule 501 Tick Precision (Track 94A)", () => {
+  beforeEach(() => {
+    resetPersonalRiskProfile();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetPersonalRiskProfile();
+  });
+
+  it("computes exact multi-stock basket fee summaries via computeBasketFeeSummary for HKEX (0.10% stamp duty + Futu/IBKR) and US baskets", () => {
+    // 1. HKEX 2-stock basket under Futu / Moomoo:
+    // 0700.HK: 100 sh @ 520 = HK$52,000 -> stamp 52 + levies 6.42 + futu 15 = 73.42 (RT 146.84)
+    // 9988.HK: 300 sh @ 100 = HK$30,000 -> stamp 30 + levies 4.55 + futu 15 = 49.55 (RT 99.10)
+    // Ignored row (0 shares) must not skew counts or fees.
+    const hkRows = [
+      { ticker: "0700.HK", shares: 100, entryPrice: 520, maxLoss: 2500 },
+      { ticker: "9988.HK", shares: 300, entryPrice: 100, maxLoss: 2000 },
+      { ticker: "0388.HK", shares: 0, entryPrice: 320, maxLoss: 0 },
+    ];
+
+    const hkFutu = computeBasketFeeSummary(hkRows, true, "futu");
+    expect(hkFutu).toEqual({
+      brokerLabel: "Futu / Moomoo",
+      sizedCount: 2,
+      totalOneWayFees: 122.97,
+      totalRoundTripFees: 245.94,
+      totalStampDutyOneWay: 82,
+      roundTripDragPct: 0.3,
+      netMaxLossWithFees: 4745.94,
+    });
+
+    // 2. HKEX basket under IBKR (0.08% comm, min HK$18):
+    // 0700.HK: 52 + 6.42 + 41.60 = 100.02 (RT 200.04)
+    // 9988.HK: 30 + 4.55 + 24.00 = 58.55 (RT 117.10)
+    const hkIbkr = computeBasketFeeSummary(hkRows, true, "ibkr");
+    expect(hkIbkr).toEqual({
+      brokerLabel: "IBKR",
+      sizedCount: 2,
+      totalOneWayFees: 158.57,
+      totalRoundTripFees: 317.14,
+      totalStampDutyOneWay: 82,
+      roundTripDragPct: 0.39,
+      netMaxLossWithFees: 4817.14,
+    });
+
+    // 3. US 2-stock basket under Futu / Moomoo and IBKR:
+    // NVDA: 25 sh @ $200 = $5,000; MSFT: 10 sh @ $450 = $4,500 (notional $9,500, gross loss $500)
+    const usRows = [
+      { ticker: "NVDA", shares: 25, entryPrice: 200, maxLoss: 250 },
+      { ticker: "MSFT", shares: 10, entryPrice: 450, maxLoss: 250 },
+    ];
+
+    const usFutu = computeBasketFeeSummary(usRows, false, "futu");
+    expect(usFutu).toEqual({
+      brokerLabel: "Futu / Moomoo",
+      sizedCount: 2,
+      totalOneWayFees: 3.98,
+      totalRoundTripFees: 7.96,
+      totalStampDutyOneWay: 0,
+      roundTripDragPct: 0.08,
+      netMaxLossWithFees: 507.96,
+    });
+
+    const usIbkr = computeBasketFeeSummary(usRows, false, "ibkr");
+    expect(usIbkr).toEqual({
+      brokerLabel: "IBKR",
+      sizedCount: 2,
+      totalOneWayFees: 2,
+      totalRoundTripFees: 4,
+      totalStampDutyOneWay: 0,
+      roundTripDragPct: 0.04,
+      netMaxLossWithFees: 504,
+    });
+
+    // 4. Empty basket -> clean zeros
+    expect(computeBasketFeeSummary([], true, "futu")).toEqual({
+      brokerLabel: "Futu / Moomoo",
+      sizedCount: 0,
+      totalOneWayFees: 0,
+      totalRoundTripFees: 0,
+      totalStampDutyOneWay: 0,
+      roundTripDragPct: 0,
+      netMaxLossWithFees: 0,
+    });
+  });
+
+  it("defaults allocator-fee-toggle OFF, plays tick sound on toggle, renders live-reactive broker fees from risk-profile-store, and appends Est. Basket Fees to copied Markdown ONLY when ON", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockImplementation(() => false);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      render(
+        <PortfolioRiskAllocator
+          rows={[makeUsRow(), makeMsftRow()]}
+          market="us"
+        />,
+      );
+      await screen.findByTestId("allocator-fx-equiv");
+
+      const feeToggle = screen.getByTestId("allocator-fee-toggle");
+      expect(feeToggle).toHaveAttribute("aria-pressed", "false");
+      expect(feeToggle).toHaveTextContent("Est. Fees");
+      expect(feeToggle.className).toContain("print:hidden");
+      expect(feeToggle.className).toContain("shrink-0");
+      expect(feeToggle.className).toContain("whitespace-nowrap");
+      expect(
+        screen.queryByTestId("allocator-fee-summary"),
+      ).not.toBeInTheDocument();
+
+      // Copy while OFF -> MUST NOT include Est. Basket Fees line
+      fireEvent.click(screen.getByTestId("allocator-copy-ticket-btn"));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId("allocator-copy-ticket-btn")).toHaveTextContent(
+          "✓ Copied ticket",
+        );
+      });
+      expect(writeText.mock.calls[0][0] as string).not.toContain(
+        "Est. Basket Fees",
+      );
+
+      // Toggle ON -> calls playDeskSound("tick") & renders solid-surface fee summary
+      fireEvent.click(feeToggle);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(feeToggle).toHaveAttribute("aria-pressed", "true");
+      expect(feeToggle).toHaveTextContent("Est. Fees · Futu / Moomoo");
+
+      const feeSummary = screen.getByTestId("allocator-fee-summary");
+      expect(feeSummary).toHaveAttribute("data-broker", "futu");
+      expect(feeSummary).toHaveAttribute("data-market", "US");
+      expect(feeSummary).toHaveTextContent("$3.98");
+      expect(feeSummary).toHaveTextContent("$7.96");
+      expect(feeSummary).toHaveTextContent("0.08% drag across 2 orders");
+      expect(feeSummary).toHaveTextContent("-$507.96");
+      expect(feeSummary).toHaveTextContent("incl. round-trip fees");
+
+      // Copy while ON -> appends clean - Est. Basket Fees (Futu / Moomoo) line
+      fireEvent.click(screen.getByTestId("allocator-copy-ticket-btn"));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(2);
+        expect(screen.getByTestId("allocator-copy-ticket-btn")).toHaveTextContent(
+          "✓ Copied ticket",
+        );
+      });
+      const futuTicket = writeText.mock.calls[1][0] as string;
+      expect(futuTicket).toContain(
+        "- Est. Basket Fees (Futu / Moomoo): 1-Way $3.98 | Round-Trip $7.96 (0.08%) | Net Max Loss: -$507.96",
+      );
+
+      // Live broker reactivity from risk-profile-store -> switch to IBKR without remount
+      act(() => {
+        savePersonalRiskProfile({ preferredBroker: "IBKR" });
+      });
+
+      expect(feeToggle).toHaveTextContent("Est. Fees · IBKR");
+      expect(feeSummary).toHaveAttribute("data-broker", "ibkr");
+      expect(feeSummary).toHaveTextContent("$2.00");
+      expect(feeSummary).toHaveTextContent("$4.00");
+      expect(feeSummary).toHaveTextContent("0.04% drag across 2 orders");
+      expect(feeSummary).toHaveTextContent("-$504.00");
+
+      // Toggle OFF -> hides summary cleanly again
+      fireEvent.click(feeToggle);
+      expect(feeToggle).toHaveAttribute("aria-pressed", "false");
+      expect(feeToggle).toHaveTextContent("Est. Fees");
+      expect(
+        screen.queryByTestId("allocator-fee-summary"),
+      ).not.toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("renders HKEX stamp duty inside allocator-fee-summary and appends HKEX fee breakdown to copied HKEX ticket when ON", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    // 0700.HK: 100 sh @ HK$520 (stop HK$495, max loss HK$2,500)
+    // Futu HKEX: 1-Way HK$73.42 (incl. HK$52 stamp duty), Round-Trip HK$146.84 (0.28%), Net Max Loss -HK$2,646.84
+    render(<PortfolioRiskAllocator rows={[makeHkRow()]} market="hk" />);
+    await screen.findByTestId("allocator-fx-equiv");
+
+    fireEvent.click(screen.getByTestId("allocator-fee-toggle"));
+
+    const feeSummary = screen.getByTestId("allocator-fee-summary");
+    expect(feeSummary).toHaveAttribute("data-market", "HKEX");
+    expect(feeSummary).toHaveTextContent("HK$73.42");
+    expect(feeSummary).toHaveTextContent("incl. HK$52 stamp duty");
+    expect(feeSummary).toHaveTextContent("HK$146.84");
+    expect(feeSummary).toHaveTextContent("0.28% drag across 1 order");
+    expect(feeSummary).toHaveTextContent("-HK$2,646.84");
+
+    fireEvent.click(screen.getByTestId("allocator-copy-ticket-btn"));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    const hkTicket = writeText.mock.calls[0][0] as string;
+    expect(hkTicket).toContain(
+      "- Est. Basket Fees (Futu / Moomoo): 1-Way HK$73.42 (incl. HK$52 stamp duty) | Round-Trip HK$146.84 (0.28%) | Net Max Loss: -HK$2,646.84",
+    );
+  });
+
+  it("renders allocator-hkex-tick-badge ONLY on HKEX baskets with sized setups and snaps HKEX entry/stop prices to official Rule 501 ticks in copied Markdown", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    // 1. US basket omits allocator-hkex-tick-badge and omits HKEX tick note in Markdown
+    const usView = render(
+      <PortfolioRiskAllocator rows={[makeUsRow()]} market="us" />,
+    );
+    await screen.findByTestId("allocator-fx-equiv");
+    expect(
+      screen.queryByTestId("allocator-hkex-tick-badge"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("allocator-copy-ticket-btn"));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    expect(writeText.mock.calls[0][0] as string).not.toContain(
+      "HKEX Rule 501 Tick Precision",
+    );
+    usView.unmount();
+
+    // 2. HKEX basket with off-tick prices:
+    // 0700.HK LONG: spot 520.33 (band 500-1000 -> HK$0.50 tick -> 520.50), stop 498.13 (band 200-500 -> HK$0.20 tick, LONG rounds down -> 498.00; 1 lot risk HK$2,220 <= HK$2,500)
+    // 9988.HK SHORT: spot 93.47 (band 20-100 -> HK$0.05 tick -> 93.45), resistance stop 98.12 (SHORT rounds up -> 98.15)
+    const offTickTencentCard = makeCard({
+      id: 9401,
+      ticker: "0700.HK",
+      signal: "BULLISH",
+      price_snapshot: [{ ticker: "0700.HK", price: 520.33, currency: "HKD" }],
+      technical_snapshot: [
+        { ticker: "0700.HK", support: 498.13, sma50: 490.0 },
+      ],
+    });
+    const offTickBabaCard = makeCard({
+      id: 9402,
+      ticker: "9988.HK",
+      signal: "BEARISH",
+      price_snapshot: [{ ticker: "9988.HK", price: 93.47, currency: "HKD" }],
+      technical_snapshot: [
+        { ticker: "9988.HK", resistance: 98.12, sma50: 99.0 },
+      ],
+    });
+    const offTickHkRows: AllocatorWatchlistRow[] = [
+      {
+        ticker: "0700.HK",
+        name: "Tencent 騰訊",
+        signal: "BULLISH",
+        conviction: 4,
+        confidencePct: 84,
+        leadCardId: offTickTencentCard.id,
+        cards: [offTickTencentCard],
+      },
+      {
+        ticker: "9988.HK",
+        name: "Alibaba 阿里巴巴",
+        signal: "BEARISH",
+        conviction: 4,
+        confidencePct: 80,
+        leadCardId: offTickBabaCard.id,
+        cards: [offTickBabaCard],
+      },
+    ];
+
+    render(<PortfolioRiskAllocator rows={offTickHkRows} market="hk" />);
+    await screen.findByTestId("allocator-fx-equiv");
+
+    const tickBadge = screen.getByTestId("allocator-hkex-tick-badge");
+    expect(tickBadge).toHaveTextContent("HKEX Rule 501 Ticks");
+    expect(tickBadge.className).toContain("shrink-0");
+    expect(tickBadge.className).toContain("whitespace-nowrap");
+
+    fireEvent.click(screen.getByTestId("allocator-copy-ticket-btn"));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("allocator-copy-ticket-btn")).toHaveTextContent(
+        "✓ Copied ticket",
+      );
+    });
+    const hkTicket = writeText.mock.calls[1][0] as string;
+    expect(hkTicket).toContain("| 0700.HK | LONG | HK$520.50 | HK$498.00 (Support) |");
+    expect(hkTicket).toContain("| 9988.HK | SHORT | HK$93.45 | HK$98.15 (Resistance) |");
+    expect(hkTicket).toContain(
+      "- HKEX Rule 501 Tick Precision: 0700.HK: Entry HK$520.50 / Stop HK$498.00 (HK$0.50 tick) · 9988.HK: Entry HK$93.45 / Stop HK$98.15 (HK$0.05 tick)",
+    );
+
+    // Excluding all rows hides allocator-hkex-tick-badge cleanly (sizedCount === 0)
+    fireEvent.click(screen.getByTestId("allocator-toggle-0700.HK"));
+    fireEvent.click(screen.getByTestId("allocator-toggle-9988.HK"));
+    expect(
+      screen.queryByTestId("allocator-hkex-tick-badge"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("enforces zero .al-glass tokens in PortfolioRiskAllocator source and rendered fee + HKEX UI with solid editorial surfaces", async () => {
+    vi.mocked(api.fetchMarketFx).mockResolvedValue(MOCK_FX_RESPONSE);
+
+    const componentPath = path.resolve(
+      __dirname,
+      "../components/PortfolioRiskAllocator.tsx",
+    );
+    const source = fs.readFileSync(componentPath, "utf8");
+    expect(source).not.toMatch(/\bal-glass\b/);
+
+    const { container } = render(
+      <PortfolioRiskAllocator rows={[makeHkRow()]} market="hk" />,
+    );
+    await screen.findByTestId("allocator-fx-equiv");
+    fireEvent.click(screen.getByTestId("allocator-fee-toggle"));
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    const feeSummary = screen.getByTestId("allocator-fee-summary");
+    expect(feeSummary.className).toContain("bg-white");
+    expect(feeSummary.className).toContain("dark:bg-[#161e2e]");
+    expect(feeSummary.className).not.toContain("al-glass");
   });
 });

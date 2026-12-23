@@ -979,13 +979,23 @@ export default function ProfilePage() {
                   </div>
                 </form>
               ) : (
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h2 className="min-w-0 truncate text-xl font-bold tracking-tight text-[var(--al-on-surface)]">
+                <div
+                  data-testid="profile-display-name-row"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-2"
+                >
+                  <h2
+                    className={cn(
+                      "text-xl leading-snug text-[var(--al-on-surface)]",
+                      hasUsername
+                        ? "min-w-0 truncate font-bold tracking-tight"
+                        : "shrink-0 pr-1.5 font-normal italic tracking-normal",
+                    )}
+                  >
                     {hasUsername ? (
                       profile.username
                     ) : (
                       <span
-                        className="font-normal italic"
+                        className="inline-block pr-0.5 font-normal italic"
                         style={{ color: "var(--al-on-surface-muted)" }}
                       >
                         Not set
@@ -998,7 +1008,7 @@ export default function ProfilePage() {
                       variant="outline"
                       size="sm"
                       onClick={startEditingName}
-                      className="h-7 rounded-full px-3 text-xs"
+                      className="h-7 shrink-0 whitespace-nowrap rounded-full px-3 text-xs"
                     >
                       <Pencil data-icon="inline-start" className="size-3" aria-hidden />
                       Edit
@@ -1010,7 +1020,7 @@ export default function ProfilePage() {
                       size="sm"
                       onClick={startEditingName}
                       aria-label="Add display name (edit)"
-                      className="h-7 rounded-full border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-3 text-xs font-medium text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/55"
+                      className="h-7 shrink-0 whitespace-nowrap rounded-full border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-3 text-xs font-medium text-[var(--al-on-surface)] hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/55"
                     >
                       <Pencil
                         data-icon="inline-start"

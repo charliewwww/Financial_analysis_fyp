@@ -20,6 +20,7 @@ import {
   Copy,
   Download,
   LoaderCircle,
+  Receipt,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -32,7 +33,18 @@ import {
   OVERNIGHT_HEAT_RISK_STORAGE_KEY,
 } from "@/components/WatchlistRiskGuard";
 import * as api from "@/lib/api";
+import {
+  computeTradeFeeEstimate,
+  getBrokerFeeProfileLabel,
+  resolveBrokerFeeProfile,
+  type BrokerFeeProfileId,
+} from "@/lib/broker-fees";
 import { playDeskSound } from "@/lib/desk-audio";
+import {
+  formatHkexTickSize,
+  getHkexTickSize,
+  roundToHkexTick,
+} from "@/lib/hkex-ticks";
 import {
   LEVEL_ALERTS_CHANGE_EVENT,
   LEVEL_ALERTS_STORAGE_KEY,
@@ -1711,14 +1723,96 @@ function formatAllocatorFxEquiv(
   return `≈ ${fmtWholeCurrency(convertedDeployed, targetPrefix)} deployed · ${fmtWholeCurrency(convertedRisk, targetPrefix)} max risk (@ ${fxRate.toFixed(2)})`;
 }
 
+export interface BasketFeeSummary {
+  brokerLabel: string;
+  sizedCount: number;
+  totalOneWayFees: number;
+  totalRoundTripFees: number;
+  totalStampDutyOneWay: number;
+  roundTripDragPct: number;
+  netMaxLossWithFees: number;
+}
+
+export function computeBasketFeeSummary(
+  sizedRows: readonly {
+    ticker: string;
+    shares: number;
+    entryPrice: number;
+    maxLoss: number;
+  }[],
+  isHk: boolean,
+  broker: BrokerFeeProfileId,
+): BasketFeeSummary {
+  const brokerLabel = getBrokerFeeProfileLabel(broker);
+  let sizedCount = 0;
+  let totalNotional = 0;
+  let totalGrossLoss = 0;
+  let totalOneWayFees = 0;
+  let totalRoundTripFees = 0;
+  let totalStampDutyOneWay = 0;
+
+  for (const row of sizedRows) {
+    if (!isPositiveFinite(row.shares) || !isPositiveFinite(row.entryPrice)) {
+      continue;
+    }
+    const notional = row.shares * row.entryPrice;
+    if (!Number.isFinite(notional) || notional <= 0) {
+      continue;
+    }
+    const estimate = computeTradeFeeEstimate({
+      market: isHk ? "HKEX" : "US",
+      notional,
+      shares: row.shares,
+      broker,
+      sideCount: 2,
+    });
+    sizedCount += 1;
+    totalNotional += notional;
+    if (Number.isFinite(row.maxLoss) && row.maxLoss > 0) {
+      totalGrossLoss += row.maxLoss;
+    }
+    totalOneWayFees += estimate.oneWayCost;
+    totalRoundTripFees += estimate.roundTripCost;
+    totalStampDutyOneWay += estimate.stampDutyOneWay;
+  }
+
+  const roundedOneWay = round2(totalOneWayFees);
+  const roundedRoundTrip = round2(totalRoundTripFees);
+  const roundedStampDuty = round2(totalStampDutyOneWay);
+  const roundTripDragPct =
+    totalNotional > 0 ? round2((roundedRoundTrip / totalNotional) * 100) : 0;
+  const netMaxLossWithFees = round2(totalGrossLoss + roundedRoundTrip);
+
+  return {
+    brokerLabel,
+    sizedCount,
+    totalOneWayFees: roundedOneWay,
+    totalRoundTripFees: roundedRoundTrip,
+    totalStampDutyOneWay: roundedStampDuty,
+    roundTripDragPct,
+    netMaxLossWithFees,
+  };
+}
+
+function fmtHkexOrderPrice(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0.00`;
+  const decimals = Math.round(value * 1000) % 10 !== 0 ? 3 : 2;
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
+}
+
 /** Build a broker-ready (Futu / IBKR) multi-stock order sheet for clipboard export. */
 export function buildPortfolioOrderTicketText(
   allocation: PortfolioAllocationSummary,
   generatedAt: Date = new Date(),
   gapShockPct: AllocatorGapShockPct = 0,
   fxRate?: number | null,
+  feeSummary?: BasketFeeSummary | null,
 ): string {
-  const marketLabel = allocation.market === "hk" ? "HKEX" : "US";
+  const isHk = allocation.market === "hk";
+  const marketLabel = isHk ? "HKEX" : "US";
   const p = allocation.currencyPrefix;
   const dateStamp = Number.isNaN(generatedAt.getTime())
     ? new Date().toISOString().slice(0, 10)
@@ -1761,19 +1855,44 @@ export function buildPortfolioOrderTicketText(
   );
 
   const sizedRows = allocation.rows.filter((r) => r.status === "sized");
+  const hkexTickNotes: string[] = [];
   for (const row of sizedRows) {
     const sizeText =
       row.boardLotSize != null && row.lots != null
         ? `${row.shares.toLocaleString("en-US")} sh (${formatLotsLabel(row.lots)})`
         : `${row.shares.toLocaleString("en-US")} sh`;
-    const stopText =
+    const displaySpot =
+      row.spot != null
+        ? isHk
+          ? roundToHkexTick(row.spot, "nearest")
+          : row.spot
+        : null;
+    const displayStop =
       row.stop != null
-        ? `${fmtPrice(row.stop, p)}${row.stopBasis ? ` (${row.stopBasis})` : ""}`
+        ? isHk
+          ? roundToHkexTick(row.stop, row.side === "SHORT" ? "up" : "down")
+          : row.stop
+        : null;
+    const spotText =
+      displaySpot != null
+        ? isHk
+          ? fmtHkexOrderPrice(displaySpot, p)
+          : fmtPrice(displaySpot, p)
         : "—";
+    const stopText =
+      displayStop != null
+        ? `${isHk ? fmtHkexOrderPrice(displayStop, p) : fmtPrice(displayStop, p)}${row.stopBasis ? ` (${row.stopBasis})` : ""}`
+        : "—";
+    if (isHk && displaySpot != null && displayStop != null) {
+      const tickLabel = formatHkexTickSize(getHkexTickSize(displaySpot));
+      hkexTickNotes.push(
+        `${row.ticker}: Entry ${fmtHkexOrderPrice(displaySpot, p)} / Stop ${fmtHkexOrderPrice(displayStop, p)} (${tickLabel} tick)`,
+      );
+    }
     const brokerGtcText =
       row.side === "SHORT" ? "LIMIT SELL · GTC" : "LIMIT BUY · GTC";
     lines.push(
-      `| ${row.ticker} | ${row.side} | ${row.spot != null ? fmtPrice(row.spot, p) : "—"} | ${stopText} | ${sizeText} | ${fmtCash(row.notional, p)} (${row.weightPct.toFixed(1)}%) | -${fmtCash(row.maxRisk, p)} (${row.riskPctOfAccount.toFixed(2)}%) | ${brokerGtcText} |`,
+      `| ${row.ticker} | ${row.side} | ${spotText} | ${stopText} | ${sizeText} | ${fmtCash(row.notional, p)} (${row.weightPct.toFixed(1)}%) | -${fmtCash(row.maxRisk, p)} (${row.riskPctOfAccount.toFixed(2)}%) | ${brokerGtcText} |`,
     );
   }
 
@@ -1796,6 +1915,25 @@ export function buildPortfolioOrderTicketText(
     lines.push(
       `Needs technical stop (run desk): ${missingRows.map((r) => r.ticker).join(", ")}`,
     );
+  }
+
+  const hasFeeNote = feeSummary != null && feeSummary.sizedCount > 0;
+  if (hkexTickNotes.length > 0 || hasFeeNote) {
+    lines.push("");
+    if (hkexTickNotes.length > 0) {
+      lines.push(
+        `- HKEX Rule 501 Tick Precision: ${hkexTickNotes.join(" · ")}`,
+      );
+    }
+    if (hasFeeNote) {
+      const stampDutySegment =
+        isHk && feeSummary.totalStampDutyOneWay > 0
+          ? ` (incl. ${fmtCash(feeSummary.totalStampDutyOneWay, "HK$")} stamp duty)`
+          : "";
+      lines.push(
+        `- Est. Basket Fees (${feeSummary.brokerLabel}): 1-Way ${fmtPrice(feeSummary.totalOneWayFees, p)}${stampDutySegment} | Round-Trip ${fmtPrice(feeSummary.totalRoundTripFees, p)} (${feeSummary.roundTripDragPct.toFixed(2)}%) | Net Max Loss: -${fmtPrice(feeSummary.netMaxLossWithFees, p)}`,
+      );
+    }
   }
 
   const fxEquivLine =
@@ -2152,6 +2290,8 @@ export function PortfolioRiskAllocator({
     [rawTradeSizer],
   );
   const riskProfile = usePersonalRiskProfile();
+  const brokerProfile = resolveBrokerFeeProfile(riskProfile.preferredBroker);
+  const brokerLabel = getBrokerFeeProfileLabel(brokerProfile);
   const profileSyncKey = `${riskProfile.usAccountUsd}|${riskProfile.hkAccountHkd}|${riskProfile.defaultRiskPct}|${riskProfile.customized ? 1 : 0}`;
   const [localOverride, setLocalOverride] = useState<{
     syncKey: string;
@@ -2193,6 +2333,7 @@ export function PortfolioRiskAllocator({
   }
   const [gapShockPct, setGapShockPct] = useState<AllocatorGapShockPct>(0);
   const [halveEarningsRisk, setHalveEarningsRisk] = useState(false);
+  const [includeBasketFees, setIncludeBasketFees] = useState(false);
   const [customDraft, setCustomDraft] = useState<{
     market: "us" | "hk";
     value: string;
@@ -2651,6 +2792,39 @@ export function PortfolioRiskAllocator({
     [allocation.rows, effectiveExcludedTickers],
   );
 
+  const basketFeeSummary = useMemo(
+    () =>
+      computeBasketFeeSummary(
+        sizedIncludedRows
+          .filter((row) => isPositiveFinite(row.spot))
+          .map((row) => ({
+            ticker: row.ticker,
+            shares: row.shares,
+            entryPrice: row.spot as number,
+            maxLoss: stress.isStressed
+              ? (stress.byTicker[row.ticker]?.stressedLoss ?? row.maxRisk)
+              : row.maxRisk,
+          })),
+        isHk,
+        brokerProfile,
+      ),
+    [sizedIncludedRows, stress, isHk, brokerProfile],
+  );
+
+  const hkexTickBadgeTitle = useMemo(() => {
+    if (!isHk || sizedIncludedRows.length === 0) return undefined;
+    const ticks = Array.from(
+      new Set(
+        sizedIncludedRows
+          .filter((row) => isPositiveFinite(row.spot))
+          .map((row) => formatHkexTickSize(getHkexTickSize(row.spot as number))),
+      ),
+    );
+    return ticks.length > 0
+      ? `Official HKEX Rule 501 spread ticks applied to copied order ticket (${ticks.join(" · ")})`
+      : "Official HKEX Rule 501 spread ticks applied to copied order ticket";
+  }, [isHk, sizedIncludedRows]);
+
   const eligibleStopRows = useMemo(
     () =>
       allocation.rows.filter(
@@ -2805,6 +2979,9 @@ export function PortfolioRiskAllocator({
       new Date(),
       gapShockPct,
       fxRate,
+      includeBasketFees && basketFeeSummary.sizedCount > 0
+        ? basketFeeSummary
+        : null,
     );
     const ok = await copyTextToClipboard(text);
     if (!ok) return;
@@ -3025,6 +3202,16 @@ export function PortfolioRiskAllocator({
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {isHk && allocation.sizedCount > 0 ? (
+            <span
+              data-testid="allocator-hkex-tick-badge"
+              title={hkexTickBadgeTitle}
+              className="inline-flex min-w-0 max-w-full shrink-0 whitespace-nowrap items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface)]"
+            >
+              HKEX Rule 501 Ticks
+            </span>
+          ) : null}
+
           {riskProfile.customized ? (
             <span
               data-testid="allocator-profile-synced-pill"
@@ -3339,37 +3526,72 @@ export function PortfolioRiskAllocator({
                 : "Test worst-case drawdown if stops slip overnight"}
             </span>
           </div>
-          <div
-            data-testid="allocator-stress-toggle"
-            role="group"
-            aria-label="Overnight gap stress scenario"
-            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-          >
-            {(
-              [
-                { pct: 0 as AllocatorGapShockPct, label: "Normal Stops (0%)" },
-                { pct: 3 as AllocatorGapShockPct, label: "-3% Gap Shock" },
-                { pct: 5 as AllocatorGapShockPct, label: "-5% Tail Shock" },
-              ] as const
-            ).map((option) => {
-              const active = gapShockPct === option.pct;
-              return (
-                <button
-                  key={option.pct}
-                  type="button"
-                  data-testid={`allocator-stress-${option.pct}`}
-                  aria-pressed={active}
-                  data-active={active ? "true" : "false"}
-                  onClick={() => {
-                    setGapShockPct(option.pct);
-                    playDeskSound("tick");
-                  }}
-                  className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                >
-                  {option.label}
-                </button>
-              );
-            })}
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+            <div
+              data-testid="allocator-stress-toggle"
+              role="group"
+              aria-label="Overnight gap stress scenario"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+            >
+              {(
+                [
+                  { pct: 0 as AllocatorGapShockPct, label: "Normal Stops (0%)" },
+                  { pct: 3 as AllocatorGapShockPct, label: "-3% Gap Shock" },
+                  { pct: 5 as AllocatorGapShockPct, label: "-5% Tail Shock" },
+                ] as const
+              ).map((option) => {
+                const active = gapShockPct === option.pct;
+                return (
+                  <button
+                    key={option.pct}
+                    type="button"
+                    data-testid={`allocator-stress-${option.pct}`}
+                    aria-pressed={active}
+                    data-active={active ? "true" : "false"}
+                    onClick={() => {
+                      setGapShockPct(option.pct);
+                      playDeskSound("tick");
+                    }}
+                    className="al-chip-btn shrink-0 px-2.5 py-1 text-[11px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              data-testid="allocator-fee-toggle"
+              aria-pressed={includeBasketFees}
+              data-active={includeBasketFees ? "true" : "false"}
+              onClick={() => {
+                clearBasketActionFeedback();
+                setIncludeBasketFees((prev) => !prev);
+                playDeskSound("tick");
+              }}
+              title={
+                includeBasketFees
+                  ? `Hide estimated basket fees (${brokerLabel})`
+                  : `Include estimated ${isHk ? "HKEX stamp duty & " : ""}${brokerLabel} basket fees`
+              }
+              className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+              style={
+                includeBasketFees
+                  ? {
+                      borderColor:
+                        "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
+                      backgroundColor: "var(--al-gold-container)",
+                      color: "var(--al-gold)",
+                    }
+                  : undefined
+              }
+            >
+              <Receipt className="size-3 shrink-0" aria-hidden="true" />
+              <span>
+                {includeBasketFees ? `Est. Fees · ${brokerLabel}` : "Est. Fees"}
+              </span>
+            </button>
           </div>
         </div>
       </div>
@@ -3578,6 +3800,105 @@ export function PortfolioRiskAllocator({
           <span className="min-w-0 whitespace-normal break-words text-[var(--al-on-surface)]">
             {fxEquivSummary}
           </span>
+        </div>
+      ) : null}
+
+      {/* Basket Fee Reality Summary */}
+      {includeBasketFees && basketFeeSummary.sizedCount > 0 ? (
+        <div
+          data-testid="allocator-fee-summary"
+          data-broker={brokerProfile}
+          data-market={isHk ? "HKEX" : "US"}
+          aria-label="Estimated basket execution fees"
+          className="min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-white p-3.5 dark:bg-[#161e2e]"
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Receipt
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span className="al-eyebrow whitespace-normal">
+                {isHk
+                  ? `HKEX Stamp Duty & Basket Fees · ${basketFeeSummary.brokerLabel}`
+                  : `Basket Execution Fees · ${basketFeeSummary.brokerLabel}`}
+              </span>
+            </div>
+            <span
+              className="min-w-0 whitespace-normal break-words font-mono text-[11px] tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {isHk
+                ? `Incl. 0.10% HK stamp duty + levies + ${basketFeeSummary.brokerLabel}`
+                : `${basketFeeSummary.brokerLabel} est. commissions`}
+            </span>
+          </div>
+
+          <div className="grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div
+              data-testid="allocator-fee-oneway"
+              className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-2.5"
+            >
+              <div className="al-eyebrow">Est. 1-Way Entry Fees</div>
+              <div className="mt-1 whitespace-normal break-words font-mono text-sm font-bold leading-tight tabular-nums text-[var(--al-on-surface)]">
+                <AnimatedNumber
+                  value={basketFeeSummary.totalOneWayFees}
+                  format={(v) => fmtPrice(v, currencyPrefix)}
+                />
+              </div>
+              <div
+                className="mt-0.5 whitespace-normal break-words font-mono text-[11px] leading-snug tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {isHk
+                  ? `incl. ${fmtCash(basketFeeSummary.totalStampDutyOneWay, "HK$")} stamp duty`
+                  : `across ${basketFeeSummary.sizedCount} ${basketFeeSummary.sizedCount === 1 ? "order" : "orders"}`}
+              </div>
+            </div>
+
+            <div
+              data-testid="allocator-fee-roundtrip"
+              className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-2.5"
+            >
+              <div className="al-eyebrow">Est. Round-Trip Fees</div>
+              <div className="mt-1 whitespace-normal break-words font-mono text-sm font-bold leading-tight tabular-nums text-[var(--al-on-surface)]">
+                <AnimatedNumber
+                  value={basketFeeSummary.totalRoundTripFees}
+                  format={(v) => fmtPrice(v, currencyPrefix)}
+                />
+              </div>
+              <div
+                className="mt-0.5 whitespace-normal break-words font-mono text-[11px] leading-snug tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {`${basketFeeSummary.roundTripDragPct.toFixed(2)}% drag across ${basketFeeSummary.sizedCount} ${basketFeeSummary.sizedCount === 1 ? "order" : "orders"}`}
+              </div>
+            </div>
+
+            <div
+              data-testid="allocator-fee-net-loss"
+              className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-2.5"
+            >
+              <div className="al-eyebrow">Net Basket Max Loss</div>
+              <div
+                className="mt-1 whitespace-normal break-words font-mono text-sm font-bold leading-tight tabular-nums"
+                style={{ color: "var(--al-red-fg)" }}
+              >
+                -
+                <AnimatedNumber
+                  value={basketFeeSummary.netMaxLossWithFees}
+                  format={(v) => fmtPrice(v, currencyPrefix)}
+                />
+              </div>
+              <div
+                className="mt-0.5 whitespace-normal break-words font-mono text-[11px] leading-snug tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                incl. round-trip fees
+              </div>
+            </div>
+          </div>
         </div>
       ) : null}
 

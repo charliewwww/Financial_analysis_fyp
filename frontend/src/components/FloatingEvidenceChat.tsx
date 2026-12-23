@@ -5,11 +5,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Briefcase,
   Maximize2,
   MessageSquareText,
   Minimize2,
   Minus,
+  NotebookPen,
   Search,
+  Star,
   X,
 } from "lucide-react";
 import { usePathname } from "next/navigation";
@@ -25,6 +28,13 @@ import {
   OPEN_EVIDENCE_CHAT_EVENT,
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
+import { playDeskSound } from "@/lib/desk-audio";
+import { usePinnedTickers } from "@/lib/pinned-tickers-store";
+import { usePortfolioState } from "@/lib/portfolio-store";
+import {
+  normalizeNoteTicker,
+  useTickerNotes,
+} from "@/lib/ticker-notes-store";
 import { SignalEvidenceChat } from "@/components/SignalEvidenceChat";
 import { Button } from "@/components/ui/button";
 import { Pill } from "@/components/primitives";
@@ -32,6 +42,7 @@ import { cn } from "@/lib/utils";
 import type { AgentSummary, Signal, SignalCard } from "@/types/api";
 
 const VALID_TICKER_PATTERN = /^[A-Z0-9]{1,6}(?:\.[A-Z]{1,3})?$/;
+const MAX_QUICK_TICKERS = 6;
 
 const DESK_ORDER: Record<string, number> = {
   "Supply Chain": 0,
@@ -39,6 +50,11 @@ const DESK_ORDER: Record<string, number> = {
   Value: 2,
   Risk: 3,
 };
+
+interface QuickJumpTicker {
+  ticker: string;
+  source: "book" | "pin";
+}
 
 interface SpecialistOption {
   key: string;
@@ -50,6 +66,10 @@ interface SpecialistOption {
 
 function normalizeTicker(value: string): string {
   return value.trim().toUpperCase().replace(/\s+/g, "");
+}
+
+function canonicalTickerKey(value: string): string {
+  return normalizeNoteTicker(value) || normalizeTicker(value);
 }
 
 function readTickerFromLocation(): string | null {
@@ -180,8 +200,20 @@ export function FloatingEvidenceChat() {
   const [expanded, setExpanded] = useState(false);
   const [draftTicker, setDraftTicker] = useState("NVDA");
   const [ticker, setTicker] = useState("NVDA");
+  const [routeOverridePathname, setRouteOverridePathname] = useState<string | null>(
+    null,
+  );
 
-  const selectionScope = routeCardId != null ? `route:${routeCardId}` : `ticker:${ticker}`;
+  const portfolioState = usePortfolioState();
+  const pinnedTickers = usePinnedTickers();
+  const tickerNotes = useTickerNotes();
+
+  const effectiveRouteCardId =
+    routeOverridePathname === pathname ? null : routeCardId;
+  const selectionScope =
+    effectiveRouteCardId != null
+      ? `route:${effectiveRouteCardId}`
+      : `ticker:${ticker}`;
   const [selectedCardState, setSelectedCardState] = useState<{
     scope: string;
     cardId: number | null;
@@ -275,22 +307,23 @@ export function FloatingEvidenceChat() {
   }, [open]);
 
   const detailCard = useQuery({
-    queryKey: ["signal", "floating-chat", routeCardId],
-    queryFn: () => fetchSignalCard(routeCardId!),
-    enabled: open && routeCardId != null,
+    queryKey: ["signal", "floating-chat", effectiveRouteCardId],
+    queryFn: () => fetchSignalCard(effectiveRouteCardId!),
+    enabled: open && effectiveRouteCardId != null,
     retry: false,
   });
 
   const latestCard = useQuery({
     queryKey: ["signal", "floating-chat", "latest", ticker],
     queryFn: () => fetchLatestSignal(ticker),
-    enabled: open && routeCardId == null && ticker.length > 0,
+    enabled: open && effectiveRouteCardId == null && ticker.length > 0,
     retry: false,
   });
 
-  const baseCard = routeCardId != null ? detailCard.data : latestCard.data;
+  const baseCard =
+    effectiveRouteCardId != null ? detailCard.data : latestCard.data;
   const specialistLookupTicker =
-    routeCardId != null ? (detailCard.data?.ticker ?? "") : ticker;
+    effectiveRouteCardId != null ? (detailCard.data?.ticker ?? "") : ticker;
 
   const tickerSignals = useQuery({
     queryKey: ["signals", "floating-chat", "specialists", specialistLookupTicker],
@@ -355,23 +388,75 @@ export function FloatingEvidenceChat() {
   }, [activeCard, specialistOptions, agentsQuery.data]);
 
   const isLoading =
-    routeCardId != null
+    effectiveRouteCardId != null
       ? detailCard.isLoading
       : latestCard.isLoading && !activeCard;
   const isError =
     !activeCard &&
     !isLoading &&
-    (routeCardId != null ? detailCard.isError : latestCard.isError);
+    (effectiveRouteCardId != null ? detailCard.isError : latestCard.isError);
 
   const displayTicker =
-    activeCard?.ticker ?? (routeCardId != null ? "signal card" : ticker);
+    activeCard?.ticker ??
+    (effectiveRouteCardId != null ? "signal card" : ticker);
+
+  const activeTicker = useMemo(() => {
+    const raw =
+      effectiveRouteCardId != null
+        ? (activeCard?.ticker ?? detailCard.data?.ticker ?? "")
+        : (activeCard?.ticker ?? ticker);
+    return normalizeTicker(raw);
+  }, [
+    effectiveRouteCardId,
+    activeCard?.ticker,
+    detailCard.data?.ticker,
+    ticker,
+  ]);
+
+  const activeTickerKey = useMemo(
+    () => canonicalTickerKey(activeTicker),
+    [activeTicker],
+  );
+
+  const quickTickers = useMemo<QuickJumpTicker[]>(() => {
+    const seen = new Set<string>();
+    const list: QuickJumpTicker[] = [];
+
+    for (const holding of portfolioState.holdings) {
+      if (list.length >= MAX_QUICK_TICKERS) break;
+      const sym = normalizeTicker(holding.ticker);
+      if (!sym) continue;
+      const key = canonicalTickerKey(sym);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({ ticker: sym, source: "book" });
+    }
+
+    for (const rawPinned of pinnedTickers) {
+      if (list.length >= MAX_QUICK_TICKERS) break;
+      const sym = normalizeTicker(rawPinned);
+      if (!sym) continue;
+      const key = canonicalTickerKey(sym);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({ ticker: sym, source: "pin" });
+    }
+
+    return list;
+  }, [portfolioState.holdings, pinnedTickers]);
+
+  const activeSavedNote = useMemo(() => {
+    const noteKey = normalizeNoteTicker(activeTicker);
+    if (!noteKey) return null;
+    return tickerNotes[noteKey] ?? null;
+  }, [activeTicker, tickerNotes]);
 
   const title = useMemo(
     () =>
-      routeCardId != null
-        ? `Signal #${activeCard?.id ?? routeCardId}`
+      effectiveRouteCardId != null
+        ? `Signal #${activeCard?.id ?? effectiveRouteCardId}`
         : `Latest ${displayTicker} card`,
-    [activeCard?.id, displayTicker, routeCardId],
+    [activeCard?.id, displayTicker, effectiveRouteCardId],
   );
 
   const activeMemoSubtitle = useMemo(() => {
@@ -405,6 +490,20 @@ export function FloatingEvidenceChat() {
     setTicker(next);
     setDraftTicker(next);
     setSelectedCardState({ scope: `ticker:${next}`, cardId: null });
+  }
+
+  function selectQuickTicker(nextTicker: string) {
+    const normalized = normalizeTicker(nextTicker);
+    if (!normalized) return;
+    playDeskSound("tick");
+    if (routeCardId != null) {
+      setRouteOverridePathname(pathname);
+    } else {
+      lastSyncedUrlTickerRef.current = readTickerFromLocation();
+    }
+    setTicker(normalized);
+    setDraftTicker(normalized);
+    setSelectedCardState({ scope: `ticker:${normalized}`, cardId: null });
   }
 
   if (!open) {
@@ -559,7 +658,7 @@ export function FloatingEvidenceChat() {
             </Pill>
           </div>
 
-          {routeCardId == null ? (
+          {effectiveRouteCardId == null ? (
             <form onSubmit={submitTicker} className="flex gap-2">
               <input
                 value={draftTicker}
@@ -582,6 +681,67 @@ export function FloatingEvidenceChat() {
                 Load
               </Button>
             </form>
+          ) : null}
+
+          {quickTickers.length > 0 ? (
+            <div
+              data-testid="chat-portfolio-pills"
+              className="min-w-0 space-y-1.5 rounded-xl border border-[var(--al-outline)] bg-white p-2.5 dark:bg-[#161e2e]"
+            >
+              <div className="al-eyebrow">Your Book &amp; Pins</div>
+              <div
+                role="group"
+                aria-label="Your Book and Pins"
+                className="flex min-w-0 flex-wrap gap-1.5"
+              >
+                {quickTickers.map((item) => {
+                  const isActive =
+                    activeTickerKey.length > 0 &&
+                    canonicalTickerKey(item.ticker) === activeTickerKey;
+                  const isBook = item.source === "book";
+                  return (
+                    <button
+                      key={`${item.source}:${item.ticker}`}
+                      type="button"
+                      data-testid={`chat-quick-ticker-${item.ticker}`}
+                      data-source={item.source}
+                      aria-pressed={isActive}
+                      onClick={() => selectQuickTicker(item.ticker)}
+                      title={
+                        isBook
+                          ? `${item.ticker} · In your book`
+                          : `${item.ticker} · Pinned idea`
+                      }
+                      className={cn(
+                        "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-[11px] leading-tight transition-colors duration-150 active:scale-[0.97]",
+                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        isActive
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] font-semibold text-slate-900 shadow-2xs dark:border-[#d4af37] dark:bg-[#241d0c] dark:text-slate-100"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface)] font-medium text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                      )}
+                    >
+                      {isBook ? (
+                        <Briefcase
+                          className="size-3 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Star
+                          className={cn(
+                            "size-3 shrink-0",
+                            isActive && "fill-current",
+                          )}
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="truncate">{item.ticker}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           ) : null}
 
           {specialistOptions.length > 0 ? (
@@ -655,6 +815,26 @@ export function FloatingEvidenceChat() {
             </p>
           ) : null}
         </div>
+
+        {activeSavedNote ? (
+          <div
+            data-testid="chat-active-note"
+            title={activeSavedNote.note}
+            className="flex min-w-0 items-start gap-2 border-b border-amber-600/30 bg-[#fef9eb] px-3.5 py-2 text-[11.5px] leading-snug text-slate-900 dark:border-[#d4af37]/35 dark:bg-[#241d0c] dark:text-slate-100"
+          >
+            <NotebookPen
+              className="mt-0.5 size-3.5 shrink-0"
+              style={{ color: "var(--al-gold)" }}
+              aria-hidden="true"
+            />
+            <p className="min-w-0 flex-1 line-clamp-2 break-words">
+              <span className="font-semibold">My note:</span>{" "}
+              <span className="text-slate-700 dark:text-slate-300">
+                {activeSavedNote.note}
+              </span>
+            </p>
+          </div>
+        ) : null}
 
         <SignalEvidenceChat
           cardId={activeCard?.id}

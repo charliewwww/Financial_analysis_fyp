@@ -18,6 +18,7 @@ import {
   ArrowUpDown,
   ArrowUpRight,
   BookOpen,
+  Briefcase,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -30,9 +31,11 @@ import {
   List,
   MessageSquareText,
   Minus,
+  NotebookPen,
   Printer,
   Search,
   ShieldCheck,
+  Star,
   TrendingDown,
   TrendingUp,
   X,
@@ -43,6 +46,16 @@ import * as api from "@/lib/api";
 import type { AgentSummary, HorizonMap, Signal, SignalCard } from "@/types/api";
 import { useMarket, MARKET_LABELS, type MarketId } from "@/lib/market-context";
 import { useCommuteReviewed } from "@/lib/commute-review-store";
+import { usePinnedTickers } from "@/lib/pinned-tickers-store";
+import {
+  usePortfolioState,
+  type PortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
+  normalizeNoteTicker,
+  useTickerNotes,
+  type TickerNoteEntry,
+} from "@/lib/ticker-notes-store";
 import { InstantThesisPulseModal } from "@/components/InstantThesisPulseModal";
 import { DeskConsensusStrip, SignalCardItem, type DeskSplit } from "@/components/SignalCard";
 import { TickerHoverPeek } from "@/components/TickerHoverPeek";
@@ -74,6 +87,18 @@ type ViewMode = "cards" | "compact";
 type DirectionFilter = Signal | "";
 type SortMode = "newest" | "conviction" | "evidence";
 type ArchiveScope = "all" | MarketId;
+type PersonalFilter = "all" | "in_book" | "pinned";
+
+function canonicalizeSignalTicker(raw: string): string {
+  return normalizeNoteTicker(raw);
+}
+
+function formatHoldingSharesTitle(holding: PortfolioHolding): string {
+  const formattedShares = Number.isInteger(holding.shares)
+    ? holding.shares.toLocaleString("en-US")
+    : holding.shares.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  return `Held in Personal Portfolio Co-Pilot (${formattedShares} sh)`;
+}
 
 const SCOPE_OPTIONS: ReadonlyArray<{
   key: ArchiveScope;
@@ -464,6 +489,8 @@ function SignalRow({
   deskSplit,
   deskLabel,
   reviewedToday = false,
+  holding = null,
+  savedNote = null,
   staggerIdx = 0,
   onQuickInspect,
   onQuickBrief,
@@ -474,6 +501,8 @@ function SignalRow({
   deskSplit?: DeskSplit;
   deskLabel?: string | null;
   reviewedToday?: boolean;
+  holding?: PortfolioHolding | null;
+  savedNote?: TickerNoteEntry | null;
   staggerIdx?: number;
   onQuickInspect?: (card: SignalCard) => void;
   onQuickBrief?: (ticker: string) => void;
@@ -486,6 +515,7 @@ function SignalRow({
   const evidencePct = normalizeEvidencePct(card.confidence);
   const filingBacked = isPageIndexBacked(card);
   const cleanedDeskLabel = deskLabel?.trim() || "";
+  const isInBook = holding != null;
   const showDeskSplit =
     deskSplit != null &&
     deskSplit.bullish + deskSplit.neutral + deskSplit.bearish >= 2;
@@ -541,7 +571,7 @@ function SignalRow({
           )}
         >
         {/* Ticker + Reviewed ✓ + Desk Attribution Column + Clean Stripped Thesis */}
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
           <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:w-[206px]">
             <div className="flex min-w-0 items-center gap-1.5 pl-0.5 sm:w-[94px] sm:shrink-0">
               <span className="truncate font-mono text-sm font-extrabold tracking-tight text-[var(--al-on-surface)]">
@@ -579,18 +609,56 @@ function SignalRow({
             ) : null}
           </div>
 
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-xs leading-5 text-[var(--al-on-surface-muted)] sm:text-sm sm:text-[var(--al-on-surface)]">
+          <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
+            <p className="min-w-0 flex-1 truncate text-xs leading-5 text-[var(--al-on-surface-muted)] sm:text-sm sm:text-[var(--al-on-surface)]">
               {cleanOneLine || (
                 <span className="italic" style={{ color: "var(--al-on-surface-muted)" }}>
                   No summary
                 </span>
               )}
             </p>
+            {isInBook || savedNote ? (
+              <span className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {isInBook ? (
+                  <span
+                    data-testid={`signals-in-book-badge-${card.id}`}
+                    title={formatHoldingSharesTitle(holding)}
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none"
+                    style={{
+                      borderColor:
+                        "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
+                      backgroundColor:
+                        "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
+                      color: "var(--al-amber-fg)",
+                    }}
+                  >
+                    <Briefcase className="size-2.5 shrink-0" aria-hidden="true" />
+                    <span>In Book</span>
+                  </span>
+                ) : null}
+                {savedNote ? (
+                  <span
+                    data-testid={`signals-note-badge-${card.id}`}
+                    title={savedNote.note}
+                    aria-label={`Private note: ${savedNote.note}`}
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none"
+                    style={{
+                      borderColor:
+                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                      backgroundColor: "var(--al-gold-container)",
+                      color: "var(--al-gold)",
+                    }}
+                  >
+                    <NotebookPen className="size-2.5 shrink-0" aria-hidden="true" />
+                    <span>Note</span>
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
           </div>
         </div>
 
-        {/* Right intuition cluster: Desk split · Horizons · Conviction · Evidence % · Timestamp · Signal Pill · Quick Inspect */}
+        {/* Right intuition cluster: Desk split · Horizons · Conviction · Evidence % · Timestamp · Signal Pill */}
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {showDeskSplit ? (
             <div className="hidden lg:inline-flex">
@@ -633,6 +701,16 @@ function SignalRow({
             {card.signal.toLowerCase()}
           </Pill>
 
+          <ArrowUpRight
+            className="hidden size-3.5 shrink-0 text-[var(--al-gold)] opacity-0 -translate-x-0.5 transition-all duration-150 group-hover:translate-x-0 group-hover:opacity-100 sm:inline"
+            aria-hidden="true"
+          />
+        </div>
+        </Link>
+      </TickerHoverPeek>
+
+      {onQuickInspect || onQuickBrief ? (
+        <div className="flex shrink-0 items-center gap-1.5 pr-2.5">
           {onQuickInspect ? (
             <button
               type="button"
@@ -648,32 +726,23 @@ function SignalRow({
               <Eye className="size-3.5" aria-hidden="true" />
             </button>
           ) : null}
-
-          <ArrowUpRight
-            className="hidden size-3.5 shrink-0 text-[var(--al-gold)] opacity-0 -translate-x-0.5 transition-all duration-150 group-hover:translate-x-0 group-hover:opacity-100 sm:inline"
-            aria-hidden="true"
-          />
-        </div>
-        </Link>
-      </TickerHoverPeek>
-
-      {onQuickBrief ? (
-        <div className="shrink-0 pr-2.5">
-          <button
-            type="button"
-            data-testid="signal-row-30s-btn"
-            onClick={() => onQuickBrief(card.ticker)}
-            aria-label={`Open 30-second instant brief for ${card.ticker}`}
-            title={`Open 30s Commuter Blitz brief for ${card.ticker}`}
-            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2 font-mono text-[11px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-          >
-            <Zap
-              className="size-3 shrink-0"
-              style={{ color: "var(--al-gold)" }}
-              aria-hidden="true"
-            />
-            <span>30s</span>
-          </button>
+          {onQuickBrief ? (
+            <button
+              type="button"
+              data-testid="signal-row-30s-btn"
+              onClick={() => onQuickBrief(card.ticker)}
+              aria-label={`Open 30-second instant brief for ${card.ticker}`}
+              title={`Open 30s Commuter Blitz brief for ${card.ticker}`}
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/35 px-2 font-mono text-[11px] font-bold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            >
+              <Zap
+                className="size-3 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span>30s</span>
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -1157,6 +1226,7 @@ export default function SignalsPage() {
   const [signal, setSignal] = useState<DirectionFilter>("");
   const [sortBy, setSortBy] = useState<SortMode>("newest");
   const [latestPerTicker, setLatestPerTicker] = useState(false);
+  const [personalFilter, setPersonalFilter] = useState<PersonalFilter>("all");
   const [inspectedCardId, setInspectedCardId] = useState<number | null>(null);
   const [activeBriefTicker, setActiveBriefTicker] = useState<string | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
@@ -1168,6 +1238,42 @@ export default function SignalsPage() {
     page: 1,
   });
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
+  const portfolioState = usePortfolioState();
+  const pinnedTickers = usePinnedTickers();
+  const tickerNotes = useTickerNotes();
+
+  const holdingsByCanonicalTicker = useMemo(() => {
+    const map = new Map<string, PortfolioHolding>();
+    for (const holding of portfolioState.holdings) {
+      if (!Number.isFinite(holding.shares) || holding.shares <= 0) continue;
+      const key = canonicalizeSignalTicker(holding.ticker);
+      if (key && !map.has(key)) {
+        map.set(key, holding);
+      }
+    }
+    return map;
+  }, [portfolioState.holdings]);
+
+  const pinnedCanonicalSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const sym of pinnedTickers) {
+      const key = canonicalizeSignalTicker(sym);
+      if (key) set.add(key);
+    }
+    return set;
+  }, [pinnedTickers]);
+
+  const notesByCanonicalTicker = useMemo(() => {
+    const map = new Map<string, TickerNoteEntry>();
+    for (const [rawKey, entry] of Object.entries(tickerNotes)) {
+      if (!entry?.note?.trim()) continue;
+      const key = canonicalizeSignalTicker(entry.ticker || rawKey);
+      if (key && !map.has(key)) {
+        map.set(key, entry);
+      }
+    }
+    return map;
+  }, [tickerNotes]);
 
   useEffect(() => {
     return () => {
@@ -1307,24 +1413,74 @@ export default function SignalsPage() {
   const uniqueTickerCount = useMemo(() => {
     const seen = new Set<string>();
     for (const card of sortedItems) {
-      const sym = card.ticker.trim().toUpperCase();
+      const sym =
+        canonicalizeSignalTicker(card.ticker) || card.ticker.trim().toUpperCase();
       if (sym) seen.add(sym);
     }
     return seen.size;
   }, [sortedItems]);
 
-  const displayedItems = useMemo(() => {
+  const baseItems = useMemo(() => {
     if (!latestPerTicker) return sortedItems;
     const seen = new Set<string>();
     const deduped: SignalCard[] = [];
     for (const card of sortedItems) {
-      const sym = card.ticker.trim().toUpperCase();
+      const sym =
+        canonicalizeSignalTicker(card.ticker) || card.ticker.trim().toUpperCase();
       if (!sym || seen.has(sym)) continue;
       seen.add(sym);
       deduped.push(card);
     }
     return deduped;
   }, [sortedItems, latestPerTicker]);
+
+  const inBookCount = useMemo(() => {
+    if (holdingsByCanonicalTicker.size === 0) return 0;
+    let count = 0;
+    for (const card of baseItems) {
+      const key = canonicalizeSignalTicker(card.ticker);
+      if (key && holdingsByCanonicalTicker.has(key)) count += 1;
+    }
+    return count;
+  }, [baseItems, holdingsByCanonicalTicker]);
+
+  const pinnedCount = useMemo(() => {
+    if (pinnedCanonicalSet.size === 0) return 0;
+    let count = 0;
+    for (const card of baseItems) {
+      const key = canonicalizeSignalTicker(card.ticker);
+      if (key && pinnedCanonicalSet.has(key)) count += 1;
+    }
+    return count;
+  }, [baseItems, pinnedCanonicalSet]);
+
+  const effectivePersonalFilter: PersonalFilter =
+    personalFilter === "in_book" && inBookCount === 0
+      ? "all"
+      : personalFilter === "pinned" && pinnedCount === 0
+        ? "all"
+        : personalFilter;
+
+  const displayedItems = useMemo(() => {
+    if (effectivePersonalFilter === "in_book") {
+      return baseItems.filter((card) => {
+        const key = canonicalizeSignalTicker(card.ticker);
+        return Boolean(key && holdingsByCanonicalTicker.has(key));
+      });
+    }
+    if (effectivePersonalFilter === "pinned") {
+      return baseItems.filter((card) => {
+        const key = canonicalizeSignalTicker(card.ticker);
+        return Boolean(key && pinnedCanonicalSet.has(key));
+      });
+    }
+    return baseItems;
+  }, [
+    baseItems,
+    effectivePersonalFilter,
+    holdingsByCanonicalTicker,
+    pinnedCanonicalSet,
+  ]);
 
   const visibleUniqueTickers = useMemo(() => {
     const out: string[] = [];
@@ -1378,22 +1534,33 @@ export default function SignalsPage() {
   }, [displayedItems]);
 
   const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
+  const personalFilterLabel =
+    effectivePersonalFilter === "in_book"
+      ? "In Book"
+      : effectivePersonalFilter === "pinned"
+        ? "Pinned"
+        : null;
   const activeResultsSummary = latestPerTicker
     ? isLoading
       ? "— latest tickers"
       : `${displayedItems.length} ${displayedItems.length === 1 ? "latest ticker" : "latest tickers"}`
-    : data?.total == null
-      ? "— cards"
-      : `${data.total} ${data.total === 1 ? "card" : "cards"}`;
+    : effectivePersonalFilter !== "all"
+      ? `${displayedItems.length} ${displayedItems.length === 1 ? "card" : "cards"}`
+      : data?.total == null
+        ? "— cards"
+        : `${data.total} ${data.total === 1 ? "card" : "cards"}`;
   const activeFilter =
     [
       ticker || null,
       signal ? signal.toLowerCase() : null,
       latestPerTicker ? "latest/ticker" : null,
+      personalFilterLabel ? personalFilterLabel.toLowerCase() : null,
     ]
       .filter(Boolean)
       .join(" / ") || "All signals";
-  const hasFilters = Boolean(ticker || signal || latestPerTicker);
+  const hasFilters = Boolean(
+    ticker || signal || latestPerTicker || effectivePersonalFilter !== "all",
+  );
   const printDateStamp = new Date().toISOString().slice(0, 10);
   const printScopeLabel = formatPrintScopeLabel(activeScope);
   const printDirectionLabel =
@@ -1403,9 +1570,19 @@ export default function SignalsPage() {
       signal ? printDirectionLabel : null,
       ticker.trim() ? `Ticker ${ticker.trim()}` : null,
       latestPerTicker ? "Latest per ticker" : null,
+      personalFilterLabel,
     ]
       .filter(Boolean)
       .join(" · ") || "All signals";
+
+  function handleClearAllFilters() {
+    playDeskSound("tick");
+    setTicker("");
+    setSignal("");
+    setLatestPerTicker(false);
+    setPersonalFilter("all");
+    setPage(1);
+  }
 
   const inspectedIndex = useMemo(() => {
     if (inspectedCardId == null) return -1;
@@ -1894,6 +2071,87 @@ export default function SignalsPage() {
             })}
           </div>
 
+          {/* Conditional Personal Portfolio & Pinned Quick Filters */}
+          {inBookCount > 0 ? (
+            <button
+              type="button"
+              data-testid="signals-filter-in-book"
+              aria-pressed={effectivePersonalFilter === "in_book"}
+              data-active={effectivePersonalFilter === "in_book"}
+              title="Show only signal cards for holdings in your Personal Portfolio Co-Pilot"
+              onClick={() => {
+                playDeskSound("tick");
+                setPersonalFilter((prev) => (prev === "in_book" ? "all" : "in_book"));
+              }}
+              className="al-chip-btn shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              style={
+                effectivePersonalFilter === "in_book"
+                  ? undefined
+                  : {
+                      borderColor:
+                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                      backgroundColor:
+                        "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-card))",
+                      color: "var(--al-on-surface)",
+                    }
+              }
+            >
+              <Briefcase
+                className="size-3.5 shrink-0"
+                style={{
+                  color:
+                    effectivePersonalFilter === "in_book"
+                      ? "currentColor"
+                      : "var(--al-gold)",
+                }}
+                aria-hidden="true"
+              />
+              <span>In Book ({inBookCount})</span>
+            </button>
+          ) : null}
+
+          {pinnedCount > 0 ? (
+            <button
+              type="button"
+              data-testid="signals-filter-pinned"
+              aria-pressed={effectivePersonalFilter === "pinned"}
+              data-active={effectivePersonalFilter === "pinned"}
+              title="Show only signal cards for your Pinned Stock Ideas"
+              onClick={() => {
+                playDeskSound("tick");
+                setPersonalFilter((prev) => (prev === "pinned" ? "all" : "pinned"));
+              }}
+              className="al-chip-btn shrink-0 whitespace-nowrap print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              style={
+                effectivePersonalFilter === "pinned"
+                  ? undefined
+                  : {
+                      borderColor:
+                        "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                      backgroundColor:
+                        "color-mix(in srgb, var(--al-gold) 10%, var(--al-surface-card))",
+                      color: "var(--al-on-surface)",
+                    }
+              }
+            >
+              <Star
+                className={cn(
+                  "size-3.5 shrink-0",
+                  effectivePersonalFilter === "pinned" && "fill-current",
+                )}
+                style={{
+                  color:
+                    effectivePersonalFilter === "pinned"
+                      ? "currentColor"
+                      : "var(--al-gold)",
+                }}
+                fill={effectivePersonalFilter === "pinned" ? "currentColor" : "none"}
+                aria-hidden="true"
+              />
+              <span>Pinned ({pinnedCount})</span>
+            </button>
+          ) : null}
+
           {/* Card / Compact view switcher */}
           <div
             role="group"
@@ -2064,12 +2322,7 @@ export default function SignalsPage() {
             {hasFilters ? (
               <button
                 type="button"
-                onClick={() => {
-                  setTicker("");
-                  setSignal("");
-                  setLatestPerTicker(false);
-                  setPage(1);
-                }}
+                onClick={handleClearAllFilters}
                 className="cursor-pointer font-semibold text-[var(--al-gold)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
               >
                 Reset
@@ -2091,7 +2344,7 @@ export default function SignalsPage() {
       {/* Cards grid or Compact rows */}
       {view === "compact" ? (
         <div
-          key={`compact:${activeScope}:${signal || "ALL"}:${latestPerTicker ? "latest" : "all"}:${sortBy}`}
+          key={`compact:${activeScope}:${signal || "ALL"}:${latestPerTicker ? "latest" : "all"}:${effectivePersonalFilter}:${sortBy}`}
           className="min-w-0 space-y-2"
         >
           {isLoading
@@ -2100,6 +2353,13 @@ export default function SignalsPage() {
               ))
             : displayedItems.map((card, idx) => {
                 const normalizedTicker = card.ticker.trim().toUpperCase();
+                const canonicalTicker = canonicalizeSignalTicker(card.ticker);
+                const holding = canonicalTicker
+                  ? (holdingsByCanonicalTicker.get(canonicalTicker) ?? null)
+                  : null;
+                const savedNote = canonicalTicker
+                  ? (notesByCanonicalTicker.get(canonicalTicker) ?? null)
+                  : null;
                 return (
                   <SignalRow
                     key={card.id}
@@ -2107,6 +2367,8 @@ export default function SignalsPage() {
                     deskSplit={deskSplitByTicker.get(normalizedTicker)}
                     deskLabel={resolveDeskLabel(card.agent_id, agentNameById)}
                     reviewedToday={reviewedTickers.has(normalizedTicker)}
+                    holding={holding}
+                    savedNote={savedNote}
                     staggerIdx={Math.min(idx, 8)}
                     onQuickInspect={handleQuickInspect}
                     onQuickBrief={handleOpenQuickBrief}
@@ -2118,7 +2380,7 @@ export default function SignalsPage() {
         </div>
       ) : (
         <div
-          key={`cards:${activeScope}:${signal || "ALL"}:${latestPerTicker ? "latest" : "all"}:${sortBy}`}
+          key={`cards:${activeScope}:${signal || "ALL"}:${latestPerTicker ? "latest" : "all"}:${effectivePersonalFilter}:${sortBy}`}
           className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
         >
           {isLoading
@@ -2126,6 +2388,14 @@ export default function SignalsPage() {
             : displayedItems.map((card, idx) => {
                 const isKeyboardFocused = clampedFocusedIndex === idx;
                 const normalizedTicker = card.ticker.trim().toUpperCase();
+                const canonicalTicker = canonicalizeSignalTicker(card.ticker);
+                const holding = canonicalTicker
+                  ? (holdingsByCanonicalTicker.get(canonicalTicker) ?? null)
+                  : null;
+                const savedNote = canonicalTicker
+                  ? (notesByCanonicalTicker.get(canonicalTicker) ?? null)
+                  : null;
+                const hasPersonalBadges = holding != null || savedNote != null;
                 const staggerIdx = Math.min(idx, 8);
                 return (
                   <div
@@ -2135,19 +2405,64 @@ export default function SignalsPage() {
                     data-keyboard-focused={isKeyboardFocused ? "true" : undefined}
                     style={{ "--stagger-idx": staggerIdx } as CSSProperties}
                     className={cn(
-                      "al-print-block al-stagger-in h-full min-w-0 rounded-xl transition-shadow duration-150",
+                      "al-print-block al-stagger-in flex h-full min-w-0 flex-col rounded-xl transition-shadow duration-150",
+                      hasPersonalBadges &&
+                        "overflow-hidden border border-[var(--al-outline)] bg-[var(--al-surface-card)] [&_[data-slot=card]]:rounded-none [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:ring-0",
                       isKeyboardFocused &&
                         "ring-2 ring-[var(--al-gold)]/75 shadow-[var(--al-shadow-hover)]",
                     )}
                   >
-                    <SignalCardItem
-                      card={card}
-                      deskSplit={deskSplitByTicker.get(normalizedTicker)}
-                      deskLabel={resolveDeskLabel(card.agent_id, agentNameById)}
-                      reviewedToday={reviewedTickers.has(normalizedTicker)}
-                      onQuickInspect={handleQuickInspect}
-                      onQuickBrief={handleOpenQuickBrief}
-                    />
+                    <div className="min-w-0 flex-1">
+                      <SignalCardItem
+                        card={card}
+                        deskSplit={deskSplitByTicker.get(normalizedTicker)}
+                        deskLabel={resolveDeskLabel(card.agent_id, agentNameById)}
+                        reviewedToday={reviewedTickers.has(normalizedTicker)}
+                        onQuickInspect={handleQuickInspect}
+                        onQuickBrief={handleOpenQuickBrief}
+                      />
+                    </div>
+                    {hasPersonalBadges ? (
+                      <div
+                        data-testid={`signals-card-personal-strip-${card.id}`}
+                        className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)] px-4 py-1.5"
+                      >
+                        {holding ? (
+                          <span
+                            data-testid={`signals-in-book-badge-${card.id}`}
+                            title={formatHoldingSharesTitle(holding)}
+                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-none"
+                            style={{
+                              borderColor:
+                                "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
+                              backgroundColor:
+                                "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-card))",
+                              color: "var(--al-amber-fg)",
+                            }}
+                          >
+                            <Briefcase className="size-2.5 shrink-0" aria-hidden="true" />
+                            <span>In Book</span>
+                          </span>
+                        ) : null}
+                        {savedNote ? (
+                          <span
+                            data-testid={`signals-note-badge-${card.id}`}
+                            title={savedNote.note}
+                            aria-label={`Private note: ${savedNote.note}`}
+                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold leading-none"
+                            style={{
+                              borderColor:
+                                "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                              backgroundColor: "var(--al-gold-container)",
+                              color: "var(--al-gold)",
+                            }}
+                          >
+                            <NotebookPen className="size-2.5 shrink-0" aria-hidden="true" />
+                            <span>Note</span>
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}
@@ -2188,6 +2503,18 @@ export default function SignalsPage() {
         <EmptyState
           title="No signal cards match this filter"
           detail="Run the Decision Desk board or clear the filter to review previous evidence."
+          action={
+            hasFilters ? (
+              <button
+                type="button"
+                data-testid="signals-clear-filters-btn"
+                onClick={handleClearAllFilters}
+                className="al-chip-btn print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+              >
+                Clear filters
+              </button>
+            ) : undefined
+          }
         />
       )}
 

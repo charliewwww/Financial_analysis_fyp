@@ -13,6 +13,8 @@
  *   and closing cleanly on `Escape`.
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -33,6 +35,19 @@ import {
 } from "@/lib/chat-events";
 import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
 import * as deskAudio from "@/lib/desk-audio";
+import {
+  clearPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
+  clearTickerNotes,
+  removeTickerNote,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
 import { SignalCardItem } from "@/components/SignalCard";
 import SignalsPage from "@/app/signals/page";
 import type { AgentSummary, SignalCard } from "@/types/api";
@@ -45,6 +60,10 @@ const mockFetchWatchlist = vi.fn();
 const mockFetchMarketCatalysts = vi.fn();
 const mockFetchMarketQuotes = vi.fn();
 const mockFetchMarketRegime = vi.fn();
+const mockFetchMarketFx = vi.fn();
+const mockFetchMe = vi.fn();
+const mockFetchAuthConfig = vi.fn();
+const mockUpdateMe = vi.fn();
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/signals",
@@ -60,6 +79,10 @@ vi.mock("@/lib/api", () => ({
   fetchMarketCatalysts: (...args: unknown[]) => mockFetchMarketCatalysts(...args),
   fetchMarketQuotes: (...args: unknown[]) => mockFetchMarketQuotes(...args),
   fetchMarketRegime: (...args: unknown[]) => mockFetchMarketRegime(...args),
+  fetchMarketFx: (...args: unknown[]) => mockFetchMarketFx(...args),
+  fetchMe: (...args: unknown[]) => mockFetchMe(...args),
+  fetchAuthConfig: (...args: unknown[]) => mockFetchAuthConfig(...args),
+  updateMe: (...args: unknown[]) => mockUpdateMe(...args),
 }));
 
 const MOCK_AGENTS: AgentSummary[] = [
@@ -194,6 +217,9 @@ function renderSignalsPage() {
 
 beforeEach(() => {
   window.localStorage.clear();
+  clearPortfolioState();
+  clearPinnedTickers();
+  clearTickerNotes();
   mockFetchAgents.mockResolvedValue(MOCK_AGENTS);
   mockFetchSignalCard.mockResolvedValue(null);
   mockFetchPerformance.mockResolvedValue(null);
@@ -206,6 +232,14 @@ beforeEach(() => {
     rows: [],
   });
   mockFetchMarketRegime.mockResolvedValue(null);
+  mockFetchMarketFx.mockResolvedValue({
+    pair: "USDHKD",
+    rate: 7.78,
+    inverse_rate: 1 / 7.78,
+    as_of: "2026-06-15T12:00:00Z",
+    source: "yfinance",
+    cached: true,
+  });
   mockFetchSignals.mockResolvedValue({
     items: [MSFT_MOMENTUM, MSFT_RISK, MSFT_VALUE, NVDA_SUPPLY_CHAIN],
     total: 4,
@@ -216,6 +250,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearPortfolioState();
+  clearPinnedTickers();
+  clearTickerNotes();
   vi.clearAllMocks();
 });
 
@@ -1222,5 +1259,366 @@ describe("SignalsPage specialist desk attribution & multi-market triage (Track 2
     } finally {
       soundSpy.mockRestore();
     }
+  });
+});
+
+describe("SignalsPage portfolio, pin & private-note awareness & Profile mobile polish (Track 94B)", () => {
+  it("hides signals-filter-in-book, signals-filter-pinned, and all personal micro-badges when portfolio, pins, and notes are empty", async () => {
+    const { container } = renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    expect(screen.queryByTestId("signals-filter-in-book")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("signals-filter-pinned")).not.toBeInTheDocument();
+    expect(
+      container.querySelectorAll('[data-testid^="signals-in-book-badge-"]'),
+    ).toHaveLength(0);
+    expect(
+      container.querySelectorAll('[data-testid^="signals-note-badge-"]'),
+    ).toHaveLength(0);
+    expect(
+      container.querySelectorAll('[data-testid^="signals-card-personal-strip-"]'),
+    ).toHaveLength(0);
+
+    // Switch to Compact View -> still zero personal filters or micro-badges
+    fireEvent.click(screen.getByRole("button", { name: /compact/i }));
+    await screen.findAllByTestId("signal-row-desk-badge");
+
+    expect(screen.queryByTestId("signals-filter-in-book")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("signals-filter-pinned")).not.toBeInTheDocument();
+    expect(
+      container.querySelectorAll('[data-testid^="signals-in-book-badge-"]'),
+    ).toHaveLength(0);
+    expect(
+      container.querySelectorAll('[data-testid^="signals-note-badge-"]'),
+    ).toHaveLength(0);
+  });
+
+  it("surfaces In Book (N) & Pinned (N) brushed-gold quick filters (canonicalizing 700.HK <-> 0700.HK), filters Card & Compact views, syncs Copy/Print/J-K-I, fires opt-in tick audio, and auto-recovers when stores clear", async () => {
+    upsertPortfolioHolding({
+      ticker: "700.HK",
+      shares: 200,
+      avgCost: 352,
+      currency: "HKD",
+    });
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+    togglePinnedTicker("msft");
+
+    mockFetchSignals.mockImplementation(
+      (params?: { ticker?: string; signal?: string; page?: number; page_size?: number }) => {
+        const pool = [MSFT_MOMENTUM, MSFT_RISK, NVDA_SUPPLY_CHAIN, HK_TENCENT];
+        const filtered = pool.filter((card) => {
+          if (params?.signal && card.signal !== params.signal) return false;
+          if (params?.ticker && !card.ticker.includes(params.ticker)) return false;
+          return true;
+        });
+        return Promise.resolve({
+          items: filtered,
+          total: filtered.length,
+          page: params?.page ?? 1,
+          page_size: params?.page_size ?? 12,
+        });
+      },
+    );
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderSignalsPage();
+      await screen.findAllByTestId("signal-card-desk-badge");
+
+      const inBookFilter = screen.getByTestId("signals-filter-in-book");
+      const pinnedFilter = screen.getByTestId("signals-filter-pinned");
+
+      expect(inBookFilter).toHaveTextContent("In Book (2)");
+      expect(inBookFilter).toHaveClass("print:hidden", "shrink-0", "whitespace-nowrap");
+      expect(inBookFilter).toHaveAttribute("aria-pressed", "false");
+
+      expect(pinnedFilter).toHaveTextContent("Pinned (2)");
+      expect(pinnedFilter).toHaveClass("print:hidden", "shrink-0", "whitespace-nowrap");
+      expect(pinnedFilter).toHaveAttribute("aria-pressed", "false");
+
+      // In Book badges appear on owned NVDA (#504) & canonicalized 0700.HK (#505), never on unowned MSFT
+      const nvdaInBook = screen.getByTestId("signals-in-book-badge-504");
+      const hkInBook = screen.getByTestId("signals-in-book-badge-505");
+      expect(nvdaInBook).toHaveTextContent("In Book");
+      expect(nvdaInBook).toHaveClass("shrink-0", "whitespace-nowrap");
+      expect(hkInBook).toHaveTextContent("In Book");
+      expect(hkInBook).toHaveClass("shrink-0", "whitespace-nowrap");
+      expect(screen.queryByTestId("signals-in-book-badge-501")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("signals-in-book-badge-502")).not.toBeInTheDocument();
+
+      // Activate In Book filter -> fires tick, filters Card View to 2 cards, syncs Print Masthead & Copy Ledger
+      soundSpy.mockClear();
+      fireEvent.click(inBookFilter);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(inBookFilter).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(2);
+      expect(screen.getByTestId("signal-card-slot-504")).toBeInTheDocument();
+      expect(screen.getByTestId("signal-card-slot-505")).toBeInTheDocument();
+      expect(screen.queryByTestId("signal-card-slot-501")).not.toBeInTheDocument();
+
+      const masthead = screen.getByTestId("signals-print-masthead");
+      expect(masthead).toHaveTextContent("Filters: In Book");
+      expect(masthead).toHaveTextContent("Visible: 2 cards");
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("signals-copy-ledger-btn"));
+      });
+      const copiedMd = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(copiedMd).toContain("| NVDA |");
+      expect(copiedMd).toContain("| 0700.HK |");
+      expect(copiedMd).not.toContain("| MSFT |");
+
+      // J/K/I keyboard triage operates strictly on the 2 filtered cards
+      fireEvent.keyDown(document, { key: "j" });
+      fireEvent.keyDown(document, { key: "i" });
+      const drawer = await screen.findByRole("dialog", { name: /signal quick inspect/i });
+      expect(within(drawer).getByTestId("quick-inspect-position")).toHaveTextContent("1 / 2");
+      expect(within(drawer).getByRole("heading", { name: "NVDA" })).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: /signal quick inspect/i })).not.toBeInTheDocument();
+      });
+
+      // Switch to Compact View -> filtered In Book rows carry non-truncating In Book badges
+      fireEvent.click(screen.getByRole("button", { name: /compact/i }));
+      expect(await screen.findAllByTestId("signal-row-desk-badge")).toHaveLength(2);
+      expect(screen.getByTestId("signals-in-book-badge-504")).toHaveTextContent("In Book");
+      expect(screen.getByTestId("signals-in-book-badge-505")).toHaveTextContent("In Book");
+
+      // Switch to Pinned filter -> fires tick, shows 2 MSFT rows; Latest per ticker updates count to Pinned (1)
+      soundSpy.mockClear();
+      fireEvent.click(pinnedFilter);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(pinnedFilter).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getAllByTestId("signal-row-desk-badge")).toHaveLength(2);
+      expect(screen.getByTestId("signal-row-501")).toBeInTheDocument();
+      expect(screen.getByTestId("signal-row-502")).toBeInTheDocument();
+      expect(screen.queryByTestId("signal-row-504")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("signals-dedupe-toggle"));
+      expect(pinnedFilter).toHaveTextContent("Pinned (1)");
+      expect(screen.getAllByTestId("signal-row-desk-badge")).toHaveLength(1);
+
+      // Clearing pins auto-resets derived effectivePersonalFilter to "all" with zero useEffect setState
+      act(() => {
+        clearPinnedTickers();
+      });
+      expect(screen.queryByTestId("signals-filter-pinned")).not.toBeInTheDocument();
+      expect(screen.getAllByTestId("signal-row-desk-badge")).toHaveLength(3);
+
+      // Clearing portfolio hides In Book pill and all In Book badges live
+      act(() => {
+        clearPortfolioState();
+      });
+      expect(screen.queryByTestId("signals-filter-in-book")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("signals-in-book-badge-504")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("signals-in-book-badge-505")).not.toBeInTheDocument();
+
+      // Combined filters producing 0 cards expose 1-click Clear filters recovery
+      fireEvent.change(screen.getByLabelText("Filter signals by ticker"), {
+        target: { value: "ZZZZ" },
+      });
+      expect(await screen.findByText(/no signal cards match this filter/i)).toBeInTheDocument();
+      const clearFiltersBtn = screen.getByTestId("signals-clear-filters-btn");
+      soundSpy.mockClear();
+      fireEvent.click(clearFiltersBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(await screen.findAllByTestId("signal-row-desk-badge")).toHaveLength(4);
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("renders signals-note-badge-${card.id} with NotebookPen icon and exact title in both Card & Compact views including HKEX 700.hk -> 0700.HK normalization", async () => {
+    saveTickerNote("700.hk", "Core HKEX compounder — hold through ad-tech ramp.");
+    saveTickerNote("nvda", "Wait for 20d SMA pullback below $188.");
+
+    mockFetchSignals.mockResolvedValue({
+      items: [MSFT_MOMENTUM, NVDA_SUPPLY_CHAIN, HK_TENCENT],
+      total: 3,
+      page: 1,
+      page_size: 12,
+    });
+
+    renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    // Card View: NVDA (#504) & HKEX 0700.HK (#505 matched via 700.hk) show Note micro-badges
+    const nvdaCardNote = screen.getByTestId("signals-note-badge-504");
+    const hkCardNote = screen.getByTestId("signals-note-badge-505");
+
+    expect(nvdaCardNote).toHaveTextContent("Note");
+    expect(nvdaCardNote).toHaveAttribute("title", "Wait for 20d SMA pullback below $188.");
+    expect(nvdaCardNote).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(nvdaCardNote.querySelector("svg")).not.toBeNull();
+    expect(nvdaCardNote.closest("a")).toBeNull();
+
+    expect(hkCardNote).toHaveTextContent("Note");
+    expect(hkCardNote).toHaveAttribute(
+      "title",
+      "Core HKEX compounder — hold through ad-tech ramp.",
+    );
+    expect(hkCardNote).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(hkCardNote.querySelector("svg")).not.toBeNull();
+    expect(hkCardNote.closest("a")).toBeNull();
+
+    expect(screen.queryByTestId("signals-note-badge-501")).not.toBeInTheDocument();
+
+    // Compact View: both Note badges preserve exact title & non-truncating classes and react live to deletion
+    fireEvent.click(screen.getByRole("button", { name: /compact/i }));
+    await screen.findAllByTestId("signal-row-desk-badge");
+
+    const nvdaRowNote = screen.getByTestId("signals-note-badge-504");
+    const hkRowNote = screen.getByTestId("signals-note-badge-505");
+    expect(nvdaRowNote).toHaveTextContent("Note");
+    expect(nvdaRowNote).toHaveAttribute("title", "Wait for 20d SMA pullback below $188.");
+    expect(nvdaRowNote).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(nvdaRowNote.querySelector("svg")).not.toBeNull();
+
+    expect(hkRowNote).toHaveTextContent("Note");
+    expect(hkRowNote).toHaveAttribute(
+      "title",
+      "Core HKEX compounder — hold through ad-tech ramp.",
+    );
+    expect(hkRowNote).toHaveClass("shrink-0", "whitespace-nowrap");
+
+    act(() => {
+      removeTickerNote("NVDA");
+    });
+    expect(screen.queryByTestId("signals-note-badge-504")).not.toBeInTheDocument();
+    expect(screen.getByTestId("signals-note-badge-505")).toBeInTheDocument();
+  });
+
+  it("enforces strictly default-only Next.js 16 exports, zero .al-glass, zero nested interactive controls, and crisp /profile Not set + Add display name mobile spacing", async () => {
+    const signalsSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/signals/page.tsx"),
+      "utf8",
+    );
+    const profileSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/profile/page.tsx"),
+      "utf8",
+    );
+    expect(signalsSource).not.toMatch(/\bal-glass\b/);
+    expect(profileSource).not.toMatch(/\bal-glass\b/);
+
+    const [signalsModule, profileModule] = await Promise.all([
+      import("@/app/signals/page"),
+      import("@/app/profile/page"),
+    ]);
+    expect(Object.keys(signalsModule)).toEqual(["default"]);
+    expect(Object.keys(profileModule)).toEqual(["default"]);
+
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 352,
+      currency: "HKD",
+    });
+    togglePinnedTicker("0700.HK");
+    saveTickerNote("700.hk", "Core Tencent conviction note");
+
+    mockFetchSignals.mockResolvedValue({
+      items: [MSFT_MOMENTUM, HK_TENCENT],
+      total: 2,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { container } = renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    // Card View: zero .al-glass, zero nested <a> inside <a>, and personal controls/strips never inside <a>
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelectorAll("a a")).toHaveLength(0);
+    expect(screen.getByTestId("signals-filter-in-book").closest("a")).toBeNull();
+    expect(screen.getByTestId("signals-filter-pinned").closest("a")).toBeNull();
+    expect(screen.getByTestId("signals-card-personal-strip-505").closest("a")).toBeNull();
+    expect(screen.getByTestId("signals-in-book-badge-505").closest("a")).toBeNull();
+    expect(screen.getByTestId("signals-note-badge-505").closest("a")).toBeNull();
+
+    // Compact View: zero .al-glass, zero nested <a> inside <a>, AND zero <button> inside <a>
+    fireEvent.click(screen.getByRole("button", { name: /compact/i }));
+    await screen.findAllByTestId("signal-row-desk-badge");
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelectorAll("a a")).toHaveLength(0);
+    expect(container.querySelectorAll("a button")).toHaveLength(0);
+
+    // /profile Identity Display Name row: crisp mobile wrap separation between italicized "Not set" and "Add display name"
+    cleanup();
+    mockFetchMe.mockResolvedValue({
+      id: 1,
+      email: "mobile@marketpulse.io",
+      username: null,
+      saved_sectors: [],
+      preferences: {},
+      role: "user",
+      status: "active",
+      picture: null,
+      last_login_at: "2026-06-15T12:00:00Z",
+      created_at: "2026-01-10T00:00:00Z",
+      updated_at: "2026-06-15T12:00:00Z",
+    });
+    mockFetchAuthConfig.mockResolvedValue({
+      google_configured: false,
+      dev_login_available: true,
+    });
+    mockFetchWatchlist.mockResolvedValue([]);
+    mockFetchAgents.mockResolvedValue([]);
+    mockFetchPerformance.mockResolvedValue({
+      counts: { scored: 0, correct: 0, pending: 0 },
+      hit_rate: null,
+      directional_hit_rate: null,
+    });
+    mockFetchSignals.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const ProfilePage = profileModule.default;
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const profileRender = render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <ProfilePage />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const displayNameRow = await screen.findByTestId("profile-display-name-row");
+    expect(profileRender.container.querySelector(".al-glass")).toBeNull();
+    expect(profileRender.container.querySelectorAll("a a")).toHaveLength(0);
+    expect(profileRender.container.querySelectorAll("a button")).toHaveLength(0);
+    expect(displayNameRow).toHaveClass(
+      "flex",
+      "min-w-0",
+      "max-w-full",
+      "flex-wrap",
+      "items-center",
+      "gap-x-3",
+      "gap-y-2",
+    );
+    const notSetHeading = within(displayNameRow).getByRole("heading", { level: 2 });
+    expect(notSetHeading).toHaveTextContent("Not set");
+    expect(notSetHeading).toHaveClass("shrink-0", "pr-1.5", "italic");
+    const addBtn = within(displayNameRow).getByRole("button", {
+      name: /add display name/i,
+    });
+    expect(addBtn).toHaveClass("shrink-0", "whitespace-nowrap");
   });
 });

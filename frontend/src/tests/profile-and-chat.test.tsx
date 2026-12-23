@@ -14,8 +14,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getCommuteReviewedStorageKey } from "@/lib/commute-review-store";
+import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider } from "@/lib/market-context";
 import { LLM_CREDS_STORAGE_KEY } from "@/lib/llm-creds";
+import {
+  clearPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import { clearTickerNotes, saveTickerNote } from "@/lib/ticker-notes-store";
 import { THEME_STORAGE_KEY } from "@/lib/theme";
 import type {
   AgentSummary,
@@ -1497,5 +1507,309 @@ describe("SignalEvidenceChat (HKEX commuter quick-asks & copy cited answer)", ()
         Reflect.deleteProperty(navigator, "clipboard");
       }
     }
+  });
+});
+
+// ── FloatingEvidenceChat (Cycle 94C: Portfolio, Pin & Private-Note Awareness) ─
+
+describe("FloatingEvidenceChat (portfolio, pin & private-note awareness)", () => {
+  afterEach(() => {
+    cleanup();
+    clearPortfolioState();
+    clearPinnedTickers();
+    clearTickerNotes();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps chat-portfolio-pills and chat-active-note completely hidden when portfolio, pins, and notes are empty", async () => {
+    mockedPathname = "/tickers";
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({ id: 301, ticker: "NVDA", agent_id: 1 });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(nvdaCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [nvdaCard],
+      total: 1,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    await waitFor(() => {
+      expect(api.fetchLatestSignal).toHaveBeenCalledWith("NVDA");
+    });
+
+    expect(
+      within(dialog).queryByTestId("chat-portfolio-pills"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByTestId("chat-active-note"),
+    ).not.toBeInTheDocument();
+    expect(dialog.querySelector(".al-glass")).toBeNull();
+  });
+
+  it("renders deduplicated Your Book & Pins pills (holdings first then pins), switches ticker with tick audio, surfaces active saved note, and keeps zero .al-glass", async () => {
+    mockedPathname = "/tickers";
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    // Seed holdings (NVDA, 0700.HK), overlapping + new pins (0700.HK duplicate, LLY), and saved note for 0700.HK
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 135,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 350,
+      currency: "HKD",
+    });
+    togglePinnedTicker("0700.HK");
+    togglePinnedTicker("LLY");
+    const tencentNote =
+      "Wait for HK$375 support retest before adding a second board lot.";
+    saveTickerNote("0700.HK", tencentNote);
+
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({ id: 401, ticker: "NVDA", agent_id: 1 });
+    const hkCard = makeCard({
+      id: 402,
+      ticker: "0700.HK",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 4,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockImplementation(async (sym) =>
+      sym === "0700.HK" ? hkCard : nvdaCard,
+    );
+    vi.mocked(api.fetchSignals).mockImplementation(async (params) => {
+      const card = params?.ticker === "0700.HK" ? hkCard : nvdaCard;
+      return {
+        items: [card],
+        total: 1,
+        page: 1,
+        page_size: 12,
+      };
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    const strip = within(dialog).getByTestId("chat-portfolio-pills");
+    expect(strip).toHaveTextContent("Your Book & Pins");
+    expect(strip.className).toContain("bg-white");
+    expect(strip.className).toContain("dark:bg-[#161e2e]");
+    expect(strip.className).not.toContain("al-glass");
+
+    const pillGroup = within(strip).getByRole("group", {
+      name: /your book and pins/i,
+    });
+    expect(pillGroup.className).toContain("flex-wrap");
+    expect(pillGroup.className).toContain("gap-1.5");
+
+    // Deduplicated order: holdings first (NVDA, 0700.HK), then pinned (LLY)
+    const buttons = within(pillGroup).getAllByRole("button");
+    expect(buttons).toHaveLength(3);
+    expect(buttons.map((b) => b.getAttribute("data-testid"))).toEqual([
+      "chat-quick-ticker-NVDA",
+      "chat-quick-ticker-0700.HK",
+      "chat-quick-ticker-LLY",
+    ]);
+    expect(buttons.map((b) => b.getAttribute("data-source"))).toEqual([
+      "book",
+      "book",
+      "pin",
+    ]);
+    for (const btn of buttons) {
+      expect(btn.className).toContain("shrink-0");
+      expect(btn.className).not.toContain("al-glass");
+    }
+
+    // NVDA is initially active with brushed-gold highlight; no note banner since NVDA has no saved note
+    const nvdaPill = within(strip).getByTestId("chat-quick-ticker-NVDA");
+    const hkPill = within(strip).getByTestId("chat-quick-ticker-0700.HK");
+    expect(nvdaPill).toHaveAttribute("aria-pressed", "true");
+    expect(nvdaPill.className).toContain("bg-[#fef9eb]");
+    expect(nvdaPill.className).toContain("dark:bg-[#241d0c]");
+    expect(hkPill).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(dialog).queryByTestId("chat-active-note"),
+    ).not.toBeInTheDocument();
+
+    // Clicking 0700.HK switches active ticker cleanly with playDeskSound("tick") and surfaces active saved note
+    soundSpy.mockClear();
+    fireEvent.click(hkPill);
+
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    await waitFor(() => {
+      expect(api.fetchLatestSignal).toHaveBeenCalledWith("0700.HK");
+    });
+    expect(await within(dialog).findByText("Latest 0700.HK card")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Chat ticker")).toHaveValue("0700.HK");
+    expect(hkPill).toHaveAttribute("aria-pressed", "true");
+    expect(hkPill.className).toContain("bg-[#fef9eb]");
+    expect(hkPill.className).toContain("dark:bg-[#241d0c]");
+    expect(nvdaPill).toHaveAttribute("aria-pressed", "false");
+
+    const noteBanner = within(dialog).getByTestId("chat-active-note");
+    expect(noteBanner).toHaveAttribute("title", tencentNote);
+    expect(noteBanner).toHaveTextContent(`My note: ${tencentNote}`);
+    expect(noteBanner.className).toContain("bg-[#fef9eb]");
+    expect(noteBanner.className).toContain("dark:bg-[#241d0c]");
+    expect(noteBanner.className).not.toContain("al-glass");
+    expect(noteBanner.querySelector(".line-clamp-2")).not.toBeNull();
+    expect(dialog.querySelector(".al-glass")).toBeNull();
+  });
+
+  it("caps quick-jump strip at 6 deduplicated tickers and normalizes HKEX short/padded codes for notes & active pill state", async () => {
+    mockedPathname = "/tickers";
+    // 4 holdings + 4 pinned (including 700.HK duplicate of 0700.HK) -> 6 pills max (4 book + 2 newest non-dup pins)
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 10, avgCost: 130, currency: "USD" });
+    upsertPortfolioHolding({ ticker: "0700.HK", shares: 100, avgCost: 360, currency: "HKD" });
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 5, avgCost: 420, currency: "USD" });
+    upsertPortfolioHolding({ ticker: "1299.HK", shares: 500, avgCost: 65, currency: "HKD" });
+    // togglePinnedTicker prepends newest first -> order in pinnedTickers: ["META", "LLY", "AAPL", "700.HK"]
+    togglePinnedTicker("700.HK");
+    togglePinnedTicker("AAPL");
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("META");
+
+    const shortCodeNote = "HKEX short code normalized cleanly to 0700.HK.";
+    saveTickerNote("700", shortCodeNote);
+
+    const api = await import("@/lib/api");
+    const nvdaCard = makeCard({ id: 501, ticker: "NVDA", agent_id: 1 });
+    const hkShortCard = makeCard({ id: 502, ticker: "700.HK", agent_id: 1 });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchLatestSignal).mockImplementation(async (sym) =>
+      sym === "700.HK" || sym === "0700.HK" ? hkShortCard : nvdaCard,
+    );
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    const strip = within(dialog).getByTestId("chat-portfolio-pills");
+    const buttons = within(strip).getAllByRole("button");
+    expect(buttons).toHaveLength(6);
+    expect(buttons.map((b) => b.getAttribute("data-testid"))).toEqual([
+      "chat-quick-ticker-NVDA",
+      "chat-quick-ticker-0700.HK",
+      "chat-quick-ticker-MSFT",
+      "chat-quick-ticker-1299.HK",
+      "chat-quick-ticker-META",
+      "chat-quick-ticker-LLY",
+    ]);
+    expect(buttons.map((b) => b.getAttribute("data-source"))).toEqual([
+      "book",
+      "book",
+      "book",
+      "book",
+      "pin",
+      "pin",
+    ]);
+
+    // Manually submit unpadded "700.HK" -> matches 0700.HK saved note & highlights 0700.HK pill
+    const input = within(dialog).getByLabelText("Chat ticker");
+    fireEvent.change(input, { target: { value: "700.HK" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const noteBanner = await within(dialog).findByTestId("chat-active-note");
+    expect(noteBanner).toHaveTextContent(`My note: ${shortCodeNote}`);
+    expect(
+      within(strip).getByTestId("chat-quick-ticker-0700.HK"),
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("shows active saved note on /signals/[id] routes and switches cleanly to a quick-jump holding ticker", async () => {
+    mockedPathname = "/signals/601";
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 352,
+      currency: "HKD",
+    });
+    const nvdaNote = "Hold core NVDA unless CoWoS utilization drops below 85%.";
+    const hkNote = "Tencent buyback cadence cushions dips below HK$380.";
+    saveTickerNote("NVDA", nvdaNote);
+    saveTickerNote("0700.HK", hkNote);
+
+    const api = await import("@/lib/api");
+    const routeCard = makeCard({ id: 601, ticker: "NVDA", agent_id: 1 });
+    const hkCard = makeCard({ id: 602, ticker: "0700.HK", agent_id: 1 });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+    ]);
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(routeCard);
+    vi.mocked(api.fetchLatestSignal).mockResolvedValue(hkCard);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 12,
+    });
+
+    const { FloatingEvidenceChat } = await import(
+      "@/components/FloatingEvidenceChat"
+    );
+    renderWithProviders(<FloatingEvidenceChat />);
+
+    fireEvent.click(screen.getByTestId("floating-chat-launcher"));
+    const dialog = await screen.findByTestId("floating-chat-dialog");
+
+    // Signal #601 (NVDA) shows NVDA's saved note right away
+    expect(await within(dialog).findByTestId("chat-active-note")).toHaveTextContent(
+      `My note: ${nvdaNote}`,
+    );
+
+    // Clicking 0700.HK pill switches cleanly off signal #601 onto Latest 0700.HK card + swaps note
+    fireEvent.click(within(dialog).getByTestId("chat-quick-ticker-0700.HK"));
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    await waitFor(() => {
+      expect(api.fetchLatestSignal).toHaveBeenCalledWith("0700.HK");
+    });
+    expect(await within(dialog).findByText("Latest 0700.HK card")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("chat-active-note")).toHaveTextContent(
+      `My note: ${hkNote}`,
+    );
   });
 });
