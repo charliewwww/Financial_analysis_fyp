@@ -29,6 +29,14 @@ import {
   type PreferredBroker,
 } from "@/lib/risk-profile-store";
 import {
+  clearTickerNotes,
+  readTickerNotes,
+  replaceTickerNotes,
+  sanitizeTickerNotesMap,
+  saveTickerNote,
+  type TickerNoteEntry,
+} from "@/lib/ticker-notes-store";
+import {
   addTradeJournalEntry,
   clearTradeJournal,
   type AddTradeJournalEntryInput,
@@ -36,6 +44,8 @@ import {
 } from "@/lib/trade-journal-store";
 
 export const GUIDED_DEMO_STORAGE_KEY = "marketpulse-guided-demo-active-v1";
+export const GUIDED_DEMO_PRE_NOTES_BACKUP_KEY =
+  "marketpulse-guided-demo-pre-notes-v1";
 export const GUIDED_DEMO_CHANGE_EVENT = "mp-guided-demo-change";
 export const GUIDED_DEMO_STREAK_DAYS = 5;
 
@@ -60,6 +70,24 @@ export const GUIDED_DEMO_PINNED_TICKERS: readonly string[] = Object.freeze([
   "9988.HK",
 ]);
 
+export const GUIDED_DEMO_TICKER_NOTES: ReadonlyArray<{
+  ticker: string;
+  note: string;
+}> = Object.freeze([
+  Object.freeze({
+    ticker: "LLY",
+    note: "Wait for pullback near 20d SMA before sizing starter GLP-1 tranche.",
+  }),
+  Object.freeze({
+    ticker: "9988.HK",
+    note: "Watch next earnings cloud acceleration; respect HK$82 support.",
+  }),
+  Object.freeze({
+    ticker: "0700.HK",
+    note: "Core compounder hold — add only on HKEX dip with 3/4 desk alignment.",
+  }),
+]);
+
 export interface GuidedDemoSeedSummary {
   active: boolean;
   portfolio: PortfolioState;
@@ -69,6 +97,7 @@ export interface GuidedDemoSeedSummary {
   riskProfile: PersonalRiskProfile;
   alerts: LevelAlertRule[];
   pinnedTickers: string[];
+  tickerNotes: Readonly<Record<string, TickerNoteEntry>>;
 }
 
 let memoryFallbackActive = false;
@@ -257,17 +286,72 @@ function setGuidedDemoActiveFlag(active: boolean): void {
   }
 }
 
+function snapshotPreDemoTickerNotes(): void {
+  if (typeof window === "undefined") return;
+  // Never overwrite the saved pre-demo snapshot if Guided Demo is already active.
+  if (isGuidedDemoActive()) return;
+
+  try {
+    const existing = readTickerNotes();
+    if (Object.keys(existing).length > 0) {
+      window.localStorage.setItem(
+        GUIDED_DEMO_PRE_NOTES_BACKUP_KEY,
+        JSON.stringify(existing),
+      );
+    } else {
+      window.localStorage.removeItem(GUIDED_DEMO_PRE_NOTES_BACKUP_KEY);
+    }
+  } catch {
+    /* ignore storage quota / private browsing errors */
+  }
+}
+
+function restoreOrClearPreDemoTickerNotes(): void {
+  if (typeof window === "undefined") {
+    clearTickerNotes();
+    return;
+  }
+
+  let savedRaw: string | null = null;
+  try {
+    savedRaw = window.localStorage.getItem(GUIDED_DEMO_PRE_NOTES_BACKUP_KEY);
+    window.localStorage.removeItem(GUIDED_DEMO_PRE_NOTES_BACKUP_KEY);
+  } catch {
+    savedRaw = null;
+  }
+
+  if (savedRaw) {
+    try {
+      const parsed: unknown = JSON.parse(savedRaw);
+      const sanitized = sanitizeTickerNotesMap(parsed);
+      if (Object.keys(sanitized).length > 0) {
+        replaceTickerNotes(sanitized);
+        return;
+      }
+    } catch {
+      /* fall through to clean clear on corrupt backup */
+    }
+  }
+
+  clearTickerNotes();
+}
+
 /**
- * Atomically populates all 6 personal local stores (Portfolio, Trade Journal,
+ * Atomically populates all 7 personal local stores (Portfolio, Trade Journal,
  * 5-Day Discipline Streak, Personal Risk Profile, 2 Armed Protective Stop Alerts,
- * and 2 Stalking Pinned Stock Ideas) via their official store helpers so every
- * `useSyncExternalStore` subscriber updates live.
+ * 2 Stalking Pinned Stock Ideas, and 3 Private Per-Ticker Thesis Notes) via their
+ * official store helpers so every `useSyncExternalStore` subscriber updates live.
+ * Any pre-existing user ticker notes are snapshotted before seeding and cleanly
+ * restored on `resetGuidedDemoWorkspace()`.
  *
  * Only invoked on explicit user click — never called on mount.
  */
 export function seedGuidedHkUsDemoWorkspace(now?: Date): GuidedDemoSeedSummary {
   const safeNow =
     now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+
+  // Preserve any pre-existing user private ticker notes before overwriting with demo data.
+  snapshotPreDemoTickerNotes();
 
   // 1. Personal Portfolio (4 realistic HK/US holdings + idle HKD/USD cash)
   const portfolio = loadSampleHkUsPortfolio();
@@ -329,6 +413,13 @@ export function seedGuidedHkUsDemoWorkspace(now?: Date): GuidedDemoSeedSummary {
   togglePinnedTicker("LLY");
   const pinnedTickers = readPinnedTickers();
 
+  // 7. Private Per-Ticker Thesis Notes (LLY & 9988.HK light up PinnedIdeasRibbon + 0700.HK on Decision Desk)
+  clearTickerNotes();
+  for (const item of GUIDED_DEMO_TICKER_NOTES) {
+    saveTickerNote(item.ticker, item.note, safeNow);
+  }
+  const tickerNotes = readTickerNotes();
+
   // Mark Guided Demo active and notify subscribers
   setGuidedDemoActiveFlag(true);
 
@@ -341,12 +432,15 @@ export function seedGuidedHkUsDemoWorkspace(now?: Date): GuidedDemoSeedSummary {
     riskProfile,
     alerts,
     pinnedTickers,
+    tickerNotes,
   };
 }
 
 /**
- * Cleanly wipes all 6 personal local stores back to empty/default state,
- * clears the Guided Demo marker, and dispatches `"mp-guided-demo-change"`.
+ * Cleanly wipes Guided Demo state back to empty/default across personal local
+ * stores, restores any pre-existing user ticker notes (or clears them when
+ * starting from an empty workspace), clears the Guided Demo marker, and
+ * dispatches `"mp-guided-demo-change"`.
  */
 export function resetGuidedDemoWorkspace(): void {
   clearPortfolioState();
@@ -355,5 +449,6 @@ export function resetGuidedDemoWorkspace(): void {
   clearDisciplineHistory();
   resetPersonalRiskProfile();
   clearPinnedTickers();
+  restoreOrClearPreDemoTickerNotes();
   setGuidedDemoActiveFlag(false);
 }

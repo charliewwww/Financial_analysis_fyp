@@ -9,9 +9,11 @@ import {
   Download,
   FileText,
   Flame,
+  ImageDown,
   NotebookText,
   Printer,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
@@ -32,6 +34,11 @@ import {
   type PersonalRiskProfile,
   type PreferredBroker,
 } from "@/lib/risk-profile-store";
+import {
+  buildWeeklyReviewShareCardSvg,
+  downloadShareCardPng,
+  shareCardFilename,
+} from "@/lib/share-card-export";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   computeJournalDisciplineStats,
@@ -41,6 +48,27 @@ import {
 import { cn } from "@/lib/utils";
 
 export type WeeklyReviewGrade = "A" | "B" | "C" | "D";
+
+export type WeeklyReviewPillarKey =
+  | "discipline"
+  | "riskRules"
+  | "journal"
+  | "portfolio";
+
+export interface LowestProcessPillarTip {
+  pillar: WeeklyReviewPillarKey | null;
+  title: string;
+  tip: string;
+}
+
+export const WEEKLY_REVIEW_PILLAR_MAX: Readonly<
+  Record<WeeklyReviewPillarKey, number>
+> = {
+  discipline: 30,
+  riskRules: 20,
+  journal: 30,
+  portfolio: 20,
+};
 
 export interface ComputeWeeklyReviewSummaryInput {
   riskProfile: PersonalRiskProfile;
@@ -610,6 +638,106 @@ function signedRColor(value: number | null): string {
   return value > 0 ? "var(--al-green-fg)" : "var(--al-red-fg)";
 }
 
+function pillarBarFillColor(pct: number): string {
+  if (pct >= 80) return "var(--al-bullish)";
+  if (pct >= 50) return "var(--al-gold)";
+  if (pct > 0) return "var(--al-amber-fg)";
+  return "var(--al-on-surface-muted)";
+}
+
+function pillarScoreTextColor(pct: number): string {
+  if (pct >= 80) return "var(--al-green-fg)";
+  if (pct >= 50) return "var(--al-gold)";
+  if (pct > 0) return "var(--al-amber-fg)";
+  return "var(--al-on-surface-muted)";
+}
+
+const PILLAR_TIE_BREAK_ORDER: readonly WeeklyReviewPillarKey[] = [
+  "discipline",
+  "riskRules",
+  "journal",
+  "portfolio",
+];
+
+/**
+ * Pure coaching helper identifying the lowest-scoring Weekly Process pillar
+ * (by completion ratio against each pillar's point cap, with deterministic
+ * tie-break order: discipline -> riskRules -> journal -> portfolio) and
+ * returning a crisp 1-line prescription to upgrade to the next Grade.
+ */
+export function getLowestProcessPillarTip(
+  summary: WeeklyReviewSummary,
+): LowestProcessPillarTip {
+  if (summary.processScore >= 95) {
+    return {
+      pillar: null,
+      title: "Grade A Maintained",
+      tip: "All 4 pillars operating at institutional discipline.",
+    };
+  }
+
+  let lowestKey: WeeklyReviewPillarKey = "discipline";
+  let lowestRatio = Number.POSITIVE_INFINITY;
+
+  for (const key of PILLAR_TIE_BREAK_ORDER) {
+    const max = WEEKLY_REVIEW_PILLAR_MAX[key];
+    const score = Math.max(0, Math.min(max, summary.breakdown[key] ?? 0));
+    const ratio = score / max;
+    if (ratio < lowestRatio) {
+      lowestRatio = ratio;
+      lowestKey = key;
+    }
+  }
+
+  const headroom = Math.max(
+    0,
+    WEEKLY_REVIEW_PILLAR_MAX[lowestKey] - (summary.breakdown[lowestKey] ?? 0),
+  );
+
+  if (lowestKey === "discipline") {
+    return {
+      pillar: "discipline",
+      title: "Upgrade Sleep-Well Discipline",
+      tip: summary.discipline.todayCompleted
+        ? `Extend your ${summary.discipline.currentStreakDays}d streak toward 7/7 nights next week to unlock up to +${headroom} pts.`
+        : `Complete tonight's 3-step Sleep-Well check-in and build a 5+/7 night streak to unlock up to +${headroom} pts.`,
+    };
+  }
+
+  if (lowestKey === "riskRules") {
+    return {
+      pillar: "riskRules",
+      title: "Upgrade Personal Risk Rules",
+      tip: !summary.riskRules.customized
+        ? `Customize your US/HKEX risk rules above (≤1.5% risk cap & ≤35% single-name cap) to gain +${headroom} pts immediately.`
+        : `Tighten risk per trade to ≤1.5% and single-name cap to ≤35% to capture the remaining +${headroom} pts.`,
+    };
+  }
+
+  if (lowestKey === "journal") {
+    const riskCapLabel = `${fmtRiskPct(summary.riskRules.defaultRiskPct)}%`;
+    return {
+      pillar: "journal",
+      title: "Upgrade Trade Journal Execution",
+      tip:
+        summary.journal.total === 0
+          ? `Log your next trade plan with a hard stop within your ${riskCapLabel} risk cap to unlock up to +${headroom} pts.`
+          : summary.journal.closedCount < 2
+            ? `Close out at least 2 journaled setups with defined hard stops inside your ${riskCapLabel} cap for up to +${headroom} pts.`
+            : `Keep 100% of logged trades with hard stops inside your ${riskCapLabel} risk cap to recover +${headroom} pts.`,
+    };
+  }
+
+  return {
+    pillar: "portfolio",
+    title: "Upgrade Portfolio Stop Protection",
+    tip:
+      summary.portfolio.holdingsCount === 0
+        ? `Track your core US & HKEX holdings and link hard stops to unlock up to +${headroom} pts.`
+        : `Link hard stop-loss plans to all ${summary.portfolio.holdingsCount} tracked holdings (${summary.portfolio.stopProtectedHoldingsCount}/${summary.portfolio.holdingsCount} covered) for +${headroom} pts.`,
+  };
+}
+
 export function WeeklyReviewPacketCard({
   todayHktKey,
   now,
@@ -622,10 +750,12 @@ export function WeeklyReviewPacketCard({
 
   const [copiedReview, setCopiedReview] = useState(false);
   const [savedMarkdown, setSavedMarkdown] = useState(false);
+  const [savedShareCard, setSavedShareCard] = useState(false);
 
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
   const downloadTimerRef = useRef<number | null>(null);
+  const shareCardTimerRef = useRef<number | null>(null);
   const revokeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -640,6 +770,10 @@ export function WeeklyReviewPacketCard({
         if (downloadTimerRef.current !== null) {
           window.clearTimeout(downloadTimerRef.current);
           downloadTimerRef.current = null;
+        }
+        if (shareCardTimerRef.current !== null) {
+          window.clearTimeout(shareCardTimerRef.current);
+          shareCardTimerRef.current = null;
         }
         if (revokeTimerRef.current !== null) {
           window.clearTimeout(revokeTimerRef.current);
@@ -676,6 +810,66 @@ export function WeeklyReviewPacketCard({
   );
 
   const formatScore = useCallback((v: number) => `${Math.round(v)}/100`, []);
+  const formatOutOf30 = useCallback((v: number) => `${Math.round(v)}/30`, []);
+  const formatOutOf20 = useCallback((v: number) => `${Math.round(v)}/20`, []);
+
+  const lowestPillarTip = useMemo(
+    () => getLowestProcessPillarTip(summary),
+    [summary],
+  );
+
+  const pillarBreakdownRows = useMemo(
+    () => [
+      {
+        key: "discipline" as const,
+        label: "Discipline",
+        score: summary.breakdown.discipline,
+        max: WEEKLY_REVIEW_PILLAR_MAX.discipline,
+        pct: Math.round(
+          (summary.breakdown.discipline / WEEKLY_REVIEW_PILLAR_MAX.discipline) *
+            100,
+        ),
+        format: formatOutOf30,
+        Icon: Flame,
+      },
+      {
+        key: "riskRules" as const,
+        label: "Risk Rules",
+        score: summary.breakdown.riskRules,
+        max: WEEKLY_REVIEW_PILLAR_MAX.riskRules,
+        pct: Math.round(
+          (summary.breakdown.riskRules / WEEKLY_REVIEW_PILLAR_MAX.riskRules) *
+            100,
+        ),
+        format: formatOutOf20,
+        Icon: ShieldCheck,
+      },
+      {
+        key: "journal" as const,
+        label: "Journal",
+        score: summary.breakdown.journal,
+        max: WEEKLY_REVIEW_PILLAR_MAX.journal,
+        pct: Math.round(
+          (summary.breakdown.journal / WEEKLY_REVIEW_PILLAR_MAX.journal) * 100,
+        ),
+        format: formatOutOf30,
+        Icon: NotebookText,
+      },
+      {
+        key: "portfolio" as const,
+        label: "Portfolio",
+        score: summary.breakdown.portfolio,
+        max: WEEKLY_REVIEW_PILLAR_MAX.portfolio,
+        pct: Math.round(
+          (summary.breakdown.portfolio / WEEKLY_REVIEW_PILLAR_MAX.portfolio) *
+            100,
+        ),
+        format: formatOutOf20,
+        Icon: Briefcase,
+      },
+    ],
+    [summary.breakdown, formatOutOf30, formatOutOf20],
+  );
 
   const handleCopyWeeklyReview = useCallback(async () => {
     const markdown = buildWeeklyReviewMarkdown(summary, now);
@@ -753,6 +947,54 @@ export function WeeklyReviewPacketCard({
       }, 2000);
     }
   }, [summary, now, dateStamp]);
+
+  const handleShareCard = useCallback(async () => {
+    playDeskSound("complete");
+
+    const svg = buildWeeklyReviewShareCardSvg({
+      grade: summary.grade,
+      gradeLabel: summary.gradeLabel,
+      processScore: summary.processScore,
+      breakdown: summary.breakdown,
+      breakdownMax: WEEKLY_REVIEW_PILLAR_MAX,
+      currentStreakDays: summary.discipline.currentStreakDays,
+      completedLast7Days: summary.discipline.completedLast7Days,
+      winRatePct: summary.journal.winRatePct,
+      expectancyR: summary.journal.expectancyR,
+      closedTradesCount: summary.journal.closedCount,
+      holdingsCount: summary.portfolio.holdingsCount,
+      stopProtectedCount: summary.portfolio.stopProtectedHoldingsCount,
+      defaultRiskPct: summary.riskRules.defaultRiskPct,
+      preferredBroker: summary.riskRules.preferredBroker,
+      asOfDate: dateStamp,
+      now,
+    });
+    const filename = shareCardFilename(
+      "weekly-review",
+      summary.discipline.todayKey,
+      now,
+    );
+
+    try {
+      await downloadShareCardPng(svg, filename);
+    } catch {
+      /* downloadShareCardPng handles fallback gracefully */
+    }
+
+    if (!mountedRef.current) return;
+    setSavedShareCard(true);
+    if (typeof window !== "undefined") {
+      if (shareCardTimerRef.current !== null) {
+        window.clearTimeout(shareCardTimerRef.current);
+      }
+      shareCardTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setSavedShareCard(false);
+        }
+        shareCardTimerRef.current = null;
+      }, 2000);
+    }
+  }, [summary, dateStamp, now]);
 
   const handlePrintPdf = useCallback(() => {
     playDeskSound("tick");
@@ -997,6 +1239,130 @@ export function WeeklyReviewPacketCard({
           </div>
         </div>
 
+        {/* Visual 4-Pillar Process Score Breakdown Bars & Next-Grade Coaching */}
+        <div
+          data-testid="weekly-review-pillar-bars"
+          className="min-w-0 max-w-full space-y-3 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 sm:p-4 dark:bg-[#0f172a]"
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <span className="al-eyebrow">4-Pillar Process Score Breakdown</span>
+            <span
+              className="font-mono text-[11px] font-semibold tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Weighted total · {summary.processScore}/100
+            </span>
+          </div>
+
+          <div className="grid min-w-0 max-w-full grid-cols-1 gap-3 sm:grid-cols-2">
+            {pillarBreakdownRows.map((row) => {
+              const Icon = row.Icon;
+              const isLowest = lowestPillarTip.pillar === row.key;
+              return (
+                <div
+                  key={row.key}
+                  data-testid={`weekly-review-pillar-bar-${row.key}`}
+                  className="min-w-0 max-w-full space-y-1.5 rounded-lg border border-[var(--al-outline)] bg-white px-3 py-2.5 dark:bg-[#161e2e]"
+                >
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Icon
+                        className="size-3.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate text-xs font-semibold text-[var(--al-on-surface)]">
+                        {row.label}
+                      </span>
+                      {isLowest ? (
+                        <span
+                          className="inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wide"
+                          style={{
+                            backgroundColor: "var(--al-amber-bg)",
+                            color: "var(--al-amber-fg)",
+                            borderColor:
+                              "color-mix(in srgb, var(--al-gold) 38%, transparent)",
+                          }}
+                        >
+                          Focus
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex shrink-0 items-baseline gap-1.5 font-mono text-xs tabular-nums">
+                      <AnimatedNumber
+                        value={row.score}
+                        format={row.format}
+                        testId={`weekly-review-pillar-score-${row.key}`}
+                        className="font-bold"
+                        style={{ color: pillarScoreTextColor(row.pct) }}
+                      />
+                      <span
+                        className="text-[10px] font-medium"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        ({row.pct}%)
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-label={`${row.label} process score`}
+                    aria-valuenow={row.score}
+                    aria-valuemin={0}
+                    aria-valuemax={row.max}
+                    className="h-2 w-full overflow-hidden rounded-full bg-[var(--al-bar-track)]"
+                  >
+                    <div
+                      data-testid={`weekly-review-pillar-fill-${row.key}`}
+                      className="al-bar-fill-smooth h-full rounded-full"
+                      style={{
+                        width: `${row.pct}%`,
+                        backgroundColor: pillarBarFillColor(row.pct),
+                      }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* 1-Line Fastest Upgrade to Next Grade Coaching Callout */}
+          <div
+            data-testid="weekly-review-next-upgrade"
+            className="flex min-w-0 max-w-full items-start gap-2 rounded-lg border border-[var(--al-outline)] bg-white px-3 py-2 text-xs leading-5 dark:bg-[#161e2e]"
+          >
+            <Sparkles
+              className="mt-0.5 size-3.5 shrink-0"
+              style={{
+                color:
+                  lowestPillarTip.pillar === null
+                    ? "var(--al-bullish)"
+                    : "var(--al-gold)",
+              }}
+              aria-hidden="true"
+            />
+            <p className="min-w-0 break-words text-[var(--al-on-surface)]">
+              <span
+                className="font-semibold"
+                style={{
+                  color:
+                    lowestPillarTip.pillar === null
+                      ? "var(--al-green-fg)"
+                      : "var(--al-gold)",
+                }}
+              >
+                {lowestPillarTip.pillar === null
+                  ? lowestPillarTip.title
+                  : `Fastest Upgrade to Next Grade · ${lowestPillarTip.title}`}
+                :
+              </span>{" "}
+              <span style={{ color: "var(--al-on-surface-muted)" }}>
+                {lowestPillarTip.tip}
+              </span>
+            </p>
+          </div>
+        </div>
+
         {/* Action Controls Bar (hidden in print) */}
         <div
           data-testid="weekly-review-actions"
@@ -1065,6 +1431,36 @@ export function WeeklyReviewPacketCard({
                 <>
                   <Download className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Download .md</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="weekly-review-share-card-btn"
+              onClick={() => void handleShareCard()}
+              title="Download a 1200×630 privacy-safe Weekly Executive Review PNG scorecard (zero account balances)"
+              className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-3.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              style={
+                savedShareCard
+                  ? {
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {savedShareCard ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>✓ Card Saved</span>
+                </>
+              ) : (
+                <>
+                  <ImageDown className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Share Card</span>
                 </>
               )}
             </button>

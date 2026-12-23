@@ -47,6 +47,7 @@ import {
   buildJournalScorecardShareCardSvg,
   buildPortfolioHealthShareCardSvg,
   buildTradePlanShareCardSvg,
+  buildWeeklyReviewShareCardSvg,
   COMPARE_CARD_WATERMARK,
   compareShareCardFilename,
   DAILY_BRIEF_WATERMARK,
@@ -58,14 +59,17 @@ import {
   downloadDisciplineStreakShareCardPng,
   downloadPortfolioHealthShareCardPng,
   downloadShareCardPng,
+  downloadWeeklyReviewShareCardPng,
   PORTFOLIO_HEALTH_WATERMARK,
   portfolioHealthShareCardFilename,
   SHARE_CARD_WATERMARK,
   shareCardFilename,
+  WEEKLY_REVIEW_WATERMARK,
   type CompareShareCardInput,
   type DailyBriefShareCardInput,
   type DisciplineStreakShareCardCell,
   type PortfolioHealthShareCardInput,
+  type WeeklyReviewShareCardInput,
 } from "@/lib/share-card-export";
 import {
   addTradeJournalEntry,
@@ -1857,6 +1861,307 @@ describe("downloadShareCardPng", () => {
 
       vi.advanceTimersByTime(1050);
       expect(revokeUrlPng).toHaveBeenCalledWith("blob:mock-daily-brief-png-2");
+    } finally {
+      vi.stubGlobal("Image", OriginalImage);
+      toBlobSpy.mockRestore();
+      ctxPngSpy.mockRestore();
+      clickPngSpy.mockRestore();
+      revokeUrlPng.mockRestore();
+      createUrlPng.mockRestore();
+    }
+  });
+});
+
+// ── 2B. Weekly Executive Review Scorecard (8th Retina 1200×630 Privacy-Safe Card) ──
+
+describe("buildWeeklyReviewShareCardSvg & downloadWeeklyReviewShareCardPng", () => {
+  it("builds a well-formed 1200×630 Grade A Weekly Review SVG with 4 pillar bars, all privacy-safe metrics, and ZERO $ / HK$ dollar leak", () => {
+    const input: WeeklyReviewShareCardInput = {
+      grade: "A",
+      gradeLabel: "Institutional Discipline",
+      processScore: 95,
+      breakdown: {
+        discipline: 28,
+        riskRules: 20,
+        journal: 29,
+        portfolio: 18,
+      },
+      currentStreakDays: 14,
+      completedLast7Days: 7,
+      winRatePct: 75,
+      expectancyR: 1.15,
+      closedTradesCount: 4,
+      holdingsCount: 4,
+      stopProtectedCount: 3,
+      defaultRiskPct: 1.0,
+      preferredBroker: "IBKR",
+      asOfDate: "2026-12-23",
+      now: FIXED_NOW,
+    };
+
+    const svg = buildWeeklyReviewShareCardSvg(input);
+
+    expect(svg).toContain('width="1200"');
+    expect(svg).toContain('height="630"');
+    expect(svg).toContain('viewBox="0 0 1200 630"');
+    expect(svg).toContain("#0c1322");
+    expect(svg).toContain("#d4af37");
+    expect(svg).toContain("MARKETPULSE");
+    expect(svg).toContain("WEEKLY EXECUTIVE REVIEW · PRIVACY-SAFE");
+    expect(svg).toContain("2026-12-23 · 22:47 HKT");
+    expect(svg).toContain("Institutional Discipline");
+    expect(svg).toContain("95");
+    expect(svg).toContain("/100");
+    expect(svg).toContain("Discipline");
+    expect(svg).toContain("28/30");
+    expect(svg).toContain("Risk Rules");
+    expect(svg).toContain("20/20");
+    expect(svg).toContain("Journal");
+    expect(svg).toContain("29/30");
+    expect(svg).toContain("Portfolio");
+    expect(svg).toContain("18/20");
+    expect(svg).toContain("14d");
+    expect(svg).toContain("7/7d last week");
+    expect(svg).toContain("75% · +1.15R");
+    expect(svg).toContain("4 closed trades");
+    expect(svg).toContain("3/4 protected");
+    expect(svg).toContain("75% hard-stop coverage");
+    expect(svg).toContain("1.0% cap");
+    expect(svg).toContain("Broker · IBKR");
+    expect(svg).toContain(WEEKLY_REVIEW_WATERMARK);
+
+    // Strict privacy invariant: ZERO dollar signs or HK$ currency leaks anywhere in SVG
+    expect(svg).not.toContain("$");
+    expect(svg).not.toContain("HK$");
+
+    const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
+    expect(parsed.querySelector("parsererror")).toBeNull();
+    expect(parsed.querySelectorAll("script")).toHaveLength(0);
+    expect(
+      parsed.querySelectorAll('#weekly-review-pillars [data-weekly-pillar]'),
+    ).toHaveLength(4);
+    expect(
+      parsed.querySelector('#weekly-review-hero')?.getAttribute("data-grade"),
+    ).toBe("A");
+    expect(
+      parsed
+        .querySelector('#weekly-review-hero')
+        ?.getAttribute("data-process-score"),
+    ).toBe("95");
+  });
+
+  it("renders Grade D empty state with null journal edge, 0 holdings, custom /25 ceilings, and deterministic shareCardFilename", () => {
+    expect(shareCardFilename("weekly-review", "2026-12-23", FIXED_NOW)).toBe(
+      "marketpulse-weekly-review-2026-12-23-2026-12-23.png",
+    );
+
+    const svg = buildWeeklyReviewShareCardSvg({
+      grade: "D",
+      gradeLabel: "Needs Structure",
+      processScore: 10,
+      breakdown: {
+        discipline: 0,
+        riskRules: 10,
+        journal: 0,
+        portfolio: 0,
+      },
+      breakdownMax: {
+        discipline: 25,
+        riskRules: 25,
+        journal: 25,
+        portfolio: 25,
+      },
+      currentStreakDays: 0,
+      completedLast7Days: 0,
+      winRatePct: null,
+      expectancyR: null,
+      closedTradesCount: 0,
+      holdingsCount: 0,
+      stopProtectedCount: 0,
+      defaultRiskPct: 1.5,
+      preferredBroker: "Futu / Moomoo",
+      asOfDate: "2026-12-23",
+    });
+
+    const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
+    expect(parsed.querySelector("parsererror")).toBeNull();
+    expect(
+      parsed.querySelector('#weekly-review-hero')?.getAttribute("data-grade"),
+    ).toBe("D");
+    expect(svg).toContain("Needs Structure");
+    expect(svg).toContain("0/25");
+    expect(svg).toContain("10/25");
+    expect(svg).toContain("0d");
+    expect(svg).toContain("0/7d last week");
+    expect(svg).toContain("0 closed trades");
+    expect(svg).toContain("0 holdings");
+    expect(svg).toContain("1.5% cap");
+    expect(svg).toContain("2026-12-23 · HKT");
+    expect(svg).not.toContain("$");
+    expect(svg).not.toContain("HK$");
+  });
+
+  it("strictly XML-escapes special characters and strips executable <script> payloads in dynamic fields", () => {
+    const svg = buildWeeklyReviewShareCardSvg({
+      grade: "B",
+      gradeLabel: 'Desk <"Alpha"> & Rigor',
+      processScore: 76,
+      breakdown: {
+        discipline: 22,
+        riskRules: 18,
+        journal: 20,
+        portfolio: 16,
+      },
+      currentStreakDays: 5,
+      completedLast7Days: 5,
+      winRatePct: 60,
+      expectancyR: 0.8,
+      closedTradesCount: 5,
+      holdingsCount: 3,
+      stopProtectedCount: 2,
+      defaultRiskPct: 1.0,
+      preferredBroker: '<script>alert("x")</script> & Futu',
+      asOfDate: '2026-12-23 <"HKT">',
+      now: FIXED_NOW,
+    });
+
+    const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
+    expect(parsed.querySelector("parsererror")).toBeNull();
+    expect(parsed.querySelectorAll("script")).toHaveLength(0);
+    expect(svg).not.toContain("<script>");
+    expect(svg).toContain("&lt;&quot;Alpha&quot;&gt; &amp; Rigor");
+    expect(svg).toContain("&lt;script&gt;");
+    expect(svg).not.toContain("$");
+  });
+
+  it("downloadWeeklyReviewShareCardPng triggers PNG download in 2× Retina Canvas mode and .svg fallback in jsdom", async () => {
+    vi.useFakeTimers();
+
+    const sampleInput: WeeklyReviewShareCardInput = {
+      grade: "A",
+      gradeLabel: "Institutional Discipline",
+      processScore: 92,
+      breakdown: {
+        discipline: 28,
+        riskRules: 20,
+        journal: 26,
+        portfolio: 18,
+      },
+      currentStreakDays: 10,
+      completedLast7Days: 7,
+      winRatePct: 67,
+      expectancyR: 0.9,
+      closedTradesCount: 3,
+      holdingsCount: 2,
+      stopProtectedCount: 2,
+      defaultRiskPct: 1.0,
+      preferredBroker: "IBKR",
+      asOfDate: "2026-12-23",
+      now: FIXED_NOW,
+    };
+
+    // 1. jsdom fallback (.svg)
+    const createUrlFallback = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-weekly-review-svg");
+    const revokeUrlFallback = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const downloads: string[] = [];
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+    const ctxFallbackSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(null);
+
+    try {
+      const okFallback = await downloadWeeklyReviewShareCardPng(sampleInput);
+      expect(okFallback).toBe(true);
+      expect(downloads).toEqual([
+        "marketpulse-weekly-review-2026-12-23-2026-12-23.svg",
+      ]);
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlFallback).toHaveBeenCalledWith(
+        "blob:mock-weekly-review-svg",
+      );
+    } finally {
+      ctxFallbackSpy.mockRestore();
+      clickSpy.mockRestore();
+      revokeUrlFallback.mockRestore();
+      createUrlFallback.mockRestore();
+    }
+
+    // 2. 2× Retina Canvas -> PNG mode
+    let counter = 0;
+    const createUrlPng = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation(() => {
+        counter += 1;
+        return `blob:mock-weekly-review-png-${counter}`;
+      });
+    const revokeUrlPng = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const pngDownloads: string[] = [];
+    const clickPngSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        pngDownloads.push(this.download);
+      });
+    const scaleMock = vi.fn();
+    const drawImageMock = vi.fn();
+    const ctxPngSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({
+        fillStyle: "",
+        scale: scaleMock,
+        fillRect: vi.fn(),
+        drawImage: drawImageMock,
+      } as unknown as CanvasRenderingContext2D);
+    const toBlobSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((cb) => {
+        cb(new Blob(["png-bytes"], { type: "image/png" }));
+      });
+    const OriginalImage = globalThis.Image;
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      decoding = "";
+      set src(_value: string) {
+        queueMicrotask(() => {
+          this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+
+    try {
+      const okPng = await downloadWeeklyReviewShareCardPng(sampleInput);
+      expect(okPng).toBe(true);
+      expect(scaleMock).toHaveBeenCalledWith(2, 2);
+      expect(drawImageMock).toHaveBeenCalledWith(
+        expect.any(MockImage),
+        0,
+        0,
+        1200,
+        630,
+      );
+      expect(pngDownloads).toEqual([
+        "marketpulse-weekly-review-2026-12-23-2026-12-23.png",
+      ]);
+      expect(revokeUrlPng).toHaveBeenCalledWith(
+        "blob:mock-weekly-review-png-1",
+      );
+
+      vi.advanceTimersByTime(1050);
+      expect(revokeUrlPng).toHaveBeenCalledWith(
+        "blob:mock-weekly-review-png-2",
+      );
     } finally {
       vi.stubGlobal("Image", OriginalImage);
       toBlobSpy.mockRestore();

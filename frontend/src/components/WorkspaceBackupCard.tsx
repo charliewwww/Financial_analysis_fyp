@@ -18,6 +18,7 @@ import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { usePinnedTickers } from "@/lib/pinned-tickers-store";
 import { usePortfolioState } from "@/lib/portfolio-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
+import { useTickerNotes } from "@/lib/ticker-notes-store";
 import { useTradeJournal } from "@/lib/trade-journal-store";
 import {
   countCompletedDisciplineDays,
@@ -54,6 +55,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
   const riskProfile = usePersonalRiskProfile();
   const levelAlerts = useLevelAlerts();
   const pinnedTickers = usePinnedTickers();
+  const tickerNotes = useTickerNotes();
+  const tickerNotesCount = Object.keys(tickerNotes).length;
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
 
   const [savedBackup, setSavedBackup] = useState(false);
@@ -82,6 +85,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       streakDays: countCompletedDisciplineDays(disciplineHistory),
       alerts: levelAlerts.length,
       pinnedTickers: pinnedTickers.length,
+      tickerNotes: tickerNotesCount,
       riskCustomized: Boolean(riskProfile.customized),
     }),
     [
@@ -90,6 +94,7 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
       disciplineHistory,
       levelAlerts.length,
       pinnedTickers.length,
+      tickerNotesCount,
       riskProfile.customized,
     ],
   );
@@ -212,8 +217,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
               style={{ color: "var(--al-on-surface-muted)" }}
             >
               Export your portfolio holdings, trade journal, discipline streak,
-              risk defaults, price alerts, pinned ideas, and commute routine to
-              a single local{" "}
+              risk defaults, price alerts, pinned ideas, private ticker notes,
+              and commute routine to a single local{" "}
               <code className="font-mono font-semibold">.json</code> file — or
               restore instantaneously on any browser with zero server upload.
             </p>
@@ -244,7 +249,8 @@ export function WorkspaceBackupCard({ now }: WorkspaceBackupCardProps = {}) {
                   liveCounts.trades > 0 ||
                   liveCounts.streakDays > 0 ||
                   liveCounts.alerts > 0 ||
-                  liveCounts.pinnedTickers > 0
+                  liveCounts.pinnedTickers > 0 ||
+                  liveCounts.tickerNotes > 0
                     ? "var(--al-gold)"
                     : "var(--al-on-surface-muted)",
               }}

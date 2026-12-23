@@ -7,11 +7,14 @@ import { TradeJournalPanel } from "@/components/TradeJournalPanel";
 import {
   buildWeeklyReviewMarkdown,
   computeWeeklyReviewSummary,
+  getLowestProcessPillarTip,
   WeeklyReviewPacketCard,
   weeklyReviewFilename,
+  type WeeklyReviewSummary,
 } from "@/components/WeeklyReviewPacketCard";
 import * as api from "@/lib/api";
 import * as deskAudio from "@/lib/desk-audio";
+import * as shareCardExport from "@/lib/share-card-export";
 import {
   clearDisciplineHistory,
   computeDisciplineStreak,
@@ -844,6 +847,360 @@ describe("WeeklyReviewPacketCard component", () => {
     expect(screen.getByTestId("weekly-review-grade-badge")).toHaveTextContent(
       "Grade A",
     );
+  });
+
+  it("getLowestProcessPillarTip returns Grade A Maintained at >=95, targets lowest completion ratio otherwise, and breaks ties deterministically", () => {
+    const baseSummary = computeWeeklyReviewSummary({
+      riskProfile: DEFAULT_RISK_PROFILE,
+      streakSummary: computeDisciplineStreak({}, "2026-06-15"),
+      journalEntries: [],
+      portfolioState: EMPTY_PORTFOLIO,
+    });
+
+    const withBreakdown = (
+      breakdown: WeeklyReviewSummary["breakdown"],
+      processScore?: number,
+    ): WeeklyReviewSummary => ({
+      ...baseSummary,
+      processScore:
+        processScore ??
+        breakdown.discipline +
+          breakdown.riskRules +
+          breakdown.journal +
+          breakdown.portfolio,
+      breakdown,
+    });
+
+    // 1. >= 95 returns exact Grade A Maintained payload
+    expect(
+      getLowestProcessPillarTip(
+        withBreakdown(
+          { discipline: 30, riskRules: 20, journal: 30, portfolio: 20 },
+          100,
+        ),
+      ),
+    ).toEqual({
+      pillar: null,
+      title: "Grade A Maintained",
+      tip: "All 4 pillars operating at institutional discipline.",
+    });
+    expect(
+      getLowestProcessPillarTip(
+        withBreakdown(
+          { discipline: 28, riskRules: 20, journal: 28, portfolio: 19 },
+          95,
+        ),
+      ),
+    ).toEqual({
+      pillar: null,
+      title: "Grade A Maintained",
+      tip: "All 4 pillars operating at institutional discipline.",
+    });
+
+    // 2. Deterministic tie-break order: discipline -> riskRules -> journal -> portfolio
+    const tiedAtZero = getLowestProcessPillarTip(
+      withBreakdown({ discipline: 0, riskRules: 10, journal: 0, portfolio: 0 }),
+    );
+    expect(tiedAtZero.pillar).toBe("discipline");
+    expect(tiedAtZero.tip.length).toBeGreaterThan(10);
+
+    // 3. Targets each lowest pillar accurately by completion ratio (never picks maxed-out 20/20 over 24/30)
+    expect(
+      getLowestProcessPillarTip(
+        withBreakdown({
+          discipline: 30,
+          riskRules: 10,
+          journal: 30,
+          portfolio: 20,
+        }),
+      ).pillar,
+    ).toBe("riskRules");
+
+    expect(
+      getLowestProcessPillarTip(
+        withBreakdown({
+          discipline: 30,
+          riskRules: 20,
+          journal: 12,
+          portfolio: 20,
+        }),
+      ).pillar,
+    ).toBe("journal");
+
+    expect(
+      getLowestProcessPillarTip(
+        withBreakdown({
+          discipline: 30,
+          riskRules: 20,
+          journal: 30,
+          portfolio: 8,
+        }),
+      ).pillar,
+    ).toBe("portfolio");
+
+    // 26/30 (86.7%) must be picked ahead of maxed-out 20/20 (100%)
+    expect(
+      getLowestProcessPillarTip(
+        withBreakdown({
+          discipline: 26,
+          riskRules: 20,
+          journal: 26,
+          portfolio: 20,
+        }),
+      ).pillar,
+    ).toBe("discipline");
+  });
+
+  it("renders visual 4-pillar breakdown bars (2×2 responsive grid, AnimatedNumber scores, zero al-glass) and live next-upgrade coaching callout", () => {
+    render(<WeeklyReviewPacketCard todayHktKey="2026-06-15" />);
+
+    const barsSection = screen.getByTestId("weekly-review-pillar-bars");
+    expect(barsSection).toBeInTheDocument();
+    expect(barsSection.innerHTML).not.toContain("al-glass");
+    expect(barsSection.innerHTML).not.toContain("backdrop-blur");
+
+    // 2×2 responsive grid container exists
+    const grid = barsSection.querySelector(".grid-cols-1.sm\\:grid-cols-2");
+    expect(grid).not.toBeNull();
+
+    // All 4 pillar rows & progressbars rendered with exact scores
+    expect(
+      screen.getByTestId("weekly-review-pillar-score-discipline"),
+    ).toHaveTextContent("0/30");
+    expect(
+      screen.getByTestId("weekly-review-pillar-score-riskRules"),
+    ).toHaveTextContent("10/20");
+    expect(
+      screen.getByTestId("weekly-review-pillar-score-journal"),
+    ).toHaveTextContent("0/30");
+    expect(
+      screen.getByTestId("weekly-review-pillar-score-portfolio"),
+    ).toHaveTextContent("0/20");
+
+    expect(
+      screen.getByTestId("weekly-review-pillar-fill-discipline").style.width,
+    ).toBe("0%");
+    expect(
+      screen.getByTestId("weekly-review-pillar-fill-riskRules").style.width,
+    ).toBe("50%");
+
+    // Coaching callout targets lowest pillar (discipline on empty account)
+    const upgradeCallout = screen.getByTestId("weekly-review-next-upgrade");
+    expect(upgradeCallout).toHaveTextContent("Fastest Upgrade to Next Grade");
+    expect(upgradeCallout).toHaveTextContent("Sleep-Well Discipline");
+
+    // Populate all 4 pillars to 100/100 Grade A -> bars hit 100% and callout flips to Grade A Maintained
+    act(() => {
+      savePersonalRiskProfile({
+        usAccountUsd: 80_000,
+        hkAccountHkd: 640_000,
+        defaultRiskPct: 1.0,
+        maxSingleNameCapPct: 25,
+        preferredBroker: "IBKR",
+      });
+      for (let day = 25; day <= 31; day += 1) {
+        recordDailyDisciplineProgress(
+          `2026-05-${String(day).padStart(2, "0")}`,
+          3,
+        );
+      }
+      for (let day = 1; day <= 15; day += 1) {
+        recordDailyDisciplineProgress(
+          `2026-06-${String(day).padStart(2, "0")}`,
+          3,
+        );
+      }
+      addTradeJournalEntry(
+        makeJournalEntry({
+          id: "bars-1",
+          ticker: "NVDA",
+          status: "hit_target",
+          plannedRr: 2.5,
+          riskPct: 1.0,
+        }),
+      );
+      addTradeJournalEntry(
+        makeJournalEntry({
+          id: "bars-2",
+          ticker: "0700.HK",
+          status: "hit_target",
+          entryPrice: 520,
+          stopPrice: 495,
+          plannedRr: 2.0,
+          riskPct: 1.0,
+        }),
+      );
+      addTradeJournalEntry(
+        makeJournalEntry({
+          id: "bars-3",
+          ticker: "MSFT",
+          status: "open",
+          plannedRr: 2.0,
+          riskPct: 0.75,
+        }),
+      );
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 25,
+        avgCost: 195,
+        currency: "USD",
+      });
+      upsertPortfolioHolding({
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 510,
+        currency: "HKD",
+      });
+    });
+
+    expect(
+      screen.getByTestId("weekly-review-pillar-score-discipline"),
+    ).toHaveTextContent("30/30");
+    expect(
+      screen.getByTestId("weekly-review-pillar-score-riskRules"),
+    ).toHaveTextContent("20/20");
+    expect(
+      screen.getByTestId("weekly-review-pillar-score-journal"),
+    ).toHaveTextContent("30/30");
+    expect(
+      screen.getByTestId("weekly-review-pillar-score-portfolio"),
+    ).toHaveTextContent("20/20");
+    expect(
+      screen.getByTestId("weekly-review-pillar-fill-discipline").style.width,
+    ).toBe("100%");
+    expect(upgradeCallout).toHaveTextContent("Grade A Maintained");
+    expect(upgradeCallout).toHaveTextContent(
+      "All 4 pillars operating at institutional discipline.",
+    );
+  });
+
+  it("wires weekly-review-share-card-btn (print:hidden) to privacy-safe PNG export, playDeskSound('complete'), 2s emerald ✓ Card Saved, and unmount-safe timer cleanup", async () => {
+    vi.useFakeTimers();
+
+    savePersonalRiskProfile({
+      usAccountUsd: 123_456,
+      hkAccountHkd: 987_654,
+      defaultRiskPct: 1.0,
+      maxSingleNameCapPct: 25,
+      preferredBroker: "IBKR",
+    });
+    recordDailyDisciplineProgress("2026-12-22", 3);
+    recordDailyDisciplineProgress("2026-12-23", 3);
+    addTradeJournalEntry(
+      makeJournalEntry({
+        id: "share-1",
+        ticker: "NVDA",
+        status: "hit_target",
+        plannedRr: 2.4,
+        riskPct: 1.0,
+      }),
+    );
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 195,
+      currency: "USD",
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const downloadPngSpy = vi
+      .spyOn(shareCardExport, "downloadShareCardPng")
+      .mockResolvedValue(true);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const fixedNow = new Date("2026-12-23T08:00:00Z");
+      const { unmount } = render(
+        <WeeklyReviewPacketCard todayHktKey="2026-12-23" now={fixedNow} />,
+      );
+
+      const shareBtn = screen.getByTestId("weekly-review-share-card-btn");
+      expect(shareBtn).toBeInTheDocument();
+      expect(shareBtn).toHaveTextContent("Share Card");
+      expect(shareBtn.className).toContain("print:hidden");
+      expect(shareBtn.className).toContain("al-print-hide");
+
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(downloadPngSpy).toHaveBeenCalledTimes(1);
+
+      const [exportedSvg, exportedFilename] = downloadPngSpy.mock.calls[0] ?? [
+        "",
+        "",
+      ];
+      expect(exportedFilename).toBe(
+        shareCardExport.shareCardFilename(
+          "weekly-review",
+          "2026-12-23",
+          fixedNow,
+        ),
+      );
+      expect(exportedSvg).toContain('viewBox="0 0 1200 630"');
+      expect(exportedSvg).toContain("WEEKLY EXECUTIVE REVIEW · PRIVACY-SAFE");
+      expect(exportedSvg).toContain("2d");
+      expect(exportedSvg).toContain("1/1 protected");
+      expect(exportedSvg).toContain("1.0% cap");
+      expect(exportedSvg).toContain("Broker · IBKR");
+
+      // Strict privacy guard: ZERO private account dollar balances in exported SVG!
+      expect(exportedSvg).not.toContain("123,456");
+      expect(exportedSvg).not.toContain("987,654");
+      expect(exportedSvg).not.toContain("$");
+      expect(exportedSvg).not.toContain("HK$");
+
+      // Emerald 2s confirmation state
+      expect(shareBtn).toHaveTextContent("✓ Card Saved");
+      expect(shareBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(shareBtn).toHaveTextContent("✓ Card Saved");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(shareBtn).toHaveTextContent("Share Card");
+
+      // Unmount mid-timer emits zero React warnings
+      await act(async () => {
+        fireEvent.click(shareBtn);
+      });
+      expect(shareBtn).toHaveTextContent("✓ Card Saved");
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("maintains mobile-safe wrapping classes and zero .al-glass across pillar bars, coaching callout, and action controls", () => {
+    render(<WeeklyReviewPacketCard todayHktKey="2026-06-15" />);
+
+    const card = screen.getByTestId("weekly-review-packet-card");
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    const bars = screen.getByTestId("weekly-review-pillar-bars");
+    expect(bars.className).toContain("min-w-0");
+    expect(bars.className).toContain("max-w-full");
+
+    const upgrade = screen.getByTestId("weekly-review-next-upgrade");
+    expect(upgrade.className).toContain("min-w-0");
+    expect(upgrade.className).toContain("max-w-full");
+
+    const actions = screen.getByTestId("weekly-review-actions");
+    expect(actions.className).toContain("flex-wrap");
+    expect(actions.className).toContain("print:hidden");
+    expect(
+      screen.getByTestId("weekly-review-share-card-btn").className,
+    ).toContain("print:hidden");
   });
 });
 

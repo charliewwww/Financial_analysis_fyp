@@ -26,6 +26,7 @@ import {
 import { computeWeeklyReviewSummary } from "@/components/WeeklyReviewPacketCard";
 import {
   GUIDED_DEMO_CHANGE_EVENT,
+  GUIDED_DEMO_PRE_NOTES_BACKUP_KEY,
   GUIDED_DEMO_RISK_PROFILE,
   GUIDED_DEMO_STORAGE_KEY,
   isGuidedDemoActive,
@@ -67,6 +68,13 @@ import {
   resetPersonalRiskProfile,
   usePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
+import {
+  TICKER_NOTES_STORAGE_KEY,
+  clearTickerNotes,
+  readTickerNotes,
+  saveTickerNote,
+  useTickerNotes,
+} from "@/lib/ticker-notes-store";
 import {
   TRADE_JOURNAL_STORAGE_KEY,
   clearTradeJournal,
@@ -142,6 +150,8 @@ function ReactiveStoresProbe() {
   const riskProfile = usePersonalRiskProfile();
   const alerts = useLevelAlerts();
   const pinnedTickers = usePinnedTickers();
+  const tickerNotes = useTickerNotes();
+  const noteTickers = Object.keys(tickerNotes).sort();
   const streak = computeDisciplineStreak(history);
 
   return (
@@ -159,6 +169,8 @@ function ReactiveStoresProbe() {
       <span data-testid="probe-alerts">{alerts.length}</span>
       <span data-testid="probe-pinned-count">{pinnedTickers.length}</span>
       <span data-testid="probe-pinned-list">{pinnedTickers.join(",")}</span>
+      <span data-testid="probe-notes-count">{noteTickers.length}</span>
+      <span data-testid="probe-notes-tickers">{noteTickers.join(",")}</span>
     </div>
   );
 }
@@ -178,6 +190,7 @@ afterEach(() => {
   clearDisciplineHistory();
   resetPersonalRiskProfile();
   clearPinnedTickers();
+  clearTickerNotes();
   window.localStorage.clear();
   vi.clearAllMocks();
 });
@@ -199,12 +212,14 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     expect(window.localStorage.getItem(RISK_PROFILE_STORAGE_KEY)).toBeNull();
     expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
     expect(window.localStorage.getItem(PINNED_TICKERS_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(TICKER_NOTES_STORAGE_KEY)).toBeNull();
 
     expect(getPortfolioState().holdings).toHaveLength(0);
     expect(readTradeJournal()).toHaveLength(0);
     expect(Object.keys(getDisciplineHistory())).toHaveLength(0);
     expect(readPersonalRiskProfile()).toEqual(DEFAULT_RISK_PROFILE);
     expect(readPinnedTickers()).toEqual([]);
+    expect(readTickerNotes()).toEqual({});
 
     expect(screen.getByTestId("probe-demo-active")).toHaveTextContent("false");
     expect(screen.getByTestId("probe-holdings")).toHaveTextContent("0");
@@ -214,6 +229,8 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     expect(screen.getByTestId("probe-alerts")).toHaveTextContent("0");
     expect(screen.getByTestId("probe-pinned-count")).toHaveTextContent("0");
     expect(screen.getByTestId("probe-pinned-list")).toHaveTextContent("");
+    expect(screen.getByTestId("probe-notes-count")).toHaveTextContent("0");
+    expect(screen.getByTestId("probe-notes-tickers")).toHaveTextContent("");
 
     const launcher = screen.getByTestId("guided-demo-launcher");
     expect(launcher).toHaveAttribute("data-demo-active", "false");
@@ -263,6 +280,10 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
       expect(screen.getByTestId("probe-alerts")).toHaveTextContent("2");
       expect(screen.getByTestId("probe-pinned-count")).toHaveTextContent("2");
       expect(screen.getByTestId("probe-pinned-list")).toHaveTextContent("LLY,9988.HK");
+      expect(screen.getByTestId("probe-notes-count")).toHaveTextContent("3");
+      expect(screen.getByTestId("probe-notes-tickers")).toHaveTextContent(
+        "0700.HK,9988.HK,LLY",
+      );
 
       // 1. Portfolio holdings
       const portfolio = getPortfolioState();
@@ -337,6 +358,17 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
         JSON.stringify(["LLY", "9988.HK"]),
       );
 
+      // 7. Private Per-Ticker Thesis Notes (LLY & 9988.HK for Home PinnedIdeasRibbon + 0700.HK for Decision Desk)
+      const seededNotes = readTickerNotes();
+      expect(Object.keys(seededNotes).sort()).toEqual([
+        "0700.HK",
+        "9988.HK",
+        "LLY",
+      ]);
+      expect(seededNotes.LLY?.note).toMatch(/pullback/i);
+      expect(seededNotes["9988.HK"]?.note).toMatch(/earnings/i);
+      expect(seededNotes["0700.HK"]?.note).toMatch(/compounder/i);
+
       // Weekly Review Packet lights up cleanly
       const weekly = computeWeeklyReviewSummary({
         riskProfile,
@@ -398,6 +430,8 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     expect(window.localStorage.getItem(RISK_PROFILE_STORAGE_KEY)).toBeNull();
     expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
     expect(window.localStorage.getItem(PINNED_TICKERS_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(TICKER_NOTES_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(GUIDED_DEMO_PRE_NOTES_BACKUP_KEY)).toBeNull();
 
     expect(getPortfolioState()).toEqual({
       holdings: [],
@@ -408,6 +442,7 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     expect(Object.keys(getDisciplineHistory())).toHaveLength(0);
     expect(readPersonalRiskProfile()).toEqual(DEFAULT_RISK_PROFILE);
     expect(readPinnedTickers()).toEqual([]);
+    expect(readTickerNotes()).toEqual({});
 
     expect(screen.getByTestId("probe-demo-active")).toHaveTextContent("false");
     expect(screen.getByTestId("probe-holdings")).toHaveTextContent("0");
@@ -419,6 +454,8 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     expect(screen.getByTestId("probe-alerts")).toHaveTextContent("0");
     expect(screen.getByTestId("probe-pinned-count")).toHaveTextContent("0");
     expect(screen.getByTestId("probe-pinned-list")).toHaveTextContent("");
+    expect(screen.getByTestId("probe-notes-count")).toHaveTextContent("0");
+    expect(screen.getByTestId("probe-notes-tickers")).toHaveTextContent("");
 
     const launcher = screen.getByTestId("guided-demo-launcher");
     expect(launcher).toHaveAttribute("data-demo-active", "false");
@@ -449,9 +486,44 @@ describe("Guided HK/US Demo Mode (demo-workspace-seed + GuidedDemoLauncher)", ()
     expect(second.alerts).toHaveLength(2);
     expect(second.pinnedTickers).toEqual(["LLY", "9988.HK"]);
     expect(readPinnedTickers()).toEqual(["LLY", "9988.HK"]);
+    expect(Object.keys(second.tickerNotes).sort()).toEqual([
+      "0700.HK",
+      "9988.HK",
+      "LLY",
+    ]);
     expect(computeDisciplineStreak(getDisciplineHistory(), expectedTodayKey).currentStreakDays).toBe(
       5,
     );
+  });
+
+  it("snapshots pre-existing user tickerNotes when activating Guided Demo and restores them cleanly on Reset Demo (even across repeated seeds)", () => {
+    const fixedNow = new Date("2026-06-15T06:00:00Z");
+    saveTickerNote("AAPL", "My personal AAPL thesis before demo", fixedNow);
+
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    // Demo notes are active now
+    expect(Object.keys(readTickerNotes()).sort()).toEqual([
+      "0700.HK",
+      "9988.HK",
+      "LLY",
+    ]);
+    expect(readTickerNotes().AAPL).toBeUndefined();
+
+    // Repeated seed must NOT clobber the saved pre-demo snapshot
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    expect(Object.keys(readTickerNotes()).sort()).toEqual([
+      "0700.HK",
+      "9988.HK",
+      "LLY",
+    ]);
+
+    // Reset Demo restores the user's pre-existing AAPL note and removes demo notes + backup key
+    resetGuidedDemoWorkspace();
+    expect(Object.keys(readTickerNotes())).toEqual(["AAPL"]);
+    expect(readTickerNotes().AAPL?.note).toBe(
+      "My personal AAPL thesis before demo",
+    );
+    expect(window.localStorage.getItem(GUIDED_DEMO_PRE_NOTES_BACKUP_KEY)).toBeNull();
   });
 
   it("uses solid opaque surface classes with zero .al-glass, print:hidden, and min-w-0 max-w-full in both inline and banner variants", () => {

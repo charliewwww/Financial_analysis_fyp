@@ -25,6 +25,9 @@ export const COMPARE_CARD_WATERMARK =
 export const DAILY_BRIEF_WATERMARK =
   "One-Click Multi-Desk Market Insight · MarketPulse · Not financial advice";
 
+export const WEEKLY_REVIEW_WATERMARK =
+  "Privacy-Safe Weekly Process Scorecard · MarketPulse · Not financial advice";
+
 export type ShareCardKind =
   | "plan"
   | "buy-check"
@@ -32,7 +35,8 @@ export type ShareCardKind =
   | "discipline-streak"
   | "portfolio-health"
   | "compare"
-  | "daily-brief";
+  | "daily-brief"
+  | "weekly-review";
 
 export interface TradePlanShareCardLadderRung {
   multiple: 1 | 2 | 3;
@@ -264,6 +268,36 @@ export interface DailyBriefShareCardInput {
   reviewedCount?: number;
   totalCount?: number;
   rows: readonly DailyBriefShareCardRow[];
+  now?: Date;
+}
+
+export interface WeeklyReviewShareCardInput {
+  grade: "A" | "B" | "C" | "D";
+  gradeLabel: string;
+  processScore: number;
+  breakdown: {
+    discipline: number;
+    riskRules: number;
+    journal: number;
+    portfolio: number;
+  };
+  /** Optional per-pillar ceilings (defaults to MarketPulse 30/20/30/20 weighting totaling 100). */
+  breakdownMax?: {
+    discipline?: number;
+    riskRules?: number;
+    journal?: number;
+    portfolio?: number;
+  };
+  currentStreakDays: number;
+  completedLast7Days: number;
+  winRatePct: number | null;
+  expectancyR: number | null;
+  closedTradesCount: number;
+  holdingsCount: number;
+  stopProtectedCount: number;
+  defaultRiskPct: number;
+  preferredBroker: string;
+  asOfDate: string;
   now?: Date;
 }
 
@@ -2844,6 +2878,289 @@ export async function downloadDailyBriefShareCardPng(
 ): Promise<boolean> {
   const svg = buildDailyBriefShareCardSvg(input);
   const filename = dailyBriefShareCardFilename(input.now);
+  return downloadShareCardPng(svg, filename);
+}
+
+const DEFAULT_WEEKLY_REVIEW_PILLAR_MAX = {
+  discipline: 30,
+  riskRules: 20,
+  journal: 30,
+  portfolio: 20,
+} as const;
+
+function fmtWeeklyRiskCapPct(value: number): string {
+  if (!Number.isFinite(value)) return "0.0";
+  const clamped = Math.max(0, value);
+  if (Math.abs(clamped * 10 - Math.round(clamped * 10)) >= 0.01) {
+    return clamped.toFixed(2);
+  }
+  return clamped.toFixed(1);
+}
+
+function weeklyPillarBarTone(pct: number): {
+  fill: string;
+  text: string;
+} {
+  if (pct >= 80) {
+    return { fill: COLORS.emerald, text: COLORS.emeraldText };
+  }
+  if (pct >= 50) {
+    return { fill: COLORS.gold, text: COLORS.goldText };
+  }
+  if (pct > 0) {
+    return { fill: COLORS.amber, text: COLORS.amberText };
+  }
+  return { fill: COLORS.crimson, text: COLORS.textMuted };
+}
+
+/**
+ * 8. Privacy-Safe Weekly Executive Review Scorecard Share Card (1200×630 SVG).
+ * Displays Grade (A–D), Process Score (/100), 4-pillar progress breakdown bars,
+ * Discipline Streak, Journal Win Rate / Expectancy, Stop Coverage %, Risk Cap %,
+ * and Preferred Broker — with zero private dollar account balances by design.
+ */
+export function buildWeeklyReviewShareCardSvg(
+  input: WeeklyReviewShareCardInput,
+): string {
+  const grade: "A" | "B" | "C" | "D" =
+    input.grade === "A" ||
+    input.grade === "B" ||
+    input.grade === "C" ||
+    input.grade === "D"
+      ? input.grade
+      : "D";
+  const gradeTone = scorecardGradeTone(grade);
+  const gradeLabel = input.gradeLabel?.trim() || "Process Review";
+  const processScore = Math.max(
+    0,
+    Math.min(100, clampNonNegativeInt(input.processScore, 0)),
+  );
+  const cleanAsOfDate =
+    input.asOfDate?.trim() || formatHktDateStamp(input.now).slice(0, 10);
+  const headerStamp = input.now
+    ? formatHktDateStamp(input.now)
+    : `${cleanAsOfDate} · HKT`;
+
+  const streakDays = clampNonNegativeInt(input.currentStreakDays, 0);
+  const completedLast7 = Math.min(
+    7,
+    clampNonNegativeInt(input.completedLast7Days, 0),
+  );
+  const closedTradesCount = clampNonNegativeInt(input.closedTradesCount, 0);
+  const holdingsCount = clampNonNegativeInt(input.holdingsCount, 0);
+  const stopProtectedCount = Math.min(
+    holdingsCount,
+    clampNonNegativeInt(input.stopProtectedCount, 0),
+  );
+  const stopCoveragePct =
+    holdingsCount > 0
+      ? Math.round((stopProtectedCount / holdingsCount) * 100)
+      : 0;
+  const riskCapStr = `${fmtWeeklyRiskCapPct(input.defaultRiskPct)}% cap`;
+  const preferredBroker = input.preferredBroker?.trim() || "Broker";
+
+  const pillarConfigs: ReadonlyArray<{
+    key: "discipline" | "riskRules" | "journal" | "portfolio";
+    label: string;
+    subtitle: string;
+    rawScore: number;
+    defaultMax: number;
+    overrideMax?: number;
+  }> = [
+    {
+      key: "discipline",
+      label: "Discipline",
+      subtitle: "Sleep-Well Ritual & Streak",
+      rawScore: input.breakdown?.discipline ?? 0,
+      defaultMax: DEFAULT_WEEKLY_REVIEW_PILLAR_MAX.discipline,
+      overrideMax: input.breakdownMax?.discipline,
+    },
+    {
+      key: "riskRules",
+      label: "Risk Rules",
+      subtitle: "Per-Trade Cap & Broker Setup",
+      rawScore: input.breakdown?.riskRules ?? 0,
+      defaultMax: DEFAULT_WEEKLY_REVIEW_PILLAR_MAX.riskRules,
+      overrideMax: input.breakdownMax?.riskRules,
+    },
+    {
+      key: "journal",
+      label: "Journal",
+      subtitle: "Hard Stops & R-Multiple Logging",
+      rawScore: input.breakdown?.journal ?? 0,
+      defaultMax: DEFAULT_WEEKLY_REVIEW_PILLAR_MAX.journal,
+      overrideMax: input.breakdownMax?.journal,
+    },
+    {
+      key: "portfolio",
+      label: "Portfolio",
+      subtitle: "Book Tracking & Stop Protection",
+      rawScore: input.breakdown?.portfolio ?? 0,
+      defaultMax: DEFAULT_WEEKLY_REVIEW_PILLAR_MAX.portfolio,
+      overrideMax: input.breakdownMax?.portfolio,
+    },
+  ];
+
+  const barTrackX = 462;
+  const barTrackW = 662;
+  const barTrackH = 14;
+
+  const pillarsSvg = pillarConfigs
+    .map((pillar, idx) => {
+      const score = clampNonNegativeInt(pillar.rawScore, 0);
+      const baseMax =
+        typeof pillar.overrideMax === "number" &&
+        Number.isFinite(pillar.overrideMax) &&
+        pillar.overrideMax > 0
+          ? Math.round(pillar.overrideMax)
+          : pillar.defaultMax;
+      const max = Math.max(1, baseMax, score);
+      const pct = Math.max(0, Math.min(100, Math.round((score / max) * 100)));
+      const fillW =
+        pct <= 0 ? 0 : Math.max(12, Math.round((pct / 100) * barTrackW));
+      const tone = weeklyPillarBarTone(pct);
+      const rowY = 144 + idx * 66;
+
+      return [
+        `    <g data-weekly-pillar="${pillar.key}" data-score="${score}" data-max="${max}" data-pct="${pct}">`,
+        `      <text x="${barTrackX}" y="${rowY + 14}" fill="${COLORS.textPrimary}" font-family="${FONT_SANS}" font-size="16" font-weight="700">${escapeXml(pillar.label)}<tspan fill="${COLORS.textSubtle}" font-size="12.5" font-weight="500"> · ${escapeXml(pillar.subtitle)}</tspan></text>`,
+        `      <text x="${barTrackX + barTrackW}" y="${rowY + 14}" text-anchor="end" fill="${tone.text}" font-family="${FONT_MONO}" font-size="14.5" font-weight="800">${escapeXml(`${score}/${max}`)}<tspan fill="${COLORS.textMuted}" font-size="12" font-weight="600">${escapeXml(` · ${pct}%`)}</tspan></text>`,
+        `      <rect x="${barTrackX}" y="${rowY + 26}" width="${barTrackW}" height="${barTrackH}" rx="7" fill="${COLORS.panelDeep}" stroke="${COLORS.frame}" stroke-width="1" />`,
+        fillW > 0
+          ? `      <rect x="${barTrackX}" y="${rowY + 26}" width="${fillW}" height="${barTrackH}" rx="7" fill="${tone.fill}" data-pillar-bar="${pillar.key}" />`
+          : "",
+        `    </g>`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+    })
+    .join("\n");
+
+  // Bottom 4 Metric Tiles (x=48..1152, width 264 each, gap 16, y=444..552)
+  const tileY = 444;
+  const tileH = 108;
+  const tileW = 264;
+  const tileGap = 16;
+  const tileX = (idx: number) => 48 + idx * (tileW + tileGap);
+
+  const hasWinRate =
+    typeof input.winRatePct === "number" && Number.isFinite(input.winRatePct);
+  const hasExpectancy =
+    typeof input.expectancyR === "number" && Number.isFinite(input.expectancyR);
+
+  let journalEdgeHero = "—";
+  if (hasWinRate && hasExpectancy) {
+    journalEdgeHero = `${fmtPct(input.winRatePct!)}% · ${fmtSignedR(input.expectancyR!)}`;
+  } else if (hasWinRate) {
+    journalEdgeHero = `${fmtPct(input.winRatePct!)}% win`;
+  } else if (hasExpectancy) {
+    journalEdgeHero = fmtSignedR(input.expectancyR!);
+  }
+  const journalEdgeColor = hasExpectancy
+    ? input.expectancyR! > 0
+      ? COLORS.emeraldText
+      : input.expectancyR! < 0
+        ? COLORS.crimsonText
+        : COLORS.textPrimary
+    : hasWinRate
+      ? input.winRatePct! >= 50
+        ? COLORS.emeraldText
+        : COLORS.crimsonText
+      : COLORS.textMuted;
+  const journalEdgeSub = `${closedTradesCount} ${closedTradesCount === 1 ? "closed trade" : "closed trades"}`;
+
+  const stopHero =
+    holdingsCount > 0
+      ? `${stopProtectedCount}/${holdingsCount} protected`
+      : "0 holdings";
+  const stopColor =
+    holdingsCount === 0
+      ? COLORS.textMuted
+      : stopCoveragePct === 100
+        ? COLORS.emeraldText
+        : stopCoveragePct >= 50
+          ? COLORS.goldText
+          : COLORS.amberText;
+  const stopSub =
+    holdingsCount > 0
+      ? `${stopCoveragePct}% hard-stop coverage`
+      : "No tracked positions yet";
+
+  const bodySvg = [
+    `  <!-- Left Hero: Luxury Grade Medallion & Process Score -->`,
+    `  <g id="weekly-review-hero" data-grade="${grade}" data-process-score="${processScore}">`,
+    `    <rect x="48" y="68" width="368" height="356" rx="16" fill="${COLORS.panel}" stroke="${gradeTone.border}" stroke-width="1.5" />`,
+    `    <rect x="88" y="68" width="288" height="3" rx="1.5" fill="${gradeTone.border}" />`,
+    `    <text x="232" y="102" text-anchor="middle" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="11" font-weight="700" letter-spacing="1.6">WEEKLY PROCESS GRADE</text>`,
+    `    <circle cx="232" cy="204" r="76" fill="${gradeTone.bg}" stroke="${gradeTone.border}" stroke-width="2.5" />`,
+    `    <circle cx="232" cy="204" r="65" fill="none" stroke="${gradeTone.color}" stroke-opacity="0.4" stroke-width="1.2" stroke-dasharray="4 4" />`,
+    `    <text x="232" y="227" text-anchor="middle" fill="${gradeTone.color}" font-family="${FONT_MONO}" font-size="68" font-weight="800">${grade}</text>`,
+    `    <text x="232" y="314" text-anchor="middle" fill="${COLORS.textPrimary}" font-family="${FONT_SANS}" font-size="19" font-weight="800">${truncateAndEscape(gradeLabel, 26)}</text>`,
+    `    <rect x="116" y="330" width="232" height="44" rx="10" fill="${COLORS.panelDeep}" stroke="${COLORS.frameSoft}" stroke-width="1" />`,
+    `    <text x="232" y="359" text-anchor="middle" fill="${gradeTone.color}" font-family="${FONT_MONO}" font-size="22" font-weight="800">${processScore}<tspan fill="${COLORS.textMuted}" font-size="15" font-weight="600">/100</tspan></text>`,
+    `    <text x="232" y="403" text-anchor="middle" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11" font-weight="600">PRIVACY-SAFE · ${truncateAndEscape(cleanAsOfDate, 18)}</text>`,
+    `  </g>`,
+    ``,
+    `  <!-- Right: 4-Pillar Process Score Breakdown Bars -->`,
+    `  <g id="weekly-review-pillars">`,
+    `    <rect x="434" y="68" width="718" height="356" rx="16" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1.2" />`,
+    `    <text x="462" y="102" fill="${COLORS.gold}" font-family="${FONT_MONO}" font-size="11.5" font-weight="700" letter-spacing="1.5">4-PILLAR PROCESS BREAKDOWN</text>`,
+    `    <text x="1124" y="102" text-anchor="end" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="11" font-weight="600" letter-spacing="1">PROCESS ONLY · ZERO BALANCES</text>`,
+    `    <line x1="462" y1="118" x2="1124" y2="118" stroke="${COLORS.frame}" stroke-width="1" />`,
+    pillarsSvg,
+    `  </g>`,
+    ``,
+    `  <!-- Bottom 4 Privacy-Safe Metric Tiles -->`,
+    `  <g id="weekly-review-metrics">`,
+    `    <!-- 1. Streak -->`,
+    `    <rect x="${tileX(0)}" y="${tileY}" width="${tileW}" height="${tileH}" rx="12" fill="${COLORS.panel}" stroke="${streakDays > 0 ? COLORS.goldSoftBorder : COLORS.frame}" stroke-width="1.1" data-metric-tile="streak" />`,
+    `    <text x="${tileX(0) + 20}" y="${tileY + 28}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" letter-spacing="1.4">STREAK</text>`,
+    `    <text x="${tileX(0) + 20}" y="${tileY + 66}" fill="${streakDays > 0 ? COLORS.goldText : COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="26" font-weight="800">${escapeXml(`${streakDays}d`)}</text>`,
+    `    <text x="${tileX(0) + 20}" y="${tileY + 92}" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12" font-weight="600">${escapeXml(`${completedLast7}/7d last week`)}</text>`,
+    ``,
+    `    <!-- 2. Journal Edge -->`,
+    `    <rect x="${tileX(1)}" y="${tileY}" width="${tileW}" height="${tileH}" rx="12" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1.1" data-metric-tile="journal-edge" />`,
+    `    <text x="${tileX(1) + 20}" y="${tileY + 28}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" letter-spacing="1.4">JOURNAL EDGE</text>`,
+    `    <text x="${tileX(1) + 20}" y="${tileY + 66}" fill="${journalEdgeColor}" font-family="${FONT_MONO}" font-size="${journalEdgeHero.length > 11 ? "20" : "24"}" font-weight="800">${truncateAndEscape(journalEdgeHero, 18)}</text>`,
+    `    <text x="${tileX(1) + 20}" y="${tileY + 92}" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12" font-weight="600">${escapeXml(journalEdgeSub)}</text>`,
+    ``,
+    `    <!-- 3. Stop Coverage -->`,
+    `    <rect x="${tileX(2)}" y="${tileY}" width="${tileW}" height="${tileH}" rx="12" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1.1" data-metric-tile="stop-coverage" />`,
+    `    <text x="${tileX(2) + 20}" y="${tileY + 28}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" letter-spacing="1.4">STOP COVERAGE</text>`,
+    `    <text x="${tileX(2) + 20}" y="${tileY + 66}" fill="${stopColor}" font-family="${FONT_MONO}" font-size="21" font-weight="800">${truncateAndEscape(stopHero, 18)}</text>`,
+    `    <text x="${tileX(2) + 20}" y="${tileY + 92}" fill="${COLORS.textSecondary}" font-family="${FONT_MONO}" font-size="12" font-weight="600">${truncateAndEscape(stopSub, 28)}</text>`,
+    ``,
+    `    <!-- 4. Risk Rule -->`,
+    `    <rect x="${tileX(3)}" y="${tileY}" width="${tileW}" height="${tileH}" rx="12" fill="${COLORS.panel}" stroke="${COLORS.frame}" stroke-width="1.1" data-metric-tile="risk-rule" />`,
+    `    <text x="${tileX(3) + 20}" y="${tileY + 28}" fill="${COLORS.textMuted}" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" letter-spacing="1.4">RISK RULE</text>`,
+    `    <text x="${tileX(3) + 20}" y="${tileY + 66}" fill="${COLORS.textPrimary}" font-family="${FONT_MONO}" font-size="24" font-weight="800">${truncateAndEscape(riskCapStr, 14)}</text>`,
+    `    <text x="${tileX(3) + 20}" y="${tileY + 92}" fill="${COLORS.textSecondary}" font-family="${FONT_SANS}" font-size="12.5" font-weight="600">Broker · ${truncateAndEscape(preferredBroker, 20)}</text>`,
+    `  </g>`,
+  ].join("\n");
+
+  return renderCardChrome({
+    eyebrow: "WEEKLY EXECUTIVE REVIEW · PRIVACY-SAFE",
+    eyebrowColor: COLORS.goldText,
+    hktStamp: headerStamp,
+    footerLeft: WEEKLY_REVIEW_WATERMARK,
+    footerRight: `GRADE ${grade} · ${processScore}/100 PROCESS`,
+    bodySvg,
+  });
+}
+
+/**
+ * Build and download the 1200×630 2× Retina Weekly Executive Review Scorecard PNG
+ * (`marketpulse-weekly-review-*.png`) with graceful `.svg` fallback.
+ */
+export async function downloadWeeklyReviewShareCardPng(
+  input: WeeklyReviewShareCardInput,
+): Promise<boolean> {
+  const svg = buildWeeklyReviewShareCardSvg(input);
+  const filename = shareCardFilename(
+    "weekly-review",
+    input.asOfDate || formatHktDateStamp(input.now).slice(0, 10),
+    input.now,
+  );
   return downloadShareCardPng(svg, filename);
 }
 

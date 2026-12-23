@@ -62,6 +62,14 @@ import {
   usePersonalRiskProfile,
 } from "@/lib/risk-profile-store";
 import {
+  clearTickerNotes,
+  readTickerNotes,
+  saveTickerNote,
+  TICKER_NOTES_CHANGE_EVENT,
+  TICKER_NOTES_STORAGE_KEY,
+  useTickerNotes,
+} from "@/lib/ticker-notes-store";
+import {
   addTradeJournalEntry,
   clearTradeJournal,
   readTradeJournal,
@@ -103,6 +111,7 @@ function resetAllPersonalStores() {
   resetPersonalRiskProfile();
   clearAllLevelAlerts();
   clearPinnedTickers();
+  clearTickerNotes();
 }
 
 function LiveWorkspaceHookProbe() {
@@ -112,6 +121,8 @@ function LiveWorkspaceHookProbe() {
   const risk = usePersonalRiskProfile();
   const alerts = useLevelAlerts();
   const pinnedTickers = usePinnedTickers();
+  const tickerNotes = useTickerNotes();
+  const noteTickers = Object.keys(tickerNotes).sort();
 
   return (
     <div data-testid="live-hook-probe">
@@ -132,6 +143,8 @@ function LiveWorkspaceHookProbe() {
       <span data-testid="probe-first-alert">{alerts[0]?.id ?? ""}</span>
       <span data-testid="probe-pinned-count">{pinnedTickers.length}</span>
       <span data-testid="probe-pinned-list">{pinnedTickers.join(",")}</span>
+      <span data-testid="probe-notes-count">{noteTickers.length}</span>
+      <span data-testid="probe-notes-tickers">{noteTickers.join(",")}</span>
     </div>
   );
 }
@@ -156,10 +169,10 @@ afterEach(() => {
 // ── 1. Snapshot Creation, Filename, Download & Validation ────────────────────
 
 describe("workspace-backup engine (create, filename, download, validate)", () => {
-  it("creates a versioned v1 snapshot across all 7 stores, reports exact counts, excludes BYO API keys, and downloads .json safely", () => {
+  it("creates a versioned v1 snapshot across all 8 stores, reports exact counts, excludes BYO API keys, and downloads .json safely", () => {
     const fixedNow = new Date("2026-12-23T09:15:00.000Z");
 
-    // Seed all 6 guided demo stores (incl. pinnedTickers) + custom commute routine + sensitive BYO API key that MUST NEVER be exported
+    // Seed all 7 guided demo stores (incl. pinnedTickers + tickerNotes) + custom commute routine + sensitive BYO API key that MUST NEVER be exported
     seedGuidedHkUsDemoWorkspace(fixedNow);
     window.localStorage.setItem(
       COMMUTE_ROUTINE_STORAGE_KEY,
@@ -191,6 +204,7 @@ describe("workspace-backup engine (create, filename, download, validate)", () =>
       streakDays: 5,
       alerts: 2,
       pinnedTickers: 2,
+      tickerNotes: 3,
       riskCustomized: true,
     });
 
@@ -201,6 +215,11 @@ describe("workspace-backup engine (create, filename, download, validate)", () =>
     expect(snapshot.stores.riskProfile.usAccountUsd).toBe(50_000);
     expect(snapshot.stores.levelAlerts).toHaveLength(2);
     expect(snapshot.stores.pinnedTickers).toEqual(["LLY", "9988.HK"]);
+    expect(Object.keys(snapshot.stores.tickerNotes ?? {}).sort()).toEqual([
+      "0700.HK",
+      "9988.HK",
+      "LLY",
+    ]);
     expect(snapshot.stores.commuteRoutine).toEqual({
       post_us_close: false,
       hkex_lunch: true,
@@ -260,6 +279,7 @@ describe("workspace-backup engine (create, filename, download, validate)", () =>
         streakDays: 5,
         alerts: 2,
         pinnedTickers: 2,
+        tickerNotes: 3,
         riskCustomized: true,
       });
     }
@@ -343,16 +363,31 @@ describe("workspace-backup engine (create, filename, download, validate)", () =>
     if (!badPinnedTickersType.ok) {
       expect(badPinnedTickersType.error).toMatch(/pinnedTickers/);
     }
+
+    // 10. Wrong tickerNotes type (must be a plain object when provided)
+    const badTickerNotesType = validateAndParseWorkspaceBackup(
+      JSON.stringify({
+        ...snapshot,
+        stores: {
+          ...snapshot.stores,
+          tickerNotes: ["not-an-object"],
+        },
+      }),
+    );
+    expect(badTickerNotesType.ok).toBe(false);
+    if (!badTickerNotesType.ok) {
+      expect(badTickerNotesType.error).toMatch(/tickerNotes/);
+    }
   });
 });
 
 // ── 2. Full Atomic Round-Trip & Live Store Hook Synchronization ──────────────
 
-describe("full round-trip backup -> wipe -> atomic restore across all 7 stores & live hooks", () => {
-  it("recovers exact holdings, trades, streak days, risk profile, armed alerts, pinned tickers, and commute routine instantaneously with zero reload", () => {
+describe("full round-trip backup -> wipe -> atomic restore across all 8 stores & live hooks", () => {
+  it("recovers exact holdings, trades, streak days, risk profile, armed alerts, pinned tickers, ticker notes, and commute routine instantaneously with zero reload", () => {
     const fixedNow = new Date("2026-12-23T10:00:00.000Z");
 
-    // Step 1: Populate all 7 stores with realistic data
+    // Step 1: Populate all 8 stores with realistic data
     seedGuidedHkUsDemoWorkspace(fixedNow);
     savePersonalRiskProfile({
       usAccountUsd: 80_000,
@@ -385,8 +420,12 @@ describe("full round-trip backup -> wipe -> atomic restore across all 7 stores &
     expect(screen.getByTestId("probe-pinned-list")).toHaveTextContent(
       "LLY,9988.HK",
     );
+    expect(screen.getByTestId("probe-notes-count")).toHaveTextContent("3");
+    expect(screen.getByTestId("probe-notes-tickers")).toHaveTextContent(
+      "0700.HK,9988.HK,LLY",
+    );
 
-    // Step 2: Wipe all 7 stores completely
+    // Step 2: Wipe all 8 stores completely
     act(() => {
       resetGuidedDemoWorkspace();
       window.localStorage.removeItem(COMMUTE_ROUTINE_STORAGE_KEY);
@@ -402,6 +441,8 @@ describe("full round-trip backup -> wipe -> atomic restore across all 7 stores &
     expect(screen.getByTestId("probe-alerts")).toHaveTextContent("0");
     expect(screen.getByTestId("probe-pinned-count")).toHaveTextContent("0");
     expect(screen.getByTestId("probe-pinned-list")).toHaveTextContent("");
+    expect(screen.getByTestId("probe-notes-count")).toHaveTextContent("0");
+    expect(screen.getByTestId("probe-notes-tickers")).toHaveTextContent("");
 
     // Step 3: Listen for every custom window sync event, then restore from JSON
     const firedEvents: string[] = [];
@@ -413,6 +454,7 @@ describe("full round-trip backup -> wipe -> atomic restore across all 7 stores &
       LEVEL_ALERTS_CHANGE_EVENT,
       COMMUTE_ROUTINE_CHANGE_EVENT,
       PINNED_TICKERS_CHANGE_EVENT,
+      TICKER_NOTES_CHANGE_EVENT,
     ];
     const listeners = expectedEvents.map((eventName) => {
       const fn = () => firedEvents.push(eventName);
@@ -433,11 +475,12 @@ describe("full round-trip backup -> wipe -> atomic restore across all 7 stores &
           streakDays: 5,
           alerts: 2,
           pinnedTickers: 2,
+          tickerNotes: 3,
           riskCustomized: true,
         });
       });
 
-      // Every single custom change event fired (all 7 stores)
+      // Every single custom change event fired (all 8 stores)
       for (const eventName of expectedEvents) {
         expect(firedEvents).toContain(eventName);
       }
@@ -461,6 +504,10 @@ describe("full round-trip backup -> wipe -> atomic restore across all 7 stores &
       expect(screen.getByTestId("probe-pinned-count")).toHaveTextContent("2");
       expect(screen.getByTestId("probe-pinned-list")).toHaveTextContent(
         "LLY,9988.HK",
+      );
+      expect(screen.getByTestId("probe-notes-count")).toHaveTextContent("3");
+      expect(screen.getByTestId("probe-notes-tickers")).toHaveTextContent(
+        "0700.HK,9988.HK,LLY",
       );
 
       // Direct store getters & commute routine also match 100%
@@ -486,6 +533,11 @@ describe("full round-trip backup -> wipe -> atomic restore across all 7 stores &
         customized: true,
       });
       expect(readPinnedTickers()).toEqual(["LLY", "9988.HK"]);
+      expect(Object.keys(readTickerNotes()).sort()).toEqual([
+        "0700.HK",
+        "9988.HK",
+        "LLY",
+      ]);
       expect(
         JSON.parse(
           window.localStorage.getItem(COMMUTE_ROUTINE_STORAGE_KEY) ?? "{}",
@@ -502,14 +554,19 @@ describe("full round-trip backup -> wipe -> atomic restore across all 7 stores &
     }
   });
 
-  it("stays 100% backwards-compatible with legacy schemaVersion 1 snapshots that omit pinnedTickers and rolls back pinnedTickers atomically on write failure", () => {
+  it("stays 100% backwards-compatible with legacy schemaVersion 1 snapshots that omit pinnedTickers or tickerNotes and rolls back atomically on write failure", () => {
     const fixedNow = new Date("2026-12-23T10:00:00.000Z");
     seedGuidedHkUsDemoWorkspace(fixedNow);
     const { snapshot } = createWorkspaceBackupSnapshot(fixedNow);
 
-    // Strip pinnedTickers to emulate an older Cycle 83 schemaVersion: 1 export
-    const { pinnedTickers: _omitted, ...legacyStores } = snapshot.stores;
-    void _omitted;
+    // Strip pinnedTickers & tickerNotes to emulate an older Cycle 83 schemaVersion: 1 export
+    const {
+      pinnedTickers: _omittedPinned,
+      tickerNotes: _omittedNotes,
+      ...legacyStores
+    } = snapshot.stores;
+    void _omittedPinned;
+    void _omittedNotes;
     const legacyV1Json = JSON.stringify({
       schemaVersion: 1,
       exportedAt: snapshot.exportedAt,
@@ -517,21 +574,25 @@ describe("full round-trip backup -> wipe -> atomic restore across all 7 stores &
       stores: legacyStores,
     });
 
-    // Clear all stores, then pin a pre-existing local ticker ("TSLA")
+    // Clear all stores, then create a pre-existing local pinned ticker ("TSLA") and note ("AAPL")
     resetGuidedDemoWorkspace();
     togglePinnedTicker("TSLA");
+    saveTickerNote("AAPL", "Personal pre-existing thesis note", fixedNow);
     expect(readPinnedTickers()).toEqual(["TSLA"]);
+    expect(Object.keys(readTickerNotes())).toEqual(["AAPL"]);
 
     const parsedLegacy = validateAndParseWorkspaceBackup(legacyV1Json);
     expect(parsedLegacy.ok).toBe(true);
     if (!parsedLegacy.ok) return;
     expect(parsedLegacy.snapshot.stores.pinnedTickers).toBeUndefined();
+    expect(parsedLegacy.snapshot.stores.tickerNotes).toBeUndefined();
     expect(parsedLegacy.summary).toEqual({
       holdings: 4,
       trades: 4,
       streakDays: 5,
       alerts: 2,
       pinnedTickers: 0,
+      tickerNotes: 0,
       riskCustomized: true,
     });
 
@@ -539,12 +600,14 @@ describe("full round-trip backup -> wipe -> atomic restore across all 7 stores &
       parsedLegacy.snapshot,
     );
     expect(restoredLegacyCounts.pinnedTickers).toBe(0);
+    expect(restoredLegacyCounts.tickerNotes).toBe(0);
     expect(getPortfolioState().holdings).toHaveLength(4);
     expect(readTradeJournal()).toHaveLength(4);
-    // Omitted optional field leaves pre-existing pinned tickers untouched
+    // Omitted optional fields leave pre-existing pinned tickers & ticker notes untouched
     expect(readPinnedTickers()).toEqual(["TSLA"]);
+    expect(readTickerNotes().AAPL?.note).toBe("Personal pre-existing thesis note");
 
-    // Atomic rollback: if storage throws while writing pinnedTickers, all keys roll back cleanly
+    // Atomic rollback: if storage throws while writing pinnedTickers or tickerNotes, all keys roll back cleanly
     const origSetItem = Storage.prototype.setItem;
     const setItemSpy = vi
       .spyOn(Storage.prototype, "setItem")
@@ -553,7 +616,10 @@ describe("full round-trip backup -> wipe -> atomic restore across all 7 stores &
         key: string,
         value: string,
       ) {
-        if (key === PINNED_TICKERS_STORAGE_KEY) {
+        if (
+          key === PINNED_TICKERS_STORAGE_KEY ||
+          key === TICKER_NOTES_STORAGE_KEY
+        ) {
           throw new DOMException("Quota exceeded", "QuotaExceededError");
         }
         return origSetItem.call(this, key, value);
@@ -564,6 +630,9 @@ describe("full round-trip backup -> wipe -> atomic restore across all 7 stores &
         /Quota exceeded/i,
       );
       expect(readPinnedTickers()).toEqual(["TSLA"]);
+      expect(readTickerNotes().AAPL?.note).toBe(
+        "Personal pre-existing thesis note",
+      );
       expect(getPortfolioState().holdings).toHaveLength(4);
     } finally {
       setItemSpy.mockRestore();
@@ -630,10 +699,11 @@ describe("WorkspaceBackupCard component", () => {
         currencyPrefix: "$",
       });
       togglePinnedTicker("LLY");
+      saveTickerNote("LLY", "Watch 20d SMA pullback");
     });
 
     expect(screen.getByTestId("workspace-backup-live-counts")).toHaveTextContent(
-      "1 holding · 1 trade · 1 streak day · 1 alert · 1 pinned",
+      "1 holding · 1 trade · 1 streak day · 1 alert · 1 pinned · 1 note",
     );
   });
 
@@ -746,17 +816,22 @@ describe("WorkspaceBackupCard component", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("workspace-backup-status")).toHaveTextContent(
-        "✓ Restored 4 holdings · 4 trades · 5 streak days · 2 alerts · 2 pinned",
+        "✓ Restored 4 holdings · 4 trades · 5 streak days · 2 alerts · 2 pinned · 3 notes",
       );
     });
     expect(soundSpy).toHaveBeenCalledWith("complete");
     expect(screen.queryByTestId("workspace-backup-error")).toBeNull();
     expect(screen.getByTestId("workspace-backup-live-counts")).toHaveTextContent(
-      "4 holdings · 4 trades · 5 streak days · 2 alerts · 2 pinned",
+      "4 holdings · 4 trades · 5 streak days · 2 alerts · 2 pinned · 3 notes",
     );
     expect(getPortfolioState().holdings).toHaveLength(4);
     expect(readTradeJournal()).toHaveLength(4);
     expect(readPinnedTickers()).toEqual(["LLY", "9988.HK"]);
+    expect(Object.keys(readTickerNotes()).sort()).toEqual([
+      "0700.HK",
+      "9988.HK",
+      "LLY",
+    ]);
 
     // 2. Upload corrupt / invalid JSON file -> shows inline error & preserves existing restored state 100% untouched
     soundSpy.mockClear();
@@ -779,13 +854,18 @@ describe("WorkspaceBackupCard component", () => {
 
     // Existing restored data remains 100% intact
     expect(screen.getByTestId("workspace-backup-live-counts")).toHaveTextContent(
-      "4 holdings · 4 trades · 5 streak days · 2 alerts · 2 pinned",
+      "4 holdings · 4 trades · 5 streak days · 2 alerts · 2 pinned · 3 notes",
     );
     expect(getPortfolioState().holdings).toHaveLength(4);
     expect(readTradeJournal()).toHaveLength(4);
     expect(Object.keys(getDisciplineHistory())).toHaveLength(5);
     expect(readPersonalRiskProfile().customized).toBe(true);
     expect(readPinnedTickers()).toEqual(["LLY", "9988.HK"]);
+    expect(Object.keys(readTickerNotes()).sort()).toEqual([
+      "0700.HK",
+      "9988.HK",
+      "LLY",
+    ]);
   });
 });
 

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Star, X, Zap } from "lucide-react";
+import { NotebookPen, Star, X, Zap } from "lucide-react";
 
 import { playDeskSound } from "@/lib/desk-audio";
 import {
@@ -11,6 +11,10 @@ import {
   removePinnedTicker,
   usePinnedTickers,
 } from "@/lib/pinned-tickers-store";
+import {
+  normalizeNoteTicker,
+  useTickerNotes,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 import type { Signal, SignalCard } from "@/types/api";
 
@@ -128,19 +132,25 @@ export function PinnedIdeasRibbon({
   className,
 }: PinnedIdeasRibbonProps) {
   const pinnedTickers = usePinnedTickers();
+  const tickerNotes = useTickerNotes();
 
   const resolvedRows = React.useMemo(
     () =>
       pinnedTickers.map((ticker) => {
         const cards = resolveCardsForTicker(cardsByTicker, ticker);
         const consensusSignal = deriveConsensusSignal(cards);
+        const noteEntry =
+          tickerNotes[ticker] ??
+          tickerNotes[normalizeNoteTicker(ticker)] ??
+          null;
         return {
           ticker,
           hasCoverage: cards.length > 0,
           consensusSignal,
+          noteEntry,
         };
       }),
-    [pinnedTickers, cardsByTicker],
+    [pinnedTickers, cardsByTicker, tickerNotes],
   );
 
   const coveredPinnedTickers = React.useMemo(
@@ -197,63 +207,95 @@ export function PinnedIdeasRibbon({
       </div>
 
       <div className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center gap-2">
-        {resolvedRows.map(({ ticker, hasCoverage, consensusSignal }) => (
-          <div
-            key={ticker}
-            data-testid={`home-pinned-chip-${ticker}`}
-            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-[var(--al-outline)] bg-slate-50 py-1 pl-2.5 pr-1.5 text-xs transition-colors hover:border-[var(--al-gold)]/55 dark:bg-[#0f172a]"
-          >
-            <Link
-              href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
-              onClick={() => onSelectTicker?.(ticker)}
-              className="inline-flex min-w-0 items-center gap-1.5 rounded-full py-0.5 pr-0.5 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+        {resolvedRows.map(
+          ({ ticker, hasCoverage, consensusSignal, noteEntry }) => (
+            <div
+              key={ticker}
+              data-testid={`home-pinned-chip-${ticker}`}
+              className={cn(
+                "inline-flex min-w-0 max-w-full border border-[var(--al-outline)] bg-slate-50 text-xs transition-colors hover:border-[var(--al-gold)]/55 dark:bg-[#0f172a]",
+                noteEntry
+                  ? "flex-col items-start gap-1 rounded-xl px-2.5 py-1.5 sm:max-w-[18rem]"
+                  : "items-center gap-1 rounded-full py-1 pl-2.5 pr-1.5",
+              )}
             >
-              {consensusSignal ? (
-                <span
-                  data-testid={`home-pinned-signal-dot-${ticker}`}
-                  data-signal={consensusSignal}
-                  title={`${ticker} consensus: ${consensusSignal}`}
-                  aria-hidden="true"
-                  className="size-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: SIGNAL_DOT_COLOR[consensusSignal] }}
-                />
-              ) : null}
-              <span className="truncate">{ticker}</span>
-              {consensusSignal ? (
-                <span className="sr-only"> ({consensusSignal})</span>
-              ) : null}
-            </Link>
+              <div className="flex w-full min-w-0 items-center justify-between gap-1">
+                <Link
+                  href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
+                  onClick={() => onSelectTicker?.(ticker)}
+                  className="inline-flex min-w-0 items-center gap-1.5 rounded-full py-0.5 pr-0.5 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                >
+                  {consensusSignal ? (
+                    <span
+                      data-testid={`home-pinned-signal-dot-${ticker}`}
+                      data-signal={consensusSignal}
+                      title={`${ticker} consensus: ${consensusSignal}`}
+                      aria-hidden="true"
+                      className="size-2 shrink-0 rounded-full"
+                      style={{
+                        backgroundColor: SIGNAL_DOT_COLOR[consensusSignal],
+                      }}
+                    />
+                  ) : null}
+                  <span className="truncate">{ticker}</span>
+                  {consensusSignal ? (
+                    <span className="sr-only"> ({consensusSignal})</span>
+                  ) : null}
+                </Link>
 
-            {onOpenQuickBrief && hasCoverage ? (
-              <button
-                type="button"
-                data-testid={`home-pinned-30s-${ticker}`}
-                onClick={() => onOpenQuickBrief(ticker, coveredPinnedTickers)}
-                aria-label={`Open 30s brief for ${ticker}`}
-                title={`Open 30-second instant brief for ${ticker}`}
-                className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)] px-1.5 font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-              >
-                <Zap
-                  className="size-2.5 shrink-0"
-                  style={{ color: "var(--al-gold)" }}
-                  aria-hidden="true"
-                />
-                <span>30s</span>
-              </button>
-            ) : null}
+                <div className="flex shrink-0 items-center gap-1">
+                  {onOpenQuickBrief && hasCoverage ? (
+                    <button
+                      type="button"
+                      data-testid={`home-pinned-30s-${ticker}`}
+                      onClick={() =>
+                        onOpenQuickBrief(ticker, coveredPinnedTickers)
+                      }
+                      aria-label={`Open 30s brief for ${ticker}`}
+                      title={`Open 30-second instant brief for ${ticker}`}
+                      className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)] px-1.5 font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    >
+                      <Zap
+                        className="size-2.5 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>30s</span>
+                    </button>
+                  ) : null}
 
-            <button
-              type="button"
-              data-testid={`home-pinned-unpin-${ticker}`}
-              aria-label={`Unpin ${ticker}`}
-              title={`Unpin ${ticker}`}
-              onClick={() => handleUnpin(ticker)}
-              className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/80 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-700/80"
-            >
-              <X className="size-3 shrink-0" aria-hidden="true" />
-            </button>
-          </div>
-        ))}
+                  <button
+                    type="button"
+                    data-testid={`home-pinned-unpin-${ticker}`}
+                    aria-label={`Unpin ${ticker}`}
+                    title={`Unpin ${ticker}`}
+                    onClick={() => handleUnpin(ticker)}
+                    className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/80 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-700/80"
+                  >
+                    <X className="size-3 shrink-0" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {noteEntry ? (
+                <div
+                  data-testid={`pinned-idea-note-${ticker}`}
+                  title={noteEntry.note}
+                  className="flex w-full min-w-0 items-center gap-1.5 border-t border-[var(--al-outline)]/70 pt-1 text-[11px] leading-4 text-[var(--al-on-surface-muted)]"
+                >
+                  <NotebookPen
+                    className="size-3 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 line-clamp-1 break-words">
+                    {noteEntry.note}
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          ),
+        )}
       </div>
     </section>
   );

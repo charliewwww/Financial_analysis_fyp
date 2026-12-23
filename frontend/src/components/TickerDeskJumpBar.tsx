@@ -1,7 +1,14 @@
 "use client";
 
 import * as React from "react";
-import { MessageSquareText, ShieldCheck, Star } from "lucide-react";
+import { createPortal } from "react-dom";
+import {
+  MessageSquareText,
+  NotebookPen,
+  ShieldCheck,
+  Star,
+  X,
+} from "lucide-react";
 
 import { openEvidenceChat } from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
@@ -9,7 +16,62 @@ import {
   togglePinnedTicker,
   usePinnedTickers,
 } from "@/lib/pinned-tickers-store";
+import {
+  removeTickerNote,
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+  useTickerNote,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
+
+const QUICK_NOTE_SNIPPETS = [
+  "Wait for pullback",
+  "Watch next earnings",
+  "Core compounder hold",
+] as const;
+
+const NOTE_POPOVER_MARGIN = 12;
+const NOTE_POPOVER_MAX_WIDTH = 352;
+const NOTE_POPOVER_FALLBACK_POS: {
+  top: number;
+  left?: number;
+  right?: number;
+} = {
+  top: 112,
+  right: 12,
+};
+
+function computeNotePopoverPosition(
+  trigger: HTMLElement | null,
+): { top: number; left?: number; right?: number } {
+  if (typeof window === "undefined" || !trigger) {
+    return NOTE_POPOVER_FALLBACK_POS;
+  }
+  const rect = trigger.getBoundingClientRect();
+  const hasLayoutRect =
+    rect.width > 0 || rect.height > 0 || rect.bottom > 0 || rect.right > 0;
+  if (!hasLayoutRect) {
+    return NOTE_POPOVER_FALLBACK_POS;
+  }
+  const viewportWidth = window.innerWidth || 1024;
+  const viewportHeight = window.innerHeight || 768;
+  const popoverWidth = Math.min(
+    NOTE_POPOVER_MAX_WIDTH,
+    Math.max(240, viewportWidth - NOTE_POPOVER_MARGIN * 2),
+  );
+  const idealLeft =
+    viewportWidth < 640
+      ? (viewportWidth - popoverWidth) / 2
+      : rect.right - popoverWidth;
+  const clampedLeft = Math.max(
+    NOTE_POPOVER_MARGIN,
+    Math.min(idealLeft, viewportWidth - popoverWidth - NOTE_POPOVER_MARGIN),
+  );
+  const rawTop = Math.round(rect.bottom + 8);
+  const maxTop = Math.max(NOTE_POPOVER_MARGIN, viewportHeight - 280);
+  const top = Math.max(NOTE_POPOVER_MARGIN, Math.min(rawTop, maxTop));
+  return { top, left: Math.round(clampedLeft) };
+}
 
 export interface TickerDeskJumpSection {
   id: string;
@@ -77,6 +139,70 @@ export function TickerDeskJumpBar({
 }: TickerDeskJumpBarProps) {
   const pinnedTickers = usePinnedTickers();
   const normalizedTicker = ticker.trim().toUpperCase().replace(/\s+/g, "");
+  const savedNote = useTickerNote(normalizedTicker);
+
+  const [openNoteForTicker, setOpenNoteForTicker] = React.useState<
+    string | null
+  >(null);
+  const [noteDraft, setNoteDraft] = React.useState("");
+  const [notePopoverPos, setNotePopoverPos] = React.useState<{
+    top: number;
+    left?: number;
+    right?: number;
+  }>(NOTE_POPOVER_FALLBACK_POS);
+
+  const noteContainerRef = React.useRef<HTMLDivElement>(null);
+  const noteTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const notePopoverRef = React.useRef<HTMLDivElement>(null);
+  const noteTextareaRef = React.useRef<HTMLTextAreaElement>(null);
+
+  const noteOpen =
+    Boolean(normalizedTicker) && openNoteForTicker === normalizedTicker;
+
+  React.useEffect(() => {
+    if (!noteOpen) return;
+    noteTextareaRef.current?.focus();
+  }, [noteOpen]);
+
+  React.useEffect(() => {
+    if (!noteOpen) return;
+
+    function onDocumentMouseDown(event: MouseEvent) {
+      const target = event.target as Node;
+      if (
+        !noteContainerRef.current?.contains(target) &&
+        !notePopoverRef.current?.contains(target)
+      ) {
+        setOpenNoteForTicker(null);
+      }
+    }
+
+    function onDocumentKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpenNoteForTicker(null);
+        noteTriggerRef.current?.focus();
+      }
+    }
+
+    function onViewportChange() {
+      setNotePopoverPos(computeNotePopoverPosition(noteTriggerRef.current));
+    }
+
+    document.addEventListener("mousedown", onDocumentMouseDown);
+    document.addEventListener("keydown", onDocumentKeyDown);
+    window.addEventListener("resize", onViewportChange, { passive: true });
+    window.addEventListener("scroll", onViewportChange, {
+      passive: true,
+      capture: true,
+    });
+    return () => {
+      document.removeEventListener("mousedown", onDocumentMouseDown);
+      document.removeEventListener("keydown", onDocumentKeyDown);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
+    };
+  }, [noteOpen]);
 
   const propEnabledSections = React.useMemo(
     () =>
@@ -267,9 +393,59 @@ export function TickerDeskJumpBar({
     playDeskSound("tick");
   }
 
+  function handleToggleNotePopover() {
+    if (!normalizedTicker) return;
+    if (noteOpen) {
+      setOpenNoteForTicker(null);
+      return;
+    }
+    setNoteDraft(savedNote?.note ?? "");
+    setNotePopoverPos(computeNotePopoverPosition(noteTriggerRef.current));
+    setOpenNoteForTicker(normalizedTicker);
+    playDeskSound("tick");
+  }
+
+  function handleCloseNotePopover() {
+    setOpenNoteForTicker(null);
+    noteTriggerRef.current?.focus();
+  }
+
+  function handleQuickSnippet(snippet: string) {
+    setNoteDraft((prev) => {
+      const trimmed = prev.trim();
+      if (!trimmed) {
+        return snippet.slice(0, TICKER_NOTE_MAX_LENGTH);
+      }
+      if (trimmed.toLowerCase().includes(snippet.toLowerCase())) {
+        return prev;
+      }
+      return `${trimmed} · ${snippet}`.slice(0, TICKER_NOTE_MAX_LENGTH);
+    });
+    playDeskSound("tick");
+    noteTextareaRef.current?.focus();
+  }
+
+  function handleSaveNote() {
+    if (!normalizedTicker) return;
+    saveTickerNote(normalizedTicker, noteDraft);
+    playDeskSound("complete");
+    setOpenNoteForTicker(null);
+    noteTriggerRef.current?.focus();
+  }
+
+  function handleClearNote() {
+    if (!normalizedTicker) return;
+    removeTickerNote(normalizedTicker);
+    setNoteDraft("");
+    playDeskSound("tick");
+    setOpenNoteForTicker(null);
+    noteTriggerRef.current?.focus();
+  }
+
   const pinned =
     Boolean(normalizedTicker) &&
     pinnedTickers.some((symbol) => symbol === normalizedTicker);
+  const hasSavedNote = Boolean(savedNote);
 
   if (!normalizedTicker) return null;
 
@@ -400,8 +576,186 @@ export function TickerDeskJumpBar({
             />
             <span>{pinned ? "Pinned" : "Pin"}</span>
           </button>
+
+          <div ref={noteContainerRef} className="relative inline-flex shrink-0">
+            <button
+              ref={noteTriggerRef}
+              type="button"
+              data-testid="jump-bar-note-btn"
+              aria-expanded={noteOpen}
+              aria-haspopup="dialog"
+              aria-controls={noteOpen ? "ticker-note-popover" : undefined}
+              onClick={handleToggleNotePopover}
+              title={
+                savedNote
+                  ? savedNote.note
+                  : `Add a private thesis note for ${normalizedTicker}`
+              }
+              style={hasSavedNote ? { color: "var(--al-gold)" } : undefined}
+              className={cn(
+                "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                hasSavedNote
+                  ? "border-[var(--al-gold)]/65 bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
+                  : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+              )}
+            >
+              <NotebookPen
+                className="size-3.5 shrink-0"
+                style={hasSavedNote ? { color: "var(--al-gold)" } : undefined}
+                aria-hidden="true"
+              />
+              <span>{hasSavedNote ? "Note ✓" : "My Note"}</span>
+              {hasSavedNote ? (
+                <span
+                  data-testid="jump-bar-note-saved-dot"
+                  aria-hidden="true"
+                  className="size-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: "var(--al-gold)" }}
+                />
+              ) : null}
+            </button>
+          </div>
         </div>
       </div>
+
+      {noteOpen && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={notePopoverRef}
+              id="ticker-note-popover"
+              role="dialog"
+              aria-label={`Personal thesis note for ${normalizedTicker}`}
+              data-testid="ticker-note-popover"
+              className="print:hidden fixed z-[70] w-[min(22rem,calc(100vw-24px))] max-w-[calc(100vw-24px)] max-h-[calc(100vh-24px)] overflow-y-auto rounded-2xl border border-[var(--al-outline)] bg-white text-[var(--al-on-surface)] opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e]"
+              style={{
+                position: "fixed",
+                top: notePopoverPos.top,
+                ...(notePopoverPos.left != null
+                  ? { left: notePopoverPos.left }
+                  : { right: notePopoverPos.right ?? 12 }),
+                opacity: 1,
+                isolation: "isolate",
+              }}
+            >
+              {/* Brushed-gold institutional top hairline */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none block h-[2px] w-full"
+                style={{
+                  background:
+                    "linear-gradient(90deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
+                }}
+              />
+
+              {/* Popover header */}
+              <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-700 dark:bg-[#161e2e]">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <NotebookPen
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)]">
+                    Private Note · {normalizedTicker}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="ticker-note-close-btn"
+                  onClick={handleCloseNotePopover}
+                  aria-label="Close personal note editor"
+                  className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-800"
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </button>
+              </div>
+
+              {/* Editor body */}
+              <div className="space-y-2.5 bg-white p-3.5 dark:bg-[#161e2e]">
+                <textarea
+                  ref={noteTextareaRef}
+                  data-testid="ticker-note-textarea"
+                  aria-label={`Personal thesis note for ${normalizedTicker}`}
+                  rows={3}
+                  maxLength={TICKER_NOTE_MAX_LENGTH}
+                  value={noteDraft}
+                  onChange={(e) =>
+                    setNoteDraft(e.target.value.slice(0, TICKER_NOTE_MAX_LENGTH))
+                  }
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                      e.preventDefault();
+                      handleSaveNote();
+                    }
+                  }}
+                  placeholder="Your personal thesis, entry trigger, or anti-panic rule..."
+                  className="w-full resize-none rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs leading-5 text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-600 dark:bg-[#0f172a]"
+                />
+
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--al-on-surface-muted)]">
+                  <span>100% local · private to your browser</span>
+                  <span
+                    data-testid="ticker-note-counter"
+                    className="shrink-0 font-mono font-semibold tabular-nums"
+                    style={
+                      noteDraft.length >= TICKER_NOTE_MAX_LENGTH - 20
+                        ? { color: "var(--al-gold)" }
+                        : undefined
+                    }
+                  >
+                    {noteDraft.length}/{TICKER_NOTE_MAX_LENGTH}
+                  </span>
+                </div>
+
+                {/* Quick-insert thesis snippets */}
+                <div
+                  aria-label="Quick thesis snippets"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {QUICK_NOTE_SNIPPETS.map((snippet, index) => (
+                    <button
+                      key={snippet}
+                      type="button"
+                      data-testid={`ticker-note-snippet-${index}`}
+                      onClick={() => handleQuickSnippet(snippet)}
+                      className="inline-flex cursor-pointer items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#0f172a]"
+                    >
+                      + {snippet}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Footer actions */}
+                <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-2.5 dark:border-slate-700">
+                  <div>
+                    {hasSavedNote ? (
+                      <button
+                        type="button"
+                        data-testid="ticker-note-clear-btn"
+                        onClick={handleClearNote}
+                        className="inline-flex cursor-pointer items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-[var(--al-on-surface-muted)] transition-colors hover:border-rose-400/60 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#0f172a] dark:hover:text-rose-400"
+                      >
+                        Clear
+                      </button>
+                    ) : null}
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="ticker-note-save-btn"
+                    onClick={handleSaveNote}
+                    title="Save private note (Cmd/Ctrl+Enter)"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--al-gold)]/70 bg-[var(--al-gold-container)] px-3 py-1.5 text-xs font-semibold text-[var(--al-on-surface)] transition-[border-color,background-color,transform] duration-150 hover:border-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  >
+                    <span>Save Note</span>
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </nav>
   );
 }

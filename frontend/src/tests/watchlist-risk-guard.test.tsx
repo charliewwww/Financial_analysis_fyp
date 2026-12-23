@@ -40,6 +40,12 @@ import {
 } from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
 import {
+  clearPinnedTickers,
+  isTickerPinned,
+  readPinnedTickers,
+  togglePinnedTicker,
+} from "@/lib/pinned-tickers-store";
+import {
   clearPortfolioState,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
@@ -130,6 +136,7 @@ beforeEach(() => {
   clearAllLevelAlerts();
   clearTradeJournal();
   clearPortfolioState();
+  clearPinnedTickers();
   window.history.replaceState({}, "", "/list");
   document.body.style.overflow = "";
   clearPortfolioAllocatorCache();
@@ -143,6 +150,7 @@ afterEach(() => {
   clearAllLevelAlerts();
   clearTradeJournal();
   clearPortfolioState();
+  clearPinnedTickers();
   clearGuardRegimeCache();
   clearListCatalystCache();
   vi.useRealTimers();
@@ -7653,5 +7661,788 @@ describe("ListBoard Mobile Non-Truncating In Book Pill & Stagger Choreography (T
     const searchedRows = screen.getAllByTestId("list-quote-row");
     expect(searchedRows).toHaveLength(1);
     expect(searchedRows[0].closest("ul")).toBe(commuterUl);
+  });
+});
+
+describe("ListBoard Direct Row Pin, Conditional Pinned Filter & Evidence/Conviction Sorts (Track 88C)", () => {
+  const makeCard88C = (overrides: Partial<SignalCard>): SignalCard => ({
+    id: 8800,
+    ticker: "NVDA",
+    run_id: "run-8800",
+    agent_id: 1,
+    signal: "BULLISH",
+    conviction: 4,
+    one_line: "Hyperscaler demand holds firm.",
+    key_catalyst: "Blackwell rack ramp",
+    key_risk: "Supply bottlenecks",
+    confidence: 0.88,
+    signal_type: "supply_chain",
+    conviction_stated: true,
+    validation_score: "PASSED",
+    supply_chain_impact: [],
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    created_at: "2026-12-23T10:00:00Z",
+    status: "active",
+    ...overrides,
+  });
+
+  const builtinAgents88C: AgentSummary[] = [
+    {
+      id: 1,
+      name: "Supply Chain Analyst",
+      description: "Supply chain lens",
+      is_builtin: true,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    },
+    {
+      id: 2,
+      name: "Momentum Analyst",
+      description: "Momentum lens",
+      is_builtin: true,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: null,
+    },
+  ];
+
+  it("toggles pinned-tickers-store live via sibling list-row-pin-${ticker} buttons on both covered & uncovered rows, plays tick audio, and reveals list-filter-pinned scoped to the active market", async () => {
+    const api = await import("@/lib/api");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 3,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 2.5,
+          change_1w_pct: 4.1,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 1.1,
+          change_1w_pct: 1.8,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "PLTR",
+          sectors: ["Cloud & Software"],
+          price: 92.5,
+          change_1d_pct: 0.4,
+          change_1w_pct: 2.0,
+          volume: 55_000_000,
+          error: null,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(builtinAgents88C);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard88C({ id: 8801, ticker: "NVDA", confidence: 0.91, conviction: 5 }),
+        makeCard88C({ id: 8802, ticker: "MSFT", confidence: 0.85, conviction: 4 }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 100,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>
+              <ListBoard />
+            </OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+
+      await screen.findAllByTestId("list-quote-row");
+
+      // 0 pinned in US -> list-filter-pinned stays completely hidden
+      expect(screen.queryByTestId("list-filter-pinned")).not.toBeInTheDocument();
+
+      // Pinning an HKEX ticker outside the active US market keeps US list-filter-pinned hidden
+      act(() => {
+        togglePinnedTicker("0700.HK");
+      });
+      expect(screen.queryByTestId("list-filter-pinned")).not.toBeInTheDocument();
+
+      // Both covered (NVDA) and uncovered (PLTR) rows expose a valid sibling <button type="button"> NEVER nested in <a>
+      const nvdaPinBtn = screen.getByTestId("list-row-pin-NVDA");
+      const pltrPinBtn = screen.getByTestId("list-row-pin-PLTR");
+
+      for (const [btn, sym] of [
+        [nvdaPinBtn, "NVDA"],
+        [pltrPinBtn, "PLTR"],
+      ] as const) {
+        expect(btn.tagName).toBe("BUTTON");
+        expect(btn).toHaveAttribute("type", "button");
+        expect(btn.closest("a")).toBeNull();
+        expect(btn).toHaveAttribute("aria-pressed", "false");
+        expect(btn).toHaveAttribute("aria-label", `Pin ${sym}`);
+        expect(btn.className).toContain("print:hidden");
+        expect(btn.querySelector("svg")).toHaveAttribute("fill", "none");
+      }
+
+      // Click pin on covered NVDA -> syncs store, fills brushed-gold star, plays tick, reveals Pinned (1)
+      soundSpy.mockClear();
+      fireEvent.click(nvdaPinBtn);
+      expect(isTickerPinned("NVDA")).toBe(true);
+      expect(nvdaPinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(nvdaPinBtn).toHaveAttribute("aria-label", "Unpin NVDA");
+      expect(nvdaPinBtn.querySelector("svg")).toHaveAttribute("fill", "currentColor");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const pinnedFilterBtn = screen.getByTestId("list-filter-pinned");
+      expect(pinnedFilterBtn).toHaveTextContent("Pinned (1)");
+      expect(pinnedFilterBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinnedFilterBtn).toHaveClass("shrink-0", "whitespace-nowrap", "print:hidden");
+
+      // Click pin on uncovered PLTR -> increments Pinned (2), store contains both newest-first
+      soundSpy.mockClear();
+      fireEvent.click(pltrPinBtn);
+      expect(isTickerPinned("PLTR")).toBe(true);
+      expect(readPinnedTickers()).toEqual(["PLTR", "NVDA", "0700.HK"]);
+      expect(pltrPinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pltrPinBtn).toHaveAttribute("aria-label", "Unpin PLTR");
+      expect(pinnedFilterBtn).toHaveTextContent("Pinned (2)");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Unpinning both removes list-filter-pinned cleanly
+      fireEvent.click(nvdaPinBtn);
+      expect(pinnedFilterBtn).toHaveTextContent("Pinned (1)");
+      fireEvent.click(pltrPinBtn);
+      expect(screen.queryByTestId("list-filter-pinned")).not.toBeInTheDocument();
+      expect(readPinnedTickers()).toEqual(["0700.HK"]);
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("filters strictly to pinned rows via list-filter-pinned, composes with Investor Lens & search, updates list-print-masthead & TradingView export, and plays tick audio", async () => {
+    const api = await import("@/lib/api");
+
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("MSFT");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 3,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 2.8,
+          change_1w_pct: 3.0,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 0.7,
+          change_1w_pct: 1.5,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "LLY",
+          sectors: ["Healthcare"],
+          price: 785.0,
+          change_1d_pct: -1.1,
+          change_1w_pct: -2.0,
+          volume: 4_100_000,
+          error: null,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(builtinAgents88C);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard88C({ id: 8811, ticker: "NVDA", confidence: 0.82, conviction: 4 }),
+        makeCard88C({ id: 8812, ticker: "MSFT", confidence: 0.94, conviction: 5 }),
+        makeCard88C({ id: 8813, ticker: "LLY", signal: "BEARISH", confidence: 0.89, conviction: 4 }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 100,
+    });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>
+              <ListBoard />
+            </OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+
+      await screen.findAllByTestId("list-quote-row");
+
+      const getVisibleTickers = () =>
+        screen
+          .queryAllByTestId("list-quote-row")
+          .map((el) => el.getAttribute("data-ticker"));
+
+      expect(getVisibleTickers()).toEqual(["NVDA", "MSFT", "LLY"]);
+
+      // Quick filter group places Pinned (2) right next to In Book (1)
+      const quickGroup = screen.getByRole("group", {
+        name: /quick desk intuition filters/i,
+      });
+      const inBookBtn = within(quickGroup).getByTestId("list-filter-in-book");
+      const pinnedBtn = within(quickGroup).getByTestId("list-filter-pinned");
+      expect(inBookBtn.nextElementSibling).toBe(pinnedBtn);
+      expect(pinnedBtn).toHaveTextContent("Pinned (2)");
+
+      // Activate Pinned (2) -> plays tick, filters strictly to NVDA + MSFT, updates print masthead & TV copy
+      soundSpy.mockClear();
+      fireEvent.click(pinnedBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(pinnedBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinnedBtn).toHaveAttribute("data-active", "true");
+      expect(getVisibleTickers()).toEqual(["NVDA", "MSFT"]);
+
+      const masthead = screen.getByTestId("list-print-masthead");
+      expect(masthead).toHaveTextContent("Filter: Pinned");
+      expect(masthead).toHaveTextContent("2 of 3 visible");
+
+      const copyTvBtn = screen.getByTestId("list-copy-tv-btn");
+      await act(async () => {
+        fireEvent.click(copyTvBtn);
+        await Promise.resolve();
+      });
+      expect(writeTextMock).toHaveBeenLastCalledWith("NASDAQ:NVDA, NASDAQ:MSFT");
+
+      // Compose with Commuter lens -> ranks MSFT (94%) before NVDA (82%)
+      const lensGroup = screen.getByRole("group", { name: /investor lens/i });
+      fireEvent.click(within(lensGroup).getByRole("button", { name: /commuter/i }));
+      expect(getVisibleTickers()).toEqual(["MSFT", "NVDA"]);
+      expect(masthead).toHaveTextContent("Lens: Commuter");
+      expect(masthead).toHaveTextContent("Filter: Pinned");
+
+      // Compose with ticker search -> narrows cleanly to NVDA
+      const searchInput = screen.getByLabelText("Filter by ticker");
+      fireEvent.change(searchInput, { target: { value: "NV" } });
+      expect(getVisibleTickers()).toEqual(["NVDA"]);
+
+      // Clicking Pinned (2) again toggles filter back off cleanly
+      fireEvent.change(searchInput, { target: { value: "" } });
+      soundSpy.mockClear();
+      fireEvent.click(pinnedBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(pinnedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(getVisibleTickers()).toEqual(["MSFT", "LLY", "NVDA"]);
+      expect(masthead).toHaveTextContent("Filter: All");
+    } finally {
+      soundSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+  });
+
+  it("recovers cleanly when unpinning the last visible pinned row, on conflicting sector/search filters, and on external clearPinnedTickers()", async () => {
+    const api = await import("@/lib/api");
+
+    togglePinnedTicker("NVDA");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 3,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 2.2,
+          change_1w_pct: 3.1,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 1.0,
+          change_1w_pct: 1.4,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "LLY",
+          sectors: ["Healthcare"],
+          price: 785.0,
+          change_1d_pct: -0.9,
+          change_1w_pct: -1.6,
+          volume: 4_100_000,
+          error: null,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(builtinAgents88C);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findAllByTestId("list-quote-row");
+
+    const getVisibleTickers = () =>
+      screen
+        .queryAllByTestId("list-quote-row")
+        .map((el) => el.getAttribute("data-ticker"));
+
+    // 1. Activate Pinned (1) -> strictly NVDA -> unpin NVDA directly from the row -> auto-resets cleanly to all 3 rows
+    fireEvent.click(screen.getByTestId("list-filter-pinned"));
+    expect(getVisibleTickers()).toEqual(["NVDA"]);
+
+    fireEvent.click(screen.getByTestId("list-row-pin-NVDA"));
+    expect(screen.queryByTestId("list-filter-pinned")).not.toBeInTheDocument();
+    expect(getVisibleTickers()).toEqual(["NVDA", "MSFT", "LLY"]);
+
+    // Re-pinning MSFT later stays on All (does NOT snap back into Pinned mode)
+    fireEvent.click(screen.getByTestId("list-row-pin-MSFT"));
+    expect(screen.getByTestId("list-filter-pinned")).toHaveAttribute("aria-pressed", "false");
+    expect(getVisibleTickers()).toEqual(["NVDA", "MSFT", "LLY"]);
+
+    // 2. Conflicting sector while Pinned is active -> 1-click Clear sector filter recovers cleanly
+    fireEvent.click(screen.getByTestId("list-row-pin-NVDA"));
+    fireEvent.click(screen.getByTestId("list-filter-pinned"));
+    expect(getVisibleTickers()).toEqual(["NVDA", "MSFT"]);
+
+    const sectorGroup = screen.getByRole("group", { name: /filter by sector/i });
+    fireEvent.click(within(sectorGroup).getByRole("button", { name: "Healthcare" }));
+    expect(getVisibleTickers()).toEqual([]);
+    expect(screen.getByText("No pinned stocks in Healthcare right now.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("list-clear-sector-btn"));
+    expect(getVisibleTickers()).toEqual(["NVDA", "MSFT"]);
+
+    // 3. Unpinning the last visible pinned row under search ("NV") while MSFT remains pinned -> 1-click Clear Pinned filter recovers
+    const searchInput = screen.getByLabelText("Filter by ticker");
+    fireEvent.change(searchInput, { target: { value: "NV" } });
+    expect(getVisibleTickers()).toEqual(["NVDA"]);
+
+    fireEvent.click(screen.getByTestId("list-row-pin-NVDA"));
+    expect(getVisibleTickers()).toEqual([]);
+    expect(screen.getByText("No pinned stocks match this filter")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("list-clear-pinned-btn"));
+    expect(getVisibleTickers()).toEqual(["NVDA"]);
+
+    // 4. Clearing pinned ideas externally while Pinned is active unblocks all rows automatically
+    fireEvent.change(searchInput, { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("list-filter-pinned"));
+    expect(getVisibleTickers()).toEqual(["MSFT"]);
+
+    act(() => {
+      clearPinnedTickers();
+    });
+    expect(screen.queryByTestId("list-filter-pinned")).not.toBeInTheDocument();
+    expect(getVisibleTickers()).toEqual(["NVDA", "MSFT", "LLY"]);
+  });
+
+  it("ranks covered rows deterministically by audited Evidence score (%) via list-sort-evidence above uncovered rows, playing opt-in tick audio", async () => {
+    const api = await import("@/lib/api");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 6,
+      rows: [
+        {
+          ticker: "PLTR",
+          sectors: ["Cloud & Software"],
+          price: 92.5,
+          change_1d_pct: 6.5,
+          change_1w_pct: 9.0,
+          volume: 55_000_000,
+          error: null,
+        },
+        {
+          ticker: "AMD",
+          sectors: ["AI & Semiconductors"],
+          price: 165.0,
+          change_1d_pct: 3.0,
+          change_1w_pct: 4.2,
+          volume: 28_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 1.5,
+          change_1w_pct: 2.0,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "AAPL",
+          sectors: ["Consumer Tech"],
+          price: 228.0,
+          change_1d_pct: 0.2,
+          change_1w_pct: 0.8,
+          volume: 30_000_000,
+          error: null,
+        },
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: -0.8,
+          change_1w_pct: -1.2,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "ZETA",
+          sectors: ["Cloud & Software"],
+          price: 24.5,
+          change_1d_pct: -2.0,
+          change_1w_pct: -3.5,
+          volume: 4_000_000,
+          error: null,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(builtinAgents88C);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard88C({ id: 8821, ticker: "AMD", confidence: 0.76, conviction: 4 }),
+        makeCard88C({ id: 8822, ticker: "MSFT", confidence: 0.88, conviction: 4 }),
+        makeCard88C({ id: 8823, ticker: "AAPL", confidence: 0.88, conviction: 3 }),
+        makeCard88C({ id: 8824, ticker: "NVDA", confidence: 0.94, conviction: 5 }),
+      ],
+      total: 4,
+      page: 1,
+      page_size: 100,
+    });
+
+    const origAudioCtx = window.AudioContext;
+    const oscStart = vi.fn();
+    class MockAudioContext {
+      currentTime = 0;
+      state = "running";
+      destination = {};
+      resume = vi.fn().mockResolvedValue(undefined);
+      createOscillator() {
+        return {
+          type: "sine",
+          frequency: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: oscStart,
+          stop: vi.fn(),
+        };
+      }
+      createGain() {
+        return {
+          gain: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+          connect: vi.fn(),
+        };
+      }
+    }
+    Object.defineProperty(window, "AudioContext", {
+      configurable: true,
+      writable: true,
+      value: MockAudioContext,
+    });
+    deskAudio.setDeskSoundEnabled(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>
+              <ListBoard />
+            </OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+
+      await screen.findAllByTestId("list-quote-row");
+
+      const getOrder = () =>
+        screen
+          .getAllByTestId("list-quote-row")
+          .map((row) => row.getAttribute("data-ticker"));
+
+      // Default sort remains 1D descending
+      expect(screen.getByTestId("list-sort-1d")).toHaveAttribute("aria-pressed", "true");
+      expect(getOrder()).toEqual(["PLTR", "AMD", "MSFT", "AAPL", "NVDA", "ZETA"]);
+
+      // Click Evidence -> ranks NVDA (94%), AAPL & MSFT (88% tie-broken A–Z), AMD (76%), then uncovered PLTR & ZETA (A–Z)
+      const evidenceBtn = screen.getByTestId("list-sort-evidence");
+      expect(evidenceBtn).toHaveClass("shrink-0", "whitespace-nowrap");
+      soundSpy.mockClear();
+      oscStart.mockClear();
+
+      fireEvent.click(evidenceBtn);
+      expect(evidenceBtn).toHaveAttribute("aria-pressed", "true");
+      expect(evidenceBtn).toHaveAttribute("data-active", "true");
+      expect(getOrder()).toEqual(["NVDA", "AAPL", "MSFT", "AMD", "PLTR", "ZETA"]);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(oscStart).toHaveBeenCalledTimes(1);
+    } finally {
+      soundSpy.mockRestore();
+      Object.defineProperty(window, "AudioContext", {
+        configurable: true,
+        writable: true,
+        value: origAudioCtx,
+      });
+    }
+  });
+
+  it("ranks covered rows deterministically by mean desk Conviction (X/5) via list-sort-conviction with evidence & ticker tie-breakers, playing opt-in tick audio", async () => {
+    const api = await import("@/lib/api");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 7,
+      rows: [
+        { ticker: "PLTR", sectors: ["Cloud & Software"], price: 92.5, change_1d_pct: 5.5, change_1w_pct: 8.0, volume: 55_000_000, error: null },
+        { ticker: "TSLA", sectors: ["EV & Autonomy"], price: 258.0, change_1d_pct: 3.1, change_1w_pct: 4.0, volume: 48_000_000, error: null },
+        { ticker: "AMD", sectors: ["AI & Semiconductors"], price: 165.0, change_1d_pct: 2.0, change_1w_pct: 2.5, volume: 28_000_000, error: null },
+        { ticker: "MSFT", sectors: ["Cloud & Software"], price: 448.2, change_1d_pct: 1.2, change_1w_pct: 1.5, volume: 19_000_000, error: null },
+        { ticker: "META", sectors: ["Consumer Tech"], price: 595.0, change_1d_pct: 0.9, change_1w_pct: 1.1, volume: 14_000_000, error: null },
+        { ticker: "AAPL", sectors: ["Consumer Tech"], price: 228.0, change_1d_pct: 0.4, change_1w_pct: 0.6, volume: 30_000_000, error: null },
+        { ticker: "NVDA", sectors: ["AI & Semiconductors"], price: 196.4, change_1d_pct: -0.5, change_1w_pct: -0.9, volume: 42_000_000, error: null },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(builtinAgents88C);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        // NVDA mean conviction = (5 + 4) / 2 = 4.5, evidence 84%
+        makeCard88C({ id: 8831, ticker: "NVDA", agent_id: 1, conviction: 5, confidence: 0.86 }),
+        makeCard88C({ id: 8832, ticker: "NVDA", agent_id: 2, conviction: 4, confidence: 0.82 }),
+        // AAPL & MSFT tied at conviction 4.0 and evidence 92% -> AAPL before MSFT
+        makeCard88C({ id: 8833, ticker: "MSFT", agent_id: 1, conviction: 4, confidence: 0.92 }),
+        makeCard88C({ id: 8834, ticker: "AAPL", agent_id: 1, conviction: 4, confidence: 0.92 }),
+        // AMD conviction 4.0, lower evidence 80% -> after MSFT
+        makeCard88C({ id: 8835, ticker: "AMD", agent_id: 1, conviction: 4, confidence: 0.8 }),
+        // TSLA mean conviction = (2 + 3) / 2 = 2.5, high evidence 91%
+        makeCard88C({ id: 8836, ticker: "TSLA", agent_id: 1, conviction: 2, confidence: 0.92 }),
+        makeCard88C({ id: 8837, ticker: "TSLA", agent_id: 2, conviction: 3, confidence: 0.9 }),
+        // META covered with unstated conviction (-1) but 86% evidence -> ranks above uncovered PLTR (-1, -1)
+        makeCard88C({ id: 8838, ticker: "META", agent_id: 1, conviction: 0, conviction_stated: false, confidence: 0.86 }),
+      ],
+      total: 8,
+      page: 1,
+      page_size: 100,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>
+              <ListBoard />
+            </OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+
+      await screen.findAllByTestId("list-quote-row");
+
+      const getOrder = () =>
+        screen
+          .getAllByTestId("list-quote-row")
+          .map((row) => row.getAttribute("data-ticker"));
+
+      const convictionBtn = screen.getByTestId("list-sort-conviction");
+      expect(convictionBtn).toHaveClass("shrink-0", "whitespace-nowrap");
+      soundSpy.mockClear();
+
+      fireEvent.click(convictionBtn);
+      expect(convictionBtn).toHaveAttribute("aria-pressed", "true");
+      expect(convictionBtn).toHaveAttribute("data-active", "true");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(getOrder()).toEqual(["NVDA", "AAPL", "MSFT", "AMD", "TSLA", "META", "PLTR"]);
+
+      // Respects Investor Lens cleanly (consistent with 1D/1W/A-Z) and restores Conviction sort on lens reset
+      const lensGroup = screen.getByRole("group", { name: /investor lens/i });
+      fireEvent.click(within(lensGroup).getByRole("button", { name: /commuter/i }));
+      expect(convictionBtn).toHaveAttribute("aria-pressed", "true");
+
+      fireEvent.click(screen.getByTestId("investor-lens-reset"));
+      expect(getOrder()).toEqual(["NVDA", "AAPL", "MSFT", "AMD", "TSLA", "META", "PLTR"]);
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("enforces zero .al-glass, zero nested <button> inside <a>, and mobile non-truncating wrapping across upgraded ListBoard controls", async () => {
+    const api = await import("@/lib/api");
+
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+    togglePinnedTicker("NVDA");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 2,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 3.4,
+          change_1w_pct: -2.0,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "PLTR",
+          sectors: ["Cloud & Software"],
+          price: 92.5,
+          change_1d_pct: 1.0,
+          change_1w_pct: 1.5,
+          volume: 55_000_000,
+          error: null,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue(builtinAgents88C);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeCard88C({ id: 8841, ticker: "NVDA", confidence: 0.91, conviction: 5 })],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findAllByTestId("list-quote-row");
+
+    // 1. 100% zero .al-glass anywhere in upgraded ListBoard DOM
+    expect(container.querySelectorAll(".al-glass")).toHaveLength(0);
+    expect(container.innerHTML).not.toMatch(/\bal-glass\b/);
+
+    // 2. Zero nested <button> inside <a> and zero nested <a> inside <a>
+    expect(container.querySelectorAll("a button")).toHaveLength(0);
+    expect(container.querySelectorAll("a a")).toHaveLength(0);
+
+    // 3. Mobile 390x844 wrapping & non-truncation invariants intact
+    const sortGroup = screen.getByRole("group", { name: /sort stocks/i });
+    expect(sortGroup).toHaveClass("flex-wrap");
+    for (const id of [
+      "list-sort-1d",
+      "list-sort-1w",
+      "list-sort-evidence",
+      "list-sort-conviction",
+      "list-sort-ticker",
+    ]) {
+      expect(screen.getByTestId(id)).toHaveClass("shrink-0", "whitespace-nowrap");
+    }
+
+    expect(screen.getByTestId("list-filter-pinned")).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(screen.getByTestId("list-filter-in-book")).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(screen.getByTestId("list-row-in-book-NVDA")).toHaveClass("shrink-0", "whitespace-nowrap");
   });
 });
