@@ -1,10 +1,24 @@
 "use client";
 
 import * as React from "react";
-import { useMemo, useState } from "react";
-import { RotateCcw, SlidersHorizontal } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Bell, Check, Copy, RotateCcw, SlidersHorizontal } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
+import { playDeskSound } from "@/lib/desk-audio";
+import {
+  formatHkexTickSize,
+  getHkexTickSize,
+  roundToHkexTick,
+} from "@/lib/hkex-ticks";
+import {
+  removeLevelAlert,
+  upsertSingleLevelAlert,
+  useLevelAlerts,
+  type LevelAlertDirection,
+  type LevelAlertKind,
+} from "@/lib/level-alerts-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 export type WhatIfDirection = "LONG" | "SHORT";
@@ -48,6 +62,38 @@ export interface WhatIfEvaluation {
   rMultiple: number;
   accountImpactPct: number;
   zone: WhatIfZone;
+}
+
+export interface BuildWhatIfAlertSpecInput {
+  ticker: string;
+  simulatedPrice: number;
+  entryPrice: number;
+  stopPrice?: number | null;
+  direction: WhatIfDirection;
+  currencyPrefix?: string;
+}
+
+export interface WhatIfAlertSpec {
+  id: string;
+  ticker: string;
+  kind: LevelAlertKind;
+  label: string;
+  price: number;
+  direction: LevelAlertDirection;
+  currencyPrefix: string;
+  isHkexTickSnapped: boolean;
+}
+
+export interface BuildWhatIfScenarioSummaryInput {
+  ticker: string;
+  direction: WhatIfDirection;
+  currencyPrefix: string;
+  entryPrice: number;
+  stopPrice: number;
+  shares: number;
+  evaluation: WhatIfEvaluation;
+  boardLotSize?: number | null;
+  boardLots?: number | null;
 }
 
 export interface WhatIfPriceSimulatorProps {
@@ -99,6 +145,25 @@ function fmtPrice(value: number, prefix: string): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+function fmtHkexTickPrice(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0.00`;
+  const decimals = Math.round(value * 1000) % 10 !== 0 ? 3 : 2;
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
+}
+
+function formatAlertIdPrice(value: number): string {
+  const decimals = Math.round(value * 1000) % 10 !== 0 ? 3 : 2;
+  return value.toFixed(decimals);
+}
+
+function isHkexInstrument(ticker: string, currencyPrefix?: string): boolean {
+  const normalized = ticker.trim().toUpperCase();
+  return normalized.endsWith(".HK") || currencyPrefix?.trim() === "HK$";
 }
 
 function fmtCash(value: number, prefix: string): string {
@@ -326,6 +391,132 @@ export function evaluateWhatIfPrice(
   };
 }
 
+/**
+ * Builds a deterministic, HKEX Rule 501 tick-snapped price-alert specification
+ * from any simulated What-If price distinct from the plan entry price.
+ */
+export function buildWhatIfAlertSpec(
+  input: BuildWhatIfAlertSpecInput,
+): WhatIfAlertSpec | null {
+  const { ticker, simulatedPrice, entryPrice, stopPrice, direction } = input;
+  const normalizedTicker = ticker.trim().toUpperCase();
+  if (
+    !normalizedTicker ||
+    !isPositiveFinite(simulatedPrice) ||
+    !isPositiveFinite(entryPrice)
+  ) {
+    return null;
+  }
+
+  const isHkex = isHkexInstrument(normalizedTicker, input.currencyPrefix);
+  const currencyPrefix =
+    input.currencyPrefix?.trim() || (isHkex ? "HK$" : "$");
+
+  const rawRoundedPrice = round2(simulatedPrice);
+  const price = isHkex
+    ? roundToHkexTick(simulatedPrice, "nearest")
+    : rawRoundedPrice;
+  const safeEntry = round2(entryPrice);
+
+  if (!isPositiveFinite(price) || Math.abs(price - safeEntry) < 1e-6) {
+    return null;
+  }
+
+  const isHkexTickSnapped =
+    isHkex && Math.abs(price - rawRoundedPrice) > 1e-6;
+  const safeStop = isPositiveFinite(stopPrice) ? round2(stopPrice) : null;
+
+  let kind: LevelAlertKind;
+  let alertDirection: LevelAlertDirection;
+  let label: string;
+
+  if (direction === "LONG") {
+    if (price > safeEntry) {
+      kind = "target";
+      alertDirection = "above";
+      label = "What-If Target";
+    } else if (safeStop != null && price <= safeStop + 1e-6) {
+      kind = "stop";
+      alertDirection = "below";
+      label = "What-If Stop";
+    } else {
+      kind = "entry";
+      alertDirection = "below";
+      label = "What-If Pullback";
+    }
+  } else if (price < safeEntry) {
+    kind = "target";
+    alertDirection = "below";
+    label = "What-If Target";
+  } else if (safeStop != null && price >= safeStop - 1e-6) {
+    kind = "stop";
+    alertDirection = "above";
+    label = "What-If Stop";
+  } else {
+    kind = "entry";
+    alertDirection = "above";
+    label = "What-If Bounce";
+  }
+
+  return {
+    id: `${normalizedTicker}:whatif:${alertDirection}:${formatAlertIdPrice(price)}`,
+    ticker: normalizedTicker,
+    kind,
+    label,
+    price,
+    direction: alertDirection,
+    currencyPrefix,
+    isHkexTickSnapped,
+  };
+}
+
+/**
+ * Formats a crisp 1-line Markdown scenario summary for clipboard sharing,
+ * including HKEX Rule 501 tick-snapped execution price for `.HK` tickers.
+ */
+export function buildWhatIfScenarioSummary(
+  input: BuildWhatIfScenarioSummaryInput,
+): string {
+  const {
+    ticker,
+    direction,
+    currencyPrefix,
+    entryPrice,
+    stopPrice,
+    shares,
+    evaluation,
+    boardLotSize,
+    boardLots,
+  } = input;
+
+  const normalizedTicker = ticker.trim().toUpperCase() || "TICKER";
+  const isHkex = isHkexInstrument(normalizedTicker, currencyPrefix);
+  const prefix = currencyPrefix.trim() || (isHkex ? "HK$" : "$");
+
+  const simPriceText = fmtPrice(evaluation.simulatedPrice, prefix);
+  const moveText = formatSignedPct(evaluation.pctFromEntry);
+  const entryText = fmtPrice(entryPrice, prefix);
+  const stopText = fmtPrice(stopPrice, prefix);
+  const pnlText = formatSignedPnl(evaluation.pnlAmount, prefix);
+  const rText = formatSignedR(evaluation.rMultiple);
+  const acctText = formatSignedPct(evaluation.accountImpactPct);
+  const zoneLabel = zoneMeta(evaluation.zone).label;
+
+  const sizeText =
+    boardLotSize != null && boardLots != null
+      ? `${shares.toLocaleString("en-US")} sh (${boardLots} ${boardLots === 1 ? "lot" : "lots"})`
+      : `${shares.toLocaleString("en-US")} sh`;
+
+  let hkexSegment = "";
+  if (isHkex && isPositiveFinite(evaluation.simulatedPrice)) {
+    const snappedPrice = roundToHkexTick(evaluation.simulatedPrice, "nearest");
+    const tickSize = getHkexTickSize(evaluation.simulatedPrice);
+    hkexSegment = ` · HKEX Tick ${fmtHkexTickPrice(snappedPrice, prefix)} (${formatHkexTickSize(tickSize)} grid)`;
+  }
+
+  return `**${normalizedTicker} (${direction} What-If)** @ ${simPriceText} (${moveText} vs ${entryText} entry${hkexSegment}) | P&L ${pnlText} (${rText}, ${acctText} acct) | Stop ${stopText} · ${sizeText} [${zoneLabel}]`;
+}
+
 export function WhatIfPriceSimulator({
   ticker,
   currencyPrefix,
@@ -347,12 +538,32 @@ export function WhatIfPriceSimulator({
     [entryPrice, stopPrice, direction],
   );
 
-  const anchorKey = `${ticker.trim().toUpperCase()}|${direction}|${round2(entryPrice)}|${round2(stopPrice)}`;
+  const levelAlerts = useLevelAlerts();
+  const normalizedTicker = ticker.trim().toUpperCase();
+  const resolvedCurrencyPrefix =
+    currencyPrefix.trim() ||
+    (isHkexInstrument(normalizedTicker, currencyPrefix) ? "HK$" : "$");
+
+  const anchorKey = `${normalizedTicker}|${direction}|${round2(entryPrice)}|${round2(stopPrice)}`;
 
   const [selection, setSelection] = useState<{
     anchorKey: string;
     price: number;
   } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   if (!bounds || !isPositiveFinite(shares)) {
     return null;
@@ -371,6 +582,22 @@ export function WhatIfPriceSimulator({
     direction,
     accountSize,
   });
+
+  const alertSpec = buildWhatIfAlertSpec({
+    ticker: normalizedTicker,
+    simulatedPrice: evaluation.simulatedPrice,
+    entryPrice,
+    stopPrice,
+    direction,
+    currencyPrefix: resolvedCurrencyPrefix,
+  });
+
+  const isAlertArmed = Boolean(
+    alertSpec && levelAlerts.some((rule) => rule.id === alertSpec.id),
+  );
+
+  const activeCopyKey = `${anchorKey}|${evaluation.simulatedPrice}|${shares}|${round2(accountSize)}`;
+  const isCopied = copiedKey === activeCopyKey;
 
   const isMovedOffDefault = Math.abs(simulatedPrice - bounds.defaultPrice) >= 0.005;
   const span = bounds.maxPrice - bounds.minPrice;
@@ -450,13 +677,68 @@ export function WhatIfPriceSimulator({
     });
   }
 
+  function handleToggleAlert() {
+    if (!alertSpec) return;
+    if (isAlertArmed) {
+      removeLevelAlert(alertSpec.id);
+      return;
+    }
+
+    const created = upsertSingleLevelAlert({
+      id: alertSpec.id,
+      ticker: alertSpec.ticker,
+      kind: alertSpec.kind,
+      label: alertSpec.label,
+      price: alertSpec.price,
+      direction: alertSpec.direction,
+      currencyPrefix: alertSpec.currencyPrefix,
+      armedSpot: entryPrice,
+    });
+    if (!created) return;
+
+    playDeskSound("arm");
+  }
+
+  async function handleCopyScenario() {
+    const summary = buildWhatIfScenarioSummary({
+      ticker: normalizedTicker,
+      direction,
+      currencyPrefix: resolvedCurrencyPrefix,
+      entryPrice,
+      stopPrice,
+      shares,
+      evaluation,
+      boardLotSize,
+      boardLots,
+    });
+
+    const ok = await copyTextToClipboard(summary);
+    if (!ok || !mountedRef.current) return;
+
+    playDeskSound("tick");
+    setCopiedKey(activeCopyKey);
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedKey(null);
+      }
+      copyTimerRef.current = null;
+    }, 2000);
+  }
+
+  const formattedAlertPrice = alertSpec
+    ? fmtHkexTickPrice(alertSpec.price, alertSpec.currencyPrefix)
+    : null;
+
   return (
     <div
       data-testid="what-if-price-simulator"
       data-zone={evaluation.zone}
       data-direction={direction}
       aria-label={`Interactive What-If price simulator for ${ticker}`}
-      className="al-print-hide print:hidden min-w-0 max-w-full space-y-3 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] p-3 sm:p-3.5"
+      className="al-print-hide print:hidden min-w-0 max-w-full space-y-3 rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-3 sm:p-3.5"
     >
       {/* Header Row */}
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
@@ -494,7 +776,7 @@ export function WhatIfPriceSimulator({
               data-testid="what-if-reset-btn"
               onClick={() => setSelection(null)}
               title={`Reset simulator to +1R (${fmtPrice(bounds.defaultPrice, currencyPrefix)})`}
-              className="al-chip-btn shrink-0 px-2 py-0.5 text-[10px]"
+              className="al-chip-btn print:hidden shrink-0 px-2 py-0.5 text-[10px]"
             >
               <RotateCcw className="size-2.5 shrink-0" aria-hidden="true" />
               <span>Reset</span>
@@ -690,12 +972,112 @@ export function WhatIfPriceSimulator({
               data-active={isActive ? "true" : "false"}
               title={`Snap to ${preset.label} (${fmtPrice(preset.price, currencyPrefix)})`}
               onClick={() => handlePriceUpdate(preset.price)}
-              className="al-chip-btn px-2.5 py-1 font-mono text-[11px] tabular-nums"
+              className="al-chip-btn print:hidden shrink-0 px-2.5 py-1 font-mono text-[11px] tabular-nums"
             >
               {preset.label}
             </button>
           );
         })}
+      </div>
+
+      {/* Execution Trigger Action Bar */}
+      <div
+        data-testid="what-if-action-bar"
+        className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] pt-2.5"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {alertSpec && formattedAlertPrice ? (
+            <span
+              data-testid="what-if-alert-context"
+              className="min-w-0 break-words font-mono text-[11px] tabular-nums"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              {alertSpec.isHkexTickSnapped
+                ? `${alertSpec.label} (${alertSpec.direction} ${formattedAlertPrice} · HKEX Rule 501)`
+                : `${alertSpec.label} (${alertSpec.direction} ${formattedAlertPrice})`}
+            </span>
+          ) : (
+            <span
+              data-testid="what-if-alert-context"
+              className="min-w-0 break-words font-mono text-[11px]"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Move slider off Entry (0%) to arm a live price alert
+            </span>
+          )}
+        </div>
+
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="what-if-arm-alert-btn"
+            aria-pressed={isAlertArmed}
+            data-armed={isAlertArmed ? "true" : "false"}
+            data-alert-kind={alertSpec?.kind ?? ""}
+            data-alert-direction={alertSpec?.direction ?? ""}
+            data-alert-price={alertSpec ? String(alertSpec.price) : ""}
+            disabled={!alertSpec}
+            onClick={handleToggleAlert}
+            title={
+              !alertSpec
+                ? "Move slider away from Entry (0%) to arm a price alert"
+                : isAlertArmed
+                  ? `Remove ${alertSpec.label} alert at ${formattedAlertPrice}`
+                  : alertSpec.isHkexTickSnapped
+                    ? `Arm live ${alertSpec.label} alert at HKEX Rule 501 tick-snapped price ${formattedAlertPrice} (from ${fmtPrice(evaluation.simulatedPrice, resolvedCurrencyPrefix)})`
+                    : `Arm live ${alertSpec.label} alert (${alertSpec.direction} ${formattedAlertPrice})`
+            }
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              !alertSpec
+                ? "cursor-not-allowed border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] opacity-60"
+                : isAlertArmed
+                  ? "cursor-pointer border-emerald-600/45 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/45 dark:bg-emerald-950/70 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                  : "cursor-pointer border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf1cf] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#322810]",
+            )}
+          >
+            {isAlertArmed ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Alert Armed</span>
+              </>
+            ) : (
+              <>
+                <Bell className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {formattedAlertPrice
+                    ? `Arm Alert @ ${formattedAlertPrice}`
+                    : "Arm Alert"}
+                </span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="what-if-copy-btn"
+            onClick={() => void handleCopyScenario()}
+            title={`Copy ${normalizedTicker} What-If scenario summary to clipboard`}
+            className={cn(
+              "al-print-hide print:hidden inline-flex shrink-0 max-w-full cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+              isCopied
+                ? "border-emerald-600/45 bg-emerald-50 text-emerald-800 dark:border-emerald-500/45 dark:bg-emerald-950/70 dark:text-emerald-300"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-foreground hover:border-[var(--al-gold)]/60 hover:bg-[var(--al-hover)]",
+            )}
+          >
+            {isCopied ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copy What-If</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
     </div>
   );

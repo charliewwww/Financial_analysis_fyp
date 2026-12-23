@@ -10,6 +10,8 @@
  *   + tidy From / To pill containers wrapping native date filter inputs.
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import {
   act,
@@ -25,6 +27,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider } from "@/lib/market-context";
+import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
 import type { AgentSummary, SignalCard } from "@/types/api";
 import type {
   MarketSectorsResponse,
@@ -203,11 +209,13 @@ function makePerformanceReport(
 
 beforeEach(() => {
   localStorage.clear();
+  clearPortfolioState();
   mockedPathname = "/agents";
 });
 
 afterEach(() => {
   cleanup();
+  clearPortfolioState();
   vi.clearAllMocks();
 });
 
@@ -1519,5 +1527,362 @@ describe("PerformancePage Market & Evaluation Snapshot & Date Filter Polish", ()
     });
     expect(within(snapshot).getByText("HK · HKD")).toBeInTheDocument();
     expect(within(snapshot).getByText("Hong Kong")).toBeInTheDocument();
+  });
+});
+
+// ── Cycle 96C: Persistent Desk Weights & Portfolio In Book Awareness ─────────
+
+describe("Cycle 96C: Persistent Desk Weights & Portfolio In Book Awareness", () => {
+  function mockUsSandboxApi() {
+    vi.mocked(api.fetchAgents).mockResolvedValue(BUILTIN_AGENTS);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({
+          id: 9601,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          confidence: 0.86,
+          created_at: "2026-12-15T12:00:00Z",
+        }),
+        makeSignalCard({
+          id: 9602,
+          ticker: "NVDA",
+          agent_id: 2,
+          signal: "BULLISH",
+          conviction: 3,
+          confidence: 0.8,
+          created_at: "2026-12-15T12:01:00Z",
+        }),
+        makeSignalCard({
+          id: 9603,
+          ticker: "NVDA",
+          agent_id: 3,
+          signal: "NEUTRAL",
+          conviction: 3,
+          confidence: 0.74,
+          created_at: "2026-12-15T12:02:00Z",
+        }),
+        makeSignalCard({
+          id: 9604,
+          ticker: "NVDA",
+          agent_id: 4,
+          signal: "BEARISH",
+          conviction: 4,
+          confidence: 0.78,
+          created_at: "2026-12-15T12:03:00Z",
+        }),
+        makeSignalCard({
+          id: 9605,
+          ticker: "MSFT",
+          agent_id: 3,
+          signal: "BEARISH",
+          conviction: 4,
+          created_at: "2026-12-15T11:30:00Z",
+        }),
+        makeSignalCard({
+          id: 9606,
+          ticker: "LLY",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          created_at: "2026-12-15T11:15:00Z",
+        }),
+      ],
+      total: 6,
+      page: 1,
+      page_size: 40,
+    });
+  }
+
+  it("saves custom slider weights to marketpulse-desk-weights-v1 with playDeskSound('complete'), 2s emerald Saved (zero duplicate ✓), hydrates on remount, and resets cleanly via agents-reset-weights-btn", async () => {
+    mockUsSandboxApi();
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const firstView = renderWithProviders(<AgentGallery />);
+      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+
+      // Nothing saved initially -> Reset Saved is hidden, Save Weights is visible & print:hidden
+      const saveBtn = within(sandbox).getByTestId("agents-save-weights-btn");
+      expect(saveBtn).toHaveClass("al-chip-btn", "print:hidden", "shrink-0");
+      expect(saveBtn).toHaveTextContent("Save Weights");
+      expect(
+        within(sandbox).queryByTestId("agents-reset-weights-btn"),
+      ).not.toBeInTheDocument();
+
+      // Customize sliders: Supply Chain -> 1.75x, Risk -> 2.00x
+      fireEvent.change(
+        within(sandbox).getByRole("slider", { name: "Supply Chain weight" }),
+        { target: { value: "1.75" } },
+      );
+      fireEvent.change(
+        within(sandbox).getByRole("slider", { name: "Risk weight" }),
+        { target: { value: "2" } },
+      );
+      expect(
+        within(sandbox).getByTestId("sandbox-weight-supply_chain"),
+      ).toHaveTextContent("1.75×");
+      expect(within(sandbox).getByTestId("sandbox-weight-risk")).toHaveTextContent(
+        "2.00×",
+      );
+
+      vi.useFakeTimers();
+      soundSpy.mockClear();
+
+      fireEvent.click(saveBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+
+      // Stored in marketpulse-desk-weights-v1
+      const storedRaw = localStorage.getItem("marketpulse-desk-weights-v1");
+      expect(storedRaw).not.toBeNull();
+      expect(JSON.parse(storedRaw ?? "{}")).toEqual({
+        supply_chain: 1.75,
+        momentum: 1,
+        value: 1,
+        risk: 2,
+        preset: "custom",
+      });
+
+      // Emerald Saved confirmation with SVG <Check /> and ZERO literal duplicate "✓"
+      expect(saveBtn).toHaveTextContent("Saved");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn.querySelector("svg")).not.toBeNull();
+      expect(saveBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(saveBtn.style.color).toBe("var(--al-green-fg)");
+
+      // Conditional Reset Saved button appears immediately
+      const resetBtn = within(sandbox).getByTestId("agents-reset-weights-btn");
+      expect(resetBtn).toHaveClass("al-chip-btn", "print:hidden", "shrink-0");
+      expect(resetBtn).toHaveTextContent("Reset Saved");
+
+      // Holds emerald Saved for 2000ms then reverts cleanly
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(saveBtn).toHaveTextContent("Saved");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(saveBtn).toHaveTextContent("Save Weights");
+
+      // Trigger confirmation timer again, then unmount before it fires -> zero errors
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveTextContent("Saved");
+      firstView.unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      vi.useRealTimers();
+
+      // Remount fresh AgentGallery -> lazy useState hydrates exact saved weights immediately
+      renderWithProviders(<AgentGallery />);
+      const remountedSandbox = await screen.findByTestId("desk-weighting-sandbox");
+
+      expect(
+        within(remountedSandbox).getByTestId("sandbox-weight-supply_chain"),
+      ).toHaveTextContent("1.75×");
+      expect(
+        within(remountedSandbox).getByTestId("sandbox-weight-momentum"),
+      ).toHaveTextContent("1.00×");
+      expect(
+        within(remountedSandbox).getByTestId("sandbox-weight-value"),
+      ).toHaveTextContent("1.00×");
+      expect(
+        within(remountedSandbox).getByTestId("sandbox-weight-risk"),
+      ).toHaveTextContent("2.00×");
+      expect(within(remountedSandbox).getByText("Custom mix")).toBeInTheDocument();
+
+      // Click Reset Saved -> clears storage, fires tick, restores equal 1.00x defaults (+21), hides Reset Saved
+      const remountedResetBtn = within(remountedSandbox).getByTestId(
+        "agents-reset-weights-btn",
+      );
+      soundSpy.mockClear();
+      fireEvent.click(remountedResetBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(localStorage.getItem("marketpulse-desk-weights-v1")).toBeNull();
+      expect(
+        within(remountedSandbox).queryByTestId("agents-reset-weights-btn"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(remountedSandbox).getByTestId("sandbox-weight-supply_chain"),
+      ).toHaveTextContent("1.00×");
+      expect(
+        within(remountedSandbox).getByTestId("sandbox-weight-risk"),
+      ).toHaveTextContent("1.00×");
+      expect(
+        within(remountedSandbox).getByTestId("sandbox-weighted-score"),
+      ).toHaveTextContent("+21");
+    } finally {
+      vi.useRealTimers();
+      soundSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("hydrates a saved Risk-First preset across remounts and falls back gracefully on corrupted storage", async () => {
+    mockUsSandboxApi();
+
+    // Corrupted JSON in storage must fall back silently to balanced defaults
+    localStorage.setItem("marketpulse-desk-weights-v1", "{bad-json");
+    const corruptView = renderWithProviders(<AgentGallery />);
+    const corruptSandbox = await screen.findByTestId("desk-weighting-sandbox");
+    expect(
+      within(corruptSandbox).getByTestId("sandbox-weighted-score"),
+    ).toHaveTextContent("+21");
+    expect(
+      within(corruptSandbox).queryByTestId("agents-reset-weights-btn"),
+    ).not.toBeInTheDocument();
+
+    // Select Risk-First and save
+    fireEvent.click(
+      within(corruptSandbox).getByRole("button", { name: "Risk-First" }),
+    );
+    fireEvent.click(
+      within(corruptSandbox).getByTestId("agents-save-weights-btn"),
+    );
+    corruptView.unmount();
+
+    // Remount -> Risk-First is active with -6 MIXED and Reset Saved visible
+    renderWithProviders(<AgentGallery />);
+    const remounted = await screen.findByTestId("desk-weighting-sandbox");
+    expect(
+      within(remounted).getByRole("button", { name: "Risk-First" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(within(remounted).getByTestId("sandbox-weight-risk")).toHaveTextContent(
+      "2.00×",
+    );
+    expect(within(remounted).getByTestId("sandbox-weighted-score")).toHaveTextContent(
+      "-6",
+    );
+    expect(within(remounted).getByTestId("sandbox-posture-pill")).toHaveTextContent(
+      "MIXED",
+    );
+    expect(
+      within(remounted).getByTestId("agents-reset-weights-btn"),
+    ).toBeInTheDocument();
+  });
+
+  it("displays high-contrast brushed-gold In Book badges on owned US & HKEX-normalized covered ticker chips and hides them when portfolio is empty", async () => {
+    mockUsSandboxApi();
+
+    // 1. Empty portfolio -> zero In Book badges
+    const usView = renderWithProviders(<AgentGallery />);
+    const usSandbox = await screen.findByTestId("desk-weighting-sandbox");
+    expect(
+      within(usSandbox).queryByTestId("agents-ticker-in-book-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(usSandbox).queryByTestId("agents-ticker-in-book-MSFT"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(usSandbox).queryByTestId("agents-ticker-in-book-LLY"),
+    ).not.toBeInTheDocument();
+
+    // 2. Adding NVDA reactively surfaces brushed-gold In Book pill with high-contrast light/dark classes
+    act(() => {
+      upsertPortfolioHolding({ ticker: " nvda ", shares: 15, avgCost: 136.5 });
+    });
+
+    const nvdaBadge = await within(usSandbox).findByTestId(
+      "agents-ticker-in-book-NVDA",
+    );
+    expect(nvdaBadge).toHaveAttribute("title", "Held in portfolio");
+    expect(nvdaBadge).toHaveTextContent("In Book");
+    expect(nvdaBadge.className).toContain("bg-[#fef9eb]");
+    expect(nvdaBadge.className).toContain("text-[#7c5a00]");
+    expect(nvdaBadge.className).toContain("dark:bg-[#241d0c]");
+    expect(nvdaBadge.className).toContain("dark:text-[#f5d57a]");
+    expect(nvdaBadge.className).toContain("border-[var(--al-gold)]");
+    expect(
+      within(usSandbox).queryByTestId("agents-ticker-in-book-MSFT"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(usSandbox).queryByTestId("agents-ticker-in-book-LLY"),
+    ).not.toBeInTheDocument();
+
+    // Clearing portfolio hides In Book badge again
+    act(() => {
+      clearPortfolioState();
+    });
+    await waitFor(() => {
+      expect(
+        within(usSandbox).queryByTestId("agents-ticker-in-book-NVDA"),
+      ).not.toBeInTheDocument();
+    });
+    usView.unmount();
+
+    // 3. HKEX normalization: holdings stored as "700.HK" and "009988.HK" match covered chips "0700.HK" & "9988.HK"
+    localStorage.setItem("marketpulse-market", "hk");
+    upsertPortfolioHolding({ ticker: "700.HK", shares: 200, avgCost: 352 });
+    upsertPortfolioHolding({ ticker: "009988.HK", shares: 500, avgCost: 85 });
+
+    vi.mocked(api.fetchPerformance).mockResolvedValue(
+      makePerformanceReport({
+        by_market: [{ key: "hk", n: 4, correct: 3, hit_rate: 0.75 }],
+      }),
+    );
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeSignalCard({ id: 9701, ticker: "0700.HK", agent_id: 1, signal: "BULLISH", conviction: 4 }),
+        makeSignalCard({ id: 9702, ticker: "9988.HK", agent_id: 4, signal: "BEARISH", conviction: 4 }),
+        makeSignalCard({ id: 9703, ticker: "1299.HK", agent_id: 3, signal: "NEUTRAL", conviction: 3 }),
+      ],
+      total: 3,
+      page: 1,
+      page_size: 40,
+    });
+
+    renderWithProviders(<AgentGallery />);
+    const hkSandbox = await screen.findByTestId("desk-weighting-sandbox");
+
+    const tencentBadge = await within(hkSandbox).findByTestId(
+      "agents-ticker-in-book-0700.HK",
+    );
+    const babaBadge = within(hkSandbox).getByTestId(
+      "agents-ticker-in-book-9988.HK",
+    );
+    expect(tencentBadge).toHaveAttribute("title", "Held in portfolio");
+    expect(tencentBadge).toHaveTextContent("In Book");
+    expect(babaBadge).toHaveAttribute("title", "Held in portfolio");
+    expect(babaBadge).toHaveTextContent("In Book");
+    expect(
+      within(hkSandbox).queryByTestId("agents-ticker-in-book-1299.HK"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("preserves valid Next.js 16 exports on app/agents/page.tsx and keeps zero .al-glass across agents/page.tsx and AgentGallery.tsx", async () => {
+    const agentsPageModule = await import("@/app/agents/page");
+    const allowedNextPageExports = new Set(["default", "metadata"]);
+    expect(typeof agentsPageModule.default).toBe("function");
+    for (const exportKey of Object.keys(agentsPageModule)) {
+      expect(
+        allowedNextPageExports.has(exportKey),
+        `Unexpected non-Next.js export on app/agents/page.tsx: ${exportKey}`,
+      ).toBe(true);
+    }
+
+    const agentsPageSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/agents/page.tsx"),
+      "utf8",
+    );
+    const agentGallerySource = fs.readFileSync(
+      path.resolve(__dirname, "../components/AgentGallery.tsx"),
+      "utf8",
+    );
+
+    expect(agentsPageSource).not.toMatch(/\bal-glass\b/);
+    expect(agentGallerySource).not.toMatch(/\bal-glass\b/);
+    expect(agentGallerySource).toContain("marketpulse-desk-weights-v1");
+    expect(agentGallerySource).not.toMatch(/useEffect\([\s\S]{0,400}\bset[A-Z]\w*\(/);
   });
 });

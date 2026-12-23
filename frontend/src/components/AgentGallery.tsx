@@ -9,12 +9,15 @@ import {
   ArrowLeftRight,
   ArrowRight,
   BookOpen,
+  Check,
   ChevronDown,
   Copy,
   Crown,
   FilePenLine,
   PlayCircle,
   Printer,
+  RotateCcw,
+  Save,
   Scale,
   ShieldAlert,
   SlidersHorizontal,
@@ -29,6 +32,11 @@ import type { PerformanceBreakdown } from "@/lib/api";
 import type { AgentSummary, Signal, SignalCard } from "@/types/api";
 import { sortAgents } from "@/lib/agent-catalog";
 import { useMarket, type MarketId } from "@/lib/market-context";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+  type PortfolioHolding,
+} from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
@@ -40,6 +48,7 @@ import { Pill, type PillVariant } from "@/components/primitives";
 import { cn } from "@/lib/utils";
 
 const MIN_INSTRUCTIONS_CHARS = 40;
+const DESK_WEIGHTS_STORAGE_KEY = "marketpulse-desk-weights-v1";
 
 export type DeskKey = "supply_chain" | "momentum" | "value" | "risk";
 export type WeightPresetId = "equal" | "risk_first" | "accuracy" | "custom";
@@ -47,6 +56,17 @@ export type DeskWeights = Record<DeskKey, number>;
 type SandboxPosture = "BULLISH" | "MIXED" | "NEUTRAL" | "BEARISH";
 type TopDeskBadgeMode = "none" | "unique" | "partial_tie" | "evenly_matched";
 type SignalCardWithAgentName = SignalCard & { agent_name?: string | null };
+
+interface SavedDeskWeightsRecord {
+  weights: DeskWeights;
+  preset: WeightPresetId;
+}
+
+interface DeskWeightState {
+  activePreset: WeightPresetId;
+  customWeights: DeskWeights;
+  hasSavedWeights: boolean;
+}
 
 interface DeskStanceProfile {
   bullCount: number;
@@ -249,6 +269,129 @@ function stancePillVariant(signal: Signal | SandboxPosture): PillVariant {
 function clampWeight(value: number): number {
   const clamped = Math.max(0.5, Math.min(2.0, value));
   return Math.round(clamped * 4) / 4;
+}
+
+function normalizeTickerKey(raw: string): string {
+  const norm = normalizePortfolioTicker(raw);
+  if (!norm) return "";
+  const hkDigits = /^0*(\d{1,4})\.HK$/.exec(norm);
+  return hkDigits ? `${hkDigits[1].padStart(4, "0")}.HK` : norm;
+}
+
+function weightsMatch(a: DeskWeights, b: DeskWeights): boolean {
+  return (
+    Math.abs(a.supply_chain - b.supply_chain) < 1e-6 &&
+    Math.abs(a.momentum - b.momentum) < 1e-6 &&
+    Math.abs(a.value - b.value) < 1e-6 &&
+    Math.abs(a.risk - b.risk) < 1e-6
+  );
+}
+
+function readSavedDeskWeights(): SavedDeskWeightsRecord | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(DESK_WEIGHTS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const obj = parsed as Record<string, unknown>;
+    const candidate =
+      obj.weights && typeof obj.weights === "object"
+        ? (obj.weights as Record<string, unknown>)
+        : obj;
+
+    const sc = candidate.supply_chain;
+    const mom = candidate.momentum;
+    const val = candidate.value;
+    const risk = candidate.risk;
+
+    if (
+      typeof sc !== "number" ||
+      !Number.isFinite(sc) ||
+      typeof mom !== "number" ||
+      !Number.isFinite(mom) ||
+      typeof val !== "number" ||
+      !Number.isFinite(val) ||
+      typeof risk !== "number" ||
+      !Number.isFinite(risk)
+    ) {
+      return null;
+    }
+
+    const weights: DeskWeights = {
+      supply_chain: clampWeight(sc),
+      momentum: clampWeight(mom),
+      value: clampWeight(val),
+      risk: clampWeight(risk),
+    };
+
+    const rawPreset = obj.preset;
+    let preset: WeightPresetId = "custom";
+    if (rawPreset === "equal" && weightsMatch(weights, EQUAL_WEIGHTS)) {
+      preset = "equal";
+    } else if (
+      rawPreset === "risk_first" &&
+      weightsMatch(weights, RISK_FIRST_WEIGHTS)
+    ) {
+      preset = "risk_first";
+    } else if (weightsMatch(weights, EQUAL_WEIGHTS)) {
+      preset = "equal";
+    } else if (weightsMatch(weights, RISK_FIRST_WEIGHTS)) {
+      preset = "risk_first";
+    }
+
+    return { weights, preset };
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedDeskWeights(
+  weights: DeskWeights,
+  preset: WeightPresetId,
+): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const payload = {
+      supply_chain: clampWeight(weights.supply_chain),
+      momentum: clampWeight(weights.momentum),
+      value: clampWeight(weights.value),
+      risk: clampWeight(weights.risk),
+      preset,
+    };
+    window.localStorage.setItem(
+      DESK_WEIGHTS_STORAGE_KEY,
+      JSON.stringify(payload),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearSavedDeskWeights(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(DESK_WEIGHTS_STORAGE_KEY);
+  } catch {
+    /* ignore storage restrictions */
+  }
+}
+
+function createInitialDeskWeightState(): DeskWeightState {
+  const saved = readSavedDeskWeights();
+  if (!saved) {
+    return {
+      activePreset: "equal",
+      customWeights: EQUAL_WEIGHTS,
+      hasSavedWeights: false,
+    };
+  }
+  return {
+    activePreset: saved.preset,
+    customWeights: saved.weights,
+    hasSavedWeights: true,
+  };
 }
 
 function parseTimestampMs(raw: string | null | undefined): number {
@@ -592,6 +735,7 @@ function agentRoleMeta(
 
 export function AgentGallery() {
   const { market } = useMarket();
+  const portfolio = usePortfolioState();
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -602,12 +746,27 @@ export function AgentGallery() {
     market: MarketId;
     ticker: string;
   } | null>(null);
-  const [activePreset, setActivePreset] = useState<WeightPresetId>("equal");
-  const [customWeights, setCustomWeights] = useState<DeskWeights>(EQUAL_WEIGHTS);
+  const [weightState, setWeightState] = useState<DeskWeightState>(
+    createInitialDeskWeightState,
+  );
+  const { activePreset, customWeights, hasSavedWeights } = weightState;
+  const [savedWeightsFeedback, setSavedWeightsFeedback] = useState(false);
   const [copiedWeights, setCopiedWeights] = useState(false);
   const copyWeightsTimerRef = useRef<number | null>(null);
+  const saveWeightsTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
+
+  const ownedHoldingsByTicker = useMemo(() => {
+    const map = new Map<string, PortfolioHolding>();
+    for (const holding of portfolio.holdings) {
+      const key = normalizeTickerKey(holding.ticker);
+      if (key && !map.has(key)) {
+        map.set(key, holding);
+      }
+    }
+    return map;
+  }, [portfolio.holdings]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -616,6 +775,10 @@ export function AgentGallery() {
       if (copyWeightsTimerRef.current !== null) {
         window.clearTimeout(copyWeightsTimerRef.current);
         copyWeightsTimerRef.current = null;
+      }
+      if (saveWeightsTimerRef.current !== null) {
+        window.clearTimeout(saveWeightsTimerRef.current);
+        saveWeightsTimerRef.current = null;
       }
     };
   }, []);
@@ -955,19 +1118,74 @@ export function AgentGallery() {
 
   function handlePresetSelect(preset: Exclude<WeightPresetId, "custom">) {
     playDeskSound("tick");
-    setActivePreset(preset);
-    if (preset === "equal") setCustomWeights(EQUAL_WEIGHTS);
-    else if (preset === "risk_first") setCustomWeights(RISK_FIRST_WEIGHTS);
-    else setCustomWeights(accuracyWeights);
+    const nextWeights =
+      preset === "equal"
+        ? EQUAL_WEIGHTS
+        : preset === "risk_first"
+          ? RISK_FIRST_WEIGHTS
+          : accuracyWeights;
+    setWeightState((prev) => ({
+      ...prev,
+      activePreset: preset,
+      customWeights: nextWeights,
+    }));
   }
 
   function handleSliderChange(deskKey: DeskKey, nextValue: number) {
     const snapped = clampWeight(nextValue);
-    setCustomWeights({
-      ...effectiveWeights,
-      [deskKey]: snapped,
+    setWeightState((prev) => ({
+      ...prev,
+      activePreset: "custom",
+      customWeights: {
+        ...effectiveWeights,
+        [deskKey]: snapped,
+      },
+    }));
+  }
+
+  function handleSaveDeskWeights() {
+    const normalized: DeskWeights = {
+      supply_chain: clampWeight(effectiveWeights.supply_chain),
+      momentum: clampWeight(effectiveWeights.momentum),
+      value: clampWeight(effectiveWeights.value),
+      risk: clampWeight(effectiveWeights.risk),
+    };
+    const persistedPreset: WeightPresetId =
+      activePreset === "equal" || activePreset === "risk_first"
+        ? activePreset
+        : "custom";
+    const wrote = writeSavedDeskWeights(normalized, persistedPreset);
+    playDeskSound("complete");
+    if (!isMountedRef.current) return;
+    setWeightState((prev) => ({
+      ...prev,
+      customWeights: normalized,
+      hasSavedWeights: wrote || prev.hasSavedWeights,
+    }));
+    setSavedWeightsFeedback(true);
+    if (saveWeightsTimerRef.current !== null) {
+      window.clearTimeout(saveWeightsTimerRef.current);
+    }
+    saveWeightsTimerRef.current = window.setTimeout(() => {
+      if (!isMountedRef.current) return;
+      setSavedWeightsFeedback(false);
+      saveWeightsTimerRef.current = null;
+    }, 2000);
+  }
+
+  function handleResetSavedWeights() {
+    clearSavedDeskWeights();
+    playDeskSound("tick");
+    if (saveWeightsTimerRef.current !== null) {
+      window.clearTimeout(saveWeightsTimerRef.current);
+      saveWeightsTimerRef.current = null;
+    }
+    setSavedWeightsFeedback(false);
+    setWeightState({
+      activePreset: "equal",
+      customWeights: EQUAL_WEIGHTS,
+      hasSavedWeights: false,
     });
-    setActivePreset("custom");
   }
 
   const createSkill = useMutation({
@@ -1678,21 +1896,26 @@ export function AgentGallery() {
             <div
               role="group"
               aria-label="Covered tickers"
-              className="flex flex-wrap items-center gap-1.5"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
             >
               {coveredTickers.map((entry) => {
                 const isSelected = entry.ticker === activeTickerEntry.ticker;
+                const normKey = normalizeTickerKey(entry.ticker);
+                const isInBook = normKey
+                  ? ownedHoldingsByTicker.has(normKey)
+                  : false;
                 return (
                   <button
                     key={entry.ticker}
                     type="button"
                     aria-pressed={isSelected}
                     data-active={isSelected}
+                    data-in-book={isInBook ? "true" : undefined}
                     onClick={() => {
                       playDeskSound("tick");
                       setTickerSelection({ market, ticker: entry.ticker });
                     }}
-                    className="al-chip-btn font-mono transition-shadow duration-150"
+                    className="al-chip-btn max-w-full shrink-0 font-mono transition-shadow duration-150"
                   >
                     <span className="font-bold">{entry.ticker}</span>
                     <span
@@ -1705,6 +1928,19 @@ export function AgentGallery() {
                     >
                       {entry.coveredCount}/4
                     </span>
+                    {isInBook ? (
+                      <span
+                        data-testid={`agents-ticker-in-book-${entry.ticker}`}
+                        title="Held in portfolio"
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="inline-block size-1.5 shrink-0 rounded-full bg-[var(--al-gold)]"
+                        />
+                        <span>In Book</span>
+                      </span>
+                    ) : null}
                   </button>
                 );
               })}
@@ -1761,6 +1997,47 @@ export function AgentGallery() {
                 aria-label="Export desk weighting snapshot"
                 className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-2 print:hidden"
               >
+                <button
+                  type="button"
+                  data-testid="agents-save-weights-btn"
+                  onClick={handleSaveDeskWeights}
+                  title="Save current 4-desk weights to this browser for future sessions"
+                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  style={
+                    savedWeightsFeedback
+                      ? {
+                          borderColor:
+                            "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                          backgroundColor: "var(--al-green-bg)",
+                          color: "var(--al-green-fg)",
+                        }
+                      : undefined
+                  }
+                >
+                  {savedWeightsFeedback ? (
+                    <>
+                      <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Saved</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Save Weights</span>
+                    </>
+                  )}
+                </button>
+                {hasSavedWeights ? (
+                  <button
+                    type="button"
+                    data-testid="agents-reset-weights-btn"
+                    onClick={handleResetSavedWeights}
+                    title="Clear saved desk weights and restore balanced 1.00× defaults"
+                    className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap transition-shadow duration-150 print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60"
+                  >
+                    <RotateCcw className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Reset Saved</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   data-testid="agents-copy-sandbox-btn"

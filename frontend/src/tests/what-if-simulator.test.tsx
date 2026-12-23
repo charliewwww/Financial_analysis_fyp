@@ -14,7 +14,7 @@
  */
 
 import React from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -25,11 +25,19 @@ import {
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
 import {
+  buildWhatIfAlertSpec,
+  buildWhatIfScenarioSummary,
   computeWhatIfBounds,
   evaluateWhatIfPrice,
   WhatIfPriceSimulator,
 } from "@/components/WhatIfPriceSimulator";
-import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
+import * as deskAudio from "@/lib/desk-audio";
+import { isValidHkexTick } from "@/lib/hkex-ticks";
+import {
+  clearAllLevelAlerts,
+  LEVEL_ALERTS_STORAGE_KEY,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/tickers",
@@ -72,6 +80,7 @@ afterEach(() => {
   clearPlannerCatalystCache();
   clearPlannerRegimeCache();
   clearTradePlannerFxCache();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -604,5 +613,541 @@ describe("WhatIfPriceSimulator inside TradeDisciplinePlanner", () => {
       />,
     );
     expect(container.firstChild).toBeNull();
+  });
+});
+
+describe("Cycle 96 Track 96A: What-If instant execution triggers (Arm Alert & Copy What-If)", () => {
+  it("builds smart alert specs via buildWhatIfAlertSpec for US LONG, US SHORT, and HKEX 0700.HK Rule 501 (HK$0.20 grid)", () => {
+    // 1. US LONG target above entry
+    expect(
+      buildWhatIfAlertSpec({
+        ticker: " nvda ",
+        simulatedPrice: 218.4,
+        entryPrice: 200,
+        stopPrice: 190,
+        direction: "LONG",
+        currencyPrefix: "$",
+      }),
+    ).toEqual({
+      id: "NVDA:whatif:above:218.40",
+      ticker: "NVDA",
+      kind: "target",
+      label: "What-If Target",
+      price: 218.4,
+      direction: "above",
+      currencyPrefix: "$",
+      isHkexTickSnapped: false,
+    });
+
+    // 2. US LONG pullback below entry (above stop)
+    expect(
+      buildWhatIfAlertSpec({
+        ticker: "NVDA",
+        simulatedPrice: 195,
+        entryPrice: 200,
+        stopPrice: 190,
+        direction: "LONG",
+        currencyPrefix: "$",
+      }),
+    ).toEqual({
+      id: "NVDA:whatif:below:195.00",
+      ticker: "NVDA",
+      kind: "entry",
+      label: "What-If Pullback",
+      price: 195,
+      direction: "below",
+      currencyPrefix: "$",
+      isHkexTickSnapped: false,
+    });
+
+    // 3. US LONG at or below stop -> kind: "stop", label: "What-If Stop"
+    expect(
+      buildWhatIfAlertSpec({
+        ticker: "NVDA",
+        simulatedPrice: 180.5,
+        entryPrice: 200,
+        stopPrice: 190,
+        direction: "LONG",
+        currencyPrefix: "$",
+      }),
+    ).toEqual({
+      id: "NVDA:whatif:below:180.50",
+      ticker: "NVDA",
+      kind: "stop",
+      label: "What-If Stop",
+      price: 180.5,
+      direction: "below",
+      currencyPrefix: "$",
+      isHkexTickSnapped: false,
+    });
+
+    // 4. US SHORT target below entry, bounce entry above entry, and stop above stop
+    expect(
+      buildWhatIfAlertSpec({
+        ticker: "TSLA",
+        simulatedPrice: 185,
+        entryPrice: 200,
+        stopPrice: 210,
+        direction: "SHORT",
+        currencyPrefix: "$",
+      }),
+    ).toEqual({
+      id: "TSLA:whatif:below:185.00",
+      ticker: "TSLA",
+      kind: "target",
+      label: "What-If Target",
+      price: 185,
+      direction: "below",
+      currencyPrefix: "$",
+      isHkexTickSnapped: false,
+    });
+
+    expect(
+      buildWhatIfAlertSpec({
+        ticker: "TSLA",
+        simulatedPrice: 205,
+        entryPrice: 200,
+        stopPrice: 210,
+        direction: "SHORT",
+        currencyPrefix: "$",
+      }),
+    ).toEqual({
+      id: "TSLA:whatif:above:205.00",
+      ticker: "TSLA",
+      kind: "entry",
+      label: "What-If Bounce",
+      price: 205,
+      direction: "above",
+      currencyPrefix: "$",
+      isHkexTickSnapped: false,
+    });
+
+    expect(
+      buildWhatIfAlertSpec({
+        ticker: "TSLA",
+        simulatedPrice: 215,
+        entryPrice: 200,
+        stopPrice: 210,
+        direction: "SHORT",
+        currencyPrefix: "$",
+      }),
+    ).toEqual({
+      id: "TSLA:whatif:above:215.00",
+      ticker: "TSLA",
+      kind: "stop",
+      label: "What-If Stop",
+      price: 215,
+      direction: "above",
+      currencyPrefix: "$",
+      isHkexTickSnapped: false,
+    });
+
+    // 5. HKEX 0700.HK Rule 501 tick-snapping on the HK$0.20 grid (HK$200–HK$500 band)
+    const hkTarget = buildWhatIfAlertSpec({
+      ticker: "0700.HK",
+      simulatedPrice: 435.15,
+      entryPrice: 410,
+      stopPrice: 390,
+      direction: "LONG",
+      currencyPrefix: "HK$",
+    });
+    expect(hkTarget).toEqual({
+      id: "0700.HK:whatif:above:435.20",
+      ticker: "0700.HK",
+      kind: "target",
+      label: "What-If Target",
+      price: 435.2,
+      direction: "above",
+      currencyPrefix: "HK$",
+      isHkexTickSnapped: true,
+    });
+    expect(isValidHkexTick(hkTarget!.price)).toBe(true);
+
+    const hkPullback = buildWhatIfAlertSpec({
+      ticker: "0700.HK",
+      simulatedPrice: 402.07,
+      entryPrice: 410,
+      stopPrice: 390,
+      direction: "LONG",
+      currencyPrefix: "HK$",
+    });
+    expect(hkPullback).toEqual({
+      id: "0700.HK:whatif:below:402.00",
+      ticker: "0700.HK",
+      kind: "entry",
+      label: "What-If Pullback",
+      price: 402,
+      direction: "below",
+      currencyPrefix: "HK$",
+      isHkexTickSnapped: true,
+    });
+    expect(isValidHkexTick(hkPullback!.price)).toBe(true);
+
+    const hkGapStop = buildWhatIfAlertSpec({
+      ticker: "0700.HK",
+      simulatedPrice: 470.25,
+      entryPrice: 520,
+      stopPrice: 495,
+      direction: "LONG",
+      currencyPrefix: "HK$",
+    });
+    expect(hkGapStop).toEqual({
+      id: "0700.HK:whatif:below:470.20",
+      ticker: "0700.HK",
+      kind: "stop",
+      label: "What-If Stop",
+      price: 470.2,
+      direction: "below",
+      currencyPrefix: "HK$",
+      isHkexTickSnapped: true,
+    });
+    expect(isValidHkexTick(hkGapStop!.price)).toBe(true);
+
+    // Already on-tick HKEX price keeps isHkexTickSnapped: false while staying tick-valid
+    const hkAlreadyValid = buildWhatIfAlertSpec({
+      ticker: "0700.HK",
+      simulatedPrice: 420.2,
+      entryPrice: 410,
+      stopPrice: 390,
+      direction: "LONG",
+    });
+    expect(hkAlreadyValid?.price).toBe(420.2);
+    expect(hkAlreadyValid?.currencyPrefix).toBe("HK$");
+    expect(hkAlreadyValid?.isHkexTickSnapped).toBe(false);
+
+    // 6. Entry (0% move) & invalid inputs return null
+    expect(
+      buildWhatIfAlertSpec({
+        ticker: "NVDA",
+        simulatedPrice: 200,
+        entryPrice: 200,
+        stopPrice: 190,
+        direction: "LONG",
+        currencyPrefix: "$",
+      }),
+    ).toBeNull();
+    expect(
+      buildWhatIfAlertSpec({
+        ticker: "",
+        simulatedPrice: 210,
+        entryPrice: 200,
+        stopPrice: 190,
+        direction: "LONG",
+      }),
+    ).toBeNull();
+    expect(
+      buildWhatIfAlertSpec({
+        ticker: "NVDA",
+        simulatedPrice: 0,
+        entryPrice: 200,
+        stopPrice: 190,
+        direction: "LONG",
+      }),
+    ).toBeNull();
+  });
+
+  it("formats crisp 1-line Markdown summaries via buildWhatIfScenarioSummary with HKEX Rule 501 tick precision", () => {
+    const usEval = evaluateWhatIfPrice({
+      simulatedPrice: 218.4,
+      entryPrice: 200,
+      stopPrice: 190,
+      shares: 25,
+      direction: "LONG",
+      accountSize: 25_000,
+    });
+    const usSummary = buildWhatIfScenarioSummary({
+      ticker: "NVDA",
+      direction: "LONG",
+      currencyPrefix: "$",
+      entryPrice: 200,
+      stopPrice: 190,
+      shares: 25,
+      evaluation: usEval,
+    });
+    expect(usSummary).toContain("**NVDA (LONG What-If)**");
+    expect(usSummary).toContain("$218.40");
+    expect(usSummary).toContain("+9.2%");
+    expect(usSummary).toContain("+$460");
+    expect(usSummary).toContain("+1.84R");
+    expect(usSummary).toContain("+1.8% acct");
+    expect(usSummary).not.toContain("HKEX Tick");
+
+    const hkEval = evaluateWhatIfPrice({
+      simulatedPrice: 470.25,
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      direction: "LONG",
+      accountSize: 250_000,
+    });
+    const hkSummary = buildWhatIfScenarioSummary({
+      ticker: "0700.HK",
+      direction: "LONG",
+      currencyPrefix: "HK$",
+      entryPrice: 520,
+      stopPrice: 495,
+      shares: 100,
+      evaluation: hkEval,
+      boardLotSize: 100,
+      boardLots: 1,
+    });
+    expect(hkSummary).toContain("**0700.HK (LONG What-If)**");
+    expect(hkSummary).toContain("HK$470.25");
+    expect(hkSummary).toContain("-9.6%");
+    expect(hkSummary).toContain("HKEX Tick HK$470.20 (HK$0.20 grid)");
+    expect(hkSummary).toContain("-HK$4,975");
+    expect(hkSummary).toContain("-1.99R");
+    expect(hkSummary).toContain("100 sh (1 lot)");
+  });
+
+  it("arms and disarms live level alerts via what-if-arm-alert-btn with playDeskSound('arm'), zero duplicate checkmarks, and dark-mode safe gold styling", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <WhatIfPriceSimulator
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        shares={25}
+        direction="LONG"
+        accountSize={25_000}
+      />,
+    );
+
+    const simulator = screen.getByTestId("what-if-price-simulator");
+    const armBtn = within(simulator).getByTestId("what-if-arm-alert-btn");
+
+    // Default +1R ($210.00): unarmed high-contrast gold accent (NO al-chip-btn override conflict)
+    expect(armBtn).toBeEnabled();
+    expect(armBtn).toHaveAttribute("aria-pressed", "false");
+    expect(armBtn).toHaveAttribute("data-armed", "false");
+    expect(armBtn).toHaveTextContent("Arm Alert @ $210.00");
+    expect(armBtn.className).toContain("bg-[#fef9eb]");
+    expect(armBtn.className).toContain("text-[#7c5a00]");
+    expect(armBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(armBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(armBtn.className).toContain("print:hidden");
+    expect(armBtn.className).not.toContain("al-chip-btn");
+    expect(armBtn.className).not.toContain("al-glass");
+
+    // Click to arm alert -> persisted in level-alerts-store, plays "arm", flips to emerald <Check /> Alert Armed
+    fireEvent.click(armBtn);
+
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("arm");
+    expect(armBtn).toHaveAttribute("aria-pressed", "true");
+    expect(armBtn).toHaveAttribute("data-armed", "true");
+    expect(armBtn).toHaveTextContent("Alert Armed");
+    expect(armBtn.textContent).not.toContain("✓");
+    expect(armBtn.querySelector("svg")).not.toBeNull();
+
+    let stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      id: "NVDA:whatif:above:210.00",
+      ticker: "NVDA",
+      kind: "target",
+      label: "What-If Target",
+      price: 210,
+      direction: "above",
+      currencyPrefix: "$",
+      armedSpot: 200,
+    });
+
+    // Click again to disarm cleanly
+    fireEvent.click(armBtn);
+    expect(armBtn).toHaveAttribute("aria-pressed", "false");
+    expect(armBtn).toHaveAttribute("data-armed", "false");
+    expect(armBtn).toHaveTextContent("Arm Alert @ $210.00");
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)).toBeNull();
+
+    // Drag to pullback $195.00 -> arms kind:"entry", direction:"below", "What-If Pullback"
+    fireEvent.change(within(simulator).getByTestId("what-if-slider"), {
+      target: { value: "195" },
+    });
+    expect(armBtn).toHaveTextContent("Arm Alert @ $195.00");
+    fireEvent.click(armBtn);
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      id: "NVDA:whatif:below:195.00",
+      kind: "entry",
+      label: "What-If Pullback",
+      price: 195,
+      direction: "below",
+    });
+
+    // Click Entry 0R preset (0% move) -> arm button cleanly disables
+    fireEvent.click(within(simulator).getByTestId("what-if-preset-entry"));
+    expect(armBtn).toBeDisabled();
+    expect(armBtn).toHaveTextContent("Arm Alert");
+  });
+
+  it("arms HKEX Rule 501 tick-snapped alerts for 0700.HK and directional SHORT target alerts for TSLA", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // 1. HKEX 0700.HK Gap -5% (HK$470.25 -> snapped to HK$470.20 on HK$0.20 Rule 501 grid)
+    const hkView = render(
+      <WhatIfPriceSimulator
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        shares={100}
+        direction="LONG"
+        accountSize={250_000}
+        boardLotSize={100}
+        boardLots={1}
+      />,
+    );
+
+    const hkSim = screen.getByTestId("what-if-price-simulator");
+    fireEvent.click(within(hkSim).getByTestId("what-if-preset-gap5"));
+
+    const hkArmBtn = within(hkSim).getByTestId("what-if-arm-alert-btn");
+    expect(hkArmBtn).toHaveTextContent("Arm Alert @ HK$470.20");
+    expect(within(hkSim).getByTestId("what-if-alert-context")).toHaveTextContent(
+      "What-If Stop (below HK$470.20 · HKEX Rule 501)",
+    );
+
+    fireEvent.click(hkArmBtn);
+    expect(soundSpy).toHaveBeenCalledWith("arm");
+    expect(hkArmBtn).toHaveTextContent("Alert Armed");
+    expect(hkArmBtn.textContent).not.toContain("✓");
+
+    let stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored[0]).toMatchObject({
+      id: "0700.HK:whatif:below:470.20",
+      ticker: "0700.HK",
+      kind: "stop",
+      label: "What-If Stop",
+      price: 470.2,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+    expect(isValidHkexTick(stored[0].price)).toBe(true);
+    hkView.unmount();
+
+    // 2. US SHORT TSLA (+1R $190.00 -> kind: "target", direction: "below")
+    render(
+      <WhatIfPriceSimulator
+        ticker="TSLA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={210}
+        shares={25}
+        direction="SHORT"
+        accountSize={25_000}
+      />,
+    );
+    const shortArmBtn = screen.getByTestId("what-if-arm-alert-btn");
+    expect(shortArmBtn).toHaveTextContent("Arm Alert @ $190.00");
+    fireEvent.click(shortArmBtn);
+
+    stored = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+    ) as LevelAlertRule[];
+    expect(stored.find((r) => r.id === "TSLA:whatif:below:190.00")).toMatchObject({
+      ticker: "TSLA",
+      kind: "target",
+      label: "What-If Target",
+      price: 190,
+      direction: "below",
+    });
+  });
+
+  it("copies What-If scenario via what-if-copy-btn with playDeskSound('tick'), 2s Copied state, zero duplicate checkmarks, unmount timer cleanup, and zero al-glass", async () => {
+    vi.useFakeTimers();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      const { unmount } = render(
+        <WhatIfPriceSimulator
+          ticker="0700.HK"
+          currencyPrefix="HK$"
+          entryPrice={520}
+          stopPrice={495}
+          shares={100}
+          direction="LONG"
+          accountSize={250_000}
+          boardLotSize={100}
+          boardLots={1}
+        />,
+      );
+
+      const simulator = screen.getByTestId("what-if-price-simulator");
+      const actionBar = within(simulator).getByTestId("what-if-action-bar");
+      const copyBtn = within(simulator).getByTestId("what-if-copy-btn");
+
+      // Zero .al-glass anywhere, solid editorial surface, mobile flex-wrap & print:hidden guards
+      expect(simulator.className).toContain("bg-white");
+      expect(simulator.className).toContain("dark:bg-[#161e2e]");
+      expect(simulator.className).not.toContain("al-glass");
+      expect(simulator.querySelector(".al-glass")).toBeNull();
+      expect(actionBar).toHaveClass("flex-wrap", "gap-2", "min-w-0", "max-w-full");
+      expect(copyBtn).toHaveClass("print:hidden", "shrink-0");
+      expect(copyBtn).toHaveTextContent("Copy What-If");
+
+      // Move to Gap -5% (HK$470.25 -> HKEX Tick HK$470.20) then click Copy What-If
+      fireEvent.click(within(simulator).getByTestId("what-if-preset-gap5"));
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedPayload = writeText.mock.calls[0][0] as string;
+      expect(copiedPayload).toContain("0700.HK");
+      expect(copiedPayload).toContain("HK$470.25");
+      expect(copiedPayload).toContain("-9.6%");
+      expect(copiedPayload).toContain("HKEX Tick HK$470.20 (HK$0.20 grid)");
+      expect(copiedPayload).toContain("-HK$4,975");
+      expect(copiedPayload).toContain("-1.99R");
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(copyBtn).toHaveTextContent("Copied");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelector("svg")).not.toBeNull();
+
+      // Reverts cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(copyBtn).toHaveTextContent("Copy What-If");
+
+      // Trigger another copy and unmount mid-timer -> cleans up pending timeout cleanly
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(copyBtn).toHaveTextContent("Copied");
+      const clearCallsBeforeUnmount = clearTimeoutSpy.mock.calls.length;
+
+      unmount();
+      expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(
+        clearCallsBeforeUnmount,
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

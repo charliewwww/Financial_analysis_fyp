@@ -31,7 +31,9 @@ import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
   CASH_YIELD_PRESETS,
   computeIdleCashRunway,
+  computePortfolioDividendReality,
   DEFAULT_CASH_YIELD_PCT,
+  getHoldingDividendProfile,
   PortfolioIncomeCard,
 } from "@/components/PortfolioIncomeCard";
 import * as api from "@/lib/api";
@@ -569,5 +571,324 @@ describe("PortfolioIncomeCard integration inside PortfolioCopilotPanel", () => {
     expect(
       screen.getByTestId("portfolio-income-kpi-reserve"),
     ).toHaveTextContent("US$10,283"); // HK$80,000 / 7.78
+  });
+});
+
+// ── 4. Cycle 96B: HK/US Dividend & Tax Reality Engine ────────────────────────
+
+describe("HK/US Dividend & Tax Reality Engine (Cycle 96B)", () => {
+  it("resolves canonical US 30% WHT, HK local 0%, H-Share 10%, non-dividend growth, and unknown fallback profiles", () => {
+    // US equities: 30% W-8BEN withholding
+    expect(getHoldingDividendProfile("NVDA", "USD")).toEqual({
+      estYieldPct: 0.03,
+      jurisdiction: "us_30",
+      withholdingRatePct: 30,
+    });
+    expect(getHoldingDividendProfile("msft", "USD")).toEqual({
+      estYieldPct: 0.75,
+      jurisdiction: "us_30",
+      withholdingRatePct: 30,
+    });
+    expect(getHoldingDividendProfile("JPM", "USD")).toEqual({
+      estYieldPct: 2.2,
+      jurisdiction: "us_30",
+      withholdingRatePct: 30,
+    });
+    expect(getHoldingDividendProfile("XOM", "USD")).toEqual({
+      estYieldPct: 3.3,
+      jurisdiction: "us_30",
+      withholdingRatePct: 30,
+    });
+
+    // HKEX local & Cayman-exempt blue chips: 0% HK dividend tax (including 3-digit normalization)
+    expect(getHoldingDividendProfile("0005.HK", "HKD")).toEqual({
+      estYieldPct: 5.8,
+      jurisdiction: "hk_local_0",
+      withholdingRatePct: 0,
+    });
+    expect(getHoldingDividendProfile("1299.HK", "HKD")).toEqual({
+      estYieldPct: 2.7,
+      jurisdiction: "hk_local_0",
+      withholdingRatePct: 0,
+    });
+    expect(getHoldingDividendProfile("700.hk", "HKD")).toEqual({
+      estYieldPct: 1.0,
+      jurisdiction: "hk_local_0",
+      withholdingRatePct: 0,
+    });
+    expect(getHoldingDividendProfile("9988.HK", "HKD")).toEqual({
+      estYieldPct: 1.2,
+      jurisdiction: "hk_local_0",
+      withholdingRatePct: 0,
+    });
+
+    // HKEX H-Share / Mainland China-domiciled: 10% PRC Enterprise Income Tax WHT
+    expect(getHoldingDividendProfile("0941.HK", "HKD")).toEqual({
+      estYieldPct: 6.4,
+      jurisdiction: "hk_hshare_10",
+      withholdingRatePct: 10,
+    });
+    expect(getHoldingDividendProfile("1398.HK", "HKD")).toEqual({
+      estYieldPct: 6.8,
+      jurisdiction: "hk_hshare_10",
+      withholdingRatePct: 10,
+    });
+    expect(getHoldingDividendProfile("2318.HK", "HKD")).toEqual({
+      estYieldPct: 5.5,
+      jurisdiction: "hk_hshare_10",
+      withholdingRatePct: 10,
+    });
+
+    // Non-dividend growth equities
+    expect(getHoldingDividendProfile("TSLA", "USD")).toEqual({
+      estYieldPct: 0,
+      jurisdiction: "us_30",
+      withholdingRatePct: 30,
+    });
+    expect(getHoldingDividendProfile("AMZN", "USD")).toEqual({
+      estYieldPct: 0,
+      jurisdiction: "us_30",
+      withholdingRatePct: 30,
+    });
+    expect(getHoldingDividendProfile("META", "USD")).toEqual({
+      estYieldPct: 0,
+      jurisdiction: "us_30",
+      withholdingRatePct: 30,
+    });
+
+    // Unknown fallbacks: 1.2% HKEX local 0% vs 0.5% US 30%
+    expect(getHoldingDividendProfile("9997.HK", "HKD")).toEqual({
+      estYieldPct: 1.2,
+      jurisdiction: "hk_local_0",
+      withholdingRatePct: 0,
+    });
+    expect(getHoldingDividendProfile("ACME", "USD")).toEqual({
+      estYieldPct: 0.5,
+      jurisdiction: "us_30",
+      withholdingRatePct: 30,
+    });
+  });
+
+  it("computes exact 30% US WHT vs 0% HK local vs 10% H-share tax reality and toggles applyHkResidentTax ON/OFF cleanly", () => {
+    const mixedHoldings = [
+      // US 30% WHT: 100,000 * 2.2% = 2,200 gross -> 660 tax
+      { ticker: "JPM", valueDisplay: 100_000, currency: "USD" as const },
+      // HK local 0%: 100,000 * 5.8% = 5,800 gross -> 0 tax
+      { ticker: "0005.HK", valueDisplay: 100_000, currency: "HKD" as const },
+      // HK H-share 10%: 100,000 * 6.4% = 6,400 gross -> 640 tax
+      { ticker: "0941.HK", valueDisplay: 100_000, currency: "HKD" as const },
+      // Non-dividend US growth: 0 gross
+      { ticker: "TSLA", valueDisplay: 50_000, currency: "USD" as const },
+    ];
+
+    const withHkTax = computePortfolioDividendReality(
+      mixedHoldings,
+      6_000,
+      true,
+    );
+    expect(withHkTax).toEqual({
+      grossAnnualDividendsDisplay: 14_400,
+      estTaxWithheldDisplay: 1_300,
+      netAnnualDividendsDisplay: 13_100,
+      effectiveTaxRatePct: 9.0,
+      combinedNetAnnualIncomeDisplay: 19_100,
+      combinedNetMonthlyIncomeDisplay: 1_591.67,
+      usDividendsGrossDisplay: 2_200,
+      hkDividendsGrossDisplay: 12_200,
+    });
+
+    const preTax = computePortfolioDividendReality(mixedHoldings, 6_000, false);
+    expect(preTax).toEqual({
+      grossAnnualDividendsDisplay: 14_400,
+      estTaxWithheldDisplay: 0,
+      netAnnualDividendsDisplay: 14_400,
+      effectiveTaxRatePct: 0,
+      combinedNetAnnualIncomeDisplay: 20_400,
+      combinedNetMonthlyIncomeDisplay: 1_700,
+      usDividendsGrossDisplay: 2_200,
+      hkDividendsGrossDisplay: 12_200,
+    });
+
+    // Zero-dividend holdings only: dividend fields are 0 while combined equals idle cash interest
+    const zeroDiv = computePortfolioDividendReality(
+      [
+        { ticker: "TSLA", valueDisplay: 50_000, currency: "USD" },
+        { ticker: "AMZN", valueDisplay: 40_000, currency: "USD" },
+      ],
+      3_600,
+      true,
+    );
+    expect(zeroDiv).toEqual({
+      grossAnnualDividendsDisplay: 0,
+      estTaxWithheldDisplay: 0,
+      netAnnualDividendsDisplay: 0,
+      effectiveTaxRatePct: 0,
+      combinedNetAnnualIncomeDisplay: 3_600,
+      combinedNetMonthlyIncomeDisplay: 300,
+      usDividendsGrossDisplay: 0,
+      hkDividendsGrossDisplay: 0,
+    });
+  });
+
+  it("renders solid income-dividend-tax-strip inside PortfolioIncomeCard with high-contrast dark gold toggle, tick audio, APY slider sync, and zero .al-glass", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    // Idle cash HK$200,000 @ 3.8% default = HK$7,600 / yr
+    // MSFT HK$200,000 @ 0.75% = HK$1,500 gross (-30% US WHT = -HK$450 -> HK$1,050 net)
+    // 1299.HK HK$100,000 @ 2.7% = HK$2,700 gross (0% HK local -> HK$2,700 net)
+    // Total: gross HK$4,200, tax HK$450, net HK$3,750; combined HK$11,350 / yr, ≈ HK$946 / mo
+    const { rerender } = render(
+      <PortfolioIncomeCard
+        idleCashUsd={0}
+        idleCashHkd={200_000}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        totalPortfolioEquityDisplay={500_000}
+        holdings={[
+          { ticker: "MSFT", valueDisplay: 200_000, currency: "USD" },
+          { ticker: "1299.HK", valueDisplay: 100_000, currency: "HKD" },
+        ]}
+      />,
+    );
+
+    const card = screen.getByTestId("portfolio-income-card");
+    const strip = screen.getByTestId("income-dividend-tax-strip");
+    expect(strip).toBeInTheDocument();
+    expect(strip.className).not.toContain("al-glass");
+    expect(strip.className).not.toContain("backdrop-blur");
+    expect(card.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+
+    // High-contrast brushed-gold active styling in Light & Dark mode + print:hidden + aria-pressed
+    const toggle = screen.getByTestId("income-tax-mode-toggle");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(toggle).toHaveTextContent("HK Resident Tax (30% US / 0% HK)");
+    expect(toggle.className).toContain("print:hidden");
+    expect(toggle.className).toContain("border-[var(--al-gold)]");
+    expect(toggle.className).toContain("bg-[#fef9eb]");
+    expect(toggle.className).toContain("text-[#7c5a00]");
+    expect(toggle.className).toContain("dark:bg-[#241d0c]");
+    expect(toggle.className).toContain("dark:text-[#f5d57a]");
+
+    // Initial tax-adjusted KPIs & footnote
+    expect(screen.getByTestId("income-dividend-net-annual")).toHaveTextContent(
+      "+HK$3,750 / yr",
+    );
+    expect(screen.getByTestId("income-dividend-tax-caption")).toHaveTextContent(
+      "Gross HK$4,200 · -HK$450 (-30% US WHT)",
+    );
+    expect(screen.getByTestId("income-combined-annual")).toHaveTextContent(
+      "+HK$11,350 / yr",
+    );
+    expect(screen.getByTestId("income-combined-monthly")).toHaveTextContent(
+      "≈ HK$946 / mo",
+    );
+    expect(
+      screen.getByTestId("income-dividend-tax-footnote"),
+    ).toHaveTextContent(
+      "Illustrative trailing yield estimates; US stocks apply 30% W-8BEN withholding vs 0% HK local / 10% H-share.",
+    );
+
+    // Toggle HK Resident Tax OFF -> plays desk "tick", shows gross pre-tax & raises combined totals
+    fireEvent.click(toggle);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("income-dividend-net-annual")).toHaveTextContent(
+      "+HK$4,200 / yr",
+    );
+    expect(screen.getByTestId("income-dividend-tax-caption")).toHaveTextContent(
+      "Gross pre-tax",
+    );
+    expect(screen.getByTestId("income-combined-annual")).toHaveTextContent(
+      "+HK$11,800 / yr",
+    );
+    expect(screen.getByTestId("income-combined-monthly")).toHaveTextContent(
+      "≈ HK$983 / mo",
+    );
+
+    // Toggle back ON & adjust idle cash APY slider -> combined annual/monthly updates live
+    soundSpy.mockClear();
+    fireEvent.click(toggle);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+
+    const slider = screen.getByTestId("portfolio-cash-yield-slider");
+    fireEvent.change(slider, { target: { value: "5.0" } });
+    // Idle cash yield = HK$200,000 * 5.0% = HK$10,000 -> combined = HK$13,750 / yr, ≈ HK$1,146 / mo
+    expect(screen.getByTestId("income-combined-annual")).toHaveTextContent(
+      "+HK$13,750 / yr",
+    );
+    expect(screen.getByTestId("income-combined-monthly")).toHaveTextContent(
+      "≈ HK$1,146 / mo",
+    );
+
+    // Non-dividend holdings only -> hides dividend strip while keeping idle cash card mounted
+    rerender(
+      <PortfolioIncomeCard
+        idleCashUsd={0}
+        idleCashHkd={200_000}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        totalPortfolioEquityDisplay={250_000}
+        holdings={[{ ticker: "TSLA", valueDisplay: 50_000, currency: "USD" }]}
+      />,
+    );
+    expect(screen.getByTestId("portfolio-income-card")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("income-dividend-tax-strip"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("mounts income-dividend-tax-strip inside PortfolioCopilotPanel with sample holdings + idle cash and hides cleanly when idle cash is 0", async () => {
+    render(<PortfolioCopilotPanel />);
+
+    expect(
+      screen.queryByTestId("income-dividend-tax-strip"),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      loadSampleHkUsPortfolio();
+    });
+
+    const strip = await screen.findByTestId("income-dividend-tax-strip");
+    expect(strip).toBeInTheDocument();
+
+    // Sample portfolio has 0700.HK, 1299.HK (0% HK local) + NVDA, MSFT (30% US WHT)
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("income-dividend-tax-caption"),
+      ).toHaveTextContent("-30% US WHT");
+    });
+
+    const netBeforeToggle = screen.getByTestId(
+      "income-dividend-net-annual",
+    ).textContent;
+    fireEvent.click(screen.getByTestId("income-tax-mode-toggle"));
+    expect(screen.getByTestId("income-dividend-tax-caption")).toHaveTextContent(
+      "Gross pre-tax",
+    );
+    expect(
+      screen.getByTestId("income-dividend-net-annual").textContent,
+    ).not.toBe(netBeforeToggle);
+
+    // Switching display currency HK$ -> US$ updates dividend & combined passive figures cleanly to US$
+    fireEvent.click(screen.getByTestId("portfolio-currency-toggle"));
+    expect(
+      screen.getByTestId("income-dividend-net-annual").textContent,
+    ).toMatch(/^\+US\$/);
+    expect(screen.getByTestId("income-combined-annual").textContent).toMatch(
+      /^\+US\$/,
+    );
+
+    // Zeroing both idle cash balances still hides PortfolioIncomeCard & dividend strip cleanly
+    act(() => {
+      setPortfolioIdleCash({ idleCashUsd: 0, idleCashHkd: 0 });
+    });
+    expect(
+      screen.queryByTestId("portfolio-income-card"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("income-dividend-tax-strip"),
+    ).not.toBeInTheDocument();
   });
 });

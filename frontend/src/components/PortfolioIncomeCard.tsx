@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useMemo, useState } from "react";
-import { Coins } from "lucide-react";
+import { Coins, Scale } from "lucide-react";
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { playDeskSound } from "@/lib/desk-audio";
@@ -62,6 +62,31 @@ export interface IdleCashRunwayResult {
   runwaySetups: number;
 }
 
+export interface PortfolioIncomeHoldingInput {
+  ticker: string;
+  valueDisplay: number;
+  currency: PortfolioCurrency;
+}
+
+export type DividendTaxJurisdiction = "us_30" | "hk_local_0" | "hk_hshare_10";
+
+export interface HoldingDividendProfile {
+  estYieldPct: number;
+  jurisdiction: DividendTaxJurisdiction;
+  withholdingRatePct: number;
+}
+
+export interface PortfolioDividendSummary {
+  grossAnnualDividendsDisplay: number;
+  estTaxWithheldDisplay: number;
+  netAnnualDividendsDisplay: number;
+  effectiveTaxRatePct: number;
+  combinedNetAnnualIncomeDisplay: number;
+  combinedNetMonthlyIncomeDisplay: number;
+  usDividendsGrossDisplay: number;
+  hkDividendsGrossDisplay: number;
+}
+
 export interface PortfolioIncomeCardProps {
   idleCashUsd: number;
   idleCashHkd: number;
@@ -72,6 +97,8 @@ export interface PortfolioIncomeCardProps {
   defaultRiskPct?: number;
   /** Optional illustrative stop distance % used to size each fresh setup (defaults to 8%). */
   avgStopDistancePct?: number;
+  /** Optional holdings valued in `displayCurrency` for HK/US dividend & tax reality estimates. */
+  holdings?: readonly PortfolioIncomeHoldingInput[];
 }
 
 const FLOAT_EPSILON = 1e-9;
@@ -93,6 +120,215 @@ function clampSliderYield(value: number): number {
   return round1(
     Math.min(MAX_CASH_YIELD_PCT, Math.max(MIN_CASH_YIELD_PCT, value)),
   );
+}
+
+const WITHHOLDING_RATE_BY_JURISDICTION: Readonly<
+  Record<DividendTaxJurisdiction, number>
+> = {
+  us_30: 30,
+  hk_local_0: 0,
+  hk_hshare_10: 10,
+};
+
+interface DividendBaselineSpec {
+  estYieldPct: number;
+  jurisdiction: DividendTaxJurisdiction;
+}
+
+const DIVIDEND_BASELINE_BY_TICKER: Readonly<
+  Record<string, DividendBaselineSpec>
+> = {
+  // HKEX Local & Cayman-exempt blue chips (0% HK dividend tax)
+  "0005.HK": { estYieldPct: 5.8, jurisdiction: "hk_local_0" },
+  "1299.HK": { estYieldPct: 2.7, jurisdiction: "hk_local_0" },
+  "0388.HK": { estYieldPct: 2.9, jurisdiction: "hk_local_0" },
+  "0700.HK": { estYieldPct: 1.0, jurisdiction: "hk_local_0" },
+  "9988.HK": { estYieldPct: 1.2, jurisdiction: "hk_local_0" },
+  "0001.HK": { estYieldPct: 5.2, jurisdiction: "hk_local_0" },
+  "0002.HK": { estYieldPct: 4.8, jurisdiction: "hk_local_0" },
+  "0003.HK": { estYieldPct: 5.5, jurisdiction: "hk_local_0" },
+  "0011.HK": { estYieldPct: 6.2, jurisdiction: "hk_local_0" },
+  "0016.HK": { estYieldPct: 4.8, jurisdiction: "hk_local_0" },
+  "0066.HK": { estYieldPct: 4.9, jurisdiction: "hk_local_0" },
+  "0823.HK": { estYieldPct: 7.0, jurisdiction: "hk_local_0" },
+  "1113.HK": { estYieldPct: 5.4, jurisdiction: "hk_local_0" },
+  "2388.HK": { estYieldPct: 6.6, jurisdiction: "hk_local_0" },
+  "3690.HK": { estYieldPct: 0, jurisdiction: "hk_local_0" },
+  "1810.HK": { estYieldPct: 0, jurisdiction: "hk_local_0" },
+  "9618.HK": { estYieldPct: 2.4, jurisdiction: "hk_local_0" },
+  "9999.HK": { estYieldPct: 2.5, jurisdiction: "hk_local_0" },
+
+  // HKEX H-Share / Mainland PRC-domiciled issuers (Est. 10% PRC Enterprise Income Tax WHT)
+  "0941.HK": { estYieldPct: 6.4, jurisdiction: "hk_hshare_10" },
+  "1398.HK": { estYieldPct: 6.8, jurisdiction: "hk_hshare_10" },
+  "2318.HK": { estYieldPct: 5.5, jurisdiction: "hk_hshare_10" },
+  "0939.HK": { estYieldPct: 6.9, jurisdiction: "hk_hshare_10" },
+  "0883.HK": { estYieldPct: 6.5, jurisdiction: "hk_hshare_10" },
+  "3988.HK": { estYieldPct: 6.6, jurisdiction: "hk_hshare_10" },
+  "0857.HK": { estYieldPct: 6.8, jurisdiction: "hk_hshare_10" },
+  "0386.HK": { estYieldPct: 7.0, jurisdiction: "hk_hshare_10" },
+  "1211.HK": { estYieldPct: 1.3, jurisdiction: "hk_hshare_10" },
+  "3968.HK": { estYieldPct: 5.4, jurisdiction: "hk_hshare_10" },
+  "2628.HK": { estYieldPct: 3.8, jurisdiction: "hk_hshare_10" },
+
+  // US equities (30% US Non-Resident Dividend Withholding Tax under W-8BEN)
+  NVDA: { estYieldPct: 0.03, jurisdiction: "us_30" },
+  MSFT: { estYieldPct: 0.75, jurisdiction: "us_30" },
+  AAPL: { estYieldPct: 0.45, jurisdiction: "us_30" },
+  LLY: { estYieldPct: 0.65, jurisdiction: "us_30" },
+  JPM: { estYieldPct: 2.2, jurisdiction: "us_30" },
+  XOM: { estYieldPct: 3.3, jurisdiction: "us_30" },
+  AVGO: { estYieldPct: 1.3, jurisdiction: "us_30" },
+  GOOGL: { estYieldPct: 0.45, jurisdiction: "us_30" },
+  GOOG: { estYieldPct: 0.45, jurisdiction: "us_30" },
+  V: { estYieldPct: 0.75, jurisdiction: "us_30" },
+  MA: { estYieldPct: 0.55, jurisdiction: "us_30" },
+  UNH: { estYieldPct: 1.5, jurisdiction: "us_30" },
+  JNJ: { estYieldPct: 3.1, jurisdiction: "us_30" },
+  PG: { estYieldPct: 2.4, jurisdiction: "us_30" },
+  KO: { estYieldPct: 3.0, jurisdiction: "us_30" },
+  CVX: { estYieldPct: 4.2, jurisdiction: "us_30" },
+  COST: { estYieldPct: 0.5, jurisdiction: "us_30" },
+  SPY: { estYieldPct: 1.25, jurisdiction: "us_30" },
+  QQQ: { estYieldPct: 0.6, jurisdiction: "us_30" },
+  SCHD: { estYieldPct: 3.5, jurisdiction: "us_30" },
+  VOO: { estYieldPct: 1.3, jurisdiction: "us_30" },
+
+  // Non-dividend US growth issuers
+  TSLA: { estYieldPct: 0, jurisdiction: "us_30" },
+  AMZN: { estYieldPct: 0, jurisdiction: "us_30" },
+  META: { estYieldPct: 0, jurisdiction: "us_30" },
+  AMD: { estYieldPct: 0, jurisdiction: "us_30" },
+  NFLX: { estYieldPct: 0, jurisdiction: "us_30" },
+  PLTR: { estYieldPct: 0, jurisdiction: "us_30" },
+  "BRK.B": { estYieldPct: 0, jurisdiction: "us_30" },
+  "BRK-B": { estYieldPct: 0, jurisdiction: "us_30" },
+};
+
+function normalizeDividendTicker(raw: string): string {
+  const cleaned = raw.trim().toUpperCase();
+  if (!cleaned) return "";
+  if (cleaned.endsWith(".HK")) {
+    const prefix = cleaned.slice(0, -3);
+    if (/^\d{1,4}$/.test(prefix)) {
+      return `${prefix.padStart(4, "0")}.HK`;
+    }
+  }
+  return cleaned;
+}
+
+/**
+ * Returns conservative illustrative trailing dividend yield and HK-resident
+ * dividend tax withholding jurisdiction for a US or HKEX equity ticker.
+ */
+export function getHoldingDividendProfile(
+  ticker: string,
+  currency: PortfolioCurrency,
+): HoldingDividendProfile {
+  const normalized = normalizeDividendTicker(ticker);
+  const matched = normalized ? DIVIDEND_BASELINE_BY_TICKER[normalized] : undefined;
+  if (matched) {
+    return {
+      estYieldPct: matched.estYieldPct,
+      jurisdiction: matched.jurisdiction,
+      withholdingRatePct:
+        WITHHOLDING_RATE_BY_JURISDICTION[matched.jurisdiction],
+    };
+  }
+
+  const isHkex = normalized.endsWith(".HK") || currency === "HKD";
+  const jurisdiction: DividendTaxJurisdiction = isHkex
+    ? "hk_local_0"
+    : "us_30";
+  return {
+    estYieldPct: isHkex ? 1.2 : 0.5,
+    jurisdiction,
+    withholdingRatePct: WITHHOLDING_RATE_BY_JURISDICTION[jurisdiction],
+  };
+}
+
+/**
+ * Pure HK/US passive income & dividend tax reality calculator.
+ *
+ * - Estimates annual gross equity dividends from each holding's display value
+ *   and conservative baseline trailing yield.
+ * - When `applyHkResidentTax` is `true`, deducts 30% US W-8BEN withholding on
+ *   US equities, 10% PRC Enterprise Income Tax on Mainland H-shares, and 0% on
+ *   HK-domiciled / Cayman-exempt blue chips.
+ * - Combines net annual dividends with idle-cash annual interest into annual
+ *   and monthly passive cashflow figures.
+ */
+export function computePortfolioDividendReality(
+  holdings: readonly PortfolioIncomeHoldingInput[],
+  idleCashAnnualInterestDisplay: number,
+  applyHkResidentTax: boolean,
+): PortfolioDividendSummary {
+  const safeIdleInterest =
+    typeof idleCashAnnualInterestDisplay === "number" &&
+    Number.isFinite(idleCashAnnualInterestDisplay) &&
+    idleCashAnnualInterestDisplay > 0
+      ? idleCashAnnualInterestDisplay
+      : 0;
+
+  let rawGrossAnnual = 0;
+  let rawTaxWithheld = 0;
+  let rawUsGross = 0;
+  let rawHkGross = 0;
+
+  for (const holding of holdings) {
+    if (
+      !holding ||
+      typeof holding.ticker !== "string" ||
+      typeof holding.valueDisplay !== "number" ||
+      !Number.isFinite(holding.valueDisplay) ||
+      holding.valueDisplay <= 0
+    ) {
+      continue;
+    }
+
+    const profile = getHoldingDividendProfile(holding.ticker, holding.currency);
+    if (profile.estYieldPct <= 0) continue;
+
+    const grossDiv = holding.valueDisplay * (profile.estYieldPct / 100);
+    rawGrossAnnual += grossDiv;
+
+    if (profile.jurisdiction === "us_30") {
+      rawUsGross += grossDiv;
+    } else {
+      rawHkGross += grossDiv;
+    }
+
+    if (applyHkResidentTax && profile.withholdingRatePct > 0) {
+      rawTaxWithheld += grossDiv * (profile.withholdingRatePct / 100);
+    }
+  }
+
+  const grossAnnualDividendsDisplay = round2(rawGrossAnnual);
+  const estTaxWithheldDisplay = applyHkResidentTax
+    ? round2(rawTaxWithheld)
+    : 0;
+  const netAnnualDividendsDisplay = round2(
+    Math.max(0, grossAnnualDividendsDisplay - estTaxWithheldDisplay),
+  );
+  const effectiveTaxRatePct =
+    applyHkResidentTax && rawGrossAnnual > FLOAT_EPSILON
+      ? round1((rawTaxWithheld / rawGrossAnnual) * 100)
+      : 0;
+
+  const exactCombinedAnnual = safeIdleInterest + netAnnualDividendsDisplay;
+  const combinedNetAnnualIncomeDisplay = round2(exactCombinedAnnual);
+  const combinedNetMonthlyIncomeDisplay = round2(exactCombinedAnnual / 12);
+
+  return {
+    grossAnnualDividendsDisplay,
+    estTaxWithheldDisplay,
+    netAnnualDividendsDisplay,
+    effectiveTaxRatePct,
+    combinedNetAnnualIncomeDisplay,
+    combinedNetMonthlyIncomeDisplay,
+    usDividendsGrossDisplay: round2(rawUsGross),
+    hkDividendsGrossDisplay: round2(rawHkGross),
+  };
 }
 
 /**
@@ -243,6 +479,30 @@ function fmtDailyYield(value: number, prefix: "HK$" | "US$"): string {
   })} / day`;
 }
 
+function fmtCompactCurrency(value: number, prefix: "HK$" | "US$"): string {
+  if (!Number.isFinite(value) || value <= 0) return `${prefix}0`;
+  if (value < 1) {
+    return `${prefix}${value.toFixed(2)}`;
+  }
+  return `${prefix}${Math.round(value).toLocaleString("en-US")}`;
+}
+
+function fmtIncomeAnnual(value: number, prefix: "HK$" | "US$"): string {
+  if (!Number.isFinite(value) || value <= 0) return `${prefix}0 / yr`;
+  if (value < 1) {
+    return `+${prefix}${value.toFixed(2)} / yr`;
+  }
+  return `+${prefix}${Math.round(value).toLocaleString("en-US")} / yr`;
+}
+
+function fmtIncomeMonthly(value: number, prefix: "HK$" | "US$"): string {
+  if (!Number.isFinite(value) || value <= 0) return `≈ ${prefix}0 / mo`;
+  if (value < 1) {
+    return `≈ ${prefix}${value.toFixed(2)} / mo`;
+  }
+  return `≈ ${prefix}${Math.round(value).toLocaleString("en-US")} / mo`;
+}
+
 function fmtRunwaySetups(value: number): string {
   const count = Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
   return `${count} ${count === 1 ? "full setup" : "full setups"}`;
@@ -264,12 +524,14 @@ export function PortfolioIncomeCard({
   totalPortfolioEquityDisplay,
   defaultRiskPct,
   avgStopDistancePct = DEFAULT_STOP_DISTANCE_PCT,
+  holdings,
 }: PortfolioIncomeCardProps) {
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
   const riskProfile = usePersonalRiskProfile();
   const [annualYieldPct, setAnnualYieldPct] = useState<number>(
     DEFAULT_CASH_YIELD_PCT,
   );
+  const [applyHkResidentTax, setApplyHkResidentTax] = useState<boolean>(true);
 
   const safeUsd =
     typeof idleCashUsd === "number" &&
@@ -319,12 +581,50 @@ export function PortfolioIncomeCard({
     ],
   );
 
+  const dividendSummary = useMemo(
+    () =>
+      computePortfolioDividendReality(
+        holdings ?? [],
+        runway.annualYieldDisplay,
+        applyHkResidentTax,
+      ),
+    [holdings, runway.annualYieldDisplay, applyHkResidentTax],
+  );
+
+  const hasHShareDividend = useMemo(() => {
+    if (!holdings || holdings.length === 0) return false;
+    return holdings.some((holding) => {
+      if (
+        !holding ||
+        typeof holding.ticker !== "string" ||
+        !Number.isFinite(holding.valueDisplay) ||
+        holding.valueDisplay <= 0
+      ) {
+        return false;
+      }
+      const profile = getHoldingDividendProfile(
+        holding.ticker,
+        holding.currency,
+      );
+      return profile.jurisdiction === "hk_hshare_10" && profile.estYieldPct > 0;
+    });
+  }, [holdings]);
+
   if (safeUsd <= 0 && safeHkd <= 0) {
     return null;
   }
 
+  const showDividendTaxStrip =
+    Boolean(holdings && holdings.length > 0) &&
+    dividendSummary.grossAnnualDividendsDisplay > 0;
+
   function handlePresetSelect(preset: CashYieldPreset) {
     setAnnualYieldPct(preset.apyPct);
+    playDeskSound("tick");
+  }
+
+  function handleToggleTaxMode() {
+    setApplyHkResidentTax((prev) => !prev);
     playDeskSound("tick");
   }
 
@@ -333,6 +633,31 @@ export function PortfolioIncomeCard({
     if (!Number.isFinite(parsed)) return;
     setAnnualYieldPct(clampSliderYield(parsed));
   }
+
+  const dividendTaxCaption = (() => {
+    if (!applyHkResidentTax) {
+      return "Gross pre-tax";
+    }
+    const grossLabel = fmtCompactCurrency(
+      dividendSummary.grossAnnualDividendsDisplay,
+      runway.displayPrefix,
+    );
+    const taxLabel = fmtCompactCurrency(
+      dividendSummary.estTaxWithheldDisplay,
+      runway.displayPrefix,
+    );
+    const hasUsDividend = dividendSummary.usDividendsGrossDisplay > 0;
+    if (hasUsDividend && hasHShareDividend) {
+      return `Gross ${grossLabel} · -${taxLabel} (-30% US / 10% H-Share WHT)`;
+    }
+    if (hasUsDividend) {
+      return `Gross ${grossLabel} · -${taxLabel} (-30% US WHT)`;
+    }
+    if (hasHShareDividend) {
+      return `Gross ${grossLabel} · -${taxLabel} (Est. 10% H-Share / China WHT)`;
+    }
+    return `Gross ${grossLabel} · 0% HK Local`;
+  })();
 
   return (
     <section
@@ -563,6 +888,139 @@ export function PortfolioIncomeCard({
           </div>
         </div>
       </div>
+
+      {/* HK/US Portfolio Dividend & Tax Reality Subsection */}
+      {showDividendTaxStrip && (
+        <div
+          data-testid="income-dividend-tax-strip"
+          aria-label="Estimated Portfolio Dividends and Tax Reality"
+          className="min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3.5 sm:p-4 space-y-3"
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <div className="al-eyebrow">HK/US DIVIDEND &amp; TAX REALITY</div>
+              <h3 className="text-xs font-bold text-[var(--al-on-surface)] sm:text-sm">
+                Est. Portfolio Dividends &amp; Tax Reality
+              </h3>
+            </div>
+
+            <button
+              type="button"
+              data-testid="income-tax-mode-toggle"
+              data-active={applyHkResidentTax ? "true" : "false"}
+              aria-pressed={applyHkResidentTax}
+              onClick={handleToggleTaxMode}
+              className={cn(
+                "al-print-hide print:hidden inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-semibold leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                applyHkResidentTax
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-white text-[var(--al-on-surface-muted)] hover:text-[var(--al-on-surface)] dark:bg-[#161e2e]",
+              )}
+            >
+              <Scale className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>HK Resident Tax (30% US / 0% HK)</span>
+            </button>
+          </div>
+
+          <div className="grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {/* Mini-Tile 1: Net Est. Dividends / yr */}
+            <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-3">
+              <div className="al-eyebrow">Net Est. Dividends / yr</div>
+              <div
+                data-testid="income-dividend-net-annual"
+                className="mt-1 font-heading text-lg font-extrabold tracking-tight tabular-nums"
+                style={{
+                  color:
+                    dividendSummary.netAnnualDividendsDisplay > 0
+                      ? "var(--al-green-fg)"
+                      : "var(--al-on-surface-muted)",
+                }}
+              >
+                <AnimatedNumber
+                  value={dividendSummary.netAnnualDividendsDisplay}
+                  durationMs={160}
+                  format={(v) => fmtIncomeAnnual(v, runway.displayPrefix)}
+                />
+              </div>
+              <div
+                data-testid="income-dividend-tax-caption"
+                className="mt-1 min-w-0 break-words font-mono text-[11px] tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {dividendTaxCaption}
+              </div>
+            </div>
+
+            {/* Mini-Tile 2: Combined Passive / yr */}
+            <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-3">
+              <div className="al-eyebrow">Combined Passive / yr</div>
+              <div
+                data-testid="income-combined-annual"
+                className="mt-1 font-heading text-lg font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
+              >
+                <AnimatedNumber
+                  value={dividendSummary.combinedNetAnnualIncomeDisplay}
+                  durationMs={160}
+                  format={(v) => fmtIncomeAnnual(v, runway.displayPrefix)}
+                />
+              </div>
+              <div
+                data-testid="income-combined-annual-caption"
+                className="mt-1 min-w-0 break-words font-mono text-[11px] tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {fmtCompactCurrency(
+                  runway.annualYieldDisplay,
+                  runway.displayPrefix,
+                )}{" "}
+                cash +{" "}
+                {fmtCompactCurrency(
+                  dividendSummary.netAnnualDividendsDisplay,
+                  runway.displayPrefix,
+                )}{" "}
+                {applyHkResidentTax ? "net div" : "gross div"}
+              </div>
+            </div>
+
+            {/* Mini-Tile 3: Monthly Passive Cashflow */}
+            <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-3">
+              <div className="al-eyebrow">Monthly Passive Cashflow</div>
+              <div
+                data-testid="income-combined-monthly"
+                className="mt-1 font-heading text-lg font-extrabold tracking-tight tabular-nums"
+                style={{ color: "var(--al-gold)" }}
+              >
+                <AnimatedNumber
+                  value={dividendSummary.combinedNetMonthlyIncomeDisplay}
+                  durationMs={160}
+                  format={(v) => fmtIncomeMonthly(v, runway.displayPrefix)}
+                />
+              </div>
+              <div
+                data-testid="income-combined-monthly-caption"
+                className="mt-1 min-w-0 break-words font-mono text-[11px] tabular-nums"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Combined / 12
+                {applyHkResidentTax
+                  ? dividendSummary.effectiveTaxRatePct > 0
+                    ? ` · ${dividendSummary.effectiveTaxRatePct.toFixed(1)}% eff. WHT`
+                    : " · 0% HK Local"
+                  : " · pre-tax"}
+              </div>
+            </div>
+          </div>
+
+          <p
+            data-testid="income-dividend-tax-footnote"
+            className="min-w-0 break-words text-[11px] leading-relaxed"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Illustrative trailing yield estimates; US stocks apply 30% W-8BEN
+            withholding vs 0% HK local / 10% H-share.
+          </p>
+        </div>
+      )}
 
       {/* Calm 1-Line Anti-FOMO Psychological Anchor */}
       <p

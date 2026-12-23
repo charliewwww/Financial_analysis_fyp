@@ -28,7 +28,10 @@ import {
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { PortfolioCatalystRadar } from "@/components/PortfolioCatalystRadar";
 import { PortfolioExposureCard } from "@/components/PortfolioExposureCard";
-import { PortfolioIncomeCard } from "@/components/PortfolioIncomeCard";
+import {
+  PortfolioIncomeCard,
+  type PortfolioIncomeHoldingInput,
+} from "@/components/PortfolioIncomeCard";
 import {
   PortfolioPaydayDcaCard,
   type PaydayDcaHoldingInput,
@@ -635,6 +638,17 @@ export function PortfolioCopilotPanel() {
         boardLot: getHkexBoardLotSize(row.ticker),
       })),
     [evaluation.rows],
+  );
+
+  const incomeHoldings = useMemo<PortfolioIncomeHoldingInput[]>(
+    () =>
+      evaluation.rows.map((row) => ({
+        ticker: row.ticker,
+        valueDisplay:
+          displayCurrency === "HKD" ? row.marketValueHkd : row.marketValueUsd,
+        currency: row.currency,
+      })),
+    [evaluation.rows, displayCurrency],
   );
 
   const paydayDcaHoldings = useMemo<PaydayDcaHoldingInput[]>(
@@ -2494,6 +2508,7 @@ export function PortfolioCopilotPanel() {
           displayCurrency={displayCurrency}
           fxRate={fxRate}
           totalPortfolioEquityDisplay={totalEquityDisplay}
+          holdings={incomeHoldings}
         />
       )}
 
