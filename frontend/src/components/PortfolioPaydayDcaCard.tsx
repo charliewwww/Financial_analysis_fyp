@@ -1,0 +1,1329 @@
+"use client";
+
+import Link from "next/link";
+import * as React from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CalendarCheck2, Check, Copy, Receipt, ShieldCheck } from "lucide-react";
+
+import { AnimatedNumber } from "@/components/AnimatedNumber";
+import {
+  getPortfolioHoldingSector,
+  TECH_CLUSTER_SECTORS,
+  type PortfolioSectorName,
+} from "@/components/PortfolioSectorBalanceStrip";
+import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
+import {
+  computeTradeFeeEstimate,
+  getBrokerFeeProfileLabel,
+  resolveBrokerFeeProfile,
+} from "@/lib/broker-fees";
+import { playDeskSound } from "@/lib/desk-audio";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
+import {
+  DEFAULT_USD_HKD_FX,
+  normalizePortfolioTicker,
+  type PortfolioCurrency,
+} from "@/lib/portfolio-store";
+import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
+import { cn } from "@/lib/utils";
+
+export type PaydayDcaStrategy = "underweight" | "nontech" | "conviction";
+
+export interface PaydayDcaHoldingInput {
+  ticker: string;
+  shares: number;
+  spotPrice: number;
+  currency: PortfolioCurrency;
+  boardLot?: number | null;
+  signal?: string | null;
+  conviction?: number | null;
+}
+
+export interface PaydayDcaRow {
+  ticker: string;
+  currency: PortfolioCurrency;
+  currencyPrefix: "$" | "HK$";
+  isHkex: boolean;
+  boardLot: number | null;
+  sectorLabel: string;
+  isTechCluster: boolean;
+  currentWeightPct: number;
+  targetBudgetDisplay: number;
+  suggestedShares: number;
+  suggestedLots: number | null;
+  actualSpendLocal: number;
+  actualSpendDisplay: number;
+  postBuyWeightPct: number;
+  status: "buy" | "capped" | "save_for_lot" | "skipped_bearish";
+  lotProgressPct: number | null;
+  note: string;
+}
+
+export interface PaydayDcaPlan {
+  strategy: PaydayDcaStrategy;
+  depositDisplay: number;
+  allocatedDisplay: number;
+  unallocatedDisplay: number;
+  deploymentPct: number;
+  maxSingleNameCapPct: number;
+  rows: PaydayDcaRow[];
+}
+
+export interface ComputePaydayDcaPlanInput {
+  holdings: readonly PaydayDcaHoldingInput[];
+  depositDisplay: number;
+  displayCurrency: PortfolioCurrency;
+  fxRate?: number;
+  strategy: PaydayDcaStrategy;
+  maxSingleNameCapPct?: number;
+}
+
+export interface PortfolioPaydayDcaCardProps {
+  holdings: readonly PaydayDcaHoldingInput[];
+  displayCurrency: PortfolioCurrency;
+  fxRate?: number;
+  /** Optional override for saved single-name cap % (defaults to `usePersonalRiskProfile().maxSingleNameCapPct`). */
+  maxSingleNameCapPct?: number;
+  /** Optional override for saved broker label (defaults to `usePersonalRiskProfile().preferredBroker`). */
+  preferredBroker?: string;
+}
+
+interface DepositPreset {
+  amount: number;
+  label: string;
+}
+
+interface StrategyOption {
+  id: PaydayDcaStrategy;
+  testId: string;
+  label: string;
+}
+
+const DEFAULT_DEPOSIT_BY_CURRENCY: Readonly<Record<PortfolioCurrency, number>> =
+  {
+    HKD: 10_000,
+    USD: 1_500,
+  };
+
+const DEPOSIT_PRESETS_BY_CURRENCY: Readonly<
+  Record<PortfolioCurrency, readonly DepositPreset[]>
+> = {
+  HKD: [
+    { amount: 5_000, label: "HK$5K" },
+    { amount: 10_000, label: "HK$10K" },
+    { amount: 25_000, label: "HK$25K" },
+  ],
+  USD: [
+    { amount: 500, label: "$500" },
+    { amount: 1_500, label: "$1.5K" },
+    { amount: 3_000, label: "$3K" },
+  ],
+};
+
+const STRATEGY_OPTIONS: readonly StrategyOption[] = [
+  {
+    id: "underweight",
+    testId: "payday-mode-underweight",
+    label: "Rebalance Underweight",
+  },
+  {
+    id: "nontech",
+    testId: "payday-mode-nontech",
+    label: "Balance Non-Tech",
+  },
+  {
+    id: "conviction",
+    testId: "payday-mode-bullish",
+    label: "Top Conviction",
+  },
+] as const;
+
+const STRATEGY_LABELS: Readonly<Record<PaydayDcaStrategy, string>> = {
+  underweight: "Rebalance Underweight",
+  nontech: "Balance Non-Tech",
+  conviction: "Top Conviction",
+};
+
+const TECH_CLUSTER_SET = new Set<PortfolioSectorName>(TECH_CLUSTER_SECTORS);
+const FLOAT_EPSILON = 1e-6;
+const DEFAULT_MAX_SINGLE_NAME_CAP_PCT = 30;
+const DEFAULT_CONVICTION = 2.5;
+
+function round2(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const rounded = Math.round((value + Number.EPSILON) * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function round1(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const rounded = Math.round((value + Number.EPSILON) * 10) / 10;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function localToDisplay(
+  amountLocal: number,
+  localCurrency: PortfolioCurrency,
+  displayCurrency: PortfolioCurrency,
+  fxRate: number,
+): number {
+  if (localCurrency === displayCurrency) return amountLocal;
+  return localCurrency === "USD" ? amountLocal * fxRate : amountLocal / fxRate;
+}
+
+function displayToLocal(
+  amountDisplay: number,
+  localCurrency: PortfolioCurrency,
+  displayCurrency: PortfolioCurrency,
+  fxRate: number,
+): number {
+  if (localCurrency === displayCurrency) return amountDisplay;
+  return localCurrency === "USD" ? amountDisplay / fxRate : amountDisplay * fxRate;
+}
+
+function normalizeSignal(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().toUpperCase();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function fmtWholeMoney(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `${prefix}0`;
+  return `${prefix}${Math.round(Math.abs(value)).toLocaleString("en-US")}`;
+}
+
+function fmtPreciseMoney(value: number, prefix: string): string {
+  if (!Number.isFinite(value) || value <= 0) return `${prefix}0.00`;
+  return `${prefix}${value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatIsoDate(now?: Date): string {
+  const safeDate =
+    now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  return safeDate.toISOString().slice(0, 10);
+}
+
+function escapeMarkdownCell(text: string): string {
+  return text.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
+}
+
+interface NormalizedHoldingItem {
+  ticker: string;
+  shares: number;
+  spotPrice: number;
+  currency: PortfolioCurrency;
+  currencyPrefix: "$" | "HK$";
+  isHkex: boolean;
+  boardLot: number | null;
+  sectorLabel: PortfolioSectorName;
+  isTechCluster: boolean;
+  signal: string | null;
+  conviction: number | null;
+  currentValueLocal: number;
+  currentValueDisplay: number;
+  currentWeightPct: number;
+  maxAllowedAddDisplay: number;
+  isSkippedBearish: boolean;
+  targetBudgetDisplay: number;
+  wasCapConstrained: boolean;
+}
+
+/**
+ * Pure monthly payday DCA allocator:
+ * - Converts holdings into `displayCurrency` using `fxRate` (`DEFAULT_USD_HKD_FX` fallback).
+ * - Computes remaining single-name cap room against `postTotalEquity = currentTotalEquity + depositDisplay`.
+ * - Distributes `depositDisplay` via cap-respecting water-filling under `"underweight"`, `"nontech"`, or `"conviction"`.
+ * - Snaps cleanly to integer US shares or authentic HKEX board-lot multiples, marking sub-lot allocations
+ *   as `"save_for_lot"` with exact progress % toward 1 full lot / share.
+ */
+export function computePaydayDcaPlan({
+  holdings,
+  depositDisplay,
+  displayCurrency,
+  fxRate = DEFAULT_USD_HKD_FX,
+  strategy,
+  maxSingleNameCapPct = DEFAULT_MAX_SINGLE_NAME_CAP_PCT,
+}: ComputePaydayDcaPlanInput): PaydayDcaPlan {
+  const safeFx =
+    typeof fxRate === "number" && Number.isFinite(fxRate) && fxRate > 0
+      ? fxRate
+      : DEFAULT_USD_HKD_FX;
+  const safeDeposit =
+    typeof depositDisplay === "number" &&
+    Number.isFinite(depositDisplay) &&
+    depositDisplay > 0
+      ? round2(depositDisplay)
+      : 0;
+  const safeCapPct =
+    typeof maxSingleNameCapPct === "number" &&
+    Number.isFinite(maxSingleNameCapPct) &&
+    maxSingleNameCapPct > 0
+      ? Math.min(100, Math.max(1, maxSingleNameCapPct))
+      : DEFAULT_MAX_SINGLE_NAME_CAP_PCT;
+
+  const normalizedHoldings: NormalizedHoldingItem[] = [];
+
+  for (const h of holdings) {
+    if (!h || typeof h.ticker !== "string") continue;
+    const ticker = normalizePortfolioTicker(h.ticker);
+    if (!ticker) continue;
+    const spotPrice =
+      typeof h.spotPrice === "number" &&
+      Number.isFinite(h.spotPrice) &&
+      h.spotPrice > 0
+        ? h.spotPrice
+        : 0;
+    const shares =
+      typeof h.shares === "number" && Number.isFinite(h.shares) && h.shares >= 0
+        ? h.shares
+        : 0;
+    if (spotPrice <= 0) continue;
+
+    const isHkex = h.currency === "HKD" || ticker.endsWith(".HK");
+    const currency: PortfolioCurrency = isHkex ? "HKD" : "USD";
+    const currencyPrefix: "$" | "HK$" = currency === "HKD" ? "HK$" : "$";
+    const boardLot = isHkex
+      ? typeof h.boardLot === "number" &&
+        Number.isFinite(h.boardLot) &&
+        h.boardLot > 0
+        ? Math.round(h.boardLot)
+        : (getHkexBoardLotSize(ticker) ?? 100)
+      : null;
+
+    const sectorLabel = getPortfolioHoldingSector(ticker);
+    const isTechCluster = TECH_CLUSTER_SET.has(sectorLabel);
+    const signal = normalizeSignal(h.signal);
+    const conviction =
+      typeof h.conviction === "number" &&
+      Number.isFinite(h.conviction) &&
+      h.conviction > 0
+        ? h.conviction
+        : null;
+
+    const currentValueLocal = shares * spotPrice;
+    const currentValueDisplay = localToDisplay(
+      currentValueLocal,
+      currency,
+      displayCurrency,
+      safeFx,
+    );
+
+    normalizedHoldings.push({
+      ticker,
+      shares,
+      spotPrice,
+      currency,
+      currencyPrefix,
+      isHkex,
+      boardLot,
+      sectorLabel,
+      isTechCluster,
+      signal,
+      conviction,
+      currentValueLocal,
+      currentValueDisplay,
+      currentWeightPct: 0,
+      maxAllowedAddDisplay: 0,
+      isSkippedBearish: false,
+      targetBudgetDisplay: 0,
+      wasCapConstrained: false,
+    });
+  }
+
+  if (normalizedHoldings.length === 0) {
+    return {
+      strategy,
+      depositDisplay: safeDeposit,
+      allocatedDisplay: 0,
+      unallocatedDisplay: safeDeposit,
+      deploymentPct: 0,
+      maxSingleNameCapPct: safeCapPct,
+      rows: [],
+    };
+  }
+
+  const currentTotalEquity = normalizedHoldings.reduce(
+    (sum, item) => sum + item.currentValueDisplay,
+    0,
+  );
+  const postTotalEquity = currentTotalEquity + safeDeposit;
+
+  const hasNonBearish = normalizedHoldings.some(
+    (item) => item.signal !== "BEARISH",
+  );
+
+  for (const item of normalizedHoldings) {
+    item.currentWeightPct =
+      currentTotalEquity > 0
+        ? (item.currentValueDisplay / currentTotalEquity) * 100
+        : 0;
+    const capDollar = (safeCapPct / 100) * postTotalEquity;
+    item.maxAllowedAddDisplay = Math.max(
+      0,
+      capDollar - item.currentValueDisplay,
+    );
+    item.isSkippedBearish =
+      strategy === "conviction" && hasNonBearish && item.signal === "BEARISH";
+  }
+
+  const eligible = normalizedHoldings.filter(
+    (item) =>
+      !item.isSkippedBearish && item.maxAllowedAddDisplay > FLOAT_EPSILON,
+  );
+
+  if (safeDeposit > 0 && eligible.length > 0) {
+    const hasNonTechEligible = eligible.some((item) => !item.isTechCluster);
+
+    const scoreMap = new Map<NormalizedHoldingItem, number>();
+    for (const item of eligible) {
+      let score: number;
+      if (strategy === "nontech") {
+        score = hasNonTechEligible
+          ? item.isTechCluster
+            ? 1
+            : 3
+          : 1 / Math.max(item.currentWeightPct, 2);
+      } else if (strategy === "conviction") {
+        const baseConv = item.conviction ?? DEFAULT_CONVICTION;
+        const signalBoost = item.signal === "BULLISH" ? 1.5 : 1.0;
+        score = Math.max(0.5, baseConv) * signalBoost;
+      } else {
+        // "underweight": inversely proportional to current weight
+        score = 1 / Math.max(item.currentWeightPct, 2);
+      }
+      scoreMap.set(item, score);
+    }
+
+    // Iterative cap-respecting water-filling across eligible holdings
+    let remaining = safeDeposit;
+    let active = [...eligible];
+
+    while (remaining > FLOAT_EPSILON && active.length > 0) {
+      const totalScore = active.reduce(
+        (sum, item) => sum + (scoreMap.get(item) ?? 1),
+        0,
+      );
+      if (totalScore <= 0) break;
+
+      const cappedThisPass: NormalizedHoldingItem[] = [];
+      for (const item of active) {
+        const share = (remaining * (scoreMap.get(item) ?? 1)) / totalScore;
+        if (share >= item.maxAllowedAddDisplay - FLOAT_EPSILON) {
+          cappedThisPass.push(item);
+        }
+      }
+
+      if (cappedThisPass.length > 0) {
+        for (const item of cappedThisPass) {
+          item.targetBudgetDisplay = item.maxAllowedAddDisplay;
+          item.wasCapConstrained = true;
+          remaining = Math.max(0, remaining - item.maxAllowedAddDisplay);
+        }
+        const cappedSet = new Set(cappedThisPass);
+        active = active.filter((item) => !cappedSet.has(item));
+      } else {
+        for (const item of active) {
+          item.targetBudgetDisplay =
+            (remaining * (scoreMap.get(item) ?? 1)) / totalScore;
+        }
+        remaining = 0;
+        break;
+      }
+    }
+  }
+
+  const rows: PaydayDcaRow[] = normalizedHoldings.map((item) => {
+    const roundedCurrentWeight = round1(item.currentWeightPct);
+
+    if (item.isSkippedBearish) {
+      const postWeight =
+        postTotalEquity > 0
+          ? round1((item.currentValueDisplay / postTotalEquity) * 100)
+          : roundedCurrentWeight;
+      return {
+        ticker: item.ticker,
+        currency: item.currency,
+        currencyPrefix: item.currencyPrefix,
+        isHkex: item.isHkex,
+        boardLot: item.boardLot,
+        sectorLabel: item.sectorLabel,
+        isTechCluster: item.isTechCluster,
+        currentWeightPct: roundedCurrentWeight,
+        targetBudgetDisplay: 0,
+        suggestedShares: 0,
+        suggestedLots: item.isHkex ? 0 : null,
+        actualSpendLocal: 0,
+        actualSpendDisplay: 0,
+        postBuyWeightPct: postWeight,
+        status: "skipped_bearish",
+        lotProgressPct: null,
+        note: "Skipped · Bearish desk signal",
+      };
+    }
+
+    if (item.maxAllowedAddDisplay <= FLOAT_EPSILON) {
+      const postWeight =
+        postTotalEquity > 0
+          ? round1((item.currentValueDisplay / postTotalEquity) * 100)
+          : roundedCurrentWeight;
+      return {
+        ticker: item.ticker,
+        currency: item.currency,
+        currencyPrefix: item.currencyPrefix,
+        isHkex: item.isHkex,
+        boardLot: item.boardLot,
+        sectorLabel: item.sectorLabel,
+        isTechCluster: item.isTechCluster,
+        currentWeightPct: roundedCurrentWeight,
+        targetBudgetDisplay: 0,
+        suggestedShares: 0,
+        suggestedLots: item.isHkex ? 0 : null,
+        actualSpendLocal: 0,
+        actualSpendDisplay: 0,
+        postBuyWeightPct: postWeight,
+        status: "capped",
+        lotProgressPct: null,
+        note: `At ${safeCapPct}% cap (now ${roundedCurrentWeight.toFixed(1)}%)`,
+      };
+    }
+
+    const unitShares = item.isHkex && item.boardLot != null ? item.boardLot : 1;
+    const oneUnitCostLocal = item.spotPrice * unitShares;
+    const localBudget = displayToLocal(
+      item.targetBudgetDisplay,
+      item.currency,
+      displayCurrency,
+      safeFx,
+    );
+
+    const units =
+      localBudget > FLOAT_EPSILON && oneUnitCostLocal > 0
+        ? Math.floor((localBudget + 1e-9) / oneUnitCostLocal)
+        : 0;
+
+    if (units >= 1) {
+      const suggestedShares = units * unitShares;
+      const suggestedLots = item.isHkex ? units : null;
+      const actualSpendLocal = round2(suggestedShares * item.spotPrice);
+      const actualSpendDisplay = round2(
+        localToDisplay(actualSpendLocal, item.currency, displayCurrency, safeFx),
+      );
+      const postWeight =
+        postTotalEquity > 0
+          ? round1(
+              ((item.currentValueDisplay + actualSpendDisplay) /
+                postTotalEquity) *
+                100,
+            )
+          : roundedCurrentWeight;
+
+      const capSuffix = item.wasCapConstrained
+        ? ` · Capped at ${safeCapPct}%`
+        : "";
+      const note = item.isHkex
+        ? `${units} ${units === 1 ? "lot" : "lots"} (${unitShares}/lot · ${fmtWholeMoney(oneUnitCostLocal, item.currencyPrefix)}/lot)${capSuffix}`
+        : `${suggestedShares.toLocaleString("en-US")} ${suggestedShares === 1 ? "share" : "shares"} @ ${item.currencyPrefix}${item.spotPrice.toFixed(2)}${capSuffix}`;
+
+      return {
+        ticker: item.ticker,
+        currency: item.currency,
+        currencyPrefix: item.currencyPrefix,
+        isHkex: item.isHkex,
+        boardLot: item.boardLot,
+        sectorLabel: item.sectorLabel,
+        isTechCluster: item.isTechCluster,
+        currentWeightPct: roundedCurrentWeight,
+        targetBudgetDisplay: round2(item.targetBudgetDisplay),
+        suggestedShares,
+        suggestedLots,
+        actualSpendLocal,
+        actualSpendDisplay,
+        postBuyWeightPct: postWeight,
+        status: "buy",
+        lotProgressPct: null,
+        note,
+      };
+    }
+
+    // Positive cap room, but localBudget < 1 HKEX lot (or < 1 US share)
+    const rawPct =
+      oneUnitCostLocal > 0 ? (localBudget / oneUnitCostLocal) * 100 : 0;
+    const lotProgressPct = Math.min(99, Math.max(0, Math.round(rawPct)));
+    const postWeight =
+      postTotalEquity > 0
+        ? round1((item.currentValueDisplay / postTotalEquity) * 100)
+        : roundedCurrentWeight;
+
+    const unitLabel = item.isHkex ? "lot" : "share";
+    let note: string;
+    if (localBudget <= FLOAT_EPSILON) {
+      note = "Enter payday deposit to size";
+    } else {
+      const paydaysNeeded = Math.max(
+        2,
+        Math.ceil(oneUnitCostLocal / localBudget),
+      );
+      note = `Save ~${paydaysNeeded} paydays (${lotProgressPct}% of 1 ${unitLabel})`;
+    }
+
+    return {
+      ticker: item.ticker,
+      currency: item.currency,
+      currencyPrefix: item.currencyPrefix,
+      isHkex: item.isHkex,
+      boardLot: item.boardLot,
+      sectorLabel: item.sectorLabel,
+      isTechCluster: item.isTechCluster,
+      currentWeightPct: roundedCurrentWeight,
+      targetBudgetDisplay: round2(item.targetBudgetDisplay),
+      suggestedShares: 0,
+      suggestedLots: item.isHkex ? 0 : null,
+      actualSpendLocal: 0,
+      actualSpendDisplay: 0,
+      postBuyWeightPct: postWeight,
+      status: "save_for_lot",
+      lotProgressPct,
+      note,
+    };
+  });
+
+  const statusOrder: Readonly<Record<PaydayDcaRow["status"], number>> = {
+    buy: 0,
+    save_for_lot: 1,
+    capped: 2,
+    skipped_bearish: 3,
+  };
+
+  rows.sort((a, b) => {
+    if (statusOrder[a.status] !== statusOrder[b.status]) {
+      return statusOrder[a.status] - statusOrder[b.status];
+    }
+    if (a.status === "buy" && b.actualSpendDisplay !== a.actualSpendDisplay) {
+      return b.actualSpendDisplay - a.actualSpendDisplay;
+    }
+    if (
+      a.status === "save_for_lot" &&
+      (b.lotProgressPct ?? 0) !== (a.lotProgressPct ?? 0)
+    ) {
+      return (b.lotProgressPct ?? 0) - (a.lotProgressPct ?? 0);
+    }
+    if (a.status === "capped" && b.currentWeightPct !== a.currentWeightPct) {
+      return b.currentWeightPct - a.currentWeightPct;
+    }
+    return a.ticker.localeCompare(b.ticker);
+  });
+
+  const allocatedDisplay = round2(
+    rows.reduce((sum, row) => sum + row.actualSpendDisplay, 0),
+  );
+  const unallocatedDisplay = round2(Math.max(0, safeDeposit - allocatedDisplay));
+  const deploymentPct =
+    safeDeposit > 0
+      ? round1(Math.min(100, (allocatedDisplay / safeDeposit) * 100))
+      : 0;
+
+  return {
+    strategy,
+    depositDisplay: safeDeposit,
+    allocatedDisplay,
+    unallocatedDisplay,
+    deploymentPct,
+    maxSingleNameCapPct: safeCapPct,
+    rows,
+  };
+}
+
+/**
+ * Exports the Monthly Payday DCA Plan as a clean Markdown table ready for
+ * pasting into Notion, Obsidian, or broker execution checklists.
+ */
+export function buildPaydayDcaMarkdown(
+  plan: PaydayDcaPlan,
+  displayPrefix: string,
+  brokerLabel: string,
+  now?: Date,
+): string {
+  const isoDate = formatIsoDate(now);
+  const prefix = displayPrefix || "$";
+  const strategyTitle = STRATEGY_LABELS[plan.strategy];
+  const safeBroker = brokerLabel?.trim() || "Futu / Moomoo";
+
+  const lines: string[] = [
+    `# MarketPulse Monthly Payday DCA Plan (${isoDate})`,
+    "",
+    `Strategy: **${strategyTitle}** · Cap Guard: **≤${plan.maxSingleNameCapPct}%** · Broker: **${safeBroker}**`,
+    `Deposit: **${fmtWholeMoney(plan.depositDisplay, prefix)}** · Deployable Now: **${fmtWholeMoney(plan.allocatedDisplay, prefix)}** (${plan.deploymentPct.toFixed(1)}%) · Carry-Over Cash: **${fmtWholeMoney(plan.unallocatedDisplay, prefix)}**`,
+    "",
+  ];
+
+  if (plan.rows.length === 0) {
+    lines.push("_No portfolio holdings available for payday allocation._");
+    return lines.join("\n");
+  }
+
+  lines.push(
+    "| Ticker | Sector | Action | Size | Est. Spend | Post Wt | Note |",
+    "| --- | --- | --- | ---: | ---: | ---: | --- |",
+  );
+
+  for (const row of plan.rows) {
+    const actionLabel =
+      row.status === "buy"
+        ? "BUY"
+        : row.status === "save_for_lot"
+          ? "SAVE FOR LOT"
+          : row.status === "capped"
+            ? "CAPPED"
+            : "SKIPPED";
+
+    const sizeText =
+      row.status === "buy"
+        ? row.isHkex && row.suggestedLots != null
+          ? `${row.suggestedLots} ${row.suggestedLots === 1 ? "lot" : "lots"} (${row.suggestedShares.toLocaleString("en-US")} sh)`
+          : `${row.suggestedShares.toLocaleString("en-US")} sh`
+        : row.status === "save_for_lot" && row.lotProgressPct != null
+          ? `${row.lotProgressPct}% of 1 ${row.isHkex ? "lot" : "sh"}`
+          : "—";
+
+    const spendText =
+      row.actualSpendLocal > 0
+        ? fmtWholeMoney(row.actualSpendLocal, row.currencyPrefix)
+        : "—";
+
+    lines.push(
+      `| ${escapeMarkdownCell(row.ticker)} | ${escapeMarkdownCell(row.sectorLabel)} | ${actionLabel} | ${escapeMarkdownCell(sizeText)} | ${escapeMarkdownCell(spendText)} | ${row.postBuyWeightPct.toFixed(1)}% | ${escapeMarkdownCell(row.note)} |`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
+export function PortfolioPaydayDcaCard({
+  holdings,
+  displayCurrency,
+  fxRate = DEFAULT_USD_HKD_FX,
+  maxSingleNameCapPct,
+  preferredBroker,
+}: PortfolioPaydayDcaCardProps) {
+  const magneticCardProps = useMagneticPointerProps<HTMLElement>();
+  const riskProfile = usePersonalRiskProfile();
+
+  const [strategy, setStrategy] = useState<PaydayDcaStrategy>("underweight");
+  const [depositDraftByCurrency, setDepositDraftByCurrency] = useState<
+    Partial<Record<PortfolioCurrency, string>>
+  >({});
+  const [copiedPlan, setCopiedPlan] = useState(false);
+
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const safeFx =
+    typeof fxRate === "number" && Number.isFinite(fxRate) && fxRate > 0
+      ? fxRate
+      : DEFAULT_USD_HKD_FX;
+
+  const effectiveCapPct =
+    typeof maxSingleNameCapPct === "number" &&
+    Number.isFinite(maxSingleNameCapPct) &&
+    maxSingleNameCapPct > 0
+      ? maxSingleNameCapPct
+      : riskProfile.maxSingleNameCapPct;
+
+  const effectiveBroker = preferredBroker ?? riskProfile.preferredBroker;
+  const brokerId = resolveBrokerFeeProfile(effectiveBroker);
+  const brokerLabel = getBrokerFeeProfileLabel(brokerId);
+
+  const displayPrefix: "$" | "HK$" = displayCurrency === "HKD" ? "HK$" : "$";
+  const presets = DEPOSIT_PRESETS_BY_CURRENCY[displayCurrency];
+
+  const depositInputValue =
+    depositDraftByCurrency[displayCurrency] ??
+    String(DEFAULT_DEPOSIT_BY_CURRENCY[displayCurrency]);
+
+  const parsedDeposit = Number(depositInputValue.replace(/,/g, "").trim());
+  const depositDisplay =
+    Number.isFinite(parsedDeposit) && parsedDeposit > 0 ? parsedDeposit : 0;
+
+  const plan = useMemo(
+    () =>
+      computePaydayDcaPlan({
+        holdings,
+        depositDisplay,
+        displayCurrency,
+        fxRate: safeFx,
+        strategy,
+        maxSingleNameCapPct: effectiveCapPct,
+      }),
+    [
+      holdings,
+      depositDisplay,
+      displayCurrency,
+      safeFx,
+      strategy,
+      effectiveCapPct,
+    ],
+  );
+
+  const estimatedFeesDisplay = useMemo(() => {
+    let total = 0;
+    for (const row of plan.rows) {
+      if (
+        row.status !== "buy" ||
+        row.suggestedShares <= 0 ||
+        row.actualSpendLocal <= 0
+      ) {
+        continue;
+      }
+      const estimate = computeTradeFeeEstimate({
+        market: row.isHkex ? "HKEX" : "US",
+        notional: row.actualSpendLocal,
+        shares: row.suggestedShares,
+        broker: brokerId,
+        sideCount: 1,
+      });
+      total += localToDisplay(
+        estimate.oneWayCost,
+        row.currency,
+        displayCurrency,
+        safeFx,
+      );
+    }
+    return round2(total);
+  }, [plan.rows, brokerId, displayCurrency, safeFx]);
+
+  if (holdings.length === 0) {
+    return null;
+  }
+
+  const buyCount = plan.rows.filter((r) => r.status === "buy").length;
+  const saveForLotCount = plan.rows.filter(
+    (r) => r.status === "save_for_lot",
+  ).length;
+  const cappedCount = plan.rows.filter((r) => r.status === "capped").length;
+  const feeDragPct =
+    plan.allocatedDisplay > 0
+      ? round2((estimatedFeesDisplay / plan.allocatedDisplay) * 100)
+      : 0;
+
+  function handleDepositInputChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const raw = e.target.value;
+    if (raw === "" || /^\d*\.?\d*$/.test(raw)) {
+      setDepositDraftByCurrency((prev) => ({
+        ...prev,
+        [displayCurrency]: raw,
+      }));
+    }
+  }
+
+  function handleDepositPresetClick(amount: number) {
+    setDepositDraftByCurrency((prev) => ({
+      ...prev,
+      [displayCurrency]: String(amount),
+    }));
+    playDeskSound("tick");
+  }
+
+  function handleStrategySelect(nextStrategy: PaydayDcaStrategy) {
+    setStrategy(nextStrategy);
+    playDeskSound("tick");
+  }
+
+  async function handleCopyPaydayPlan() {
+    const markdown = buildPaydayDcaMarkdown(plan, displayPrefix, brokerLabel);
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !mountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedPlan(true);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedPlan(false);
+      }
+      copyTimerRef.current = null;
+    }, 2000);
+  }
+
+  return (
+    <section
+      {...magneticCardProps}
+      id="portfolio-payday-dca"
+      data-testid="portfolio-payday-dca-card"
+      aria-label="Monthly Payday DCA Allocator"
+      className="al-magnetic-card min-w-0 max-w-full scroll-mt-24 rounded-2xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 sm:p-6 shadow-xs space-y-4"
+    >
+      {/* Header Row */}
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <div
+            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border"
+            style={{
+              borderColor:
+                "color-mix(in srgb, var(--al-gold) 35%, var(--al-outline))",
+              backgroundColor: "var(--al-gold-container)",
+              color: "var(--al-gold)",
+            }}
+          >
+            <CalendarCheck2 className="size-4" aria-hidden="true" />
+          </div>
+          <div className="min-w-0 space-y-0.5">
+            <div className="al-eyebrow">
+              SYSTEMATIC PAYCHECK DEPLOYMENT · HKEX LOT &amp; CAP GUARD
+            </div>
+            <h2 className="text-base font-bold text-[var(--al-on-surface)]">
+              Monthly Payday DCA Allocator
+            </h2>
+            <p
+              className="text-xs leading-relaxed"
+              style={{ color: "var(--al-on-surface-muted)" }}
+            >
+              Route fresh monthly savings cleanly without breaching your ≤
+              {plan.maxSingleNameCapPct}% single-name cap or breaking HKEX board
+              lots.
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          data-testid="payday-copy-btn"
+          onClick={() => void handleCopyPaydayPlan()}
+          title="Copy Monthly Payday DCA Plan as Markdown"
+          aria-label={
+            copiedPlan
+              ? "Copied Payday Plan as Markdown"
+              : "Copy Payday Plan as Markdown"
+          }
+          className="al-chip-btn al-print-hide print:hidden shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+          style={
+            copiedPlan
+              ? {
+                  backgroundColor: "var(--al-green-bg)",
+                  color: "var(--al-green-fg)",
+                  borderColor:
+                    "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                }
+              : undefined
+          }
+        >
+          {copiedPlan ? (
+            <>
+              <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                <span className="sr-only">✓ </span>Copied
+              </span>
+            </>
+          ) : (
+            <>
+              <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Copy Payday Plan</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Controls Bar: Deposit Input + Presets + Strategy Pills */}
+      <div className="al-print-hide print:hidden min-w-0 max-w-full rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3.5 sm:p-4 space-y-3">
+        {/* Deposit Amount + Quick Presets */}
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <label
+              htmlFor="payday-deposit-amount-input"
+              className="text-xs font-semibold text-[var(--al-on-surface)]"
+            >
+              Payday Deposit
+            </label>
+            <div className="inline-flex min-w-0 items-center rounded-lg border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2.5 py-1 focus-within:border-[var(--al-gold)] focus-within:ring-2 focus-within:ring-[var(--al-gold)]/25">
+              <span
+                className="mr-1.5 font-mono text-xs font-semibold select-none"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                {displayPrefix}
+              </span>
+              <input
+                id="payday-deposit-amount-input"
+                type="text"
+                inputMode="decimal"
+                data-testid="payday-deposit-input"
+                value={depositInputValue}
+                onChange={handleDepositInputChange}
+                aria-label={`Monthly payday deposit in ${displayCurrency}`}
+                className="w-24 min-w-0 bg-transparent font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Quick payday deposit presets"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            {presets.map((preset) => {
+              const isActive = Math.abs(depositDisplay - preset.amount) < 0.01;
+              return (
+                <button
+                  key={preset.amount}
+                  type="button"
+                  data-testid={`payday-preset-${preset.amount}`}
+                  data-active={isActive ? "true" : "false"}
+                  aria-pressed={isActive}
+                  onClick={() => handleDepositPresetClick(preset.amount)}
+                  className="al-chip-btn max-w-full whitespace-nowrap px-2.5 py-1 text-xs font-semibold tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Strategy Selector Pills */}
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)]/70 pt-3">
+          <span
+            className="text-[11px] font-semibold uppercase tracking-wide"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            Allocation Mode
+          </span>
+          <div
+            role="group"
+            aria-label="Payday allocation strategy"
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+          >
+            {STRATEGY_OPTIONS.map((option) => {
+              const isActive = strategy === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  data-testid={option.testId}
+                  data-active={isActive ? "true" : "false"}
+                  aria-pressed={isActive}
+                  onClick={() => handleStrategySelect(option.id)}
+                  className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* 3 KPI Summary Tiles */}
+      <div
+        data-testid="payday-kpi-grid"
+        className="grid min-w-0 max-w-full grid-cols-1 gap-3 sm:grid-cols-3"
+      >
+        {/* KPI 1: Deployable Now */}
+        <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3.5">
+          <div className="al-eyebrow">Deployable Now</div>
+          <div
+            data-testid="payday-kpi-allocated"
+            className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums"
+            style={{
+              color:
+                plan.allocatedDisplay > 0
+                  ? "var(--al-green-fg)"
+                  : "var(--al-on-surface-muted)",
+            }}
+          >
+            <AnimatedNumber
+              value={plan.allocatedDisplay}
+              durationMs={160}
+              format={(v) => fmtWholeMoney(v, displayPrefix)}
+            />
+          </div>
+          <div
+            className="mt-1 font-mono text-[11px] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            <strong className="text-[var(--al-on-surface)]">
+              {plan.deploymentPct.toFixed(1)}% deployed
+            </strong>{" "}
+            · {buyCount} {buyCount === 1 ? "order" : "orders"}
+          </div>
+        </div>
+
+        {/* KPI 2: Carry-Over Cash */}
+        <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3.5">
+          <div className="al-eyebrow">Carry-Over Cash</div>
+          <div
+            data-testid="payday-kpi-unallocated"
+            className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums text-[var(--al-on-surface)]"
+          >
+            <AnimatedNumber
+              value={plan.unallocatedDisplay}
+              durationMs={160}
+              format={(v) => fmtWholeMoney(v, displayPrefix)}
+            />
+          </div>
+          <div
+            className="mt-1 font-mono text-[11px] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            {saveForLotCount > 0
+              ? `Rollover toward ${saveForLotCount} ${saveForLotCount === 1 ? "lot / share" : "lots / shares"}`
+              : plan.unallocatedDisplay > 0
+                ? "Dry powder for next payday"
+                : "100% allocated cleanly"}
+          </div>
+        </div>
+
+        {/* KPI 3: Cap Guard */}
+        <div className="min-w-0 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3.5">
+          <div className="al-eyebrow">
+            Cap Guard (≤{plan.maxSingleNameCapPct}%)
+          </div>
+          <div
+            data-testid="payday-kpi-cap"
+            className="mt-1 font-heading text-xl font-extrabold tracking-tight tabular-nums"
+            style={{ color: "var(--al-gold)" }}
+          >
+            <AnimatedNumber
+              value={plan.maxSingleNameCapPct}
+              durationMs={160}
+              format={(v) => `≤${Math.round(v)}%`}
+            />
+          </div>
+          <div
+            className="mt-1 flex min-w-0 items-center gap-1 font-mono text-[11px] tabular-nums"
+            style={{ color: "var(--al-on-surface-muted)" }}
+          >
+            <ShieldCheck
+              className="size-3 shrink-0"
+              style={{ color: "var(--al-green-fg)" }}
+              aria-hidden="true"
+            />
+            <span className="truncate">
+              {cappedCount > 0
+                ? `${cappedCount} ${cappedCount === 1 ? "name" : "names"} capped`
+                : "All names within cap"}{" "}
+              · {brokerLabel}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Responsive Allocation List */}
+      <div className="min-w-0 max-w-full space-y-2">
+        {plan.rows.map((row) => {
+          const buySizeText =
+            row.isHkex && row.suggestedLots != null
+              ? `+${row.suggestedLots} ${row.suggestedLots === 1 ? "lot" : "lots"} (${row.suggestedShares.toLocaleString("en-US")} sh)`
+              : `+${row.suggestedShares.toLocaleString("en-US")} ${row.suggestedShares === 1 ? "share" : "shares"}`;
+
+          return (
+            <div
+              key={row.ticker}
+              data-testid={`payday-row-${row.ticker}`}
+              data-status={row.status}
+              className="flex min-w-0 max-w-full flex-col gap-2.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] p-3.5 sm:flex-row sm:items-center sm:justify-between"
+            >
+              {/* Left: Ticker + Sector Tag + Progress / Note */}
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <Link
+                    href={`/tickers?ticker=${encodeURIComponent(row.ticker)}`}
+                    className="font-mono text-sm font-extrabold text-[var(--al-on-surface)] hover:text-[var(--al-gold)]"
+                  >
+                    {row.ticker}
+                  </Link>
+                  <span
+                    className={cn(
+                      "inline-flex max-w-full items-center truncate rounded-md border px-2 py-0.5 text-[10px] font-semibold",
+                      row.isTechCluster
+                        ? "border-[var(--al-outline)] bg-white dark:bg-[#161e2e] text-[var(--al-on-surface-muted)]"
+                        : "border-emerald-500/30 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300",
+                    )}
+                  >
+                    {row.sectorLabel}
+                  </span>
+                  {row.isHkex && row.boardLot != null && (
+                    <span
+                      className="font-mono text-[10px] tabular-nums"
+                      style={{ color: "var(--al-on-surface-muted)" }}
+                    >
+                      {row.boardLot} sh/lot
+                    </span>
+                  )}
+                </div>
+
+                {row.status === "save_for_lot" && row.lotProgressPct != null ? (
+                  <div className="space-y-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <div
+                        className="h-1.5 w-28 shrink-0 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"
+                        role="progressbar"
+                        aria-valuenow={row.lotProgressPct}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-label={`${row.ticker} progress toward 1 ${row.isHkex ? "lot" : "share"}`}
+                      >
+                        <div
+                          className="h-full rounded-full transition-all duration-200"
+                          style={{
+                            width: `${row.lotProgressPct}%`,
+                            backgroundColor: "var(--al-gold)",
+                          }}
+                        />
+                      </div>
+                      <span
+                        className="text-xs leading-snug break-words"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        {row.note}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <p
+                    className="text-xs leading-snug break-words"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {row.note}
+                  </p>
+                )}
+              </div>
+
+              {/* Right: Action Badge + Est. Cost + Post-Buy Weight */}
+              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 sm:justify-end sm:text-right">
+                {row.status === "buy" && (
+                  <span
+                    className="inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1 font-mono text-xs font-bold tabular-nums"
+                    style={{
+                      backgroundColor: "var(--al-green-bg)",
+                      color: "var(--al-green-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-bullish) 32%, transparent)",
+                    }}
+                  >
+                    {buySizeText}
+                  </span>
+                )}
+
+                {row.status === "save_for_lot" && (
+                  <span
+                    className="inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums"
+                    style={{
+                      backgroundColor: "var(--al-gold-container)",
+                      color: "var(--al-gold)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-gold) 35%, transparent)",
+                    }}
+                  >
+                    Save for 1 {row.isHkex ? "lot" : "share"} (
+                    {row.lotProgressPct ?? 0}%)
+                  </span>
+                )}
+
+                {row.status === "capped" && (
+                  <span
+                    className="inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums"
+                    style={{
+                      backgroundColor: "var(--al-amber-bg)",
+                      color: "var(--al-amber-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-amber-bold) 32%, transparent)",
+                    }}
+                  >
+                    Capped
+                  </span>
+                )}
+
+                {row.status === "skipped_bearish" && (
+                  <span
+                    className="inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1 font-mono text-xs font-semibold"
+                    style={{
+                      backgroundColor: "var(--al-red-bg)",
+                      color: "var(--al-red-fg)",
+                      borderColor:
+                        "color-mix(in srgb, var(--al-red-bold) 32%, transparent)",
+                    }}
+                  >
+                    Skipped · Bearish
+                  </span>
+                )}
+
+                {/* Est. Cost */}
+                <div className="min-w-[74px] font-mono text-xs tabular-nums">
+                  {row.actualSpendLocal > 0 ? (
+                    <div className="font-bold text-[var(--al-on-surface)]">
+                      {fmtWholeMoney(row.actualSpendLocal, row.currencyPrefix)}
+                    </div>
+                  ) : (
+                    <div style={{ color: "var(--al-on-surface-muted)" }}>—</div>
+                  )}
+                  {row.actualSpendLocal > 0 &&
+                    row.currency !== displayCurrency && (
+                      <div
+                        className="text-[10px]"
+                        style={{ color: "var(--al-on-surface-muted)" }}
+                      >
+                        ≈ {fmtWholeMoney(row.actualSpendDisplay, displayPrefix)}
+                      </div>
+                    )}
+                </div>
+
+                {/* Post-Buy Weight % */}
+                <div className="min-w-[82px] font-mono text-[11px] tabular-nums">
+                  <span style={{ color: "var(--al-on-surface-muted)" }}>
+                    {row.currentWeightPct.toFixed(1)}% →{" "}
+                  </span>
+                  <strong className="text-[var(--al-on-surface)]">
+                    {row.postBuyWeightPct.toFixed(1)}%
+                  </strong>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* 1-Line Broker Fee Awareness Footer */}
+      <div
+        data-testid="payday-fee-footer"
+        className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-[var(--al-outline)]/70 pt-3 text-xs leading-relaxed"
+        style={{ color: "var(--al-on-surface-muted)" }}
+      >
+        <Receipt
+          className="size-3.5 shrink-0"
+          style={{ color: "var(--al-gold)" }}
+          aria-hidden="true"
+        />
+        {plan.allocatedDisplay > 0 ? (
+          <span className="min-w-0 break-words font-mono text-[11px] tabular-nums">
+            Est. <strong className="text-[var(--al-on-surface)]">{brokerLabel}</strong>{" "}
+            1-way buy fees:{" "}
+            <strong className="text-[var(--al-on-surface)]">
+              {fmtPreciseMoney(estimatedFeesDisplay, displayPrefix)}
+            </strong>{" "}
+            ({feeDragPct.toFixed(2)}% drag) · FX {safeFx.toFixed(2)}
+          </span>
+        ) : (
+          <span className="min-w-0 break-words text-xs italic">
+            Carry-over cash parks cleanly in dry powder until 1 full HKEX board
+            lot or share is funded — zero forced odd-lot friction ({brokerLabel}
+            ).
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}

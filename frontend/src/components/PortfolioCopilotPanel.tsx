@@ -29,6 +29,10 @@ import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { PortfolioCatalystRadar } from "@/components/PortfolioCatalystRadar";
 import { PortfolioExposureCard } from "@/components/PortfolioExposureCard";
 import { PortfolioIncomeCard } from "@/components/PortfolioIncomeCard";
+import {
+  PortfolioPaydayDcaCard,
+  type PaydayDcaHoldingInput,
+} from "@/components/PortfolioPaydayDcaCard";
 import { PortfolioRecoveryStrip } from "@/components/PortfolioRecoveryStrip";
 import { PortfolioSectorBalanceStrip } from "@/components/PortfolioSectorBalanceStrip";
 import {
@@ -631,6 +635,38 @@ export function PortfolioCopilotPanel() {
         boardLot: getHkexBoardLotSize(row.ticker),
       })),
     [evaluation.rows],
+  );
+
+  const paydayDcaHoldings = useMemo<PaydayDcaHoldingInput[]>(
+    () =>
+      evaluation.rows.map((row) => {
+        const cards = cardsByTicker[row.ticker] ?? [];
+        let convSum = 0;
+        let convCount = 0;
+        for (const card of cards) {
+          if (
+            typeof card.conviction === "number" &&
+            Number.isFinite(card.conviction) &&
+            card.conviction > 0
+          ) {
+            convSum += card.conviction;
+            convCount += 1;
+          }
+        }
+        const avgConviction =
+          convCount > 0 ? Math.round((convSum / convCount) * 10) / 10 : null;
+
+        return {
+          ticker: row.ticker,
+          shares: row.shares,
+          spotPrice: row.spotPrice,
+          currency: row.currency,
+          boardLot: getHkexBoardLotSize(row.ticker),
+          signal: row.consensusSignal,
+          conviction: avgConviction,
+        };
+      }),
+    [evaluation.rows, cardsByTicker],
   );
 
   const unarmedStopRows = useMemo(
@@ -2458,6 +2494,15 @@ export function PortfolioCopilotPanel() {
           displayCurrency={displayCurrency}
           fxRate={fxRate}
           totalPortfolioEquityDisplay={totalEquityDisplay}
+        />
+      )}
+
+      {/* Monthly Payday DCA Allocator */}
+      {!isEmpty && (
+        <PortfolioPaydayDcaCard
+          holdings={paydayDcaHoldings}
+          displayCurrency={displayCurrency}
+          fxRate={fxRate}
         />
       )}
 

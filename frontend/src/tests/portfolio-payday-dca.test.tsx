@@ -1,0 +1,877 @@
+/**
+ * Unit & integration tests for Cycle 90 Track 90A:
+ * Monthly Payday DCA Allocator (`PortfolioPaydayDcaCard.tsx`) mounted inside
+ * `PortfolioCopilotPanel.tsx` directly below `PortfolioIncomeCard`.
+ *
+ * Covers:
+ * - Pure `computePaydayDcaPlan` across all 3 strategies (`underweight`, `nontech`,
+ *   `conviction`), `maxSingleNameCapPct` capping & water-filling, HKEX board-lot
+ *   snapping (`0700.HK` 100 sh/lot -> `save_for_lot` progress on HK$10,000 vs 1 lot
+ *   on HK$40,000), US integer shares, and cross-currency USD/HKD FX conversion
+ * - `buildPaydayDcaMarkdown` table output with ISO date, broker, cap guard, and statuses
+ * - Standalone `PortfolioPaydayDcaCard`: hidden when empty, solid `.al-magnetic-card`
+ *   surface with ZERO `.al-glass`, responsive 390px safety, strategy pills + deposit
+ *   preset chips + custom input, `payday-copy-btn` 2s emerald `✓ Copied` + `playDeskSound("tick")`
+ * - Integration inside `PortfolioCopilotPanel`: hidden when empty, mounted directly
+ *   below `PortfolioIncomeCard` and above `PortfolioStressSimulator`, reacts live to
+ *   HK$/US$ toggle & saved personal risk profile
+ */
+
+import React from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar";
+import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
+import {
+  buildPaydayDcaMarkdown,
+  computePaydayDcaPlan,
+  PortfolioPaydayDcaCard,
+  type PaydayDcaHoldingInput,
+} from "@/components/PortfolioPaydayDcaCard";
+import * as api from "@/lib/api";
+import * as deskAudio from "@/lib/desk-audio";
+import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
+import {
+  clearPortfolioState,
+  loadSampleHkUsPortfolio,
+  setPortfolioIdleCash,
+} from "@/lib/portfolio-store";
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
+import * as tearSheet from "@/lib/tear-sheet";
+import type { Signal, SignalCard } from "@/types/api";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/portfolio",
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchSignals: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
+  fetchMarketFx: vi.fn(),
+  fetchMarketCatalysts: vi.fn(),
+}));
+
+function makeCard(
+  overrides: Partial<SignalCard> & {
+    ticker: string;
+    signal: Signal;
+    spot?: number;
+    support?: number;
+    resistance?: number;
+  },
+): SignalCard {
+  const { ticker, signal, spot, support, resistance, ...rest } = overrides;
+  const currency = ticker.toUpperCase().endsWith(".HK") ? "HKD" : "USD";
+  const price_snapshot =
+    spot != null ? [{ ticker, price: spot, currency }] : [];
+  const techRow: Record<string, unknown> = { ticker };
+  if (spot != null) techRow.current_price = spot;
+  if (support != null) techRow.support_level = support;
+  if (resistance != null) techRow.resistance_level = resistance;
+
+  return {
+    id: 1,
+    ticker,
+    run_id: "run-90a",
+    agent_id: 1,
+    signal,
+    conviction: 4,
+    one_line: `${ticker} thesis`,
+    key_catalyst: "Earnings momentum",
+    key_risk: null,
+    confidence: 0.85,
+    signal_type: "equity",
+    conviction_stated: true,
+    validation_score: "PASSED",
+    supply_chain_impact: null,
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    price_snapshot,
+    technical_snapshot: Object.keys(techRow).length > 1 ? [techRow] : [],
+    created_at: "2026-12-23T00:00:00Z",
+    status: "published",
+    ...rest,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  window.localStorage.clear();
+  clearPortfolioState();
+  clearAllLevelAlerts();
+  clearPortfolioCatalystCache();
+  resetPersonalRiskProfile();
+
+  vi.mocked(api.fetchSignals).mockResolvedValue({
+    items: [
+      makeCard({
+        id: 901,
+        ticker: "0700.HK",
+        signal: "BULLISH",
+        conviction: 4.5,
+        spot: 395,
+        support: 365,
+        resistance: 445,
+      }),
+      makeCard({
+        id: 902,
+        ticker: "NVDA",
+        signal: "BULLISH",
+        conviction: 5,
+        spot: 150,
+        support: 135,
+        resistance: 180,
+      }),
+      makeCard({
+        id: 903,
+        ticker: "MSFT",
+        signal: "NEUTRAL",
+        conviction: 3,
+        spot: 445,
+        support: 420,
+        resistance: 475,
+      }),
+      makeCard({
+        id: 904,
+        ticker: "1299.HK",
+        signal: "BULLISH",
+        conviction: 4,
+        spot: 72,
+        support: 65,
+        resistance: 84,
+      }),
+    ],
+    total: 4,
+    page: 1,
+    page_size: 100,
+  });
+
+  vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+    if (market === "hk") {
+      return {
+        market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+        scanned_at: 1766500000,
+        count: 2,
+        rows: [
+          {
+            ticker: "0700.HK",
+            sectors: [],
+            price: 395,
+            change_1d_pct: 1.1,
+            change_1w_pct: 2.3,
+            volume: 10_000_000,
+            error: null,
+          },
+          {
+            ticker: "1299.HK",
+            sectors: [],
+            price: 72,
+            change_1d_pct: 0.7,
+            change_1w_pct: 1.5,
+            volume: 8_000_000,
+            error: null,
+          },
+        ],
+      };
+    }
+    return {
+      market: { id: "us", name: "US Equities", currency: "USD" },
+      scanned_at: 1766500000,
+      count: 2,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: [],
+          price: 150,
+          change_1d_pct: 1.8,
+          change_1w_pct: 4.0,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: [],
+          price: 445,
+          change_1d_pct: 0.4,
+          change_1w_pct: 1.1,
+          volume: 15_000_000,
+          error: null,
+        },
+      ],
+    };
+  });
+
+  vi.mocked(api.fetchMarketFx).mockResolvedValue({
+    pair: "USDHKD",
+    rate: 7.78,
+    inverse_rate: 1 / 7.78,
+    as_of: "2026-12-23T00:00:00Z",
+    source: "yfinance",
+    cached: true,
+  });
+
+  vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+    as_of: "2026-12-23T00:00:00Z",
+    items: [],
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  window.localStorage.clear();
+  clearPortfolioState();
+  clearAllLevelAlerts();
+  clearPortfolioCatalystCache();
+  resetPersonalRiskProfile();
+});
+
+// ── 1. Pure Math Engine (`computePaydayDcaPlan`) ─────────────────────────────
+
+describe("computePaydayDcaPlan pure math engine", () => {
+  it("allocates inversely to current weight under 'underweight' and snaps US positions to integer shares", () => {
+    const holdings: PaydayDcaHoldingInput[] = [
+      { ticker: "NVDA", shares: 10, spotPrice: 100, currency: "USD" }, // $1,000 (10%)
+      { ticker: "MSFT", shares: 10, spotPrice: 200, currency: "USD" }, // $2,000 (20%)
+      { ticker: "JPM", shares: 35, spotPrice: 200, currency: "USD" }, // $7,000 (70%) -> capped at 50%
+    ];
+
+    // Total equity = $10,000 + $1,500 deposit = $11,500; cap 50% = $5,750
+    // JPM ($7,000 > $5,750) -> capped!
+    // Eligible: NVDA (10% -> score 1/10 = 0.10) vs MSFT (20% -> score 1/20 = 0.05) -> 2:1 ratio!
+    // NVDA gets $1,000 -> 10 shares @ $100 = $1,000
+    // MSFT gets $500 -> 2 shares @ $200 = $400 ($100 leftover carry-over)
+    const plan = computePaydayDcaPlan({
+      holdings,
+      depositDisplay: 1_500,
+      displayCurrency: "USD",
+      fxRate: 7.78,
+      strategy: "underweight",
+      maxSingleNameCapPct: 50,
+    });
+
+    const byTicker = new Map(plan.rows.map((r) => [r.ticker, r]));
+    const nvda = byTicker.get("NVDA")!;
+    const msft = byTicker.get("MSFT")!;
+    const jpm = byTicker.get("JPM")!;
+
+    expect(nvda.status).toBe("buy");
+    expect(nvda.targetBudgetDisplay).toBe(1_000);
+    expect(nvda.suggestedShares).toBe(10);
+    expect(nvda.suggestedLots).toBeNull();
+    expect(nvda.actualSpendLocal).toBe(1_000);
+    expect(nvda.actualSpendDisplay).toBe(1_000);
+
+    expect(msft.status).toBe("buy");
+    expect(msft.targetBudgetDisplay).toBe(500);
+    expect(msft.suggestedShares).toBe(2);
+    expect(msft.actualSpendLocal).toBe(400);
+    expect(msft.actualSpendDisplay).toBe(400);
+
+    expect(jpm.status).toBe("capped");
+    expect(jpm.suggestedShares).toBe(0);
+    expect(jpm.targetBudgetDisplay).toBe(0);
+
+    expect(plan.allocatedDisplay).toBe(1_400);
+    expect(plan.unallocatedDisplay).toBe(100);
+    expect(plan.deploymentPct).toBe(93.3);
+  });
+
+  it("boosts non-Tech holdings 3x under 'nontech' and falls back smoothly to underweight when all holdings are Tech", () => {
+    const mixedHoldings: PaydayDcaHoldingInput[] = [
+      { ticker: "NVDA", shares: 50, spotPrice: 100, currency: "USD" }, // Tech $5,000
+      { ticker: "JPM", shares: 25, spotPrice: 200, currency: "USD" }, // Non-Tech $5,000
+    ];
+
+    // Cap 75% so both have ample room; deposit $4,000
+    // Non-Tech (JPM) gets 3x weight vs Tech (NVDA) 1x -> JPM $3,000 (15 sh), NVDA $1,000 (10 sh)
+    const mixedPlan = computePaydayDcaPlan({
+      holdings: mixedHoldings,
+      depositDisplay: 4_000,
+      displayCurrency: "USD",
+      fxRate: 7.78,
+      strategy: "nontech",
+      maxSingleNameCapPct: 75,
+    });
+
+    const mixedMap = new Map(mixedPlan.rows.map((r) => [r.ticker, r]));
+    expect(mixedMap.get("JPM")?.isTechCluster).toBe(false);
+    expect(mixedMap.get("NVDA")?.isTechCluster).toBe(true);
+    expect(mixedMap.get("JPM")?.targetBudgetDisplay).toBe(3_000);
+    expect(mixedMap.get("JPM")?.suggestedShares).toBe(15);
+    expect(mixedMap.get("NVDA")?.targetBudgetDisplay).toBe(1_000);
+    expect(mixedMap.get("NVDA")?.suggestedShares).toBe(10);
+
+    // All-Tech fallback -> behaves identically to underweight!
+    const allTechHoldings: PaydayDcaHoldingInput[] = [
+      { ticker: "NVDA", shares: 20, spotPrice: 100, currency: "USD" }, // 20%
+      { ticker: "MSFT", shares: 20, spotPrice: 400, currency: "USD" }, // 80%
+    ];
+    const allTechPlan = computePaydayDcaPlan({
+      holdings: allTechHoldings,
+      depositDisplay: 2_000,
+      displayCurrency: "USD",
+      fxRate: 7.78,
+      strategy: "nontech",
+      maxSingleNameCapPct: 95,
+    });
+    const techMap = new Map(allTechPlan.rows.map((r) => [r.ticker, r]));
+    // 1/20 vs 1/80 -> 4:1 ratio -> NVDA gets $1,600, MSFT gets $400
+    expect(techMap.get("NVDA")?.targetBudgetDisplay).toBe(1_600);
+    expect(techMap.get("MSFT")?.targetBudgetDisplay).toBe(400);
+  });
+
+  it("skips BEARISH holdings under 'conviction' when non-bearish exist and weights by (conviction ?? 2.5) * (BULLISH ? 1.5 : 1.0)", () => {
+    const holdings: PaydayDcaHoldingInput[] = [
+      {
+        ticker: "NVDA",
+        shares: 20,
+        spotPrice: 100,
+        currency: "USD",
+        signal: "BULLISH",
+        conviction: 4, // score = 4 * 1.5 = 6.0
+      },
+      {
+        ticker: "JPM",
+        shares: 20,
+        spotPrice: 100,
+        currency: "USD",
+        signal: "NEUTRAL",
+        conviction: null, // fallback 2.5 * 1.0 = 2.5
+      },
+      {
+        ticker: "INTC",
+        shares: 20,
+        spotPrice: 100,
+        currency: "USD",
+        signal: "BEARISH",
+        conviction: 5, // skipped!
+      },
+    ];
+
+    const plan = computePaydayDcaPlan({
+      holdings,
+      depositDisplay: 1_700,
+      displayCurrency: "USD",
+      fxRate: 7.78,
+      strategy: "conviction",
+      maxSingleNameCapPct: 60,
+    });
+
+    const byTicker = new Map(plan.rows.map((r) => [r.ticker, r]));
+    // Total score = 6.0 + 2.5 = 8.5 -> NVDA gets 6/8.5 * 1700 = $1,200 (12 sh); JPM gets 2.5/8.5 * 1700 = $500 (5 sh)
+    expect(byTicker.get("INTC")?.status).toBe("skipped_bearish");
+    expect(byTicker.get("INTC")?.suggestedShares).toBe(0);
+    expect(byTicker.get("INTC")?.targetBudgetDisplay).toBe(0);
+    expect(byTicker.get("NVDA")?.targetBudgetDisplay).toBe(1_200);
+    expect(byTicker.get("NVDA")?.suggestedShares).toBe(12);
+    expect(byTicker.get("JPM")?.targetBudgetDisplay).toBe(500);
+    expect(byTicker.get("JPM")?.suggestedShares).toBe(5);
+    expect(plan.allocatedDisplay).toBe(1_700);
+    expect(plan.unallocatedDisplay).toBe(0);
+
+    // Fallback when ALL holdings are BEARISH -> allocates without skipping all
+    const allBearish = computePaydayDcaPlan({
+      holdings: [
+        {
+          ticker: "INTC",
+          shares: 10,
+          spotPrice: 50,
+          currency: "USD",
+          signal: "BEARISH",
+          conviction: 3,
+        },
+        {
+          ticker: "AMD",
+          shares: 10,
+          spotPrice: 50,
+          currency: "USD",
+          signal: "BEARISH",
+          conviction: 1,
+        },
+      ],
+      depositDisplay: 400,
+      displayCurrency: "USD",
+      fxRate: 7.78,
+      strategy: "conviction",
+      maxSingleNameCapPct: 80,
+    });
+    const bearMap = new Map(allBearish.rows.map((r) => [r.ticker, r]));
+    expect(bearMap.get("INTC")?.status).toBe("buy");
+    expect(bearMap.get("INTC")?.targetBudgetDisplay).toBe(300);
+    expect(bearMap.get("AMD")?.targetBudgetDisplay).toBe(100);
+  });
+
+  it("enforces HKEX board-lot multiples for 0700.HK (100 sh/lot): save_for_lot on HK$10,000 vs 1 full lot on HK$40,000", () => {
+    const tencentOnly: PaydayDcaHoldingInput[] = [
+      {
+        ticker: "0700.HK",
+        shares: 100,
+        spotPrice: 390,
+        currency: "HKD",
+        boardLot: 100,
+      },
+    ];
+
+    // On HK$10,000 paycheck: 1 lot costs HK$39,000 -> save_for_lot (26% of 1 lot)
+    const smallPayday = computePaydayDcaPlan({
+      holdings: tencentOnly,
+      depositDisplay: 10_000,
+      displayCurrency: "HKD",
+      fxRate: 7.78,
+      strategy: "underweight",
+      maxSingleNameCapPct: 100,
+    });
+
+    expect(smallPayday.rows).toHaveLength(1);
+    const smallRow = smallPayday.rows[0];
+    expect(smallRow.isHkex).toBe(true);
+    expect(smallRow.boardLot).toBe(100);
+    expect(smallRow.status).toBe("save_for_lot");
+    expect(smallRow.suggestedShares).toBe(0);
+    expect(smallRow.suggestedLots).toBe(0);
+    expect(smallRow.lotProgressPct).toBe(26); // Math.round(10000 / 39000 * 100)
+    expect(smallRow.note).toContain("Save ~4 paydays (26% of 1 lot)");
+    expect(smallPayday.allocatedDisplay).toBe(0);
+    expect(smallPayday.unallocatedDisplay).toBe(10_000);
+    expect(smallPayday.deploymentPct).toBe(0);
+
+    // On HK$40,000 bonus paycheck: buys 1 full HKEX lot (100 shares = HK$39,000), HK$1,000 carry-over
+    const largePayday = computePaydayDcaPlan({
+      holdings: tencentOnly,
+      depositDisplay: 40_000,
+      displayCurrency: "HKD",
+      fxRate: 7.78,
+      strategy: "underweight",
+      maxSingleNameCapPct: 100,
+    });
+
+    const largeRow = largePayday.rows[0];
+    expect(largeRow.status).toBe("buy");
+    expect(largeRow.suggestedShares).toBe(100);
+    expect(largeRow.suggestedLots).toBe(1);
+    expect(largeRow.actualSpendLocal).toBe(39_000);
+    expect(largeRow.actualSpendDisplay).toBe(39_000);
+    expect(largeRow.lotProgressPct).toBeNull();
+    expect(largePayday.allocatedDisplay).toBe(39_000);
+    expect(largePayday.unallocatedDisplay).toBe(1_000);
+    expect(largePayday.deploymentPct).toBe(97.5);
+  });
+
+  it("water-fills cap room cleanly so no holding breaches maxSingleNameCapPct", () => {
+    const holdings: PaydayDcaHoldingInput[] = [
+      {
+        ticker: "NVDA",
+        shares: 25,
+        spotPrice: 100,
+        currency: "USD",
+        signal: "BULLISH",
+        conviction: 5,
+      }, // $2,500
+      {
+        ticker: "MSFT",
+        shares: 10,
+        spotPrice: 100,
+        currency: "USD",
+        signal: "NEUTRAL",
+        conviction: 2,
+      }, // $1,000
+      {
+        ticker: "JPM",
+        shares: 65,
+        spotPrice: 100,
+        currency: "USD",
+        signal: "BULLISH",
+        conviction: 4,
+      }, // $6,500 -> already > 25% cap
+    ];
+
+    // Current = $10,000 + $2,000 deposit = $12,000 post-equity; 25% cap = $3,000 max per stock
+    // JPM capped (0 room), NVDA room = $500, MSFT room = $2,000
+    // Water-filling clamps NVDA at $500 (5 sh) and routes remaining $1,500 (15 sh) to MSFT!
+    const plan = computePaydayDcaPlan({
+      holdings,
+      depositDisplay: 2_000,
+      displayCurrency: "USD",
+      fxRate: 7.78,
+      strategy: "conviction",
+      maxSingleNameCapPct: 25,
+    });
+
+    const byTicker = new Map(plan.rows.map((r) => [r.ticker, r]));
+    expect(byTicker.get("JPM")?.status).toBe("capped");
+    expect(byTicker.get("NVDA")?.targetBudgetDisplay).toBe(500);
+    expect(byTicker.get("NVDA")?.suggestedShares).toBe(5);
+    expect(byTicker.get("NVDA")?.postBuyWeightPct).toBeLessThanOrEqual(25);
+    expect(byTicker.get("MSFT")?.targetBudgetDisplay).toBe(1_500);
+    expect(byTicker.get("MSFT")?.suggestedShares).toBe(15);
+    expect(byTicker.get("MSFT")?.postBuyWeightPct).toBeLessThanOrEqual(25);
+    expect(plan.allocatedDisplay).toBe(2_000);
+    expect(plan.unallocatedDisplay).toBe(0);
+  });
+
+  it("handles cross-currency HKD/USD conversion cleanly and falls back when deposit is 0", () => {
+    const holdings: PaydayDcaHoldingInput[] = [
+      { ticker: "1299.HK", shares: 200, spotPrice: 70, currency: "HKD" }, // HK$14,000 = $1,794.87 @ 7.8
+      { ticker: "NVDA", shares: 10, spotPrice: 150, currency: "USD" }, // $1,500 = HK$11,700
+    ];
+
+    // HK$25,000 deposit @ fx 7.8, cap 80%: both buy cleanly across HKEX 200-sh lot & US integer shares
+    const plan = computePaydayDcaPlan({
+      holdings,
+      depositDisplay: 25_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      strategy: "nontech",
+      maxSingleNameCapPct: 80,
+    });
+
+    const byTicker = new Map(plan.rows.map((r) => [r.ticker, r]));
+    // 1299.HK is Financials (3x weight -> HK$18,750 -> 1 lot of 200 sh = HK$14,000)
+    // NVDA is Tech (1x weight -> HK$6,250 = $801.28 -> 5 sh @ $150 = $750 = HK$5,850)
+    expect(byTicker.get("1299.HK")?.suggestedLots).toBe(1);
+    expect(byTicker.get("1299.HK")?.suggestedShares).toBe(200);
+    expect(byTicker.get("1299.HK")?.actualSpendDisplay).toBe(14_000);
+    expect(byTicker.get("NVDA")?.suggestedShares).toBe(5);
+    expect(byTicker.get("NVDA")?.actualSpendLocal).toBe(750);
+    expect(byTicker.get("NVDA")?.actualSpendDisplay).toBe(5_850);
+    expect(plan.allocatedDisplay).toBe(19_850);
+    expect(plan.unallocatedDisplay).toBe(5_150);
+
+    // Zero deposit produces zero allocation with no NaN
+    const zeroPlan = computePaydayDcaPlan({
+      holdings,
+      depositDisplay: 0,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      strategy: "underweight",
+      maxSingleNameCapPct: 80,
+    });
+    expect(zeroPlan.allocatedDisplay).toBe(0);
+    expect(zeroPlan.unallocatedDisplay).toBe(0);
+    expect(zeroPlan.deploymentPct).toBe(0);
+  });
+});
+
+// ── 2. Markdown Exporter (`buildPaydayDcaMarkdown`) ──────────────────────────
+
+describe("buildPaydayDcaMarkdown", () => {
+  it("produces a clean Markdown report with ISO date, strategy, broker, cap guard, and table rows", () => {
+    const plan = computePaydayDcaPlan({
+      holdings: [
+        {
+          ticker: "0700.HK",
+          shares: 100,
+          spotPrice: 390,
+          currency: "HKD",
+          boardLot: 100,
+          signal: "BULLISH",
+          conviction: 4,
+        },
+        {
+          ticker: "NVDA",
+          shares: 10,
+          spotPrice: 150,
+          currency: "USD",
+          signal: "BULLISH",
+          conviction: 5,
+        },
+        {
+          ticker: "INTC",
+          shares: 10,
+          spotPrice: 30,
+          currency: "USD",
+          signal: "BEARISH",
+          conviction: 2,
+        },
+      ],
+      depositDisplay: 10_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      strategy: "conviction",
+      maxSingleNameCapPct: 90,
+    });
+
+    const md = buildPaydayDcaMarkdown(
+      plan,
+      "HK$",
+      "Futu / Moomoo",
+      new Date("2026-12-23T08:00:00Z"),
+    );
+
+    expect(md).toContain("# MarketPulse Monthly Payday DCA Plan (2026-12-23)");
+    expect(md).toContain("Strategy: **Top Conviction**");
+    expect(md).toContain("Cap Guard: **≤90%**");
+    expect(md).toContain("Broker: **Futu / Moomoo**");
+    expect(md).toContain(
+      "| Ticker | Sector | Action | Size | Est. Spend | Post Wt | Note |",
+    );
+    expect(md).toContain("| NVDA |");
+    expect(md).toContain("| 0700.HK |");
+    expect(md).toContain("SAVE FOR LOT");
+    expect(md).toContain("| INTC |");
+    expect(md).toContain("SKIPPED");
+  });
+});
+
+// ── 3. Standalone Component (`PortfolioPaydayDcaCard`) ───────────────────────
+
+describe("PortfolioPaydayDcaCard component", () => {
+  const sampleHoldings: PaydayDcaHoldingInput[] = [
+    {
+      ticker: "0700.HK",
+      shares: 100,
+      spotPrice: 390,
+      currency: "HKD",
+      boardLot: 100,
+      signal: "BULLISH",
+      conviction: 4,
+    },
+    {
+      ticker: "1299.HK",
+      shares: 400,
+      spotPrice: 70,
+      currency: "HKD",
+      boardLot: 200,
+      signal: "BULLISH",
+      conviction: 4,
+    },
+    {
+      ticker: "NVDA",
+      shares: 15,
+      spotPrice: 150,
+      currency: "USD",
+      signal: "BULLISH",
+      conviction: 5,
+    },
+    {
+      ticker: "INTC",
+      shares: 40,
+      spotPrice: 25,
+      currency: "USD",
+      signal: "BEARISH",
+      conviction: 2,
+    },
+  ];
+
+  it("returns null when holdings are empty", () => {
+    const { container } = render(
+      <PortfolioPaydayDcaCard
+        holdings={[]}
+        displayCurrency="HKD"
+        fxRate={7.78}
+      />,
+    );
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("renders solid .al-magnetic-card (zero .al-glass), switches strategies & deposit presets/input with tick audio, and displays save_for_lot progress", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioPaydayDcaCard
+        holdings={sampleHoldings}
+        displayCurrency="HKD"
+        fxRate={7.78}
+        maxSingleNameCapPct={50}
+      />,
+    );
+
+    const card = screen.getByTestId("portfolio-payday-dca-card");
+    expect(card).toBeInTheDocument();
+    expect(card).toHaveAttribute("id", "portfolio-payday-dca");
+
+    // Solid opaque surface + magnetic hover + responsive mobile-safe + ZERO legacy .al-glass
+    expect(card.className).toContain("al-magnetic-card");
+    expect(card.className).toContain("bg-white");
+    expect(card.className).toContain("dark:bg-[#161e2e]");
+    expect(card.className).toContain("min-w-0");
+    expect(card.className).toContain("max-w-full");
+    expect(card.className).not.toContain("al-glass");
+    expect(card.className).not.toContain("backdrop-blur");
+    expect(card.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+
+    // Default HKD deposit is 10000
+    const depositInput = screen.getByTestId(
+      "payday-deposit-input",
+    ) as HTMLInputElement;
+    expect(depositInput.value).toBe("10000");
+
+    // All 4 holding rows render
+    expect(screen.getByTestId("payday-row-0700.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("payday-row-1299.HK")).toBeInTheDocument();
+    expect(screen.getByTestId("payday-row-NVDA")).toBeInTheDocument();
+    expect(screen.getByTestId("payday-row-INTC")).toBeInTheDocument();
+
+    // Click HK$25K preset chip -> updates input & plays tick audio
+    fireEvent.click(screen.getByTestId("payday-preset-25000"));
+    expect(depositInput.value).toBe("25000");
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    // Type custom deposit HK$50000
+    fireEvent.change(depositInput, { target: { value: "50000" } });
+    expect(depositInput.value).toBe("50000");
+
+    // Switch to Balance Non-Tech strategy -> plays tick & routes 3x to Financials (1299.HK)
+    soundSpy.mockClear();
+    fireEvent.click(screen.getByTestId("payday-mode-nontech"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.getByTestId("payday-mode-nontech")).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    expect(screen.getByTestId("payday-row-1299.HK")).toHaveAttribute(
+      "data-status",
+      "buy",
+    );
+
+    // Switch to Top Conviction strategy -> skips BEARISH INTC cleanly
+    soundSpy.mockClear();
+    fireEvent.click(screen.getByTestId("payday-mode-bullish"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.getByTestId("payday-row-INTC")).toHaveAttribute(
+      "data-status",
+      "skipped_bearish",
+    );
+    expect(screen.getByTestId("payday-row-INTC")).toHaveTextContent(
+      "Skipped · Bearish",
+    );
+
+    // Broker fee awareness footer renders
+    expect(screen.getByTestId("payday-fee-footer")).toHaveTextContent(
+      "Futu / Moomoo",
+    );
+  });
+
+  it("copies Markdown plan via payday-copy-btn with playDeskSound('tick') and 2s emerald ✓ Copied confirmation", async () => {
+    vi.useFakeTimers();
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioPaydayDcaCard
+        holdings={sampleHoldings}
+        displayCurrency="HKD"
+        fxRate={7.78}
+      />,
+    );
+
+    const copyBtn = screen.getByTestId("payday-copy-btn");
+    expect(copyBtn).toHaveTextContent("Copy Payday Plan");
+    expect(copyBtn.className).toContain("print:hidden");
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+      await Promise.resolve();
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const copiedMarkdown = copySpy.mock.calls[0][0];
+    expect(copiedMarkdown).toContain("# MarketPulse Monthly Payday DCA Plan");
+    expect(copiedMarkdown).toContain("| Ticker | Sector | Action |");
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(copyBtn).toHaveTextContent("✓ Copied");
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+
+    expect(copyBtn).toHaveTextContent("Copy Payday Plan");
+  });
+});
+
+// ── 4. Integration Inside PortfolioCopilotPanel ──────────────────────────────
+
+describe("PortfolioPaydayDcaCard integration inside PortfolioCopilotPanel", () => {
+  it("hides when empty, mounts directly below PortfolioIncomeCard when holdings exist, reacts to HK$/US$ toggle & risk profile, and stays visible at $0 idle cash", async () => {
+    render(<PortfolioCopilotPanel />);
+
+    // Hidden when portfolio is empty
+    expect(
+      screen.queryByTestId("portfolio-payday-dca-card"),
+    ).not.toBeInTheDocument();
+
+    // Load Sample HK/US Portfolio
+    act(() => {
+      loadSampleHkUsPortfolio();
+    });
+
+    const incomeCard = await screen.findByTestId("portfolio-income-card");
+    const paydayCard = await screen.findByTestId("portfolio-payday-dca-card");
+    const stressCard = await screen.findByTestId("portfolio-stress-simulator");
+
+    // Verify exact DOM order: PortfolioIncomeCard -> PortfolioPaydayDcaCard -> PortfolioStressSimulator
+    expect(
+      incomeCard.compareDocumentPosition(paydayCard) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      paydayCard.compareDocumentPosition(stressCard) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Wait for live quotes & signals to hydrate
+    await waitFor(() => {
+      expect(screen.getByTestId("payday-row-NVDA")).toBeInTheDocument();
+      expect(screen.getByTestId("payday-row-0700.HK")).toBeInTheDocument();
+    });
+
+    // Default HKD mode -> deposit defaults to 10000 and cap guard defaults to ≤30%
+    const depositInput = screen.getByTestId(
+      "payday-deposit-input",
+    ) as HTMLInputElement;
+    expect(depositInput.value).toBe("10000");
+    expect(screen.getByTestId("payday-kpi-cap")).toHaveTextContent("≤30%");
+
+    // Toggle HK$ -> US$ display currency updates default payday deposit cleanly to 1500 & USD presets!
+    fireEvent.click(screen.getByTestId("portfolio-currency-toggle"));
+    expect(
+      (screen.getByTestId("payday-deposit-input") as HTMLInputElement).value,
+    ).toBe("1500");
+    expect(screen.getByTestId("payday-preset-1500")).toHaveTextContent("$1.5K");
+
+    // Updating saved personal risk profile (cap 45%, IBKR) updates Cap Guard & fee footer live!
+    act(() => {
+      savePersonalRiskProfile({
+        maxSingleNameCapPct: 45,
+        preferredBroker: "IBKR",
+      });
+    });
+    expect(screen.getByTestId("payday-kpi-cap")).toHaveTextContent("≤45%");
+    expect(screen.getByTestId("payday-fee-footer")).toHaveTextContent("IBKR");
+
+    // Zeroing idle cash hides PortfolioIncomeCard, while PortfolioPaydayDcaCard remains visible for payday planning
+    act(() => {
+      setPortfolioIdleCash({ idleCashUsd: 0, idleCashHkd: 0 });
+    });
+    expect(
+      screen.queryByTestId("portfolio-income-card"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("portfolio-payday-dca-card")).toBeInTheDocument();
+
+    // Clearing all holdings hides PortfolioPaydayDcaCard cleanly
+    act(() => {
+      clearPortfolioState();
+    });
+    expect(
+      screen.queryByTestId("portfolio-payday-dca-card"),
+    ).not.toBeInTheDocument();
+  });
+});

@@ -2093,3 +2093,187 @@ describe("Cycle 85C Milestone Cycle 85 Commercial Proof Sync", () => {
     }
   });
 });
+
+describe("Cycle 90C Milestone Cycle 90 Executive Proof Sync", () => {
+  it("renders plans-cycle-90-proof with all Cycles 86–90 deliverables, zero glued words after every </strong>, zero .al-glass, and strictly default-only Next.js 16 export", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const PlansModule = await import("@/app/plans/page");
+    expect(Object.keys(PlansModule)).toEqual(["default"]);
+    expect(typeof PlansModule.default).toBe("function");
+
+    const PlansPage = PlansModule.default;
+    const { container } = renderWithProviders(<PlansPage />);
+
+    // 100.0% zero .al-glass in rendered DOM and in plans/page.tsx source
+    expect(container.querySelector(".al-glass")).toBeNull();
+    const plansSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/plans/page.tsx"),
+      "utf8",
+    );
+    expect(plansSource).not.toMatch(/\bal-glass\b/);
+
+    // Preserves Cycle 80 & Cycle 85 callouts alongside Milestone Cycle 90 callout
+    expect(screen.getByTestId("plans-cycle-80-proof")).toBeInTheDocument();
+    expect(screen.getByTestId("plans-cycle-85-proof")).toBeInTheDocument();
+
+    const cycle90Proof = screen.getByTestId("plans-cycle-90-proof");
+    expect(cycle90Proof).toBeInTheDocument();
+    expect(cycle90Proof.className).not.toContain("al-glass");
+    expect(cycle90Proof).toHaveTextContent("MILESTONE CYCLE 90 · EXECUTIVE PROOF");
+    expect(cycle90Proof).toHaveTextContent("1,825+");
+    expect(cycle90Proof).toHaveTextContent("1,015+ frontend");
+    expect(cycle90Proof).toHaveTextContent("75+ consecutive green CI cycles");
+    expect(cycle90Proof).toHaveTextContent("100.0% Zero-Glass across all 25 routes");
+    expect(cycle90Proof).toHaveTextContent("8 Cards");
+    expect(cycle90Proof).toHaveTextContent("Weekly Executive Review Scorecard");
+    expect(cycle90Proof).toHaveTextContent("8-Store .json");
+    expect(cycle90Proof).toHaveTextContent(
+      "HKEX Stamp Duty (0.10%) & US/HK Broker Fee Reality Engine",
+    );
+    expect(cycle90Proof).toHaveTextContent("preferredBroker");
+    expect(cycle90Proof).toHaveTextContent(
+      "Portfolio Sector Concentration & Tech/AI Cluster Guard",
+    );
+    expect(cycle90Proof).toHaveTextContent(">50% single-sector / >65% Tech-Beta");
+    expect(cycle90Proof).toHaveTextContent("Compare Top 2");
+    expect(cycle90Proof).toHaveTextContent("Copy Mix");
+    expect(cycle90Proof).toHaveTextContent("Monthly Payday DCA Allocator");
+    expect(cycle90Proof).toHaveTextContent("Rebalance Underweight");
+    expect(cycle90Proof).toHaveTextContent("Balance Non-Tech");
+    expect(cycle90Proof).toHaveTextContent("Top Conviction");
+    expect(cycle90Proof).toHaveTextContent("Private Per-Ticker Investment Notebook");
+    expect(cycle90Proof).toHaveTextContent("筆記/備忘");
+    expect(cycle90Proof).toHaveTextContent("YOUR NOTES");
+    expect(cycle90Proof).toHaveTextContent("/profile Notebook Hub");
+    expect(cycle90Proof).toHaveTextContent("Wins +R");
+    expect(cycle90Proof).toHaveTextContent("Losses -R");
+    expect(cycle90Proof).toHaveTextContent("Oversized >1.5%");
+    expect(cycle90Proof).toHaveTextContent("Discipline Streak Telemetry");
+    expect(cycle90Proof).toHaveTextContent("AppNav Alerts Proximity Gauge");
+    expect(cycle90Proof).toHaveTextContent("Inline Price Edit");
+    expect(cycle90Proof).toHaveTextContent("Re-Arm ±2%");
+    expect(cycle90Proof).toHaveTextContent("Row ★ Pin Sync");
+    expect(cycle90Proof).toHaveTextContent("Pin-to-Stalk");
+    expect(cycle90Proof).toHaveTextContent("Pinned (N)");
+    expect(cycle90Proof).toHaveTextContent("Evidence/Conviction");
+    expect(cycle90Proof).toHaveTextContent("Pullback Nudge");
+    expect(cycle90Proof).toHaveTextContent("Editorial Reading Ergonomics");
+    expect(cycle90Proof).toHaveTextContent("Focus Width max-w-3xl");
+    expect(cycle90Proof).toHaveTextContent("Collapse All / Expand All");
+    expect(cycle90Proof).toHaveTextContent("TOC auto-expand");
+    expect(cycle90Proof).toHaveTextContent("/reports/[id]");
+    expect(cycle90Proof).toHaveTextContent("/signals/[id]");
+
+    // DOM-wide zero-glued-words guard after EVERY </strong> element across the rendered page
+    const allStrongNodes = Array.from(container.querySelectorAll("strong"));
+    expect(allStrongNodes.length).toBeGreaterThanOrEqual(20);
+    for (const strongEl of allStrongNodes) {
+      const next = strongEl.nextSibling;
+      if (next && next.nodeType === Node.TEXT_NODE) {
+        const trailingText = next.textContent ?? "";
+        if (trailingText.length > 0 && !/^[.,:;!?)\]]/.test(trailingText)) {
+          expect(
+            trailingText,
+            `Glued text after <strong>${strongEl.textContent}</strong>: "${trailingText.slice(0, 24)}"`,
+          ).toMatch(/^\s/);
+        }
+      }
+    }
+
+    // Source-wide SWC JSXText spacing guard across every </strong> in plans/page.tsx
+    const allStrongSourceMatches = Array.from(
+      plansSource.matchAll(/<\/strong>(.{0,8})/g),
+    );
+    expect(allStrongSourceMatches.length).toBeGreaterThanOrEqual(20);
+    for (const match of allStrongSourceMatches) {
+      const trailing = match[1] ?? "";
+      const isEndOfSpan =
+        trailing.trimStart().startsWith("</span") || trailing.length === 0;
+      if (!isEndOfSpan) {
+        expect(trailing).toContain('{" "}');
+      }
+    }
+  });
+
+  it("updates tier cards, comparison matrix, and Copy Executive Brief Markdown to Milestone Cycle 90 (8 Retina PNGs, 8-Store portability, 1,825+ tests & Cycles 86–90)", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      renderWithProviders(<PlansPage />);
+
+      // Tier cards reflect 8 PNG cards, 8-Store portability, and Cycles 86–90 capabilities
+      for (const tierTestId of [
+        "tier-card-starter",
+        "tier-card-pro",
+        "tier-card-desk",
+      ] as const) {
+        const tierCard = screen.getByTestId(tierTestId);
+        expect(tierCard).toHaveTextContent("8 Shareable 1200×630 Retina PNG Cards");
+        expect(tierCard).toHaveTextContent("Weekly Executive Review Scorecard");
+        expect(tierCard).toHaveTextContent(
+          "Private 8-Store Full-Workspace .json Backup & Atomic Restore",
+        );
+        expect(tierCard).toHaveTextContent("HKEX Stamp Duty (0.10%)");
+        expect(tierCard).toHaveTextContent("Monthly Payday DCA Allocator");
+        expect(tierCard).toHaveTextContent("Private Per-Ticker Investment Notebook");
+      }
+
+      // Comparison matrix reflects 8 PNGs, 8-Store backup, HKEX Stamp Duty & Payday DCA, and Private Notebook / Reading Ergonomics
+      const comparisonSection = screen.getByRole("region", {
+        name: /why marketpulse wins comparison matrix/i,
+      });
+      const table = within(comparisonSection).getByRole("table");
+      expect(table).toHaveTextContent("8 Retina PNGs");
+      expect(table).toHaveTextContent("8-Store Backup");
+      expect(table).toHaveTextContent(
+        "HKEX Stamp Duty (0.10%), Sector/Tech Guard & Monthly Payday DCA",
+      );
+      expect(table).toHaveTextContent(
+        "Private Per-Ticker Notebook, Alerts Ladder & Reading Ergonomics",
+      );
+
+      // Copy Executive Brief Markdown includes full Milestone Cycle 90 proof section
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("plans-copy-pitch-btn"));
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const briefMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(briefMd).toContain("## Milestone Cycle 90 Executive Proof (Cycles 86–90)");
+      expect(briefMd).toContain("HKEX Stamp Duty (`0.10%`) & US/HK Broker Fee Reality Engine");
+      expect(briefMd).toContain("`preferredBroker`");
+      expect(briefMd).toContain("Portfolio Sector Concentration & Tech/AI Cluster Guard");
+      expect(briefMd).toContain("Monthly Payday DCA Allocator");
+      expect(briefMd).toContain("Private Per-Ticker Investment Notebook");
+      expect(briefMd).toContain("`筆記`/`備忘`");
+      expect(briefMd).toContain("`YOUR NOTES`");
+      expect(briefMd).toContain("Private 8-Store Full-Workspace `.json` Backup & Atomic Restore");
+      expect(briefMd).toContain("`Oversized >1.5%`");
+      expect(briefMd).toContain("`Re-Arm ±2%`");
+      expect(briefMd).toContain("`Pinned (N)`");
+      expect(briefMd).toContain("`Focus Width` `max-w-3xl`");
+      expect(briefMd).toContain("`Collapse All / Expand All`");
+      expect(briefMd).toContain("8 Shareable `1200×630` Retina PNG Cards");
+      expect(briefMd).toContain("Privacy-Safe Weekly Executive Review Scorecard");
+      expect(briefMd).toContain("`1,825+` automated tests");
+      expect(briefMd).toContain("`1,015+` frontend");
+      expect(briefMd).toContain("75+ consecutive green CI cycles");
+      expect(briefMd).toContain("100.0% Zero-Glass Solid Editorial Craft across all 25 Next.js routes");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+});

@@ -54,6 +54,7 @@ import type { Signal, UserUpdateRequest, WatchlistItem } from "@/types/api";
 import { DisciplineHeatmapCard } from "@/components/DisciplineHeatmapCard";
 import { PersonalRiskDefaultsCard } from "@/components/PersonalRiskDefaultsCard";
 import { Pill } from "@/components/primitives";
+import { ProfileNotebookCard } from "@/components/ProfileNotebookCard";
 import { TradeJournalPanel } from "@/components/TradeJournalPanel";
 import { WeeklyReviewPacketCard } from "@/components/WeeklyReviewPacketCard";
 import { WorkspaceBackupCard } from "@/components/WorkspaceBackupCard";
@@ -1616,10 +1617,13 @@ export default function ProfilePage() {
       {/* 8. Personal Trade Plan Journal & Discipline Ledger */}
       <TradeJournalPanel />
 
-      {/* 9. Private Full-Workspace Backup & Instant Restore */}
+      {/* 9. Private Investment Notebook Manager */}
+      <ProfileNotebookCard />
+
+      {/* 10. Private Full-Workspace Backup & Instant Restore */}
       <WorkspaceBackupCard />
 
-      {/* 10. Workspace Preferences & Model Routing Card */}
+      {/* 11. Workspace Preferences & Model Routing Card */}
       <section
         aria-label="Workspace preferences and model routing"
         className="min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:p-6"
