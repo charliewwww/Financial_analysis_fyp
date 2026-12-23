@@ -1,0 +1,783 @@
+/**
+ * Unit & integration tests for Cycle 83 Track 83C:
+ * Private Full-Workspace Backup & Instant Restore (`.json`) on `/profile`.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { WorkspaceBackupCard } from "@/components/WorkspaceBackupCard";
+import * as api from "@/lib/api";
+import {
+  resetGuidedDemoWorkspace,
+  seedGuidedHkUsDemoWorkspace,
+} from "@/lib/demo-workspace-seed";
+import * as deskAudio from "@/lib/desk-audio";
+import {
+  clearDisciplineHistory,
+  DISCIPLINE_STREAK_EVENT,
+  getDisciplineHistory,
+  recordDailyDisciplineProgress,
+  useDisciplineHistory,
+} from "@/lib/discipline-streak-store";
+import {
+  clearAllLevelAlerts,
+  LEVEL_ALERTS_CHANGE_EVENT,
+  upsertSingleLevelAlert,
+  useLevelAlerts,
+} from "@/lib/level-alerts-store";
+import { LLM_CREDS_STORAGE_KEY } from "@/lib/llm-creds";
+import { MarketProvider } from "@/lib/market-context";
+import {
+  clearPortfolioState,
+  getPortfolioState,
+  PORTFOLIO_CHANGE_EVENT,
+  upsertPortfolioHolding,
+  usePortfolioState,
+} from "@/lib/portfolio-store";
+import {
+  readPersonalRiskProfile,
+  resetPersonalRiskProfile,
+  RISK_PROFILE_CHANGE_EVENT,
+  savePersonalRiskProfile,
+  usePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
+import {
+  addTradeJournalEntry,
+  clearTradeJournal,
+  readTradeJournal,
+  TRADE_JOURNAL_CHANGE_EVENT,
+  useTradeJournal,
+} from "@/lib/trade-journal-store";
+import {
+  COMMUTE_ROUTINE_CHANGE_EVENT,
+  COMMUTE_ROUTINE_STORAGE_KEY,
+  createWorkspaceBackupSnapshot,
+  downloadWorkspaceBackupJson,
+  restoreWorkspaceBackupSnapshot,
+  validateAndParseWorkspaceBackup,
+  WORKSPACE_BACKUP_SCHEMA_VERSION,
+  workspaceBackupFilename,
+} from "@/lib/workspace-backup";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/profile",
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchMarketQuotes: vi.fn(),
+  fetchMarketFx: vi.fn(),
+  fetchMe: vi.fn(),
+  fetchAuthConfig: vi.fn(),
+  fetchWatchlist: vi.fn(),
+  fetchAgents: vi.fn(),
+  fetchPerformance: vi.fn(),
+  fetchSignals: vi.fn(),
+  updateMe: vi.fn(),
+}));
+
+function resetAllPersonalStores() {
+  window.localStorage.clear();
+  clearPortfolioState();
+  clearTradeJournal();
+  clearDisciplineHistory();
+  resetPersonalRiskProfile();
+  clearAllLevelAlerts();
+}
+
+function LiveWorkspaceHookProbe() {
+  const portfolio = usePortfolioState();
+  const trades = useTradeJournal();
+  const discipline = useDisciplineHistory();
+  const risk = usePersonalRiskProfile();
+  const alerts = useLevelAlerts();
+
+  return (
+    <div data-testid="live-hook-probe">
+      <span data-testid="probe-holdings">{portfolio.holdings.length}</span>
+      <span data-testid="probe-idle-usd">{portfolio.idleCashUsd}</span>
+      <span data-testid="probe-idle-hkd">{portfolio.idleCashHkd}</span>
+      <span data-testid="probe-trades">{trades.length}</span>
+      <span data-testid="probe-first-trade">{trades[0]?.ticker ?? ""}</span>
+      <span data-testid="probe-streak-days">
+        {Object.values(discipline).filter((r) => r.completed).length}
+      </span>
+      <span data-testid="probe-risk-broker">{risk.preferredBroker}</span>
+      <span data-testid="probe-risk-us">{risk.usAccountUsd}</span>
+      <span data-testid="probe-risk-customized">
+        {risk.customized ? "true" : "false"}
+      </span>
+      <span data-testid="probe-alerts">{alerts.length}</span>
+      <span data-testid="probe-first-alert">{alerts[0]?.id ?? ""}</span>
+    </div>
+  );
+}
+
+beforeEach(() => {
+  resetAllPersonalStores();
+  vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+    market: { id: "us", name: "US Equities", currency: "USD" },
+    scanned_at: 1766500000,
+    count: 0,
+    rows: [],
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  resetAllPersonalStores();
+  vi.restoreAllMocks();
+});
+
+// ── 1. Snapshot Creation, Filename, Download & Validation ────────────────────
+
+describe("workspace-backup engine (create, filename, download, validate)", () => {
+  it("creates a versioned v1 snapshot across all 6 stores, reports exact counts, excludes BYO API keys, and downloads .json safely", () => {
+    const fixedNow = new Date("2026-12-23T09:15:00.000Z");
+
+    // Seed all 5 stores + custom commute routine + sensitive BYO API key that MUST NEVER be exported
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    window.localStorage.setItem(
+      COMMUTE_ROUTINE_STORAGE_KEY,
+      JSON.stringify({
+        post_us_close: false,
+        hkex_lunch: true,
+        pre_us_open: true,
+      }),
+    );
+    window.localStorage.setItem(
+      LLM_CREDS_STORAGE_KEY,
+      JSON.stringify({
+        apiKey: "sk-secret-must-never-export",
+        baseUrl: "https://openrouter.ai/api/v1",
+        model: "google/gemini-2.5-flash",
+      }),
+    );
+
+    const { snapshot, counts } = createWorkspaceBackupSnapshot(fixedNow);
+
+    expect(snapshot.schemaVersion).toBe(WORKSPACE_BACKUP_SCHEMA_VERSION);
+    expect(snapshot.schemaVersion).toBe(1);
+    expect(snapshot.app).toBe("MarketPulse");
+    expect(snapshot.exportedAt).toBe("2026-12-23T09:15:00.000Z");
+
+    expect(counts).toEqual({
+      holdings: 4,
+      trades: 4,
+      streakDays: 5,
+      alerts: 2,
+      riskCustomized: true,
+    });
+
+    expect(snapshot.stores.portfolio.holdings).toHaveLength(4);
+    expect(snapshot.stores.tradeJournal).toHaveLength(4);
+    expect(Object.keys(snapshot.stores.disciplineStreak)).toHaveLength(5);
+    expect(snapshot.stores.riskProfile.customized).toBe(true);
+    expect(snapshot.stores.riskProfile.usAccountUsd).toBe(50_000);
+    expect(snapshot.stores.levelAlerts).toHaveLength(2);
+    expect(snapshot.stores.commuteRoutine).toEqual({
+      post_us_close: false,
+      hkex_lunch: true,
+      pre_us_open: true,
+    });
+
+    // Never leaks private LLM API keys
+    const serialized = JSON.stringify(snapshot);
+    expect(serialized).not.toContain("sk-secret-must-never-export");
+
+    // Filename & safe Blob URL lifecycle on download
+    expect(workspaceBackupFilename(fixedNow)).toBe(
+      "marketpulse-workspace-backup-2026-12-23.json",
+    );
+
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-workspace-backup");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const downloadedNames: string[] = [];
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloadedNames.push(this.download);
+      });
+
+    const result = downloadWorkspaceBackupJson(fixedNow);
+    expect(result.filename).toBe(
+      "marketpulse-workspace-backup-2026-12-23.json",
+    );
+    expect(downloadedNames).toEqual([
+      "marketpulse-workspace-backup-2026-12-23.json",
+    ]);
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith(
+      "blob:mock-workspace-backup",
+    );
+  });
+
+  it("strictly validates snapshots and rejects malformed JSON, wrong app, unsupported schemaVersion, missing stores, and wrong field shapes without throwing", () => {
+    const fixedNow = new Date("2026-12-23T09:15:00.000Z");
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    const { snapshot } = createWorkspaceBackupSnapshot(fixedNow);
+
+    // 1. Valid snapshot passes
+    const valid = validateAndParseWorkspaceBackup(JSON.stringify(snapshot));
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.snapshot.app).toBe("MarketPulse");
+      expect(valid.snapshot.schemaVersion).toBe(1);
+      expect(valid.summary).toEqual({
+        holdings: 4,
+        trades: 4,
+        streakDays: 5,
+        alerts: 2,
+        riskCustomized: true,
+      });
+    }
+
+    // 2. Empty string
+    const emptyRes = validateAndParseWorkspaceBackup("   ");
+    expect(emptyRes.ok).toBe(false);
+
+    // 3. Malformed JSON syntax
+    const malformed = validateAndParseWorkspaceBackup("{bad json,,,");
+    expect(malformed.ok).toBe(false);
+    if (!malformed.ok) {
+      expect(malformed.error).toMatch(/malformed json/i);
+    }
+
+    // 4. Wrong app
+    const wrongApp = validateAndParseWorkspaceBackup(
+      JSON.stringify({ ...snapshot, app: "NotMarketPulse" }),
+    );
+    expect(wrongApp.ok).toBe(false);
+    if (!wrongApp.ok) {
+      expect(wrongApp.error).toMatch(/MarketPulse/);
+    }
+
+    // 5. Unsupported schemaVersion
+    const wrongVersion = validateAndParseWorkspaceBackup(
+      JSON.stringify({ ...snapshot, schemaVersion: 2 }),
+    );
+    expect(wrongVersion.ok).toBe(false);
+    if (!wrongVersion.ok) {
+      expect(wrongVersion.error).toMatch(/schema version/i);
+    }
+
+    // 6. Missing stores
+    const missingStores = validateAndParseWorkspaceBackup(
+      JSON.stringify({
+        schemaVersion: 1,
+        exportedAt: "2026-12-23T09:15:00.000Z",
+        app: "MarketPulse",
+      }),
+    );
+    expect(missingStores.ok).toBe(false);
+    if (!missingStores.ok) {
+      expect(missingStores.error).toMatch(/stores/i);
+    }
+
+    // 7. Non-object stores (array)
+    const arrayStores = validateAndParseWorkspaceBackup(
+      JSON.stringify({
+        schemaVersion: 1,
+        exportedAt: "2026-12-23T09:15:00.000Z",
+        app: "MarketPulse",
+        stores: [],
+      }),
+    );
+    expect(arrayStores.ok).toBe(false);
+
+    // 8. Wrong nested store type
+    const badTradeJournalType = validateAndParseWorkspaceBackup(
+      JSON.stringify({
+        ...snapshot,
+        stores: {
+          ...snapshot.stores,
+          tradeJournal: { not: "an-array" },
+        },
+      }),
+    );
+    expect(badTradeJournalType.ok).toBe(false);
+  });
+});
+
+// ── 2. Full Atomic Round-Trip & Live Store Hook Synchronization ──────────────
+
+describe("full round-trip backup -> wipe -> atomic restore across all stores & live hooks", () => {
+  it("recovers exact holdings, trades, streak days, risk profile, armed alerts, and commute routine instantaneously with zero reload", () => {
+    const fixedNow = new Date("2026-12-23T10:00:00.000Z");
+
+    // Step 1: Populate all stores with realistic data
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    savePersonalRiskProfile({
+      usAccountUsd: 80_000,
+      hkAccountHkd: 650_000,
+      defaultRiskPct: 1.5,
+      maxSingleNameCapPct: 20,
+      preferredBroker: "IBKR",
+      customized: true,
+    });
+    window.localStorage.setItem(
+      COMMUTE_ROUTINE_STORAGE_KEY,
+      JSON.stringify({
+        post_us_close: false,
+        hkex_lunch: true,
+        pre_us_open: true,
+      }),
+    );
+
+    const { snapshot } = createWorkspaceBackupSnapshot(fixedNow);
+    const exportedJson = JSON.stringify(snapshot);
+
+    render(<LiveWorkspaceHookProbe />);
+    expect(screen.getByTestId("probe-holdings")).toHaveTextContent("4");
+    expect(screen.getByTestId("probe-trades")).toHaveTextContent("4");
+    expect(screen.getByTestId("probe-streak-days")).toHaveTextContent("5");
+    expect(screen.getByTestId("probe-risk-broker")).toHaveTextContent("IBKR");
+    expect(screen.getByTestId("probe-risk-us")).toHaveTextContent("80000");
+    expect(screen.getByTestId("probe-alerts")).toHaveTextContent("2");
+
+    // Step 2: Wipe all stores completely
+    act(() => {
+      resetGuidedDemoWorkspace();
+      window.localStorage.removeItem(COMMUTE_ROUTINE_STORAGE_KEY);
+    });
+
+    expect(screen.getByTestId("probe-holdings")).toHaveTextContent("0");
+    expect(screen.getByTestId("probe-idle-usd")).toHaveTextContent("0");
+    expect(screen.getByTestId("probe-trades")).toHaveTextContent("0");
+    expect(screen.getByTestId("probe-streak-days")).toHaveTextContent("0");
+    expect(screen.getByTestId("probe-risk-customized")).toHaveTextContent(
+      "false",
+    );
+    expect(screen.getByTestId("probe-alerts")).toHaveTextContent("0");
+
+    // Step 3: Listen for every custom window sync event, then restore from JSON
+    const firedEvents: string[] = [];
+    const expectedEvents = [
+      PORTFOLIO_CHANGE_EVENT,
+      TRADE_JOURNAL_CHANGE_EVENT,
+      DISCIPLINE_STREAK_EVENT,
+      RISK_PROFILE_CHANGE_EVENT,
+      LEVEL_ALERTS_CHANGE_EVENT,
+      COMMUTE_ROUTINE_CHANGE_EVENT,
+    ];
+    const listeners = expectedEvents.map((eventName) => {
+      const fn = () => firedEvents.push(eventName);
+      window.addEventListener(eventName, fn);
+      return [eventName, fn] as const;
+    });
+
+    try {
+      const parsed = validateAndParseWorkspaceBackup(exportedJson);
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+
+      act(() => {
+        const restoredCounts = restoreWorkspaceBackupSnapshot(parsed.snapshot);
+        expect(restoredCounts).toEqual({
+          holdings: 4,
+          trades: 4,
+          streakDays: 5,
+          alerts: 2,
+          riskCustomized: true,
+        });
+      });
+
+      // Every single custom change event fired
+      for (const eventName of expectedEvents) {
+        expect(firedEvents).toContain(eventName);
+      }
+
+      // Live React hooks instantaneously recovered exact state with ZERO reload
+      expect(screen.getByTestId("probe-holdings")).toHaveTextContent("4");
+      expect(screen.getByTestId("probe-idle-usd")).toHaveTextContent("12000");
+      expect(screen.getByTestId("probe-idle-hkd")).toHaveTextContent("120000");
+      expect(screen.getByTestId("probe-trades")).toHaveTextContent("4");
+      expect(screen.getByTestId("probe-first-trade")).toHaveTextContent("MSFT");
+      expect(screen.getByTestId("probe-streak-days")).toHaveTextContent("5");
+      expect(screen.getByTestId("probe-risk-broker")).toHaveTextContent("IBKR");
+      expect(screen.getByTestId("probe-risk-us")).toHaveTextContent("80000");
+      expect(screen.getByTestId("probe-risk-customized")).toHaveTextContent(
+        "true",
+      );
+      expect(screen.getByTestId("probe-alerts")).toHaveTextContent("2");
+      expect(screen.getByTestId("probe-first-alert")).toHaveTextContent(
+        "NVDA:stop",
+      );
+
+      // Direct store getters & commute routine also match 100%
+      expect(getPortfolioState().holdings.map((h) => h.ticker)).toEqual([
+        "0700.HK",
+        "NVDA",
+        "MSFT",
+        "1299.HK",
+      ]);
+      expect(readTradeJournal().map((t) => t.id)).toEqual([
+        "demo-tj-msft",
+        "demo-tj-nvda",
+        "demo-tj-9988-hk",
+        "demo-tj-0700-hk",
+      ]);
+      expect(Object.keys(getDisciplineHistory())).toHaveLength(5);
+      expect(readPersonalRiskProfile()).toMatchObject({
+        usAccountUsd: 80_000,
+        hkAccountHkd: 650_000,
+        defaultRiskPct: 1.5,
+        maxSingleNameCapPct: 20,
+        preferredBroker: "IBKR",
+        customized: true,
+      });
+      expect(
+        JSON.parse(
+          window.localStorage.getItem(COMMUTE_ROUTINE_STORAGE_KEY) ?? "{}",
+        ),
+      ).toEqual({
+        post_us_close: false,
+        hkex_lunch: true,
+        pre_us_open: true,
+      });
+    } finally {
+      for (const [eventName, fn] of listeners) {
+        window.removeEventListener(eventName, fn);
+      }
+    }
+  });
+});
+
+// ── 3. WorkspaceBackupCard UI & Interaction Tests ────────────────────────────
+
+describe("WorkspaceBackupCard component", () => {
+  it("renders solid opaque .al-magnetic-card (zero .al-glass), print:hidden, mobile-safe classes, eyebrow, and live-synced counts", () => {
+    render(<WorkspaceBackupCard />);
+
+    const card = screen.getByTestId("workspace-backup-card");
+    expect(card).toHaveAttribute("id", "workspace-backup");
+    expect(card.className).toContain("al-magnetic-card");
+    expect(card.className).toContain("scroll-mt-24");
+    expect(card.className).toContain("print:hidden");
+    expect(card.className).toContain("bg-white");
+    expect(card.className).toContain("dark:bg-[#161e2e]");
+    expect(card.className).toContain("min-w-0");
+    expect(card.className).toContain("max-w-full");
+    expect(card.className).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    expect(card).toHaveTextContent(
+      "PRIVATE LOCAL STORAGE · ZERO-SERVER WORKSPACE PORTABILITY",
+    );
+    expect(screen.getByTestId("workspace-backup-live-counts")).toHaveTextContent(
+      "0 holdings · 0 trades · 0 streak days · 0 alerts",
+    );
+
+    // Live updates when underlying stores mutate
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 10,
+        avgCost: 135,
+        currency: "USD",
+      });
+      addTradeJournalEntry({
+        id: "live-tj-1",
+        ticker: "NVDA",
+        stance: "BULLISH",
+        entryPrice: 135,
+        stopPrice: 125,
+        targetPrice: 160,
+        plannedRr: 2.5,
+        shares: 10,
+        notional: 1350,
+        riskAmount: 100,
+        riskPct: 1,
+        status: "open",
+      });
+      recordDailyDisciplineProgress("2026-12-23", 3);
+      upsertSingleLevelAlert({
+        id: "NVDA:stop",
+        ticker: "NVDA",
+        kind: "stop",
+        label: "Hard Stop",
+        price: 125,
+        direction: "below",
+        currencyPrefix: "$",
+      });
+    });
+
+    expect(screen.getByTestId("workspace-backup-live-counts")).toHaveTextContent(
+      "1 holding · 1 trade · 1 streak day · 1 alert",
+    );
+  });
+
+  it("handles Export Backup (.json) with tick sound, 2s ✓ Saved Backup flip, and unmount-safe timer cleanup", () => {
+    vi.useFakeTimers();
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-export");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const downloads: string[] = [];
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const fixedNow = new Date("2026-12-23T08:00:00.000Z");
+      const { unmount } = render(<WorkspaceBackupCard now={fixedNow} />);
+
+      const exportBtn = screen.getByTestId("workspace-backup-export-btn");
+      expect(exportBtn).toHaveTextContent("Export Backup (.json)");
+
+      act(() => {
+        fireEvent.click(exportBtn);
+      });
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:mock-export");
+      expect(downloads).toEqual([
+        "marketpulse-workspace-backup-2026-12-23.json",
+      ]);
+
+      expect(exportBtn).toHaveTextContent("✓ Saved Backup");
+      expect(exportBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+
+      // Still showing confirmation at 1900ms
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(exportBtn).toHaveTextContent("✓ Saved Backup");
+
+      // Reverts cleanly at 2000ms
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(exportBtn).toHaveTextContent("Export Backup (.json)");
+
+      // Unmount mid-timer produces zero React state-update warnings
+      act(() => {
+        fireEvent.click(exportBtn);
+      });
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+    }
+  });
+
+  it("restores a valid uploaded .json backup atomically (complete cue + ✓ Restored banner) and preserves existing state on corrupt file", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // Prepare a valid snapshot from the seeded workspace, then wipe back to empty
+    const fixedNow = new Date("2026-12-23T08:30:00.000Z");
+    seedGuidedHkUsDemoWorkspace(fixedNow);
+    const { snapshot } = createWorkspaceBackupSnapshot(fixedNow);
+    const validBackupJson = JSON.stringify(snapshot, null, 2);
+    resetGuidedDemoWorkspace();
+
+    render(<WorkspaceBackupCard now={fixedNow} />);
+
+    expect(screen.getByTestId("workspace-backup-live-counts")).toHaveTextContent(
+      "0 holdings · 0 trades · 0 streak days · 0 alerts",
+    );
+
+    const fileInput = screen.getByTestId(
+      "workspace-backup-file-input",
+    ) as HTMLInputElement;
+    expect(fileInput).toHaveAttribute("type", "file");
+    expect(fileInput).toHaveAttribute("accept", ".json,application/json");
+
+    // Triggering the visible import button clicks the hidden file input
+    const inputClickSpy = vi.spyOn(fileInput, "click");
+    fireEvent.click(screen.getByTestId("workspace-backup-import-btn"));
+    expect(inputClickSpy).toHaveBeenCalledTimes(1);
+
+    // 1. Upload valid backup file
+    const validFile = new File(
+      [validBackupJson],
+      "marketpulse-workspace-backup-2026-12-23.json",
+      { type: "application/json" },
+    );
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [validFile] } });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workspace-backup-status")).toHaveTextContent(
+        "✓ Restored 4 holdings · 4 trades · 5 streak days · 2 alerts",
+      );
+    });
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(screen.queryByTestId("workspace-backup-error")).toBeNull();
+    expect(screen.getByTestId("workspace-backup-live-counts")).toHaveTextContent(
+      "4 holdings · 4 trades · 5 streak days · 2 alerts",
+    );
+    expect(getPortfolioState().holdings).toHaveLength(4);
+    expect(readTradeJournal()).toHaveLength(4);
+
+    // 2. Upload corrupt / invalid JSON file -> shows inline error & preserves existing restored state 100% untouched
+    soundSpy.mockClear();
+    const corruptFile = new File(["{broken json!!!"], "corrupt.json", {
+      type: "application/json",
+    });
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [corruptFile] } });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workspace-backup-error")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("workspace-backup-error")).toHaveTextContent(
+      /malformed json/i,
+    );
+    expect(screen.queryByTestId("workspace-backup-status")).toBeNull();
+    expect(soundSpy).not.toHaveBeenCalled();
+
+    // Existing restored data remains 100% intact
+    expect(screen.getByTestId("workspace-backup-live-counts")).toHaveTextContent(
+      "4 holdings · 4 trades · 5 streak days · 2 alerts",
+    );
+    expect(getPortfolioState().holdings).toHaveLength(4);
+    expect(readTradeJournal()).toHaveLength(4);
+    expect(Object.keys(getDisciplineHistory())).toHaveLength(5);
+    expect(readPersonalRiskProfile().customized).toBe(true);
+  });
+});
+
+// ── 4. ProfilePage Mount Order, Zero .al-glass & Default-Only Export ─────────
+
+describe("ProfilePage integration & Next.js 16 export compliance", () => {
+  it("exports strictly default ONLY, keeps zero .al-glass across profile/page.tsx and WorkspaceBackupCard.tsx, and mounts WorkspaceBackupCard right below TradeJournalPanel", async () => {
+    const profileSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/profile/page.tsx"),
+      "utf8",
+    );
+    const cardSource = fs.readFileSync(
+      path.resolve(__dirname, "../components/WorkspaceBackupCard.tsx"),
+      "utf8",
+    );
+    expect(profileSource).not.toMatch(/\bal-glass\b/);
+    expect(cardSource).not.toMatch(/\bal-glass\b/);
+    expect(cardSource).not.toMatch(/\bbackdrop-blur\b/);
+
+    const profileMod = await import("@/app/profile/page");
+    expect(Object.keys(profileMod)).toEqual(["default"]);
+    expect(typeof profileMod.default).toBe("function");
+    const ProfilePage = profileMod.default;
+
+    vi.mocked(api.fetchMe).mockResolvedValue({
+      id: 1,
+      email: "trader@fund.io",
+      username: "Alex Chan",
+      saved_sectors: [],
+      preferences: {},
+      role: "user",
+      status: "active",
+      picture: null,
+      last_login_at: "2026-12-23T08:00:00Z",
+      created_at: "2026-01-10T08:00:00Z",
+      updated_at: "2026-12-23T08:00:00Z",
+    });
+    vi.mocked(api.fetchAuthConfig).mockResolvedValue({
+      google_configured: true,
+      dev_login_available: false,
+    });
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      horizon_trading_days: 5,
+      meaningful_min: 30,
+      meaningful: false,
+      counts: { calls: 0, scored: 0, pending: 0, correct: 0 },
+      hit_rate: null,
+      directional_hit_rate: null,
+      wilson_low: null,
+      wilson_high: null,
+      p_value_vs_coin: null,
+      significant: false,
+      avg_followed_return_pct: null,
+      median_followed_return_pct: null,
+      avg_excess_followed_pct: null,
+      baselines: {
+        coin_flip: 0.5,
+        always_up: null,
+        momentum: null,
+        benchmark_avg_pct: null,
+      },
+      brier_score: null,
+      information_coefficient: null,
+      calibration: [],
+      by_agent: [],
+      by_source: [],
+      by_market: [],
+      equity_curve: [],
+      max_drawdown_pct: 0,
+      sharpe: null,
+      turnover: 0,
+      cost_per_correct_usd: null,
+      estimated_cost_usd: null,
+      alerts: [],
+      latest: {},
+      calls: [],
+    });
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <ProfilePage />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const journal = await screen.findByTestId("trade-journal-panel");
+    const backupCard = await screen.findByTestId("workspace-backup-card");
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(
+      Boolean(
+        journal.compareDocumentPosition(backupCard) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+  });
+});

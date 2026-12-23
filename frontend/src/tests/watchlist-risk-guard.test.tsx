@@ -40,6 +40,10 @@ import {
 } from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
 import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
   TRADE_JOURNAL_STORAGE_KEY,
   clearTradeJournal,
   type TradeJournalEntry,
@@ -125,6 +129,7 @@ beforeEach(() => {
   deskAudio.setDeskSoundEnabled(false);
   clearAllLevelAlerts();
   clearTradeJournal();
+  clearPortfolioState();
   window.history.replaceState({}, "", "/list");
   document.body.style.overflow = "";
   clearPortfolioAllocatorCache();
@@ -137,6 +142,7 @@ afterEach(() => {
   deskAudio.setDeskSoundEnabled(false);
   clearAllLevelAlerts();
   clearTradeJournal();
+  clearPortfolioState();
   clearGuardRegimeCache();
   clearListCatalystCache();
   vi.useRealTimers();
@@ -6965,5 +6971,476 @@ describe("ListBoard In-Place Anti-FOMO Buy Reality Check & Craft Polish (Track 7
         configurable: true,
       });
     }
+  });
+});
+
+describe("ListBoard Live Personal Holdings Overlay & In Book Filter (Track 83A)", () => {
+  it("omits list-filter-in-book and all list-row-in-book-* pills cleanly when portfolio is empty or holds no rows in the active market (0 clutter)", async () => {
+    const api = await import("@/lib/api");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 3,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 2.1,
+          change_1w_pct: 4.0,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 0.8,
+          change_1w_pct: 1.5,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "AAPL",
+          sectors: ["Consumer Tech"],
+          price: 225.5,
+          change_1d_pct: -0.5,
+          change_1w_pct: 0.2,
+          volume: 30_000_000,
+          error: null,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findAllByTestId("list-quote-row");
+
+    // Empty portfolio: zero In Book filter pill and zero per-row badges
+    expect(screen.queryByTestId("list-filter-in-book")).not.toBeInTheDocument();
+    expect(
+      container.querySelectorAll('[data-testid^="list-row-in-book-"]'),
+    ).toHaveLength(0);
+
+    // Holding a ticker outside the active US market (0700.HK) still keeps US board completely clutter-free
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 352.0,
+        currency: "HKD",
+      });
+    });
+
+    expect(screen.queryByTestId("list-filter-in-book")).not.toBeInTheDocument();
+    expect(
+      container.querySelectorAll('[data-testid^="list-row-in-book-"]'),
+    ).toHaveLength(0);
+  });
+
+  it("renders list-row-in-book-NVDA ('In Book · 15 sh') without nested <a>, filters strictly with list-filter-in-book ('In Book (1)'), updates list-print-masthead, scopes TradingView copy to NASDAQ:NVDA, plays desk tick, and toggles back cleanly", async () => {
+    const api = await import("@/lib/api");
+
+    upsertPortfolioHolding({
+      ticker: " nvda ",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 3,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 3.4,
+          change_1w_pct: -2.0,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 1.2,
+          change_1w_pct: 1.8,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "AMD",
+          sectors: ["AI & Semiconductors"],
+          price: 165.0,
+          change_1d_pct: -0.9,
+          change_1w_pct: -1.4,
+          volume: 28_000_000,
+          error: null,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        {
+          id: 8301,
+          ticker: "NVDA",
+          run_id: "run-8301",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 5,
+          one_line: "Blackwell rack shipments accelerate.",
+          key_catalyst: "Hyperscaler capex",
+          key_risk: "Supply constraint",
+          confidence: 0.9,
+          signal_type: "supply_chain",
+          conviction_stated: true,
+          validation_score: "PASSED",
+          supply_chain_impact: [],
+          sources: [],
+          numerical_claims: [],
+          sector_context: null,
+          created_at: "2026-12-23T10:00:00Z",
+          status: "active",
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={qc}>
+          <MarketProvider>
+            <OvernightProvider>
+              <ListBoard />
+            </OvernightProvider>
+          </MarketProvider>
+        </QueryClientProvider>,
+      );
+
+      await screen.findAllByTestId("list-quote-row");
+
+      const getVisibleTickers = () =>
+        screen
+          .queryAllByTestId("list-quote-row")
+          .map((el) => el.getAttribute("data-ticker"));
+
+      expect(getVisibleTickers()).toEqual(["NVDA", "MSFT", "AMD"]);
+
+      // NVDA row renders compact brushed-gold In Book badge with zero nested <a> tags and zero .al-glass
+      const nvdaRow = screen
+        .getAllByTestId("list-quote-row")
+        .find((el) => el.getAttribute("data-ticker") === "NVDA");
+      expect(nvdaRow).toBeDefined();
+      expect(nvdaRow!.querySelectorAll("a a")).toHaveLength(0);
+
+      const nvdaInBookBadge = within(nvdaRow!).getByTestId("list-row-in-book-NVDA");
+      expect(nvdaInBookBadge.tagName).toBe("SPAN");
+      expect(nvdaInBookBadge).toHaveTextContent("In Book · 15 sh");
+      expect(nvdaInBookBadge).toHaveAttribute(
+        "title",
+        "Held in Personal Portfolio Co-Pilot",
+      );
+      expect(nvdaInBookBadge.className).not.toContain("al-glass");
+
+      // Non-held rows render nothing
+      expect(
+        screen.queryByTestId("list-row-in-book-MSFT"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("list-row-in-book-AMD"),
+      ).not.toBeInTheDocument();
+
+      // Quick filter group displays In Book (1) pill with print:hidden right beside Setups & Gaps
+      const quickGroup = screen.getByRole("group", {
+        name: /quick desk intuition filters/i,
+      });
+      const inBookBtn = within(quickGroup).getByTestId("list-filter-in-book");
+      expect(inBookBtn).toHaveTextContent("In Book (1)");
+      expect(inBookBtn).toHaveAttribute("aria-pressed", "false");
+      expect(inBookBtn).toHaveAttribute("data-active", "false");
+      expect(inBookBtn.className).toContain("print:hidden");
+      expect(inBookBtn.className).not.toContain("al-glass");
+
+      soundSpy.mockClear();
+
+      // Click In Book (1) -> plays tick, filters strictly to NVDA, updates print masthead, scopes TradingView copy
+      fireEvent.click(inBookBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(inBookBtn).toHaveAttribute("aria-pressed", "true");
+      expect(inBookBtn).toHaveAttribute("data-active", "true");
+      expect(getVisibleTickers()).toEqual(["NVDA"]);
+
+      const masthead = screen.getByTestId("list-print-masthead");
+      expect(masthead).toHaveTextContent("Filter: In Book");
+      expect(masthead).toHaveTextContent("1 of 3 visible");
+
+      const copyTvBtn = screen.getByTestId("list-copy-tv-btn");
+      await act(async () => {
+        fireEvent.click(copyTvBtn);
+        await Promise.resolve();
+      });
+      expect(writeTextMock).toHaveBeenLastCalledWith("NASDAQ:NVDA");
+      expect(copyTvBtn).toHaveTextContent("✓ Copied TV (1)");
+
+      // Click In Book (1) again -> plays tick and toggles cleanly back to all 3 rows
+      soundSpy.mockClear();
+      fireEvent.click(inBookBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(inBookBtn).toHaveAttribute("aria-pressed", "false");
+      expect(inBookBtn).toHaveAttribute("data-active", "false");
+      expect(getVisibleTickers()).toEqual(["NVDA", "MSFT", "AMD"]);
+      expect(masthead).toHaveTextContent("Filter: All");
+    } finally {
+      soundSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+  });
+
+  it("composes In Book with lens & search, recovers cleanly via 1-click clear on conflicting filters, formats large share counts, and reacts live to portfolio clearing", async () => {
+    const api = await import("@/lib/api");
+
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "MSFT",
+      shares: 1000,
+      avgCost: 438.0,
+      currency: "USD",
+    });
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: 3,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          change_1d_pct: 1.8,
+          change_1w_pct: 3.0,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["Cloud & Software"],
+          price: 448.2,
+          change_1d_pct: 0.4,
+          change_1w_pct: 1.2,
+          volume: 19_000_000,
+          error: null,
+        },
+        {
+          ticker: "LLY",
+          sectors: ["Healthcare"],
+          price: 785.0,
+          change_1d_pct: -1.1,
+          change_1w_pct: -2.0,
+          volume: 4_100_000,
+          error: null,
+        },
+      ],
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Value Analyst",
+        description: "Value lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        {
+          id: 8311,
+          ticker: "MSFT",
+          run_id: "run-8311",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 5,
+          one_line: "Cloud backlog compounds steadily.",
+          key_catalyst: "Azure enterprise renewals",
+          key_risk: "Capex pacing",
+          confidence: 0.94,
+          signal_type: "value",
+          conviction_stated: true,
+          validation_score: "PASSED",
+          supply_chain_impact: [],
+          sources: [],
+          numerical_claims: [],
+          sector_context: null,
+          created_at: "2026-12-23T10:00:00Z",
+          status: "active",
+        },
+        {
+          id: 8312,
+          ticker: "NVDA",
+          run_id: "run-8312",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          one_line: "AI compute demand holds firm.",
+          key_catalyst: "Rack shipments",
+          key_risk: "Export controls",
+          confidence: 0.82,
+          signal_type: "value",
+          conviction_stated: true,
+          validation_score: "PASSED",
+          supply_chain_impact: [],
+          sources: [],
+          numerical_claims: [],
+          sector_context: null,
+          created_at: "2026-12-23T10:00:00Z",
+          status: "active",
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findAllByTestId("list-quote-row");
+
+    const getVisibleTickers = () =>
+      screen
+        .queryAllByTestId("list-quote-row")
+        .map((el) => el.getAttribute("data-ticker"));
+
+    // Verify locale-formatted share count and In Book (2) pill
+    expect(screen.getByTestId("list-row-in-book-MSFT")).toHaveTextContent(
+      "In Book · 1,000 sh",
+    );
+    const inBookBtn = screen.getByTestId("list-filter-in-book");
+    expect(inBookBtn).toHaveTextContent("In Book (2)");
+
+    // Activate In Book (2) + Commuter lens -> strictly held rows ordered by evidence (MSFT 94% before NVDA 82%)
+    fireEvent.click(inBookBtn);
+    const lensGroup = screen.getByRole("group", { name: /investor lens/i });
+    fireEvent.click(within(lensGroup).getByRole("button", { name: /commuter/i }));
+    expect(getVisibleTickers()).toEqual(["MSFT", "NVDA"]);
+
+    const masthead = screen.getByTestId("list-print-masthead");
+    expect(masthead).toHaveTextContent("Lens: Commuter");
+    expect(masthead).toHaveTextContent("Filter: In Book");
+
+    // Combine In Book with conflicting search ("LLY") -> 0 rows + 1-click Clear In Book filter recovery
+    const searchInput = screen.getByLabelText("Filter by ticker");
+    fireEvent.change(searchInput, { target: { value: "LLY" } });
+    expect(getVisibleTickers()).toEqual([]);
+    expect(
+      screen.getByText("No In Book holdings match this filter"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("list-clear-in-book-btn"));
+    expect(getVisibleTickers()).toEqual(["LLY"]);
+    expect(inBookBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Clear search, re-enable In Book, and combine with conflicting sector ("Healthcare") -> 1-click Clear sector filter
+    fireEvent.change(searchInput, { target: { value: "" } });
+    fireEvent.click(inBookBtn);
+    const sectorGroup = screen.getByRole("group", { name: /filter by sector/i });
+    fireEvent.click(within(sectorGroup).getByRole("button", { name: "Healthcare" }));
+    expect(getVisibleTickers()).toEqual([]);
+    expect(
+      screen.getByText("No In Book holdings in Healthcare right now."),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("list-clear-sector-btn"));
+    expect(getVisibleTickers()).toEqual(["MSFT", "NVDA"]);
+    expect(inBookBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Clearing portfolio live removes pill & badges and unblocks all rows automatically
+    act(() => {
+      clearPortfolioState();
+    });
+    expect(screen.queryByTestId("list-filter-in-book")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("list-row-in-book-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("list-row-in-book-MSFT"),
+    ).not.toBeInTheDocument();
+    expect(getVisibleTickers()).toEqual(["MSFT", "NVDA", "LLY"]);
   });
 });

@@ -1,0 +1,742 @@
+/**
+ * Unit & integration tests for Cycle 83 Track 83B:
+ * - Underwater Position Recovery & Loss-Asymmetry Strip (`PortfolioRecoveryStrip.tsx`)
+ * - 1-Click `Log Journal` Bridge inside `PortfolioCopilotPanel.tsx`
+ */
+
+import React from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar";
+import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
+import {
+  computeUnderwaterRecoveryRows,
+  PortfolioRecoveryStrip,
+  type UnderwaterRecoveryRowInput,
+} from "@/components/PortfolioRecoveryStrip";
+import * as api from "@/lib/api";
+import * as deskAudio from "@/lib/desk-audio";
+import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
+import {
+  clearPortfolioState,
+  setPortfolioIdleCash,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import { resetPersonalRiskProfile } from "@/lib/risk-profile-store";
+import {
+  addTradeJournalEntry,
+  clearTradeJournal,
+  readTradeJournal,
+} from "@/lib/trade-journal-store";
+import type { Signal, SignalCard } from "@/types/api";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/portfolio",
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchSignals: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
+  fetchMarketFx: vi.fn(),
+  fetchMarketCatalysts: vi.fn(),
+}));
+
+function makeCard(
+  overrides: Partial<SignalCard> & {
+    ticker: string;
+    signal: Signal;
+    spot?: number;
+    support?: number;
+    resistance?: number;
+  },
+): SignalCard {
+  const { ticker, signal, spot, support, resistance, ...rest } = overrides;
+  const currency = ticker.toUpperCase().endsWith(".HK") ? "HKD" : "USD";
+  const price_snapshot =
+    spot != null ? [{ ticker, price: spot, currency }] : [];
+  const techRow: Record<string, unknown> = { ticker };
+  if (spot != null) techRow.current_price = spot;
+  if (support != null) techRow.support_level = support;
+  if (resistance != null) techRow.resistance_level = resistance;
+
+  return {
+    id: 1,
+    ticker,
+    run_id: "run-83b",
+    agent_id: 1,
+    signal,
+    conviction: 4,
+    one_line: `${ticker} thesis`,
+    key_catalyst: "Earnings momentum",
+    key_risk: null,
+    confidence: 0.85,
+    signal_type: "equity",
+    conviction_stated: true,
+    validation_score: "PASSED",
+    supply_chain_impact: null,
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    price_snapshot,
+    technical_snapshot: Object.keys(techRow).length > 1 ? [techRow] : [],
+    created_at: "2026-12-23T00:00:00Z",
+    status: "published",
+    ...rest,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  window.localStorage.clear();
+  clearPortfolioState();
+  clearAllLevelAlerts();
+  clearPortfolioCatalystCache();
+  resetPersonalRiskProfile();
+  clearTradeJournal();
+
+  vi.mocked(api.fetchSignals).mockResolvedValue({
+    items: [
+      makeCard({
+        id: 831,
+        ticker: "NVDA",
+        signal: "BULLISH",
+        spot: 120,
+        support: 112,
+        resistance: 165,
+      }),
+      makeCard({
+        id: 832,
+        ticker: "0700.HK",
+        signal: "BULLISH",
+        spot: 360,
+        support: 340,
+        resistance: 440,
+      }),
+      makeCard({
+        id: 833,
+        ticker: "MSFT",
+        signal: "NEUTRAL",
+        spot: 460,
+        support: 430,
+        resistance: 495,
+      }),
+    ],
+    total: 3,
+    page: 1,
+    page_size: 100,
+  });
+
+  vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+    if (market === "hk") {
+      return {
+        market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+        scanned_at: 1766500000,
+        count: 1,
+        rows: [
+          {
+            ticker: "0700.HK",
+            sectors: [],
+            price: 360,
+            change_1d_pct: -1.4,
+            change_1w_pct: -3.2,
+            volume: 11_000_000,
+            error: null,
+          },
+        ],
+      };
+    }
+    return {
+      market: { id: "us", name: "US Equities", currency: "USD" },
+      scanned_at: 1766500000,
+      count: 2,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: [],
+          price: 120,
+          change_1d_pct: -2.1,
+          change_1w_pct: -5.4,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: [],
+          price: 460,
+          change_1d_pct: 0.9,
+          change_1w_pct: 2.0,
+          volume: 15_000_000,
+          error: null,
+        },
+      ],
+    };
+  });
+
+  vi.mocked(api.fetchMarketFx).mockResolvedValue({
+    pair: "USDHKD",
+    rate: 7.78,
+    inverse_rate: 1 / 7.78,
+    as_of: "2026-12-23T00:00:00Z",
+    source: "yfinance",
+    cached: true,
+  });
+
+  vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+    as_of: "2026-12-23T00:00:00Z",
+    items: [
+      {
+        ticker: "NVDA",
+        earnings_date: "2027-01-12",
+        days_to_earnings: 20,
+        is_earnings_estimate: true,
+        eps_estimate_avg: 0.92,
+        eps_estimate_low: 0.88,
+        eps_estimate_high: 0.96,
+        revenue_estimate_avg: 38_000_000_000,
+        ex_dividend_date: null,
+        dividend_date: null,
+        days_to_dividend: null,
+        event_risk_level: "approaching",
+      },
+    ],
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  window.localStorage.clear();
+  clearPortfolioState();
+  clearAllLevelAlerts();
+  clearPortfolioCatalystCache();
+  resetPersonalRiskProfile();
+  clearTradeJournal();
+});
+
+// ── 1. Pure Loss-Asymmetry Math (`computeUnderwaterRecoveryRows`) ────────────
+
+describe("computeUnderwaterRecoveryRows", () => {
+  it("computes exact loss-asymmetry math (-10% -> +11.1%, -20% -> +25.0%, -50% -> +100.0%), sorts deepest first, and filters green/noise rows", () => {
+    const inputs: UnderwaterRecoveryRowInput[] = [
+      // -10% drawdown -> needs +11.1%
+      {
+        ticker: "nvda",
+        shares: 20,
+        avgCost: 100,
+        spotPrice: 90,
+        currency: "USD",
+      },
+      // -50% drawdown -> needs +100.0% (deepest, must sort 1st)
+      {
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 400,
+        spotPrice: 200,
+        currency: "HKD",
+      },
+      // -20% drawdown -> needs +25.0% (must sort 2nd)
+      {
+        ticker: "AAPL",
+        shares: 10,
+        avgCost: 200,
+        spotPrice: 160,
+        currency: "USD",
+      },
+      // Green holding -> excluded
+      {
+        ticker: "MSFT",
+        shares: 10,
+        avgCost: 400,
+        spotPrice: 440,
+        currency: "USD",
+      },
+      // Breakeven holding -> excluded
+      {
+        ticker: "AVGO",
+        shares: 15,
+        avgCost: 180,
+        spotPrice: 180,
+        currency: "USD",
+      },
+      // Rounding noise (-0.05% underwater, shallower than -0.1%) -> excluded
+      {
+        ticker: "META",
+        shares: 5,
+        avgCost: 100,
+        spotPrice: 99.95,
+        currency: "USD",
+      },
+      // Invalid zero spotPrice -> excluded
+      {
+        ticker: "TSLA",
+        shares: 5,
+        avgCost: 250,
+        spotPrice: 0,
+        currency: "USD",
+      },
+    ];
+
+    const result = computeUnderwaterRecoveryRows(inputs);
+
+    expect(result).toHaveLength(3);
+    expect(result.map((r) => r.ticker)).toEqual(["0700.HK", "AAPL", "NVDA"]);
+
+    // -50% -> +100.0%, gap HK$40,000
+    expect(result[0]).toMatchObject({
+      ticker: "0700.HK",
+      currency: "HKD",
+      currencyPrefix: "HK$",
+      drawdownPct: -50,
+      requiredRallyPct: 100,
+      gapToBreakevenLocal: 40_000,
+    });
+
+    // -20% -> +25.0%, gap $400
+    expect(result[1]).toMatchObject({
+      ticker: "AAPL",
+      currency: "USD",
+      currencyPrefix: "$",
+      drawdownPct: -20,
+      requiredRallyPct: 25,
+      gapToBreakevenLocal: 400,
+    });
+
+    // -10% -> +11.1%, gap $200
+    expect(result[2]).toMatchObject({
+      ticker: "NVDA",
+      currency: "USD",
+      currencyPrefix: "$",
+      drawdownPct: -10,
+      requiredRallyPct: 11.1,
+      gapToBreakevenLocal: 200,
+    });
+  });
+
+  it("includes holdings right at the -0.1% boundary and returns an empty array when all positions are green or breakeven", () => {
+    const boundary = computeUnderwaterRecoveryRows([
+      {
+        ticker: "NVDA",
+        shares: 10,
+        avgCost: 100,
+        spotPrice: 99.9,
+        currency: "USD",
+      },
+    ]);
+    expect(boundary).toHaveLength(1);
+    expect(boundary[0].drawdownPct).toBe(-0.1);
+    expect(boundary[0].requiredRallyPct).toBe(0.1);
+
+    const allGreen = computeUnderwaterRecoveryRows([
+      {
+        ticker: "NVDA",
+        shares: 15,
+        avgCost: 120,
+        spotPrice: 150,
+        currency: "USD",
+      },
+      {
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 350,
+        spotPrice: 350,
+        currency: "HKD",
+      },
+    ]);
+    expect(allGreen).toEqual([]);
+  });
+});
+
+// ── 2. Standalone PortfolioRecoveryStrip Component Tests ─────────────────────
+
+describe("PortfolioRecoveryStrip component", () => {
+  it("returns null when all positions are green or at breakeven", () => {
+    const { container } = render(
+      <PortfolioRecoveryStrip
+        rows={[
+          {
+            ticker: "NVDA",
+            shares: 15,
+            avgCost: 130,
+            spotPrice: 150,
+            currency: "USD",
+          },
+          {
+            ticker: "0700.HK",
+            shares: 200,
+            avgCost: 350,
+            spotPrice: 350,
+            currency: "HKD",
+          },
+        ]}
+      />,
+    );
+
+    expect(container.firstChild).toBeNull();
+    expect(
+      screen.queryByTestId("portfolio-recovery-strip"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders solid Light/Dark surface (zero al-glass, print:hidden), exact eyebrow & educational anchor, deepest-first rows, Plan link, and Avg-Down Sim callback + smooth scroll + tick sound", () => {
+    const onJumpToRebalance = vi.fn();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const scrollIntoViewMock = vi.fn();
+
+    render(
+      <div>
+        <PortfolioRecoveryStrip
+          rows={[
+            {
+              ticker: "NVDA",
+              shares: 20,
+              avgCost: 100,
+              spotPrice: 88, // -12.0% -> Needs +13.6%, gap $240
+              currency: "USD",
+            },
+            {
+              ticker: "0700.HK",
+              shares: 200,
+              avgCost: 400,
+              spotPrice: 320, // -20.0% -> Needs +25.0%, gap HK$16,000
+              currency: "HKD",
+            },
+            {
+              ticker: "MSFT",
+              shares: 10,
+              avgCost: 420,
+              spotPrice: 460, // green -> omitted
+              currency: "USD",
+            },
+          ]}
+          onJumpToRebalance={onJumpToRebalance}
+        />
+        <div id="portfolio-rebalance-card" />
+      </div>,
+    );
+
+    const rebalanceAnchor = document.getElementById("portfolio-rebalance-card");
+    expect(rebalanceAnchor).not.toBeNull();
+    rebalanceAnchor!.scrollIntoView = scrollIntoViewMock;
+
+    const strip = screen.getByTestId("portfolio-recovery-strip");
+    expect(strip).toBeInTheDocument();
+
+    // Critical CI invariants: solid opaque Light/Dark surface, ZERO .al-glass, ZERO backdrop-blur, print:hidden, mobile-safe
+    expect(strip.className).toContain("al-magnetic-card");
+    expect(strip.className).toContain("print:hidden");
+    expect(strip.className).toContain("bg-white");
+    expect(strip.className).toContain("dark:bg-[#161e2e]");
+    expect(strip.className).toContain("min-w-0");
+    expect(strip.className).toContain("max-w-full");
+    expect(strip.className).not.toContain("al-glass");
+    expect(strip.className).not.toContain("backdrop-blur");
+    expect(strip.querySelector(".al-glass")).toBeNull();
+    expect(strip.innerHTML).not.toContain("al-glass");
+
+    // Exact eyebrow & educational anchor
+    expect(strip).toHaveTextContent(
+      "LOSS ASYMMETRY · UNDERWATER BREAK-EVEN RECOVERY",
+    );
+    expect(strip).toHaveTextContent(
+      "-10% needs +11.1% · -20% needs +25.0% · -33% needs +50.0% — honoring hard stops protects compounding.",
+    );
+
+    // Deepest underwater first: 0700.HK (-20.0%) before NVDA (-12.0%); green MSFT excluded
+    const renderedRows = strip.querySelectorAll('[data-testid^="recovery-row-"]');
+    expect(Array.from(renderedRows).map((el) => el.getAttribute("data-testid"))).toEqual([
+      "recovery-row-0700.HK",
+      "recovery-row-NVDA",
+    ]);
+    expect(screen.queryByTestId("recovery-row-MSFT")).not.toBeInTheDocument();
+
+    // Verify 0700.HK recovery numbers & HK$ gap
+    expect(screen.getByTestId("recovery-drawdown-0700.HK")).toHaveTextContent(
+      "-20.0%",
+    );
+    expect(screen.getByTestId("recovery-needed-0700.HK")).toHaveTextContent(
+      "Needs +25.0%",
+    );
+    expect(screen.getByTestId("recovery-gap-0700.HK")).toHaveTextContent(
+      "HK$16,000",
+    );
+
+    // Verify NVDA recovery numbers, $ gap, and Plan -> link
+    expect(screen.getByTestId("recovery-drawdown-NVDA")).toHaveTextContent(
+      "-12.0%",
+    );
+    expect(screen.getByTestId("recovery-needed-NVDA")).toHaveTextContent(
+      "Needs +13.6%",
+    );
+    expect(screen.getByTestId("recovery-gap-NVDA")).toHaveTextContent("$240");
+    expect(screen.getByTestId("recovery-plan-NVDA")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA#trade-discipline-planner",
+    );
+
+    // Click Avg-Down Sim -> plays tick, invokes callback, and smoothly scrolls to #portfolio-rebalance-card
+    fireEvent.click(screen.getByTestId("recovery-avg-down-NVDA"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(onJumpToRebalance).toHaveBeenCalledTimes(1);
+    expect(onJumpToRebalance).toHaveBeenCalledWith("NVDA");
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "start",
+    });
+  });
+});
+
+// ── 3. Integration Inside PortfolioCopilotPanel (Recovery Strip + Log Journal)
+
+describe("PortfolioRecoveryStrip & Log Journal integration inside PortfolioCopilotPanel", () => {
+  it("mounts PortfolioRecoveryStrip between PortfolioExposureCard and PortfolioCatalystRadar when underwater holdings exist, wires #portfolio-rebalance-card smooth scroll, and hides when all holdings are green", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const scrollIntoViewMock = vi.fn();
+
+    act(() => {
+      // NVDA underwater: avg $150 vs live spot $120 -> -20.0% -> Needs +25.0%
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 20,
+        avgCost: 150,
+        currency: "USD",
+        note: "Core AI compute cycle",
+      });
+      // 0700.HK underwater: avg HK$400 vs live spot HK$360 -> -10.0% -> Needs +11.1%
+      upsertPortfolioHolding({
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 400,
+        currency: "HKD",
+      });
+      // MSFT green: avg $420 vs live spot $460
+      upsertPortfolioHolding({
+        ticker: "MSFT",
+        shares: 10,
+        avgCost: 420,
+        currency: "USD",
+      });
+      setPortfolioIdleCash({ idleCashUsd: 10_000, idleCashHkd: 80_000 });
+    });
+
+    render(<PortfolioCopilotPanel />);
+
+    // Wait for live quotes & catalysts to hydrate
+    const recoveryStrip = await screen.findByTestId("portfolio-recovery-strip");
+    const exposureCard = await screen.findByTestId("portfolio-exposure-card");
+    const catalystRadar = await screen.findByTestId("portfolio-catalyst-radar");
+
+    // Verify exact DOM order: PortfolioExposureCard -> PortfolioRecoveryStrip -> PortfolioCatalystRadar
+    expect(
+      exposureCard.compareDocumentPosition(recoveryStrip) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      recoveryStrip.compareDocumentPosition(catalystRadar) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("recovery-needed-NVDA")).toHaveTextContent(
+        "Needs +25.0%",
+      );
+      expect(screen.getByTestId("recovery-needed-0700.HK")).toHaveTextContent(
+        "Needs +11.1%",
+      );
+    });
+    expect(screen.queryByTestId("recovery-row-MSFT")).not.toBeInTheDocument();
+
+    // Verify #portfolio-rebalance-card wrapper has scroll-mt-24 & smooth scroll target works
+    const rebalanceWrapper = document.getElementById(
+      "portfolio-rebalance-card",
+    );
+    expect(rebalanceWrapper).not.toBeNull();
+    expect(rebalanceWrapper!.className).toContain("scroll-mt-24");
+    rebalanceWrapper!.scrollIntoView = scrollIntoViewMock;
+
+    fireEvent.click(screen.getByTestId("recovery-avg-down-NVDA"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "start",
+    });
+
+    // Zero .al-glass anywhere in PortfolioCopilotPanel
+    expect(
+      screen.getByTestId("portfolio-copilot-panel").querySelector(".al-glass"),
+    ).toBeNull();
+
+    // Turn all holdings green -> PortfolioRecoveryStrip hides cleanly!
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 20,
+        avgCost: 110,
+        currency: "USD",
+      });
+      upsertPortfolioHolding({
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 340,
+        currency: "HKD",
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("portfolio-recovery-strip"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("logs holdings directly into trade-journal-store as open LONG entries via desktop & mobile Log Journal buttons, plays complete sound, flips to emerald Logged / In Journal, and shows muted In Journal for active entries", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    // Pre-seed MSFT as an active "planned" journal entry, and 0700.HK as a closed "hit_target" entry
+    act(() => {
+      addTradeJournalEntry({
+        ticker: "MSFT",
+        currencyPrefix: "$",
+        direction: "LONG",
+        stance: "NEUTRAL",
+        entryPrice: 430,
+        stopPrice: 405,
+        shares: 10,
+        notional: 4300,
+        riskAmount: 250,
+        riskPct: 1,
+        note: "Pre-existing planned setup",
+        status: "planned",
+      });
+      addTradeJournalEntry({
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        direction: "LONG",
+        stance: "BULLISH",
+        entryPrice: 320,
+        stopPrice: 300,
+        shares: 100,
+        notional: 32000,
+        riskAmount: 2000,
+        riskPct: 1,
+        note: "Earlier closed winner",
+        status: "hit_target",
+      });
+
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 15,
+        avgCost: 136.5,
+        currency: "USD",
+        note: "AI infrastructure capex leader",
+      });
+      upsertPortfolioHolding({
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 380,
+        currency: "HKD",
+      });
+      upsertPortfolioHolding({
+        ticker: "MSFT",
+        shares: 10,
+        avgCost: 420,
+        currency: "USD",
+      });
+    });
+
+    render(<PortfolioCopilotPanel />);
+
+    // Wait for live signal stops to hydrate (NVDA support 112, 0700.HK support 340)
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-row-NVDA")).toHaveTextContent(
+        "Stop $112.00",
+      );
+    });
+
+    // MSFT already has an active "planned" entry -> shows calm muted "In Journal" link to /profile#trade-journal
+    const msftJournalEl = screen.getByTestId("portfolio-log-journal-MSFT");
+    expect(msftJournalEl.tagName).toBe("A");
+    expect(msftJournalEl).toHaveAttribute("href", "/profile#trade-journal");
+    expect(msftJournalEl).toHaveTextContent("In Journal");
+    expect(msftJournalEl.className).toContain("print:hidden");
+
+    // NVDA has no active entry -> renders compact "Log Journal" button with print:hidden
+    const nvdaLogBtn = screen.getByTestId("portfolio-log-journal-NVDA");
+    expect(nvdaLogBtn.tagName).toBe("BUTTON");
+    expect(nvdaLogBtn).toHaveTextContent("Log Journal");
+    expect(nvdaLogBtn.className).toContain("print:hidden");
+
+    // Click desktop Log Journal on NVDA -> persists "open" LONG entry, plays "complete", flips immediately to emerald Logged / In Journal!
+    fireEvent.click(nvdaLogBtn);
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+
+    const entriesAfterNvda = readTradeJournal();
+    const nvdaEntry = entriesAfterNvda.find(
+      (entry) => entry.ticker === "NVDA" && entry.status === "open",
+    );
+    expect(nvdaEntry).toBeDefined();
+    expect(nvdaEntry).toMatchObject({
+      ticker: "NVDA",
+      status: "open",
+      direction: "LONG",
+      entryPrice: 136.5,
+      shares: 15,
+      stopPrice: 112,
+      currencyPrefix: "$",
+      note: "AI infrastructure capex leader",
+    });
+
+    const nvdaLoggedLink = screen.getByTestId("portfolio-log-journal-NVDA");
+    expect(nvdaLoggedLink.tagName).toBe("A");
+    expect(nvdaLoggedLink).toHaveAttribute("href", "/profile#trade-journal");
+    expect(nvdaLoggedLink).toHaveTextContent("✓ Logged");
+    expect(nvdaLoggedLink).toHaveTextContent("In Journal");
+    expect(nvdaLoggedLink.style.backgroundColor).toBe("var(--al-green-bg)");
+
+    // 0700.HK only had a closed "hit_target" entry -> mobile button is still "Log Journal" and persists HK$ open entry with fallback note!
+    const tencentMobileBtn = screen.getByTestId(
+      "portfolio-mobile-log-journal-0700.HK",
+    );
+    expect(tencentMobileBtn.tagName).toBe("BUTTON");
+    expect(tencentMobileBtn).toHaveTextContent("Log Journal");
+    expect(tencentMobileBtn.className).toContain("print:hidden");
+
+    soundSpy.mockClear();
+    fireEvent.click(tencentMobileBtn);
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+
+    const tencentEntry = readTradeJournal().find(
+      (entry) => entry.ticker === "0700.HK" && entry.status === "open",
+    );
+    expect(tencentEntry).toBeDefined();
+    expect(tencentEntry).toMatchObject({
+      ticker: "0700.HK",
+      status: "open",
+      direction: "LONG",
+      entryPrice: 380,
+      shares: 200,
+      stopPrice: 340,
+      currencyPrefix: "HK$",
+      note: "Logged from Portfolio Co-Pilot",
+    });
+
+    const tencentMobileLoggedLink = screen.getByTestId(
+      "portfolio-mobile-log-journal-0700.HK",
+    );
+    expect(tencentMobileLoggedLink.tagName).toBe("A");
+    expect(tencentMobileLoggedLink).toHaveAttribute(
+      "href",
+      "/profile#trade-journal",
+    );
+    expect(tencentMobileLoggedLink).toHaveTextContent("In Journal");
+  });
+});

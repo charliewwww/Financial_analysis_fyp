@@ -43,6 +43,11 @@ import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { marketForTicker, useMarket } from "@/lib/market-context";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+  type PortfolioHolding,
+} from "@/lib/portfolio-store";
 import { extractPriceLevels } from "@/lib/price-levels";
 import { BatchProgress, batchStatusFor, useActiveBatch } from "@/components/BatchProgress";
 import { BuyRealityCheckModal } from "@/components/BuyRealityCheckModal";
@@ -1274,6 +1279,7 @@ function buildWatchlistPacketMarkdown(params: {
   currency: string;
   investorLens: InvestorLens;
   quickFilter: QuickFilter;
+  inBookOnly?: boolean;
   sector: string;
   query: string;
   sort: SortKey;
@@ -1289,6 +1295,7 @@ function buildWatchlistPacketMarkdown(params: {
     currency,
     investorLens,
     quickFilter,
+    inBookOnly = false,
     sector,
     query,
     sort,
@@ -1313,8 +1320,14 @@ function buildWatchlistPacketMarkdown(params: {
     if (setupCueByTicker.has(key)) activeSetupCount += 1;
   }
 
+  const filterScopeLabel = inBookOnly
+    ? quickFilter === "all"
+      ? "In Book"
+      : `${QUICK_FILTER_LABELS[quickFilter]} · In Book`
+    : QUICK_FILTER_LABELS[quickFilter];
+
   const scopeParts = [
-    `Filter: ${QUICK_FILTER_LABELS[quickFilter]}`,
+    `Filter: ${filterScopeLabel}`,
     `Sector: ${sector === "all" ? "All sectors" : sector}`,
     query ? `Search: ${query}` : null,
     `Sort: ${SORT_LABELS[sort]}`,
@@ -1380,6 +1393,7 @@ export function ListBoard() {
   const forceRefresh = useRef(false);
   const [query, setQuery] = useState("");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
+  const [inBookOnly, setInBookOnly] = useState(false);
   const [sector, setSector] = useState("all");
   const [sort, setSort] = useState<SortKey>("1d");
   const investorLens = useSyncExternalStore(
@@ -1419,6 +1433,18 @@ export function ListBoard() {
   const rowNodeRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   const { reviewedTickers, toggleReviewed } = useCommuteReviewed();
   const journalEntries = useTradeJournal();
+  const portfolioState = usePortfolioState();
+  const holdingsByTicker = useMemo(() => {
+    const map = new Map<string, PortfolioHolding>();
+    for (const holding of portfolioState.holdings) {
+      if (!Number.isFinite(holding.shares) || holding.shares <= 0) continue;
+      const key = normalizePortfolioTicker(holding.ticker);
+      if (key) {
+        map.set(key, holding);
+      }
+    }
+    return map;
+  }, [portfolioState.holdings]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -1611,6 +1637,17 @@ export function ListBoard() {
 
   const effectiveSector = sector === "all" || sectors.includes(sector) ? sector : "all";
 
+  const heldRowCount = useMemo(() => {
+    let count = 0;
+    for (const row of rows) {
+      const key = normalizePortfolioTicker(row.ticker);
+      if (key && holdingsByTicker.has(key)) count += 1;
+    }
+    return count;
+  }, [rows, holdingsByTicker]);
+
+  const effectiveInBookOnly = inBookOnly && heldRowCount > 0;
+
   const setupByTicker = useMemo(() => {
     const map = new Map<string, TacticalSetup>();
     for (const row of rows) {
@@ -1677,6 +1714,12 @@ export function ListBoard() {
   const visible = useMemo(() => {
     const filtered = baseFiltered.filter((row) => {
       const key = row.ticker.trim().toUpperCase();
+      if (
+        effectiveInBookOnly &&
+        !holdingsByTicker.has(normalizePortfolioTicker(row.ticker))
+      ) {
+        return false;
+      }
       if (quickFilter === "covered") return deskByTicker.has(key);
       if (quickFilter === "bullish") return deskByTicker.get(key)?.consensus === "BULLISH";
       if (quickFilter === "mixed") return deskByTicker.get(key)?.consensus === "MIXED";
@@ -1698,6 +1741,8 @@ export function ListBoard() {
     return copy;
   }, [
     baseFiltered,
+    effectiveInBookOnly,
+    holdingsByTicker,
     quickFilter,
     deskByTicker,
     favourites,
@@ -2144,6 +2189,7 @@ export function ListBoard() {
     Boolean(query.trim()) ||
     effectiveSector !== "all" ||
     quickFilter !== "all" ||
+    effectiveInBookOnly ||
     investorLens !== "all";
   const showCounts = !quotes.isLoading || rows.length > 0;
   const spectrumSegments = useMemo(
@@ -2242,6 +2288,7 @@ export function ListBoard() {
       currency,
       investorLens,
       quickFilter,
+      inBookOnly: effectiveInBookOnly,
       sector: effectiveSector,
       query: query.trim(),
       sort,
@@ -2300,7 +2347,11 @@ export function ListBoard() {
   const printMarketLabel =
     market === "hk" ? "Hong Kong (HKEX)" : "US Equities";
   const printLensLabel = activeLensMeta?.label ?? "All";
-  const printFilterLabel = QUICK_FILTER_LABELS[quickFilter];
+  const printFilterLabel = effectiveInBookOnly
+    ? quickFilter === "all"
+      ? "In Book"
+      : `${QUICK_FILTER_LABELS[quickFilter]} · In Book`
+    : QUICK_FILTER_LABELS[quickFilter];
   const printDateStamp = new Date().toISOString().slice(0, 10);
 
   return (
@@ -3002,7 +3053,13 @@ export function ListBoard() {
           role="group"
           aria-label="Quick desk intuition filters"
         >
-          <FilterChip active={quickFilter === "all"} onClick={() => setQuickFilter("all")}>
+          <FilterChip
+            active={quickFilter === "all" && !effectiveInBookOnly}
+            onClick={() => {
+              setQuickFilter("all");
+              setInBookOnly(false);
+            }}
+          >
             All
             {showCounts ? <span className="tabular-nums opacity-80">({quickCounts.all})</span> : null}
           </FilterChip>
@@ -3119,6 +3176,28 @@ export function ListBoard() {
                   </span>
                 </>
               ) : null}
+            </FilterChip>
+          ) : null}
+          {heldRowCount > 0 ? (
+            <FilterChip
+              active={effectiveInBookOnly}
+              onClick={() => {
+                playDeskSound("tick");
+                setInBookOnly((prev) => !prev);
+              }}
+              testId="list-filter-in-book"
+              title="Show only stocks held in your Personal Portfolio Co-Pilot"
+              className="al-print-hide print:hidden"
+            >
+              <Briefcase
+                className="size-3 shrink-0"
+                style={{
+                  color: effectiveInBookOnly ? "currentColor" : "var(--al-gold)",
+                }}
+                aria-hidden
+              />
+              <span>In Book</span>{" "}
+              <span className="tabular-nums opacity-80">({heldRowCount})</span>
             </FilterChip>
           ) : null}
         </div>
@@ -3255,7 +3334,9 @@ export function ListBoard() {
               className="flex size-10 items-center justify-center rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]"
               style={{ color: "var(--al-gold)" }}
             >
-              {quickFilter === "favourites" ? (
+              {effectiveInBookOnly ? (
+                <Briefcase className="size-5" aria-hidden />
+              ) : quickFilter === "favourites" ? (
                 <Heart className="size-5" aria-hidden />
               ) : quickFilter === "setups" ? (
                 <Sparkles className="size-5" aria-hidden />
@@ -3267,37 +3348,103 @@ export function ListBoard() {
             </span>
             <div>
               <p className="text-sm font-semibold">
-                {quickFilter === "favourites"
-                  ? "No favourites in this market yet"
-                  : quickFilter === "setups" && effectiveSector !== "all"
-                    ? `No active setups in ${effectiveSector} right now.`
-                    : quickFilter === "setups"
-                      ? "No active setup cues right now"
-                      : quickFilter === "gaps" && effectiveSector !== "all"
-                        ? `No ≥3% gaps in ${effectiveSector} right now.`
-                        : quickFilter === "gaps"
-                          ? "No ≥3% gaps match this filter"
-                          : "No tickers match this filter"}
+                {effectiveInBookOnly && effectiveSector !== "all"
+                  ? `No In Book holdings in ${effectiveSector} right now.`
+                  : effectiveInBookOnly
+                    ? "No In Book holdings match this filter"
+                    : quickFilter === "favourites"
+                      ? "No favourites in this market yet"
+                      : quickFilter === "setups" && effectiveSector !== "all"
+                        ? `No active setups in ${effectiveSector} right now.`
+                        : quickFilter === "setups"
+                          ? "No active setup cues right now"
+                          : quickFilter === "gaps" && effectiveSector !== "all"
+                            ? `No ≥3% gaps in ${effectiveSector} right now.`
+                            : quickFilter === "gaps"
+                              ? "No ≥3% gaps match this filter"
+                              : "No tickers match this filter"}
               </p>
               <p className="mt-1 text-xs leading-5" style={{ color: "var(--al-on-surface-muted)" }}>
-                {quickFilter === "favourites"
-                  ? "Tap a heart on any row to pin a stock to your watchlist."
-                  : quickFilter === "setups" && effectiveSector !== "all"
-                    ? metrics.setups > 0
-                      ? `There ${metrics.setups === 1 ? "is" : "are"} ${metrics.setups} active ${metrics.setups === 1 ? "setup" : "setups"} in other sectors. Clear the sector filter to see them, or show all stocks.`
-                      : "Setup cues appear on bullish pullbacks or ≥80% evidence trends, bearish bounces or slides, and 2-vs-2 specialist splits."
-                    : quickFilter === "setups"
-                      ? "Setup cues appear on bullish pullbacks or ≥80% evidence trends, bearish bounces or slides, and 2-vs-2 specialist splits."
-                      : quickFilter === "gaps" && effectiveSector !== "all"
-                        ? gapCount > 0
-                          ? `There ${gapCount === 1 ? "is" : "are"} ${gapCount} ≥3% ${gapCount === 1 ? "gap" : "gaps"} in other sectors. Clear the sector filter to see them, or show all stocks.`
-                          : "Gap alerts appear on stocks moving ±3.0% or more in a single session."
-                        : quickFilter === "gaps"
-                          ? "Gap alerts appear on stocks moving ±3.0% or more in a single session."
-                          : "Try clearing the ticker search or switching back to all stocks."}
+                {effectiveInBookOnly && effectiveSector !== "all"
+                  ? `You hold ${heldRowCount} ${heldRowCount === 1 ? "stock" : "stocks"} in this market across other sectors. Clear the sector filter to see them, or show all stocks.`
+                  : effectiveInBookOnly
+                    ? `You hold ${heldRowCount} ${heldRowCount === 1 ? "stock" : "stocks"} in this market. Clear the conflicting filter to view your holdings, or reset all filters.`
+                    : quickFilter === "favourites"
+                      ? "Tap a heart on any row to pin a stock to your watchlist."
+                      : quickFilter === "setups" && effectiveSector !== "all"
+                        ? metrics.setups > 0
+                          ? `There ${metrics.setups === 1 ? "is" : "are"} ${metrics.setups} active ${metrics.setups === 1 ? "setup" : "setups"} in other sectors. Clear the sector filter to see them, or show all stocks.`
+                          : "Setup cues appear on bullish pullbacks or ≥80% evidence trends, bearish bounces or slides, and 2-vs-2 specialist splits."
+                        : quickFilter === "setups"
+                          ? "Setup cues appear on bullish pullbacks or ≥80% evidence trends, bearish bounces or slides, and 2-vs-2 specialist splits."
+                          : quickFilter === "gaps" && effectiveSector !== "all"
+                            ? gapCount > 0
+                              ? `There ${gapCount === 1 ? "is" : "are"} ${gapCount} ≥3% ${gapCount === 1 ? "gap" : "gaps"} in other sectors. Clear the sector filter to see them, or show all stocks.`
+                              : "Gap alerts appear on stocks moving ±3.0% or more in a single session."
+                            : quickFilter === "gaps"
+                              ? "Gap alerts appear on stocks moving ±3.0% or more in a single session."
+                              : "Try clearing the ticker search or switching back to all stocks."}
               </p>
             </div>
-            {(quickFilter === "setups" || quickFilter === "gaps") && effectiveSector !== "all" ? (
+            {effectiveInBookOnly && effectiveSector !== "all" ? (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  data-testid="list-clear-sector-btn"
+                  data-active="true"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  onClick={() => setSector("all")}
+                >
+                  Clear sector filter
+                </button>
+                <button
+                  type="button"
+                  data-testid="list-clear-in-book-btn"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  onClick={() => setInBookOnly(false)}
+                >
+                  Clear In Book filter
+                </button>
+                <button
+                  type="button"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  onClick={() => {
+                    setQuery("");
+                    setSector("all");
+                    setQuickFilter("all");
+                    setInBookOnly(false);
+                    setInvestorLens("all");
+                  }}
+                >
+                  Show all stocks
+                </button>
+              </div>
+            ) : effectiveInBookOnly ? (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  data-testid="list-clear-in-book-btn"
+                  data-active="true"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  onClick={() => setInBookOnly(false)}
+                >
+                  Clear In Book filter
+                </button>
+                <button
+                  type="button"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  onClick={() => {
+                    setQuery("");
+                    setSector("all");
+                    setQuickFilter("all");
+                    setInBookOnly(false);
+                    setInvestorLens("all");
+                  }}
+                >
+                  Reset filters
+                </button>
+              </div>
+            ) : (quickFilter === "setups" || quickFilter === "gaps") && effectiveSector !== "all" ? (
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
@@ -3315,6 +3462,7 @@ export function ListBoard() {
                     setQuery("");
                     setSector("all");
                     setQuickFilter("all");
+                    setInBookOnly(false);
                     setInvestorLens("all");
                   }}
                 >
@@ -3329,6 +3477,7 @@ export function ListBoard() {
                   setQuery("");
                   setSector("all");
                   setQuickFilter("all");
+                  setInBookOnly(false);
                   setInvestorLens("all");
                 }}
               >
@@ -3344,6 +3493,9 @@ export function ListBoard() {
               const setup = setupByTicker.get(tickerKey);
               const setupCue = setupCueByTicker.get(tickerKey) ?? null;
               const catalystPill = catalystPillByTicker.get(tickerKey) ?? null;
+              const holding =
+                holdingsByTicker.get(normalizePortfolioTicker(row.ticker)) ??
+                null;
               return (
                 <QuoteLine
                   key={row.ticker}
@@ -3354,6 +3506,7 @@ export function ListBoard() {
                   setup={setup}
                   setupCue={setupCue}
                   catalystPill={catalystPill}
+                  holding={holding}
                   outcome={outcomes.data?.latest?.[row.ticker] ?? outcomes.data?.latest?.[tickerKey]}
                   favourite={favourites.has(tickerKey)}
                   reviewed={reviewedTickers.has(tickerKey)}
@@ -3661,12 +3814,14 @@ function FilterChip({
   onClick,
   testId,
   title,
+  className,
   children,
 }: {
   active: boolean;
   onClick: () => void;
   testId?: string;
   title?: string;
+  className?: string;
   children: ReactNode;
 }) {
   return (
@@ -3677,7 +3832,10 @@ function FilterChip({
       data-active={active ? "true" : "false"}
       aria-pressed={active}
       title={title}
-      className="al-chip-btn max-w-full shrink-0 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+      className={cn(
+        "al-chip-btn max-w-full shrink-0 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        className,
+      )}
     >
       {children}
     </button>
@@ -4198,6 +4356,7 @@ function QuoteLine({
   setup,
   setupCue,
   catalystPill = null,
+  holding = null,
   outcome,
   favourite,
   reviewed = false,
@@ -4218,6 +4377,7 @@ function QuoteLine({
   setup?: TacticalSetup;
   setupCue?: WeeklySetupCue | null;
   catalystPill?: ListCatalystPill | null;
+  holding?: PortfolioHolding | null;
   outcome?: OutcomeBadge;
   favourite: boolean;
   reviewed?: boolean;
@@ -4290,6 +4450,24 @@ function QuoteLine({
                   style={{ color: "var(--al-gold)" }}
                 >
                   {batchStatus}
+                </span>
+              ) : null}
+              {holding && Number.isFinite(holding.shares) && holding.shares > 0 ? (
+                <span
+                  data-testid={`list-row-in-book-${tickerKey}`}
+                  title="Held in Personal Portfolio Co-Pilot"
+                  className="inline-flex max-w-full min-w-0 items-center overflow-hidden rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-bold leading-none tabular-nums"
+                  style={{
+                    borderColor:
+                      "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
+                    backgroundColor:
+                      "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
+                    color: "var(--al-amber-fg)",
+                  }}
+                >
+                  <span className="truncate">
+                    {`In Book · ${holding.shares.toLocaleString("en-US")} sh`}
+                  </span>
                 </span>
               ) : null}
               {catalystPill ? (

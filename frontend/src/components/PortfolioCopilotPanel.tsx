@@ -8,6 +8,7 @@ import {
   ArrowLeftRight,
   Bell,
   BellRing,
+  BookOpen,
   Briefcase,
   Copy,
   Download,
@@ -28,6 +29,7 @@ import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { PortfolioCatalystRadar } from "@/components/PortfolioCatalystRadar";
 import { PortfolioExposureCard } from "@/components/PortfolioExposureCard";
 import { PortfolioIncomeCard } from "@/components/PortfolioIncomeCard";
+import { PortfolioRecoveryStrip } from "@/components/PortfolioRecoveryStrip";
 import {
   PortfolioRebalanceCard,
   REBALANCE_UNDO_DURATION_MS,
@@ -74,6 +76,10 @@ import {
 } from "@/lib/portfolio-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  addTradeJournalEntry,
+  useTradeJournal,
+} from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 import type { SignalCard } from "@/types/api";
 
@@ -246,6 +252,7 @@ function getThesisTagBadgeAppearance(tag: HoldingThesisTag): {
 export function PortfolioCopilotPanel() {
   const portfolio = usePortfolioState();
   const levelAlerts = useLevelAlerts();
+  const tradeJournal = useTradeJournal();
   const riskProfile = usePersonalRiskProfile();
   const magneticCardProps = useMagneticPointerProps<HTMLDivElement>();
 
@@ -273,9 +280,13 @@ export function PortfolioCopilotPanel() {
   const [copiedPlan, setCopiedPlan] = useState(false);
   const [savedCsv, setSavedCsv] = useState(false);
   const [justArmedAllStops, setJustArmedAllStops] = useState(false);
+  const [justLoggedTickers, setJustLoggedTickers] = useState<
+    Record<string, boolean>
+  >({});
   const copyTimerRef = useRef<number | null>(null);
   const csvTimerRef = useRef<number | null>(null);
   const armAllTimerRef = useRef<number | null>(null);
+  const logJournalTimersRef = useRef<Map<string, number>>(new Map());
   const mountedRef = useRef(true);
 
   // Inline buy-thesis tag & anti-panic note editor state
@@ -305,6 +316,7 @@ export function PortfolioCopilotPanel() {
 
   useEffect(() => {
     mountedRef.current = true;
+    const logJournalTimers = logJournalTimersRef.current;
     return () => {
       mountedRef.current = false;
       if (copyTimerRef.current !== null) {
@@ -323,6 +335,10 @@ export function PortfolioCopilotPanel() {
         window.clearTimeout(rebalanceUndoTimerRef.current);
         rebalanceUndoTimerRef.current = null;
       }
+      for (const timerId of logJournalTimers.values()) {
+        window.clearTimeout(timerId);
+      }
+      logJournalTimers.clear();
     };
   }, []);
 
@@ -546,6 +562,16 @@ export function PortfolioCopilotPanel() {
     return map;
   }, [levelAlerts]);
 
+  const activeJournalTickers = useMemo(() => {
+    const active = new Set<string>();
+    for (const entry of tradeJournal) {
+      if (entry.status === "planned" || entry.status === "open") {
+        active.add(normalizePortfolioTicker(entry.ticker));
+      }
+    }
+    return active;
+  }, [tradeJournal]);
+
   const stressRows = useMemo(
     () =>
       evaluation.rows.map((row) => ({
@@ -732,6 +758,151 @@ export function PortfolioCopilotPanel() {
     const row = evaluation.rows.find((item) => item.ticker === sym);
     if (!row) return;
     handleArmHoldingStop(row);
+  }
+
+  function handleLogHoldingToJournal(
+    row: HoldingPrescriptionRow,
+    effectiveStop: number,
+  ) {
+    const sym = normalizePortfolioTicker(row.ticker);
+    if (!sym || activeJournalTickers.has(sym)) return;
+
+    const currencyPrefix: "$" | "HK$" = row.currency === "HKD" ? "HK$" : "$";
+    const notional = round2(row.avgCost * row.shares);
+    const perShareRisk = Math.max(0, row.avgCost - effectiveStop);
+    const riskAmount = round2(perShareRisk * row.shares);
+    const totalEquityLocal =
+      row.currency === "HKD"
+        ? evaluation.totalEquityHkd
+        : evaluation.totalEquityUsd;
+    const riskPct =
+      totalEquityLocal > 0 && riskAmount > 0
+        ? round2((riskAmount / totalEquityLocal) * 100)
+        : 0;
+    const targetPrice =
+      row.targetPrice != null &&
+      Number.isFinite(row.targetPrice) &&
+      row.targetPrice > 0
+        ? round2(row.targetPrice)
+        : null;
+    const plannedRr =
+      row.riskReward != null &&
+      Number.isFinite(row.riskReward) &&
+      row.riskReward > 0
+        ? round2(row.riskReward)
+        : targetPrice != null &&
+            targetPrice > row.avgCost &&
+            perShareRisk > 0
+          ? round2((targetPrice - row.avgCost) / perShareRisk)
+          : null;
+    const lotSize =
+      row.currency === "HKD" ? getHkexBoardLotSize(sym) : null;
+    const lots =
+      lotSize != null && lotSize > 0
+        ? Math.floor(row.shares / lotSize)
+        : null;
+    const note =
+      row.holding.note?.trim() || "Logged from Portfolio Co-Pilot";
+
+    addTradeJournalEntry({
+      ticker: sym,
+      currencyPrefix,
+      direction: "LONG",
+      stance: row.consensusSignal ?? "NEUTRAL",
+      entryPrice: row.avgCost,
+      stopPrice: effectiveStop,
+      targetPrice,
+      plannedRr,
+      shares: row.shares,
+      lots,
+      lotSize,
+      notional,
+      riskAmount,
+      riskPct,
+      note,
+      status: "open",
+    });
+    playDeskSound("complete");
+
+    if (!mountedRef.current) return;
+    setJustLoggedTickers((prev) => ({ ...prev, [sym]: true }));
+    const existingTimer = logJournalTimersRef.current.get(sym);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+    const timerId = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setJustLoggedTickers((prev) => {
+          if (!prev[sym]) return prev;
+          const next = { ...prev };
+          delete next[sym];
+          return next;
+        });
+      }
+      logJournalTimersRef.current.delete(sym);
+    }, 2000);
+    logJournalTimersRef.current.set(sym, timerId);
+  }
+
+  function renderLogJournalAction(
+    row: HoldingPrescriptionRow,
+    effectiveStop: number,
+    surface: "desktop" | "mobile",
+  ) {
+    const sym = normalizePortfolioTicker(row.ticker);
+    const testId =
+      surface === "mobile"
+        ? `portfolio-mobile-log-journal-${row.ticker}`
+        : `portfolio-log-journal-${row.ticker}`;
+    const inJournal = activeJournalTickers.has(sym);
+    const justLogged = Boolean(justLoggedTickers[sym]);
+
+    if (inJournal) {
+      return (
+        <Link
+          href="/profile#trade-journal"
+          data-testid={testId}
+          title={`View ${row.ticker} in Personal Trade Journal`}
+          className={cn(
+            "al-print-hide print:hidden inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            !justLogged &&
+              "border-[var(--al-outline)] bg-slate-50 dark:bg-[#1e293b] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
+          )}
+          style={
+            justLogged
+              ? {
+                  backgroundColor: "var(--al-green-bg)",
+                  color: "var(--al-green-fg)",
+                  borderColor:
+                    "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                }
+              : undefined
+          }
+        >
+          {justLogged ? (
+            <span>✓ Logged · In Journal</span>
+          ) : (
+            <>
+              <BookOpen className="size-2.5 shrink-0" aria-hidden="true" />
+              <span>In Journal</span>
+            </>
+          )}
+        </Link>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        data-testid={testId}
+        onClick={() => handleLogHoldingToJournal(row, effectiveStop)}
+        title={`Log ${row.ticker} holding as an open position in Trade Journal`}
+        className="al-print-hide print:hidden inline-flex items-center gap-1 rounded-md border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+      >
+        <BookOpen className="size-2.5 shrink-0" aria-hidden="true" />
+        <span>Log Journal</span>
+      </button>
+    );
   }
 
   function handleArmAllMissingStops() {
@@ -2003,58 +2174,67 @@ export function PortfolioCopilotPanel() {
                           </td>
 
                           <td className="px-3 py-3 text-right align-top print:hidden">
-                            <div className="inline-flex items-center justify-end gap-1.5">
-                              <button
-                                type="button"
-                                data-testid={`portfolio-arm-stop-${row.ticker}`}
-                                onClick={() => handleArmHoldingStop(row)}
-                                title={`Arm hard stop alert at ${fmtPrice(effectiveStop, row.currencyPrefix)}`}
-                                className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                                style={
-                                  armed
-                                    ? {
-                                        backgroundColor: "var(--al-green-bg)",
-                                        color: "var(--al-green-fg)",
-                                        borderColor:
-                                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-                                      }
-                                    : undefined
-                                }
-                              >
-                                {armed ? (
-                                  <>
-                                    <BellRing
-                                      className="size-3 shrink-0"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Stop Armed</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Bell
-                                      className="size-3 shrink-0"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Arm Stop</span>
-                                  </>
-                                )}
-                              </button>
-
-                              <button
-                                type="button"
-                                data-testid={`portfolio-remove-${row.ticker}`}
-                                aria-label={`Remove ${row.ticker}`}
-                                onClick={() => {
-                                  if (editingThesis?.ticker === row.ticker) {
-                                    setEditingThesis(null);
-                                    setFrozenRowOrder(null);
+                            <div className="flex flex-col items-end gap-1.5">
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  data-testid={`portfolio-arm-stop-${row.ticker}`}
+                                  onClick={() => handleArmHoldingStop(row)}
+                                  title={`Arm hard stop alert at ${fmtPrice(effectiveStop, row.currencyPrefix)}`}
+                                  className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                                  style={
+                                    armed
+                                      ? {
+                                          backgroundColor: "var(--al-green-bg)",
+                                          color: "var(--al-green-fg)",
+                                          borderColor:
+                                            "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                                        }
+                                      : undefined
                                   }
-                                  removePortfolioHolding(row.holding.id);
-                                }}
-                                className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-bearish)]/40 hover:text-[var(--al-red-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                              >
-                                <X className="size-3.5" aria-hidden="true" />
-                              </button>
+                                >
+                                  {armed ? (
+                                    <>
+                                      <BellRing
+                                        className="size-3 shrink-0"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Stop Armed</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Bell
+                                        className="size-3 shrink-0"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Arm Stop</span>
+                                    </>
+                                  )}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  data-testid={`portfolio-remove-${row.ticker}`}
+                                  aria-label={`Remove ${row.ticker}`}
+                                  onClick={() => {
+                                    if (editingThesis?.ticker === row.ticker) {
+                                      setEditingThesis(null);
+                                      setFrozenRowOrder(null);
+                                    }
+                                    removePortfolioHolding(row.holding.id);
+                                  }}
+                                  className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-bearish)]/40 hover:text-[var(--al-red-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                                >
+                                  <X className="size-3.5" aria-hidden="true" />
+                                </button>
+                              </div>
+
+                              {renderLogJournalAction(
+                                row,
+                                armedStopByTicker.get(row.ticker) ??
+                                  effectiveStop,
+                                "desktop",
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -2148,34 +2328,41 @@ export function PortfolioCopilotPanel() {
                         >
                           Stop {fmtPrice(effectiveStop, row.currencyPrefix)}
                         </span>
-                        <button
-                          type="button"
-                          data-testid={`portfolio-mobile-arm-stop-${row.ticker}`}
-                          onClick={() => handleArmHoldingStop(row)}
-                          className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold"
-                          style={
-                            armed
-                              ? {
-                                  backgroundColor: "var(--al-green-bg)",
-                                  color: "var(--al-green-fg)",
-                                  borderColor:
-                                    "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-                                }
-                              : undefined
-                          }
-                        >
-                          {armed ? (
-                            <>
-                              <BellRing className="size-3 shrink-0" aria-hidden="true" />
-                              <span>Stop Armed</span>
-                            </>
-                          ) : (
-                            <>
-                              <Bell className="size-3 shrink-0" aria-hidden="true" />
-                              <span>Arm Stop</span>
-                            </>
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {renderLogJournalAction(
+                            row,
+                            armedStopByTicker.get(row.ticker) ?? effectiveStop,
+                            "mobile",
                           )}
-                        </button>
+                          <button
+                            type="button"
+                            data-testid={`portfolio-mobile-arm-stop-${row.ticker}`}
+                            onClick={() => handleArmHoldingStop(row)}
+                            className="al-chip-btn whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold"
+                            style={
+                              armed
+                                ? {
+                                    backgroundColor: "var(--al-green-bg)",
+                                    color: "var(--al-green-fg)",
+                                    borderColor:
+                                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                                  }
+                                : undefined
+                            }
+                          >
+                            {armed ? (
+                              <>
+                                <BellRing className="size-3 shrink-0" aria-hidden="true" />
+                                <span>Stop Armed</span>
+                              </>
+                            ) : (
+                              <>
+                                <Bell className="size-3 shrink-0" aria-hidden="true" />
+                                <span>Arm Stop</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
                     </article>
                   );
@@ -2203,6 +2390,9 @@ export function PortfolioCopilotPanel() {
         />
       )}
 
+      {/* Underwater Position Recovery & Loss-Asymmetry Strip */}
+      {!isEmpty && <PortfolioRecoveryStrip rows={evaluation.rows} />}
+
       {/* Personal Holdings Catalyst & Earnings Ambush Radar + 1-Click .ics Export */}
       {!isEmpty && (
         <PortfolioCatalystRadar
@@ -2214,17 +2404,19 @@ export function PortfolioCopilotPanel() {
 
       {/* Interactive Position Trim / Add & Break-Even Rebalance Simulator */}
       {(!isEmpty || rebalanceUndo !== null) && (
-        <PortfolioRebalanceCard
-          holdings={rebalanceHoldings}
-          idleCashUsd={portfolio.idleCashUsd}
-          idleCashHkd={portfolio.idleCashHkd}
-          totalPortfolioEquityDisplay={totalEquityDisplay}
-          fxRate={fxRate}
-          displayCurrency={displayCurrency}
-          onApplyRebalance={handleApplyRebalance}
-          undoSummary={rebalanceUndo?.summary ?? null}
-          onUndoRebalance={handleUndoRebalance}
-        />
+        <div id="portfolio-rebalance-card" className="scroll-mt-24">
+          <PortfolioRebalanceCard
+            holdings={rebalanceHoldings}
+            idleCashUsd={portfolio.idleCashUsd}
+            idleCashHkd={portfolio.idleCashHkd}
+            totalPortfolioEquityDisplay={totalEquityDisplay}
+            fxRate={fxRate}
+            displayCurrency={displayCurrency}
+            onApplyRebalance={handleApplyRebalance}
+            undoSummary={rebalanceUndo?.summary ?? null}
+            onUndoRebalance={handleUndoRebalance}
+          />
+        </div>
       )}
 
       {/* Idle Cash Yield & Dry Powder Runway Card */}
