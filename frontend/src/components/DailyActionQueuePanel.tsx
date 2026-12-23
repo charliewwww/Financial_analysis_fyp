@@ -17,6 +17,7 @@ import {
   ClipboardCheck,
   Clock,
   Copy,
+  Flame,
   Moon,
   RotateCcw,
   ShieldCheck,
@@ -26,12 +27,20 @@ import {
 
 import { Pill, type PillVariant } from "@/components/primitives";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
+import * as api from "@/lib/api";
 import { stripCitationTags } from "@/lib/citations";
+import {
+  computeDisciplineStreak,
+  recordDailyDisciplineProgress,
+  useDisciplineHistory,
+} from "@/lib/discipline-streak-store";
 import { useLevelAlerts, type LevelAlertRule } from "@/lib/level-alerts-store";
 import { marketForTicker, type MarketId } from "@/lib/market-context";
 import {
+  DEFAULT_USD_HKD_FX,
   evaluatePortfolioPrescriptions,
   loadSampleHkUsPortfolio,
+  normalizePortfolioTicker,
   usePortfolioState,
 } from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
@@ -48,6 +57,112 @@ export const DAILY_ACTION_QUEUE_EVENT = "mp-daily-queue-change";
 
 const MAX_PERSISTED_DAYS = 14;
 const EMPTY_STORE_JSON = "{}";
+const LIVE_MARKET_CACHE_TTL_MS = 2 * 60 * 1000;
+
+interface DailyQueueMarketCache {
+  quotes: Record<string, number>;
+  fxRate: number | null;
+  fetchedAt: number;
+}
+
+let liveMarketCache: DailyQueueMarketCache | null = null;
+let liveMarketInFlight: Promise<DailyQueueMarketCache | null> | null = null;
+
+function getFreshCachedMarketSnapshot(): DailyQueueMarketCache | null {
+  if (!liveMarketCache) return null;
+  if (Date.now() - liveMarketCache.fetchedAt >= LIVE_MARKET_CACHE_TTL_MS) {
+    liveMarketCache = null;
+    return null;
+  }
+  return liveMarketCache;
+}
+
+function safeApiPromise<T>(call: () => Promise<T>): Promise<T | null> {
+  try {
+    const pending = call();
+    if (!pending || typeof (pending as PromiseLike<T>).then !== "function") {
+      return Promise.resolve(null);
+    }
+    return Promise.resolve(pending).catch(() => null);
+  } catch {
+    return Promise.resolve(null);
+  }
+}
+
+function hydrateDailyQueueMarketSnapshot(): Promise<DailyQueueMarketCache | null> {
+  const fresh = getFreshCachedMarketSnapshot();
+  if (fresh) return Promise.resolve(fresh);
+  if (liveMarketInFlight) return liveMarketInFlight;
+
+  const canFetchQuotes = typeof api.fetchMarketQuotes === "function";
+  const canFetchFx = typeof api.fetchMarketFx === "function";
+  if (!canFetchQuotes && !canFetchFx) {
+    return Promise.resolve(null);
+  }
+
+  const request = Promise.all([
+    canFetchQuotes
+      ? safeApiPromise(() => api.fetchMarketQuotes("us"))
+      : Promise.resolve(null),
+    canFetchQuotes
+      ? safeApiPromise(() => api.fetchMarketQuotes("hk"))
+      : Promise.resolve(null),
+    canFetchFx
+      ? safeApiPromise(() => api.fetchMarketFx())
+      : Promise.resolve(null),
+  ])
+    .then(([usQuotesRes, hkQuotesRes, fxRes]) => {
+      const quotes: Record<string, number> = {};
+      for (const res of [usQuotesRes, hkQuotesRes]) {
+        if (!res || !Array.isArray(res.rows)) continue;
+        for (const row of res.rows) {
+          if (
+            row &&
+            typeof row.ticker === "string" &&
+            typeof row.price === "number" &&
+            Number.isFinite(row.price) &&
+            row.price > 0
+          ) {
+            quotes[normalizePortfolioTicker(row.ticker)] = row.price;
+          }
+        }
+      }
+
+      const fxRate =
+        fxRes &&
+        typeof fxRes.rate === "number" &&
+        Number.isFinite(fxRes.rate) &&
+        fxRes.rate > 0
+          ? fxRes.rate
+          : null;
+
+      if (usQuotesRes === null && hkQuotesRes === null && fxRes === null) {
+        return null;
+      }
+
+      const snapshot: DailyQueueMarketCache = {
+        quotes,
+        fxRate,
+        fetchedAt: Date.now(),
+      };
+      liveMarketCache = snapshot;
+      return snapshot;
+    })
+    .finally(() => {
+      liveMarketInFlight = null;
+    });
+
+  liveMarketInFlight = request;
+  return request;
+}
+
+/**
+ * Resets the in-memory 2-minute live quote/FX cache used by Step 1.
+ */
+export function resetDailyActionQueueMarketCache(): void {
+  liveMarketCache = null;
+  liveMarketInFlight = null;
+}
 
 export type HktSessionWindowId =
   | "post_us_close"
@@ -440,6 +555,7 @@ export function updateDailyActionQueueState(
 export function clearDailyActionQueueState(dateKey?: string): void {
   if (typeof window === "undefined") return;
   if (!dateKey) {
+    resetDailyActionQueueMarketCache();
     try {
       window.localStorage.removeItem(DAILY_ACTION_QUEUE_STORAGE_KEY);
       window.dispatchEvent(new Event(DAILY_ACTION_QUEUE_EVENT));
@@ -921,9 +1037,22 @@ export function DailyActionQueuePanel({
   );
 
   const dayState = useDailyActionQueueState(dateKey);
+  const disciplineHistory = useDisciplineHistory();
   const portfolioState = usePortfolioState();
   const journalEntries = useTradeJournal();
   const levelAlerts = useLevelAlerts();
+
+  const hasHoldings = portfolioState.holdings.length > 0;
+  const [liveMarketState, setLiveMarketState] = useState<{
+    quotes: Record<string, number>;
+    fxRate: number;
+  }>(() => {
+    const fresh = getFreshCachedMarketSnapshot();
+    return {
+      quotes: fresh?.quotes ?? {},
+      fxRate: fresh?.fxRate ?? DEFAULT_USD_HKD_FX,
+    };
+  });
 
   const [collapsed, setCollapsed] = useState(false);
   const [copiedBroker, setCopiedBroker] = useState(false);
@@ -936,6 +1065,33 @@ export function DailyActionQueuePanel({
       }
     };
   }, []);
+
+  // Lazily hydrate cached live US/HK quotes + USD/HKD FX whenever holdings exist
+  // so Step 1 matches /portfolio prescriptions 100%.
+  useEffect(() => {
+    if (!hasHoldings) return;
+
+    let cancelled = false;
+    void hydrateDailyQueueMarketSnapshot().then((snapshot) => {
+      if (cancelled || !snapshot) return;
+      setLiveMarketState((prev) => {
+        const nextQuotes =
+          Object.keys(snapshot.quotes).length > 0
+            ? snapshot.quotes
+            : prev.quotes;
+        const nextFxRate =
+          snapshot.fxRate != null ? snapshot.fxRate : prev.fxRate;
+        if (nextQuotes === prev.quotes && nextFxRate === prev.fxRate) {
+          return prev;
+        }
+        return { quotes: nextQuotes, fxRate: nextFxRate };
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasHoldings]);
 
   // Group signal cards by normalized ticker for Step 1 portfolio prescriptions
   const cardsByTicker = useMemo(() => {
@@ -955,8 +1111,16 @@ export function DailyActionQueuePanel({
       evaluatePortfolioPrescriptions({
         state: portfolioState,
         cardsByTicker,
+        liveQuotesByTicker: liveMarketState.quotes,
+        fxRate: liveMarketState.fxRate,
       }),
-    [portfolioState, cardsByTicker],
+    [portfolioState, cardsByTicker, liveMarketState],
+  );
+
+  const streak = useMemo(
+    () =>
+      computeDisciplineStreak(disciplineHistory, dateKey || undefined),
+    [disciplineHistory, dateKey],
   );
 
   const topSetup = useMemo(
@@ -996,7 +1160,6 @@ export function DailyActionQueuePanel({
     completedSteps > 0 || dayState.checkedBrokerIds.length > 0;
 
   // Step 1 prescription breakdown
-  const hasHoldings = portfolioState.holdings.length > 0;
   const stopRiskCount = prescriptions.actionCounts.STOP_AT_RISK;
   const trimCount = prescriptions.actionCounts.TRIM_PROTECT;
   const addCount = prescriptions.actionCounts.ADD_PULLBACK;
@@ -1020,26 +1183,51 @@ export function DailyActionQueuePanel({
     return dateKey || getHktDateKey();
   }
 
+  function countCompletedStepsForState(
+    nextState: DailyActionQueueDayState,
+    activeIds: readonly string[],
+  ): number {
+    const nextStep3Done =
+      activeIds.length > 0
+        ? activeIds.every((id) => nextState.checkedBrokerIds.includes(id))
+        : nextState.step3Done;
+    return (
+      (nextState.step1Done ? 1 : 0) +
+      (nextState.step2Done ? 1 : 0) +
+      (nextStep3Done ? 1 : 0)
+    );
+  }
+
   function handleToggleStep1() {
     const key = ensureDateKey();
-    updateDailyActionQueueState(key, (prev) => ({
+    const activeIds = brokerItems.map((item) => item.id);
+    const next = updateDailyActionQueueState(key, (prev) => ({
       ...prev,
       step1Done: !prev.step1Done,
     }));
+    recordDailyDisciplineProgress(
+      key,
+      countCompletedStepsForState(next, activeIds),
+    );
   }
 
   function handleToggleStep2() {
     const key = ensureDateKey();
-    updateDailyActionQueueState(key, (prev) => ({
+    const activeIds = brokerItems.map((item) => item.id);
+    const next = updateDailyActionQueueState(key, (prev) => ({
       ...prev,
       step2Done: !prev.step2Done,
     }));
+    recordDailyDisciplineProgress(
+      key,
+      countCompletedStepsForState(next, activeIds),
+    );
   }
 
   function handleToggleBrokerItem(itemId: string) {
     const key = ensureDateKey();
     const activeIds = brokerItems.map((item) => item.id);
-    updateDailyActionQueueState(key, (prev) => {
+    const next = updateDailyActionQueueState(key, (prev) => {
       const nextSet = new Set(prev.checkedBrokerIds);
       if (nextSet.has(itemId)) {
         nextSet.delete(itemId);
@@ -1055,12 +1243,16 @@ export function DailyActionQueuePanel({
         step3Done: allChecked,
       };
     });
+    recordDailyDisciplineProgress(
+      key,
+      countCompletedStepsForState(next, activeIds),
+    );
   }
 
   function handleToggleStep3() {
     const key = ensureDateKey();
     const activeIds = brokerItems.map((item) => item.id);
-    updateDailyActionQueueState(key, (prev) => {
+    const next = updateDailyActionQueueState(key, (prev) => {
       if (activeIds.length > 0) {
         const currentlyAllChecked = activeIds.every((id) =>
           prev.checkedBrokerIds.includes(id),
@@ -1089,10 +1281,16 @@ export function DailyActionQueuePanel({
         step3Done: !prev.step3Done,
       };
     });
+    recordDailyDisciplineProgress(
+      key,
+      countCompletedStepsForState(next, activeIds),
+    );
   }
 
   function handleReset() {
-    clearDailyActionQueueState(ensureDateKey());
+    const key = ensureDateKey();
+    clearDailyActionQueueState(key);
+    recordDailyDisciplineProgress(key, 0);
   }
 
   async function handleCopyBrokerSheet() {
@@ -1167,6 +1365,22 @@ export function DailyActionQueuePanel({
             >
               <span>{completedSteps} / 3 Steps</span>
             </span>
+
+            {streak.currentStreakDays > 0 ? (
+              <Link
+                href="/profile#discipline-heatmap"
+                data-testid="action-queue-streak-badge"
+                title={`Sleep-Well Discipline Streak · Best ${streak.bestStreakDays}d · ${streak.consistencyPct}% over 30d`}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)]/40 px-2.5 py-1 text-xs font-semibold tabular-nums text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              >
+                <Flame
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden
+                />
+                <span>{streak.currentStreakDays}d Sleep-Well Streak</span>
+              </Link>
+            ) : null}
 
             {isSessionComplete ? (
               <span
@@ -1590,7 +1804,7 @@ export function DailyActionQueuePanel({
                   </button>
                 ) : (
                   <Link
-                    href="/journal"
+                    href="/profile#trade-journal"
                     className="inline-flex items-center gap-1 whitespace-nowrap rounded text-xs font-semibold transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
                     style={{ color: "var(--al-gold)" }}
                   >

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 
 import { Pill } from "@/components/primitives";
+import { WhatIfPriceSimulator } from "@/components/WhatIfPriceSimulator";
 import * as api from "@/lib/api";
 import type { MarketCatalystItem, MarketRegimeLabel } from "@/lib/api";
 import {
@@ -3078,6 +3079,25 @@ export function TradeDisciplinePlanner({
                 })}
               </div>
             </div>
+          ) : null}
+
+          {/* Interactive What-If Price & Scenario Simulator */}
+          {!plan.isEntryInvalid && plan.shares > 0 ? (
+            <WhatIfPriceSimulator
+              ticker={ticker}
+              currencyPrefix={plan.currencyPrefix}
+              entryPrice={plan.entryPrice}
+              stopPrice={
+                effectiveDirection === "SHORT"
+                  ? round2(plan.entryPrice + plan.riskPerShare)
+                  : plan.stopPrice
+              }
+              shares={plan.shares}
+              direction={effectiveDirection}
+              accountSize={plan.accountSize}
+              boardLotSize={plan.boardLotSize}
+              boardLots={plan.boardLots}
+            />
           ) : null}
 
           {/* Overnight Gap-Through-Stop Stress Check (-3% / -5%) */}

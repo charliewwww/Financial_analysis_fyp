@@ -42,6 +42,13 @@ import {
   type ExtractedPriceLevels,
 } from "@/lib/price-levels";
 import { downloadMarkdownFile } from "@/lib/tear-sheet";
+import {
+  computeTickerVisitDeltas,
+  readLastSeenSnapshots,
+  saveLastSeenSnapshots,
+  type TickerDriftDelta,
+  type TickerVisitSnapshot,
+} from "@/lib/thesis-drift-store";
 import { useTradeJournal } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 import type { Signal, SignalCard } from "@/types/api";
@@ -422,6 +429,18 @@ function getClockSnapshot(): number {
 
 function getServerClockSnapshot(): null {
   return null;
+}
+
+function subscribeHydrated(): () => void {
+  return () => {};
+}
+
+function getClientHydrated(): boolean {
+  return true;
+}
+
+function getServerHydrated(): boolean {
+  return false;
 }
 
 // ── SSR-safe localStorage routine store via useSyncExternalStore ─────────────
@@ -3005,21 +3024,23 @@ export function CommuteBriefPanel({
     resolvedQueryClient,
   );
 
-  const rows = useMemo(() => {
-    if (hydratedCards.length === 0) return scopedBaseRows;
+  const hydratedCardById = useMemo(() => {
     const byId = new Map<number, SignalCard>();
     for (const card of hydratedCards) {
       if (typeof card.id === "number") {
         byId.set(card.id, normalizeCardTelemetry(card));
       }
     }
-    if (byId.size === 0) return scopedBaseRows;
+    return byId;
+  }, [hydratedCards]);
 
-    return scopedBaseRows.map((row) => {
+  const allHydratedRows = useMemo(() => {
+    if (hydratedCardById.size === 0) return allRows;
+    return allRows.map((row) => {
       if (!row.cards || row.cards.length === 0) return row;
       let changed = false;
       const nextCards = row.cards.map((card) => {
-        const hydrated = byId.get(card.id);
+        const hydrated = hydratedCardById.get(card.id);
         if (
           !hydrated ||
           hydrated.ticker.trim().toUpperCase() !== row.ticker
@@ -3039,7 +3060,161 @@ export function CommuteBriefPanel({
       });
       return changed ? { ...row, cards: nextCards } : row;
     });
-  }, [scopedBaseRows, hydratedCards]);
+  }, [allRows, hydratedCardById]);
+
+  const rows = useMemo(() => {
+    if (marketScope === "combined") return allHydratedRows;
+    return allHydratedRows.filter((row) => row.market === activeMarket);
+  }, [allHydratedRows, marketScope, activeMarket]);
+
+  // ── "Changed Since Your Last Visit" Thesis Drift Delta Engine ─────────────
+  const nowMs = now && !Number.isNaN(now.getTime()) ? now.getTime() : null;
+  const isClientHydrated = useSyncExternalStore(
+    subscribeHydrated,
+    getClientHydrated,
+    getServerHydrated,
+  );
+  const [initialDriftBaseline] = useState<Record<string, TickerVisitSnapshot>>(
+    () => readLastSeenSnapshots(),
+  );
+  const [markedSeenBaseline, setMarkedSeenBaseline] = useState<Record<
+    string,
+    TickerVisitSnapshot
+  > | null>(null);
+  const hasInitialDriftBaseline = Object.keys(initialDriftBaseline).length > 0;
+  const lastAutoSeedSigRef = useRef("");
+
+  const allVisitSnapshots = useMemo<TickerVisitSnapshot[]>(() => {
+    if (isLoading || allHydratedRows.length === 0) return [];
+    return allHydratedRows.map((row) => {
+      const livePrice =
+        liveQuotesByTicker[row.ticker]?.price ??
+        getFreshCommuteQuotesCache(row.market)?.[row.ticker]?.price ??
+        null;
+      let spot: number | null = isPositiveFinite(livePrice) ? livePrice : null;
+      if (spot == null) {
+        const levels = resolveRowPriceLevels(
+          row.cards,
+          row.ticker,
+          row.consensusSignal,
+        );
+        if (isPositiveFinite(levels.spotPrice)) {
+          spot = levels.spotPrice;
+        }
+      }
+
+      const catalystItem =
+        catalystsByTicker[row.ticker] ?? commuteCatalystCache.get(row.ticker);
+      const daysToEarnings =
+        catalystItem &&
+        typeof catalystItem.days_to_earnings === "number" &&
+        Number.isFinite(catalystItem.days_to_earnings) &&
+        catalystItem.days_to_earnings >= 0
+          ? Math.round(catalystItem.days_to_earnings)
+          : null;
+
+      return {
+        ticker: row.ticker,
+        signal: row.consensusSignal,
+        evidencePct: row.avgEvidencePct,
+        spot,
+        daysToEarnings,
+        seenAt: "",
+      };
+    });
+  }, [isLoading, allHydratedRows, liveQuotesByTicker, catalystsByTicker]);
+
+  const scopedVisitSnapshots = useMemo<TickerVisitSnapshot[]>(() => {
+    if (allVisitSnapshots.length === 0) return [];
+    if (marketScope === "combined") return allVisitSnapshots;
+    const scopedSet = new Set(rows.map((row) => row.ticker));
+    return allVisitSnapshots.filter((snap) => scopedSet.has(snap.ticker));
+  }, [allVisitSnapshots, marketScope, rows]);
+
+  // First-time visitor (no prior localStorage baseline): silently auto-seed
+  // live snapshots so the next visit automatically highlights real diffs.
+  useEffect(() => {
+    if (
+      !isClientHydrated ||
+      isLoading ||
+      hasInitialDriftBaseline ||
+      markedSeenBaseline !== null ||
+      allVisitSnapshots.length === 0
+    ) {
+      return;
+    }
+
+    const sig = allVisitSnapshots
+      .map(
+        (s) =>
+          `${s.ticker}|${s.signal}|${s.evidencePct ?? ""}|${s.spot ?? ""}|${s.daysToEarnings ?? ""}`,
+      )
+      .join(";");
+
+    if (sig === lastAutoSeedSigRef.current) return;
+    lastAutoSeedSigRef.current = sig;
+
+    const seenAt = (nowMs != null ? new Date(nowMs) : new Date()).toISOString();
+    const record: Record<string, TickerVisitSnapshot> = {};
+    for (const snap of allVisitSnapshots) {
+      record[snap.ticker] = { ...snap, seenAt };
+    }
+    saveLastSeenSnapshots(record);
+  }, [
+    isClientHydrated,
+    isLoading,
+    hasInitialDriftBaseline,
+    markedSeenBaseline,
+    allVisitSnapshots,
+    nowMs,
+  ]);
+
+  const effectiveDriftBaseline = isClientHydrated
+    ? (markedSeenBaseline ?? initialDriftBaseline)
+    : null;
+
+  const driftMap = useMemo(() => {
+    if (
+      isLoading ||
+      !effectiveDriftBaseline ||
+      scopedVisitSnapshots.length === 0
+    ) {
+      return new Map<string, TickerDriftDelta>();
+    }
+    return computeTickerVisitDeltas(
+      scopedVisitSnapshots,
+      effectiveDriftBaseline,
+    );
+  }, [isLoading, effectiveDriftBaseline, scopedVisitSnapshots]);
+
+  const scopedChangedEntries = useMemo(() => {
+    if (driftMap.size === 0) return [];
+    const list: Array<{ ticker: string; delta: TickerDriftDelta }> = [];
+    for (const row of rows) {
+      const delta = driftMap.get(row.ticker);
+      if (delta) list.push({ ticker: row.ticker, delta });
+    }
+    return list;
+  }, [rows, driftMap]);
+
+  const scopedChangedCount = scopedChangedEntries.length;
+
+  function handleMarkDriftSeen() {
+    if (scopedVisitSnapshots.length === 0) return;
+    const seenAt = (nowMs != null ? new Date(nowMs) : new Date()).toISOString();
+    const committedScoped: Record<string, TickerVisitSnapshot> = {};
+    for (const snap of scopedVisitSnapshots) {
+      committedScoped[snap.ticker] = { ...snap, seenAt };
+    }
+    saveLastSeenSnapshots({
+      ...readLastSeenSnapshots(),
+      ...committedScoped,
+    });
+    setMarkedSeenBaseline((prev) => ({
+      ...(prev ?? initialDriftBaseline),
+      ...committedScoped,
+    }));
+  }
 
   const counts = useMemo(() => {
     let action = 0;
@@ -3857,6 +4032,78 @@ export function CommuteBriefPanel({
         </div>
       ) : null}
 
+      {/* Conditional 1-Line "Changed Since Your Last Visit" Thesis Drift Banner */}
+      {!isLoading && scopedChangedCount > 0 ? (
+        <div className="al-print-hide border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)]/20 px-4 py-2 print:hidden sm:px-5">
+          <div
+            data-testid="commute-drift-banner"
+            aria-label="Thesis changes since your last visit"
+            className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 rounded-xl border px-3 py-1.5 print:hidden"
+            style={{
+              borderColor:
+                "color-mix(in srgb, var(--al-gold) 42%, var(--al-outline))",
+              backgroundColor:
+                "color-mix(in srgb, var(--al-gold) 9%, var(--al-surface-card))",
+            }}
+          >
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold tracking-tight text-[var(--al-on-surface)]">
+                <span
+                  aria-hidden="true"
+                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-full font-mono text-[10px] font-bold"
+                  style={{
+                    backgroundColor:
+                      "color-mix(in srgb, var(--al-gold) 18%, var(--al-surface-card))",
+                    color: "var(--al-gold)",
+                  }}
+                >
+                  Δ
+                </span>
+                <span>{`Changed since last visit (${scopedChangedCount})`}</span>
+              </span>
+
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+                {scopedChangedEntries.slice(0, 6).map(({ ticker, delta }) => (
+                  <span
+                    key={ticker}
+                    data-testid={`commute-drift-chip-${ticker}`}
+                    title={`${ticker}: ${delta.summary}`}
+                    className="inline-flex max-w-full shrink-0 items-center rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-card)]/90 px-2 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--al-on-surface)]"
+                  >
+                    {ticker}
+                  </span>
+                ))}
+                {scopedChangedCount > 6 ? (
+                  <span className="font-mono text-[10px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
+                    {`+${scopedChangedCount - 6} more`}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="commute-drift-catchup-btn"
+              onClick={handleMarkDriftSeen}
+              className="inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              style={{
+                borderColor:
+                  "color-mix(in srgb, var(--al-gold) 50%, var(--al-outline))",
+                backgroundColor: "var(--al-surface-card)",
+                color: "var(--al-on-surface)",
+              }}
+            >
+              <Check
+                className="size-3 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span>Mark Seen</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {/* 3-Bucket Action Triage Bar */}
       <div className="flex min-w-0 max-w-full flex-col gap-2 border-b border-[var(--al-outline)]/70 bg-[var(--al-surface-elevated)]/40 px-4 py-3 print:hidden sm:flex-row sm:items-center sm:justify-between sm:px-5">
         <div
@@ -4130,6 +4377,7 @@ export function CommuteBriefPanel({
                 const move1dView = buildCommuteMove1dView(
                   scopedQuotesMap.get(row.ticker)?.change1dPct,
                 );
+                const rowDrift = driftMap.get(row.ticker) ?? null;
                 const rowLevels =
                   row.bucket === "action"
                     ? buildCommuteRowLevelsView(row)
@@ -4261,6 +4509,24 @@ export function CommuteBriefPanel({
                       >
                         {row.bottomLine}
                       </p>
+                      {rowDrift ? (
+                        <div className="al-print-hide mt-1 flex min-w-0 max-w-full items-center print:hidden">
+                          <span
+                            data-testid={`commute-drift-badge-${row.ticker}`}
+                            title={`Changed since last visit: ${rowDrift.summary}`}
+                            className="inline-block max-w-full truncate rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold leading-4 tabular-nums"
+                            style={{
+                              borderColor:
+                                "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                              backgroundColor:
+                                "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                              color: "var(--al-on-surface)",
+                            }}
+                          >
+                            {`Δ ${rowDrift.summary}`}
+                          </span>
+                        </div>
+                      ) : null}
                       {rowLevels ? (
                         <div
                           data-testid={`commute-row-levels-${row.ticker}`}

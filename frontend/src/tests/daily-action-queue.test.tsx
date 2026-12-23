@@ -17,14 +17,21 @@ import {
   clearDailyActionQueueState,
   getActiveHktSessionWindow,
   getHktDateKey,
+  resetDailyActionQueueMarketCache,
   type BrokerOrderChecklistItem,
 } from "@/components/DailyActionQueuePanel";
+import * as api from "@/lib/api";
+import {
+  clearDisciplineHistory,
+  recordDailyDisciplineProgress,
+} from "@/lib/discipline-streak-store";
 import {
   armTickerPlanAlerts,
   clearAllLevelAlerts,
 } from "@/lib/level-alerts-store";
 import {
   clearPortfolioState,
+  loadSampleHkUsPortfolio,
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
 import {
@@ -32,6 +39,11 @@ import {
   clearTradeJournal,
 } from "@/lib/trade-journal-store";
 import type { Signal, SignalCard } from "@/types/api";
+
+vi.mock("@/lib/api", () => ({
+  fetchMarketQuotes: vi.fn(),
+  fetchMarketFx: vi.fn(),
+}));
 
 vi.mock("next/link", () => ({
   default: ({
@@ -115,18 +127,37 @@ beforeEach(() => {
   cardSeq = 1;
   window.localStorage.clear();
   clearDailyActionQueueState();
+  resetDailyActionQueueMarketCache();
+  clearDisciplineHistory();
   clearPortfolioState();
   clearTradeJournal();
   clearAllLevelAlerts();
+  vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+    market: { id: "us", name: "US Equities", currency: "USD" },
+    scanned_at: 1700000000,
+    count: 0,
+    rows: [],
+  });
+  vi.mocked(api.fetchMarketFx).mockResolvedValue({
+    pair: "USD/HKD",
+    rate: 7.78,
+    inverse_rate: 1 / 7.78,
+    as_of: "2026-06-15T00:00:00Z",
+    source: "fallback",
+    cached: true,
+  });
 });
 
 afterEach(() => {
   cleanup();
   clearDailyActionQueueState();
+  resetDailyActionQueueMarketCache();
+  clearDisciplineHistory();
   clearPortfolioState();
   clearTradeJournal();
   clearAllLevelAlerts();
   vi.useRealTimers();
+  vi.clearAllMocks();
   vi.restoreAllMocks();
 });
 
@@ -590,5 +621,250 @@ describe("DailyActionQueuePanel UI & persistence", () => {
       screen.getByRole("button", { name: /expand 3-step daily action queue/i }),
     );
     expect(screen.getByTestId("action-queue-step-1")).toBeInTheDocument();
+  });
+
+  it("links Step 3 empty-state Open Journal to /profile#trade-journal with zero /journal 404 links (Cycle 69 P1 fix)", () => {
+    render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        now={new Date("2026-06-15T13:00:00Z")}
+      />,
+    );
+
+    const step3 = screen.getByTestId("action-queue-step-3");
+    const openJournalLink = within(step3).getByRole("link", {
+      name: /open journal/i,
+    });
+    expect(openJournalLink).toHaveAttribute("href", "/profile#trade-journal");
+
+    const allLinks = screen
+      .getByTestId("daily-action-queue")
+      .querySelectorAll("a[href]");
+    for (const anchor of Array.from(allLinks)) {
+      expect(anchor.getAttribute("href")).not.toBe("/journal");
+    }
+  });
+
+  it("lazily hydrates live US/HK quotes & FX in Step 1 to match /portfolio HOLD when live spot clears stop, and caches for 2m TTL (Cycle 69 P2 fix)", async () => {
+    loadSampleHkUsPortfolio();
+
+    // All 4 sample holdings have stops close to avgCost/card spot -> without live quotes: 4 STOP AT RISK.
+    // With live quote MSFT = $456.92 (well above $432 stop), Step 1 must report 3 STOP AT RISK · 1 HOLD!
+    const sampleCardsWithStops: SignalCard[] = [
+      makeCard("0700.HK", 1, "BULLISH", 4, {
+        price_snapshot: [{ ticker: "0700.HK", price: 350, currency: "HKD" }],
+        technical_snapshot: [
+          { ticker: "0700.HK", current_price: 350, support_level: 348 },
+        ],
+      }),
+      makeCard("NVDA", 1, "BULLISH", 4, {
+        price_snapshot: [{ ticker: "NVDA", price: 136, currency: "USD" }],
+        technical_snapshot: [
+          { ticker: "NVDA", current_price: 136, support_level: 135 },
+        ],
+      }),
+      makeCard("MSFT", 1, "BULLISH", 4, {
+        price_snapshot: [{ ticker: "MSFT", price: 435, currency: "USD" }],
+        technical_snapshot: [
+          { ticker: "MSFT", current_price: 435, support_level: 432 },
+        ],
+      }),
+      makeCard("1299.HK", 1, "BULLISH", 4, {
+        price_snapshot: [{ ticker: "1299.HK", price: 68, currency: "HKD" }],
+        technical_snapshot: [
+          { ticker: "1299.HK", current_price: 68, support_level: 67.5 },
+        ],
+      }),
+    ];
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+      if (market === "us") {
+        return {
+          market: { id: "us", name: "US Equities", currency: "USD" },
+          scanned_at: 1700000100,
+          count: 2,
+          rows: [
+            {
+              ticker: "MSFT",
+              sectors: ["software"],
+              price: 456.92,
+              change_1d_pct: 1.4,
+              change_1w_pct: 3.1,
+              volume: 20_000_000,
+              error: null,
+            },
+            {
+              ticker: "NVDA",
+              sectors: ["ai"],
+              price: 136.0,
+              change_1d_pct: -0.4,
+              change_1w_pct: 1.2,
+              volume: 45_000_000,
+              error: null,
+            },
+          ],
+        };
+      }
+      return {
+        market: { id: "hk", name: "Hong Kong (HKEX)", currency: "HKD" },
+        scanned_at: 1700000100,
+        count: 2,
+        rows: [
+          {
+            ticker: "0700.HK",
+            sectors: ["hk_tech"],
+            price: 350.0,
+            change_1d_pct: -0.2,
+            change_1w_pct: 0.5,
+            volume: 12_000_000,
+            error: null,
+          },
+          {
+            ticker: "1299.HK",
+            sectors: ["hk_fin"],
+            price: 68.0,
+            change_1d_pct: 0.1,
+            change_1w_pct: 0.4,
+            volume: 9_000_000,
+            error: null,
+          },
+        ],
+      };
+    });
+    vi.mocked(api.fetchMarketFx).mockResolvedValue({
+      pair: "USD/HKD",
+      rate: 7.775,
+      inverse_rate: 1 / 7.775,
+      as_of: "2026-06-15T12:00:00Z",
+      source: "yfinance",
+      cached: true,
+    });
+
+    let unmountFn: (() => void) | undefined;
+    await act(async () => {
+      const rendered = render(
+        <DailyActionQueuePanel
+          cards={sampleCardsWithStops}
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+      unmountFn = rendered.unmount;
+    });
+
+    const step1 = screen.getByTestId("action-queue-step-1");
+    expect(step1).toHaveTextContent("3 STOP AT RISK");
+    expect(step1).toHaveTextContent("1 HOLD");
+
+    expect(api.fetchMarketQuotes).toHaveBeenCalledWith("us");
+    expect(api.fetchMarketQuotes).toHaveBeenCalledWith("hk");
+    expect(api.fetchMarketFx).toHaveBeenCalledTimes(1);
+
+    // Remount within 2-minute TTL cache -> uses cached quotes with ZERO extra API calls
+    unmountFn?.();
+    await act(async () => {
+      render(
+        <DailyActionQueuePanel
+          cards={sampleCardsWithStops}
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+    });
+
+    const remountedStep1 = screen.getByTestId("action-queue-step-1");
+    expect(remountedStep1).toHaveTextContent("3 STOP AT RISK");
+    expect(remountedStep1).toHaveTextContent("1 HOLD");
+    expect(api.fetchMarketQuotes).toHaveBeenCalledTimes(2);
+    expect(api.fetchMarketFx).toHaveBeenCalledTimes(1);
+  });
+
+  it("silently tolerates quote/FX fetch failures without crashing Step 1", async () => {
+    loadSampleHkUsPortfolio();
+    vi.mocked(api.fetchMarketQuotes).mockRejectedValue(
+      new Error("Network offline"),
+    );
+    vi.mocked(api.fetchMarketFx).mockRejectedValue(new Error("FX offline"));
+
+    await act(async () => {
+      render(
+        <DailyActionQueuePanel
+          cards={buildSampleCards()}
+          now={new Date("2026-06-15T13:00:00Z")}
+        />,
+      );
+    });
+
+    expect(screen.getByTestId("action-queue-step-1")).toHaveTextContent(
+      "4 HOLD",
+    );
+  });
+
+  it("increments action-queue-streak-badge live on 3/3 completion, preserves yesterday's streak, and decrements cleanly on Reset", () => {
+    const monEveningHkt = new Date("2026-06-15T13:00:00Z"); // 2026-06-15 HKT
+    const tueMorningHkt = new Date("2026-06-16T00:15:00Z"); // 2026-06-16 08:15 HKT
+
+    const { unmount } = render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        now={monEveningHkt}
+      />,
+    );
+
+    // Starts with no streak badge
+    expect(
+      screen.queryByTestId("action-queue-streak-badge"),
+    ).not.toBeInTheDocument();
+
+    // Complete Step 1 & Step 2 -> still 0d streak
+    fireEvent.click(screen.getByTestId("action-queue-step1-btn"));
+    fireEvent.click(screen.getByTestId("action-queue-step2-btn"));
+    expect(
+      screen.queryByTestId("action-queue-streak-badge"),
+    ).not.toBeInTheDocument();
+
+    // Complete Step 3 -> 3/3 steps -> 1d Sleep-Well Streak lights up live linking to /profile#discipline-heatmap!
+    fireEvent.click(screen.getByTestId("action-queue-step3-btn"));
+    const badge = screen.getByTestId("action-queue-streak-badge");
+    expect(badge).toHaveTextContent("1d Sleep-Well Streak");
+    expect(badge).toHaveAttribute("href", "/profile#discipline-heatmap");
+
+    // Next morning at 08:15 HKT -> preserves 1d streak before today's steps are checked
+    unmount();
+    const { unmount: unmountTue } = render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        now={tueMorningHkt}
+      />,
+    );
+    expect(screen.getByTestId("action-queue-streak-badge")).toHaveTextContent(
+      "1d Sleep-Well Streak",
+    );
+
+    // Completing all 3 steps on Tuesday increments live to 2d Sleep-Well Streak
+    fireEvent.click(screen.getByTestId("action-queue-step1-btn"));
+    fireEvent.click(screen.getByTestId("action-queue-step2-btn"));
+    fireEvent.click(screen.getByTestId("action-queue-step3-btn"));
+    expect(screen.getByTestId("action-queue-streak-badge")).toHaveTextContent(
+      "2d Sleep-Well Streak",
+    );
+
+    // Clicking Reset drops today back to 0/3 while preserving yesterday's 1d streak
+    fireEvent.click(screen.getByTestId("action-queue-reset-btn"));
+    expect(screen.getByTestId("action-queue-streak-badge")).toHaveTextContent(
+      "1d Sleep-Well Streak",
+    );
+
+    unmountTue();
+
+    // Verify seeding prior day also works cleanly
+    recordDailyDisciplineProgress("2026-06-14", 3);
+    render(
+      <DailyActionQueuePanel
+        cards={buildSampleCards()}
+        now={tueMorningHkt}
+      />,
+    );
+    expect(screen.getByTestId("action-queue-streak-badge")).toHaveTextContent(
+      "2d Sleep-Well Streak",
+    );
   });
 });

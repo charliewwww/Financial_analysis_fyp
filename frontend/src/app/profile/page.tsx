@@ -50,6 +50,7 @@ import {
 } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import type { Signal, UserUpdateRequest, WatchlistItem } from "@/types/api";
+import { DisciplineHeatmapCard } from "@/components/DisciplineHeatmapCard";
 import { Pill } from "@/components/primitives";
 import { TradeJournalPanel } from "@/components/TradeJournalPanel";
 import { Button } from "@/components/ui/button";
@@ -1593,10 +1594,13 @@ export default function ProfilePage() {
         )}
       </section>
 
-      {/* 5. Personal Trade Plan Journal & Discipline Ledger */}
+      {/* 5. Sleep-Well Discipline Ritual & 30-Day Heatmap */}
+      <DisciplineHeatmapCard />
+
+      {/* 6. Personal Trade Plan Journal & Discipline Ledger */}
       <TradeJournalPanel />
 
-      {/* 6. Workspace Preferences & Model Routing Card */}
+      {/* 7. Workspace Preferences & Model Routing Card */}
       <section
         aria-label="Workspace preferences and model routing"
         className="al-glass min-w-0 max-w-full overflow-hidden p-5 sm:p-6"
