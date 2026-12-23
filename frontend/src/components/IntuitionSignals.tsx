@@ -1131,7 +1131,7 @@ export function PriceLevelRuler({
     <section
       aria-label={`${cleanTicker} price level geometry`}
       className={cn(
-        "al-glass relative max-w-full overflow-hidden p-4 sm:p-5",
+        "relative max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5",
         className,
       )}
     >

@@ -41,7 +41,7 @@ export function RequireAdmin({ children }: { children: React.ReactNode }) {
   const role = !isError && data ? data.role : null;
   if (!isAdminRole(role)) {
     return (
-      <div className="al-glass max-w-xl mx-auto mt-12 p-8 text-center space-y-3">
+      <div className="mx-auto mt-12 max-w-xl space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-8 text-center shadow-[var(--al-shadow-premium)]">
         <div className="al-eyebrow">403 — Operator only</div>
         <h1 className="text-2xl">Admin access required</h1>
         <p className="text-sm" style={{ color: "var(--al-on-surface-muted)" }}>

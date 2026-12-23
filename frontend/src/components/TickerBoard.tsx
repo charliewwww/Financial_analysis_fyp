@@ -1250,7 +1250,7 @@ function MarketNewsPanel({ ticker, cards }: { ticker: string; cards: SignalCard[
     week52Low != null && week52High != null && week52High > week52Low;
 
   return (
-    <section data-testid="market-news-snapshot" className="al-glass p-5 space-y-5">
+    <section data-testid="market-news-snapshot" className="space-y-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="al-eyebrow">Market &amp; news snapshot</div>
@@ -1455,7 +1455,7 @@ function unlockActions(trust: ReturnType<typeof buildTickerTrustSummary>): strin
 
 function DecisionDeskLoading() {
   return (
-    <section className="al-glass p-5 md:p-6">
+    <section className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] md:p-6">
       <div className="grid gap-5 lg:grid-cols-[1.1fr_0.9fr]">
         <div className="space-y-4">
           <Skeleton className="h-5 w-32" />
@@ -1477,7 +1477,7 @@ function TrustChecklist({
   checks: Array<{ label: string; passed: boolean; detail: string }>;
 }) {
   return (
-    <section className="al-glass p-5">
+    <section className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
       <div className="flex items-center justify-between gap-3">
         <div>
           <div className="al-eyebrow">Trust checklist</div>
@@ -1616,7 +1616,7 @@ function ChiefVerdictPanel({
   const actionVariant = data ? VERDICT_ACTION_VARIANT[data.action] ?? "gray" : "gray";
 
   return (
-    <section className="al-glass overflow-hidden p-5 md:p-6" style={{ borderColor: "var(--al-gold)" }}>
+    <section className="overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] md:p-6" style={{ borderColor: "var(--al-gold)" }}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
           <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]">
@@ -1952,7 +1952,7 @@ export function DeskQuickJumpBar({ ticker }: { ticker: string }) {
     <nav
       data-testid="desk-quick-jump"
       aria-label={`Quick jump sections for ${ticker}`}
-      className="al-glass al-print-hide al-no-scrollbar flex items-center gap-2 overflow-x-auto whitespace-nowrap px-3.5 py-2 print:hidden"
+      className="al-print-hide al-no-scrollbar flex items-center gap-2 overflow-x-auto whitespace-nowrap rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-3.5 py-2 shadow-[var(--al-shadow-premium)] print:hidden"
     >
       <span
         className="al-eyebrow shrink-0 pr-1"
@@ -2025,7 +2025,7 @@ function DecisionHero({
   const avgConviction = averageStatedConviction(liveCards);
 
   return (
-    <section className="al-glass al-print-block overflow-hidden">
+    <section className="al-print-block overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]">
       {liveCards.length > 0 && exportInput ? (
         <div
           className="al-print-hide flex min-w-0 flex-wrap items-center justify-between gap-2 border-b px-5 py-2.5 md:px-6 print:hidden"
@@ -2340,7 +2340,7 @@ function DecisionBrief({
     : trustBadge.label;
 
   return (
-    <section className="al-glass p-5 space-y-5">
+    <section className="space-y-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="al-eyebrow">Decision brief</div>
@@ -2535,7 +2535,7 @@ function AgentLane({
 
   if (!card) {
     return (
-      <article className={cn("al-glass flex min-h-[240px] min-w-0 flex-col p-5", !enabled && "opacity-55")}>
+      <article className={cn("flex min-h-[240px] min-w-0 flex-col rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]", !enabled && "opacity-55")}>
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="al-section-title text-base">{agent.name}</div>
@@ -2596,7 +2596,7 @@ function AgentLane({
   };
 
   return (
-    <article className={cn("al-glass flex min-h-[260px] min-w-0 flex-col p-5", !enabled && "opacity-55")}>
+    <article className={cn("flex min-h-[260px] min-w-0 flex-col rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]", !enabled && "opacity-55")}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="al-section-title text-base">{agent.name}</div>
@@ -2796,7 +2796,7 @@ function ProgressPanel({
   const issueCount = Math.max(runProgress.failed, failedIssues.length);
 
   return (
-    <section className={cn("al-glass space-y-4 p-4 transition-shadow duration-500", justCompleted && "ring-2 ring-emerald-400/70")}>
+    <section className={cn("space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] transition-shadow duration-500", justCompleted && "ring-2 ring-emerald-400/70")}>
       {justCompleted ? (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-100">
           <span aria-hidden>✓</span> Analysis complete — results updated
@@ -4351,7 +4351,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
 
       {isOutOfCoverage ? (
         <section
-          className="al-glass flex items-start gap-3 p-3 text-xs leading-5"
+          className="flex items-start gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3 text-xs leading-5 shadow-[var(--al-shadow-premium)]"
           role="note"
           aria-label="Coverage notice"
         >
@@ -4369,7 +4369,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       ) : null}
 
       {scope === "ticker" && visibleFavouriteTickers.length ? (
-        <section className="al-glass al-print-hide flex flex-wrap items-center gap-2 p-3 print:hidden">
+        <section className="al-print-hide flex flex-wrap items-center gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3 shadow-[var(--al-shadow-premium)] print:hidden">
           <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: "var(--al-gold)" }}>
             <Star className="size-3.5 fill-[var(--al-gold)]" aria-hidden /> My Favourites
           </div>
@@ -4421,7 +4421,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
       {batch.data ? <BatchProgress batch={batch.data} /> : null}
 
       {scope === "ticker" ? (
-        <section className="al-glass al-print-hide flex flex-wrap items-center gap-3 p-3 print:hidden">
+        <section className="al-print-hide flex flex-wrap items-center gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3 shadow-[var(--al-shadow-premium)] print:hidden">
           <div className="flex items-center gap-1.5 text-xs font-semibold">
             <Moon className="size-3.5" style={{ color: "var(--al-gold)" }} aria-hidden /> Overnight runs
           </div>
@@ -4515,7 +4515,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
           </span>
         </div>
       ) : (
-        <div className="al-glass p-4 text-sm" style={{ color: "var(--al-on-surface-muted)" }}>
+        <div className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 text-sm shadow-[var(--al-shadow-premium)]" style={{ color: "var(--al-on-surface-muted)" }}>
           Sector mode runs ONE board-level synthesis for <span className="font-semibold text-foreground">{selectedSector?.name ?? "the selected sector"}</span> — it reads the macro backdrop and world events, names the dominant trend, and traces the second- and third-order effects across constituents. The result is a single sector strategist card (open it from the progress dock when ready).
         </div>
       )}
@@ -4527,7 +4527,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
           <MetricChip label="Avg evidence score" value={averageConfidence == null ? "-" : `${averageConfidence}%`} sub="source/validation weighted" className="min-w-full" hint="Average strength of the analysts' evidence, weighted by how well claims were sourced and passed validation. Higher means better-backed, not 'more bullish'." />
           <MetricChip label="Trust score" value={`${trust.evidenceScore}%`} sub={trust.evidenceQuality} className="min-w-full" hint="How much weight to put on this read right now: a blend of analyst agreement, data freshness and how many claims checked out against real numbers." />
           <div
-            className="al-glass flex flex-wrap items-center justify-between gap-2 p-4"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)]"
             data-testid="run-queue-tile"
           >
             <div className="min-w-0">
@@ -4554,7 +4554,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
         <LatestRunNotice runs={recentRuns} totalAgents={agentItems.length} />
 
         {boardRun.isSuccess ? (
-          <section className="al-glass flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <section className="flex flex-col gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="al-eyebrow">Board run</div>
               <p className="text-sm font-semibold">
@@ -4568,7 +4568,7 @@ export function TickerBoard({ initialTicker, initialCompare }: TickerBoardProps 
         ) : null}
 
         {boardRun.isError ? (
-          <section className="al-glass flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <section className="flex flex-col gap-2 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="al-eyebrow">Board run</div>
               <p className="text-sm font-semibold">{boardRun.error instanceof Error ? boardRun.error.message : "Could not launch board run."}</p>

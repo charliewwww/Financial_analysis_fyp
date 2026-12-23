@@ -2331,7 +2331,7 @@ export function TradeDisciplinePlanner({
       id="trade-discipline-planner"
       data-testid="trade-discipline-planner"
       aria-label={`Sleep-Well Trade Plan & Position Sizer for ${ticker}`}
-      className="al-glass scroll-mt-24 max-w-full overflow-hidden p-4 md:p-5 space-y-4"
+      className="scroll-mt-24 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] md:p-5 space-y-4"
     >
       {/* Header */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">

@@ -3004,7 +3004,7 @@ export function PortfolioRiskAllocator({
     <section
       data-testid="portfolio-risk-allocator"
       aria-label="Portfolio ticket allocator"
-      className="al-glass min-w-0 max-w-full space-y-4 overflow-hidden p-4 sm:p-5"
+      className="min-w-0 max-w-full space-y-4 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
     >
       {/* Header */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2.5">

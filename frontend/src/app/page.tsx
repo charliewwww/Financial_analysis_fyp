@@ -502,7 +502,7 @@ function CompactTickerPreview({
     <article
       aria-label={`Quick preview for ${summary.ticker}`}
       data-testid="home-ticker-preview"
-      className="al-glass min-w-0 space-y-4 p-4 sm:p-5"
+      className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
@@ -801,7 +801,7 @@ export default function HomePage() {
       {/* Section 1 — Focused Hero ("One click to market insight.") */}
       <section
         aria-label="One click to market insight"
-        className="al-glass relative overflow-hidden px-5 py-7 sm:px-8 sm:py-10"
+        className="relative overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-5 py-7 shadow-[var(--al-shadow-premium)] sm:px-8 sm:py-10"
       >
         <div
           aria-hidden
@@ -979,7 +979,7 @@ export default function HomePage() {
             ))}
           </div>
         ) : (
-          <div className="al-glass flex flex-col items-start justify-between gap-3 p-4 sm:flex-row sm:items-center">
+          <div className="flex flex-col items-start justify-between gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center">
             <div className="min-w-0">
               <div className="text-sm font-semibold text-[var(--al-on-surface)]">
                 No published {marketBadgeLabel} insights yet
@@ -1051,7 +1051,7 @@ export default function HomePage() {
           <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3">
             <Link
               href="/tickers"
-              className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className="al-card-interactive group flex min-w-0 flex-col justify-between rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
             >
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -1078,7 +1078,7 @@ export default function HomePage() {
 
             <Link
               href="/signals"
-              className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className="al-card-interactive group flex min-w-0 flex-col justify-between rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
             >
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -1104,7 +1104,7 @@ export default function HomePage() {
 
             <Link
               href="/performance"
-              className="al-glass al-card-interactive group flex min-w-0 flex-col justify-between p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+              className="al-card-interactive group flex min-w-0 flex-col justify-between rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
             >
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -1143,7 +1143,7 @@ export default function HomePage() {
         <aside
           aria-label="Verified rationale and plans"
           data-testid="home-verified-rationale-strip"
-          className="al-glass flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+          className="flex flex-col gap-2.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-4 py-3 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center sm:justify-between"
         >
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums text-[var(--al-on-surface-muted)]">
             <ShieldCheck

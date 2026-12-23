@@ -173,7 +173,7 @@ export function HorizonCard({
         : "md:grid-cols-3";
 
   return (
-    <section className="al-glass space-y-3.5 p-4 sm:p-5">
+    <section className="space-y-3.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
       {/* Header + Trajectory Summary Badge */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-baseline gap-2.5">

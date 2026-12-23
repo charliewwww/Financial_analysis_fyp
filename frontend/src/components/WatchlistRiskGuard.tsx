@@ -601,7 +601,7 @@ export function WatchlistRiskGuard({
     <section
       data-testid="watchlist-risk-guard"
       aria-label="Portfolio guard: concentration and directional exposure"
-      className="al-glass min-w-0 max-w-full space-y-3.5 p-3.5 sm:px-4 sm:py-4"
+      className="min-w-0 max-w-full space-y-3.5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-3.5 shadow-[var(--al-shadow-premium)] sm:px-4 sm:py-4"
     >
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">

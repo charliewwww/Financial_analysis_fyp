@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, BarChart3, CheckCircle2, Clock, Eye, Gavel, ShieldCheck, Target, XCircle } from "lucide-react";
 
@@ -23,6 +23,7 @@ import {
   type HouseVerdictOutcomeContext,
 } from "@/components/HouseVerdictInspectDrawer";
 import { stripCitationTags } from "@/lib/citations";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { useMarket, marketForTicker, MARKET_LABELS } from "@/lib/market-context";
 
 const SIGNAL_VARIANT: Record<Signal, PillVariant> = {
@@ -240,11 +241,34 @@ function PredictionCard({
   );
 }
 
+function MagneticAccuracyKpiCard({
+  label,
+  value,
+  sub,
+}: {
+  label: string;
+  value: ReactNode;
+  sub?: ReactNode;
+}) {
+  const magneticProps = useMagneticPointerProps<HTMLDivElement>();
+  return (
+    <div
+      data-testid="accuracy-kpi-card"
+      {...magneticProps}
+      className="al-metric-chip al-magnetic-card min-w-0 border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
+    >
+      <span className="al-metric-chip-label">{label}</span>
+      <span className="al-metric-chip-value">{value}</span>
+      {sub ? <span className="al-metric-chip-sub">{sub}</span> : null}
+    </div>
+  );
+}
+
 function AccuracyTimeline({ reports }: { reports: ReportDetail[] }) {
   const rows = reports.map((report) => ({ report, ...reportAccuracy(report) })).filter((row) => row.report.predictions.length > 0);
 
   return (
-    <section className="al-glass min-w-0 space-y-4 p-5">
+    <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="al-eyebrow">Accuracy over time</div>
@@ -307,7 +331,7 @@ function ReportSelector({
   if (!reports.length) return null;
 
   return (
-    <section className="al-glass min-w-0 max-w-full space-y-4 p-5">
+    <section className="min-w-0 max-w-full space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
       <div>
         <div className="al-eyebrow">Report ledger</div>
         <h2 className="mt-1 text-lg">Predictions by report</h2>
@@ -365,7 +389,7 @@ function AblationStudy() {
   const result = data as AblationResultPayload;
 
   return (
-    <section className="al-glass min-w-0 space-y-4 p-5">
+    <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
       <div className="flex items-center justify-between gap-3">
         <div>
           <div className="al-eyebrow">Validation impact</div>
@@ -404,7 +428,7 @@ function SignalTypeBreakdownSection({ byType }: { byType: Record<string, SignalT
   if (!rows.length) return null;
 
   return (
-    <section className="al-glass min-w-0 space-y-4 p-5">
+    <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="al-eyebrow">Where the edge lives</div>
@@ -491,7 +515,7 @@ function SignalTypeBreakdownSection({ byType }: { byType: Record<string, SignalT
 
 function ScoringMethodology() {
   return (
-    <details className="al-glass p-5">
+    <details className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
       <summary className="cursor-pointer text-sm font-semibold">
         How outcomes are scored
       </summary>
@@ -648,7 +672,10 @@ function HouseCallSection({
   const visual = hitRateVisual(hitRatePct);
 
   return (
-    <section className="al-glass min-w-0 space-y-4 p-5" style={{ borderColor: "var(--al-gold)" }}>
+    <section
+      className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
+      style={{ borderColor: "var(--al-gold)" }}
+    >
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="al-eyebrow">Chief Strategist</div>
@@ -785,10 +812,10 @@ export default function AccuracyPage() {
       ) : null}
 
       <section className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
-        <MetricChip label="Total predictions" value={(stats.data?.total ?? 0).toLocaleString("en-US")} sub="all tracked rows" />
-        <MetricChip label="Matured checks" value={stats.data ? `${stats.data.checked}/${stats.data.total}` : "-"} sub={`${stats.data?.unchecked ?? 0} pending`} />
-        <MetricChip label="Verified direction accuracy" value={fmtPct(stats.data?.direction_accuracy_pct)} sub={`${stats.data?.direction_correct ?? 0} correct calls`} />
-        <MetricChip label="Avg abs error" value={fmtPct(stats.data?.avg_absolute_error_pct, 2)} sub="actual weekly move" />
+        <MagneticAccuracyKpiCard label="Total predictions" value={(stats.data?.total ?? 0).toLocaleString("en-US")} sub="all tracked rows" />
+        <MagneticAccuracyKpiCard label="Matured checks" value={stats.data ? `${stats.data.checked}/${stats.data.total}` : "-"} sub={`${stats.data?.unchecked ?? 0} pending`} />
+        <MagneticAccuracyKpiCard label="Verified direction accuracy" value={fmtPct(stats.data?.direction_accuracy_pct)} sub={`${stats.data?.direction_correct ?? 0} correct calls`} />
+        <MagneticAccuracyKpiCard label="Avg abs error" value={fmtPct(stats.data?.avg_absolute_error_pct, 2)} sub="actual weekly move" />
       </section>
 
       {stats.data && stats.data.checked > 0 && stats.data.checked < ACCURACY_SIGNIFICANCE_MIN ? (
@@ -825,7 +852,7 @@ export default function AccuracyPage() {
           <ReportSelector reports={reportsWithPredictions} selectedId={selectedReport?.id ?? null} setSelectedId={setSelectedReportId} />
 
           {selectedReport ? (
-            <section className="al-glass min-w-0 space-y-4 p-5">
+            <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="al-eyebrow">Selected report</div>
@@ -852,14 +879,14 @@ export default function AccuracyPage() {
               </div>
             </section>
           ) : (
-            <section className="al-glass p-5 text-sm leading-6" style={{ color: "var(--al-on-surface-muted)" }}>
+            <section className="rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 text-sm leading-6 shadow-[var(--al-shadow-premium)]" style={{ color: "var(--al-on-surface-muted)" }}>
               No report-level predictions yet. New signal-card runs will now persist prediction rows, so this page should begin filling after the next successful analysis.
             </section>
           )}
         </>
       )}
 
-      <section className="al-glass min-w-0 space-y-4 p-5">
+      <section className="min-w-0 space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="al-eyebrow">Active signal cards</div>

@@ -830,7 +830,7 @@ function CitationPillWithPreview({
           id={tooltipId}
           role="tooltip"
           className={cn(
-            "al-glass not-prose pointer-events-none absolute bottom-full z-50 mb-2 block w-72 max-w-[min(20rem,calc(100vw-2.5rem))] rounded-xl border p-3 text-left font-sans font-normal tracking-normal backdrop-blur-md sm:w-80",
+            "not-prose pointer-events-none absolute bottom-full z-50 mb-2 block w-72 max-w-[min(20rem,calc(100vw-2.5rem))] rounded-xl border border-slate-200 bg-white p-3 text-left font-sans font-normal tracking-normal opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] sm:w-80",
             align === "right" ? "right-0" : "left-0",
           )}
           style={{
@@ -1347,7 +1347,7 @@ function DirectionalCallsTable({
   return (
     <section
       data-testid="report-directional-calls"
-      className="al-glass al-print-block min-w-0 max-w-full overflow-hidden"
+      className="al-print-block min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
     >
       <div
         className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
@@ -1678,7 +1678,7 @@ function TechnicalSnapshotTable({
   return (
     <section
       data-testid="report-technical-snapshot"
-      className="al-glass al-print-block min-w-0 max-w-full overflow-hidden"
+      className="al-print-block min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
     >
       <div
         className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
@@ -1829,7 +1829,7 @@ function SourcePackSection({
   return (
     <section
       id="source-pack"
-      className="al-glass al-print-block min-w-0 max-w-full space-y-4 overflow-x-clip p-4 sm:p-5"
+      className="al-print-block min-w-0 max-w-full space-y-4 overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
@@ -2226,7 +2226,7 @@ export default function ReportDetailPage() {
         <div className="al-print-hide print:hidden">
           <HubSubNav items={RESEARCH_SUB_NAV} ariaLabel="Research navigation" />
         </div>
-        <div className="al-glass flex flex-col items-start gap-3 p-6">
+        <div className="flex flex-col items-start gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-6 shadow-[var(--al-shadow-premium)]">
           <p className="text-sm font-semibold text-destructive">Report not found.</p>
           <Link href="/reports">
             <Button variant="outline" className="rounded-full px-4 active:scale-[0.985]">
@@ -2296,7 +2296,7 @@ export default function ReportDetailPage() {
       {/* Institutional Sector Tear-Sheet Masthead (uses <section> so @media print preserves it) */}
       <section
         aria-label="Sector report tear-sheet masthead"
-        className="al-glass al-print-block relative min-w-0 max-w-full overflow-hidden"
+        className="al-print-block relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
       >
         <div
           className="h-[3px] w-full"
@@ -2404,7 +2404,7 @@ export default function ReportDetailPage() {
       <section
         data-testid="report-executive-summary"
         aria-label="Executive sector KPI summary"
-        className="al-glass al-print-block min-w-0 max-w-full overflow-x-clip"
+        className="al-print-block min-w-0 max-w-full overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
       >
         <div
           className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
@@ -2781,7 +2781,7 @@ export default function ReportDetailPage() {
                   key={`${section.heading}-${sectionIdx}`}
                   id={`report-section-${sectionIdx}`}
                   data-testid={`report-section-${slug}`}
-                  className="al-glass al-print-block scroll-mt-24 min-w-0 max-w-full overflow-x-clip"
+                  className="al-print-block scroll-mt-24 min-w-0 max-w-full overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
                 >
                   <div
                     className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 sm:px-5"
@@ -2936,7 +2936,7 @@ export default function ReportDetailPage() {
       />
 
       {report.validation ? (
-        <section className="al-glass al-print-block min-w-0 max-w-full space-y-2.5 overflow-x-clip p-4 sm:p-5">
+        <section className="al-print-block min-w-0 max-w-full space-y-2.5 overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
           <div className="flex items-center gap-2">
             <ShieldAlert
               className="size-4 shrink-0 text-[var(--al-on-surface-muted)]"

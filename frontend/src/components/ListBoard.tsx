@@ -2418,7 +2418,7 @@ export function ListBoard() {
         </div>
       </header>
 
-      {/* Summary KPI strip — solid magnetic specular cards (zero al-glass) */}
+      {/* Summary KPI strip — solid magnetic specular cards (zero glassmorphism) */}
       <section
         className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
         aria-label="Watchlist summary"
@@ -2503,7 +2503,7 @@ export function ListBoard() {
 
       {confirmScanAll && !batchRunning ? (
         <section
-          className="al-glass relative overflow-hidden p-5"
+          className="relative overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
           style={{ borderColor: "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))" }}
         >
           <span
@@ -2575,7 +2575,7 @@ export function ListBoard() {
         </div>
       ) : null}
 
-      {/* Coverage Stance Spectrum — solid magnetic specular surface (zero al-glass) */}
+      {/* Coverage Stance Spectrum — solid magnetic specular surface (zero glassmorphism) */}
       {metrics.covered > 0 ? (
         <section
           aria-label="Coverage stance spectrum"
@@ -2726,7 +2726,7 @@ export function ListBoard() {
       />
 
       {/* Filter & Sort toolbar */}
-      <section className="al-glass min-w-0 max-w-full space-y-3 p-4">
+      <section className="min-w-0 max-w-full space-y-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)]">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative w-full sm:max-w-xs">
             <Search
@@ -3201,7 +3201,7 @@ export function ListBoard() {
       ) : null}
 
       {quotes.isError ? (
-        <div className="al-glass flex flex-col items-start justify-between gap-3 p-5 sm:flex-row sm:items-center">
+        <div className="flex flex-col items-start justify-between gap-3 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)] sm:flex-row sm:items-center">
           <div>
             <p className="text-sm font-semibold">The list didn’t load.</p>
             <p className="mt-0.5 text-xs" style={{ color: "var(--al-on-surface-muted)" }}>
@@ -3219,7 +3219,7 @@ export function ListBoard() {
         </div>
       ) : null}
 
-      <div className="al-glass overflow-hidden">
+      <div className="overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]">
         <div
           className="hidden items-center gap-3 border-b border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/65 py-2.5 pl-3.5 pr-2.5 text-[11px] font-bold uppercase tracking-wider md:flex"
           style={{ color: "var(--al-on-surface-muted)" }}

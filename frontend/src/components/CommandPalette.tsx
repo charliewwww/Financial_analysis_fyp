@@ -24,6 +24,7 @@ import {
   Minus,
   Moon,
   PieChart,
+  RotateCcw,
   Search,
   Settings,
   ShieldAlert,
@@ -40,6 +41,11 @@ import {
 } from "lucide-react";
 
 import { fetchSignals } from "@/lib/api";
+import {
+  resetGuidedDemoWorkspace,
+  seedGuidedHkUsDemoWorkspace,
+  useGuidedDemoActive,
+} from "@/lib/demo-workspace-seed";
 import { playDeskSound } from "@/lib/desk-audio";
 import { marketForTicker, useMarket, type MarketId } from "@/lib/market-context";
 import {
@@ -63,7 +69,11 @@ type CommandGroupId =
   | "workspaces"
   | "tickers"
   | "actions";
-type PaletteActionId = "switch-market" | "toggle-theme";
+type PaletteActionId =
+  | "switch-market"
+  | "toggle-theme"
+  | "start-guided-demo"
+  | "reset-guided-demo";
 
 export const RECENT_CMDK_STORAGE_KEY = "marketpulse-recent-cmdk";
 const MAX_RECENT_ITEMS = 4;
@@ -221,6 +231,7 @@ interface BaseCommandItem {
   label: string;
   subtitle?: string;
   badge?: string;
+  testId?: string;
   tickerSymbol?: string;
   comparePair?: readonly [string, string];
   keywords: string[];
@@ -1194,6 +1205,52 @@ function toRecentEntry(item: LinkCommandItem): RecentCommandEntry | null {
   return null;
 }
 
+const GUIDED_DEMO_START_KEYWORDS = [
+  "demo",
+  "guided",
+  "sample",
+  "示範",
+  "試玩",
+  "體驗",
+  "一鍵體驗示範",
+] as const;
+
+const GUIDED_DEMO_RESET_KEYWORDS = [
+  "demo",
+  "guided",
+  "sample",
+  "reset",
+  "clear",
+  "示範",
+  "試玩",
+  "重置",
+  "重置示範",
+  "重置示範資料",
+  "清除示範",
+] as const;
+
+function matchesGuidedDemoQuery(
+  normalizedQuery: string,
+  demoActive: boolean,
+): boolean {
+  if (!normalizedQuery) return false;
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return false;
+  const keywords: readonly string[] = demoActive
+    ? GUIDED_DEMO_RESET_KEYWORDS
+    : GUIDED_DEMO_START_KEYWORDS;
+
+  return tokens.every((token) => {
+    const isNonAscii = /[^\x00-\x7F]/.test(token);
+    if (isNonAscii) {
+      if (token.length < 2) return false;
+      return keywords.some((kw) => kw.includes(token));
+    }
+    if (token.length < 4) return false;
+    return keywords.some((kw) => kw.startsWith(token));
+  });
+}
+
 function matchesQuery(item: CommandItem, normalizedQuery: string): boolean {
   if (!normalizedQuery) return true;
   const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
@@ -1254,6 +1311,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   const isClient = useIsClient();
   const { market, setMarket } = useMarket();
   const portfolioHoldings = usePortfolioHoldings();
+  const guidedDemoActive = useGuidedDemoActive();
   const theme = React.useSyncExternalStore(
     subscribeTheme,
     getThemeSnapshot,
@@ -1368,13 +1426,22 @@ export function CommandPalette({ className }: CommandPaletteProps) {
 
   const executeAction = React.useCallback(
     (action: PaletteActionId) => {
-      playDeskSound("tick");
       if (action === "switch-market") {
+        playDeskSound("tick");
         const next: MarketId = market === "us" ? "hk" : "us";
         setMarket(next);
         closePalette();
       } else if (action === "toggle-theme") {
+        playDeskSound("tick");
         toggleTheme();
+        closePalette();
+      } else if (action === "start-guided-demo") {
+        seedGuidedHkUsDemoWorkspace();
+        playDeskSound("complete");
+        closePalette();
+      } else if (action === "reset-guided-demo") {
+        resetGuidedDemoWorkspace();
+        playDeskSound("tick");
         closePalette();
       }
     },
@@ -1653,7 +1720,49 @@ export function CommandPalette({ className }: CommandPaletteProps) {
         matchesExtendedTickerAlias(def, normalized),
     ).map(tickerDefToCommandItem);
 
-    const matched = [...workflowMatches, ...dedupedBaseMatched, ...extendedTickerMatches].sort(
+    const demoActionMatches: ActionCommandItem[] = matchesGuidedDemoQuery(
+      normalized,
+      guidedDemoActive,
+    )
+      ? [
+          guidedDemoActive
+            ? {
+                id: "action-reset-guided-demo",
+                kind: "action",
+                group: "actions",
+                label: "Reset Guided Demo · 重置示範資料",
+                subtitle:
+                  "Clear sample HK/US portfolio, trade journal, streak, risk rules & stop alerts",
+                badge: "Reset",
+                testId: "cmdk-action-reset-demo",
+                keywords: [...GUIDED_DEMO_RESET_KEYWORDS, "reset demo"],
+                icon: RotateCcw,
+                highlight: true,
+                action: "reset-guided-demo",
+              }
+            : {
+                id: "action-start-guided-demo",
+                kind: "action",
+                group: "actions",
+                label: "Try Guided HK/US Demo · 一鍵體驗示範",
+                subtitle:
+                  "Populate HK/US Portfolio Co-Pilot, 4 journal trades, 5-day streak & stop alerts in 1 click",
+                badge: "Demo",
+                testId: "cmdk-action-start-demo",
+                keywords: [...GUIDED_DEMO_START_KEYWORDS, "guided demo"],
+                icon: Sparkles,
+                highlight: true,
+                action: "start-guided-demo",
+              },
+        ]
+      : [];
+
+    const matched = [
+      ...workflowMatches,
+      ...demoActionMatches,
+      ...dedupedBaseMatched,
+      ...extendedTickerMatches,
+    ].sort(
       (a, b) => {
         if (a.group !== b.group) return 0;
         return matchPriorityScore(a, normalized) - matchPriorityScore(b, normalized);
@@ -1789,7 +1898,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     }
 
     return matched;
-  }, [allItems, query, recentCommandItems, portfolioCommandItems]);
+  }, [allItems, query, recentCommandItems, portfolioCommandItems, guidedDemoActive]);
 
   const clampedIndex =
     filteredItems.length === 0
@@ -2108,7 +2217,9 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                             item.badge === "HKEX" ||
                                               item.badge === "Compare" ||
                                               item.badge === "PORTFOLIO" ||
-                                              item.badge === "HELD"
+                                              item.badge === "HELD" ||
+                                              item.badge === "Demo" ||
+                                              item.badge === "Reset"
                                               ? "border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
                                               : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
                                           )}
@@ -2242,6 +2353,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                 type="button"
                                 role="option"
                                 aria-selected={selected}
+                                data-testid={item.testId}
                                 onMouseEnter={() => setActiveIndex(flatIndex)}
                                 onClick={() => executeAction(item.action)}
                                 className={rowClasses}

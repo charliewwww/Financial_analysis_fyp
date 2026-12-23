@@ -120,7 +120,7 @@ export default function AdminAccessPage() {
       )}
 
       {/* ── Waitlist ──────────────────────────────────────────── */}
-      <section className="al-glass p-5 space-y-4">
+      <section className="space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
         <div className="al-section-title text-base">
           Waitlist {pending.length > 0 ? `(${pending.length})` : ""}
         </div>
@@ -168,7 +168,7 @@ export default function AdminAccessPage() {
       </section>
 
       {/* ── Invite + allow-list ───────────────────────────────── */}
-      <section className="al-glass p-5 space-y-4">
+      <section className="space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
         <div className="al-section-title text-base">Invited emails</div>
         <form
           className="flex flex-col gap-2 sm:flex-row"
@@ -238,7 +238,7 @@ export default function AdminAccessPage() {
       </section>
 
       {/* ── Users ─────────────────────────────────────────────── */}
-      <section className="al-glass p-5 space-y-4">
+      <section className="space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
         <div className="al-section-title text-base">Users</div>
         {users.isLoading ? (
           <p className="text-sm" style={mutedStyle}>

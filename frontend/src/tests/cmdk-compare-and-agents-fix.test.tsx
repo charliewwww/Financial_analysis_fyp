@@ -24,7 +24,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as deskAudio from "@/lib/desk-audio";
+import {
+  isGuidedDemoActive,
+  resetGuidedDemoWorkspace,
+  seedGuidedHkUsDemoWorkspace,
+} from "@/lib/demo-workspace-seed";
+import { getDisciplineHistory } from "@/lib/discipline-streak-store";
 import { MarketProvider, useMarket } from "@/lib/market-context";
+import { getPortfolioState } from "@/lib/portfolio-store";
+import { readTradeJournal } from "@/lib/trade-journal-store";
 import type { AgentSummary, SignalCard } from "@/types/api";
 import type { PerformanceReport } from "@/lib/api";
 
@@ -191,10 +199,12 @@ function makePerformanceReport(): PerformanceReport {
 
 beforeEach(() => {
   localStorage.clear();
+  resetGuidedDemoWorkspace();
 });
 
 afterEach(() => {
   cleanup();
+  resetGuidedDemoWorkspace();
   vi.clearAllMocks();
 });
 
@@ -1199,6 +1209,125 @@ describe("CommandPalette instant head-to-head pair compare", () => {
         writable: true,
         value: origMatchMedia,
       });
+    }
+  });
+
+  it("surfaces 1-click Try Guided HK/US Demo on bilingual demo/guided/sample/示範/試玩 queries without empty-query clutter or bogus Analyze DEMO rows, seeds workspace, plays 'complete', and closes", () => {
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithProviders(<CommandPalette />);
+
+      fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+      const dialog = screen.getByRole("dialog", { name: /command palette/i });
+      const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+      // Empty query stays completely uncluttered (no demo action rows)
+      expect(within(dialog).queryByTestId("cmdk-action-start-demo")).not.toBeInTheDocument();
+      expect(within(dialog).queryByTestId("cmdk-action-reset-demo")).not.toBeInTheDocument();
+      expect(isGuidedDemoActive()).toBe(false);
+
+      // Bilingual demo queries surface Try Guided HK/US Demo · 一鍵體驗示範 as #1 selected option
+      for (const term of ["demo", "DEMO", "guided", "sample", "示範", "試玩"]) {
+        fireEvent.change(input, { target: { value: term } });
+        const startOpt = within(dialog).getByTestId("cmdk-action-start-demo");
+        expect(startOpt).toHaveTextContent("Try Guided HK/US Demo · 一鍵體驗示範");
+        expect(startOpt).toHaveAttribute("aria-selected", "true");
+        expect(within(dialog).queryByTestId("cmdk-action-reset-demo")).not.toBeInTheDocument();
+        expect(
+          within(dialog).queryByText(new RegExp(`Analyze ${term.toUpperCase()}`, "i")),
+        ).not.toBeInTheDocument();
+      }
+
+      // Short real ticker symbols never falsely match demo action
+      for (const tickerTerm of ["MO", "DE", "SAM"]) {
+        fireEvent.change(input, { target: { value: tickerTerm } });
+        expect(within(dialog).queryByTestId("cmdk-action-start-demo")).not.toBeInTheDocument();
+      }
+
+      // Trigger activation via Traditional Chinese query "示範"
+      fireEvent.change(input, { target: { value: "示範" } });
+      soundSpy.mockClear();
+      fireEvent.click(within(dialog).getByTestId("cmdk-action-start-demo"));
+
+      expect(isGuidedDemoActive()).toBe(true);
+      expect(getPortfolioState().holdings).toHaveLength(4);
+      expect(readTradeJournal()).toHaveLength(4);
+      expect(Object.keys(getDisciplineHistory())).toHaveLength(5);
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(screen.queryByRole("dialog", { name: /command palette/i })).not.toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("surfaces Reset Guided Demo · 重置示範資料 when demo is active on bilingual reset demo/重置示範/demo/示範 queries, wipes all stores cleanly, plays 'tick', and closes without empty-query clutter", () => {
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 40,
+    });
+
+    seedGuidedHkUsDemoWorkspace();
+    expect(isGuidedDemoActive()).toBe(true);
+    expect(getPortfolioState().holdings).toHaveLength(4);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithProviders(<CommandPalette />);
+
+      fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+      let dialog = screen.getByRole("dialog", { name: /command palette/i });
+      let input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+      // Even while demo is active, empty query stays free of demo action clutter
+      expect(within(dialog).queryByTestId("cmdk-action-start-demo")).not.toBeInTheDocument();
+      expect(within(dialog).queryByTestId("cmdk-action-reset-demo")).not.toBeInTheDocument();
+
+      // Bilingual reset & demo queries surface Reset Guided Demo · 重置示範資料 with zero bogus ticker rows
+      for (const term of ["reset demo", "重置示範", "demo", "guided", "sample", "示範", "試玩"]) {
+        fireEvent.change(input, { target: { value: term } });
+        const resetOpt = within(dialog).getByTestId("cmdk-action-reset-demo");
+        expect(resetOpt).toHaveTextContent("Reset Guided Demo · 重置示範資料");
+        expect(resetOpt).toHaveAttribute("aria-selected", "true");
+        expect(within(dialog).queryByTestId("cmdk-action-start-demo")).not.toBeInTheDocument();
+        expect(
+          within(dialog).queryByText(new RegExp(`Analyze ${term.toUpperCase()}`, "i")),
+        ).not.toBeInTheDocument();
+      }
+
+      // Execute reset via keyboard Enter on "重置示範"
+      fireEvent.change(input, { target: { value: "重置示範" } });
+      soundSpy.mockClear();
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      expect(isGuidedDemoActive()).toBe(false);
+      expect(getPortfolioState().holdings).toHaveLength(0);
+      expect(readTradeJournal()).toHaveLength(0);
+      expect(Object.keys(getDisciplineHistory())).toHaveLength(0);
+      expect(soundSpy).toHaveBeenCalledTimes(1);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(screen.queryByRole("dialog", { name: /command palette/i })).not.toBeInTheDocument();
+
+      // Re-opening and typing "demo" cleanly flips back to Try Guided HK/US Demo
+      fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+      dialog = screen.getByRole("dialog", { name: /command palette/i });
+      input = within(dialog).getByLabelText(/search commands and tickers/i);
+      fireEvent.change(input, { target: { value: "demo" } });
+      expect(within(dialog).getByTestId("cmdk-action-start-demo")).toBeInTheDocument();
+      expect(within(dialog).queryByTestId("cmdk-action-reset-demo")).not.toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
     }
   });
 });

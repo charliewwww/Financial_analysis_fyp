@@ -19,6 +19,7 @@ import { FactorAngleMatrix } from "@/components/FactorAngleMatrix";
 import { FullResearchDossierPanel } from "@/components/FullResearchDossierPanel";
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import { ReadingProgressBar } from "@/components/ReadingProgressBar";
+import { RequireAdmin } from "@/components/RequireAdmin";
 import { EmptyState, ErrorState } from "@/components/StateMessage";
 import * as api from "@/lib/api";
 import type { TickerDossier } from "@/lib/api";
@@ -30,6 +31,7 @@ import type { AgentSummary, SignalCard } from "@/types/api";
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "1" }),
   usePathname: () => "/portfolio",
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -40,12 +42,18 @@ vi.mock("@/lib/api", () => ({
   fetchMarketFx: vi.fn(),
   fetchMarketCatalysts: vi.fn(),
   fetchReport: vi.fn(),
+  fetchReports: vi.fn(),
   fetchSignalCard: vi.fn(),
   fetchSignalPredictions: vi.fn(),
   fetchAgents: vi.fn(),
   fetchPerformance: vi.fn(),
+  fetchAccuracyStats: vi.fn(),
+  fetchChiefVerdictAccuracy: vi.fn(),
+  fetchAblation: vi.fn(),
   resolveOutcomes: vi.fn(),
   fetchAuthConfig: vi.fn(),
+  devLoginUrl: () => "/api/auth/dev",
+  googleLoginUrl: () => "/api/auth/google",
   fetchMe: vi.fn(),
   fetchWatchlist: vi.fn(),
   updateMe: vi.fn(),
@@ -788,5 +796,256 @@ describe("Cycle 79C: core-route solid editorial craft & route hygiene", () => {
     expect(identityCard).toHaveClass("al-magnetic-card");
     const snapshotSection = screen.getByRole("region", { name: "Workspace snapshot" });
     expect(snapshotSection.querySelectorAll(".al-magnetic-card")).toHaveLength(3);
+  });
+});
+
+// ── 6. Cycle 80B: Final Auth/Admin/Accuracy Zero-.al-glass Sweep & Global Guard ──
+
+function stripTsxComments(source: string): string {
+  // Strip JS/JSX block comments (/* ... */ and {/* ... */}) first, then // line
+  // comments without touching URL schemes like https:// or JSX apostrophes.
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:\\])\/\/[^\n]*/gm, "$1");
+}
+
+function collectTsxFiles(dirPath: string): string[] {
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const fullPath = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectTsxFiles(fullPath));
+    } else if (entry.isFile() && entry.name.endsWith(".tsx")) {
+      results.push(fullPath);
+    }
+  }
+  return results.sort();
+}
+
+describe("Cycle 80B: auth/admin/accuracy zero-.al-glass sweep & permanent global architecture guard", () => {
+  it("enforces zero .al-glass tokens recursively across src/app/ and src/components/ (ignoring comments) and verifies museum-editorial surfaces on all 5 Cycle 80B files", () => {
+    const srcRoot = path.resolve(__dirname, "..");
+
+    // 1. Verify all 5 Cycle 80B owned UI files have zero .al-glass and crisp solid editorial tokens
+    const cycle80BFiles = [
+      "app/accuracy/page.tsx",
+      "app/login/page.tsx",
+      "app/signup/page.tsx",
+      "app/admin/page.tsx",
+      "components/RequireAdmin.tsx",
+    ] as const;
+
+    for (const relPath of cycle80BFiles) {
+      const source = fs.readFileSync(path.join(srcRoot, relPath), "utf8");
+      expect(stripTsxComments(source), `${relPath} must have zero .al-glass`).not.toMatch(
+        /\bal-glass\b/,
+      );
+      expect(source, `${relPath} must use solid editorial surface tokens`).toContain(
+        "border border-[var(--al-outline)] bg-[var(--al-surface-card)]",
+      );
+      expect(source, `${relPath} must use premium shadow token`).toContain(
+        "shadow-[var(--al-shadow-premium)]",
+      );
+    }
+
+    // 2. Verify magnetic specular polish is wired on /accuracy, /login, and /signup
+    for (const relPath of [
+      "app/accuracy/page.tsx",
+      "app/login/page.tsx",
+      "app/signup/page.tsx",
+    ] as const) {
+      const source = fs.readFileSync(path.join(srcRoot, relPath), "utf8");
+      expect(source, `${relPath} must wire useMagneticPointerProps`).toContain(
+        "useMagneticPointerProps",
+      );
+      expect(source, `${relPath} must apply .al-magnetic-card`).toContain(
+        "al-magnetic-card",
+      );
+    }
+
+    // 3. Permanent recursive architecture guard across EVERY .tsx under src/app/ and src/components/.
+    // 100.0% zero legacy .al-glass invariant — NO allowlist remains!
+    const pendingExternalAllowlist = new Set<string>();
+
+    const allUiFiles = [
+      ...collectTsxFiles(path.join(srcRoot, "app")),
+      ...collectTsxFiles(path.join(srcRoot, "components")),
+    ];
+    expect(allUiFiles.length).toBeGreaterThan(50);
+
+    const violations: string[] = [];
+    for (const absPath of allUiFiles) {
+      const relPath = path.relative(srcRoot, absPath).split(path.sep).join("/");
+      if (pendingExternalAllowlist.has(relPath)) continue;
+
+      const raw = fs.readFileSync(absPath, "utf8");
+      const codeOnly = stripTsxComments(raw);
+      if (/\bal-glass\b/.test(codeOnly)) {
+        violations.push(relPath);
+      }
+    }
+
+    expect(
+      violations,
+      `Found forbidden legacy .al-glass class in: ${violations.join(", ")}`,
+    ).toEqual([]);
+  });
+
+  it("enforces strictly default-only Next.js 16 exports on /accuracy, /login, /signup, and /admin and renders magnetic solid cards with zero .al-glass", async () => {
+    const [accuracyMod, loginMod, signupMod, adminMod] = await Promise.all([
+      import("@/app/accuracy/page"),
+      import("@/app/login/page"),
+      import("@/app/signup/page"),
+      import("@/app/admin/page"),
+    ]);
+
+    for (const mod of [accuracyMod, loginMod, signupMod, adminMod]) {
+      expect(Object.keys(mod)).toEqual(["default"]);
+      expect(typeof mod.default).toBe("function");
+    }
+
+    mockMatchMedia({
+      "(prefers-reduced-motion: reduce)": false,
+      "(pointer: coarse)": false,
+    });
+    const raf = createManualRafController();
+
+    vi.mocked(api.fetchAuthConfig).mockResolvedValue({
+      google_configured: true,
+      dev_login_available: false,
+    });
+    vi.mocked(api.fetchMe).mockResolvedValue({
+      id: 2,
+      email: "member@marketpulse.io",
+      username: "Member",
+      saved_sectors: [],
+      preferences: {},
+      role: "user",
+      status: "active",
+      picture: null,
+      last_login_at: null,
+      created_at: "2026-01-10T00:00:00Z",
+      updated_at: "2026-01-10T00:00:00Z",
+    });
+    vi.mocked(api.fetchAccuracyStats).mockResolvedValue({
+      total: 12,
+      checked: 8,
+      unchecked: 4,
+      direction_correct: 6,
+      direction_incorrect: 2,
+      direction_accuracy_pct: 75,
+      avg_absolute_error_pct: 2.15,
+      by_signal_type: {},
+    });
+    vi.mocked(api.fetchChiefVerdictAccuracy).mockResolvedValue({
+      total: 0,
+      checked: 0,
+      correct: 0,
+      hit_rate: null,
+      buy_calls: 0,
+      sell_calls: 0,
+      hold_calls: 0,
+      recent: [],
+    });
+    vi.mocked(api.fetchAblation).mockResolvedValue({
+      total_reports_analyzed: 0,
+    });
+    vi.mocked(api.fetchReports).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 25,
+    });
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 50,
+    });
+
+    const LoginPage = loginMod.default;
+    const SignupPage = signupMod.default;
+    const AdminHome = adminMod.default;
+    const AccuracyPage = accuracyMod.default;
+
+    const makeQc = () =>
+      new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    // 1. /login: magnetic auth card with pointer tracking & zero .al-glass
+    const loginView = render(
+      <QueryClientProvider client={makeQc()}>
+        <LoginPage />
+      </QueryClientProvider>,
+    );
+    const loginCard = await screen.findByTestId("login-auth-card");
+    expect(loginCard).toHaveClass("al-magnetic-card");
+    expect(loginCard.className).toContain("bg-[var(--al-surface-card)]");
+    expect(loginView.container.querySelector(".al-glass")).toBeNull();
+
+    vi.spyOn(loginCard, "getBoundingClientRect").mockReturnValue({
+      left: 50,
+      top: 40,
+      right: 450,
+      bottom: 440,
+      width: 400,
+      height: 400,
+      x: 50,
+      y: 40,
+      toJSON: () => ({}),
+    });
+    fireEvent.mouseMove(loginCard, { clientX: 170, clientY: 120 });
+    act(() => {
+      raf.flushFrame(16);
+    });
+    expect(loginCard.style.getPropertyValue("--mx")).toBe("120px");
+    expect(loginCard.style.getPropertyValue("--my")).toBe("80px");
+    loginView.unmount();
+
+    // 2. /signup: magnetic auth card & zero .al-glass
+    const signupView = render(
+      <QueryClientProvider client={makeQc()}>
+        <SignupPage />
+      </QueryClientProvider>,
+    );
+    const signupCard = await screen.findByTestId("signup-auth-card");
+    expect(signupCard).toHaveClass("al-magnetic-card");
+    expect(signupCard.className).toContain("bg-[var(--al-surface-card)]");
+    expect(signupView.container.querySelector(".al-glass")).toBeNull();
+    signupView.unmount();
+
+    // 3. /admin + RequireAdmin 403 gate: solid editorial cards & zero .al-glass
+    const adminView = render(<AdminHome />);
+    expect(adminView.container.querySelector(".al-glass")).toBeNull();
+    adminView.unmount();
+
+    const gateView = render(
+      <QueryClientProvider client={makeQc()}>
+        <RequireAdmin>
+          <div>Secret</div>
+        </RequireAdmin>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Admin access required")).toBeInTheDocument();
+    });
+    expect(gateView.container.querySelector(".al-glass")).toBeNull();
+    gateView.unmount();
+
+    // 4. /accuracy: 4 top magnetic KPI cards & zero .al-glass anywhere in DOM
+    const accuracyView = render(
+      <QueryClientProvider client={makeQc()}>
+        <MarketProvider>
+          <AccuracyPage />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+    const kpiCards = await screen.findAllByTestId("accuracy-kpi-card");
+    expect(kpiCards).toHaveLength(4);
+    for (const card of kpiCards) {
+      expect(card).toHaveClass("al-magnetic-card");
+      expect(card.className).toContain("bg-[var(--al-surface-card)]");
+    }
+    expect(accuracyView.container.querySelector(".al-glass")).toBeNull();
+    accuracyView.unmount();
   });
 });

@@ -1879,3 +1879,78 @@ describe("Cycle 75C Milestone Commercial Proof & Solid Editorial Surfaces", () =
     }
   });
 });
+
+describe("Cycle 80C Milestone Cycle 80 Executive Proof Sync", () => {
+  it("highlights Cycles 76–80 flagship capabilities, 7 Retina PNG cards, 100% Zero-Glass 25-route craft, 65 green cycles, and 1,670+ tests on /plans and in Copy Executive Brief", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchPerformance).mockRejectedValue(new Error("offline"));
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      const { default: PlansPage } = await import("@/app/plans/page");
+      const { container } = renderWithProviders(<PlansPage />);
+
+      // Zero legacy .al-glass containers anywhere on /plans
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      const proofCallout = screen.getByTestId("plans-cycle-80-proof");
+      expect(proofCallout).toBeInTheDocument();
+      expect(proofCallout.className).not.toContain("al-glass");
+      expect(proofCallout).toHaveTextContent("1,670+");
+      expect(proofCallout).toHaveTextContent("65 Cycles");
+      expect(proofCallout).toHaveTextContent("7 Cards");
+      expect(proofCallout).toHaveTextContent(
+        "100% Zero-Glass Solid Editorial Craft across all 25 Next.js routes",
+      );
+      expect(proofCallout).toHaveTextContent(
+        "Position Trim/Add Rebalance Simulator",
+      );
+      expect(proofCallout).toHaveTextContent("House Money cushion");
+      expect(proofCallout).toHaveTextContent("Holding Buy-Thesis Tags");
+      expect(proofCallout).toHaveTextContent("1-Click Arm All Missing Stops");
+      expect(proofCallout).toHaveTextContent(
+        "Personal Risk Profile & Broker Defaults Global Sync",
+      );
+      expect(proofCallout).toHaveTextContent(
+        "1-Click Weekly Review Executive Packet",
+      );
+      expect(proofCallout).toHaveTextContent(
+        "1-Click Full Interactive HK/US Guided Demo Mode",
+      );
+
+      // Copy Executive Brief Markdown includes all Cycle 80 milestone items
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("plans-copy-pitch-btn"));
+      });
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      const briefMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(briefMd).toContain("## Milestone Cycle 80 Executive Proof (Cycles 76–80)");
+      expect(briefMd).toContain("Position Trim/Add Rebalance Simulator");
+      expect(briefMd).toContain("Holding Buy-Thesis Tags");
+      expect(briefMd).toContain("`Arm All Missing Stops`");
+      expect(briefMd).toContain("Personal Risk Profile & Broker Defaults Global Sync");
+      expect(briefMd).toContain("Weekly Review Executive Packet");
+      expect(briefMd).toContain("1-Click Full Interactive HK/US Guided Demo Mode");
+      expect(briefMd).toContain("7 Shareable `1200×630` Retina PNG Cards");
+      expect(briefMd).toContain(
+        "Trade Plan, Anti-FOMO Buy Check, Journal Scorecard, Discipline Streak, Privacy-Safe Portfolio Health, Head-to-Head Compare, Daily Commute Brief",
+      );
+      expect(briefMd).toContain(
+        "100% Zero-Glass Solid Editorial Craft across all 25 Next.js routes",
+      );
+      expect(briefMd).toContain("`1,670+` automated tests");
+      expect(briefMd).toContain("65 consecutive green CI cycles");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+});

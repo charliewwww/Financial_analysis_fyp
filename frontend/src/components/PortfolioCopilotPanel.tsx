@@ -282,6 +282,7 @@ export function PortfolioCopilotPanel() {
     ticker: string;
     surface: "desktop" | "mobile";
   } | null>(null);
+  const [frozenRowOrder, setFrozenRowOrder] = useState<string[] | null>(null);
   const [draftThesisTag, setDraftThesisTag] = useState<
     HoldingThesisTag | undefined
   >(undefined);
@@ -482,6 +483,32 @@ export function PortfolioCopilotPanel() {
       }),
     [portfolio, cardsByTicker, liveQuotesByTicker, catalystsByTicker, fxRate],
   );
+
+  const editingThesisTicker = editingThesis?.ticker ?? null;
+
+  // Freeze rendered ticker order while the inline buy-thesis editor is open so
+  // live quote/signal hydration never jumps rows mid-click under the pointer.
+  const renderedRows = useMemo(() => {
+    if (
+      editingThesisTicker === null ||
+      !frozenRowOrder ||
+      frozenRowOrder.length === 0
+    ) {
+      return evaluation.rows;
+    }
+    const orderIndex = new Map<string, number>();
+    frozenRowOrder.forEach((ticker, idx) => {
+      orderIndex.set(ticker, idx);
+    });
+    return [...evaluation.rows].sort((a, b) => {
+      const idxA = orderIndex.get(a.ticker);
+      const idxB = orderIndex.get(b.ticker);
+      if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+      if (idxA !== undefined) return -1;
+      if (idxB !== undefined) return 1;
+      return 0;
+    });
+  }, [evaluation.rows, editingThesisTicker, frozenRowOrder]);
 
   const recommendations = useMemo(
     () =>
@@ -752,8 +779,12 @@ export function PortfolioCopilotPanel() {
       editingThesis.surface === surface
     ) {
       setEditingThesis(null);
+      setFrozenRowOrder(null);
       return;
     }
+    setFrozenRowOrder((prev) =>
+      prev !== null ? prev : renderedRows.map((item) => item.ticker),
+    );
     setEditingThesis({ ticker: row.ticker, surface });
     setDraftThesisTag(row.holding.thesisTag);
     setDraftThesisNote(row.holding.note ?? "");
@@ -766,10 +797,12 @@ export function PortfolioCopilotPanel() {
     });
     playDeskSound("tick");
     setEditingThesis(null);
+    setFrozenRowOrder(null);
   }
 
   function handleCancelThesis() {
     setEditingThesis(null);
+    setFrozenRowOrder(null);
   }
 
   function clearRebalanceUndoState() {
@@ -797,6 +830,12 @@ export function PortfolioCopilotPanel() {
 
     if (payload.mode === "trim") {
       if (payload.newShares <= 0) {
+        if (
+          editingThesis?.ticker === normalizePortfolioTicker(targetHolding.ticker)
+        ) {
+          setEditingThesis(null);
+          setFrozenRowOrder(null);
+        }
         removePortfolioHolding(targetHolding.id);
       } else {
         upsertPortfolioHolding({
@@ -1022,6 +1061,8 @@ export function PortfolioCopilotPanel() {
     if (parsedCsv.holdings.length === 0) return;
 
     if (importMode === "replace") {
+      setEditingThesis(null);
+      setFrozenRowOrder(null);
       clearPortfolioState();
     }
 
@@ -1515,6 +1556,7 @@ export function PortfolioCopilotPanel() {
                   }
                   setJustArmedAllStops(false);
                   setEditingThesis(null);
+                  setFrozenRowOrder(null);
                   clearPortfolioState();
                 }}
                 title="Clear saved portfolio holdings and idle cash"
@@ -1851,7 +1893,7 @@ export function PortfolioCopilotPanel() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--al-outline)]">
-                    {evaluation.rows.map((row) => {
+                    {renderedRows.map((row) => {
                       const meta = ACTION_META[row.action];
                       const armed = hasArmedStop(row.ticker, levelAlerts);
                       const effectiveStop =
@@ -2004,6 +2046,7 @@ export function PortfolioCopilotPanel() {
                                 onClick={() => {
                                   if (editingThesis?.ticker === row.ticker) {
                                     setEditingThesis(null);
+                                    setFrozenRowOrder(null);
                                   }
                                   removePortfolioHolding(row.holding.id);
                                 }}
@@ -2022,7 +2065,7 @@ export function PortfolioCopilotPanel() {
 
               {/* Mobile Stacked Cards (390x844 0px overflow) */}
               <div className="space-y-3 md:hidden">
-                {evaluation.rows.map((row) => {
+                {renderedRows.map((row) => {
                   const meta = ACTION_META[row.action];
                   const armed = hasArmedStop(row.ticker, levelAlerts);
                   const effectiveStop =
@@ -2067,6 +2110,7 @@ export function PortfolioCopilotPanel() {
                           onClick={() => {
                             if (editingThesis?.ticker === row.ticker) {
                               setEditingThesis(null);
+                              setFrozenRowOrder(null);
                             }
                             removePortfolioHolding(row.holding.id);
                           }}

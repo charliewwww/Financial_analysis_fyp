@@ -985,7 +985,7 @@ function CitationPillWithPreview({
         <span
           id={tooltipId}
           role="tooltip"
-          className={`al-glass not-prose pointer-events-none absolute bottom-full z-50 mb-2 block w-72 max-w-[min(20rem,calc(100vw-2.5rem))] rounded-xl border p-3 text-left font-sans font-normal tracking-normal backdrop-blur-md sm:w-80 ${
+          className={`not-prose pointer-events-none absolute bottom-full z-50 mb-2 block w-72 max-w-[min(20rem,calc(100vw-2.5rem))] rounded-xl border border-slate-200 bg-white p-3 text-left font-sans font-normal tracking-normal opacity-100 shadow-2xl dark:border-slate-700 dark:bg-[#161e2e] sm:w-80 ${
             align === "right" ? "right-0" : "left-0"
           }`}
           style={{
@@ -1203,7 +1203,7 @@ function HorizonStanceTable({
     <section
       id="horizons"
       data-testid="horizon-stance-section"
-      className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 overflow-x-clip"
+      className="al-print-block min-w-0 max-w-full scroll-mt-20 overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
     >
       <div
         className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
@@ -1537,7 +1537,7 @@ function PriceTechnicalSnapshotStrip({
     <section
       id="price-technicals"
       data-testid="price-technical-strip"
-      className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 overflow-hidden"
+      className="al-print-block min-w-0 max-w-full scroll-mt-20 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
     >
       <div
         className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
@@ -1634,7 +1634,7 @@ function SupplyChainRippleStrip({ card }: { card: SignalCard }) {
   return (
     <section
       id="supply-chain"
-      className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 overflow-hidden"
+      className="al-print-block min-w-0 max-w-full scroll-mt-20 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
     >
       <div
         className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
@@ -1700,7 +1700,7 @@ function PredictionsAuditTable({
   return (
     <section
       id="predictions-audit"
-      className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 overflow-hidden"
+      className="al-print-block min-w-0 max-w-full scroll-mt-20 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
     >
       <div
         className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
@@ -1885,7 +1885,7 @@ function ClaimLedger({ card }: { card: SignalCard }) {
   return (
     <section
       id="numerical-claims"
-      className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 space-y-4 overflow-x-clip p-4 sm:p-5"
+      className="al-print-block min-w-0 max-w-full scroll-mt-20 space-y-4 overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -2102,7 +2102,7 @@ function SourcePackGrid({
   return (
     <section
       id="source-pack"
-      className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 space-y-4 overflow-x-clip p-4 sm:p-5"
+      className="al-print-block min-w-0 max-w-full scroll-mt-20 space-y-4 overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
@@ -2811,7 +2811,7 @@ export default function SignalDetailPage() {
       {/* Institutional Tear-Sheet Masthead (uses <section> so @media print preserves it) */}
       <section
         aria-label="Signal tear-sheet masthead"
-        className="al-glass al-print-block relative min-w-0 max-w-full overflow-hidden"
+        className="al-print-block relative min-w-0 max-w-full overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
       >
         <div
           className="h-[3px] w-full"
@@ -3157,7 +3157,7 @@ export default function SignalDetailPage() {
         id="overview"
         data-testid="executive-summary-matrix"
         aria-label="Executive summary matrix"
-        className="al-glass al-print-block min-w-0 max-w-full scroll-mt-20 overflow-x-clip"
+        className="al-print-block min-w-0 max-w-full scroll-mt-20 overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
       >
         <div
           className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
@@ -3586,7 +3586,7 @@ export default function SignalDetailPage() {
                 <article
                   key={`${section.heading}-${sectionIdx}`}
                   data-testid={`memo-section-${section.heading.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
-                  className="al-glass al-print-block min-w-0 max-w-full overflow-x-clip"
+                  className="al-print-block min-w-0 max-w-full overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
                 >
                   <div
                     className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 sm:px-5"
@@ -3695,7 +3695,7 @@ export default function SignalDetailPage() {
           </div>
         </section>
       ) : (
-        <section className="al-glass al-print-block min-w-0 max-w-full space-y-2 overflow-x-clip p-4 sm:p-5">
+        <section className="al-print-block min-w-0 max-w-full space-y-2 overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
           <div className="flex items-center gap-2">
             <FileText className="size-4 text-[var(--al-on-surface-muted)]" aria-hidden />
             <h2 className="text-sm font-bold sm:text-base">Analysis</h2>
@@ -3708,7 +3708,7 @@ export default function SignalDetailPage() {
 
       {/* Data Quality Note */}
       {card.sufficiency_reasoning || card.data_sufficiency ? (
-        <section className="al-glass al-print-block min-w-0 max-w-full space-y-2.5 overflow-x-clip p-4 sm:p-5">
+        <section className="al-print-block min-w-0 max-w-full space-y-2.5 overflow-x-clip rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)] sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Gauge className="size-4 text-[var(--al-on-surface-muted)]" aria-hidden />

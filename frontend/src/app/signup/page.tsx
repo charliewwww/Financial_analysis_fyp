@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { fetchAuthConfig, googleLoginUrl } from "@/lib/api";
+import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { BrandMark } from "@/components/BrandMark";
 
 function GoogleIcon() {
@@ -30,6 +31,7 @@ function GoogleIcon() {
 }
 
 function SignupInner() {
+  const magneticAuthProps = useMagneticPointerProps<HTMLDivElement>();
   const { data: cfg } = useQuery({
     queryKey: ["auth", "config"],
     queryFn: fetchAuthConfig,
@@ -40,7 +42,11 @@ function SignupInner() {
 
   return (
     <div className="flex min-h-[70vh] items-center justify-center px-4">
-      <div className="al-glass w-full max-w-md p-8 text-center space-y-5">
+      <div
+        data-testid="signup-auth-card"
+        {...magneticAuthProps}
+        className="al-magnetic-card w-full max-w-md space-y-5 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-8 text-center shadow-[var(--al-shadow-premium)]"
+      >
         <div className="flex flex-col items-center gap-3">
           <BrandMark size={40} aria-hidden />
           <div>
@@ -73,7 +79,7 @@ function SignupInner() {
             className="text-sm"
             style={{ color: "var(--al-on-surface-muted)" }}
           >
-            Google sign-in isn't configured yet. Please contact the
+            Google sign-in isn&apos;t configured yet. Please contact the
             administrator.
           </div>
         )}

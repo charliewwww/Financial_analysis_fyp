@@ -29,7 +29,7 @@ function ChangeValue({ value }: { value: number | null }) {
 export function SectorPulseCard({ sector }: { sector: SectorRead }) {
   const { advancers, decliners, total } = sector.breadth;
   return (
-    <article className="al-glass p-5 space-y-4">
+    <article className="space-y-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="text-lg">{sector.name}</h3>

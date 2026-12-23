@@ -26,7 +26,7 @@ export default function RouteError({
 
   return (
     <div className="flex min-h-[60vh] items-center justify-center">
-      <div className="al-glass flex max-w-md flex-col items-center gap-4 p-8 text-center">
+      <div className="flex max-w-md flex-col items-center gap-4 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-8 text-center shadow-[var(--al-shadow-premium)]">
         <AlertTriangle className="size-7 text-destructive" aria-hidden />
         <div className="space-y-1.5">
           <h1 className="text-lg font-semibold">This view ran into a problem</h1>

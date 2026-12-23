@@ -11,12 +11,17 @@ export interface KpiCardProps {
 }
 
 /**
- * KpiCard — frosted glass tile used on dashboard hero strips
+ * KpiCard — solid museum-editorial metric tile used on dashboard hero strips
  * (Market Pulse, Today summary, Track Record header).
  */
 export function KpiCard({ label, value, sub, adornment, className }: KpiCardProps) {
   return (
-    <div className={cn("al-glass p-4 flex flex-col gap-1", className)}>
+    <div
+      className={cn(
+        "flex flex-col gap-1 rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 shadow-[var(--al-shadow-premium)]",
+        className,
+      )}
+    >
       <div className="flex items-start justify-between gap-2">
         <span className="al-eyebrow">{label}</span>
         {adornment ? <div className="shrink-0">{adornment}</div> : null}

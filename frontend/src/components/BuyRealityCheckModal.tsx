@@ -870,7 +870,7 @@ function verdictBannerClasses(verdict: BuyCheckVerdict): {
 
 /**
  * 1-Click "Should I Buy Right Now?" Anti-FOMO Decision Gate Modal.
- * Solid opaque institutional surface (ZERO al-glass, ZERO backdrop-blur).
+ * Solid opaque institutional surface (ZERO glassmorphism, ZERO backdrop-blur).
  */
 export function BuyRealityCheckModal({
   open,

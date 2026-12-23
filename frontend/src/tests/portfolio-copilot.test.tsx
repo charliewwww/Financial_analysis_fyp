@@ -1339,4 +1339,250 @@ describe("Cycle 79 Track 79A: Buy-Thesis Tags, Anti-Panic Notes & 1-Click Arm Al
     expect(panel.querySelector(".al-glass")).toBeNull();
     expect(panel.innerHTML).not.toContain("al-glass");
   });
+
+  it("freezes rendered holdings row order while inline buy-thesis editing is open during incoming live quote/signal updates, then restores live urgency sort on close", async () => {
+    type SignalsResult = Awaited<ReturnType<typeof api.fetchSignals>>;
+    type QuotesResult = Awaited<ReturnType<typeof api.fetchMarketQuotes>>;
+    type FxResult = Awaited<ReturnType<typeof api.fetchMarketFx>>;
+    type CatalystsResult = Awaited<ReturnType<typeof api.fetchMarketCatalysts>>;
+
+    let resolveSignals!: (value: SignalsResult) => void;
+    let resolveUsQuotes!: (value: QuotesResult) => void;
+    let resolveHkQuotes!: (value: QuotesResult) => void;
+    let resolveFx!: (value: FxResult) => void;
+    const catalystResolvers: Array<(value: CatalystsResult) => void> = [];
+
+    vi.mocked(api.fetchSignals).mockImplementation(
+      () => new Promise<SignalsResult>((resolve) => { resolveSignals = resolve; }),
+    );
+    vi.mocked(api.fetchMarketQuotes).mockImplementation((market) =>
+      new Promise<QuotesResult>((resolve) => {
+        if (market === "hk") resolveHkQuotes = resolve;
+        else resolveUsQuotes = resolve;
+      }),
+    );
+    vi.mocked(api.fetchMarketFx).mockImplementation(
+      () => new Promise<FxResult>((resolve) => { resolveFx = resolve; }),
+    );
+    vi.mocked(api.fetchMarketCatalysts).mockImplementation(
+      () =>
+        new Promise<CatalystsResult>((resolve) => {
+          catalystResolvers.push(resolve);
+        }),
+    );
+
+    loadSampleHkUsPortfolio();
+    const { container } = render(<PortfolioCopilotPanel />);
+
+    const getDesktopTickerOrder = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>('[data-testid^="portfolio-row-"]'),
+      ).map((el) =>
+        el.getAttribute("data-testid")!.replace("portfolio-row-", ""),
+      );
+
+    const getMobileTickerOrder = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-testid^="portfolio-mobile-card-"]',
+        ),
+      ).map((el) =>
+        el.getAttribute("data-testid")!.replace("portfolio-mobile-card-", ""),
+      );
+
+    // Capture initial pre-hydration row order (all HOLD, sorted by cost-basis weight)
+    const initialOrder = getDesktopTickerOrder();
+    expect(initialOrder).toHaveLength(4);
+    expect(getMobileTickerOrder()).toEqual(initialOrder);
+    // 1299.HK starts behind 0700.HK / NVDA / MSFT before live quotes arrive
+    expect(initialOrder[0]).not.toBe("1299.HK");
+
+    // Open inline thesis editor on the first holding before live quotes hydrate
+    const editedTicker = initialOrder[0];
+    fireEvent.click(screen.getByTestId(`portfolio-edit-thesis-${editedTicker}`));
+    const noteInput = screen.getByTestId(
+      `portfolio-thesis-note-input-${editedTicker}`,
+    );
+    fireEvent.change(noteInput, {
+      target: { value: "Mid-edit anti-panic thesis draft" },
+    });
+
+    // Hydrate live signals & quotes that flip 1299.HK into STOP_AT_RISK (highest urgency!)
+    // and shift relative weights across every holding
+    await act(async () => {
+      resolveSignals({
+        items: [
+          makeCard({
+            id: 901,
+            ticker: "0700.HK",
+            signal: "BULLISH",
+            spot: 390,
+            support: 350,
+            resistance: 445,
+          }),
+          makeCard({
+            id: 902,
+            ticker: "NVDA",
+            signal: "BULLISH",
+            spot: 155,
+            support: 130,
+            resistance: 185,
+          }),
+          makeCard({
+            id: 903,
+            ticker: "MSFT",
+            signal: "NEUTRAL",
+            spot: 445,
+            support: 410,
+            resistance: 475,
+          }),
+          makeCard({
+            id: 904,
+            ticker: "1299.HK",
+            signal: "BULLISH",
+            spot: 70,
+            support: 65,
+            resistance: 84,
+          }),
+        ],
+        total: 4,
+        page: 1,
+        page_size: 100,
+      });
+      resolveHkQuotes({
+        market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+        scanned_at: 1766500100,
+        count: 2,
+        rows: [
+          {
+            ticker: "0700.HK",
+            sectors: [],
+            price: 392,
+            change_1d_pct: 0.6,
+            change_1w_pct: 1.8,
+            volume: 11000000,
+            error: null,
+          },
+          {
+            ticker: "1299.HK",
+            sectors: [],
+            price: 60, // Breached HK$65 support stop -> STOP_AT_RISK!
+            change_1d_pct: -6.2,
+            change_1w_pct: -8.5,
+            volume: 15000000,
+            error: null,
+          },
+        ],
+      });
+      resolveUsQuotes({
+        market: { id: "us", name: "US Equities", currency: "USD" },
+        scanned_at: 1766500100,
+        count: 2,
+        rows: [
+          {
+            ticker: "NVDA",
+            sectors: [],
+            price: 160, // +17.2% gain above $136.50 cost basis (R:R < 1.5 -> HOLD until earnings catalyst)
+            change_1d_pct: 4.2,
+            change_1w_pct: 9.1,
+            volume: 55000000,
+            error: null,
+          },
+          {
+            ticker: "MSFT",
+            sectors: [],
+            price: 448,
+            change_1d_pct: 0.4,
+            change_1w_pct: 1.0,
+            volume: 17000000,
+            error: null,
+          },
+        ],
+      });
+      resolveFx({
+        pair: "USDHKD",
+        rate: 7.78,
+        inverse_rate: 1 / 7.78,
+        as_of: "2026-12-23T00:00:00Z",
+        source: "yfinance",
+        cached: true,
+      });
+    });
+
+    // Confirm live quotes & STOP AT RISK verdict genuinely hydrated in place
+    await waitFor(() => {
+      const aiaRow = screen.getByTestId("portfolio-row-1299.HK");
+      expect(aiaRow).toHaveTextContent("HK$60.00");
+      expect(aiaRow).toHaveTextContent("STOP AT RISK");
+    });
+
+    // Row order MUST remain strictly frozen while the thesis editor is open
+    expect(getDesktopTickerOrder()).toEqual(initialOrder);
+    expect(getMobileTickerOrder()).toEqual(initialOrder);
+    expect(
+      screen.getByTestId(`portfolio-thesis-note-input-${editedTicker}`),
+    ).toHaveValue("Mid-edit anti-panic thesis draft");
+
+    // Closing via Save immediately unfreezes & restores live action-urgency sort (1299.HK first!)
+    fireEvent.click(screen.getByTestId(`portfolio-thesis-save-${editedTicker}`));
+
+    expect(
+      screen.queryByTestId(`portfolio-thesis-editor-${editedTicker}`),
+    ).not.toBeInTheDocument();
+    expect(getDesktopTickerOrder()[0]).toBe("1299.HK");
+    expect(getMobileTickerOrder()[0]).toBe("1299.HK");
+    expect(
+      screen.getByTestId(`portfolio-thesis-note-${editedTicker}`),
+    ).toHaveTextContent("Mid-edit anti-panic thesis draft");
+
+    // Verify Cancel path also freezes against incoming catalyst re-sorts and immediately restores order on Cancel
+    const postSaveOrder = getDesktopTickerOrder();
+    expect(postSaveOrder).toEqual(["1299.HK", "0700.HK", "MSFT", "NVDA"]);
+
+    fireEvent.click(screen.getByTestId("portfolio-edit-thesis-0700.HK"));
+
+    // Resolve catalyst hydration flagging NVDA earnings in 5d (+17.2% gain -> TRIM_PROTECT!)
+    await act(async () => {
+      for (const resolve of catalystResolvers.splice(0)) {
+        resolve({
+          as_of: "2026-12-23T00:00:00Z",
+          items: [
+            makeCatalyst({
+              ticker: "NVDA",
+              days_to_earnings: 5,
+              event_risk_level: "imminent",
+            }),
+          ],
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("portfolio-row-NVDA")).toHaveTextContent(
+        "TRIM / PROTECT",
+      );
+    });
+
+    // Order stays frozen while 0700.HK editor is open (NVDA does NOT jump ahead!)
+    expect(getDesktopTickerOrder()).toEqual(postSaveOrder);
+    expect(getMobileTickerOrder()).toEqual(postSaveOrder);
+
+    // Clicking Cancel immediately unfreezes & lifts TRIM_PROTECT NVDA to index 1
+    fireEvent.click(screen.getByTestId("portfolio-thesis-cancel-0700.HK"));
+    expect(
+      screen.queryByTestId("portfolio-thesis-editor-0700.HK"),
+    ).not.toBeInTheDocument();
+    expect(getDesktopTickerOrder()).toEqual([
+      "1299.HK",
+      "NVDA",
+      "0700.HK",
+      "MSFT",
+    ]);
+    expect(getMobileTickerOrder()).toEqual([
+      "1299.HK",
+      "NVDA",
+      "0700.HK",
+      "MSFT",
+    ]);
+  });
 });

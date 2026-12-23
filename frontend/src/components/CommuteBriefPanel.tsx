@@ -3790,7 +3790,7 @@ export function CommuteBriefPanel({
     <section
       aria-label="60-Second Commute Brief"
       data-testid="commute-brief-panel"
-      className="al-glass min-w-0 overflow-hidden"
+      className="min-w-0 overflow-hidden rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] shadow-[var(--al-shadow-premium)]"
     >
       {/* Print-Only Institutional Morning Sheet Masthead (uses <section> so @media print preserves it) */}
       <section

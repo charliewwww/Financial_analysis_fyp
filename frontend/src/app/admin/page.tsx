@@ -1,7 +1,5 @@
 import Link from "next/link";
 
-export const metadata = { title: "Admin Console — MarketPulse" };
-
 const SECTIONS = [
   {
     href: "/admin/access",
@@ -40,7 +38,7 @@ export default function AdminHome() {
           <Link
             key={s.href}
             href={s.href}
-            className="al-glass p-5 hover:-translate-y-0.5 transition-transform"
+            className="al-card-interactive block rounded-[var(--al-radius-card)] border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 shadow-[var(--al-shadow-premium)]"
           >
             <div className="al-section-title text-base">{s.title}</div>
             <p
