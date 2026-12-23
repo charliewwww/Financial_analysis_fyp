@@ -38,6 +38,7 @@ import {
   OPEN_EVIDENCE_CHAT_EVENT,
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
+import * as deskAudio from "@/lib/desk-audio";
 
 vi.mock("@/lib/api", () => ({
   fetchTickerDossier: vi.fn(),
@@ -1357,5 +1358,191 @@ describe("FullResearchDossierPanel", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Full Research Report/i }));
     expect(screen.getByTestId("dossier-section-toc")).toBeInTheDocument();
     expect(screen.getByTestId("dossier-read-time-pill")).toHaveTextContent("~6 min scan");
+  });
+
+  it("toggles max-w-3xl editorial Focus Width via dossier-reading-width-toggle, hides on Audit tab, carries print:hidden, and fires playDeskSound('tick') on ergonomic interactions", async () => {
+    const sample = makeSampleDossier();
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(sample);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    try {
+      renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+
+      expect(
+        await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      const widthBtn = screen.getByTestId("dossier-reading-width-toggle");
+      const sectionsContainer = screen.getByTestId("dossier-sections-container");
+
+      expect(widthBtn).toHaveAttribute("aria-pressed", "false");
+      expect(widthBtn).toHaveTextContent("Focus Width");
+      expect(widthBtn.className).toContain("al-chip-btn");
+      expect(widthBtn.className).toContain("print:hidden");
+      expect(sectionsContainer.className).toContain("max-w-none");
+      expect(sectionsContainer.className).not.toContain("max-w-3xl");
+      expect(sectionsContainer.className).toContain("print:max-w-none");
+
+      // Toggle ON -> comfortable ~72ch editorial reading width (max-w-3xl mx-auto) + tick cue
+      fireEvent.click(widthBtn);
+      expect(widthBtn).toHaveAttribute("aria-pressed", "true");
+      expect(widthBtn).toHaveTextContent("Full Width");
+      expect(sectionsContainer.className).toContain("max-w-3xl");
+      expect(sectionsContainer.className).toContain("mx-auto");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Toggle OFF -> full desk width (max-w-none)
+      soundSpy.mockClear();
+      fireEvent.click(widthBtn);
+      expect(widthBtn).toHaveAttribute("aria-pressed", "false");
+      expect(widthBtn).toHaveTextContent("Focus Width");
+      expect(sectionsContainer.className).toContain("max-w-none");
+      expect(sectionsContainer.className).not.toContain("max-w-3xl");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Copy Section fires subtle opt-in tick cue and settles cleanly
+      soundSpy.mockClear();
+      const copySec1Btn = screen.getByTestId("dossier-copy-section-executive-summary");
+      fireEvent.click(copySec1Btn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      await waitFor(() => {
+        expect(copySec1Btn).toHaveTextContent("✓ Copied");
+      });
+
+      // Switching to Audit tab hides dossier-reading-width-toggle & fires tick cue
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByRole("tab", { name: /Audit Proof & Raw Data/i }));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(screen.queryByTestId("dossier-reading-width-toggle")).toBeNull();
+
+      // Returning to Report tab restores toggle & fires tick cue
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByRole("tab", { name: /Full Research Report/i }));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(screen.getByTestId("dossier-reading-width-toggle")).toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
+
+  it("collapses and expands all 6 dossier sections via dossier-collapse-all-btn, supports per-section disclosure with print:block, and auto-expands collapsed target on TOC jump", async () => {
+    const sample = makeSampleDossier();
+    vi.mocked(api.fetchTickerDossier).mockResolvedValueOnce(sample);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderPanel(<FullResearchDossierPanel ticker="NVDA" hasStage1Cards />);
+
+      expect(
+        await screen.findByText(/NVDA Institutional Initiation Dossier/i),
+      ).toBeInTheDocument();
+
+      const collapseAllBtn = screen.getByTestId("dossier-collapse-all-btn");
+      expect(collapseAllBtn).toHaveAttribute("aria-pressed", "false");
+      expect(collapseAllBtn).toHaveTextContent("Collapse All");
+      expect(collapseAllBtn.className).toContain("al-chip-btn");
+      expect(collapseAllBtn.className).toContain("print:hidden");
+
+      // All 6 sections start expanded
+      for (const sec of sample.sections) {
+        expect(screen.getByTestId(`dossier-section-toggle-${sec.id}`)).toHaveAttribute(
+          "aria-expanded",
+          "true",
+        );
+        const body = screen.getByTestId(`dossier-section-body-${sec.id}`);
+        expect(body).toHaveAttribute("data-collapsed", "false");
+        expect(body.className).not.toContain("hidden");
+      }
+
+      // Click Collapse All -> all 6 fold cleanly while keeping print:block for @media print
+      fireEvent.click(collapseAllBtn);
+      expect(collapseAllBtn).toHaveAttribute("aria-pressed", "true");
+      expect(collapseAllBtn).toHaveTextContent("Expand All");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      for (const sec of sample.sections) {
+        expect(screen.getByTestId(`dossier-section-toggle-${sec.id}`)).toHaveAttribute(
+          "aria-expanded",
+          "false",
+        );
+        const body = screen.getByTestId(`dossier-section-body-${sec.id}`);
+        expect(body).toHaveAttribute("data-collapsed", "true");
+        expect(body.className).toContain("hidden");
+        expect(body.className).toContain("print:block");
+      }
+
+      // Clicking a TOC jump link (03 Valuation) automatically re-expands its collapsed target section & smooth-scrolls
+      const valuationArticle = document.getElementById("dossier-section-financial-valuation");
+      expect(valuationArticle).toBeTruthy();
+      const scrollSpy = vi.fn();
+      (valuationArticle as HTMLElement).scrollIntoView = scrollSpy;
+
+      soundSpy.mockClear();
+      fireEvent.click(screen.getByTestId("dossier-toc-btn-financial-valuation"));
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+      expect(screen.getByTestId("dossier-section-toggle-financial-valuation")).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(screen.getByTestId("dossier-section-body-financial-valuation")).toHaveAttribute(
+        "data-collapsed",
+        "false",
+      );
+      // Other sections remain collapsed and button returns to Collapse All
+      expect(screen.getByTestId("dossier-section-body-executive-summary")).toHaveAttribute(
+        "data-collapsed",
+        "true",
+      );
+      expect(collapseAllBtn).toHaveAttribute("aria-pressed", "false");
+      expect(collapseAllBtn).toHaveTextContent("Collapse All");
+
+      // Individual per-section header disclosure toggle opens Risks cleanly alongside Valuation
+      fireEvent.click(screen.getByTestId("dossier-section-toggle-premortem-risks"));
+      expect(screen.getByTestId("dossier-section-toggle-premortem-risks")).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(screen.getByTestId("dossier-section-body-premortem-risks")).toHaveAttribute(
+        "data-collapsed",
+        "false",
+      );
+
+      // Collapse All then Expand All restores all 6 sections cleanly
+      fireEvent.click(collapseAllBtn);
+      expect(collapseAllBtn).toHaveAttribute("aria-pressed", "true");
+      expect(collapseAllBtn).toHaveTextContent("Expand All");
+
+      fireEvent.click(collapseAllBtn);
+      expect(collapseAllBtn).toHaveAttribute("aria-pressed", "false");
+      expect(collapseAllBtn).toHaveTextContent("Collapse All");
+      for (const sec of sample.sections) {
+        expect(screen.getByTestId(`dossier-section-toggle-${sec.id}`)).toHaveAttribute(
+          "aria-expanded",
+          "true",
+        );
+        expect(screen.getByTestId(`dossier-section-body-${sec.id}`)).toHaveAttribute(
+          "data-collapsed",
+          "false",
+        );
+      }
+    } finally {
+      soundSpy.mockRestore();
+    }
   });
 });

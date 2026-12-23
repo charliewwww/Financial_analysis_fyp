@@ -763,7 +763,8 @@ export default function PlansPage() {
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--al-on-surface-muted)]">
           <span>
-            <strong className="font-semibold text-[var(--al-on-surface)]">Starter:</strong> Free
+            <strong className="font-semibold text-[var(--al-on-surface)]">Starter:</strong>{" "}
+            Free
           </span>
           <span aria-hidden="true">·</span>
           <span>
@@ -1503,7 +1504,8 @@ export default function PlansPage() {
                 aria-hidden
               />
               <span>
-                <strong>Risk-Capped 3-Tranche Scaled Entry Planner</strong> (50/50, 40/35/25, 25/35/40, guaranteed Max Loss ≤ Cap, HKEX board-lot snapping &amp; 1-click Arm Pullback Entry alert)
+                <strong>Risk-Capped 3-Tranche Scaled Entry Planner</strong>{" "}
+                (50/50, 40/35/25, 25/35/40, guaranteed Max Loss ≤ Cap, HKEX board-lot snapping &amp; 1-click Arm Pullback Entry alert)
               </span>
             </li>
             <li className="flex items-start gap-2">
@@ -1513,7 +1515,8 @@ export default function PlansPage() {
                 aria-hidden
               />
               <span>
-                <strong>Live In Book · N sh Personal Holdings Awareness Everywhere</strong> (/tickers Decision Hero + 1-click + Track Holding, /list overlay + In Book (N) filter, 30s Blitz Drawer + 1-click Arm Stop)
+                <strong>Live In Book · N sh Personal Holdings Awareness Everywhere</strong>{" "}
+                (/tickers Decision Hero + 1-click + Track Holding, /list overlay + In Book (N) filter, 30s Blitz Drawer + 1-click Arm Stop)
               </span>
             </li>
             <li className="flex items-start gap-2">
@@ -1523,7 +1526,12 @@ export default function PlansPage() {
                 aria-hidden
               />
               <span>
-                <strong>AppNav + Quick Alert Creator</strong> (700 → 0700.HK auto-normalization), <strong>Idle Cash Yield &amp; Dry Powder Runway</strong> (PortfolioIncomeCard), &amp; <strong>Underwater Loss-Asymmetry Recovery Strip</strong> with mind-reading Avg-Down Sim / Trim Sim → auto-focus bridges &amp; 1-click Log Journal
+                <strong>AppNav + Quick Alert Creator</strong>{" "}
+                (700 → 0700.HK auto-normalization),{" "}
+                <strong>Idle Cash Yield &amp; Dry Powder Runway</strong>{" "}
+                (PortfolioIncomeCard), &amp;{" "}
+                <strong>Underwater Loss-Asymmetry Recovery Strip</strong>{" "}
+                with mind-reading Avg-Down Sim / Trim Sim → auto-focus bridges &amp; 1-click Log Journal
               </span>
             </li>
             <li className="flex items-start gap-2">
@@ -1533,7 +1541,10 @@ export default function PlansPage() {
                 aria-hidden
               />
               <span>
-                <strong>Private 7-Store Full-Workspace .json Backup &amp; Atomic Restore</strong> (BYO API keys excluded) + <strong>★ Pinned Stock Ideas</strong> across /, /tickers, 30s Blitz &amp; Cmd+K
+                <strong>Private 7-Store Full-Workspace .json Backup &amp; Atomic Restore</strong>{" "}
+                (BYO API keys excluded) +{" "}
+                <strong>★ Pinned Stock Ideas</strong>{" "}
+                across /, /tickers, 30s Blitz &amp; Cmd+K
               </span>
             </li>
           </ul>
@@ -1627,7 +1638,11 @@ export default function PlansPage() {
                 aria-hidden
               />
               <span>
-                <strong>Position Trim/Add Rebalance Simulator</strong> (HKEX board-lot snapping, House Money cushion, 5s Undo), <strong>Holding Buy-Thesis Tags</strong> &amp; <strong>1-Click Arm All Missing Stops</strong>
+                <strong>Position Trim/Add Rebalance Simulator</strong>{" "}
+                (HKEX board-lot snapping, House Money cushion, 5s Undo),{" "}
+                <strong>Holding Buy-Thesis Tags</strong>{" "}
+                &amp;{" "}
+                <strong>1-Click Arm All Missing Stops</strong>
               </span>
             </li>
             <li className="flex items-start gap-2">
@@ -1637,7 +1652,8 @@ export default function PlansPage() {
                 aria-hidden
               />
               <span>
-                <strong>Personal Risk Profile &amp; Broker Defaults Global Sync</strong> (US $, HKEX HK$, Risk %, Max Single-Name Cap %, Preferred Broker across Trade Planner, Allocator, Buy Check, Exposure Guard &amp; Daily Queue)
+                <strong>Personal Risk Profile &amp; Broker Defaults Global Sync</strong>{" "}
+                (US $, HKEX HK$, Risk %, Max Single-Name Cap %, Preferred Broker across Trade Planner, Allocator, Buy Check, Exposure Guard &amp; Daily Queue)
               </span>
             </li>
             <li className="flex items-start gap-2">
@@ -1647,7 +1663,10 @@ export default function PlansPage() {
                 aria-hidden
               />
               <span>
-                <strong>1-Click Weekly Review Executive Packet</strong> (Grade A–D, Notion/Obsidian .md Copy &amp; Download) + <strong>1-Click Full Interactive HK/US Guided Demo Mode</strong> (/, /plans, Cmd+K)
+                <strong>1-Click Weekly Review Executive Packet</strong>{" "}
+                (Grade A–D, Notion/Obsidian .md Copy &amp; Download) +{" "}
+                <strong>1-Click Full Interactive HK/US Guided Demo Mode</strong>{" "}
+                (/, /plans, Cmd+K)
               </span>
             </li>
           </ul>

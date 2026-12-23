@@ -1,0 +1,685 @@
+/**
+ * Unit & integration tests for Cycle 86 Track 86B:
+ * - Sector Concentration & Hidden Tech-Beta Guard (`PortfolioSectorBalanceStrip.tsx`)
+ * - Pure sector classifier (`getPortfolioHoldingSector`) & calculator (`computePortfolioSectorBalance`)
+ * - Live mount, interactive pills, and dynamic concentration updates inside `PortfolioCopilotPanel.tsx`
+ */
+
+import React from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { clearPortfolioCatalystCache } from "@/components/PortfolioCatalystRadar";
+import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
+import {
+  computePortfolioSectorBalance,
+  getPortfolioHoldingSector,
+  PortfolioSectorBalanceStrip,
+  type PortfolioSectorBalanceRowInput,
+} from "@/components/PortfolioSectorBalanceStrip";
+import * as api from "@/lib/api";
+import * as deskAudio from "@/lib/desk-audio";
+import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
+import {
+  clearPortfolioState,
+  loadSampleHkUsPortfolio,
+  setPortfolioIdleCash,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import { resetPersonalRiskProfile } from "@/lib/risk-profile-store";
+import { clearTradeJournal } from "@/lib/trade-journal-store";
+import type { Signal, SignalCard } from "@/types/api";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/portfolio",
+}));
+
+vi.mock("@/lib/api", () => ({
+  fetchSignals: vi.fn(),
+  fetchMarketQuotes: vi.fn(),
+  fetchMarketFx: vi.fn(),
+  fetchMarketCatalysts: vi.fn(),
+}));
+
+function makeCard(
+  overrides: Partial<SignalCard> & {
+    ticker: string;
+    signal: Signal;
+    spot?: number;
+    support?: number;
+    resistance?: number;
+  },
+): SignalCard {
+  const { ticker, signal, spot, support, resistance, ...rest } = overrides;
+  const currency = ticker.toUpperCase().endsWith(".HK") ? "HKD" : "USD";
+  const price_snapshot =
+    spot != null ? [{ ticker, price: spot, currency }] : [];
+  const techRow: Record<string, unknown> = { ticker };
+  if (spot != null) techRow.current_price = spot;
+  if (support != null) techRow.support_level = support;
+  if (resistance != null) techRow.resistance_level = resistance;
+
+  return {
+    id: 1,
+    ticker,
+    run_id: "run-86b",
+    agent_id: 1,
+    signal,
+    conviction: 4,
+    one_line: `${ticker} thesis`,
+    key_catalyst: "Sector momentum",
+    key_risk: null,
+    confidence: 0.85,
+    signal_type: "equity",
+    conviction_stated: true,
+    validation_score: "PASSED",
+    supply_chain_impact: null,
+    sources: [],
+    numerical_claims: [],
+    sector_context: null,
+    price_snapshot,
+    technical_snapshot: Object.keys(techRow).length > 1 ? [techRow] : [],
+    created_at: "2026-12-23T00:00:00Z",
+    status: "published",
+    ...rest,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  window.localStorage.clear();
+  clearPortfolioState();
+  clearAllLevelAlerts();
+  clearPortfolioCatalystCache();
+  resetPersonalRiskProfile();
+  clearTradeJournal();
+
+  vi.mocked(api.fetchSignals).mockResolvedValue({
+    items: [
+      makeCard({
+        id: 861,
+        ticker: "0700.HK",
+        signal: "BULLISH",
+        spot: 395,
+        support: 365,
+        resistance: 445,
+      }),
+      makeCard({
+        id: 862,
+        ticker: "NVDA",
+        signal: "BULLISH",
+        spot: 150,
+        support: 135,
+        resistance: 180,
+      }),
+      makeCard({
+        id: 863,
+        ticker: "MSFT",
+        signal: "NEUTRAL",
+        spot: 445,
+        support: 420,
+        resistance: 475,
+      }),
+      makeCard({
+        id: 864,
+        ticker: "1299.HK",
+        signal: "BULLISH",
+        spot: 72,
+        support: 65,
+        resistance: 84,
+      }),
+      makeCard({
+        id: 865,
+        ticker: "AVGO",
+        signal: "BULLISH",
+        spot: 200,
+        support: 180,
+        resistance: 235,
+      }),
+    ],
+    total: 5,
+    page: 1,
+    page_size: 100,
+  });
+
+  vi.mocked(api.fetchMarketQuotes).mockImplementation(async (market) => {
+    if (market === "hk") {
+      return {
+        market: { id: "hk", name: "Hong Kong", currency: "HKD" },
+        scanned_at: 1766500000,
+        count: 2,
+        rows: [
+          {
+            ticker: "0700.HK",
+            sectors: [],
+            price: 395,
+            change_1d_pct: 1.1,
+            change_1w_pct: 2.3,
+            volume: 11_000_000,
+            error: null,
+          },
+          {
+            ticker: "1299.HK",
+            sectors: [],
+            price: 72,
+            change_1d_pct: 0.4,
+            change_1w_pct: 1.0,
+            volume: 8_000_000,
+            error: null,
+          },
+        ],
+      };
+    }
+    return {
+      market: { id: "us", name: "US Equities", currency: "USD" },
+      scanned_at: 1766500000,
+      count: 3,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: [],
+          price: 150,
+          change_1d_pct: 1.6,
+          change_1w_pct: 3.8,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: [],
+          price: 445,
+          change_1d_pct: 0.6,
+          change_1w_pct: 1.2,
+          volume: 15_000_000,
+          error: null,
+        },
+        {
+          ticker: "AVGO",
+          sectors: [],
+          price: 200,
+          change_1d_pct: 1.2,
+          change_1w_pct: 2.4,
+          volume: 12_000_000,
+          error: null,
+        },
+      ],
+    };
+  });
+
+  vi.mocked(api.fetchMarketFx).mockResolvedValue({
+    pair: "USDHKD",
+    rate: 7.78,
+    inverse_rate: 1 / 7.78,
+    as_of: "2026-12-23T00:00:00Z",
+    source: "yfinance",
+    cached: true,
+  });
+
+  vi.mocked(api.fetchMarketCatalysts).mockResolvedValue({
+    as_of: "2026-12-23T00:00:00Z",
+    items: [],
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  window.localStorage.clear();
+  clearPortfolioState();
+  clearAllLevelAlerts();
+  clearPortfolioCatalystCache();
+  resetPersonalRiskProfile();
+  clearTradeJournal();
+});
+
+// ── 1. Sector Classification (`getPortfolioHoldingSector`) ───────────────────
+
+describe("getPortfolioHoldingSector", () => {
+  it("maps canonical US & HKEX tickers accurately across all 7 sectors and falls back cleanly for unknown tickers", () => {
+    // Core prompt verification cases
+    expect(getPortfolioHoldingSector("0700.HK")).toBe(
+      "China Internet & Platform",
+    );
+    expect(getPortfolioHoldingSector("1299.HK")).toBe(
+      "Financials & Insurance",
+    );
+    expect(getPortfolioHoldingSector("NVDA")).toBe(
+      "Semiconductors & AI Hardware",
+    );
+    expect(getPortfolioHoldingSector("MSFT")).toBe("Software & Cloud");
+    expect(getPortfolioHoldingSector("LLY")).toBe("Healthcare & Biotech");
+    expect(getPortfolioHoldingSector("UNKNOWN")).toBe("Other / Multi-Sector");
+
+    // Additional US & HKEX canonical coverage + normalization
+    expect(getPortfolioHoldingSector(" 0981.hk ")).toBe(
+      "Semiconductors & AI Hardware",
+    );
+    expect(getPortfolioHoldingSector("700.hk")).toBe(
+      "China Internet & Platform",
+    );
+    expect(getPortfolioHoldingSector("3690.HK")).toBe("Software & Cloud");
+    expect(getPortfolioHoldingSector("PDD")).toBe("China Internet & Platform");
+    expect(getPortfolioHoldingSector("BRK.B")).toBe("Financials & Insurance");
+    expect(getPortfolioHoldingSector("2269.HK")).toBe("Healthcare & Biotech");
+    expect(getPortfolioHoldingSector("1211.HK")).toBe("Consumer, Auto & EV");
+    expect(getPortfolioHoldingSector("TSLA")).toBe("Consumer, Auto & EV");
+    expect(getPortfolioHoldingSector("0941.HK")).toBe(
+      "Energy, Telecom & Utilities",
+    );
+    expect(getPortfolioHoldingSector("XOM")).toBe(
+      "Energy, Telecom & Utilities",
+    );
+    expect(getPortfolioHoldingSector("")).toBe("Other / Multi-Sector");
+  });
+});
+
+// ── 2. Sector Balance & Concentration Engine (`computePortfolioSectorBalance`)
+
+describe("computePortfolioSectorBalance", () => {
+  it("computes sector weights in displayCurrency, sorts largest first, and detects balanced multi-sector portfolios", () => {
+    // Total USD = $100,000 (FX = 7.80 -> HK$780,000)
+    // Financials & Insurance: 1299.HK ($15k) + JPM ($15k) = $30k (30.0%)
+    // Healthcare & Biotech: LLY ($25k) = $25k (25.0%)
+    // Semiconductors & AI Hardware: NVDA ($20k) = $20k (20.0%) [Tech]
+    // Consumer, Auto & EV: 1211.HK ($15k) = $15k (15.0%)
+    // Energy, Telecom & Utilities: 0941.HK ($10k) = $10k (10.0%)
+    // Tech cluster = 20.0% <= 65%, top sector = 30.0% <= 50% -> balanced!
+    const rows: PortfolioSectorBalanceRowInput[] = [
+      {
+        ticker: "0941.HK",
+        currency: "HKD",
+        marketValueHkd: 78_000,
+      },
+      {
+        ticker: "1299.HK",
+        currency: "HKD",
+        marketValueHkd: 117_000,
+      },
+      {
+        ticker: "JPM",
+        currency: "USD",
+        marketValueUsd: 15_000,
+      },
+      {
+        ticker: "LLY",
+        currency: "USD",
+        marketValueUsd: 25_000,
+      },
+      {
+        ticker: "NVDA",
+        currency: "USD",
+        marketValueUsd: 20_000,
+      },
+      {
+        ticker: "1211.HK",
+        currency: "HKD",
+        marketValueHkd: 117_000,
+      },
+    ];
+
+    const usdSummary = computePortfolioSectorBalance(rows, 7.8, "USD");
+    expect(usdSummary.totalInvestedDisplay).toBe(100_000);
+    expect(usdSummary.sectorCount).toBe(5);
+    expect(usdSummary.holdingCount).toBe(6);
+    expect(usdSummary.sectors.map((s) => s.sector)).toEqual([
+      "Financials & Insurance",
+      "Healthcare & Biotech",
+      "Semiconductors & AI Hardware",
+      "Consumer, Auto & EV",
+      "Energy, Telecom & Utilities",
+    ]);
+    expect(usdSummary.sectors.map((s) => s.weightPct)).toEqual([
+      30, 25, 20, 15, 10,
+    ]);
+    expect(usdSummary.sectors[0].tickers).toEqual(["1299.HK", "JPM"]);
+    expect(usdSummary.techClusterPct).toBe(20);
+    expect(usdSummary.hasSingleSectorConcentration).toBe(false);
+    expect(usdSummary.hasTechClusterConcentration).toBe(false);
+    expect(usdSummary.hasSectorConcentration).toBe(false);
+
+    // Same book in HKD converts seamlessly at FX = 7.80
+    const hkdSummary = computePortfolioSectorBalance(rows, 7.8, "HKD");
+    expect(hkdSummary.totalInvestedDisplay).toBe(780_000);
+    expect(hkdSummary.topSector?.valueDisplay).toBe(234_000);
+    expect(hkdSummary.topSector?.weightPct).toBe(30);
+  });
+
+  it("flags > 50% single-sector concentration even for non-tech sectors, while keeping exactly 50.0% balanced", () => {
+    const concentratedFinancials = computePortfolioSectorBalance(
+      [
+        { ticker: "1299.HK", currency: "HKD", marketValueUsd: 35_000 },
+        { ticker: "0005.HK", currency: "HKD", marketValueUsd: 20_000 },
+        { ticker: "LLY", currency: "USD", marketValueUsd: 25_000 },
+        { ticker: "XOM", currency: "USD", marketValueUsd: 20_000 },
+      ],
+      7.78,
+      "USD",
+    );
+
+    expect(concentratedFinancials.topSector?.sector).toBe(
+      "Financials & Insurance",
+    );
+    expect(concentratedFinancials.topSector?.weightPct).toBe(55);
+    expect(concentratedFinancials.techClusterPct).toBe(0);
+    expect(concentratedFinancials.hasSingleSectorConcentration).toBe(true);
+    expect(concentratedFinancials.hasTechClusterConcentration).toBe(false);
+    expect(concentratedFinancials.hasSectorConcentration).toBe(true);
+
+    // Exact 50.0% boundary is NOT > 50
+    const boundary50 = computePortfolioSectorBalance(
+      [
+        { ticker: "1299.HK", currency: "HKD", marketValueUsd: 50_000 },
+        { ticker: "LLY", currency: "USD", marketValueUsd: 50_000 },
+      ],
+      7.78,
+      "USD",
+    );
+    expect(boundary50.topSector?.weightPct).toBe(50);
+    expect(boundary50.hasSingleSectorConcentration).toBe(false);
+    expect(boundary50.hasSectorConcentration).toBe(false);
+  });
+
+  it("flags > 65% hidden Tech / AI & Internet clustering even when every single sector is <= 50%, while keeping exact 65.0% balanced", () => {
+    // Semis 24% + Software 23% + China Internet 21.4% = 68.4% Tech Cluster (each <= 50%)!
+    const hiddenTechBeta = computePortfolioSectorBalance(
+      [
+        { ticker: "NVDA", currency: "USD", marketValueUsd: 24_000 },
+        { ticker: "MSFT", currency: "USD", marketValueUsd: 23_000 },
+        { ticker: "0700.HK", currency: "HKD", marketValueUsd: 21_400 },
+        { ticker: "1299.HK", currency: "HKD", marketValueUsd: 16_600 },
+        { ticker: "LLY", currency: "USD", marketValueUsd: 15_000 },
+      ],
+      7.78,
+      "USD",
+    );
+
+    expect(hiddenTechBeta.topSector?.sector).toBe(
+      "Semiconductors & AI Hardware",
+    );
+    expect(hiddenTechBeta.topSector?.weightPct).toBe(24);
+    expect(hiddenTechBeta.techClusterPct).toBe(68.4);
+    expect(hiddenTechBeta.techClusterTickers).toEqual([
+      "NVDA",
+      "MSFT",
+      "0700.HK",
+    ]);
+    expect(hiddenTechBeta.hasSingleSectorConcentration).toBe(false);
+    expect(hiddenTechBeta.hasTechClusterConcentration).toBe(true);
+    expect(hiddenTechBeta.hasSectorConcentration).toBe(true);
+
+    // Exact 65.0% Tech Cluster boundary is NOT > 65
+    const boundary65 = computePortfolioSectorBalance(
+      [
+        { ticker: "NVDA", currency: "USD", marketValueUsd: 25_000 },
+        { ticker: "MSFT", currency: "USD", marketValueUsd: 20_000 },
+        { ticker: "0700.HK", currency: "HKD", marketValueUsd: 20_000 },
+        { ticker: "1299.HK", currency: "HKD", marketValueUsd: 35_000 },
+      ],
+      7.78,
+      "USD",
+    );
+    expect(boundary65.techClusterPct).toBe(65);
+    expect(boundary65.hasTechClusterConcentration).toBe(false);
+    expect(boundary65.hasSectorConcentration).toBe(false);
+  });
+
+  it("handles empty or zero-value input rows safely", () => {
+    const empty = computePortfolioSectorBalance([], 7.78, "HKD");
+    expect(empty.sectors).toEqual([]);
+    expect(empty.topSector).toBeNull();
+    expect(empty.hasSectorConcentration).toBe(false);
+    expect(empty.techClusterPct).toBe(0);
+  });
+});
+
+// ── 3. Standalone PortfolioSectorBalanceStrip UI Tests ───────────────────────
+
+describe("PortfolioSectorBalanceStrip component", () => {
+  it("returns null when rows are empty", () => {
+    const { container } = render(
+      <PortfolioSectorBalanceStrip
+        rows={[]}
+        displayCurrency="HKD"
+        fxRate={7.78}
+      />,
+    );
+    expect(container.firstChild).toBeNull();
+    expect(
+      screen.queryByTestId("portfolio-sector-balance-strip"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders solid opaque Light/Dark .al-magnetic-card surface (zero al-glass), hidden Tech-Beta amber warning, /sectors link, and interactive sector pill click showing exact tickers + tick sound", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 16_000 },
+          { ticker: "AVGO", currency: "USD", marketValueUsd: 8_000 },
+          { ticker: "MSFT", currency: "USD", marketValueUsd: 23_000 },
+          { ticker: "0700.HK", currency: "HKD", marketValueUsd: 21_400 },
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 31_600 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    const strip = screen.getByTestId("portfolio-sector-balance-strip");
+    expect(strip).toBeInTheDocument();
+
+    // Critical CI invariants: solid opaque Light/Dark surface, .al-magnetic-card, mobile-safe, ZERO .al-glass, ZERO backdrop-blur
+    expect(strip.className).toContain("al-magnetic-card");
+    expect(strip.className).toContain("bg-white");
+    expect(strip.className).toContain("dark:bg-[#161e2e]");
+    expect(strip.className).toContain("min-w-0");
+    expect(strip.className).toContain("max-w-full");
+    expect(strip.className).not.toContain("al-glass");
+    expect(strip.className).not.toContain("backdrop-blur");
+    expect(strip.querySelector(".al-glass")).toBeNull();
+    expect(strip.innerHTML).not.toContain("al-glass");
+
+    // Exact eyebrow copy
+    expect(strip).toHaveTextContent(
+      "SECTOR DIVERSIFICATION & HIDDEN TECH-BETA GUARD",
+    );
+
+    // Amber concentration warning for Tech & Internet Cluster 68.4% + 1-click Explore Sectors -> link (/sectors, print:hidden)
+    const warning = screen.getByTestId("sector-concentration-warning");
+    expect(warning).toHaveTextContent(
+      "Tech & Internet Cluster 68.4% · High correlated beta",
+    );
+    expect(
+      screen.queryByTestId("sector-concentration-balanced"),
+    ).not.toBeInTheDocument();
+
+    const exploreLink = screen.getByTestId("sector-explore-link");
+    expect(exploreLink).toHaveTextContent("Explore Sectors →");
+    expect(exploreLink).toHaveAttribute("href", "/sectors");
+    expect(exploreLink.className).toContain("print:hidden");
+
+    // Stacked sector ribbon has all 4 sectors
+    expect(
+      screen.getByTestId("sector-ribbon-segment-financials-insurance"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("sector-ribbon-segment-semiconductors-ai-hardware"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("sector-ribbon-segment-software-cloud"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("sector-ribbon-segment-china-internet-platform"),
+    ).toBeInTheDocument();
+
+    // Click Semiconductors & AI Hardware pill -> plays tick, pins pill, reveals exact holdings NVDA & AVGO
+    const semisPill = screen.getByTestId(
+      "sector-balance-pill-semiconductors-ai-hardware",
+    );
+    expect(semisPill).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(semisPill);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(semisPill).toHaveAttribute("aria-pressed", "true");
+
+    const detail = screen.getByTestId("sector-balance-detail");
+    expect(detail).toHaveTextContent("Semiconductors & AI Hardware");
+    expect(detail).toHaveTextContent("$24,000 (24.0%)");
+    expect(screen.getByTestId("sector-detail-ticker-NVDA")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA",
+    );
+    expect(screen.getByTestId("sector-detail-ticker-AVGO")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=AVGO",
+    );
+
+    // Click China Internet pill -> switches pinned detail to 0700.HK
+    const chinaInternetPill = screen.getByTestId(
+      "sector-balance-pill-china-internet-platform",
+    );
+    fireEvent.click(chinaInternetPill);
+    expect(chinaInternetPill).toHaveAttribute("aria-pressed", "true");
+    expect(semisPill).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("sector-detail-ticker-0700.HK")).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0700.HK",
+    );
+
+    // Click again to unpin cleanly
+    fireEvent.click(chinaInternetPill);
+    expect(chinaInternetPill).toHaveAttribute("aria-pressed", "false");
+    expect(detail).toHaveTextContent("Click or hover a sector pill");
+  });
+
+  it("renders calm Diversified badge when no sector exceeds 50% and Tech/Internet cluster is <= 65%", () => {
+    render(
+      <PortfolioSectorBalanceStrip
+        rows={[
+          { ticker: "1299.HK", currency: "HKD", marketValueUsd: 30_000 },
+          { ticker: "LLY", currency: "USD", marketValueUsd: 25_000 },
+          { ticker: "NVDA", currency: "USD", marketValueUsd: 20_000 },
+          { ticker: "1211.HK", currency: "HKD", marketValueUsd: 15_000 },
+          { ticker: "0941.HK", currency: "HKD", marketValueUsd: 10_000 },
+        ]}
+        displayCurrency="USD"
+        fxRate={7.78}
+      />,
+    );
+
+    expect(
+      screen.queryByTestId("sector-concentration-warning"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("sector-explore-link"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("sector-concentration-balanced"),
+    ).toHaveTextContent("Diversified · 5 sectors · Max sector 30.0%");
+    expect(
+      screen.getByTestId("sector-tech-cluster-metric"),
+    ).toHaveTextContent("20.0%");
+  });
+});
+
+// ── 4. Live Mount Integration Inside PortfolioCopilotPanel ───────────────────
+
+describe("PortfolioSectorBalanceStrip integration inside PortfolioCopilotPanel", () => {
+  it("hides when empty, mounts between PortfolioExposureCard and PortfolioRecoveryStrip when holdings exist, updates dynamically on new holdings and currency toggle, and keeps zero al-glass", async () => {
+    render(<PortfolioCopilotPanel />);
+
+    // Hidden when empty
+    expect(
+      screen.queryByTestId("portfolio-sector-balance-strip"),
+    ).not.toBeInTheDocument();
+
+    // Load sample HK/US portfolio (0700.HK, NVDA, MSFT, 1299.HK)
+    act(() => {
+      loadSampleHkUsPortfolio();
+      // Make NVDA underwater so PortfolioRecoveryStrip also mounts to verify exact DOM order
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 15,
+        avgCost: 180,
+        currency: "USD",
+      });
+      setPortfolioIdleCash({ idleCashUsd: 12_000, idleCashHkd: 120_000 });
+    });
+
+    const exposureCard = await screen.findByTestId("portfolio-exposure-card");
+    const sectorStrip = await screen.findByTestId(
+      "portfolio-sector-balance-strip",
+    );
+    const recoveryStrip = await screen.findByTestId("portfolio-recovery-strip");
+
+    // Verify exact DOM order: PortfolioExposureCard -> PortfolioSectorBalanceStrip -> PortfolioRecoveryStrip
+    expect(
+      exposureCard.compareDocumentPosition(sectorStrip) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      sectorStrip.compareDocumentPosition(recoveryStrip) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Wait for live quotes hydration: sample book has 4 sectors (Tech cluster ~64.6% <= 65%, max sector ~38.9% <= 50% -> Diversified)
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("sector-concentration-balanced"),
+      ).toHaveTextContent("Diversified · 4 sectors");
+    });
+
+    // Click China Internet pill -> shows 0700.HK in HK$ (default displayCurrency is HKD)
+    fireEvent.click(
+      screen.getByTestId("sector-balance-pill-china-internet-platform"),
+    );
+    expect(screen.getByTestId("sector-balance-detail")).toHaveTextContent(
+      "HK$",
+    );
+    expect(
+      screen.getByTestId("sector-detail-ticker-0700.HK"),
+    ).toBeInTheDocument();
+
+    // Toggle currency to US$ Equiv -> detail strip switches to USD formatting
+    fireEvent.click(screen.getByTestId("portfolio-currency-toggle"));
+    expect(screen.getByTestId("sector-balance-detail")).toHaveTextContent("$");
+    expect(screen.getByTestId("sector-balance-detail")).not.toHaveTextContent(
+      "HK$",
+    );
+
+    // Add AVGO (Semiconductors & AI Hardware) -> pushes combined Tech / AI & Internet cluster > 65%!
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "AVGO",
+        shares: 50,
+        avgCost: 190,
+        currency: "USD",
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("sector-concentration-warning"),
+      ).toHaveTextContent("Tech & Internet Cluster");
+    });
+    expect(screen.getByTestId("sector-explore-link")).toHaveAttribute(
+      "href",
+      "/sectors",
+    );
+
+    // Zero .al-glass anywhere in PortfolioCopilotPanel
+    expect(
+      screen.getByTestId("portfolio-copilot-panel").querySelector(".al-glass"),
+    ).toBeNull();
+  });
+});

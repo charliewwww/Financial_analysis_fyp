@@ -30,6 +30,7 @@ import { PortfolioCatalystRadar } from "@/components/PortfolioCatalystRadar";
 import { PortfolioExposureCard } from "@/components/PortfolioExposureCard";
 import { PortfolioIncomeCard } from "@/components/PortfolioIncomeCard";
 import { PortfolioRecoveryStrip } from "@/components/PortfolioRecoveryStrip";
+import { PortfolioSectorBalanceStrip } from "@/components/PortfolioSectorBalanceStrip";
 import {
   PortfolioRebalanceCard,
   REBALANCE_UNDO_DURATION_MS,
@@ -2402,6 +2403,15 @@ export function PortfolioCopilotPanel() {
           unrealizedPnlPct={evaluation.totalUnrealizedPnlPct}
           overnightShock5Display={shock5Display}
           onSimulateTrim={(ticker) => handleFocusRebalance(ticker, "trim")}
+        />
+      )}
+
+      {/* Sector Concentration & Hidden Tech-Beta Guard */}
+      {!isEmpty && (
+        <PortfolioSectorBalanceStrip
+          rows={evaluation.rows}
+          displayCurrency={displayCurrency}
+          fxRate={fxRate}
         />
       )}
 

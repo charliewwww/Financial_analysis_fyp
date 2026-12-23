@@ -14,16 +14,24 @@ import {
   ImageDown,
   ShieldAlert,
   ShieldCheck,
+  Star,
   X,
 } from "lucide-react";
 
+import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   armTickerPlanAlerts,
   removeTickerAlerts,
+  upsertSingleLevelAlert,
   useLevelAlerts,
 } from "@/lib/level-alerts-store";
+import {
+  normalizePinnedTicker,
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
 import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
 import {
   buildBuyCheckShareCardSvg,
@@ -46,6 +54,7 @@ export type BuyCheckMacroPosture = "risk_on" | "cautious" | "risk_off";
 export type BuyCheckStatus = "pass" | "caution" | "fail";
 export type BuyCheckCriterionId = "chase" | "rr" | "event" | "lot" | "desk";
 export type BuyCheckVerdict = "GO" | "WAIT_PULLBACK" | "DO_NOT_CHASE" | "PASS";
+export type PullbackLimitPresetId = "recommended" | "dip_2pct" | "near_support";
 
 export interface BuyRealityCheckInput {
   ticker: string;
@@ -915,7 +924,10 @@ export function BuyRealityCheckModal({
   } | null>(null);
   const [loggedKey, setLoggedKey] = React.useState<string | null>(null);
   const [savedShareCard, setSavedShareCard] = React.useState(false);
+  const [limitPreset, setLimitPreset] =
+    React.useState<PullbackLimitPresetId>("recommended");
   const [prevOpen, setPrevOpen] = React.useState(open);
+  const [prevTicker, setPrevTicker] = React.useState(normalizedTicker);
 
   const closeBtnRef = React.useRef<HTMLButtonElement>(null);
   const previousFocusRef = React.useRef<HTMLElement | null>(null);
@@ -930,6 +942,7 @@ export function BuyRealityCheckModal({
       setBudgetDraft(null);
       setLoggedKey(null);
       setSavedShareCard(false);
+      setLimitPreset("recommended");
       if (isPositiveFinite(initialBudget)) {
         setCustomBudgets((prev) => ({
           ...(prev && prev.syncKey === profileBudgetSyncKey
@@ -939,6 +952,11 @@ export function BuyRealityCheckModal({
         }));
       }
     }
+  }
+
+  if (prevTicker !== normalizedTicker) {
+    setPrevTicker(normalizedTicker);
+    setLimitPreset("recommended");
   }
 
   React.useEffect(() => {
@@ -969,8 +987,10 @@ export function BuyRealityCheckModal({
     : activeCustomBudgets?.us ??
       (isPositiveFinite(initialBudget) ? initialBudget : defaultUsBudget);
   const marketKey = isHk ? "HK" : "US";
-  const currentLogKey = `${normalizedTicker}:${activeBudget}`;
-  const isLogged = loggedKey === currentLogKey;
+
+  const pinnedTickers = usePinnedTickers();
+  const pinnedSymbol = normalizePinnedTicker(normalizedTicker);
+  const isPinned = Boolean(pinnedSymbol && pinnedTickers.includes(pinnedSymbol));
 
   const allAlerts = useLevelAlerts();
   const tickerAlerts = React.useMemo(
@@ -1073,13 +1093,182 @@ export function BuyRealityCheckModal({
     [tickerAlerts],
   );
 
-  const trapEntryPrice = result.recommendedLimitPrice ?? result.spot;
+  const hasPullbackPresetBounds =
+    result.spot != null &&
+    result.stop != null &&
+    result.target != null &&
+    result.recommendedLimitPrice != null;
+
+  const limitPresetOptions = React.useMemo(() => {
+    if (
+      !hasPullbackPresetBounds ||
+      result.spot == null ||
+      result.stop == null ||
+      result.recommendedLimitPrice == null
+    ) {
+      return [];
+    }
+    const dip2Price = round2(result.spot * 0.98);
+    const dip2Selectable =
+      dip2Price > result.stop && dip2Price < result.spot;
+    const nearSupportPrice = round2(result.stop * 1.01);
+    const nearSupportSelectable =
+      nearSupportPrice < result.spot && nearSupportPrice > result.stop;
+
+    return [
+      {
+        id: "recommended" as const,
+        testId: "buy-check-limit-preset-recommended",
+        label: "Recommended",
+        basis: result.recommendedLimitBasis ?? "Recommended pullback",
+        price: result.recommendedLimitPrice,
+        selectable: result.recommendedLimitPrice > 0,
+        disabledReason: undefined as string | undefined,
+      },
+      {
+        id: "dip_2pct" as const,
+        testId: "buy-check-limit-preset-dip-2pct",
+        label: "-2% Dip",
+        basis: "-2% Dip",
+        price: dip2Price,
+        selectable: dip2Selectable,
+        disabledReason: dip2Selectable
+          ? undefined
+          : `-2% Dip (${fmtPrice(dip2Price, currencyPrefix)}) must stay above stop (${fmtPrice(result.stop, currencyPrefix)})`,
+      },
+      {
+        id: "near_support" as const,
+        testId: "buy-check-limit-preset-near-support",
+        label: "Near Support (+1%)",
+        basis: "Near Support (+1%)",
+        price: nearSupportPrice,
+        selectable: nearSupportSelectable,
+        disabledReason: nearSupportSelectable
+          ? undefined
+          : `Near Support (+1%) (${fmtPrice(nearSupportPrice, currencyPrefix)}) must stay below spot (${fmtPrice(result.spot, currencyPrefix)})`,
+      },
+    ];
+  }, [
+    hasPullbackPresetBounds,
+    result.spot,
+    result.stop,
+    result.recommendedLimitPrice,
+    result.recommendedLimitBasis,
+    currencyPrefix,
+  ]);
+
+  const activePresetOption = React.useMemo(() => {
+    const requested = limitPresetOptions.find(
+      (opt) => opt.id === limitPreset && opt.selectable,
+    );
+    if (requested) return requested;
+    return limitPresetOptions[0] ?? null;
+  }, [limitPresetOptions, limitPreset]);
+
+  const effectiveLimitPreset: PullbackLimitPresetId =
+    activePresetOption?.id ?? "recommended";
+  const activeLimitPrice =
+    activePresetOption != null
+      ? activePresetOption.price
+      : result.recommendedLimitPrice;
+  const activeLimitBasis =
+    effectiveLimitPreset === "recommended"
+      ? result.recommendedLimitBasis
+      : activePresetOption?.basis ?? result.recommendedLimitBasis;
+
+  const activePullbackRr = React.useMemo(() => {
+    if (effectiveLimitPreset === "recommended") {
+      return result.pullbackRr;
+    }
+    if (
+      activeLimitPrice != null &&
+      result.stop != null &&
+      result.target != null &&
+      activeLimitPrice > result.stop
+    ) {
+      const rawRr =
+        (result.target - activeLimitPrice) / (activeLimitPrice - result.stop);
+      return round2(Math.max(0, rawRr));
+    }
+    return null;
+  }, [
+    effectiveLimitPreset,
+    result.pullbackRr,
+    activeLimitPrice,
+    result.stop,
+    result.target,
+  ]);
+
+  const activePullbackSizing = React.useMemo(() => {
+    if (effectiveLimitPreset === "recommended") {
+      return {
+        shares: result.pullbackShares,
+        lots: result.pullbackLots,
+        deployedCapital: result.pullbackDeployedCapital,
+      };
+    }
+    if (activeLimitPrice == null || !(activeLimitPrice > 0) || !(activeBudget > 0)) {
+      return {
+        shares: 0,
+        lots: result.isHk ? 0 : null,
+        deployedCapital: 0,
+      };
+    }
+    if (result.isHk && result.lotSize != null) {
+      const lotCost = round2(activeLimitPrice * result.lotSize);
+      const lots =
+        lotCost > 0
+          ? Math.floor((activeBudget + FLOAT_EPSILON) / lotCost)
+          : 0;
+      const shares = lots * result.lotSize;
+      return {
+        shares,
+        lots,
+        deployedCapital: round2(shares * activeLimitPrice),
+      };
+    }
+    const shares = Math.floor(
+      (activeBudget + FLOAT_EPSILON) / activeLimitPrice,
+    );
+    return {
+      shares,
+      lots: null,
+      deployedCapital: round2(shares * activeLimitPrice),
+    };
+  }, [
+    effectiveLimitPreset,
+    result.pullbackShares,
+    result.pullbackLots,
+    result.pullbackDeployedCapital,
+    result.isHk,
+    result.lotSize,
+    activeLimitPrice,
+    activeBudget,
+  ]);
+
+  const currentLogKey = `${normalizedTicker}:${activeBudget}:${activeLimitPrice ?? "spot"}`;
+  const isLogged = loggedKey === currentLogKey;
+
+  const trapEntryPrice = activeLimitPrice ?? result.spot;
   const isTrapArmed = Boolean(
     tickerAlerts.length > 0 &&
       (trapEntryPrice == null ||
         (existingEntryAlert != null &&
           Math.abs(existingEntryAlert.price - round2(trapEntryPrice)) < 0.005)),
   );
+
+  function handleTogglePin() {
+    if (!pinnedSymbol) return;
+    togglePinnedTicker(pinnedSymbol);
+    playDeskSound("tick");
+  }
+
+  function handleLimitPresetClick(nextPreset: PullbackLimitPresetId) {
+    const targetOption = limitPresetOptions.find((opt) => opt.id === nextPreset);
+    if (!targetOption || !targetOption.selectable) return;
+    setLimitPreset(nextPreset);
+    playDeskSound("tick");
+  }
 
   function setBudgetValue(nextAmount: number) {
     const clean =
@@ -1119,39 +1308,58 @@ export function BuyRealityCheckModal({
       return;
     }
     if (trapEntryPrice == null || !(trapEntryPrice > 0)) return;
-    armTickerPlanAlerts({
+    const entryLabel = activeLimitBasis
+      ? `Pullback (${activeLimitBasis})`
+      : "Pullback Limit";
+    const hasStopOrTargetAlert = tickerAlerts.some(
+      (rule) => rule.kind === "stop" || rule.kind === "target",
+    );
+    if (
+      !hasStopOrTargetAlert &&
+      ((result.stop ?? 0) > 0 || (result.target ?? 0) > 0)
+    ) {
+      armTickerPlanAlerts({
+        ticker: normalizedTicker,
+        currencyPrefix: result.currencyPrefix,
+        entryPrice: trapEntryPrice,
+        entryLabel,
+        stopPrice: result.stop ?? 0,
+        targetPrice: result.target ?? 0,
+        armedSpot: result.spot,
+      });
+    }
+    upsertSingleLevelAlert({
+      id: `${normalizedTicker}:entry`,
       ticker: normalizedTicker,
+      kind: "entry",
+      label: entryLabel,
+      price: trapEntryPrice,
+      direction: "below",
       currencyPrefix: result.currencyPrefix,
-      entryPrice: trapEntryPrice,
-      entryLabel: result.recommendedLimitBasis
-        ? `Pullback (${result.recommendedLimitBasis})`
-        : "Pullback Limit",
-      stopPrice: result.stop ?? 0,
-      targetPrice: result.target ?? 0,
       armedSpot: result.spot,
     });
     playDeskSound("arm");
   }
 
   function handleLogDisciplinedPlan() {
-    const entryPrice = result.recommendedLimitPrice ?? result.spot;
+    const entryPrice = activeLimitPrice ?? result.spot;
     if (entryPrice == null || !(entryPrice > 0)) return;
     const stopPrice =
       result.stop != null && result.stop > 0
         ? result.stop
         : round2(entryPrice * 0.94);
     const shares =
-      result.pullbackShares > 0
-        ? result.pullbackShares
+      activePullbackSizing.shares > 0
+        ? activePullbackSizing.shares
         : result.affordableShares;
     const lots = result.isHk
-      ? result.pullbackShares > 0
-        ? result.pullbackLots
+      ? activePullbackSizing.shares > 0
+        ? activePullbackSizing.lots
         : result.affordableLots
       : null;
     const notional =
-      result.pullbackShares > 0
-        ? result.pullbackDeployedCapital
+      activePullbackSizing.shares > 0
+        ? activePullbackSizing.deployedCapital
         : result.deployedCapital;
     const riskPerShare = entryPrice > stopPrice ? entryPrice - stopPrice : 0;
     const riskAmount = round2(shares * riskPerShare);
@@ -1168,14 +1376,14 @@ export function BuyRealityCheckModal({
       entryPrice,
       stopPrice,
       targetPrice: result.target,
-      plannedRr: result.pullbackRr ?? result.spotRr,
+      plannedRr: activePullbackRr ?? result.spotRr,
       shares,
       lots,
       lotSize: result.lotSize,
       notional,
       riskAmount,
       riskPct,
-      note: `Anti-FOMO Gate (${result.verdictLabel}) · ${result.recommendedLimitBasis ?? "Disciplined limit"} @ ${fmtPrice(entryPrice, result.currencyPrefix)}`,
+      note: `Anti-FOMO Gate (${result.verdictLabel}) · ${activeLimitBasis ?? "Disciplined limit"} @ ${fmtPrice(entryPrice, result.currencyPrefix)}`,
       status: "planned",
     });
 
@@ -1198,9 +1406,9 @@ export function BuyRealityCheckModal({
       stop: result.stop,
       target: result.target,
       spotRr: result.spotRr,
-      recommendedLimitPrice: result.recommendedLimitPrice,
-      recommendedLimitBasis: result.recommendedLimitBasis,
-      pullbackRr: result.pullbackRr,
+      recommendedLimitPrice: activeLimitPrice,
+      recommendedLimitBasis: activeLimitBasis,
+      pullbackRr: activePullbackRr,
       lotSize: result.lotSize,
       minLotCost: result.minLotCost,
       affordableShares: result.affordableShares,
@@ -1229,18 +1437,6 @@ export function BuyRealityCheckModal({
     budgetDraft && budgetDraft.key === marketKey
       ? budgetDraft.value
       : String(activeBudget);
-
-  const rrUpgradeText =
-    result.recommendedLimitPrice != null &&
-    result.spotRr != null &&
-    result.pullbackRr != null &&
-    result.pullbackRr > result.spotRr
-      ? `Waiting for ${fmtPrice(result.recommendedLimitPrice, currencyPrefix)} upgrades R:R from ${result.spotRr.toFixed(1)}:1 → ${result.pullbackRr.toFixed(1)}:1`
-      : result.recommendedLimitPrice != null && result.pullbackRr != null
-        ? `Pullback limit ${fmtPrice(result.recommendedLimitPrice, currencyPrefix)} holds ${result.pullbackRr.toFixed(1)}:1 R:R`
-        : result.recommendedLimitPrice != null
-          ? `Disciplined limit anchor: ${fmtPrice(result.recommendedLimitPrice, currencyPrefix)} (${result.recommendedLimitBasis ?? "pullback"})`
-          : null;
 
   const canExecutePlan = trapEntryPrice != null && trapEntryPrice > 0;
 
@@ -1308,16 +1504,45 @@ export function BuyRealityCheckModal({
             </div>
           </div>
 
-          <button
-            ref={closeBtnRef}
-            type="button"
-            onClick={onClose}
-            aria-label="Close buy reality check"
-            data-testid="buy-reality-check-close-btn"
-            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]"
-          >
-            <X className="size-4" aria-hidden="true" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="buy-check-pin-btn"
+              aria-pressed={isPinned}
+              onClick={handleTogglePin}
+              title={
+                isPinned
+                  ? `Unpin ${normalizedTicker} from Pinned Ideas`
+                  : `Pin ${normalizedTicker} to Stalk`
+              }
+              style={isPinned ? { color: "var(--al-gold)" } : undefined}
+              className={cn(
+                "al-print-hide print:hidden inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-[11px] font-bold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                isPinned
+                  ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
+                  : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+              )}
+            >
+              <Star
+                className={cn("size-3.5 shrink-0", isPinned && "fill-current")}
+                fill={isPinned ? "currentColor" : "none"}
+                style={isPinned ? { color: "var(--al-gold)" } : undefined}
+                aria-hidden="true"
+              />
+              <span>{isPinned ? "Pinned" : "Pin to Stalk"}</span>
+            </button>
+
+            <button
+              ref={closeBtnRef}
+              type="button"
+              onClick={onClose}
+              aria-label="Close buy reality check"
+              data-testid="buy-reality-check-close-btn"
+              className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] transition-colors hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-slate-700 dark:bg-[#0f172a]"
+            >
+              <X className="size-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Content */}
@@ -1375,10 +1600,10 @@ export function BuyRealityCheckModal({
             </p>
 
             {/* Spot vs Disciplined Pullback Limit Comparison Strip */}
-            {result.spot != null && result.recommendedLimitPrice != null ? (
+            {result.spot != null && activeLimitPrice != null ? (
               <div
                 data-testid="buy-check-pullback-strip"
-                className="min-w-0 space-y-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-[#0f172a]"
+                className="min-w-0 space-y-2 rounded-lg border border-slate-200 bg-white px-3 py-2.5 dark:border-slate-700 dark:bg-[#0f172a]"
               >
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -1395,7 +1620,11 @@ export function BuyRealityCheckModal({
                       style={{ color: "var(--al-gold)" }}
                     >
                       Limit{" "}
-                      {fmtPrice(result.recommendedLimitPrice, currencyPrefix)}
+                      <AnimatedNumber
+                        value={activeLimitPrice}
+                        format={(val) => fmtPrice(val, currencyPrefix)}
+                        testId="buy-check-active-limit-price"
+                      />
                     </span>
                   </div>
                   {result.stop != null && result.target != null ? (
@@ -1404,9 +1633,89 @@ export function BuyRealityCheckModal({
                     </span>
                   ) : null}
                 </div>
-                {rrUpgradeText ? (
-                  <div className="break-words text-[11px] font-semibold leading-snug text-[var(--al-on-surface)]">
-                    {rrUpgradeText}
+
+                <div
+                  data-testid="buy-check-rr-upgrade-copy"
+                  className="break-words text-[11px] font-semibold leading-snug text-[var(--al-on-surface)]"
+                >
+                  {result.spotRr != null &&
+                  activePullbackRr != null &&
+                  activePullbackRr > result.spotRr ? (
+                    <>
+                      {"Waiting for "}
+                      <AnimatedNumber
+                        value={activeLimitPrice}
+                        format={(val) => fmtPrice(val, currencyPrefix)}
+                      />
+                      {` upgrades R:R from ${result.spotRr.toFixed(1)}:1 → `}
+                      <AnimatedNumber
+                        value={activePullbackRr}
+                        format={(val) => `${val.toFixed(1)}:1`}
+                        testId="buy-check-pullback-rr"
+                        className="font-mono font-bold"
+                        style={{ color: "var(--al-gold)" }}
+                      />
+                    </>
+                  ) : activePullbackRr != null ? (
+                    <>
+                      {"Pullback limit "}
+                      <AnimatedNumber
+                        value={activeLimitPrice}
+                        format={(val) => fmtPrice(val, currencyPrefix)}
+                      />
+                      {" holds "}
+                      <AnimatedNumber
+                        value={activePullbackRr}
+                        format={(val) => `${val.toFixed(1)}:1`}
+                        testId="buy-check-pullback-rr"
+                        className="font-mono font-bold"
+                        style={{ color: "var(--al-gold)" }}
+                      />
+                      {" R:R"}
+                    </>
+                  ) : (
+                    `Disciplined limit anchor: ${fmtPrice(activeLimitPrice, currencyPrefix)} (${activeLimitBasis ?? "pullback"})`
+                  )}
+                </div>
+
+                {limitPresetOptions.length > 0 ? (
+                  <div
+                    data-testid="buy-check-limit-presets"
+                    role="group"
+                    aria-label="Pullback limit price presets"
+                    className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 border-t border-slate-200/80 pt-2 dark:border-slate-700/80"
+                  >
+                    <span className="al-eyebrow mr-0.5 shrink-0 text-[9px]">
+                      Anchor
+                    </span>
+                    {limitPresetOptions.map((option) => {
+                      const selected = effectiveLimitPreset === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          data-testid={option.testId}
+                          aria-pressed={selected}
+                          disabled={!option.selectable}
+                          title={
+                            option.disabledReason ??
+                            `Test ${option.label} limit entry at ${fmtPrice(option.price, currencyPrefix)}`
+                          }
+                          onClick={() => handleLimitPresetClick(option.id)}
+                          className={cn(
+                            "inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 disabled:cursor-not-allowed disabled:opacity-45",
+                            selected
+                              ? "border-[var(--al-gold)] bg-[var(--al-gold-container)] text-[var(--al-gold)]"
+                              : "border-slate-200 bg-slate-50 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#161e2e]",
+                          )}
+                        >
+                          <span className="whitespace-nowrap">{option.label}</span>
+                          <span className="whitespace-nowrap font-mono text-[10px] tabular-nums opacity-80">
+                            {fmtPrice(option.price, currencyPrefix)}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 ) : null}
               </div>

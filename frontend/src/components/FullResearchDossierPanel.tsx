@@ -6,9 +6,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import {
   AlertCircle,
+  AlignCenter,
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
   Copy,
   Database,
@@ -16,6 +20,7 @@ import {
   ExternalLink,
   FileText,
   Loader2,
+  Maximize2,
   MessageSquare,
   Printer,
   RefreshCw,
@@ -46,6 +51,7 @@ import { Pill, type PillVariant } from "@/components/primitives";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { openEvidenceChat } from "@/lib/chat-events";
+import { playDeskSound } from "@/lib/desk-audio";
 import {
   buildInteractiveCitationHref,
   linkifyCitations,
@@ -2181,6 +2187,10 @@ export function FullResearchDossierPanel({
 
   const [activeTab, setActiveTab] = useState<DossierTab>("report");
   const [activeSectionId, setActiveSectionId] = useState<string>("executive-summary");
+  const [focusWidth, setFocusWidth] = useState(false);
+  const [collapsedSectionMap, setCollapsedSectionMap] = useState<
+    Record<string, boolean>
+  >({});
   const [copied, setCopied] = useState(false);
   const [execMemoCopied, setExecMemoCopied] = useState(false);
   const [copiedSectionKey, setCopiedSectionKey] = useState<string | null>(null);
@@ -2260,6 +2270,19 @@ export function FullResearchDossierPanel({
     () => buildDossierSectionTocItems(dossier?.sections),
     [dossier?.sections],
   );
+  const sectionKeys = useMemo(
+    () =>
+      dossier
+        ? dossier.sections.map((section, idx) => section.id || String(idx))
+        : [],
+    [dossier],
+  );
+  const allCollapsed = useMemo(
+    () =>
+      sectionKeys.length > 0 &&
+      sectionKeys.every((key) => Boolean(collapsedSectionMap[`${symbol}:${key}`])),
+    [sectionKeys, collapsedSectionMap, symbol],
+  );
   const resolvedActiveSectionId = useMemo(() => {
     if (!tocItems.length) return "";
     if (tocItems.some((item) => item.id === activeSectionId)) {
@@ -2267,6 +2290,58 @@ export function FullResearchDossierPanel({
     }
     return tocItems[0].id;
   }, [tocItems, activeSectionId]);
+
+  const handleSelectTab = useCallback(
+    (nextTab: DossierTab) => {
+      if (nextTab === activeTab) return;
+      playDeskSound("tick");
+      setActiveTab(nextTab);
+    },
+    [activeTab],
+  );
+
+  const handleToggleFocusWidth = useCallback(() => {
+    playDeskSound("tick");
+    setFocusWidth((prev) => !prev);
+  }, []);
+
+  const handleToggleCollapseAll = useCallback(() => {
+    if (sectionKeys.length === 0) return;
+    playDeskSound("tick");
+    setCollapsedSectionMap((prev) => {
+      const currentlyAllCollapsed = sectionKeys.every((key) =>
+        Boolean(prev[`${symbol}:${key}`]),
+      );
+      const next = { ...prev };
+      if (currentlyAllCollapsed) {
+        for (const key of sectionKeys) {
+          delete next[`${symbol}:${key}`];
+        }
+      } else {
+        for (const key of sectionKeys) {
+          next[`${symbol}:${key}`] = true;
+        }
+      }
+      return next;
+    });
+  }, [sectionKeys, symbol]);
+
+  const handleToggleSection = useCallback(
+    (sectionKey: string) => {
+      playDeskSound("tick");
+      const scopedKey = `${symbol}:${sectionKey}`;
+      setCollapsedSectionMap((prev) => {
+        const next = { ...prev };
+        if (next[scopedKey]) {
+          delete next[scopedKey];
+        } else {
+          next[scopedKey] = true;
+        }
+        return next;
+      });
+    },
+    [symbol],
+  );
 
   const handleCitationClick = useCallback(
     (citeLabel: string) => {
@@ -2278,14 +2353,25 @@ export function FullResearchDossierPanel({
     [richSources],
   );
 
-  const handleJumpSection = useCallback((sectionId: string) => {
-    setActiveSectionId(sectionId);
-    if (typeof document === "undefined") return;
-    const el = document.getElementById(`dossier-section-${sectionId}`);
-    if (el && typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-  }, []);
+  const handleJumpSection = useCallback(
+    (sectionId: string) => {
+      playDeskSound("tick");
+      setActiveSectionId(sectionId);
+      setCollapsedSectionMap((prev) => {
+        const scopedKey = `${symbol}:${sectionId}`;
+        if (!prev[scopedKey]) return prev;
+        const next = { ...prev };
+        delete next[scopedKey];
+        return next;
+      });
+      if (typeof document === "undefined") return;
+      const el = document.getElementById(`dossier-section-${sectionId}`);
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    },
+    [symbol],
+  );
 
   const handleJumpToTradePlan = useCallback(() => {
     if (typeof document === "undefined") return;
@@ -2341,6 +2427,7 @@ export function FullResearchDossierPanel({
   const handleCopySection = useCallback(
     async (section: DossierSection, index: number) => {
       if (!dossier) return;
+      playDeskSound("tick");
       const sectionKey = section.id || String(index);
       const scopedKey = `${dossier.ticker}:${sectionKey}`;
       const markdown = buildDossierSectionMarkdown(dossier.ticker, section, index);
@@ -2782,7 +2869,7 @@ export function FullResearchDossierPanel({
           role="tab"
           aria-selected={activeTab === "report"}
           data-active={activeTab === "report"}
-          onClick={() => setActiveTab("report")}
+          onClick={() => handleSelectTab("report")}
           className="al-chip-btn px-4 py-2 text-xs"
         >
           <BookOpen className="size-3.5" aria-hidden />
@@ -2793,7 +2880,7 @@ export function FullResearchDossierPanel({
           role="tab"
           aria-selected={activeTab === "audit"}
           data-active={activeTab === "audit"}
-          onClick={() => setActiveTab("audit")}
+          onClick={() => handleSelectTab("audit")}
           className="al-chip-btn px-4 py-2 text-xs"
         >
           <ShieldCheck className="size-3.5" aria-hidden />
@@ -2861,19 +2948,103 @@ export function FullResearchDossierPanel({
                   </button>
                 );
               })}
-              <span
-                data-testid="dossier-read-time-pill"
-                className="al-print-hide inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums sm:ml-auto print:hidden"
-                style={{
-                  borderColor: "var(--al-outline)",
-                  background: "var(--al-surface)",
-                  color: "var(--al-on-surface-muted)",
-                }}
-                title={`Estimated institutional scan time (~240 words/min across ${totalWords.toLocaleString("en-US")} words)`}
-              >
-                <Clock className="size-3 shrink-0" aria-hidden />
-                <span>~{readMinutes} min scan</span>
-              </span>
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:ml-auto">
+                <button
+                  type="button"
+                  data-testid="dossier-reading-width-toggle"
+                  aria-pressed={focusWidth}
+                  data-active={focusWidth ? "true" : "false"}
+                  onClick={handleToggleFocusWidth}
+                  title={
+                    focusWidth
+                      ? "Switch dossier sections back to full desk width"
+                      : "Switch dossier sections to comfortable ~72ch editorial reading width"
+                  }
+                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+                  style={
+                    focusWidth
+                      ? {
+                          borderColor:
+                            "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
+                          background:
+                            "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                          color: "var(--al-on-surface)",
+                          boxShadow: "none",
+                        }
+                      : undefined
+                  }
+                >
+                  {focusWidth ? (
+                    <>
+                      <Maximize2
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>Full Width</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlignCenter className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Focus Width</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-testid="dossier-collapse-all-btn"
+                  aria-pressed={allCollapsed}
+                  data-active={allCollapsed ? "true" : "false"}
+                  onClick={handleToggleCollapseAll}
+                  title={
+                    allCollapsed
+                      ? "Expand all narrative dossier sections"
+                      : "Collapse all narrative dossier sections"
+                  }
+                  className="al-chip-btn al-print-hide max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden"
+                  style={
+                    allCollapsed
+                      ? {
+                          borderColor:
+                            "color-mix(in srgb, var(--al-gold) 58%, var(--al-outline))",
+                          background:
+                            "color-mix(in srgb, var(--al-gold) 12%, var(--al-surface-card))",
+                          color: "var(--al-on-surface)",
+                          boxShadow: "none",
+                        }
+                      : undefined
+                  }
+                >
+                  {allCollapsed ? (
+                    <>
+                      <ChevronsUpDown
+                        className="size-3 shrink-0"
+                        style={{ color: "var(--al-gold)" }}
+                        aria-hidden="true"
+                      />
+                      <span>Expand All</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronsDownUp className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Collapse All</span>
+                    </>
+                  )}
+                </button>
+                <span
+                  data-testid="dossier-read-time-pill"
+                  className="al-print-hide inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums print:hidden"
+                  style={{
+                    borderColor: "var(--al-outline)",
+                    background: "var(--al-surface)",
+                    color: "var(--al-on-surface-muted)",
+                  }}
+                  title={`Estimated institutional scan time (~240 words/min across ${totalWords.toLocaleString("en-US")} words)`}
+                >
+                  <Clock className="size-3 shrink-0" aria-hidden />
+                  <span>~{readMinutes} min scan</span>
+                </span>
+              </div>
             </nav>
           ) : null}
 
@@ -2885,7 +3056,13 @@ export function FullResearchDossierPanel({
           />
 
           {/* 6 Long-Form Institutional Sections */}
-          <div className="space-y-5">
+          <div
+            data-testid="dossier-sections-container"
+            className={cn(
+              "min-w-0 space-y-5 transition-[max-width] duration-200 print:max-w-none",
+              focusWidth ? "mx-auto max-w-3xl" : "max-w-none",
+            )}
+          >
             {dossier.sections.map((section, idx) => {
               const isTechnicalSection =
                 section.id === "technical-geometry" ||
@@ -2894,6 +3071,7 @@ export function FullResearchDossierPanel({
               const sectionKey = section.id || String(idx);
               const scopedSectionKey = `${dossier.ticker}:${sectionKey}`;
               const isSectionCopied = copiedSectionKey === scopedSectionKey;
+              const isCollapsed = Boolean(collapsedSectionMap[`${symbol}:${sectionKey}`]);
               const sectionNumber = String(idx + 1).padStart(2, "0");
               return (
                 <article
@@ -2906,13 +3084,39 @@ export function FullResearchDossierPanel({
                   }}
                 >
                   <div
-                    className="mb-3 flex min-w-0 max-w-full flex-wrap items-baseline justify-between gap-2 border-b pb-3"
+                    className={cn(
+                      "flex min-w-0 max-w-full flex-wrap items-baseline justify-between gap-2",
+                      isCollapsed
+                        ? "mb-0 border-b-0 pb-0 print:mb-3 print:border-b print:pb-3"
+                        : "mb-3 border-b pb-3",
+                    )}
                     style={{ borderColor: "var(--al-outline)" }}
                   >
-                    <div className="min-w-0 max-w-full">
+                    <div className="min-w-0 max-w-full flex-1">
                       <div className="al-eyebrow">Section {sectionNumber}</div>
-                      <h3 className="mt-0.5 break-words text-lg font-extrabold tracking-tight">
-                        {section.title}
+                      <h3 className="mt-0.5 text-lg font-extrabold tracking-tight">
+                        <button
+                          type="button"
+                          data-testid={`dossier-section-toggle-${sectionKey}`}
+                          aria-expanded={!isCollapsed}
+                          aria-controls={`dossier-section-body-${sectionKey}`}
+                          onClick={() => handleToggleSection(sectionKey)}
+                          title={
+                            isCollapsed
+                              ? `Expand Section ${sectionNumber}: ${section.title}`
+                              : `Collapse Section ${sectionNumber}: ${section.title}`
+                          }
+                          className="group inline-flex max-w-full cursor-pointer items-center gap-2 rounded-lg text-left transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                        >
+                          <ChevronDown
+                            className={cn(
+                              "al-print-hide size-4 shrink-0 text-[var(--al-on-surface-muted)] transition-transform duration-150 group-hover:text-[var(--al-gold)] print:hidden",
+                              isCollapsed && "-rotate-90",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0 break-words">{section.title}</span>
+                        </button>
                       </h3>
                     </div>
                     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
@@ -2967,11 +3171,18 @@ export function FullResearchDossierPanel({
                       </span>
                     </div>
                   </div>
-                  <TearSheetSectionBody
-                    section={section}
-                    richSources={richSources}
-                    onCitationClick={handleCitationClick}
-                  />
+                  <div
+                    id={`dossier-section-body-${sectionKey}`}
+                    data-testid={`dossier-section-body-${sectionKey}`}
+                    data-collapsed={isCollapsed ? "true" : "false"}
+                    className={cn(isCollapsed ? "hidden print:block" : "block")}
+                  >
+                    <TearSheetSectionBody
+                      section={section}
+                      richSources={richSources}
+                      onCitationClick={handleCitationClick}
+                    />
+                  </div>
                 </article>
               );
             })}

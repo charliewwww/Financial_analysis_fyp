@@ -11,6 +11,8 @@
  * 9. Built Specifically for HK & US Investors verified capability strip (`plans-hk-us-edge-strip`) + HKEX Board-Lot Sizer comparison row.
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import {
   act,
@@ -2001,6 +2003,46 @@ describe("Cycle 85C Milestone Cycle 85 Commercial Proof Sync", () => {
     );
     expect(cycle85Proof).toHaveTextContent("BYO API keys excluded");
     expect(cycle85Proof).toHaveTextContent("★ Pinned Stock Ideas");
+
+    // Cycle 86C whitespace regression guard: crisp separating spaces after every </strong> tag
+    const cycle85Text = cycle85Proof.textContent ?? "";
+    expect(cycle85Text).not.toContain("Planner(");
+    expect(cycle85Text).not.toContain("Stripwith");
+    expect(cycle85Text).not.toContain("Ideasacross");
+    expect(cycle85Text).not.toContain("Everywhere(");
+    expect(cycle85Text).not.toContain("Creator(");
+    expect(cycle85Text).not.toContain("Runway(");
+    expect(cycle85Text).not.toContain("Restore(");
+    expect(cycle85Text).toContain("Planner (50/50");
+    expect(cycle85Text).toContain("Strip with mind-reading");
+    expect(cycle85Text).toContain("Ideas across /, /tickers");
+
+    const cycle80Text = screen.getByTestId("plans-cycle-80-proof").textContent ?? "";
+    expect(cycle80Text).not.toContain("Sync(");
+    expect(cycle80Text).not.toContain("Simulator(");
+    expect(cycle80Text).not.toContain("Packet(");
+    expect(cycle80Text).not.toContain("Mode(");
+    expect(cycle80Text).toContain("Sync (US $");
+
+    // Source guard against Next.js SWC JSX whitespace collapsing when &amp; + newline follows </strong>
+    const plansSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/plans/page.tsx"),
+      "utf8",
+    );
+    const proofStart = plansSource.indexOf('data-testid="plans-cycle-85-proof"');
+    const proofEnd = plansSource.indexOf("<GuidedDemoLauncher", proofStart);
+    expect(proofStart).toBeGreaterThan(-1);
+    expect(proofEnd).toBeGreaterThan(proofStart);
+    const proofSlice = plansSource.slice(proofStart, proofEnd);
+    const strongAfterMatches = Array.from(proofSlice.matchAll(/<\/strong>(.{0,8})/g));
+    expect(strongAfterMatches.length).toBeGreaterThanOrEqual(10);
+    for (const match of strongAfterMatches) {
+      const trailing = match[1] ?? "";
+      const isEndOfSpan = trailing.trimStart().startsWith("</span") || trailing.length === 0;
+      if (!isEndOfSpan) {
+        expect(trailing).toContain('{" "}');
+      }
+    }
   });
 
   it("includes Milestone Cycle 85 (Cycles 81–85) capabilities and 1,740+ / 70 CI cycles in Copy Executive Brief Markdown", async () => {

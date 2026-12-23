@@ -25,10 +25,16 @@ import {
   evaluateBuyRealityCheck,
   PORTFOLIO_HOLDINGS_STORAGE_KEY,
 } from "@/components/BuyRealityCheckModal";
+import * as deskAudio from "@/lib/desk-audio";
+import * as levelAlertsStore from "@/lib/level-alerts-store";
 import {
   clearAllLevelAlerts,
   LEVEL_ALERTS_STORAGE_KEY,
 } from "@/lib/level-alerts-store";
+import {
+  clearPinnedTickers,
+  readPinnedTickers,
+} from "@/lib/pinned-tickers-store";
 import {
   clearTradeJournal,
   readTradeJournal,
@@ -102,6 +108,7 @@ function renderWithProviders(ui: React.ReactElement) {
 beforeEach(async () => {
   window.localStorage.clear();
   clearAllLevelAlerts();
+  clearPinnedTickers();
   clearTradeJournal();
   const { clearTickerHeroCatalystCache, clearTickerHeroQuoteCache } =
     await import("@/components/TickerBoard");
@@ -111,9 +118,11 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   window.localStorage.clear();
   clearAllLevelAlerts();
+  clearPinnedTickers();
   clearTradeJournal();
   document.body.style.overflow = "";
 });
@@ -675,6 +684,252 @@ describe("BuyRealityCheckModal", () => {
     expect(logBtn.className).toContain("max-w-full");
     expect(armBtn.innerHTML).not.toContain("truncate");
     expect(logBtn.innerHTML).not.toContain("truncate");
+  });
+
+  it("toggles pinned-tickers-store via buy-check-pin-btn, updates aria-pressed & brushed-gold star styling, and fires playDeskSound('tick')", () => {
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="NVDA"
+        companyName="NVIDIA"
+        spot={150}
+        sma20={139.31}
+        sma50={130}
+        stop={130}
+        target={178}
+        consensusSignal="BULLISH"
+        evidencePct={86}
+        daysToEarnings={30}
+      />,
+    );
+
+    const pinBtn = screen.getByTestId("buy-check-pin-btn");
+    expect(pinBtn).toHaveClass("print:hidden");
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveTextContent("Pin to Stalk");
+    expect(readPinnedTickers()).toEqual([]);
+
+    // Pin NVDA -> updates pinned-tickers-store, aria-pressed, brushed-gold star, and plays tick
+    fireEvent.click(pinBtn);
+    expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+    expect(pinBtn).toHaveTextContent("Pinned");
+    expect(readPinnedTickers()).toEqual(["NVDA"]);
+    const starSvg = pinBtn.querySelector("svg");
+    expect(starSvg).not.toBeNull();
+    expect(starSvg?.getAttribute("fill")).toBe("currentColor");
+    expect(starSvg?.style.color).toBe("var(--al-gold)");
+    expect(playSpy).toHaveBeenCalledWith("tick");
+
+    // Unpin NVDA -> reverts cleanly and plays tick again
+    fireEvent.click(pinBtn);
+    expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+    expect(pinBtn).toHaveTextContent("Pin to Stalk");
+    expect(readPinnedTickers()).toEqual([]);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+    expect(playSpy).toHaveBeenLastCalledWith("tick");
+  });
+
+  it("switches Pullback Limit presets (Recommended → Near Support (+1%) → -2% Dip) to dynamically upgrade R:R, arm alerts via upsertSingleLevelAlert, log plan at active limit, and disable out-of-bounds presets", () => {
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const upsertSpy = vi.spyOn(levelAlertsStore, "upsertSingleLevelAlert");
+
+    const { rerender } = render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="NVDA"
+        companyName="NVIDIA"
+        spot={150}
+        sma20={139.31}
+        sma50={130}
+        stop={130}
+        target={178}
+        consensusSignal="BULLISH"
+        evidencePct={86}
+        daysToEarnings={30}
+      />,
+    );
+
+    const presetsBar = screen.getByTestId("buy-check-limit-presets");
+    const recBtn = within(presetsBar).getByTestId(
+      "buy-check-limit-preset-recommended",
+    );
+    const dip2Btn = within(presetsBar).getByTestId(
+      "buy-check-limit-preset-dip-2pct",
+    );
+    const nearSupportBtn = within(presetsBar).getByTestId(
+      "buy-check-limit-preset-near-support",
+    );
+
+    // Default: Recommended ($139.31 -> 4.2:1)
+    expect(recBtn).toHaveAttribute("aria-pressed", "true");
+    expect(dip2Btn).toHaveAttribute("aria-pressed", "false");
+    expect(nearSupportBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("buy-check-active-limit-price")).toHaveTextContent(
+      "$139.31",
+    );
+    expect(screen.getByTestId("buy-check-pullback-rr")).toHaveTextContent(
+      "4.2:1",
+    );
+
+    // Switch to Near Support (+1%): 130 * 1.01 = $131.30 -> R:R = (178 - 131.30) / (131.30 - 130) = 35.9:1
+    fireEvent.click(nearSupportBtn);
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(nearSupportBtn).toHaveAttribute("aria-pressed", "true");
+    expect(recBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("buy-check-active-limit-price")).toHaveTextContent(
+      "$131.30",
+    );
+    expect(screen.getByTestId("buy-check-pullback-rr")).toHaveTextContent(
+      "35.9:1",
+    );
+
+    // Arm pullback alert at Near Support ($131.30)
+    const armBtn = screen.getByTestId("buy-check-arm-trap-btn");
+    fireEvent.click(armBtn);
+    expect(upsertSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "NVDA:entry",
+        ticker: "NVDA",
+        kind: "entry",
+        price: 131.3,
+        direction: "below",
+      }),
+    );
+    expect(armBtn).toHaveAttribute("data-armed", "true");
+    expect(armBtn).toHaveTextContent("✓ Trap Armed (3)");
+
+    const alertsAfterSupport = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)!,
+    ) as Array<{ id: string; kind: string; price: number }>;
+    expect(alertsAfterSupport).toHaveLength(3);
+    expect(alertsAfterSupport.find((a) => a.kind === "entry")?.price).toBe(
+      131.3,
+    );
+
+    // Switch to -2% Dip: 150 * 0.98 = $147.00 -> R:R = (178 - 147) / (147 - 130) = 1.8:1
+    fireEvent.click(dip2Btn);
+    expect(playSpy).toHaveBeenCalledWith("tick");
+    expect(dip2Btn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("buy-check-active-limit-price")).toHaveTextContent(
+      "$147.00",
+    );
+    expect(screen.getByTestId("buy-check-pullback-rr")).toHaveTextContent(
+      "1.8:1",
+    );
+    // Armed state resets because active limit price changed from $131.30 to $147.00
+    expect(armBtn).toHaveAttribute("data-armed", "false");
+
+    // Re-arming updates entry alert price to $147.00 via upsertSingleLevelAlert while keeping stop & target
+    fireEvent.click(armBtn);
+    expect(upsertSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: "NVDA:entry",
+        ticker: "NVDA",
+        kind: "entry",
+        price: 147,
+        direction: "below",
+      }),
+    );
+    const alertsAfterDip = JSON.parse(
+      window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY)!,
+    ) as Array<{ id: string; kind: string; price: number }>;
+    expect(alertsAfterDip).toHaveLength(3);
+    expect(alertsAfterDip.find((a) => a.kind === "entry")?.price).toBe(147);
+    expect(alertsAfterDip.find((a) => a.kind === "stop")?.price).toBe(130);
+    expect(alertsAfterDip.find((a) => a.kind === "target")?.price).toBe(178);
+
+    // Log Plan persists active limit price ($147.00), updated R:R (1.82), and recomputed share count (floor(5000/147) = 34)
+    fireEvent.click(screen.getByTestId("buy-check-log-plan-btn"));
+    const entries = readTradeJournal();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      ticker: "NVDA",
+      entryPrice: 147,
+      stopPrice: 130,
+      targetPrice: 178,
+      plannedRr: 1.82,
+      shares: 34,
+      status: "planned",
+    });
+
+    // Out-of-bounds guards: when spot=100, stop=99.5 -> -2% Dip ($98 <= $99.5) and Near Support ($100.50 >= $100) are disabled
+    rerender(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="NVDA"
+        spot={100}
+        sma20={99.8}
+        sma50={95}
+        stop={99.5}
+        target={112}
+        consensusSignal="BULLISH"
+        evidencePct={86}
+        daysToEarnings={30}
+      />,
+    );
+    expect(screen.getByTestId("buy-check-limit-preset-dip-2pct")).toBeDisabled();
+    expect(
+      screen.getByTestId("buy-check-limit-preset-near-support"),
+    ).toBeDisabled();
+    expect(
+      screen.getByTestId("buy-check-limit-preset-recommended"),
+    ).not.toBeDisabled();
+
+    // Missing stop/target omits buy-check-limit-presets cleanly
+    rerender(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="NVDA"
+        spot={150}
+        sma20={139.31}
+        sma50={130}
+        stop={null}
+        target={178}
+        consensusSignal="BULLISH"
+        evidencePct={86}
+        daysToEarnings={30}
+      />,
+    );
+    expect(
+      screen.queryByTestId("buy-check-limit-presets"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps zero .al-glass and zero backdrop-blur inside the modal after pinning and nudging pullback limits", () => {
+    render(
+      <BuyRealityCheckModal
+        open
+        onClose={vi.fn()}
+        ticker="0700.HK"
+        companyName="Tencent 騰訊"
+        spot={341}
+        sma20={336}
+        sma50={320}
+        stop={320}
+        target={390}
+        consensusSignal="BULLISH"
+        evidencePct={88}
+        daysToEarnings={35}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("buy-check-pin-btn"));
+    fireEvent.click(screen.getByTestId("buy-check-limit-preset-near-support"));
+
+    const modal = screen.getByTestId("buy-reality-check-modal");
+    expect(modal).toHaveClass("bg-white");
+    expect(modal).toHaveClass("dark:bg-[#161e2e]");
+    expect(modal.querySelector(".al-glass")).toBeNull();
+    expect(modal.className).not.toContain("al-glass");
+    expect(modal.innerHTML).not.toContain("al-glass");
+    expect(modal.className).not.toContain("backdrop-blur");
+    expect(modal.innerHTML).not.toContain("backdrop-blur");
   });
 });
 
