@@ -27,6 +27,7 @@ import {
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { PortfolioCatalystRadar } from "@/components/PortfolioCatalystRadar";
 import { PortfolioExposureCard } from "@/components/PortfolioExposureCard";
+import { PortfolioIncomeCard } from "@/components/PortfolioIncomeCard";
 import {
   PortfolioRebalanceCard,
   REBALANCE_UNDO_DURATION_MS,
@@ -2223,6 +2224,17 @@ export function PortfolioCopilotPanel() {
           onApplyRebalance={handleApplyRebalance}
           undoSummary={rebalanceUndo?.summary ?? null}
           onUndoRebalance={handleUndoRebalance}
+        />
+      )}
+
+      {/* Idle Cash Yield & Dry Powder Runway Card */}
+      {!isEmpty && (portfolio.idleCashUsd > 0 || portfolio.idleCashHkd > 0) && (
+        <PortfolioIncomeCard
+          idleCashUsd={portfolio.idleCashUsd}
+          idleCashHkd={portfolio.idleCashHkd}
+          displayCurrency={displayCurrency}
+          fxRate={fxRate}
+          totalPortfolioEquityDisplay={totalEquityDisplay}
         />
       )}
 

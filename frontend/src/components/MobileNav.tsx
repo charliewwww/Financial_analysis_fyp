@@ -114,6 +114,16 @@ export function MobileNav() {
   }, [alerts]);
   const badgeCountLabel =
     evaluatedAlerts.totalCount > 9 ? "9+" : String(evaluatedAlerts.totalCount);
+  const alertsSummaryText =
+    evaluatedAlerts.totalCount === 0
+      ? "0 armed"
+      : evaluatedAlerts.triggeredCount > 0
+        ? `${evaluatedAlerts.totalCount} armed · ${evaluatedAlerts.triggeredCount} triggered`
+        : `${evaluatedAlerts.totalCount} armed`;
+  const primaryAlertTicker = evaluatedAlerts.items[0]?.ticker ?? null;
+  const alertsTradePlanHref = primaryAlertTicker
+    ? `/tickers?ticker=${encodeURIComponent(primaryAlertTicker)}#trade-discipline-planner`
+    : "/tickers#trade-discipline-planner";
 
   const handleCopyAlerts = React.useCallback(async () => {
     if (alerts.length === 0) return;
@@ -325,6 +335,75 @@ export function MobileNav() {
                     {soundOn ? "On" : "Muted"}
                   </span>
                 </button>
+                <div
+                  data-testid="mobile-nav-alerts-summary"
+                  data-armed-count={evaluatedAlerts.totalCount}
+                  data-triggered-count={evaluatedAlerts.triggeredCount}
+                  className="flex w-full min-w-0 flex-col gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#1e293b]"
+                >
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-2 font-medium">
+                      <Bell
+                        className="size-3.5 shrink-0"
+                        style={{
+                          color:
+                            evaluatedAlerts.totalCount > 0
+                              ? "var(--al-gold)"
+                              : "var(--al-on-surface-muted)",
+                        }}
+                        aria-hidden
+                      />
+                      <span className="truncate">Price Alerts</span>
+                    </span>
+                    <span
+                      data-testid="mobile-nav-alerts-summary-count"
+                      className="shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums"
+                      style={
+                        evaluatedAlerts.triggeredCount > 0
+                          ? {
+                              backgroundColor: "var(--al-amber-bg)",
+                              color: "var(--al-amber-fg)",
+                              borderColor:
+                                "color-mix(in srgb, var(--al-amber-fg) 35%, transparent)",
+                            }
+                          : evaluatedAlerts.totalCount > 0
+                            ? {
+                                backgroundColor: "var(--al-gold-container)",
+                                color: "var(--al-gold)",
+                                borderColor:
+                                  "color-mix(in srgb, var(--al-gold) 40%, transparent)",
+                              }
+                            : {
+                                backgroundColor: "var(--al-gray-bg)",
+                                color: "var(--al-gray-fg)",
+                                borderColor: "var(--al-outline)",
+                              }
+                      }
+                    >
+                      {alertsSummaryText}
+                    </span>
+                  </div>
+                  {evaluatedAlerts.totalCount > 0 ? (
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <Link
+                        href="/portfolio"
+                        data-testid="mobile-nav-alerts-portfolio-jump"
+                        onClick={() => setOpenedPath(null)}
+                        className="inline-flex min-w-0 shrink-0 items-center whitespace-nowrap rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-slate-600 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)]/60"
+                      >
+                        Portfolio →
+                      </Link>
+                      <Link
+                        href={alertsTradePlanHref}
+                        data-testid="mobile-nav-alerts-trade-plan-jump"
+                        onClick={() => setOpenedPath(null)}
+                        className="inline-flex min-w-0 shrink-0 items-center whitespace-nowrap rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)]/60 hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 dark:border-slate-600 dark:bg-[#161e2e] dark:hover:border-[var(--al-gold)]/60"
+                      >
+                        Trade Plan →
+                      </Link>
+                    </div>
+                  ) : null}
+                </div>
               </div>
 
               {/* 5 Primary Destinations */}

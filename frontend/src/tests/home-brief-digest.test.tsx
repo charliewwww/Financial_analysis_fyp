@@ -26,13 +26,20 @@ import {
   OPEN_EVIDENCE_CHAT_EVENT,
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
+import * as deskAudio from "@/lib/desk-audio";
 import {
   LEVEL_ALERTS_STORAGE_KEY,
   armTickerPlanAlerts,
   clearAllLevelAlerts,
+  removeLevelAlert,
+  upsertSingleLevelAlert,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
+import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
 import {
   addTradeJournalEntry,
   clearTradeJournal,
@@ -49,6 +56,12 @@ import {
   clearCommuteRegimeCache,
   resolveUpcomingDividendDate,
 } from "@/components/CommuteBriefPanel";
+import {
+  InstantThesisPulseModal,
+  clearInstantPulseCatalystCache,
+  clearInstantPulseQuoteCache,
+} from "@/components/InstantThesisPulseModal";
+import { MobileNav } from "@/components/MobileNav";
 import type { Signal, SignalCard } from "@/types/api";
 
 const mockPush = vi.fn();
@@ -230,6 +243,10 @@ beforeEach(() => {
   clearCommuteCatalystCache();
   clearCommuteQuotesCache();
   clearCommuteRegimeCache();
+  clearInstantPulseCatalystCache();
+  clearInstantPulseQuoteCache();
+  clearAllLevelAlerts();
+  clearPortfolioState();
   clearTradeJournal();
   mockPush.mockReset();
 });
@@ -238,6 +255,10 @@ afterEach(() => {
   cleanup();
   clearCommuteQuotesCache();
   clearCommuteRegimeCache();
+  clearInstantPulseCatalystCache();
+  clearInstantPulseQuoteCache();
+  clearAllLevelAlerts();
+  clearPortfolioState();
   clearTradeJournal();
   vi.clearAllMocks();
 });
@@ -5299,6 +5320,371 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
       createObjectUrlSpy.mockRestore();
       revokeObjectUrlSpy.mockRestore();
       anchorClickSpy.mockRestore();
+    }
+  });
+
+  it("displays live brushed-gold In Book context pill with unrealized % and /portfolio link in InstantThesisPulseModal for owned holdings and omits cleanly when not held", () => {
+    try {
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 15,
+        avgCost: 136.5,
+        currency: "USD",
+      });
+      upsertPortfolioHolding({
+        ticker: "0700.HK",
+        shares: 1000,
+        avgCost: 400.0,
+        currency: "HKD",
+      });
+
+      const nvdaCard = makeCard("NVDA", 1, "BULLISH", 4, {
+        price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "NVDA",
+            current_price: 196.4,
+            support_level: 186.34,
+            resistance_level: 207.2,
+          },
+        ],
+      });
+      const hkCard = makeCard("0700.HK", 1, "BULLISH", 4, {
+        price_snapshot: [{ ticker: "0700.HK", price: 388.4, currency: "HKD" }],
+        technical_snapshot: [
+          {
+            ticker: "0700.HK",
+            current_price: 388.4,
+            support_level: 368.0,
+            resistance_level: 439.4,
+          },
+        ],
+      });
+      const msftCard = makeCard("MSFT", 1, "BULLISH", 4, {
+        price_snapshot: [{ ticker: "MSFT", price: 428.1, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "MSFT",
+            current_price: 428.1,
+            support_level: 410.0,
+            resistance_level: 455.0,
+          },
+        ],
+      });
+
+      const onClose = vi.fn();
+      const view = render(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[nvdaCard]}
+          onClose={onClose}
+        />,
+      );
+
+      const drawer = screen.getByTestId("instant-brief-drawer");
+      expect(drawer.innerHTML).not.toContain("al-glass");
+
+      const nvdaPill = within(drawer).getByTestId("pulse-in-book-pill");
+      expect(nvdaPill).toHaveAttribute("href", "/portfolio");
+      expect(nvdaPill).toHaveTextContent("In Book · 15 sh");
+      expect(nvdaPill).toHaveTextContent("+43.9%");
+      expect(within(nvdaPill).getByTestId("pulse-in-book-pnl")).toHaveAttribute(
+        "data-pnl-polarity",
+        "positive",
+      );
+
+      // Held HKEX position with negative unrealized % vs drawer spot
+      view.rerender(
+        <InstantThesisPulseModal
+          ticker="0700.HK"
+          cards={[hkCard]}
+          onClose={onClose}
+        />,
+      );
+      const hkPill = within(drawer).getByTestId("pulse-in-book-pill");
+      expect(hkPill).toHaveAttribute("href", "/portfolio");
+      expect(hkPill).toHaveTextContent("In Book · 1,000 sh");
+      expect(hkPill).toHaveTextContent("-2.9%");
+      expect(within(hkPill).getByTestId("pulse-in-book-pnl")).toHaveAttribute(
+        "data-pnl-polarity",
+        "negative",
+      );
+
+      // Clicking pill closes the drawer cleanly for navigation
+      fireEvent.click(hkPill);
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      // Unheld ticker omits In Book pill cleanly
+      view.rerender(
+        <InstantThesisPulseModal
+          ticker="MSFT"
+          cards={[msftCard]}
+          onClose={onClose}
+        />,
+      );
+      expect(
+        within(drawer).queryByTestId("pulse-in-book-pill"),
+      ).not.toBeInTheDocument();
+    } finally {
+      clearPortfolioState();
+    }
+  });
+
+  it("arms protective stop from Key Levels Strip (below for bullish, above for bearish short with stop > spot), plays desk audio arm/tick cues, syncs live with level-alerts-store, and contains zero al-glass", async () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    try {
+      const nvdaCard = makeCard("NVDA", 1, "BULLISH", 4, {
+        price_snapshot: [{ ticker: "NVDA", price: 196.4, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "NVDA",
+            current_price: 196.4,
+            support_level: 186.34,
+            resistance_level: 207.2,
+          },
+        ],
+      });
+      const tslaBearCard = makeCard("TSLA", 1, "BEARISH", 4, {
+        price_snapshot: [{ ticker: "TSLA", price: 250.0, currency: "USD" }],
+        technical_snapshot: [
+          {
+            ticker: "TSLA",
+            current_price: 250.0,
+            support_level: 265.0,
+          },
+        ],
+      });
+
+      const onNavigateTicker = vi.fn();
+      const onToggleReviewed = vi.fn();
+      const onClose = vi.fn();
+
+      const view = render(
+        <InstantThesisPulseModal
+          ticker="NVDA"
+          cards={[nvdaCard, tslaBearCard]}
+          tickerQueue={["NVDA", "TSLA"]}
+          reviewedTickers={new Set()}
+          onToggleReviewed={onToggleReviewed}
+          onNavigateTicker={onNavigateTicker}
+          onClose={onClose}
+        />,
+      );
+
+      const drawer = screen.getByTestId("instant-brief-drawer");
+      expect(drawer.innerHTML).not.toContain("al-glass");
+
+      const levelsStrip = within(drawer).getByTestId(
+        "instant-brief-price-levels",
+      );
+      const armStopBtn = within(levelsStrip).getByTestId("pulse-arm-stop-btn");
+      expect(armStopBtn).toHaveClass("print:hidden");
+      expect(armStopBtn).toHaveTextContent("Arm Stop");
+      expect(armStopBtn).toHaveAttribute("aria-pressed", "false");
+      expect(armStopBtn).toHaveAttribute("data-direction", "below");
+
+      // 1-click Arm Stop -> persists stop alert into level-alerts-store, plays "arm", flips emerald
+      fireEvent.click(armStopBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("arm");
+      expect(armStopBtn).toHaveTextContent("✓ Stop Armed");
+      expect(armStopBtn).toHaveAttribute("aria-pressed", "true");
+      expect(armStopBtn).toHaveAttribute("data-armed", "true");
+      expect(armStopBtn.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(armStopBtn.style.color).toBe("var(--al-green-fg)");
+
+      const storedAfterNvda = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+      ) as LevelAlertRule[];
+      expect(storedAfterNvda).toHaveLength(1);
+      expect(storedAfterNvda[0]).toMatchObject({
+        id: "NVDA:stop",
+        ticker: "NVDA",
+        kind: "stop",
+        price: 186.34,
+        direction: "below",
+        currencyPrefix: "$",
+        armedSpot: 196.4,
+      });
+
+      // Live sync: removing alert externally immediately reverts button to Arm Stop
+      act(() => {
+        removeLevelAlert("NVDA:stop");
+      });
+      expect(armStopBtn).toHaveTextContent("Arm Stop");
+      expect(armStopBtn).toHaveAttribute("aria-pressed", "false");
+
+      // Subtle opt-in "tick" sound cues on Mark Reviewed, Next/Prev, and Copy 30s Brief
+      soundSpy.mockClear();
+      fireEvent.click(
+        within(drawer).getByTestId("instant-brief-mark-reviewed"),
+      );
+      expect(onToggleReviewed).toHaveBeenCalledWith("NVDA");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      soundSpy.mockClear();
+      fireEvent.click(
+        within(drawer).getByRole("button", { name: "Next stock in brief" }),
+      );
+      expect(onNavigateTicker).toHaveBeenCalledWith("TSLA");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      soundSpy.mockClear();
+      fireEvent.click(
+        within(drawer).getByRole("button", { name: "Previous stock in brief" }),
+      );
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      soundSpy.mockClear();
+      fireEvent.click(within(drawer).getByTestId("instant-brief-copy"));
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledTimes(1);
+        expect(soundSpy).toHaveBeenCalledWith("tick");
+      });
+
+      // Bearish short with stop > spot arms with direction: "above"
+      soundSpy.mockClear();
+      view.rerender(
+        <InstantThesisPulseModal
+          ticker="TSLA"
+          cards={[nvdaCard, tslaBearCard]}
+          tickerQueue={["NVDA", "TSLA"]}
+          reviewedTickers={new Set()}
+          onToggleReviewed={onToggleReviewed}
+          onNavigateTicker={onNavigateTicker}
+          onClose={onClose}
+        />,
+      );
+
+      const tslaArmStopBtn = within(drawer).getByTestId("pulse-arm-stop-btn");
+      expect(tslaArmStopBtn).toHaveAttribute("data-direction", "above");
+      fireEvent.click(tslaArmStopBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("arm");
+      expect(tslaArmStopBtn).toHaveTextContent("✓ Stop Armed");
+      const storedAfterTsla = JSON.parse(
+        window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY) ?? "[]",
+      ) as LevelAlertRule[];
+      expect(storedAfterTsla[0]).toMatchObject({
+        id: "TSLA:stop",
+        ticker: "TSLA",
+        kind: "stop",
+        price: 265,
+        direction: "above",
+        armedSpot: 250,
+      });
+    } finally {
+      soundSpy.mockRestore();
+      clearAllLevelAlerts();
+    }
+  });
+
+  it("displays live Price Alerts summary row in MobileNav with armed/triggered counts, Portfolio & Trade Plan jump links, and zero al-glass", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US Equities", currency: "USD" },
+      scanned_at: 1766270000,
+      count: 2,
+      rows: [
+        {
+          ticker: "NVDA",
+          sectors: ["ai"],
+          price: 180.0, // <= 186.34 stop -> triggered!
+          change_1d_pct: -2.1,
+          change_1w_pct: -1.4,
+          volume: 42_000_000,
+          error: null,
+        },
+        {
+          ticker: "MSFT",
+          sectors: ["ai"],
+          price: 430.0, // > 400.0 stop -> watching
+          change_1d_pct: 0.5,
+          change_1w_pct: 1.2,
+          volume: 18_000_000,
+          error: null,
+        },
+      ],
+    });
+
+    try {
+      render(<MobileNav />);
+
+      // Open drawer with 0 alerts armed
+      fireEvent.click(
+        screen.getByRole("button", { name: /open navigation menu/i }),
+      );
+      const drawer = document.getElementById("mobile-nav-drawer");
+      expect(drawer).not.toBeNull();
+      expect(drawer!.innerHTML).not.toContain("al-glass");
+      expect(drawer!.innerHTML).not.toContain("backdrop-blur");
+
+      const summary = within(drawer!).getByTestId("mobile-nav-alerts-summary");
+      expect(summary).toHaveTextContent("Price Alerts");
+      expect(
+        within(summary).getByTestId("mobile-nav-alerts-summary-count"),
+      ).toHaveTextContent("0 armed");
+      expect(
+        within(summary).queryByTestId("mobile-nav-alerts-portfolio-jump"),
+      ).not.toBeInTheDocument();
+
+      // Arm 2 stops -> summary updates live, renders Portfolio / Trade Plan quick-jump links, and evaluates triggered quote (NVDA @ $180 <= $186.34)
+      act(() => {
+        upsertSingleLevelAlert({
+          id: "MSFT:stop",
+          ticker: "MSFT",
+          kind: "stop",
+          label: "Hard Stop",
+          price: 400.0,
+          direction: "below",
+          currencyPrefix: "$",
+          armedSpot: 430.0,
+        });
+        upsertSingleLevelAlert({
+          id: "NVDA:stop",
+          ticker: "NVDA",
+          kind: "stop",
+          label: "Hard Stop",
+          price: 186.34,
+          direction: "below",
+          currencyPrefix: "$",
+          armedSpot: 196.4,
+        });
+      });
+
+      await waitFor(() => {
+        expect(
+          within(summary).getByTestId("mobile-nav-alerts-summary-count"),
+        ).toHaveTextContent("2 armed · 1 triggered");
+      });
+
+      expect(
+        within(summary).getByTestId("mobile-nav-alerts-portfolio-jump"),
+      ).toHaveAttribute("href", "/portfolio");
+
+      // Trade Plan quick-jump points directly to the top urgent alert ticker
+      expect(
+        within(summary).getByTestId("mobile-nav-alerts-trade-plan-jump"),
+      ).toHaveAttribute(
+        "href",
+        "/tickers?ticker=NVDA#trade-discipline-planner",
+      );
+
+      // Clicking Portfolio quick-jump closes the mobile drawer cleanly
+      fireEvent.click(
+        within(summary).getByTestId("mobile-nav-alerts-portfolio-jump"),
+      );
+      expect(document.getElementById("mobile-nav-drawer")).toBeNull();
+    } finally {
+      clearAllLevelAlerts();
     }
   });
 });

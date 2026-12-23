@@ -12,6 +12,7 @@ import {
   Bell,
   BellRing,
   BookmarkPlus,
+  Briefcase,
   Calendar,
   Check,
   ClipboardCheck,
@@ -31,13 +32,20 @@ import {
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import { playDeskSound } from "@/lib/desk-audio";
 import { formatDateTime } from "@/lib/format";
 import {
   armTickerPlanAlerts,
   removeLevelAlert,
+  upsertSingleLevelAlert,
   useLevelAlerts,
+  type LevelAlertDirection,
 } from "@/lib/level-alerts-store";
 import { marketForTicker } from "@/lib/market-context";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+} from "@/lib/portfolio-store";
 import {
   extractPriceLevels,
   type ExtractedPriceLevels,
@@ -350,6 +358,7 @@ export function buildInstantPulseCatalystPill(
 
 interface InstantPulseQuoteCacheEntry {
   quotesByTicker: Map<string, number | null>;
+  pricesByTicker: Map<string, number | null>;
   fetchedAt: number;
 }
 
@@ -880,6 +889,28 @@ function formatSignedDeltaPct(pct: number): string {
   return `${rounded > 0 ? "+" : ""}${rounded.toFixed(1)}%`;
 }
 
+function formatPulseUnrealizedPct(
+  spot: number | null | undefined,
+  avgCost: number,
+): { label: string; polarity: "positive" | "negative" | "flat" } | null {
+  if (!isPositiveFinite(spot) || !isPositiveFinite(avgCost)) {
+    return null;
+  }
+  const rawPct = ((spot - avgCost) / avgCost) * 100;
+  const rounded = Math.round((rawPct + Number.EPSILON) * 10) / 10;
+  const normalized = Math.abs(rounded) < 0.05 ? 0 : rounded;
+  if (normalized > 0) {
+    return { label: `+${normalized.toFixed(1)}%`, polarity: "positive" };
+  }
+  if (normalized < 0) {
+    return {
+      label: `-${Math.abs(normalized).toFixed(1)}%`,
+      polarity: "negative",
+    };
+  }
+  return { label: "0.0%", polarity: "flat" };
+}
+
 function buildBriefPriceLevels(
   cards: SignalCard[],
   ticker: string,
@@ -979,7 +1010,10 @@ function buildBriefPriceLevels(
     (isPositiveFinite(merged.sma50) && merged.sma50 < spot
       ? merged.sma50
       : null) ??
-    (isPositiveFinite(merged.supportPrice) ? merged.supportPrice : null);
+    (isPositiveFinite(merged.supportPrice) ? merged.supportPrice : null) ??
+    (isPositiveFinite(merged.invalidationPrice)
+      ? merged.invalidationPrice
+      : null);
 
   const resistance =
     (isPositiveFinite(merged.resistancePrice) && merged.resistancePrice > spot
@@ -1663,15 +1697,23 @@ export function InstantThesisPulseModal({
         normalizedQueue.length;
       const targetTicker = normalizedQueue[nextIndex];
       if (!targetTicker) return;
+      playDeskSound("tick");
       handleJumpToTicker(targetTicker);
     },
     [onNavigateTicker, normalizedQueue, currentIndex, handleJumpToTicker],
   );
 
+  const handleMarkReviewedClick = React.useCallback(() => {
+    if (!onToggleReviewed || !normalizedTicker) return;
+    onToggleReviewed(normalizedTicker);
+    playDeskSound("tick");
+  }, [onToggleReviewed, normalizedTicker]);
+
   const handleReviewShortcut = React.useCallback(() => {
     if (!onToggleReviewed || !normalizedTicker) return;
     const markingReviewed = !normalizedReviewed.has(normalizedTicker);
     onToggleReviewed(normalizedTicker);
+    playDeskSound("tick");
     if (!markingReviewed || !canStep) return;
 
     // Advance cyclically to the next unreviewed stock in the queue.
@@ -2061,6 +2103,18 @@ export function InstantThesisPulseModal({
     return buildBriefPriceLevels(telemetryPool, normalizedTicker);
   }, [telemetryPool, normalizedTicker]);
 
+  const portfolioState = usePortfolioState();
+  const portfolioHolding = React.useMemo(() => {
+    if (!normalizedTicker) return null;
+    const target = normalizePortfolioTicker(normalizedTicker);
+    if (!target) return null;
+    return (
+      portfolioState.holdings.find(
+        (holding) => normalizePortfolioTicker(holding.ticker) === target,
+      ) ?? null
+    );
+  }, [portfolioState.holdings, normalizedTicker]);
+
   const allLevelAlerts = useLevelAlerts();
   const tickerAlerts = React.useMemo(
     () =>
@@ -2071,6 +2125,15 @@ export function InstantThesisPulseModal({
         : [],
     [allLevelAlerts, normalizedTicker],
   );
+  const tickerStopAlert = React.useMemo(
+    () =>
+      tickerAlerts.find(
+        (rule) =>
+          rule.kind === "stop" || rule.id === `${normalizedTicker}:stop`,
+      ) ?? null,
+    [tickerAlerts, normalizedTicker],
+  );
+  const isStopArmed = tickerStopAlert != null;
   const isAlertsArmed = tickerAlerts.length > 0;
   const hasAlertableLevels = Boolean(
     priceLevels &&
@@ -2273,6 +2336,7 @@ export function InstantThesisPulseModal({
   const [quoteState, setQuoteState] = React.useState<{
     market: string;
     quotesByTicker: Map<string, number | null>;
+    pricesByTicker: Map<string, number | null>;
   } | null>(() => {
     if (!tickerMarket) return null;
     const cached = getFreshInstantPulseQuoteEntry(tickerMarket);
@@ -2280,6 +2344,7 @@ export function InstantThesisPulseModal({
       ? {
           market: tickerMarket,
           quotesByTicker: cached.quotesByTicker,
+          pricesByTicker: cached.pricesByTicker,
         }
       : null;
   });
@@ -2297,11 +2362,13 @@ export function InstantThesisPulseModal({
         setQuoteState((prev) =>
           prev &&
           prev.market === targetMarket &&
-          prev.quotesByTicker === entry.quotesByTicker
+          prev.quotesByTicker === entry.quotesByTicker &&
+          prev.pricesByTicker === entry.pricesByTicker
             ? prev
             : {
                 market: targetMarket,
                 quotesByTicker: entry.quotesByTicker,
+                pricesByTicker: entry.pricesByTicker,
               },
         );
       });
@@ -2336,6 +2403,7 @@ export function InstantThesisPulseModal({
       .then((res) => {
         if (cancelled || !res || !Array.isArray(res.rows)) return;
         const quotesByTicker = new Map<string, number | null>();
+        const pricesByTicker = new Map<string, number | null>();
         for (const row of res.rows) {
           if (!row || typeof row.ticker !== "string") continue;
           const sym = row.ticker.trim().toUpperCase();
@@ -2345,15 +2413,26 @@ export function InstantThesisPulseModal({
             Number.isFinite(row.change_1d_pct)
               ? row.change_1d_pct
               : null;
+          const price =
+            typeof row.price === "number" &&
+            Number.isFinite(row.price) &&
+            row.price > 0
+              ? row.price
+              : null;
           quotesByTicker.set(sym, pct);
+          if (price != null) {
+            pricesByTicker.set(sym, price);
+          }
         }
         instantPulseQuoteCache.set(targetMarket, {
           quotesByTicker,
+          pricesByTicker,
           fetchedAt: Date.now(),
         });
         setQuoteState({
           market: targetMarket,
           quotesByTicker,
+          pricesByTicker,
         });
       })
       .catch(() => {
@@ -2364,6 +2443,23 @@ export function InstantThesisPulseModal({
       cancelled = true;
     };
   }, [open, tickerMarket]);
+
+  const liveQuoteSpot =
+    open &&
+    normalizedTicker &&
+    quoteState &&
+    quoteState.market === tickerMarket
+      ? (quoteState.pricesByTicker.get(normalizedTicker) ?? null)
+      : null;
+
+  const drawerSpotForPortfolio = spotForMinTicket ?? liveQuoteSpot;
+  const portfolioUnrealized = React.useMemo(() => {
+    if (!portfolioHolding) return null;
+    return formatPulseUnrealizedPct(
+      drawerSpotForPortfolio,
+      portfolioHolding.avgCost,
+    );
+  }, [portfolioHolding, drawerSpotForPortfolio]);
 
   const pulseMove1dPill = React.useMemo(() => {
     if (!open || !normalizedTicker) return null;
@@ -2561,6 +2657,7 @@ export function InstantThesisPulseModal({
     });
     const ok = await copyTextToClipboard(text);
     if (!ok) return;
+    playDeskSound("tick");
     setCopiedTicker(normalizedTicker);
     if (copyTimerRef.current != null) {
       window.clearTimeout(copyTimerRef.current);
@@ -2569,6 +2666,46 @@ export function InstantThesisPulseModal({
       setCopiedTicker(null);
       copyTimerRef.current = null;
     }, 2000);
+  }
+
+  const pulseStopDirection: LevelAlertDirection =
+    brief.consensusSignal === "BEARISH" &&
+    priceLevels != null &&
+    isPositiveFinite(priceLevels.stop) &&
+    isPositiveFinite(priceLevels.spot) &&
+    priceLevels.stop > priceLevels.spot
+      ? "above"
+      : "below";
+
+  function handleArmPulseStop() {
+    if (
+      !normalizedTicker ||
+      !priceLevels ||
+      !isPositiveFinite(priceLevels.stop)
+    ) {
+      return;
+    }
+    if (isStopArmed && tickerStopAlert) {
+      removeLevelAlert(tickerStopAlert.id);
+      playDeskSound("tick");
+      return;
+    }
+    const currencyPrefix = priceLevels.currency === "HKD" ? "HK$" : "$";
+    const created = upsertSingleLevelAlert({
+      id: `${normalizedTicker}:stop`,
+      ticker: normalizedTicker,
+      kind: "stop",
+      label: "Hard Stop",
+      price: priceLevels.stop,
+      direction: pulseStopDirection,
+      currencyPrefix,
+      armedSpot: isPositiveFinite(priceLevels.spot)
+        ? priceLevels.spot
+        : undefined,
+    });
+    if (created) {
+      playDeskSound("arm");
+    }
   }
 
   function handleAskChat() {
@@ -2727,6 +2864,44 @@ export function InstantThesisPulseModal({
                 <span className="shrink-0 rounded-md border border-[var(--al-outline)] bg-[var(--al-surface-card)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
                   {marketLabel}
                 </span>
+                {portfolioHolding ? (
+                  <Link
+                    href="/portfolio"
+                    onClick={handleClose}
+                    data-testid="pulse-in-book-pill"
+                    title={
+                      portfolioUnrealized
+                        ? `${normalizedTicker} in Personal Portfolio (${portfolioHolding.shares.toLocaleString("en-US")} sh @ avg ${formatBriefPrice(portfolioHolding.avgCost, portfolioHolding.currency)}, ${portfolioUnrealized.label} vs spot) — Open Portfolio`
+                        : `${normalizedTicker} in Personal Portfolio (${portfolioHolding.shares.toLocaleString("en-US")} sh @ avg ${formatBriefPrice(portfolioHolding.avgCost, portfolioHolding.currency)}) — Open Portfolio`
+                    }
+                    className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1 rounded-full border border-amber-600/40 bg-[#fef9eb] px-2 py-0.5 text-[11px] font-semibold leading-tight text-slate-900 transition-colors hover:border-amber-600/75 hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:border-[#d4af37]/45 dark:bg-[#241d0c] dark:text-slate-100 dark:hover:border-[#d4af37]/75 dark:hover:bg-[#2d240f]"
+                  >
+                    <Briefcase
+                      className="size-3 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span className="whitespace-nowrap tabular-nums">
+                      In Book · {portfolioHolding.shares.toLocaleString("en-US")} sh
+                    </span>
+                    {portfolioUnrealized ? (
+                      <span
+                        data-testid="pulse-in-book-pnl"
+                        data-pnl-polarity={portfolioUnrealized.polarity}
+                        className={cn(
+                          "whitespace-nowrap font-mono text-[10px] font-bold tabular-nums",
+                          portfolioUnrealized.polarity === "positive"
+                            ? "text-emerald-700 dark:text-emerald-400"
+                            : portfolioUnrealized.polarity === "negative"
+                              ? "text-rose-700 dark:text-rose-400"
+                              : "text-slate-600 dark:text-slate-400",
+                        )}
+                      >
+                        {portfolioUnrealized.label}
+                      </span>
+                    ) : null}
+                  </Link>
+                ) : null}
               </div>
             </div>
 
@@ -2892,7 +3067,7 @@ export function InstantThesisPulseModal({
                       type="button"
                       data-testid="instant-brief-mark-reviewed"
                       aria-pressed={isReviewed}
-                      onClick={() => onToggleReviewed(normalizedTicker)}
+                      onClick={handleMarkReviewedClick}
                       title={
                         isReviewed
                           ? `${normalizedTicker} reviewed today — click or press R to unmark`
@@ -3138,6 +3313,58 @@ export function InstantThesisPulseModal({
                       {priceLevels.spotRRLabel}
                     </div>
                   </div>
+
+                  {isPositiveFinite(priceLevels.stop) &&
+                  priceLevels.stopPriceLabel ? (
+                    <div className="col-span-2 flex min-w-0 flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 dark:bg-[#161e2e] sm:col-span-4 print:hidden">
+                      <span className="min-w-0 truncate font-mono text-[11px] font-medium tabular-nums text-[var(--al-on-surface-muted)]">
+                        {`Stop Alert · ${pulseStopDirection === "above" ? "≥" : "≤"} ${priceLevels.stopPriceLabel}`}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="pulse-arm-stop-btn"
+                        data-armed={isStopArmed ? "true" : "false"}
+                        data-direction={pulseStopDirection}
+                        aria-pressed={isStopArmed}
+                        onClick={handleArmPulseStop}
+                        title={
+                          isStopArmed
+                            ? `Disarm ${normalizedTicker} protective stop (${pulseStopDirection === "above" ? "≥" : "≤"} ${priceLevels.stopPriceLabel})`
+                            : `Arm 1-click protective stop for ${normalizedTicker} (${pulseStopDirection === "above" ? "≥" : "≤"} ${priceLevels.stopPriceLabel})`
+                        }
+                        className="al-chip-btn print:hidden h-7 shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                        style={
+                          isStopArmed
+                            ? {
+                                backgroundColor: "var(--al-green-bg)",
+                                color: "var(--al-green-fg)",
+                                borderColor:
+                                  "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                              }
+                            : undefined
+                        }
+                      >
+                        {isStopArmed ? (
+                          <>
+                            <BellRing
+                              className="size-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>✓ Stop Armed</span>
+                          </>
+                        ) : (
+                          <>
+                            <Bell
+                              className="size-3 shrink-0"
+                              style={{ color: "var(--al-gold)" }}
+                              aria-hidden="true"
+                            />
+                            <span>Arm Stop</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ) : null}
                 </section>
               ) : null}
 

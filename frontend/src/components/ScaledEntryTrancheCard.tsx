@@ -4,6 +4,8 @@ import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bell,
+  BellRing,
   Copy,
   Layers,
   ShieldCheck,
@@ -12,6 +14,11 @@ import {
 
 import { AnimatedNumber } from "@/components/AnimatedNumber";
 import { playDeskSound } from "@/lib/desk-audio";
+import {
+  upsertSingleLevelAlert,
+  useLevelAlerts,
+  type LevelAlertDirection,
+} from "@/lib/level-alerts-store";
 import {
   usePersonalRiskProfile,
   type PreferredBroker,
@@ -657,6 +664,7 @@ export function ScaledEntryTrancheCard({
   preferredBroker,
 }: ScaledEntryTrancheCardProps) {
   const riskProfile = usePersonalRiskProfile();
+  const levelAlerts = useLevelAlerts();
   const effectiveBroker =
     (typeof preferredBroker === "string" && preferredBroker.trim()) ||
     riskProfile.preferredBroker;
@@ -707,8 +715,34 @@ export function ScaledEntryTrancheCard({
 
   const isExpanded = preset !== "single";
   const normalizedTicker = ticker.trim().toUpperCase() || "TICKER";
+  const resolvedCurrencyPrefix =
+    currencyPrefix.trim() ||
+    (plan.isHkex || normalizedTicker.endsWith(".HK") ? "HK$" : "$");
   const activeCopyKey = `${normalizedTicker}|${preset}|${effectiveBroker}|${plan.blendedEntryPrice}|${plan.totalShares}`;
   const isCopied = copiedKey === activeCopyKey;
+
+  const pullbackTranche =
+    plan.totalShares > 0
+      ? plan.tranches[1] && plan.tranches[1].shares > 0
+        ? plan.tranches[1]
+        : plan.tranches[0] && plan.tranches[0].shares > 0
+          ? plan.tranches[0]
+          : (plan.tranches.find((leg) => leg.shares > 0) ?? null)
+      : null;
+
+  const pullbackAlertDirection: LevelAlertDirection =
+    plan.direction === "SHORT" ? "above" : "below";
+
+  const isPullbackAlertArmed = Boolean(
+    pullbackTranche &&
+      levelAlerts.some(
+        (rule) =>
+          rule.ticker.toUpperCase() === normalizedTicker &&
+          rule.kind === "entry" &&
+          rule.direction === pullbackAlertDirection &&
+          Math.abs(rule.price - round2(pullbackTranche.limitPrice)) < 0.005,
+      ),
+  );
 
   const entryDeltaPct =
     plan.entryPrice > 0
@@ -724,6 +758,25 @@ export function ScaledEntryTrancheCard({
     setPreset(nextPreset);
     setCopiedKey(null);
     playDeskSound("tick");
+  }
+
+  function handleArmPullbackAlert() {
+    if (!plan || !pullbackTranche || plan.totalShares <= 0) return;
+    if (isPullbackAlertArmed) return;
+
+    const created = upsertSingleLevelAlert({
+      id: `${normalizedTicker}:scaled-entry`,
+      ticker: normalizedTicker,
+      kind: "entry",
+      label: `Scaled ${pullbackTranche.label} ${pullbackTranche.role}`,
+      price: pullbackTranche.limitPrice,
+      direction: pullbackAlertDirection,
+      currencyPrefix: resolvedCurrencyPrefix,
+      armedSpot: plan.entryPrice,
+    });
+    if (!created) return;
+
+    playDeskSound("arm");
   }
 
   async function handleCopyLimitSheet() {
@@ -1123,7 +1176,7 @@ export function ScaledEntryTrancheCard({
             </div>
           </div>
 
-          {/* Broker Copy Action Footer */}
+          {/* Broker Copy & Pullback Alert Action Footer */}
           <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
             <span
               data-testid="scaled-entry-broker-caption"
@@ -1133,36 +1186,87 @@ export function ScaledEntryTrancheCard({
               {`GTC Sheet · ${effectiveBroker} · Stop ${fmtPrice(plan.stopPrice, currencyPrefix)} · Target ${fmtPrice(plan.targetPrice, currencyPrefix)}`}
             </span>
 
-            <button
-              type="button"
-              data-testid="scaled-entry-copy-btn"
-              disabled={plan.totalShares <= 0}
-              onClick={() => void handleCopyLimitSheet()}
-              title={`Copy ${effectiveBroker} multi-tranche GTC limit order sheet`}
-              className={cn(
-                "al-chip-btn shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
-                plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
-              )}
-              style={
-                isCopied
-                  ? {
-                      backgroundColor: "var(--al-green-bg)",
-                      color: "var(--al-green-fg)",
-                      borderColor:
-                        "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
-                    }
-                  : undefined
-              }
-            >
-              {isCopied ? (
-                <span>✓ Copied Tranches</span>
-              ) : (
-                <>
-                  <Copy className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>Copy Limit Sheet</span>
-                </>
-              )}
-            </button>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              {plan.totalShares > 0 && pullbackTranche ? (
+                <button
+                  type="button"
+                  data-testid="scaled-entry-arm-alerts-btn"
+                  data-armed={isPullbackAlertArmed ? "true" : "false"}
+                  aria-pressed={isPullbackAlertArmed}
+                  onClick={handleArmPullbackAlert}
+                  title={
+                    isPullbackAlertArmed
+                      ? `${pullbackTranche.label} ${pullbackTranche.role} entry alert armed at ${fmtPrice(pullbackTranche.limitPrice, resolvedCurrencyPrefix)}`
+                      : `Arm live ${pullbackAlertDirection === "above" ? "bounce" : "pullback"} entry alert for ${pullbackTranche.label} at ${fmtPrice(pullbackTranche.limitPrice, resolvedCurrencyPrefix)}`
+                  }
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex shrink-0 max-w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    isPullbackAlertArmed
+                      ? "cursor-default"
+                      : "al-gold-gradient cursor-pointer border-transparent text-[var(--al-gold-on)]",
+                  )}
+                  style={
+                    isPullbackAlertArmed
+                      ? {
+                          backgroundColor: "var(--al-green-bg)",
+                          color: "var(--al-green-fg)",
+                          borderColor:
+                            "color-mix(in srgb, var(--al-bullish) 35%, transparent)",
+                        }
+                      : undefined
+                  }
+                >
+                  {isPullbackAlertArmed ? (
+                    <>
+                      <BellRing
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>✓ Entry Alert Armed</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bell
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Arm Pullback Entry</span>
+                    </>
+                  )}
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                data-testid="scaled-entry-copy-btn"
+                disabled={plan.totalShares <= 0}
+                onClick={() => void handleCopyLimitSheet()}
+                title={`Copy ${effectiveBroker} multi-tranche GTC limit order sheet`}
+                className={cn(
+                  "al-chip-btn shrink-0 max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                  plan.totalShares <= 0 && "cursor-not-allowed opacity-55",
+                )}
+                style={
+                  isCopied
+                    ? {
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                      }
+                    : undefined
+                }
+              >
+                {isCopied ? (
+                  <span>✓ Copied Tranches</span>
+                ) : (
+                  <>
+                    <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Copy Limit Sheet</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       ) : null}

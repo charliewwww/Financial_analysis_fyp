@@ -470,6 +470,79 @@ describe("QuickPortfolioBadge", () => {
     expect(screen.getByTestId("quick-portfolio-popover")).toBeInTheDocument();
     expect(getPortfolioState().holdings).toHaveLength(0);
   });
+
+  it("horizontally centers quick-portfolio-popover at left === 35px on 390px mobile viewports with zero overflow and preserves anchor-aligned clamping on desktop >= 640px", () => {
+    const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
+
+    const setViewport = (width: number, height: number) => {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: width,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: height,
+      });
+    };
+
+    try {
+      setViewport(390, 844);
+      render(
+        <QuickPortfolioBadge
+          ticker="NVDA"
+          spotPrice={150}
+          displayName="NVIDIA"
+        />,
+      );
+
+      const triggerBtn = screen.getByTestId("hero-track-holding-btn");
+      const mockRect = (left: number) =>
+        vi.spyOn(triggerBtn, "getBoundingClientRect").mockReturnValue({
+          x: left,
+          y: 148,
+          left,
+          top: 148,
+          right: left + 130,
+          bottom: 180,
+          width: 130,
+          height: 32,
+          toJSON: () => ({}),
+        } as DOMRect);
+
+      mockRect(244);
+      fireEvent.click(triggerBtn);
+
+      const popover = screen.getByTestId("quick-portfolio-popover");
+      // 390px viewport with 320px popover -> centered symmetrically at left = (390 - 320) / 2 = 35px (35..355 <= 390)
+      expect(popover.style.left).toBe("35px");
+      expect(Number.parseInt(popover.style.left, 10) + 320).toBeLessThanOrEqual(
+        390,
+      );
+      expect(popover.className).not.toContain("al-glass");
+
+      // Desktop >= 640px preserves anchor-aligned left & right-edge clamping
+      setViewport(1280, 800);
+      mockRect(420);
+      fireEvent(window, new Event("resize"));
+      expect(popover.style.left).toBe("420px");
+
+      // Anchor near desktop right edge clamps to viewportWidth - 320 - 16 = 944px
+      mockRect(1120);
+      fireEvent(window, new Event("resize"));
+      expect(popover.style.left).toBe("944px");
+
+      // Resizing back to 390px mobile cleanly re-centers at 35px
+      setViewport(390, 844);
+      mockRect(244);
+      fireEvent(window, new Event("resize"));
+      expect(popover.style.left).toBe("35px");
+    } finally {
+      setViewport(originalInnerWidth, originalInnerHeight);
+    }
+  });
 });
 
 // ── 2. Live TickerBoard Integration ───────────────────────────────────────────

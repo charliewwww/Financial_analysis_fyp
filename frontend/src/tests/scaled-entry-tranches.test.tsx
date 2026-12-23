@@ -43,7 +43,12 @@ import {
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
 import * as deskAudio from "@/lib/desk-audio";
-import { clearAllLevelAlerts } from "@/lib/level-alerts-store";
+import {
+  clearAllLevelAlerts,
+  LEVEL_ALERTS_STORAGE_KEY,
+  upsertSingleLevelAlert,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
 import {
   resetPersonalRiskProfile,
   savePersonalRiskProfile,
@@ -754,5 +759,240 @@ describe("ScaledEntryTrancheCard UI & TradeDisciplinePlanner live mount", () => 
       />,
     );
     expect(container.firstChild).toBeNull();
+  });
+
+  it("arms 1-click pullback entry alert (LONG below, SHORT above, HKEX HK$, T1 fallback when T2=0), plays arm cue, reflects live useLevelAlerts state, and uses zero .al-glass", () => {
+    const readStoredAlerts = (): LevelAlertRule[] => {
+      const raw = window.localStorage.getItem(LEVEL_ALERTS_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as LevelAlertRule[]) : [];
+    };
+
+    const playSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // 1. US LONG (NVDA, $): hidden on All-In, visible beside Copy Limit Sheet on multi-tranche presets, arms T2 below
+    const usView = render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+
+    expect(
+      screen.queryByTestId("scaled-entry-arm-alerts-btn"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+
+    const armBtn = screen.getByTestId("scaled-entry-arm-alerts-btn");
+    const copyBtn = screen.getByTestId("scaled-entry-copy-btn");
+    expect(armBtn).toBeInTheDocument();
+    expect(armBtn.parentElement).toBe(copyBtn.parentElement);
+    expect(armBtn).toHaveClass("print:hidden", "al-gold-gradient");
+    expect(armBtn).toHaveTextContent("Arm Pullback Entry");
+    expect(armBtn).toHaveAttribute("data-armed", "false");
+    expect(armBtn).toHaveAttribute("aria-pressed", "false");
+    expect(usView.container.querySelector(".al-glass")).toBeNull();
+
+    // Clicking arms T2 ($197.00, direction: "below", currencyPrefix: "$") + plays playDeskSound("arm")
+    playSpy.mockClear();
+    fireEvent.click(armBtn);
+
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).toHaveBeenCalledWith("arm");
+    expect(armBtn).toHaveTextContent("✓ Entry Alert Armed");
+    expect(armBtn).toHaveAttribute("data-armed", "true");
+    expect(armBtn).toHaveAttribute("aria-pressed", "true");
+    expect(armBtn).toHaveStyle({
+      backgroundColor: "var(--al-green-bg)",
+      color: "var(--al-green-fg)",
+    });
+    expect(armBtn.className).not.toContain("al-gold-gradient");
+    expect(usView.container.querySelector(".al-glass")).toBeNull();
+
+    const nvdaStored = readStoredAlerts();
+    expect(nvdaStored).toHaveLength(1);
+    expect(nvdaStored[0]).toMatchObject({
+      ticker: "NVDA",
+      kind: "entry",
+      price: 197,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+
+    // Clicking again while already armed is idempotent (no duplicate sound or rule)
+    playSpy.mockClear();
+    fireEvent.click(armBtn);
+    expect(playSpy).not.toHaveBeenCalled();
+    expect(readStoredAlerts()).toHaveLength(1);
+
+    // Switching to 50 / 50 changes T2 to $196.50 -> flips back to unarmed; clearing store also syncs live
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-split_50_50"));
+    expect(armBtn).toHaveTextContent("Arm Pullback Entry");
+    expect(armBtn).toHaveAttribute("data-armed", "false");
+
+    fireEvent.click(armBtn);
+    expect(readStoredAlerts()).toHaveLength(1);
+    expect(readStoredAlerts()[0]).toMatchObject({
+      ticker: "NVDA",
+      kind: "entry",
+      price: 196.5,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+    expect(armBtn).toHaveTextContent("✓ Entry Alert Armed");
+
+    act(() => {
+      clearAllLevelAlerts();
+    });
+    expect(armBtn).toHaveTextContent("Arm Pullback Entry");
+    expect(armBtn).toHaveAttribute("data-armed", "false");
+    usView.unmount();
+
+    // 2. Reflects live pre-armed useLevelAlerts() state immediately on expand if already armed at T2 price
+    upsertSingleLevelAlert({
+      id: "NVDA:entry",
+      ticker: "NVDA",
+      kind: "entry",
+      label: "Pre-armed Pullback",
+      price: 197,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+    const preArmedView = render(
+      <ScaledEntryTrancheCard
+        ticker="NVDA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={190}
+        targetPrice={220}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="LONG"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    const preArmedBtn = screen.getByTestId("scaled-entry-arm-alerts-btn");
+    expect(preArmedBtn).toHaveTextContent("✓ Entry Alert Armed");
+    expect(preArmedBtn).toHaveAttribute("data-armed", "true");
+    preArmedView.unmount();
+
+    // 3. US SHORT (TSLA, $): arms T2 bounce ($203.00) with direction "above"
+    clearAllLevelAlerts();
+    playSpy.mockClear();
+    const shortView = render(
+      <ScaledEntryTrancheCard
+        ticker="TSLA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={210}
+        targetPrice={180}
+        maxRiskDollars={250}
+        maxPositionDollars={25_000}
+        isHkex={false}
+        direction="SHORT"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("scaled-entry-arm-alerts-btn"));
+    expect(playSpy).toHaveBeenCalledWith("arm");
+    expect(
+      screen.getByTestId("scaled-entry-arm-alerts-btn"),
+    ).toHaveTextContent("✓ Entry Alert Armed");
+    expect(readStoredAlerts()[0]).toMatchObject({
+      ticker: "TSLA",
+      kind: "entry",
+      price: 203,
+      direction: "above",
+      currencyPrefix: "$",
+    });
+    shortView.unmount();
+
+    // 4. HKEX .HK (0700.HK, HK$): arms T2 pullback (HK$339.02) with direction "below" & currencyPrefix "HK$"
+    clearAllLevelAlerts();
+    playSpy.mockClear();
+    const hkView = render(
+      <ScaledEntryTrancheCard
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={341}
+        stopPrice={334.4}
+        targetPrice={359.2}
+        maxRiskDollars={2_500}
+        maxPositionDollars={250_000}
+        isHkex={true}
+        boardLot={100}
+        direction="LONG"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    fireEvent.click(screen.getByTestId("scaled-entry-arm-alerts-btn"));
+    expect(playSpy).toHaveBeenCalledWith("arm");
+    expect(
+      screen.getByTestId("scaled-entry-arm-alerts-btn"),
+    ).toHaveTextContent("✓ Entry Alert Armed");
+    expect(readStoredAlerts()[0]).toMatchObject({
+      ticker: "0700.HK",
+      kind: "entry",
+      price: 339.02,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+    expect(hkView.container.querySelector(".al-glass")).toBeNull();
+    hkView.unmount();
+
+    // 5. Fallback to T1 when T2 has 0 shares (capital-capped SHORT 50/50 -> T1=1 sh @ $200, T2=0 sh)
+    clearAllLevelAlerts();
+    const t1FallbackView = render(
+      <ScaledEntryTrancheCard
+        ticker="TSLA"
+        currencyPrefix="$"
+        entryPrice={200}
+        stopPrice={210}
+        targetPrice={180}
+        maxRiskDollars={1_000}
+        maxPositionDollars={201}
+        isHkex={false}
+        direction="SHORT"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-split_50_50"));
+    fireEvent.click(screen.getByTestId("scaled-entry-arm-alerts-btn"));
+    expect(readStoredAlerts()[0]).toMatchObject({
+      ticker: "TSLA",
+      kind: "entry",
+      price: 200,
+      direction: "above",
+      currencyPrefix: "$",
+    });
+    t1FallbackView.unmount();
+
+    // 6. Hidden when totalShares === 0 (HKEX below-1-lot guard)
+    const hkZeroView = render(
+      <ScaledEntryTrancheCard
+        ticker="0700.HK"
+        currencyPrefix="HK$"
+        entryPrice={520}
+        stopPrice={495}
+        targetPrice={570}
+        maxRiskDollars={1_000}
+        maxPositionDollars={100_000}
+        isHkex={true}
+        boardLot={100}
+        direction="LONG"
+      />,
+    );
+    fireEvent.click(screen.getByTestId("scaled-entry-preset-pyramid_40_35_25"));
+    expect(
+      screen.queryByTestId("scaled-entry-arm-alerts-btn"),
+    ).not.toBeInTheDocument();
+    hkZeroView.unmount();
   });
 });

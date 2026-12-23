@@ -24,6 +24,8 @@ export interface QuickPortfolioBadgeProps {
 }
 
 const POPOVER_MARGIN = 16;
+const POPOVER_MOBILE_BREAKPOINT = 640;
+const POPOVER_MOBILE_MIN_MARGIN = 12;
 const POPOVER_MAX_WIDTH = 320; // 20rem
 const POPOVER_ESTIMATED_HEIGHT = 360;
 
@@ -40,13 +42,7 @@ const FALLBACK_POPOVER_POS: PopoverPosition = {
 function computeQuickPopoverPosition(
   trigger: HTMLElement | null,
 ): PopoverPosition {
-  if (typeof window === "undefined" || !trigger) {
-    return FALLBACK_POPOVER_POS;
-  }
-  const rect = trigger.getBoundingClientRect();
-  const hasLayoutRect =
-    rect.width > 0 || rect.height > 0 || rect.bottom > 0 || rect.right > 0;
-  if (!hasLayoutRect) {
+  if (typeof window === "undefined") {
     return FALLBACK_POPOVER_POS;
   }
 
@@ -56,11 +52,37 @@ function computeQuickPopoverPosition(
     POPOVER_MAX_WIDTH,
     Math.max(240, viewportWidth - POPOVER_MARGIN * 2),
   );
-
-  const clampedLeft = Math.max(
-    POPOVER_MARGIN,
-    Math.min(rect.left, viewportWidth - popoverWidth - POPOVER_MARGIN),
+  const isMobileViewport = viewportWidth < POPOVER_MOBILE_BREAKPOINT;
+  const mobileCenteredLeft = Math.max(
+    POPOVER_MOBILE_MIN_MARGIN,
+    Math.round((viewportWidth - popoverWidth) / 2),
   );
+
+  if (!trigger) {
+    return {
+      top: FALLBACK_POPOVER_POS.top,
+      left: isMobileViewport ? mobileCenteredLeft : FALLBACK_POPOVER_POS.left,
+    };
+  }
+
+  const rect = trigger.getBoundingClientRect();
+  const hasLayoutRect =
+    rect.width > 0 || rect.height > 0 || rect.bottom > 0 || rect.right > 0;
+  if (!hasLayoutRect) {
+    return {
+      top: FALLBACK_POPOVER_POS.top,
+      left: isMobileViewport ? mobileCenteredLeft : FALLBACK_POPOVER_POS.left,
+    };
+  }
+
+  const resolvedLeft = isMobileViewport
+    ? mobileCenteredLeft
+    : Math.round(
+        Math.max(
+          POPOVER_MARGIN,
+          Math.min(rect.left, viewportWidth - popoverWidth - POPOVER_MARGIN),
+        ),
+      );
 
   const spaceBelow = viewportHeight - rect.bottom - POPOVER_MARGIN;
   const preferredTop =
@@ -73,7 +95,7 @@ function computeQuickPopoverPosition(
 
   return {
     top: Math.round(preferredTop),
-    left: Math.round(clampedLeft),
+    left: resolvedLeft,
   };
 }
 
