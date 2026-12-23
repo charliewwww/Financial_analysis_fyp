@@ -26,6 +26,19 @@ import {
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
 import {
+  clearPinnedTickers,
+  readPinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
+  TICKER_NOTE_MAX_LENGTH,
+  clearTickerNotes,
+  getTickerNote,
+} from "@/lib/ticker-notes-store";
+import {
   TRADE_JOURNAL_STORAGE_KEY,
   addTradeJournalEntry,
   clearTradeJournal,
@@ -1162,5 +1175,267 @@ describe("SignalDetailPage editorial reading ergonomics parity (Focus Width + Co
       "aria-expanded",
       "true",
     );
+  });
+});
+
+describe("SignalDetailPage live desk continuity (In Book pill, Pin toggle, Save to Note)", () => {
+  beforeEach(() => {
+    clearPortfolioState();
+    clearPinnedTickers();
+    clearTickerNotes();
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    clearPortfolioState();
+    clearPinnedTickers();
+    clearTickerNotes();
+    window.localStorage.clear();
+  });
+
+  it("hides signal-detail-in-book-pill when the ticker is not owned in the user's portfolio", async () => {
+    renderPage();
+
+    await screen.findByTestId("executive-summary-matrix");
+    expect(screen.queryByTestId("signal-detail-in-book-pill")).not.toBeInTheDocument();
+
+    // Holding an unrelated ticker still keeps the pill hidden
+    act(() => {
+      upsertPortfolioHolding({ ticker: "MSFT", shares: 25, avgCost: 438.0 });
+    });
+    expect(screen.queryByTestId("signal-detail-in-book-pill")).not.toBeInTheDocument();
+  });
+
+  it("renders signal-detail-in-book-pill with brushed-gold tokens, share count, and /portfolio link when owned", async () => {
+    renderPage();
+
+    await screen.findByTestId("executive-summary-matrix");
+    expect(screen.queryByTestId("signal-detail-in-book-pill")).not.toBeInTheDocument();
+
+    act(() => {
+      upsertPortfolioHolding({ ticker: "NVDA", shares: 1250, avgCost: 136.5 });
+    });
+
+    const pill = await screen.findByTestId("signal-detail-in-book-pill");
+    expect(pill.tagName).toBe("A");
+    expect(pill).toHaveAttribute("href", "/portfolio");
+    expect(pill).toHaveTextContent("In Book · 1,250 sh");
+    expect(pill.querySelector("svg")).toBeTruthy();
+    expect(pill.className).toContain("border-[var(--al-gold)]");
+    expect(pill.className).toContain("bg-[#fef9eb]");
+    expect(pill.className).toContain("text-[#7c5a00]");
+    expect(pill.className).toContain("dark:bg-[#241d0c]");
+    expect(pill.className).toContain("dark:text-[#f5d57a]");
+    expect(pill.className).toContain("min-w-0");
+    expect(pill.className).toContain("max-w-full");
+  });
+
+  it("matches HKEX zero-padded portfolio holdings (700.HK card matches 0700.HK holding)", async () => {
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 352.0,
+      currency: "HKD",
+    });
+
+    const HK_UNPADDED_CARD: RawStateCard = {
+      ...TEAR_SHEET_CARD,
+      id: 92,
+      ticker: "700.HK",
+    };
+    mockFetchSignalCard.mockResolvedValueOnce(HK_UNPADDED_CARD);
+    mockFetchSignals.mockResolvedValueOnce({
+      items: [HK_UNPADDED_CARD],
+      total: 1,
+      page: 1,
+      page_size: 16,
+    });
+
+    renderPage();
+
+    const pill = await screen.findByTestId("signal-detail-in-book-pill");
+    expect(pill).toHaveAttribute("href", "/portfolio");
+    expect(pill).toHaveTextContent("In Book · 200 sh");
+    expect(pill.className).toContain("border-[var(--al-gold)]");
+    expect(pill.className).toContain("bg-[#fef9eb]");
+  });
+
+  it("toggles pinned-tickers-store via signal-detail-pin-btn with aria-pressed, brushed-gold active state, and 'tick' sound", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderPage();
+
+      const pinBtn = await screen.findByTestId("signal-detail-pin-btn");
+      expect(pinBtn).toHaveAttribute("type", "button");
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveAttribute("data-pinned", "false");
+      expect(pinBtn).toHaveTextContent("Pin");
+      expect(pinBtn.className).toContain("print:hidden");
+      expect(pinBtn.className).toContain("al-print-hide");
+      expect(pinBtn.querySelector("svg")?.getAttribute("class") ?? "").not.toContain(
+        "fill-current",
+      );
+
+      // Pin NVDA
+      fireEvent.click(pinBtn);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinBtn).toHaveAttribute("data-pinned", "true");
+      expect(pinBtn).toHaveTextContent("Pinned");
+      expect(pinBtn.className).toContain("border-[var(--al-gold)]");
+      expect(pinBtn.className).toContain("bg-[#fef9eb]");
+      expect(pinBtn.className).toContain("text-[#7c5a00]");
+      expect(pinBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(pinBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(pinBtn.querySelector("svg")?.getAttribute("class") ?? "").toContain(
+        "fill-current",
+      );
+      expect(readPinnedTickers()).toEqual(["NVDA"]);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Unpin NVDA
+      soundSpy.mockClear();
+      fireEvent.click(pinBtn);
+      expect(pinBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinBtn).toHaveAttribute("data-pinned", "false");
+      expect(pinBtn).toHaveTextContent("Pin");
+      expect(readPinnedTickers()).toEqual([]);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("persists a clean <= 200-char single-line thesis summary with stripped [SOURCE:...] tags to ticker-notes-store", async () => {
+    const LONG_SOURCED_CARD: RawStateCard = {
+      ...TEAR_SHEET_CARD,
+      id: 77,
+      ticker: "NVDA",
+      signal: "BULLISH",
+      conviction: 4,
+      conviction_stated: true,
+      one_line:
+        "Blackwell rack deliveries lift datacenter revenue [SOURCE: SEC 10-Q p.14] while CoWoS advanced packaging capacity remains fully booked through Q4 alongside hyperscaler cloud capital expenditure expansion across North America and Asia [SOURCE: Reuters].",
+      analysis_text: [
+        "## THESIS",
+        "Blackwell rack deliveries lift datacenter revenue [SOURCE: SEC 10-Q p.14] while CoWoS advanced packaging capacity remains fully booked through Q4 alongside hyperscaler cloud capital expenditure expansion across North America and Asia [SOURCE: Reuters].",
+      ].join("\n"),
+    };
+    mockFetchSignalCard.mockResolvedValueOnce(LONG_SOURCED_CARD);
+    mockFetchSignals.mockResolvedValueOnce({
+      items: [LONG_SOURCED_CARD],
+      total: 1,
+      page: 1,
+      page_size: 16,
+    });
+
+    renderPage();
+
+    const saveNoteBtn = await screen.findByTestId("signal-detail-save-note-btn");
+    fireEvent.click(saveNoteBtn);
+
+    const saved = getTickerNote("NVDA");
+    expect(saved).not.toBeNull();
+    expect(saved!.note.startsWith("[Signal #77 · BULLISH 4/5] ")).toBe(true);
+    expect(saved!.note).toContain("Blackwell rack deliveries lift datacenter revenue");
+    expect(saved!.note).not.toContain("[SOURCE:");
+    expect(saved!.note).not.toContain("SEC 10-Q");
+    expect(saved!.note).not.toContain("Reuters");
+    expect(saved!.note).not.toMatch(/[\r\n]/);
+    expect(saved!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(saved!.note.endsWith("…")).toBe(true);
+  });
+
+  it("flips signal-detail-save-note-btn to Check + 'Saved' with zero duplicate checkmark, plays 'complete', resets after 1800ms, and clears timeout on unmount", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const view = renderPage();
+
+      const saveNoteBtn = await screen.findByTestId("signal-detail-save-note-btn");
+      expect(saveNoteBtn).toHaveAttribute("type", "button");
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "false");
+      expect(saveNoteBtn).toHaveTextContent("Save to Note");
+      expect(saveNoteBtn.className).toContain("print:hidden");
+      expect(saveNoteBtn.className).toContain("al-print-hide");
+
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+      fireEvent.click(saveNoteBtn);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "true");
+      expect(saveNoteBtn.textContent?.trim()).toBe("Saved");
+      expect(saveNoteBtn.textContent).not.toContain("✓");
+      expect(saveNoteBtn.querySelector("svg")).toBeTruthy();
+      expect(saveNoteBtn.className).toContain("border-[var(--al-gold)]");
+      expect(saveNoteBtn.className).toContain("bg-[#fef9eb]");
+
+      // Still Saved just before 1800ms
+      act(() => {
+        vi.advanceTimersByTime(1700);
+      });
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "true");
+      expect(saveNoteBtn.textContent?.trim()).toBe("Saved");
+
+      // Resets cleanly after 1800ms
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "false");
+      expect(saveNoteBtn.textContent?.trim()).toBe("Save to Note");
+
+      // Trigger again and unmount mid-timer -> clears pending timeout cleanly
+      fireEvent.click(saveNoteBtn);
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "true");
+      clearTimeoutSpy.mockClear();
+
+      view.unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      clearTimeoutSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("enforces strict Next.js 16 default-only export, zero .al-glass tokens, and overflow-safe wrapping across all masthead continuity controls", async () => {
+    // Next.js 16 route page invariant: strictly default export ONLY
+    const pageModule = await import("@/app/signals/[id]/page");
+    expect(Object.keys(pageModule)).toEqual(["default"]);
+
+    const pageSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/signals/[id]/page.tsx"),
+      "utf8",
+    );
+    expect(pageSource).not.toMatch(/\bal-glass\b/);
+
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 50, avgCost: 136.5 });
+    const { container } = renderPage();
+
+    const pill = await screen.findByTestId("signal-detail-in-book-pill");
+    const pinBtn = screen.getByTestId("signal-detail-pin-btn");
+    const saveNoteBtn = screen.getByTestId("signal-detail-save-note-btn");
+
+    // Activate all brushed-gold states and confirm zero .al-glass in rendered DOM
+    fireEvent.click(pinBtn);
+    fireEvent.click(saveNoteBtn);
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    // Mobile 390x844 safe wrapping
+    for (const control of [pill, pinBtn, saveNoteBtn]) {
+      expect(control.className).toContain("min-w-0");
+      expect(control.className).toContain("max-w-full");
+      expect(control.parentElement?.className).toContain("flex-wrap");
+      expect(control.parentElement?.className).toContain("min-w-0");
+      expect(control.parentElement?.className).toContain("max-w-full");
+    }
   });
 });

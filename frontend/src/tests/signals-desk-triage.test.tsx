@@ -1622,3 +1622,349 @@ describe("SignalsPage portfolio, pin & private-note awareness & Profile mobile p
     expect(addBtn).toHaveClass("shrink-0", "whitespace-nowrap");
   });
 });
+
+describe("SignalsPage Noted (N) personal filter & 1-click Copy Digest (Track 113B)", () => {
+  it("hides signals-filter-noted when 0 notes exist and shows exact Noted (N) count including HKEX 700.hk -> 0700.HK normalization", async () => {
+    mockFetchSignals.mockResolvedValue({
+      items: [MSFT_MOMENTUM, MSFT_RISK, NVDA_SUPPLY_CHAIN, HK_TENCENT],
+      total: 4,
+      page: 1,
+      page_size: 12,
+    });
+
+    renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    // 0 notes -> completely hidden in both Card View and Compact View
+    expect(screen.queryByTestId("signals-filter-noted")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /compact/i }));
+    await screen.findAllByTestId("signal-row-desk-badge");
+    expect(screen.queryByTestId("signals-filter-noted")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /cards/i }));
+
+    // Add notes for NVDA + HKEX 700.hk (canonicalizes to 0700.HK) -> exact count 2
+    act(() => {
+      saveTickerNote("nvda", "Watch CoWoS supply allocation update.");
+      saveTickerNote("700.hk", "Tencent WeChat AI ad-tech inflection.");
+    });
+
+    const notedBtn = screen.getByTestId("signals-filter-noted");
+    expect(notedBtn).toHaveTextContent("Noted (2)");
+    expect(notedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(notedBtn).toHaveClass("print:hidden", "shrink-0", "whitespace-nowrap");
+    expect(notedBtn.querySelector("svg")).not.toBeNull();
+    expect(notedBtn.className).not.toContain("bg-[#fef9eb]");
+
+    // Adding note on MSFT matches both MSFT cards (4 total) and collapses to 3 under Latest per ticker
+    act(() => {
+      saveTickerNote("msft", "Monitor Azure capex vs cloud growth.");
+    });
+    expect(notedBtn).toHaveTextContent("Noted (4)");
+
+    fireEvent.click(screen.getByTestId("signals-dedupe-toggle"));
+    expect(notedBtn).toHaveTextContent("Noted (3)");
+  });
+
+  it("filters cards strictly to noted tickers with brushed-gold active styling, aria-pressed='true', playDeskSound('tick'), toggles back to all, and auto-recovers on note clear", async () => {
+    saveTickerNote("700.hk", "Core HKEX compounder thesis note.");
+    saveTickerNote("nvda", "Blackwell margin expansion check.");
+
+    mockFetchSignals.mockResolvedValue({
+      items: [MSFT_MOMENTUM, MSFT_RISK, NVDA_SUPPLY_CHAIN, HK_TENCENT],
+      total: 4,
+      page: 1,
+      page_size: 12,
+    });
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    try {
+      renderSignalsPage();
+      await screen.findAllByTestId("signal-card-desk-badge");
+
+      const notedBtn = screen.getByTestId("signals-filter-noted");
+      expect(notedBtn).toHaveTextContent("Noted (2)");
+      expect(notedBtn).toHaveAttribute("aria-pressed", "false");
+
+      // Activate Noted filter -> brushed-gold active styling, tick audio, strictly NVDA + 0700.HK
+      soundSpy.mockClear();
+      fireEvent.click(notedBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(notedBtn).toHaveAttribute("aria-pressed", "true");
+      expect(notedBtn.className).toContain("border-[var(--al-gold)]");
+      expect(notedBtn.className).toContain("bg-[#fef9eb]");
+      expect(notedBtn.className).toContain("text-[#7c5a00]");
+      expect(notedBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(notedBtn.className).toContain("dark:text-[#f5d57a]");
+
+      expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(2);
+      expect(screen.getByTestId("signal-card-slot-504")).toBeInTheDocument();
+      expect(screen.getByTestId("signal-card-slot-505")).toBeInTheDocument();
+      expect(screen.queryByTestId("signal-card-slot-501")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("signal-card-slot-502")).not.toBeInTheDocument();
+
+      // Print masthead reflects Noted filter and filtered count
+      const masthead = screen.getByTestId("signals-print-masthead");
+      expect(masthead).toHaveTextContent("Filters: Noted");
+      expect(masthead).toHaveTextContent("Visible: 2 cards");
+
+      // Toggle off -> fires tick, removes active brushed-gold classes, restores all 4 cards
+      soundSpy.mockClear();
+      fireEvent.click(notedBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(notedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(notedBtn.className).not.toContain("bg-[#fef9eb]");
+      expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(4);
+
+      // Re-activate Noted filter and clear all notes -> pill hides & all 4 cards auto-recover
+      fireEvent.click(notedBtn);
+      expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(2);
+      act(() => {
+        clearTickerNotes();
+      });
+      expect(screen.queryByTestId("signals-filter-noted")).not.toBeInTheDocument();
+      expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(4);
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("copies a structured Markdown Signal Archive Digest with [SOURCE:...] stripped via stripCitationTags, plays 'tick', and renders 'Copied digest' with zero duplicate '✓ ' prefix", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const citedMsftBull = makeCard({
+      id: 901,
+      ticker: "MSFT",
+      agent_id: 3,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.84,
+      one_line:
+        "Azure AI workloads accelerate above 20d SMA [SOURCE: MSFT 10-Q p.14].",
+      created_at: "2026-06-15T12:00:00Z",
+    });
+    const citedMsftNeutral = makeCard({
+      id: 902,
+      ticker: "MSFT",
+      agent_id: 2,
+      signal: "NEUTRAL",
+      conviction: 3,
+      confidence: 0.78,
+      one_line: "Valuation prices in steady cloud cadence | watch margins [SOURCE: Q3 Call].",
+      created_at: "2026-06-15T11:30:00Z",
+    });
+    const citedMsftBear = makeCard({
+      id: 903,
+      ticker: "MSFT",
+      agent_id: 4,
+      signal: "BEARISH",
+      conviction: 2,
+      confidence: 0.72,
+      one_line: "Capex ramp pressures near-term FCF [SOURCE: SEC 10-K p.22].",
+      created_at: "2026-06-15T11:00:00Z",
+    });
+    const citedNvdaBull = makeCard({
+      id: 904,
+      ticker: "NVDA",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      confidence: 0.91,
+      one_line: "CoWoS wafer ramp underpins Blackwell rack beat [SOURCE: TSMC Filing].",
+      created_at: "2026-06-15T10:00:00Z",
+    });
+
+    mockFetchSignals.mockResolvedValue({
+      items: [citedMsftBull, citedMsftNeutral, citedMsftBear, citedNvdaBull],
+      total: 4,
+      page: 1,
+      page_size: 12,
+    });
+
+    try {
+      renderSignalsPage();
+      await screen.findAllByTestId("signal-card-desk-badge");
+
+      const digestBtn = screen.getByTestId("signals-copy-digest-btn");
+      expect(digestBtn).toBeEnabled();
+      expect(digestBtn).toHaveClass("print:hidden");
+      expect(digestBtn).toHaveTextContent("Copy Digest");
+
+      soundSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(digestBtn);
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      const md = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(md).toContain("# MarketPulse Signal Archive Digest (US)");
+      expect(md).toContain("4 cards · 2 Bullish / 1 Neutral / 1 Bearish");
+      expect(md).toContain(
+        "| Ticker | Desk | Signal | Conviction | Evidence | Thesis |",
+      );
+      expect(md).toContain(
+        "| MSFT | Momentum | BULLISH | 4/5 | 84% | Azure AI workloads accelerate above 20d SMA. |",
+      );
+      expect(md).toContain(
+        "| MSFT | Value | NEUTRAL | 3/5 | 78% | Valuation prices in steady cloud cadence \\| watch margins. |",
+      );
+      expect(md).toContain(
+        "| MSFT | Risk | BEARISH | 2/5 | 72% | Capex ramp pressures near-term FCF. |",
+      );
+      expect(md).toContain(
+        "| NVDA | Supply Chain | BULLISH | 5/5 | 91% | CoWoS wafer ramp underpins Blackwell rack beat. |",
+      );
+      expect(md).not.toContain("[SOURCE:");
+
+      // Confirmation uses <Check /> icon + "Copied digest" with strictly ZERO duplicate "✓" text prefix
+      expect(digestBtn).toHaveTextContent("Copied digest");
+      expect(digestBtn.textContent?.trim()).toBe("Copied digest");
+      expect(digestBtn.textContent).not.toContain("✓");
+      expect(digestBtn.querySelector("svg")).not.toBeNull();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("matches copied digest strictly to currently filtered cards (including Noted filter) and disables Copy Digest when list is empty", async () => {
+    saveTickerNote("700.hk", "Tencent ad ramp conviction");
+    saveTickerNote("nvda", "Blackwell supply thesis");
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    mockFetchSignals.mockResolvedValue({
+      items: [MSFT_MOMENTUM, NVDA_SUPPLY_CHAIN, HK_TENCENT],
+      total: 3,
+      page: 1,
+      page_size: 12,
+    });
+
+    renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    fireEvent.click(screen.getByTestId("signals-filter-noted"));
+    expect(screen.getAllByTestId("signal-card-desk-badge")).toHaveLength(2);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("signals-copy-digest-btn"));
+    });
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const filteredMd = String(writeText.mock.calls[0]?.[0] ?? "");
+    expect(filteredMd).toContain("# MarketPulse Signal Archive Digest (US) — Noted");
+    expect(filteredMd).toContain("2 cards · 2 Bullish / 0 Neutral / 0 Bearish");
+    expect(filteredMd).toContain("| NVDA | Supply Chain | BULLISH | 5/5 | 91% |");
+    expect(filteredMd).toContain("| 0700.HK | Supply Chain | BULLISH | 4/5 | 87% |");
+    expect(filteredMd).not.toContain("| MSFT |");
+
+    // Empty state disables Copy Digest cleanly
+    cleanup();
+    mockFetchSignals.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 12,
+    });
+    renderSignalsPage();
+    expect(
+      await screen.findByText(/no signal cards match this filter/i),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("signals-copy-digest-btn")).toBeDisabled();
+  });
+
+  it("resets Copy Digest confirmation after 1800ms and cleans up pending timeout on unmount", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { unmount } = renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    const digestBtn = screen.getByTestId("signals-copy-digest-btn");
+
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    try {
+      await act(async () => {
+        fireEvent.click(digestBtn);
+      });
+      expect(digestBtn.textContent?.trim()).toBe("Copied digest");
+      expect(digestBtn.textContent).not.toContain("✓");
+
+      // Still showing confirmation at 1700ms
+      act(() => {
+        vi.advanceTimersByTime(1700);
+      });
+      expect(digestBtn.textContent?.trim()).toBe("Copied digest");
+
+      // Resets cleanly after 1800ms
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(digestBtn.textContent?.trim()).toBe("Copy Digest");
+
+      // Trigger another copy and unmount before 1800ms expires -> cleanup clears pending timer
+      await act(async () => {
+        fireEvent.click(digestBtn);
+      });
+      expect(digestBtn.textContent?.trim()).toBe("Copied digest");
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+    } finally {
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces strictly default-only Next.js 16 export invariant, zero .al-glass tokens, internal-only digest helper, and mobile-safe non-nested controls", async () => {
+    const signalsSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/signals/page.tsx"),
+      "utf8",
+    );
+    expect(signalsSource).not.toMatch(/\bal-glass\b/);
+    expect(signalsSource).toContain("function buildSignalsDigestMarkdown(");
+    expect(signalsSource).not.toMatch(
+      /export\s+(?:async\s+)?(?:function|const|let|var|type|interface|class)\s+/,
+    );
+
+    const signalsModule = await import("@/app/signals/page");
+    expect(Object.keys(signalsModule)).toEqual(["default"]);
+
+    saveTickerNote("nvda", "Track hyperscaler capex guidance.");
+    const { container } = renderSignalsPage();
+    await screen.findAllByTestId("signal-card-desk-badge");
+
+    const notedBtn = screen.getByTestId("signals-filter-noted");
+    const digestBtn = screen.getByTestId("signals-copy-digest-btn");
+
+    expect(container.querySelector(".al-glass")).toBeNull();
+    expect(notedBtn.closest("a")).toBeNull();
+    expect(digestBtn.closest("a")).toBeNull();
+    expect(notedBtn).toHaveClass(
+      "max-w-full",
+      "shrink-0",
+      "whitespace-nowrap",
+      "print:hidden",
+    );
+    expect(digestBtn).toHaveClass(
+      "max-w-full",
+      "shrink-0",
+      "whitespace-nowrap",
+      "print:hidden",
+    );
+  });
+});

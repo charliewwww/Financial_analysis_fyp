@@ -15,7 +15,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { QuickPortfolioBadge } from "@/components/QuickPortfolioBadge";
+import {
+  getQuickSharePresets,
+  QuickPortfolioBadge,
+} from "@/components/QuickPortfolioBadge";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import * as deskAudio from "@/lib/desk-audio";
 import { MarketProvider } from "@/lib/market-context";
@@ -636,5 +639,233 @@ describe("QuickPortfolioBadge live TickerBoard DecisionHero integration", () => 
     expect(
       screen.queryByTestId("hero-track-holding-btn"),
     ).not.toBeInTheDocument();
+  });
+});
+
+// ── 3. Cycle 113 Track 113C: Official HKEX Board-Lot Default & Share Presets ──
+
+describe("QuickPortfolioBadge HKEX board-lot defaults & 1-tap share presets", () => {
+  it("computes official HKEX board-lot presets (0700.HK, 0005.HK, 1211.HK) and US share presets (NVDA) via getQuickSharePresets", () => {
+    expect(getQuickSharePresets("NVDA")).toEqual([
+      { shares: 10, label: "10 sh" },
+      { shares: 25, label: "25 sh" },
+      { shares: 50, label: "50 sh" },
+    ]);
+
+    expect(getQuickSharePresets("0700.HK")).toEqual([
+      { shares: 100, label: "1 lot", lots: 1 },
+      { shares: 200, label: "2 lots", lots: 2 },
+      { shares: 500, label: "5 lots", lots: 5 },
+    ]);
+
+    expect(getQuickSharePresets(" 0005.hk ")).toEqual([
+      { shares: 400, label: "1 lot", lots: 1 },
+      { shares: 800, label: "2 lots", lots: 2 },
+      { shares: 2000, label: "5 lots", lots: 5 },
+    ]);
+
+    expect(getQuickSharePresets("1211.HK")).toEqual([
+      { shares: 500, label: "1 lot", lots: 1 },
+      { shares: 1000, label: "2 lots", lots: 2 },
+      { shares: 2500, label: "5 lots", lots: 5 },
+    ]);
+  });
+
+  it("defaults 0005.HK (HSBC) shares input to 400 (1 lot), highlights 1 lot active, and renders quick-portfolio-lot-hint (400 sh/lot)", () => {
+    render(
+      <QuickPortfolioBadge
+        ticker="0005.HK"
+        spotPrice={88.5}
+        displayName="HSBC Holdings"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+
+    const sharesInput = screen.getByTestId(
+      "quick-portfolio-shares-input",
+    ) as HTMLInputElement;
+    expect(sharesInput.value).toBe("400");
+
+    const presetGroup = screen.getByTestId("quick-portfolio-lot-presets");
+    expect(presetGroup).toHaveAttribute("role", "group");
+    expect(presetGroup).toHaveAttribute("aria-label", "Quick share presets");
+
+    const oneLotBtn = screen.getByTestId("quick-share-preset-400");
+    const twoLotsBtn = screen.getByTestId("quick-share-preset-800");
+    const fiveLotsBtn = screen.getByTestId("quick-share-preset-2000");
+
+    expect(oneLotBtn).toHaveAttribute("aria-pressed", "true");
+    expect(oneLotBtn).toHaveTextContent("1 lot");
+    expect(twoLotsBtn).toHaveAttribute("aria-pressed", "false");
+    expect(fiveLotsBtn).toHaveAttribute("aria-pressed", "false");
+
+    const lotHint = screen.getByTestId("quick-portfolio-lot-hint");
+    expect(lotHint).toHaveTextContent("HKEX board lot · 400 sh/lot");
+    expect(lotHint).not.toHaveTextContent("Odd lot");
+  });
+
+  it("clicking quick-share-preset-800 (2 lots) on 0005.HK updates shares to 800, updates live Est. cost basis, applies solid brushed-gold active styling + aria-pressed, and plays tick cue", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <QuickPortfolioBadge
+        ticker="0005.HK"
+        spotPrice={88.5}
+        displayName="HSBC Holdings"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+
+    const costBasisRow = screen.getByTestId("quick-portfolio-cost-basis");
+    expect(costBasisRow).toHaveTextContent("Est. cost basis");
+    expect(costBasisRow).toHaveTextContent("HK$35,400.00");
+
+    const twoLotsBtn = screen.getByTestId("quick-share-preset-800");
+    fireEvent.click(twoLotsBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(
+      (screen.getByTestId("quick-portfolio-shares-input") as HTMLInputElement)
+        .value,
+    ).toBe("800");
+    expect(costBasisRow).toHaveTextContent("HK$70,800.00");
+
+    expect(twoLotsBtn).toHaveAttribute("aria-pressed", "true");
+    expect(twoLotsBtn.className).toContain("border-[var(--al-gold)]");
+    expect(twoLotsBtn.className).toContain("bg-[#fef9eb]");
+    expect(twoLotsBtn.className).toContain("text-[#7c5a00]");
+    expect(twoLotsBtn.className).toContain("dark:bg-[#241d0c]");
+    expect(twoLotsBtn.className).toContain("dark:text-[#f5d57a]");
+    expect(screen.getByTestId("quick-share-preset-400")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  it("surfaces calm odd-lot advisory inside quick-portfolio-lot-hint when typing 150 on 0700.HK without blocking submission", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <QuickPortfolioBadge
+        ticker="0700.HK"
+        spotPrice={380}
+        displayName="Tencent"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+
+    const sharesInput = screen.getByTestId(
+      "quick-portfolio-shares-input",
+    ) as HTMLInputElement;
+    fireEvent.change(sharesInput, { target: { value: "150" } });
+
+    const lotHint = screen.getByTestId("quick-portfolio-lot-hint");
+    expect(lotHint).toHaveTextContent("HKEX board lot · 100 sh/lot");
+    expect(lotHint).toHaveTextContent(
+      "· Odd lot — HKEX trades in multiples of 100",
+    );
+
+    // Clicking save MUST still succeed so holders with scrip-dividend odd lots aren't blocked
+    fireEvent.click(screen.getByTestId("quick-portfolio-save-btn"));
+
+    expect(soundSpy).toHaveBeenCalledWith("complete");
+    expect(screen.getByTestId("hero-in-portfolio-pill")).toHaveTextContent(
+      "In Book · 150 sh",
+    );
+    expect(getPortfolioState().holdings[0]).toMatchObject({
+      ticker: "0700.HK",
+      shares: 150,
+      avgCost: 380,
+      currency: "HKD",
+    });
+  });
+
+  it("renders 10 sh / 25 sh / 50 sh presets on US ticker (NVDA), omits quick-portfolio-lot-hint, and updates cost basis on tap", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(
+      <QuickPortfolioBadge
+        ticker="NVDA"
+        spotPrice={140}
+        displayName="NVIDIA"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+
+    expect(
+      screen.queryByTestId("quick-portfolio-lot-hint"),
+    ).not.toBeInTheDocument();
+
+    const p10 = screen.getByTestId("quick-share-preset-10");
+    const p25 = screen.getByTestId("quick-share-preset-25");
+    const p50 = screen.getByTestId("quick-share-preset-50");
+
+    expect(p10).toHaveTextContent("10 sh");
+    expect(p10).toHaveAttribute("aria-pressed", "true");
+    expect(p25).toHaveTextContent("25 sh");
+    expect(p50).toHaveTextContent("50 sh");
+
+    fireEvent.click(p25);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(p25).toHaveAttribute("aria-pressed", "true");
+    expect(p10).toHaveAttribute("aria-pressed", "false");
+    expect(
+      (screen.getByTestId("quick-portfolio-shares-input") as HTMLInputElement)
+        .value,
+    ).toBe("25");
+    expect(screen.getByTestId("quick-portfolio-cost-basis")).toHaveTextContent(
+      "$3,500.00",
+    );
+  });
+
+  it("uses real official HKEX board-lot defaults for 1299.HK (200), 1211.HK (500), and 0388.HK (100)", () => {
+    const cases: Array<{ ticker: string; expectedLot: string }> = [
+      { ticker: "1299.HK", expectedLot: "200" },
+      { ticker: "1211.HK", expectedLot: "500" },
+      { ticker: "0388.HK", expectedLot: "100" },
+    ];
+
+    for (const { ticker, expectedLot } of cases) {
+      render(<QuickPortfolioBadge ticker={ticker} spotPrice={100} />);
+      fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+      expect(
+        (screen.getByTestId("quick-portfolio-shares-input") as HTMLInputElement)
+          .value,
+      ).toBe(expectedLot);
+      expect(screen.getByTestId("quick-portfolio-lot-hint")).toHaveTextContent(
+        `HKEX board lot · ${expectedLot} sh/lot`,
+      );
+      cleanup();
+    }
+  });
+
+  it("enforces zero al-glass tokens, zero duplicate checkmarks, and flex-wrap mobile safety across presets and lot hint", () => {
+    render(
+      <QuickPortfolioBadge
+        ticker="1211.HK"
+        spotPrice={260}
+        displayName="BYD Company"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("hero-track-holding-btn"));
+
+    const popover = screen.getByTestId("quick-portfolio-popover");
+    const presetGroup = screen.getByTestId("quick-portfolio-lot-presets");
+    const lotHint = screen.getByTestId("quick-portfolio-lot-hint");
+
+    expect(popover.className).not.toContain("al-glass");
+    expect(popover.innerHTML).not.toContain("al-glass");
+    expect(popover.textContent).not.toContain("✓");
+
+    expect(presetGroup.className).toContain("flex-wrap");
+    expect(presetGroup.className).toContain("min-w-0");
+    expect(presetGroup.className).toContain("max-w-full");
+    expect(lotHint.className).toContain("min-w-0");
+    expect(lotHint.className).toContain("max-w-full");
   });
 });

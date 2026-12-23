@@ -24,6 +24,7 @@ import {
   BookmarkPlus,
   BookOpen,
   Brain,
+  Briefcase,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -40,10 +41,12 @@ import {
   Maximize2,
   MessageSquareText,
   Newspaper,
+  NotebookPen,
   Printer,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Star,
   TrendingDown,
   TrendingUp,
   Workflow,
@@ -59,6 +62,18 @@ import {
   removeLevelAlert,
   useLevelAlerts,
 } from "@/lib/level-alerts-store";
+import {
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+} from "@/lib/portfolio-store";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import {
   addTradeJournalEntry,
   useTradeJournal,
@@ -203,6 +218,7 @@ const ABBREVIATION_DOT_RE =
   /\b(U\.S|U\.K|E\.U|Inc|Corp|Ltd|Co|vs|e\.g|i\.e|Mr|Mrs|Ms|Dr|Sr|Jr|St|No|p|pp|Jan|Feb|Mar|Apr|Aug|Sept|Oct|Nov|Dec)\./gi;
 
 const LOG_PLAN_CONFIRM_MS = 2500;
+const SAVE_NOTE_CONFIRM_MS = 1800;
 
 const MEMO_TOC_ACRONYMS = new Set([
   "AI",
@@ -349,6 +365,38 @@ function signalDirectionStyle(signal: Signal): React.CSSProperties {
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+function canonicalizeDeskTicker(raw: string): string {
+  const normalized = normalizePortfolioTicker(raw);
+  if (!normalized) return "";
+  const hkNumericMatch = /^(\d{1,5})(?:\.HK)?$/.exec(normalized);
+  if (hkNumericMatch) {
+    const num = Number.parseInt(hkNumericMatch[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 99999) {
+      const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+      return `${padded}.HK`;
+    }
+  }
+  return normalized;
+}
+
+function buildSignalDetailNoteSummary(
+  card: Pick<SignalCard, "id" | "signal" | "one_line" | "key_catalyst">,
+  thesis: string,
+  convictionText: string,
+): string {
+  const prefix = `[Signal #${card.id} · ${card.signal} ${convictionText}]`;
+  const rawThesis = thesis || asText(card.one_line) || asText(card.key_catalyst);
+  const cleanThesis = stripCitationTags(rawThesis.replace(/[\r\n]+/g, " "))
+    .replace(/\s*\[SOURCE:\s*[^\]]*(?:\]|$)/gi, "")
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  const full = cleanThesis ? `${prefix} ${cleanThesis}` : prefix;
+  if (full.length <= TICKER_NOTE_MAX_LENGTH) return full;
+  const budget = Math.max(1, TICKER_NOTE_MAX_LENGTH - 1);
+  return `${full.slice(0, budget).trimEnd()}…`;
 }
 
 type SupplyChainImpactLike = SupplyChainImpact & { detail?: string | null };
@@ -2371,9 +2419,13 @@ export default function SignalDetailPage() {
   const copyBriefTimerRef = useRef<number | null>(null);
   const [loggedPlanKey, setLoggedPlanKey] = useState<string | null>(null);
   const logPlanTimerRef = useRef<number | null>(null);
+  const [savedNoteKey, setSavedNoteKey] = useState<string | null>(null);
+  const saveNoteTimerRef = useRef<number | null>(null);
 
   const allLevelAlerts = useLevelAlerts();
   const journalEntries = useTradeJournal();
+  const portfolioState = usePortfolioState();
+  const pinnedTickers = usePinnedTickers();
 
   useEffect(() => {
     return () => {
@@ -2382,6 +2434,9 @@ export default function SignalDetailPage() {
       }
       if (logPlanTimerRef.current != null) {
         window.clearTimeout(logPlanTimerRef.current);
+      }
+      if (saveNoteTimerRef.current != null) {
+        window.clearTimeout(saveNoteTimerRef.current);
       }
     };
   }, []);
@@ -2505,7 +2560,35 @@ export default function SignalDetailPage() {
     [card, priceLevels, priceRows, technicalRows],
   );
 
-  const normalizedTicker = card?.ticker?.trim().toUpperCase() ?? "";
+  const normalizedTicker = card?.ticker ? normalizePortfolioTicker(card.ticker) : "";
+  const canonicalTickerKey = useMemo(
+    () => (normalizedTicker ? canonicalizeDeskTicker(normalizedTicker) : ""),
+    [normalizedTicker],
+  );
+
+  const ownedHolding = useMemo(() => {
+    if (!normalizedTicker) return null;
+    const exactMatch = portfolioState.holdings.find(
+      (holding) =>
+        normalizePortfolioTicker(holding.ticker) === normalizedTicker &&
+        Number.isFinite(holding.shares) &&
+        holding.shares > 0,
+    );
+    if (exactMatch) return exactMatch;
+    if (!canonicalTickerKey) return null;
+    return (
+      portfolioState.holdings.find(
+        (holding) =>
+          canonicalizeDeskTicker(holding.ticker) === canonicalTickerKey &&
+          Number.isFinite(holding.shares) &&
+          holding.shares > 0,
+      ) ?? null
+    );
+  }, [portfolioState.holdings, normalizedTicker, canonicalTickerKey]);
+
+  const isPinned = Boolean(
+    normalizedTicker && pinnedTickers.includes(normalizedTicker),
+  );
 
   const executionLevels = useMemo(() => {
     if (!card || !normalizedTicker) return null;
@@ -2897,6 +2980,33 @@ export default function SignalDetailPage() {
 
   const currentPlanKey = `${card.id}:${normalizedTicker}`;
   const isJustLogged = loggedPlanKey === currentPlanKey;
+  const isNoteJustSaved = savedNoteKey === currentPlanKey;
+
+  function handleTogglePin() {
+    if (!normalizedTicker) return;
+    togglePinnedTicker(normalizedTicker);
+    playDeskSound("tick");
+  }
+
+  function handleSaveToNote() {
+    if (!card || !normalizedTicker) return;
+    const summary = buildSignalDetailNoteSummary(
+      card,
+      parsed.thesis,
+      convictionText,
+    );
+    const saved = saveTickerNote(normalizedTicker, summary);
+    if (!saved) return;
+    playDeskSound("complete");
+    setSavedNoteKey(currentPlanKey);
+    if (saveNoteTimerRef.current != null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      setSavedNoteKey(null);
+      saveNoteTimerRef.current = null;
+    }, SAVE_NOTE_CONFIRM_MS);
+  }
 
   const logPlanEntryLabel = tradePlanDraft
     ? fmtPriceValue(tradePlanDraft.entryPrice, tradePlanDraft.currencyPrefix)
@@ -3077,12 +3187,63 @@ export default function SignalDetailPage() {
 
               <button
                 type="button"
+                data-testid="signal-detail-pin-btn"
+                aria-pressed={isPinned}
+                data-pinned={isPinned ? "true" : "false"}
+                onClick={handleTogglePin}
+                title={
+                  isPinned
+                    ? `Unpin ${normalizedTicker}`
+                    : `Pin ${normalizedTicker} for quick access`
+                }
+                className={cn(
+                  "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden",
+                  isPinned
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+                )}
+              >
+                <Star
+                  className={cn("size-3.5 shrink-0", isPinned && "fill-current")}
+                  fill={isPinned ? "currentColor" : "none"}
+                  aria-hidden="true"
+                />
+                <span>{isPinned ? "Pinned" : "Pin"}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={handleAskChat}
                 title={`Ask Evidence Chat about ${card.ticker} Card #${card.id}`}
                 className="al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--al-on-surface)] transition-all duration-150 hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden"
               >
                 <MessageSquareText className="size-3.5 shrink-0" aria-hidden />
                 <span>Ask Chat</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="signal-detail-save-note-btn"
+                data-saved={isNoteJustSaved ? "true" : "false"}
+                onClick={handleSaveToNote}
+                title={
+                  isNoteJustSaved
+                    ? `Saved Signal #${card.id} summary to ${normalizedTicker} personal note`
+                    : `Save Signal #${card.id} thesis summary to ${normalizedTicker} personal note`
+                }
+                className={cn(
+                  "al-print-hide inline-flex min-w-0 max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 print:hidden",
+                  isNoteJustSaved
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:bg-[#fdf3d7] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+                )}
+              >
+                {isNoteJustSaved ? (
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <NotebookPen className="size-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{isNoteJustSaved ? "Saved" : "Save to Note"}</span>
               </button>
 
               {hasAlertableLevels || isAlertsArmed ? (
@@ -3260,7 +3421,7 @@ export default function SignalDetailPage() {
                 ) : null}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
                 <h1 className="font-mono text-2xl font-extrabold tracking-tight sm:text-3xl">
                   {card.ticker}
                 </h1>
@@ -3268,6 +3429,17 @@ export default function SignalDetailPage() {
                   <SignalIcon signal={card.signal} />
                   {card.signal.toLowerCase()}
                 </Pill>
+                {ownedHolding ? (
+                  <Link
+                    href="/portfolio"
+                    data-testid="signal-detail-in-book-pill"
+                    title={`View ${normalizedTicker} (${ownedHolding.shares.toLocaleString("en-US")} sh) in Personal Portfolio Co-Pilot`}
+                    className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-[#7c5a00] transition-[border-color,background-color,color,transform] duration-150 hover:bg-[#fdf3d7] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                  >
+                    <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{`In Book · ${ownedHolding.shares.toLocaleString("en-US")} sh`}</span>
+                  </Link>
+                ) : null}
                 {validation ? <Pill variant="gray">{validation.label}</Pill> : null}
                 {card.status ? <Pill variant="gray">{card.status}</Pill> : null}
               </div>

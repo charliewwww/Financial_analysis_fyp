@@ -6,6 +6,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, Briefcase, Check, X } from "lucide-react";
 
+import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
 import { playDeskSound } from "@/lib/desk-audio";
 import {
   HOLDING_THESIS_TAGS,
@@ -23,11 +24,35 @@ export interface QuickPortfolioBadgeProps {
   displayName?: string | null;
 }
 
+export interface QuickSharePreset {
+  shares: number;
+  label: string;
+  lots?: number;
+}
+
+export function getQuickSharePresets(
+  ticker: string,
+): Array<{ shares: number; label: string; lots?: number }> {
+  const lot = getHkexBoardLotSize(ticker);
+  if (lot != null) {
+    return [
+      { shares: lot, label: "1 lot", lots: 1 },
+      { shares: lot * 2, label: "2 lots", lots: 2 },
+      { shares: lot * 5, label: "5 lots", lots: 5 },
+    ];
+  }
+  return [
+    { shares: 10, label: "10 sh" },
+    { shares: 25, label: "25 sh" },
+    { shares: 50, label: "50 sh" },
+  ];
+}
+
 const POPOVER_MARGIN = 16;
 const POPOVER_MOBILE_BREAKPOINT = 640;
 const POPOVER_MOBILE_MIN_MARGIN = 12;
 const POPOVER_MAX_WIDTH = 320; // 20rem
-const POPOVER_ESTIMATED_HEIGHT = 360;
+const POPOVER_ESTIMATED_HEIGHT = 400;
 
 interface PopoverPosition {
   top: number;
@@ -163,9 +188,14 @@ export function QuickPortfolioBadge({
   }, [portfolio.holdings, normalizedTicker]);
 
   const isHk = normalizedTicker.endsWith(".HK");
+  const hkexBoardLotSize = isHk ? getHkexBoardLotSize(normalizedTicker) : null;
   const currency = inferPortfolioCurrency(normalizedTicker);
   const currencyPrefix = currency === "HKD" ? "HK$" : "$";
-  const defaultSharesStr = isHk ? "100" : "10";
+  const defaultSharesStr = hkexBoardLotSize ? String(hkexBoardLotSize) : "10";
+  const sharePresets = useMemo(
+    () => getQuickSharePresets(normalizedTicker),
+    [normalizedTicker],
+  );
 
   const [openedForTicker, setOpenedForTicker] = useState<string | null>(null);
   const [popoverPos, setPopoverPos] =
@@ -197,6 +227,10 @@ export function QuickPortfolioBadge({
 
   const parsedSharesPreview = parsePositiveNumber(sharesValue);
   const parsedAvgCostPreview = parsePositiveNumber(avgCostValue);
+  const isOddLot =
+    hkexBoardLotSize != null &&
+    parsedSharesPreview != null &&
+    parsedSharesPreview % hkexBoardLotSize !== 0;
   const estimatedBasis =
     parsedSharesPreview != null && parsedAvgCostPreview != null
       ? parsedSharesPreview * parsedAvgCostPreview
@@ -498,10 +532,71 @@ export function QuickPortfolioBadge({
                 </div>
               </div>
 
+              <div className="min-w-0 max-w-full space-y-1.5">
+                <div
+                  role="group"
+                  aria-label="Quick share presets"
+                  data-testid="quick-portfolio-lot-presets"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                >
+                  {sharePresets.map((preset) => {
+                    const isActive = parsedSharesPreview === preset.shares;
+                    return (
+                      <button
+                        key={preset.shares}
+                        type="button"
+                        data-testid={`quick-share-preset-${preset.shares}`}
+                        aria-pressed={isActive}
+                        title={`${preset.shares.toLocaleString("en-US")} shares`}
+                        onClick={() => {
+                          setSharesOverride(String(preset.shares));
+                          setFormError(null);
+                          playDeskSound("tick");
+                        }}
+                        className={cn(
+                          "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                          isActive
+                            ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                        )}
+                      >
+                        <span>{preset.label}</span>
+                        {preset.lots != null ? (
+                          <span className="font-mono text-[10px] opacity-80">
+                            · {preset.shares.toLocaleString("en-US")}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {hkexBoardLotSize != null ? (
+                  <p
+                    data-testid="quick-portfolio-lot-hint"
+                    className="min-w-0 max-w-full break-words text-[11px] leading-snug text-slate-500 dark:text-slate-400"
+                  >
+                    <span>
+                      HKEX board lot ·{" "}
+                      {hkexBoardLotSize.toLocaleString("en-US")} sh/lot
+                    </span>
+                    {isOddLot ? (
+                      <span className="ml-1 font-medium text-amber-700 dark:text-amber-400">
+                        · Odd lot — HKEX trades in multiples of{" "}
+                        {hkexBoardLotSize}
+                      </span>
+                    ) : null}
+                  </p>
+                ) : null}
+              </div>
+
               {estimatedBasis != null ? (
-                <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] dark:border-slate-700 dark:bg-[#0f172a]">
+                <div
+                  data-testid="quick-portfolio-cost-basis"
+                  className="flex min-w-0 max-w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] dark:border-slate-700 dark:bg-[#0f172a]"
+                >
                   <span className="text-slate-500 dark:text-slate-400">
-                    Cost basis
+                    Est. cost basis
                   </span>
                   <span className="font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200">
                     {currencyPrefix}
