@@ -5,6 +5,7 @@ import * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDownRight,
   Eye,
   EyeOff,
   GitCompareArrows,
@@ -91,6 +92,7 @@ export interface PortfolioExposureCardProps {
   unrealizedPnlDisplay: number;
   unrealizedPnlPct: number;
   overnightShock5Display?: number;
+  onSimulateTrim?: (ticker: string) => void;
 }
 
 const BUCKET_COLORS: Readonly<Record<ExposureBucketKey, string>> = {
@@ -318,6 +320,7 @@ export function PortfolioExposureCard({
   unrealizedPnlDisplay,
   unrealizedPnlPct,
   overnightShock5Display,
+  onSimulateTrim,
 }: PortfolioExposureCardProps) {
   const magneticBucketProps = useMagneticPointerProps<HTMLButtonElement>();
   const riskProfile = usePersonalRiskProfile();
@@ -385,6 +388,17 @@ export function PortfolioExposureCard({
   function handleTogglePinBucket(bucket: ExposureBucketKey) {
     setPinnedBucket((prev) => (prev === bucket ? null : bucket));
     playDeskSound("tick");
+  }
+
+  function handleSimulateTrimClick(ticker: string) {
+    playDeskSound("tick");
+    if (typeof document !== "undefined") {
+      const target = document.getElementById("portfolio-rebalance-card");
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+    onSimulateTrim?.(ticker);
   }
 
   async function handleShareHealthCard() {
@@ -600,25 +614,48 @@ export function PortfolioExposureCard({
       {/* Concentration Guard + Stop Protection Coverage Badges */}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {primaryOverCap ? (
-          <div
-            data-testid="exposure-concentration-warning"
-            role="status"
-            className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold"
-            style={{
-              backgroundColor: "var(--al-amber-bg)",
-              color: "var(--al-amber-fg)",
-              borderColor:
-                "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
-            }}
-          >
-            <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="font-mono tabular-nums">
-              {primaryOverCap.ticker} {primaryOverCap.weightOfTotalPct.toFixed(1)}% · Above {singleNameCapPct}% single-name cap
-              {exposure.overCapHoldings.length > 1
-                ? ` (+${exposure.overCapHoldings.length - 1} more)`
-                : ""}
-            </span>
-          </div>
+          <>
+            <div
+              data-testid="exposure-concentration-warning"
+              role="status"
+              className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold"
+              style={{
+                backgroundColor: "var(--al-amber-bg)",
+                color: "var(--al-amber-fg)",
+                borderColor:
+                  "color-mix(in srgb, var(--al-amber-bold) 34%, transparent)",
+              }}
+            >
+              <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="font-mono tabular-nums">
+                {primaryOverCap.ticker} {primaryOverCap.weightOfTotalPct.toFixed(1)}% · Above {singleNameCapPct}% single-name cap
+                {exposure.overCapHoldings.length > 1
+                  ? ` (+${exposure.overCapHoldings.length - 1} more)`
+                  : ""}
+              </span>
+            </div>
+
+            {onSimulateTrim && (
+              <button
+                type="button"
+                data-testid="exposure-trim-sim-btn"
+                title={`Simulate trimming ${primaryOverCap.ticker} in Position Rebalance Simulator`}
+                onClick={() => handleSimulateTrimClick(primaryOverCap.ticker)}
+                className="al-chip-btn al-print-hide print:hidden whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                style={{
+                  borderColor:
+                    "color-mix(in srgb, var(--al-gold) 45%, var(--al-outline))",
+                  color: "var(--al-gold)",
+                }}
+              >
+                <ArrowDownRight
+                  className="size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>Trim Sim →</span>
+              </button>
+            )}
+          </>
         ) : (
           <div
             data-testid="exposure-concentration-balanced"

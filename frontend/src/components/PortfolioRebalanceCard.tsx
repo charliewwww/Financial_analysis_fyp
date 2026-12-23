@@ -24,8 +24,15 @@ import { cn } from "@/lib/utils";
 
 export const REBALANCE_CONCENTRATION_CAP_PCT = 30;
 export const REBALANCE_UNDO_DURATION_MS = 5000;
+export const REBALANCE_FOCUS_HIGHLIGHT_MS = 1200;
 
 export type RebalanceMode = "trim" | "add";
+
+export type RebalanceFocusCommand = {
+  ticker: string;
+  mode: RebalanceMode;
+  seq: number;
+};
 
 export interface RebalanceHoldingInput {
   id?: string;
@@ -110,6 +117,8 @@ export interface PortfolioRebalanceCardProps {
   /** Controlled 5-second undo banner summary from parent (undefined = component-managed). */
   undoSummary?: string | null;
   onUndoRebalance?: () => void;
+  /** External auto-focus command (e.g. from Recovery Strip Avg-Down Sim or Exposure Card Trim Sim). */
+  focusCommand?: RebalanceFocusCommand | null;
 }
 
 const TRIM_PRESETS = [
@@ -543,6 +552,7 @@ export function PortfolioRebalanceCard({
   onApplyRebalance,
   undoSummary,
   onUndoRebalance,
+  focusCommand,
 }: PortfolioRebalanceCardProps) {
   const [selectedTicker, setSelectedTicker] = useState<string>(() =>
     holdings[0] ? normalizePortfolioTicker(holdings[0].ticker) : "",
@@ -551,9 +561,46 @@ export function PortfolioRebalanceCard({
   const [sharesInput, setSharesInput] = useState<string>(() =>
     holdings[0] ? String(computeTrimPresetShares(holdings[0], 0.25)) : "0",
   );
+  const [lastFocusSeq, setLastFocusSeq] = useState<number | null>(null);
+  const [highlightedFocusSeq, setHighlightedFocusSeq] = useState<
+    number | null
+  >(null);
   const [localUndoSummary, setLocalUndoSummary] = useState<string | null>(null);
   const localUndoTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
+
+  if (focusCommand && focusCommand.seq !== lastFocusSeq) {
+    setLastFocusSeq(focusCommand.seq);
+    const normalizedTarget = normalizePortfolioTicker(focusCommand.ticker);
+    const lowerTarget = focusCommand.ticker.trim().toLowerCase();
+    const matchedHolding = holdings.find((h) => {
+      const normalizedRow = normalizePortfolioTicker(h.ticker);
+      return (
+        (normalizedTarget !== "" && normalizedRow === normalizedTarget) ||
+        h.ticker.trim().toLowerCase() === lowerTarget
+      );
+    });
+    const fallbackHolding =
+      holdings.find(
+        (h) => normalizePortfolioTicker(h.ticker) === selectedTicker,
+      ) ??
+      holdings[0] ??
+      null;
+    const targetHolding = matchedHolding ?? fallbackHolding;
+
+    if (matchedHolding) {
+      setSelectedTicker(normalizePortfolioTicker(matchedHolding.ticker));
+    }
+    setMode(focusCommand.mode);
+    if (targetHolding) {
+      const nextShares =
+        focusCommand.mode === "trim"
+          ? computeTrimPresetShares(targetHolding, 0.25)
+          : pickInitialAddShares(targetHolding, idleCashUsd, idleCashHkd);
+      setSharesInput(String(nextShares));
+    }
+    setHighlightedFocusSeq(focusCommand.seq);
+  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -565,6 +612,20 @@ export function PortfolioRebalanceCard({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (highlightedFocusSeq === null) return;
+    const timerId = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setHighlightedFocusSeq((prev) =>
+          prev === highlightedFocusSeq ? null : prev,
+        );
+      }
+    }, REBALANCE_FOCUS_HIGHLIGHT_MS);
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [highlightedFocusSeq]);
 
   const activeHolding = useMemo(() => {
     if (holdings.length === 0) return null;
@@ -795,11 +856,16 @@ export function PortfolioRebalanceCard({
     }
   }
 
+  const isFocusHighlighted = highlightedFocusSeq !== null;
+
   return (
     <section
       data-testid="portfolio-rebalance-card"
       aria-label="Position Trim & Add Rebalance Simulator"
-      className="al-print-hide print:hidden min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 sm:p-6 shadow-xs space-y-4"
+      className={cn(
+        "al-print-hide print:hidden min-w-0 max-w-full rounded-2xl border border-[var(--al-outline)] bg-white dark:bg-[#161e2e] p-5 sm:p-6 shadow-xs space-y-4 transition-shadow duration-300",
+        isFocusHighlighted && "ring-2 ring-[var(--al-gold)]/55",
+      )}
     >
       {/* Header Row */}
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">

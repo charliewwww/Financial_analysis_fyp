@@ -739,4 +739,207 @@ describe("PortfolioRecoveryStrip & Log Journal integration inside PortfolioCopil
     );
     expect(tencentMobileLoggedLink).toHaveTextContent("In Journal");
   });
+
+  it("auto-focuses PortfolioRebalanceCard to the clicked underwater holding in Add (Average In) mode with live shares and temporary gold highlight when clicking Avg-Down Sim", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const scrollIntoViewMock = vi.fn();
+
+    act(() => {
+      // NVDA underwater: avg $150 vs live spot $120 (-20%)
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 20,
+        avgCost: 150,
+        currency: "USD",
+      });
+      // 0700.HK underwater: avg HK$400 vs live spot HK$360 (-10%)
+      upsertPortfolioHolding({
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 400,
+        currency: "HKD",
+      });
+      // MSFT green: avg $420 vs live spot $460
+      upsertPortfolioHolding({
+        ticker: "MSFT",
+        shares: 10,
+        avgCost: 420,
+        currency: "USD",
+      });
+      // HK$160,000 idle cash -> +25% cash = HK$40,000 -> 100 sh (1 HKEX lot) @ HK$360
+      setPortfolioIdleCash({ idleCashUsd: 10_000, idleCashHkd: 160_000 });
+    });
+
+    render(<PortfolioCopilotPanel />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("recovery-needed-0700.HK")).toHaveTextContent(
+        "Needs +11.1%",
+      );
+      expect(screen.getByTestId("portfolio-row-0700.HK")).toHaveTextContent(
+        "HK$360.00",
+      );
+    });
+
+    // Explicitly switch rebalance simulator to MSFT in Trim mode first so the jump proves both holding + mode flip
+    fireEvent.click(screen.getByTestId("rebalance-holding-MSFT"));
+    expect(screen.getByTestId("rebalance-holding-MSFT")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("rebalance-mode-trim")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("rebalance-mode-add")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    const rebalanceWrapper = document.getElementById(
+      "portfolio-rebalance-card",
+    );
+    expect(rebalanceWrapper).not.toBeNull();
+    rebalanceWrapper!.scrollIntoView = scrollIntoViewMock;
+
+    soundSpy.mockClear();
+    fireEvent.click(screen.getByTestId("recovery-avg-down-0700.HK"));
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "start",
+    });
+
+    // PortfolioRebalanceCard immediately selects 0700.HK, switches to Add (Average In), populates 1 board lot (100 sh), and highlights with brushed-gold ring
+    expect(screen.getByTestId("rebalance-holding-0700.HK")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("rebalance-mode-add")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("rebalance-mode-trim")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("rebalance-shares-input")).toHaveValue(100);
+
+    const rebalanceCard = screen.getByTestId("portfolio-rebalance-card");
+    expect(rebalanceCard.className).toContain("ring-2");
+    expect(rebalanceCard.className).toContain("ring-[var(--al-gold)]/55");
+
+    // Highlight ring auto-clears cleanly after 1.2s
+    await waitFor(
+      () => {
+        expect(
+          screen.getByTestId("portfolio-rebalance-card").className,
+        ).not.toContain("ring-[var(--al-gold)]/55");
+      },
+      { timeout: 2500 },
+    );
+  });
+
+  it("auto-focuses PortfolioRebalanceCard to the top overweight holding in Trim (Lock Profit) mode when clicking Trim Sim inside PortfolioExposureCard", async () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const scrollIntoViewMock = vi.fn();
+
+    act(() => {
+      // MSFT: 100 sh @ $460 spot = $46,000 (~69% of total equity -> strictly > 30% single-name cap!)
+      upsertPortfolioHolding({
+        ticker: "MSFT",
+        shares: 100,
+        avgCost: 420,
+        currency: "USD",
+      });
+      // NVDA: 50 sh @ $120 spot = $6,000 (~9% weight)
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 50,
+        avgCost: 150,
+        currency: "USD",
+      });
+      // 0700.HK: 100 sh @ HK$360 spot = HK$36,000 (~$4,627, ~7% weight)
+      upsertPortfolioHolding({
+        ticker: "0700.HK",
+        shares: 100,
+        avgCost: 350,
+        currency: "HKD",
+      });
+      setPortfolioIdleCash({ idleCashUsd: 10_000, idleCashHkd: 0 });
+    });
+
+    render(<PortfolioCopilotPanel />);
+
+    // Wait for live quotes and >30% concentration warning on MSFT
+    const trimSimBtn = await screen.findByTestId("exposure-trim-sim-btn");
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("exposure-concentration-warning"),
+      ).toHaveTextContent("MSFT");
+    });
+
+    expect(trimSimBtn).toHaveTextContent("Trim Sim →");
+    expect(trimSimBtn.className).toContain("print:hidden");
+    expect(
+      screen.getByTestId("portfolio-exposure-card").querySelector(".al-glass"),
+    ).toBeNull();
+
+    // Switch rebalance simulator to NVDA in Add mode first so Trim Sim proves both ticker + mode flip
+    fireEvent.click(screen.getByTestId("rebalance-holding-NVDA"));
+    fireEvent.click(screen.getByTestId("rebalance-mode-add"));
+    expect(screen.getByTestId("rebalance-holding-NVDA")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("rebalance-mode-add")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    const rebalanceWrapper = document.getElementById(
+      "portfolio-rebalance-card",
+    );
+    expect(rebalanceWrapper).not.toBeNull();
+    rebalanceWrapper!.scrollIntoView = scrollIntoViewMock;
+
+    soundSpy.mockClear();
+    fireEvent.click(trimSimBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "start",
+    });
+
+    // PortfolioRebalanceCard immediately selects overweight MSFT, switches to Trim (Lock Profit), populates 25% trim (25 sh), and highlights with gold ring
+    expect(screen.getByTestId("rebalance-holding-MSFT")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("rebalance-mode-trim")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("rebalance-mode-add")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("rebalance-shares-input")).toHaveValue(25);
+
+    const rebalanceCard = screen.getByTestId("portfolio-rebalance-card");
+    expect(rebalanceCard.className).toContain("ring-2");
+    expect(rebalanceCard.className).toContain("ring-[var(--al-gold)]/55");
+
+    // Highlight ring auto-clears cleanly after 1.2s
+    await waitFor(
+      () => {
+        expect(
+          screen.getByTestId("portfolio-rebalance-card").className,
+        ).not.toContain("ring-[var(--al-gold)]/55");
+      },
+      { timeout: 2500 },
+    );
+  });
 });

@@ -1,10 +1,14 @@
 "use client";
 
 import * as React from "react";
-import { MessageSquareText, ShieldCheck } from "lucide-react";
+import { MessageSquareText, ShieldCheck, Star } from "lucide-react";
 
 import { openEvidenceChat } from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
+import {
+  togglePinnedTicker,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
 import { cn } from "@/lib/utils";
 
 export interface TickerDeskJumpSection {
@@ -71,6 +75,7 @@ export function TickerDeskJumpBar({
   onAskChat,
   className,
 }: TickerDeskJumpBarProps) {
+  const pinnedTickers = usePinnedTickers();
   const normalizedTicker = ticker.trim().toUpperCase().replace(/\s+/g, "");
 
   const propEnabledSections = React.useMemo(
@@ -256,6 +261,16 @@ export function TickerDeskJumpBar({
     });
   }
 
+  function handlePinClick() {
+    if (!normalizedTicker) return;
+    togglePinnedTicker(normalizedTicker);
+    playDeskSound("tick");
+  }
+
+  const pinned =
+    Boolean(normalizedTicker) &&
+    pinnedTickers.some((symbol) => symbol === normalizedTicker);
+
   if (!normalizedTicker) return null;
 
   return (
@@ -313,8 +328,8 @@ export function TickerDeskJumpBar({
           </div>
         </div>
 
-        {/* Right: 1-click Buy Check & Ask Chat utility micro-buttons */}
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        {/* Right: 1-click Buy Check, Ask Chat & Pin utility micro-buttons */}
+        <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5">
           {onOpenBuyCheck ? (
             <button
               type="button"
@@ -348,6 +363,33 @@ export function TickerDeskJumpBar({
               aria-hidden="true"
             />
             <span>Ask Chat</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="jump-bar-pin-btn"
+            aria-pressed={pinned}
+            onClick={handlePinClick}
+            title={
+              pinned
+                ? "Unpin ticker"
+                : "Pin ticker for quick Cmd+K access"
+            }
+            style={pinned ? { color: "var(--al-gold)" } : undefined}
+            className={cn(
+              "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+              pinned
+                ? "border-[var(--al-gold)]/65 bg-[var(--al-gold-container)] hover:border-[var(--al-gold)]"
+                : "border-slate-200 bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)] dark:border-slate-700 dark:bg-[#0f172a]",
+            )}
+          >
+            <Star
+              className={cn("size-3.5 shrink-0", pinned && "fill-current")}
+              fill={pinned ? "currentColor" : "none"}
+              style={pinned ? { color: "var(--al-gold)" } : undefined}
+              aria-hidden="true"
+            />
+            <span>{pinned ? "Pinned" : "Pin"}</span>
           </button>
         </div>
       </div>

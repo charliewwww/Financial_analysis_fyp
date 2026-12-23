@@ -3486,7 +3486,9 @@ export function ListBoard() {
             ) : null}
           </div>
         ) : (
-          <ul>
+          <ul
+            key={`${market}:${investorLens}:${quickFilter}:${effectiveInBookOnly ? "book" : "all"}:${quickFilter === "setups" ? "setups" : "all"}:${effectiveSector}:${sort}`}
+          >
             {visible.map((row, idx) => {
               const tickerKey = row.ticker.trim().toUpperCase();
               const desk = deskByTicker.get(tickerKey);
@@ -3526,6 +3528,7 @@ export function ListBoard() {
                     setBuyCheckTicker(tickerKey);
                   }}
                   keyboardFocused={clampedFocusedIndex === idx}
+                  staggerIdx={Math.min(idx, 8)}
                   rowRef={(el) => setRowNodeRef(tickerKey, el)}
                 />
               );
@@ -4368,6 +4371,7 @@ function QuoteLine({
   onOpenQuickBrief,
   onOpenBuyCheck,
   keyboardFocused = false,
+  staggerIdx = 0,
   rowRef,
 }: {
   row: QuoteRow;
@@ -4389,12 +4393,14 @@ function QuoteLine({
   onOpenQuickBrief?: () => void;
   onOpenBuyCheck?: () => void;
   keyboardFocused?: boolean;
+  staggerIdx?: number;
   rowRef?: (el: HTMLLIElement | null) => void;
 }) {
   const tickerKey = row.ticker.trim().toUpperCase();
   const resolvedSetupCue =
     setupCue !== undefined ? setupCue : deriveWeeklySetupCue(row.change_1w_pct, desk);
   const gapBadge = deriveListGapBadge(row.change_1d_pct);
+  const cappedStaggerIdx = Math.min(Math.max(0, staggerIdx), 8);
 
   return (
     <li
@@ -4402,8 +4408,9 @@ function QuoteLine({
       data-testid="list-quote-row"
       data-ticker={row.ticker}
       data-keyboard-focused={keyboardFocused ? "true" : undefined}
+      style={{ "--stagger-idx": cappedStaggerIdx } as CSSProperties}
       className={cn(
-        "al-row-interactive al-print-block flex min-w-0 items-center border-b border-[var(--al-outline)] pr-2 last:border-b-0 sm:pr-2.5",
+        "al-row-interactive al-print-block al-stagger-in flex min-w-0 items-center border-b border-[var(--al-outline)] pr-2 last:border-b-0 sm:pr-2.5",
         keyboardFocused &&
           "relative z-10 ring-2 ring-[var(--al-gold)]/70 ring-inset bg-[var(--al-gold-container)]/15",
       )}
@@ -4452,24 +4459,6 @@ function QuoteLine({
                   {batchStatus}
                 </span>
               ) : null}
-              {holding && Number.isFinite(holding.shares) && holding.shares > 0 ? (
-                <span
-                  data-testid={`list-row-in-book-${tickerKey}`}
-                  title="Held in Personal Portfolio Co-Pilot"
-                  className="inline-flex max-w-full min-w-0 items-center overflow-hidden rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-bold leading-none tabular-nums"
-                  style={{
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                    backgroundColor:
-                      "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
-                    color: "var(--al-amber-fg)",
-                  }}
-                >
-                  <span className="truncate">
-                    {`In Book · ${holding.shares.toLocaleString("en-US")} sh`}
-                  </span>
-                </span>
-              ) : null}
               {catalystPill ? (
                 <span
                   data-testid={`list-catalyst-pill-${tickerKey}`}
@@ -4490,6 +4479,22 @@ function QuoteLine({
             >
               {row.sectors.join(" · ") || "—"}
             </span>
+            {holding && Number.isFinite(holding.shares) && holding.shares > 0 ? (
+              <span
+                data-testid={`list-row-in-book-${tickerKey}`}
+                title="Held in Personal Portfolio Co-Pilot"
+                className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 font-mono text-[9.5px] font-bold leading-none tabular-nums"
+                style={{
+                  borderColor:
+                    "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
+                  backgroundColor:
+                    "color-mix(in srgb, var(--al-gold) 16%, var(--al-surface-elevated))",
+                  color: "var(--al-amber-fg)",
+                }}
+              >
+                {`In Book · ${holding.shares.toLocaleString("en-US")} sh`}
+              </span>
+            ) : null}
             {resolvedSetupCue ? (
               <SetupMicroCue cue={resolvedSetupCue} />
             ) : (

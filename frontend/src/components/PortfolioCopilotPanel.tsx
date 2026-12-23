@@ -34,6 +34,7 @@ import {
   PortfolioRebalanceCard,
   REBALANCE_UNDO_DURATION_MS,
   type RebalanceApplyPayload,
+  type RebalanceFocusCommand,
 } from "@/components/PortfolioRebalanceCard";
 import { PortfolioStressSimulator } from "@/components/PortfolioStressSimulator";
 import { getHkexBoardLotSize } from "@/components/TradeDisciplinePlanner";
@@ -307,12 +308,15 @@ export function PortfolioCopilotPanel() {
   const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Position rebalance 5-second undo state
+  // Position rebalance 5-second undo state & external focus command bridge
   const [rebalanceUndo, setRebalanceUndo] = useState<{
     snapshot: PortfolioState;
     summary: string;
   } | null>(null);
   const rebalanceUndoTimerRef = useRef<number | null>(null);
+  const [rebalanceFocus, setRebalanceFocus] =
+    useState<RebalanceFocusCommand | null>(null);
+  const rebalanceFocusSeqRef = useRef<number>(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -983,6 +987,15 @@ export function PortfolioCopilotPanel() {
       rebalanceUndoTimerRef.current = null;
     }
     setRebalanceUndo(null);
+  }
+
+  function handleFocusRebalance(ticker: string, mode: "trim" | "add") {
+    rebalanceFocusSeqRef.current += 1;
+    setRebalanceFocus({
+      ticker: normalizePortfolioTicker(ticker),
+      mode,
+      seq: rebalanceFocusSeqRef.current,
+    });
   }
 
   function handleApplyRebalance(payload: RebalanceApplyPayload) {
@@ -1722,6 +1735,7 @@ export function PortfolioCopilotPanel() {
                 data-testid="portfolio-clear-btn"
                 onClick={() => {
                   clearRebalanceUndoState();
+                  setRebalanceFocus(null);
                   if (armAllTimerRef.current !== null) {
                     window.clearTimeout(armAllTimerRef.current);
                     armAllTimerRef.current = null;
@@ -2387,11 +2401,17 @@ export function PortfolioCopilotPanel() {
           unrealizedPnlDisplay={totalPnlDisplay}
           unrealizedPnlPct={evaluation.totalUnrealizedPnlPct}
           overnightShock5Display={shock5Display}
+          onSimulateTrim={(ticker) => handleFocusRebalance(ticker, "trim")}
         />
       )}
 
       {/* Underwater Position Recovery & Loss-Asymmetry Strip */}
-      {!isEmpty && <PortfolioRecoveryStrip rows={evaluation.rows} />}
+      {!isEmpty && (
+        <PortfolioRecoveryStrip
+          rows={evaluation.rows}
+          onJumpToRebalance={(ticker) => handleFocusRebalance(ticker, "add")}
+        />
+      )}
 
       {/* Personal Holdings Catalyst & Earnings Ambush Radar + 1-Click .ics Export */}
       {!isEmpty && (
@@ -2412,6 +2432,7 @@ export function PortfolioCopilotPanel() {
             totalPortfolioEquityDisplay={totalEquityDisplay}
             fxRate={fxRate}
             displayCurrency={displayCurrency}
+            focusCommand={rebalanceFocus}
             onApplyRebalance={handleApplyRebalance}
             undoSummary={rebalanceUndo?.summary ?? null}
             onUndoRebalance={handleUndoRebalance}

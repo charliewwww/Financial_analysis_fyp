@@ -49,6 +49,10 @@ import {
 import { playDeskSound } from "@/lib/desk-audio";
 import { marketForTicker, useMarket, type MarketId } from "@/lib/market-context";
 import {
+  clearPinnedTickers,
+  usePinnedTickers,
+} from "@/lib/pinned-tickers-store";
+import {
   getServerThemeSnapshot,
   getThemeSnapshot,
   subscribeTheme,
@@ -64,6 +68,7 @@ export interface CommandPaletteProps {
 type CommandGroupId =
   | "recent"
   | "portfolio"
+  | "pinned"
   | "compare"
   | "workflows"
   | "workspaces"
@@ -81,6 +86,22 @@ const MAX_RECENT_ITEMS = 4;
 const PORTFOLIO_HOLDINGS_STORAGE_KEY = "marketpulse-portfolio-holdings-v1";
 const PORTFOLIO_HOLDINGS_CHANGE_EVENT = "mp-portfolio-change";
 const MAX_PORTFOLIO_CMDK_ITEMS = 4;
+const MAX_PINNED_CMDK_ITEMS = 6;
+
+const PINNED_QUERY_TRIGGERS = [
+  "pinned",
+  "pin",
+  "bookmark",
+  "bookmarks",
+  "stalk",
+  "書籤",
+  "收藏",
+] as const;
+
+const PINNED_IDEA_KEYWORDS = [
+  ...PINNED_QUERY_TRIGGERS,
+  "ideas",
+] as const;
 
 interface PortfolioHoldingSummary {
   ticker: string;
@@ -459,6 +480,10 @@ export const BILINGUAL_TICKER_ALIASES: readonly BilingualTickerAlias[] = [
   ...QUICK_TICKERS,
   ...EXTENDED_TICKER_ALIASES,
 ];
+
+const TICKER_ALIAS_BY_SYMBOL: ReadonlyMap<string, BilingualTickerAlias> = new Map(
+  BILINGUAL_TICKER_ALIASES.map((def) => [def.symbol.toUpperCase(), def]),
+);
 
 const TICKER_NAME_BY_SYMBOL: ReadonlyMap<string, string> = new Map(
   BILINGUAL_TICKER_ALIASES.map((def) => [def.symbol.toUpperCase(), def.name]),
@@ -891,6 +916,7 @@ const WORKFLOW_SHORTCUT_ITEMS: readonly WorkflowShortcutDef[] = [
 const GROUP_LABELS: Record<CommandGroupId, string> = {
   recent: "Recent",
   portfolio: "Your Portfolio",
+  pinned: "Pinned Ideas",
   compare: "Head-to-Head Compare",
   workflows: "Workflows",
   workspaces: "Workspaces",
@@ -901,6 +927,7 @@ const GROUP_LABELS: Record<CommandGroupId, string> = {
 const GROUP_ORDER: CommandGroupId[] = [
   "recent",
   "portfolio",
+  "pinned",
   "compare",
   "workflows",
   "workspaces",
@@ -1184,11 +1211,11 @@ function toRecentEntry(item: LinkCommandItem): RecentCommandEntry | null {
   }
   if (item.tickerSymbol) {
     const recentSubtitle =
-      item.group === "portfolio"
+      item.group === "portfolio" || item.group === "pinned"
         ? (TICKER_NAME_BY_SYMBOL.get(item.tickerSymbol) ?? item.subtitle)
         : item.subtitle;
     const recentBadge =
-      item.group === "portfolio"
+      item.group === "portfolio" || item.group === "pinned"
         ? item.targetMarket === "hk"
           ? "HKEX"
           : "US"
@@ -1251,6 +1278,56 @@ function matchesGuidedDemoQuery(
   });
 }
 
+function matchesPinnedIdeasQuery(normalizedQuery: string): boolean {
+  if (!normalizedQuery) return false;
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return false;
+  return tokens.some((token) => {
+    const isNonAscii = /[^\x00-\x7F]/.test(token);
+    if (isNonAscii) {
+      if (token.length < 2) return false;
+      return PINNED_QUERY_TRIGGERS.some((kw) => kw.includes(token));
+    }
+    if (token === "pin") return true;
+    return PINNED_QUERY_TRIGGERS.some(
+      (kw) =>
+        kw === token ||
+        (kw !== "pin" &&
+          token.length >= (kw.startsWith("bookmark") ? 5 : 4) &&
+          kw.startsWith(token)),
+    );
+  });
+}
+
+function pinnedTickerToCommandItem(ticker: string): LinkCommandItem {
+  const aliasDef = TICKER_ALIAS_BY_SYMBOL.get(ticker);
+  const companyName = aliasDef?.name ?? TICKER_NAME_BY_SYMBOL.get(ticker);
+  const targetMarket = marketForTicker(ticker);
+  const exchangeLabel = targetMarket === "hk" ? "HKEX" : "US";
+
+  return {
+    id: `pinned-ticker-${ticker}`,
+    kind: "link",
+    group: "pinned",
+    label: `★ ${ticker}`,
+    subtitle: companyName
+      ? `${companyName} · Pinned idea`
+      : `Pinned ${exchangeLabel} stock idea`,
+    badge: exchangeLabel,
+    tickerSymbol: ticker,
+    href: `/tickers?ticker=${encodeURIComponent(ticker)}`,
+    keywords: [
+      ticker,
+      companyName ?? "",
+      exchangeLabel,
+      ...(aliasDef ? [...aliasDef.aliases, ...aliasDef.keywords] : []),
+      ...PINNED_IDEA_KEYWORDS,
+    ],
+    icon: Star,
+    targetMarket,
+  };
+}
+
 function matchesQuery(item: CommandItem, normalizedQuery: string): boolean {
   if (!normalizedQuery) return true;
   const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
@@ -1311,6 +1388,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   const isClient = useIsClient();
   const { market, setMarket } = useMarket();
   const portfolioHoldings = usePortfolioHoldings();
+  const pinnedTickers = usePinnedTickers();
   const guidedDemoActive = useGuidedDemoActive();
   const theme = React.useSyncExternalStore(
     subscribeTheme,
@@ -1383,6 +1461,13 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   const clearRecentItems = React.useCallback(() => {
     writeRecentCommands([]);
     setRecentItems([]);
+    setActiveIndex(0);
+    inputRef.current?.focus();
+  }, []);
+
+  const handleClearPinnedItems = React.useCallback(() => {
+    clearPinnedTickers();
+    playDeskSound("tick");
     setActiveIndex(0);
     inputRef.current?.focus();
   }, []);
@@ -1675,14 +1760,41 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     const baseMatched = allItems.filter((item) => matchesQuery(item, normalized));
     if (!normalized) {
       const portfolioHrefs = new Set(portfolioCommandItems.map((item) => item.href));
+      const pinnedEmptyItems = pinnedTickers
+        .map(pinnedTickerToCommandItem)
+        .filter((item) => !portfolioHrefs.has(item.href))
+        .slice(0, MAX_PINNED_CMDK_ITEMS);
+      const occupiedHrefs = new Set<string>([
+        ...portfolioHrefs,
+        ...pinnedEmptyItems.map((item) => item.href),
+      ]);
+      const dedupedRecent =
+        occupiedHrefs.size > 0
+          ? recentCommandItems.filter((item) => !occupiedHrefs.has(item.href))
+          : recentCommandItems;
       const dedupedBase =
-        portfolioHrefs.size > 0
+        occupiedHrefs.size > 0
           ? baseMatched.filter(
-              (item) => !(item.kind === "link" && portfolioHrefs.has(item.href)),
+              (item) => !(item.kind === "link" && occupiedHrefs.has(item.href)),
             )
           : baseMatched;
-      return [...recentCommandItems, ...portfolioCommandItems, ...dedupedBase];
+      return [
+        ...dedupedRecent,
+        ...portfolioCommandItems,
+        ...pinnedEmptyItems,
+        ...dedupedBase,
+      ];
     }
+
+    const isPinnedQuery = matchesPinnedIdeasQuery(normalized);
+    const pinnedQueryMatches: LinkCommandItem[] =
+      isPinnedQuery && pinnedTickers.length > 0
+        ? pinnedTickers
+            .map(pinnedTickerToCommandItem)
+            .filter((item) => matchesQuery(item, normalized))
+            .slice(0, MAX_PINNED_CMDK_ITEMS)
+        : [];
+    const pinnedQueryHrefs = new Set(pinnedQueryMatches.map((item) => item.href));
 
     const rawWorkflowMatches: LinkCommandItem[] = WORKFLOW_SHORTCUT_ITEMS.map((item) => ({
       ...item,
@@ -1704,13 +1816,14 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       (item) =>
         !(
           item.kind === "link" &&
-          (item.group === "actions" || item.group === "workspaces") &&
-          workflowHrefs.has(item.href)
+          (pinnedQueryHrefs.has(item.href) ||
+            ((item.group === "actions" || item.group === "workspaces") &&
+              workflowHrefs.has(item.href)))
         ),
     );
 
     const existingTickers = new Set(
-      dedupedBaseMatched
+      [...pinnedQueryMatches, ...dedupedBaseMatched]
         .map((item) => item.tickerSymbol)
         .filter((sym): sym is string => Boolean(sym)),
     );
@@ -1758,6 +1871,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       : [];
 
     const matched = [
+      ...pinnedQueryMatches,
       ...workflowMatches,
       ...demoActionMatches,
       ...dedupedBaseMatched,
@@ -1837,7 +1951,11 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     }
 
     const customTicker = normalizeCustomTicker(query);
-    if (customTicker && !hasExactNonTickerKeywordMatch(matched, normalized)) {
+    if (
+      customTicker &&
+      !hasExactNonTickerKeywordMatch(matched, normalized) &&
+      !isPinnedQuery
+    ) {
       const inferredMarket = marketForTicker(customTicker);
       const peer = defaultComparePeer(customTicker);
       const quickCompareEntry: LinkCommandItem = {
@@ -1898,7 +2016,14 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     }
 
     return matched;
-  }, [allItems, query, recentCommandItems, portfolioCommandItems, guidedDemoActive]);
+  }, [
+    allItems,
+    query,
+    recentCommandItems,
+    portfolioCommandItems,
+    pinnedTickers,
+    guidedDemoActive,
+  ]);
 
   const clampedIndex =
     filteredItems.length === 0
@@ -1920,7 +2045,9 @@ export function CommandPalette({ className }: CommandPaletteProps) {
           label:
             groupId === "portfolio"
               ? `YOUR PORTFOLIO (${portfolioHoldings.length})`
-              : GROUP_LABELS[groupId],
+              : groupId === "pinned"
+                ? `PINNED IDEAS (${pinnedTickers.length})`
+                : GROUP_LABELS[groupId],
           entries: [],
         });
       }
@@ -1937,7 +2064,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     }
 
     return sections;
-  }, [filteredItems, portfolioHoldings.length]);
+  }, [filteredItems, portfolioHoldings.length, pinnedTickers.length]);
 
   const orderedItems = React.useMemo(
     () => groupedSections.flatMap((s) => s.entries.map((e) => e.item)),
@@ -2129,7 +2256,9 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                         data-testid={
                           section.id === "portfolio"
                             ? "cmdk-portfolio-group"
-                            : undefined
+                            : section.id === "pinned"
+                              ? "cmdk-pinned-group"
+                              : undefined
                         }
                       >
                         <div className="flex items-center justify-between gap-2 px-2.5 pb-1 pt-1">
@@ -2143,16 +2272,28 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                             >
                               Clear
                             </button>
+                          ) : section.id === "pinned" ? (
+                            <button
+                              type="button"
+                              data-testid="cmdk-pinned-clear-btn"
+                              onClick={handleClearPinnedItems}
+                              title="Clear all pinned stock ideas"
+                              className="cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-semibold text-[var(--al-on-surface-muted)] transition-colors duration-150 hover:bg-[var(--al-hover)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                            >
+                              Clear
+                            </button>
                           ) : null}
                         </div>
                         <div className="space-y-1">
                           {section.entries.map(({ item, flatIndex }) => {
                             const selected = flatIndex === clampedIndex;
                             const Icon = item.icon;
+                            const isPinnedItem = item.group === "pinned";
                             const isTicker =
                               (item.group === "tickers" && !item.highlight) ||
                               (item.group === "recent" && Boolean(item.tickerSymbol)) ||
-                              (item.group === "portfolio" && Boolean(item.tickerSymbol));
+                              (item.group === "portfolio" && Boolean(item.tickerSymbol)) ||
+                              (item.group === "pinned" && Boolean(item.tickerSymbol));
                             const liveSnapshot = item.tickerSymbol
                               ? signalSnapshots.get(item.tickerSymbol)
                               : undefined;
@@ -2191,12 +2332,23 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                   <span
                                     className={cn(
                                       "flex size-8 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150",
-                                      selected || item.highlight
+                                      selected || item.highlight || isPinnedItem
                                         ? "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
                                         : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] group-hover:border-[var(--al-gold)]/40 group-hover:text-[var(--al-gold)]",
                                     )}
                                   >
-                                    <Icon className="size-4" aria-hidden />
+                                    <Icon
+                                      className={cn(
+                                        "size-4",
+                                        isPinnedItem && "fill-current",
+                                      )}
+                                      style={
+                                        isPinnedItem
+                                          ? { color: "var(--al-gold)" }
+                                          : undefined
+                                      }
+                                      aria-hidden
+                                    />
                                   </span>
 
                                   <div className="min-w-0 flex-1">

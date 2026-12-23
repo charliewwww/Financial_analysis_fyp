@@ -6510,7 +6510,9 @@ describe("ListBoard In-Place Anti-FOMO Buy Reality Check & Craft Polish (Track 7
       soundSpy.mockClear();
 
       // Click Check on NVDA -> plays tick sound & opens BuyRealityCheckModal in-place
-      fireEvent.click(nvdaCheckBtn);
+      fireEvent.click(
+        within(rowByTicker("NVDA")).getByTestId("list-row-buy-check-NVDA"),
+      );
       expect(soundSpy).toHaveBeenCalledWith("tick");
 
       const modal = await screen.findByTestId("buy-reality-check-modal");
@@ -7442,5 +7444,214 @@ describe("ListBoard Live Personal Holdings Overlay & In Book Filter (Track 83A)"
       screen.queryByTestId("list-row-in-book-MSFT"),
     ).not.toBeInTheDocument();
     expect(getVisibleTickers()).toEqual(["MSFT", "NVDA", "LLY"]);
+  });
+});
+
+describe("ListBoard Mobile Non-Truncating In Book Pill & Stagger Choreography (Track 84B)", () => {
+  it("renders list-row-in-book-NVDA with shrink-0 whitespace-nowrap inside a wrapping metadata container and applies .al-stagger-in with --stagger-idx capped at 8 across filter/lens transitions", async () => {
+    const api = await import("@/lib/api");
+
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "MSFT",
+      shares: 200,
+      avgCost: 438.0,
+      currency: "USD",
+    });
+
+    const tickers = [
+      { ticker: "NVDA", sector: "AI & Semiconductors", price: 196.4, d1: 3.6, w1: -2.1 },
+      { ticker: "MSFT", sector: "Cloud & Software", price: 448.2, d1: 2.2, w1: 1.4 },
+      { ticker: "AAPL", sector: "Consumer Tech", price: 228.0, d1: 1.9, w1: 0.9 },
+      { ticker: "AMD", sector: "AI & Semiconductors", price: 165.0, d1: 1.7, w1: 3.1 },
+      { ticker: "AMZN", sector: "Cloud & Software", price: 212.5, d1: 1.5, w1: 2.0 },
+      { ticker: "AVGO", sector: "AI & Semiconductors", price: 179.3, d1: 1.3, w1: 1.8 },
+      { ticker: "GOOGL", sector: "Cloud & Software", price: 184.1, d1: 1.1, w1: 0.6 },
+      { ticker: "META", sector: "Consumer Tech", price: 595.0, d1: 0.9, w1: 1.2 },
+      { ticker: "TSLA", sector: "EV & Autonomy", price: 262.4, d1: 0.7, w1: -0.4 },
+      { ticker: "LLY", sector: "Healthcare", price: 785.0, d1: 0.5, w1: -1.0 },
+      { ticker: "NFLX", sector: "Consumer Tech", price: 690.0, d1: 0.3, w1: 0.4 },
+    ];
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: Math.floor(Date.now() / 1000),
+      count: tickers.length,
+      rows: tickers.map((t) => ({
+        ticker: t.ticker,
+        sectors: [t.sector],
+        price: t.price,
+        change_1d_pct: t.d1,
+        change_1w_pct: t.w1,
+        volume: 25_000_000,
+        error: null,
+      })),
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      {
+        id: 1,
+        name: "Supply Chain Analyst",
+        description: "Supply chain lens",
+        is_builtin: true,
+        created_at: "2026-05-01T00:00:00Z",
+        updated_at: null,
+      },
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue({
+      latest: {},
+    } as unknown as PerformanceReport);
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        {
+          id: 8401,
+          ticker: "NVDA",
+          run_id: "run-8401",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 5,
+          one_line: "Rack shipments accelerate across hyperscalers.",
+          key_catalyst: "Blackwell ramp",
+          key_risk: "Lead times",
+          confidence: 0.91,
+          signal_type: "supply_chain",
+          conviction_stated: true,
+          validation_score: "PASSED",
+          supply_chain_impact: [],
+          sources: [],
+          numerical_claims: [],
+          sector_context: null,
+          created_at: "2026-12-23T10:00:00Z",
+          status: "active",
+        },
+        {
+          id: 8402,
+          ticker: "MSFT",
+          run_id: "run-8402",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          one_line: "Azure AI commitments expand.",
+          key_catalyst: "Enterprise renewals",
+          key_risk: "Capex pacing",
+          confidence: 0.86,
+          signal_type: "supply_chain",
+          conviction_stated: true,
+          validation_score: "PASSED",
+          supply_chain_impact: [],
+          sources: [],
+          numerical_claims: [],
+          sector_context: null,
+          created_at: "2026-12-23T10:00:00Z",
+          status: "active",
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 100,
+    });
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <OvernightProvider>
+            <ListBoard />
+          </OvernightProvider>
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    const rows = await screen.findAllByTestId("list-quote-row");
+    expect(rows).toHaveLength(11);
+
+    // 1. Mobile P2 regression: In Book pills must NOT be squeezed/truncated and must sit in a wrapping flex container
+    const nvdaPill = screen.getByTestId("list-row-in-book-NVDA");
+    expect(nvdaPill).toHaveTextContent("In Book · 15 sh");
+    expect(nvdaPill).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(nvdaPill.className).not.toContain("overflow-hidden");
+    expect(nvdaPill.className).not.toContain("truncate");
+    expect(nvdaPill.className).not.toContain("al-glass");
+    expect(nvdaPill.querySelector(".truncate")).toBeNull();
+
+    const nvdaPillWrapper = nvdaPill.parentElement;
+    expect(nvdaPillWrapper).not.toBeNull();
+    expect(nvdaPillWrapper).toHaveClass(
+      "flex-wrap",
+      "items-center",
+      "gap-x-2",
+      "gap-y-1",
+      "basis-full",
+    );
+
+    const msftPill = screen.getByTestId("list-row-in-book-MSFT");
+    expect(msftPill).toHaveTextContent("In Book · 200 sh");
+    expect(msftPill).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(msftPill.querySelector(".truncate")).toBeNull();
+
+    // 2. Fluid stagger entrance choreography: every row carries .al-stagger-in and caps --stagger-idx at 8
+    rows.forEach((row, idx) => {
+      expect(row).toHaveClass("al-stagger-in");
+      expect(row.className).not.toContain("al-glass");
+      expect(row.style.getPropertyValue("--stagger-idx")).toBe(
+        String(Math.min(idx, 8)),
+      );
+    });
+    expect(rows[9].style.getPropertyValue("--stagger-idx")).toBe("8");
+    expect(rows[10].style.getPropertyValue("--stagger-idx")).toBe("8");
+
+    // 3. Discrete filter & lens transitions replay the stagger wave by remounting the list container
+    const initialUl = rows[0].closest("ul");
+    expect(initialUl).not.toBeNull();
+
+    // Click In Book (2) -> remounts <ul> with fresh 0..1 stagger indices
+    const inBookBtn = screen.getByTestId("list-filter-in-book");
+    fireEvent.click(inBookBtn);
+    const inBookRows = screen.getAllByTestId("list-quote-row");
+    expect(inBookRows).toHaveLength(2);
+    const inBookUl = inBookRows[0].closest("ul");
+    expect(inBookUl).not.toBe(initialUl);
+    expect(inBookRows[0].style.getPropertyValue("--stagger-idx")).toBe("0");
+    expect(inBookRows[1].style.getPropertyValue("--stagger-idx")).toBe("1");
+
+    // Toggle In Book off, then click Gaps -> remounts <ul>
+    fireEvent.click(inBookBtn);
+    const allAgainUl = screen.getAllByTestId("list-quote-row")[0].closest("ul");
+    expect(allAgainUl).not.toBe(inBookUl);
+
+    fireEvent.click(screen.getByTestId("list-filter-gaps"));
+    const gapRows = screen.getAllByTestId("list-quote-row");
+    expect(gapRows).toHaveLength(1);
+    const gapsUl = gapRows[0].closest("ul");
+    expect(gapsUl).not.toBe(allAgainUl);
+    expect(gapRows[0]).toHaveClass("al-stagger-in");
+    expect(gapRows[0].style.getPropertyValue("--stagger-idx")).toBe("0");
+
+    // Click Setups -> remounts <ul>
+    fireEvent.click(screen.getByTestId("list-setups-only-toggle"));
+    const setupRows = screen.getAllByTestId("list-quote-row");
+    expect(setupRows).toHaveLength(2);
+    const setupsUl = setupRows[0].closest("ul");
+    expect(setupsUl).not.toBe(gapsUl);
+
+    // Switch Investor Lens to Commuter -> remounts <ul>
+    const lensGroup = screen.getByRole("group", { name: /investor lens/i });
+    fireEvent.click(within(lensGroup).getByRole("button", { name: /commuter/i }));
+    const commuterUl = screen.getAllByTestId("list-quote-row")[0].closest("ul");
+    expect(commuterUl).not.toBe(setupsUl);
+
+    // Free-text search typing does NOT remount <ul> per keystroke
+    const searchInput = screen.getByLabelText("Filter by ticker");
+    fireEvent.change(searchInput, { target: { value: "NV" } });
+    const searchedRows = screen.getAllByTestId("list-quote-row");
+    expect(searchedRows).toHaveLength(1);
+    expect(searchedRows[0].closest("ul")).toBe(commuterUl);
   });
 });
