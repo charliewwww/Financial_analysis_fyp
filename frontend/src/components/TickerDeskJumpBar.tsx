@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import {
+  BellRing,
   MessageSquareText,
   NotebookPen,
   ShieldCheck,
@@ -12,10 +14,15 @@ import {
 
 import { openEvidenceChat } from "@/lib/chat-events";
 import { playDeskSound } from "@/lib/desk-audio";
+import { useLevelAlerts } from "@/lib/level-alerts-store";
 import {
   togglePinnedTicker,
   usePinnedTickers,
 } from "@/lib/pinned-tickers-store";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+} from "@/lib/portfolio-store";
 import {
   removeTickerNote,
   saveTickerNote,
@@ -23,6 +30,25 @@ import {
   useTickerNote,
 } from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
+
+/**
+ * Canonicalizes US & HKEX tickers for cross-store matching (portfolio holdings & level alerts):
+ * normalizes via `normalizePortfolioTicker` and pads 1-4 digit HK numeric symbols
+ * (e.g. `700`, `700.HK`, `00700.HK` -> `0700.HK`).
+ */
+function normalizeDeskTickerKey(raw: string): string {
+  const normalized = normalizePortfolioTicker(raw);
+  if (!normalized) return "";
+  const hkNumericMatch = /^(\d{1,5})(?:\.HK)?$/.exec(normalized);
+  if (hkNumericMatch) {
+    const num = Number.parseInt(hkNumericMatch[1], 10);
+    if (Number.isFinite(num) && num > 0 && num <= 99999) {
+      const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+      return `${padded}.HK`;
+    }
+  }
+  return normalized;
+}
 
 const QUICK_NOTE_SNIPPETS = [
   "Wait for pullback",
@@ -138,8 +164,37 @@ export function TickerDeskJumpBar({
   className,
 }: TickerDeskJumpBarProps) {
   const pinnedTickers = usePinnedTickers();
+  const portfolioState = usePortfolioState();
+  const levelAlerts = useLevelAlerts();
   const normalizedTicker = ticker.trim().toUpperCase().replace(/\s+/g, "");
+  const canonicalTickerKey = React.useMemo(
+    () => normalizeDeskTickerKey(normalizedTicker),
+    [normalizedTicker],
+  );
   const savedNote = useTickerNote(normalizedTicker);
+
+  const ownedHolding = React.useMemo(() => {
+    if (!canonicalTickerKey) return null;
+    return (
+      portfolioState.holdings.find(
+        (holding) =>
+          normalizeDeskTickerKey(holding.ticker) === canonicalTickerKey &&
+          Number.isFinite(holding.shares) &&
+          holding.shares > 0,
+      ) ?? null
+    );
+  }, [portfolioState.holdings, canonicalTickerKey]);
+
+  const armedAlertCount = React.useMemo(() => {
+    if (!canonicalTickerKey) return 0;
+    let count = 0;
+    for (const alert of levelAlerts) {
+      if (normalizeDeskTickerKey(alert.ticker) === canonicalTickerKey) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [levelAlerts, canonicalTickerKey]);
 
   const [openNoteForTicker, setOpenNoteForTicker] = React.useState<
     string | null
@@ -368,6 +423,15 @@ export function TickerDeskJumpBar({
     playDeskSound("tick");
   }
 
+  function handleAlertsBadgeClick() {
+    setActiveState({
+      ticker: normalizedTicker,
+      sectionId: "trade-discipline-planner",
+    });
+    playDeskSound("tick");
+    scrollToDeskSection("trade-discipline-planner");
+  }
+
   function handleBuyCheckClick() {
     if (!onOpenBuyCheck) return;
     playDeskSound("tick");
@@ -474,6 +538,32 @@ export function TickerDeskJumpBar({
           >
             {normalizedTicker}
           </span>
+
+          {ownedHolding ? (
+            <Link
+              href="/portfolio"
+              data-testid="jumpbar-in-book-badge"
+              title={`View ${normalizedTicker} (${ownedHolding.shares.toLocaleString("en-US")} sh) in Personal Portfolio Co-Pilot`}
+              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-emerald-800 transition-colors hover:border-emerald-600/55 hover:bg-emerald-100/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/55 dark:border-emerald-400/35 dark:bg-[#0f2922] dark:text-emerald-200 dark:hover:border-emerald-400/60 dark:hover:bg-[#14352c]"
+            >
+              {`In Book · ${ownedHolding.shares.toLocaleString("en-US")} sh`}
+            </Link>
+          ) : null}
+
+          {armedAlertCount > 0 ? (
+            <button
+              type="button"
+              data-testid="jumpbar-alerts-badge"
+              onClick={handleAlertsBadgeClick}
+              title={`Jump to Trade Plan — ${armedAlertCount} armed price ${armedAlertCount === 1 ? "alert" : "alerts"} for ${normalizedTicker}`}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2 py-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums text-[#7c5a00] transition-[border-color,background-color,color,transform] duration-150 hover:bg-[#fdf3d7] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+            >
+              <BellRing className="size-3 shrink-0" aria-hidden="true" />
+              <span>
+                {armedAlertCount} {armedAlertCount === 1 ? "Alert" : "Alerts"}
+              </span>
+            </button>
+          ) : null}
 
           <div
             aria-label="Decision Desk sections"

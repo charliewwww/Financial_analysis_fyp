@@ -22,7 +22,17 @@ import { TickerDeskJumpBar } from "@/components/TickerDeskJumpBar";
 import { KeyboardShortcuts } from "@/components/KeyboardShortcuts";
 import { OPEN_EVIDENCE_CHAT_EVENT, type OpenEvidenceChatDetail } from "@/lib/chat-events";
 import * as deskAudio from "@/lib/desk-audio";
+import {
+  armTickerPlanAlerts,
+  clearAllLevelAlerts,
+  upsertSingleLevelAlert,
+} from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
+import {
+  clearPortfolioState,
+  removePortfolioHolding,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import type { AgentSummary, SignalCard } from "@/types/api";
 
@@ -189,6 +199,8 @@ const originalMatchMedia = window.matchMedia;
 
 beforeEach(async () => {
   window.localStorage.clear();
+  clearPortfolioState();
+  clearAllLevelAlerts();
   mockPush.mockReset();
   const { clearTickerHeroCatalystCache, clearTickerHeroQuoteCache } =
     await import("@/components/TickerBoard");
@@ -200,6 +212,8 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+  clearPortfolioState();
+  clearAllLevelAlerts();
   window.localStorage.clear();
   document.body.style.overflow = "";
   Object.defineProperty(window, "IntersectionObserver", {
@@ -535,6 +549,285 @@ describe("TickerDeskJumpBar", () => {
     expect(within(actionsRow).getByTestId("jump-bar-buy-check-btn")).toBeInTheDocument();
     expect(within(actionsRow).getByTestId("jump-bar-ask-chat-btn")).toBeInTheDocument();
     expect(within(actionsRow).getByTestId("jump-bar-pin-btn")).toBeInTheDocument();
+  });
+});
+
+// ── 1B. Cycle 106A: Live `In Book` Holding Pill & Armed Alerts Counter Badge ─
+
+describe("TickerDeskJumpBar live In Book holding pill and Armed Alerts counter badge", () => {
+  it("hides both jumpbar-in-book-badge and jumpbar-alerts-badge when the active ticker is unowned and has 0 armed alerts", () => {
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 10, avgCost: 430 });
+    armTickerPlanAlerts({
+      ticker: "MSFT",
+      currencyPrefix: "$",
+      entryPrice: 410,
+      stopPrice: 390,
+      targetPrice: 480,
+    });
+
+    render(<TickerDeskJumpBar ticker="NVDA" onOpenBuyCheck={vi.fn()} />);
+
+    expect(screen.queryByTestId("jumpbar-in-book-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("jumpbar-alerts-badge")).not.toBeInTheDocument();
+  });
+
+  it("renders jumpbar-in-book-badge with emerald Light/Dark styling linking to /portfolio and reacts live to US portfolio changes", () => {
+    render(<TickerDeskJumpBar ticker="nvda" onOpenBuyCheck={vi.fn()} />);
+    expect(screen.queryByTestId("jumpbar-in-book-badge")).not.toBeInTheDocument();
+
+    let savedId = "";
+    act(() => {
+      const saved = upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 25,
+        avgCost: 138.5,
+      });
+      savedId = saved?.id ?? "";
+    });
+
+    const badge = screen.getByTestId("jumpbar-in-book-badge");
+    expect(badge.tagName).toBe("A");
+    expect(badge).toHaveAttribute("href", "/portfolio");
+    expect(badge).toHaveTextContent("In Book · 25 sh");
+    expect(badge.className).toContain("border-emerald-500/35");
+    expect(badge.className).toContain("bg-emerald-50");
+    expect(badge.className).toContain("text-emerald-800");
+    expect(badge.className).toContain("dark:border-emerald-400/35");
+    expect(badge.className).toContain("dark:bg-[#0f2922]");
+    expect(badge.className).toContain("dark:text-emerald-200");
+    expect(badge.className).toContain("whitespace-nowrap");
+    expect(badge.className).not.toContain("al-glass");
+    expect(badge.className).not.toContain("al-chip-btn");
+
+    act(() => {
+      removePortfolioHolding(savedId);
+    });
+    expect(screen.queryByTestId("jumpbar-in-book-badge")).not.toBeInTheDocument();
+  });
+
+  it("matches HKEX holdings across numeric normalization variants (700, 700.HK, 0700.HK, 00700.HK, 5.HK -> 0005.HK)", () => {
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 352,
+      currency: "HKD",
+    });
+
+    const { rerender } = render(<TickerDeskJumpBar ticker="700.HK" />);
+    const badge = screen.getByTestId("jumpbar-in-book-badge");
+    expect(badge).toHaveAttribute("href", "/portfolio");
+    expect(badge).toHaveTextContent("In Book · 200 sh");
+
+    rerender(<TickerDeskJumpBar ticker="700" />);
+    expect(screen.getByTestId("jumpbar-in-book-badge")).toHaveTextContent(
+      "In Book · 200 sh",
+    );
+
+    rerender(<TickerDeskJumpBar ticker="00700.HK" />);
+    expect(screen.getByTestId("jumpbar-in-book-badge")).toHaveTextContent(
+      "In Book · 200 sh",
+    );
+
+    // Reverse direction: unpadded holding in store, canonical 4-digit HKEX prop on JumpBar
+    act(() => {
+      clearPortfolioState();
+      upsertPortfolioHolding({
+        ticker: "5.HK",
+        shares: 1000,
+        avgCost: 68.5,
+        currency: "HKD",
+      });
+    });
+
+    rerender(<TickerDeskJumpBar ticker="0005.HK" />);
+    const hsbcBadge = screen.getByTestId("jumpbar-in-book-badge");
+    expect(hsbcBadge).toHaveAttribute("href", "/portfolio");
+    expect(hsbcBadge).toHaveTextContent("In Book · 1,000 sh");
+  });
+
+  it("renders jumpbar-alerts-badge for singular 1 Alert and plural 3 Alerts with high-contrast brushed-gold styling and per-ticker HKEX matching", () => {
+    render(<TickerDeskJumpBar ticker="0700.HK" />);
+    expect(screen.queryByTestId("jumpbar-alerts-badge")).not.toBeInTheDocument();
+
+    // Unrelated ticker alerts stay filtered out
+    act(() => {
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 138,
+        stopPrice: 128,
+        targetPrice: 175,
+      });
+    });
+    expect(screen.queryByTestId("jumpbar-alerts-badge")).not.toBeInTheDocument();
+
+    // Arm 1 alert using unpadded HKEX symbol -> matches 0700.HK and shows singular "1 Alert"
+    act(() => {
+      upsertSingleLevelAlert({
+        id: "700.HK:stop",
+        ticker: "700.HK",
+        kind: "stop",
+        label: "Hard Stop",
+        price: 334,
+        direction: "below",
+        currencyPrefix: "HK$",
+      });
+    });
+
+    const singleBadge = screen.getByTestId("jumpbar-alerts-badge");
+    expect(singleBadge.tagName).toBe("BUTTON");
+    expect(singleBadge).toHaveAttribute("type", "button");
+    expect(singleBadge).toHaveTextContent("1 Alert");
+    expect(singleBadge.querySelector("svg")).not.toBeNull();
+    expect(singleBadge.className).toContain("border-[var(--al-gold)]");
+    expect(singleBadge.className).toContain("bg-[#fef9eb]");
+    expect(singleBadge.className).toContain("text-[#7c5a00]");
+    expect(singleBadge.className).toContain("dark:bg-[#241d0c]");
+    expect(singleBadge.className).toContain("dark:text-[#f5d57a]");
+    expect(singleBadge.className).toContain("whitespace-nowrap");
+    expect(singleBadge.className).not.toContain("al-chip-btn");
+    expect(singleBadge.className).not.toContain("al-glass");
+
+    // Replace with 3 armed alerts (entry + stop + target) -> plural "3 Alerts"
+    act(() => {
+      clearAllLevelAlerts();
+      armTickerPlanAlerts({
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        entryPrice: 358,
+        stopPrice: 334,
+        targetPrice: 430,
+      });
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 138,
+        stopPrice: 128,
+        targetPrice: 175,
+      });
+    });
+    expect(screen.getByTestId("jumpbar-alerts-badge")).toHaveTextContent("3 Alerts");
+
+    // Clearing alerts hides badge immediately
+    act(() => {
+      clearAllLevelAlerts();
+    });
+    expect(screen.queryByTestId("jumpbar-alerts-badge")).not.toBeInTheDocument();
+  });
+
+  it("plays tick audio and smoothly scrolls to #trade-discipline-planner when clicking jumpbar-alerts-badge (respecting reduced motion)", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    const verdictEl = document.createElement("section");
+    verdictEl.id = "desk-verdict-hero";
+    const plannerEl = document.createElement("section");
+    plannerEl.id = "trade-discipline-planner";
+    const plannerScrollSpy = vi.fn();
+    plannerEl.scrollIntoView = plannerScrollSpy;
+    document.body.append(verdictEl, plannerEl);
+
+    try {
+      armTickerPlanAlerts({
+        ticker: "NVDA",
+        currencyPrefix: "$",
+        entryPrice: 139,
+        stopPrice: 130,
+        targetPrice: 178,
+      });
+
+      Object.defineProperty(window, "matchMedia", {
+        value: vi.fn().mockReturnValue({ matches: false }),
+        configurable: true,
+        writable: true,
+      });
+
+      render(<TickerDeskJumpBar ticker="NVDA" onOpenBuyCheck={vi.fn()} />);
+
+      const alertsBadge = screen.getByTestId("jumpbar-alerts-badge");
+      expect(alertsBadge).toHaveTextContent("3 Alerts");
+
+      fireEvent.click(alertsBadge);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(plannerScrollSpy).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "start",
+      });
+      expect(
+        screen.getByTestId("jump-bar-pill-trade-discipline-planner"),
+      ).toHaveAttribute("data-active", "true");
+
+      // Reduced motion -> auto scroll
+      Object.defineProperty(window, "matchMedia", {
+        value: vi.fn().mockReturnValue({ matches: true }),
+        configurable: true,
+        writable: true,
+      });
+      soundSpy.mockClear();
+      plannerScrollSpy.mockClear();
+
+      fireEvent.click(alertsBadge);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(plannerScrollSpy).toHaveBeenCalledWith({
+        behavior: "auto",
+        block: "start",
+      });
+    } finally {
+      verdictEl.remove();
+      plannerEl.remove();
+    }
+  });
+
+  it("keeps zero .al-glass, zero backdrop-blur, zero nested interactive controls, and mobile flex-wrap containment when both badges are active", () => {
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 400,
+      avgCost: 350,
+      currency: "HKD",
+    });
+    armTickerPlanAlerts({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      entryPrice: 358,
+      stopPrice: 334,
+      targetPrice: 430,
+    });
+
+    render(
+      <TickerDeskJumpBar
+        ticker="0700.HK"
+        leadCardId={42}
+        onOpenBuyCheck={vi.fn()}
+      />,
+    );
+
+    const bar = screen.getByTestId("ticker-desk-jump-bar");
+    const sectionsRow = screen.getByTestId("jump-bar-sections-row");
+
+    expect(within(sectionsRow).getByTestId("jumpbar-in-book-badge")).toHaveTextContent(
+      "In Book · 400 sh",
+    );
+    expect(within(sectionsRow).getByTestId("jumpbar-alerts-badge")).toHaveTextContent(
+      "3 Alerts",
+    );
+
+    // Zero .al-glass / backdrop-blur / .al-chip-btn anywhere in the rendered ribbon
+    expect(bar.className).not.toContain("al-glass");
+    expect(bar.innerHTML).not.toContain("al-glass");
+    expect(bar.innerHTML).not.toContain("backdrop-blur");
+    expect(bar.innerHTML).not.toContain("al-chip-btn");
+
+    // Zero nested anchors or buttons
+    expect(bar.querySelectorAll("a a")).toHaveLength(0);
+    expect(bar.querySelectorAll("a button")).toHaveLength(0);
+    expect(bar.querySelectorAll("button a")).toHaveLength(0);
+    expect(bar.querySelectorAll("button button")).toHaveLength(0);
+
+    // Mobile 390x844 overflow guards remain intact
+    expect(bar.className).toContain("min-w-0");
+    expect(bar.className).toContain("max-w-full");
+    expect(sectionsRow.className).toContain("min-w-0");
+    expect(sectionsRow.className).toContain("max-w-full");
+    expect(sectionsRow.className).toContain("flex-wrap");
   });
 });
 

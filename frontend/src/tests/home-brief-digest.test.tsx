@@ -41,6 +41,11 @@ import {
   upsertPortfolioHolding,
 } from "@/lib/portfolio-store";
 import {
+  clearTickerNotes,
+  removeTickerNote,
+  saveTickerNote,
+} from "@/lib/ticker-notes-store";
+import {
   addTradeJournalEntry,
   clearTradeJournal,
 } from "@/lib/trade-journal-store";
@@ -51,6 +56,7 @@ import type {
   PerformanceReport,
 } from "@/lib/api";
 import {
+  CommuteBriefPanel,
   clearCommuteCatalystCache,
   clearCommuteQuotesCache,
   clearCommuteRegimeCache,
@@ -247,6 +253,7 @@ beforeEach(() => {
   clearInstantPulseQuoteCache();
   clearAllLevelAlerts();
   clearPortfolioState();
+  clearTickerNotes();
   clearTradeJournal();
   mockPush.mockReset();
 });
@@ -259,6 +266,7 @@ afterEach(() => {
   clearInstantPulseQuoteCache();
   clearAllLevelAlerts();
   clearPortfolioState();
+  clearTickerNotes();
   clearTradeJournal();
   vi.clearAllMocks();
 });
@@ -5686,5 +5694,370 @@ describe("HomePage streamlined One-Click Market Insight experience", () => {
     } finally {
       clearAllLevelAlerts();
     }
+  });
+});
+
+describe("Cycle 106 Track 106C — CommuteBriefPanel Personal In Book & Note Overlay + My Book & Notes Quick-Filter", () => {
+  function buildPersonalBriefCards(): SignalCard[] {
+    return buildCrossMarketCards().map((card) => ({
+      ...card,
+      price_snapshot: [
+        {
+          ticker: card.ticker,
+          price: 100,
+          currency: card.ticker.endsWith(".HK") ? "HKD" : "USD",
+        },
+      ],
+      technical_snapshot: [
+        {
+          ticker: card.ticker,
+          current_price: 100,
+          support_level: 92,
+          resistance_level: 118,
+        },
+      ],
+    }));
+  }
+
+  it("keeps commute-filter-personal and per-row personal badges hidden when portfolio & notes are empty", () => {
+    const cards = buildPersonalBriefCards();
+    render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+
+    const panel = screen.getByTestId("commute-brief-panel");
+    expect(
+      within(panel).queryByTestId("commute-filter-personal"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(panel).queryByTestId("commute-in-book-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(panel).queryByTestId("commute-note-badge-NVDA"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(panel).queryByTestId("commute-in-book-0700.HK"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(panel).queryByTestId("commute-note-badge-0700.HK"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("displays compact emerald In Book and brushed-gold Note micro-badges with tooltips across US & HKEX tickers (including normalized HKEX codes) and zero nested interactive elements", () => {
+    upsertPortfolioHolding({
+      ticker: "nvda",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "700.hk",
+      shares: 1000,
+      avgCost: 352.0,
+      currency: "HKD",
+    });
+    saveTickerNote("NVDA", "Add on pullback near SMA20; trim above $210");
+    saveTickerNote("9988", "Watch HKEX cloud margin inflection before adding");
+
+    const cards = buildPersonalBriefCards();
+    render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+
+    const panel = screen.getByTestId("commute-brief-panel");
+
+    // NVDA (US): owned AND noted
+    const nvdaRow = within(panel).getByTestId("commute-row-NVDA");
+    const nvdaInBook = within(nvdaRow).getByTestId("commute-in-book-NVDA");
+    expect(nvdaInBook).toHaveTextContent("In Book · 15 sh");
+    expect(nvdaInBook.className).toContain("border-emerald-500/35");
+    expect(nvdaInBook.className).toContain("bg-emerald-50");
+    expect(nvdaInBook.className).toContain("text-emerald-800");
+    expect(nvdaInBook.className).toContain("dark:border-emerald-400/35");
+    expect(nvdaInBook.className).toContain("dark:bg-[#0f2922]");
+    expect(nvdaInBook.className).toContain("dark:text-emerald-200");
+
+    const nvdaNote = within(nvdaRow).getByTestId("commute-note-badge-NVDA");
+    expect(nvdaNote).toHaveTextContent("Note");
+    expect(nvdaNote).toHaveAttribute(
+      "title",
+      "Add on pullback near SMA20; trim above $210",
+    );
+    expect(nvdaNote.className).toContain("border-[var(--al-gold)]");
+    expect(nvdaNote.className).toContain("bg-[#fef9eb]");
+    expect(nvdaNote.className).toContain("text-[#7c5a00]");
+    expect(nvdaNote.className).toContain("dark:bg-[#241d0c]");
+    expect(nvdaNote.className).toContain("dark:text-[#f5d57a]");
+
+    // 0700.HK (HKEX): owned via "700.hk" normalized to "0700.HK", formatted with thousands separator, no note
+    const tencentRow = within(panel).getByTestId("commute-row-0700.HK");
+    const tencentInBook = within(tencentRow).getByTestId(
+      "commute-in-book-0700.HK",
+    );
+    expect(tencentInBook).toHaveTextContent("In Book · 1,000 sh");
+    expect(
+      within(tencentRow).queryByTestId("commute-note-badge-0700.HK"),
+    ).not.toBeInTheDocument();
+
+    // 9988.HK (HKEX): noted via bare "9988" normalized to "9988.HK", not owned
+    const babaRow = within(panel).getByTestId("commute-row-9988.HK");
+    expect(
+      within(babaRow).queryByTestId("commute-in-book-9988.HK"),
+    ).not.toBeInTheDocument();
+    const babaNote = within(babaRow).getByTestId("commute-note-badge-9988.HK");
+    expect(babaNote).toHaveTextContent("Note");
+    expect(babaNote).toHaveAttribute(
+      "title",
+      "Watch HKEX cloud margin inflection before adding",
+    );
+
+    // Unheld & unnoted rows stay clutter-free
+    const msftRow = within(panel).getByTestId("commute-row-MSFT");
+    expect(
+      within(msftRow).queryByTestId("commute-in-book-MSFT"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(msftRow).queryByTestId("commute-note-badge-MSFT"),
+    ).not.toBeInTheDocument();
+
+    // Zero nested <a><button> or <button><a> anywhere inside CommuteBriefPanel
+    expect(panel.querySelectorAll("a button, button a")).toHaveLength(0);
+  });
+
+  it("renders My Book & Notes (N) deduplicating rows that are both owned and noted and recalculates across market scopes", () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 136.5,
+      currency: "USD",
+    });
+    saveTickerNote("NVDA", "Hold through Blackwell ramp");
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 352.0,
+      currency: "HKD",
+    });
+    saveTickerNote("9988.HK", "Check HKEX buyback pace");
+
+    const cards = buildPersonalBriefCards();
+    render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+
+    const panel = screen.getByTestId("commute-brief-panel");
+    // Combined US + HKEX: NVDA (both owned+noted -> counted once) + 0700.HK + 9988.HK = 3
+    const personalBtn = within(panel).getByTestId("commute-filter-personal");
+    expect(personalBtn).toHaveTextContent("My Book & Notes (3)");
+
+    // Switch scope to US Only -> only NVDA matches => My Book & Notes (1)
+    fireEvent.click(within(panel).getByTestId("commute-scope-active"));
+    expect(
+      within(panel).getByTestId("commute-filter-personal"),
+    ).toHaveTextContent("My Book & Notes (1)");
+
+    // Switch back to US + HKEX -> My Book & Notes (3)
+    fireEvent.click(within(panel).getByTestId("commute-scope-combined"));
+    expect(
+      within(panel).getByTestId("commute-filter-personal"),
+    ).toHaveTextContent("My Book & Notes (3)");
+  });
+
+  it("filters strictly to owned/noted rows with tick desk sound, high-contrast brushed-gold active & solid neutral inactive styling (no .al-chip-btn, print:hidden), and scopes Copy 60s Brief", async () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    try {
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 20,
+        avgCost: 140.0,
+        currency: "USD",
+      });
+      saveTickerNote("1299.HK", "Monitor Asia NBV growth cadence");
+
+      const cards = buildPersonalBriefCards();
+      render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+
+      const panel = screen.getByTestId("commute-brief-panel");
+      const personalBtn = within(panel).getByTestId("commute-filter-personal");
+
+      // Inactive state: print:hidden, never .al-chip-btn, solid neutral surface
+      expect(personalBtn).toHaveClass("print:hidden");
+      expect(personalBtn.className).not.toContain("al-chip-btn");
+      expect(personalBtn.className).toContain("bg-white");
+      expect(personalBtn.className).toContain("dark:bg-[#161e2e]");
+      expect(personalBtn).toHaveAttribute("aria-pressed", "false");
+      expect(personalBtn).toHaveAttribute("data-active", "false");
+      expect(personalBtn).toHaveTextContent("My Book & Notes (2)");
+
+      // Activate personal filter -> plays "tick", applies brushed-gold active classes, filters rows strictly to NVDA & 1299.HK
+      fireEvent.click(personalBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(personalBtn).toHaveAttribute("aria-pressed", "true");
+      expect(personalBtn).toHaveAttribute("data-active", "true");
+      expect(personalBtn.className).toContain("border-[var(--al-gold)]");
+      expect(personalBtn.className).toContain("bg-[#fef9eb]");
+      expect(personalBtn.className).toContain("text-[#7c5a00]");
+      expect(personalBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(personalBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(personalBtn.className).not.toContain("al-chip-btn");
+
+      expect(
+        within(panel).getByTestId("commute-row-NVDA"),
+      ).toBeInTheDocument();
+      expect(
+        within(panel).getByTestId("commute-row-1299.HK"),
+      ).toBeInTheDocument();
+      expect(
+        within(panel).queryByTestId("commute-row-MSFT"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(panel).queryByTestId("commute-row-LLY"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(panel).queryByTestId("commute-row-0700.HK"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(panel).queryByTestId("commute-row-9988.HK"),
+      ).not.toBeInTheDocument();
+
+      // Print masthead & Copy 60s Brief reflect My Book & Notes scope
+      expect(
+        within(panel).getByTestId("commute-print-active-filter"),
+      ).toHaveTextContent("Filter: My Book & Notes");
+
+      fireEvent.click(
+        within(panel).getByRole("button", { name: /Copy 60s Brief/i }),
+      );
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledTimes(1);
+      });
+      const copied = writeTextMock.mock.calls[0]?.[0] as string;
+      expect(copied).toContain("My Book & Notes (2)");
+      expect(copied).toContain("NVDA (NVIDIA)");
+      expect(copied).toContain("1299.HK (AIA 友邦)");
+      expect(copied).not.toContain("MSFT (Microsoft)");
+
+      // Clicking again plays "tick" and toggles back to All rows
+      soundSpy.mockClear();
+      fireEvent.click(personalBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(personalBtn).toHaveAttribute("aria-pressed", "false");
+      expect(
+        within(panel).getByTestId("commute-row-MSFT"),
+      ).toBeInTheDocument();
+      expect(
+        within(panel).getByTestId("commute-row-0700.HK"),
+      ).toBeInTheDocument();
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("seamlessly falls back to All when holdings and notes are cleared live (or scope changes to 0 matches) while personal filter is selected", () => {
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 300,
+      avgCost: 360.0,
+      currency: "HKD",
+    });
+    saveTickerNote("9988.HK", "Wait for earnings clarity");
+
+    const cards = buildPersonalBriefCards();
+    render(<CommuteBriefPanel cards={cards} activeMarket="us" />);
+
+    const panel = screen.getByTestId("commute-brief-panel");
+    const triageGroup = within(panel).getByRole("group", {
+      name: /action triage buckets/i,
+    });
+
+    // Activate My Book & Notes (2) -> shows only 0700.HK & 9988.HK
+    fireEvent.click(within(panel).getByTestId("commute-filter-personal"));
+    expect(
+      within(panel).getByTestId("commute-row-0700.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).getByTestId("commute-row-9988.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).queryByTestId("commute-row-NVDA"),
+    ).not.toBeInTheDocument();
+
+    // Switching scope to US Only (0 personal matches) falls back seamlessly to All US rows & hides pill
+    fireEvent.click(within(panel).getByTestId("commute-scope-active"));
+    expect(
+      within(panel).queryByTestId("commute-filter-personal"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(triageGroup).getByRole("button", { name: /^All 3$/i }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(within(panel).getByTestId("commute-row-NVDA")).toBeInTheDocument();
+    expect(within(panel).getByTestId("commute-row-MSFT")).toBeInTheDocument();
+    expect(within(panel).getByTestId("commute-row-LLY")).toBeInTheDocument();
+
+    // Switch back to US + HKEX, re-verify personal filter, then clear portfolio & notes live
+    fireEvent.click(within(panel).getByTestId("commute-scope-combined"));
+    if (
+      within(panel)
+        .getByTestId("commute-filter-personal")
+        .getAttribute("aria-pressed") !== "true"
+    ) {
+      fireEvent.click(within(panel).getByTestId("commute-filter-personal"));
+    }
+    expect(
+      within(panel).queryByTestId("commute-row-NVDA"),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      clearPortfolioState();
+      removeTickerNote("9988.HK");
+    });
+
+    // Filter pill unmounts, effectiveFilter falls back to "all", and all 6 cross-market rows render cleanly
+    expect(
+      within(panel).queryByTestId("commute-filter-personal"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(triageGroup).getByRole("button", { name: /^All 6$/i }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(within(panel).getByTestId("commute-row-NVDA")).toBeInTheDocument();
+    expect(
+      within(panel).getByTestId("commute-row-0700.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).getByTestId("commute-row-9988.HK"),
+    ).toBeInTheDocument();
+  });
+
+  it("maintains zero .al-glass classes and zero duplicate checkmarks when personal overlay and filter are active", () => {
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 135.0,
+      currency: "USD",
+    });
+    saveTickerNote("NVDA", "Core AI infrastructure compounder");
+
+    const cards = buildPersonalBriefCards();
+    render(
+      <CommuteBriefPanel
+        cards={cards}
+        activeMarket="us"
+        reviewedTickers={new Set(["NVDA"])}
+      />,
+    );
+
+    const panel = screen.getByTestId("commute-brief-panel");
+    fireEvent.click(within(panel).getByTestId("commute-filter-personal"));
+
+    // Permanent CI guard: zero .al-glass anywhere in rendered HTML
+    expect(panel.innerHTML).not.toContain("al-glass");
+
+    // Verify reviewed check pill does not duplicate checkmarks
+    const nvdaRow = within(panel).getByTestId("commute-row-NVDA");
+    const checkBadge = within(nvdaRow).getByTestId("commute-reviewed-check");
+    expect(checkBadge.textContent?.trim()).toBe("✓");
+    expect(checkBadge.querySelector("svg")).toBeNull();
   });
 });

@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import {
   ArrowLeftRight,
+  BellRing,
   Check,
   Copy,
   NotebookPen,
@@ -13,12 +14,18 @@ import {
 } from "lucide-react";
 
 import { playDeskSound } from "@/lib/desk-audio";
+import { useLevelAlerts } from "@/lib/level-alerts-store";
+import { marketForTicker, type MarketId } from "@/lib/market-context";
 import {
   clearPinnedTickers,
   normalizePinnedTicker,
   removePinnedTicker,
   usePinnedTickers,
 } from "@/lib/pinned-tickers-store";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+} from "@/lib/portfolio-store";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
   normalizeNoteTicker,
@@ -264,6 +271,8 @@ function deriveTickerSnapshot(cards: readonly SignalCard[]): {
   return { consensusSignal, conviction, evidencePct };
 }
 
+type PinnedMarketFilter = "all" | MarketId;
+
 export function PinnedIdeasRibbon({
   cardsByTicker,
   onOpenQuickBrief,
@@ -272,6 +281,10 @@ export function PinnedIdeasRibbon({
 }: PinnedIdeasRibbonProps) {
   const pinnedTickers = usePinnedTickers();
   const tickerNotes = useTickerNotes();
+  const portfolioState = usePortfolioState();
+  const levelAlerts = useLevelAlerts();
+  const [marketFilter, setMarketFilter] =
+    React.useState<PinnedMarketFilter>("all");
   const [copiedList, setCopiedList] = React.useState(false);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
     null,
@@ -289,6 +302,30 @@ export function PinnedIdeasRibbon({
     };
   }, []);
 
+  const holdingSharesByTicker = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (const holding of portfolioState.holdings) {
+      const sym = normalizePinnedTicker(
+        normalizePortfolioTicker(holding.ticker),
+      );
+      if (!sym || !Number.isFinite(holding.shares) || holding.shares <= 0) {
+        continue;
+      }
+      map.set(sym, (map.get(sym) ?? 0) + holding.shares);
+    }
+    return map;
+  }, [portfolioState.holdings]);
+
+  const alertCountByTicker = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (const alert of levelAlerts) {
+      const sym = normalizePinnedTicker(alert.ticker);
+      if (!sym) continue;
+      map.set(sym, (map.get(sym) ?? 0) + 1);
+    }
+    return map;
+  }, [levelAlerts]);
+
   const resolvedRows = React.useMemo(
     () =>
       pinnedTickers.map((ticker) => {
@@ -298,21 +335,61 @@ export function PinnedIdeasRibbon({
           tickerNotes[ticker] ??
           tickerNotes[normalizeNoteTicker(ticker)] ??
           null;
+        const ownedShares = holdingSharesByTicker.get(ticker) ?? null;
+        const armedAlertCount = alertCountByTicker.get(ticker) ?? 0;
+        const market = marketForTicker(ticker);
         return {
           ticker,
+          market,
           hasCoverage: cards.length > 0,
           consensusSignal: snapshot.consensusSignal,
           conviction: snapshot.conviction,
           evidencePct: snapshot.evidencePct,
           noteEntry,
+          ownedShares,
+          armedAlertCount,
         };
       }),
-    [pinnedTickers, cardsByTicker, tickerNotes],
+    [
+      pinnedTickers,
+      cardsByTicker,
+      tickerNotes,
+      holdingSharesByTicker,
+      alertCountByTicker,
+    ],
   );
 
+  const marketCounts = React.useMemo(() => {
+    let hk = 0;
+    let us = 0;
+    for (const row of resolvedRows) {
+      if (row.market === "hk") {
+        hk += 1;
+      } else {
+        us += 1;
+      }
+    }
+    return { all: resolvedRows.length, hk, us };
+  }, [resolvedRows]);
+
+  const hasBothMarkets = marketCounts.hk > 0 && marketCounts.us > 0;
+
+  const effectiveMarketFilter: PinnedMarketFilter = !hasBothMarkets
+    ? "all"
+    : marketFilter === "hk" && marketCounts.hk === 0
+      ? "all"
+      : marketFilter === "us" && marketCounts.us === 0
+        ? "all"
+        : marketFilter;
+
+  const visibleRows = React.useMemo(() => {
+    if (effectiveMarketFilter === "all") return resolvedRows;
+    return resolvedRows.filter((row) => row.market === effectiveMarketFilter);
+  }, [resolvedRows, effectiveMarketFilter]);
+
   const coveredPinnedTickers = React.useMemo(
-    () => resolvedRows.filter((row) => row.hasCoverage).map((row) => row.ticker),
-    [resolvedRows],
+    () => visibleRows.filter((row) => row.hasCoverage).map((row) => row.ticker),
+    [visibleRows],
   );
 
   // Zero-Clutter Rule: clean workspaces with 0 pinned ideas render ZERO chrome.
@@ -322,6 +399,12 @@ export function PinnedIdeasRibbon({
 
   const topTwoTickers: [string, string] | null =
     pinnedTickers.length >= 2 ? [pinnedTickers[0], pinnedTickers[1]] : null;
+
+  function handleSelectMarketFilter(next: PinnedMarketFilter) {
+    if (next === effectiveMarketFilter) return;
+    setMarketFilter(next);
+    playDeskSound("tick");
+  }
 
   async function handleCopyList() {
     const markdown = buildPinnedIdeasMarkdown(
@@ -354,11 +437,18 @@ export function PinnedIdeasRibbon({
       copyTimerRef.current = null;
     }
     setCopiedList(false);
+    setMarketFilter("all");
     clearPinnedTickers();
     playDeskSound("tick");
   }
 
   function handleUnpin(ticker: string) {
+    const removedMarket = marketForTicker(ticker);
+    const nextHk = marketCounts.hk - (removedMarket === "hk" ? 1 : 0);
+    const nextUs = marketCounts.us - (removedMarket === "us" ? 1 : 0);
+    if (nextHk <= 0 || nextUs <= 0) {
+      setMarketFilter("all");
+    }
     removePinnedTicker(ticker);
     playDeskSound("tick");
   }
@@ -461,95 +551,185 @@ export function PinnedIdeasRibbon({
         </div>
       </div>
 
-      <div className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center gap-2">
-        {resolvedRows.map(
-          ({ ticker, hasCoverage, consensusSignal, noteEntry }) => (
-            <div
-              key={ticker}
-              data-testid={`home-pinned-chip-${ticker}`}
-              className={cn(
-                "inline-flex min-w-0 max-w-full border border-[var(--al-outline)] bg-slate-50 text-xs transition-colors hover:border-[var(--al-gold)]/55 dark:bg-[#0f172a]",
-                noteEntry
-                  ? "flex-col items-start gap-1 rounded-xl px-2.5 py-1.5 sm:max-w-[18rem]"
-                  : "items-center gap-1 rounded-full py-1 pl-2.5 pr-1.5",
-              )}
-            >
-              <div className="flex w-full min-w-0 items-center justify-between gap-1">
-                <Link
-                  href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
-                  onClick={() => onSelectTicker?.(ticker)}
-                  className="inline-flex min-w-0 items-center gap-1.5 rounded-full py-0.5 pr-0.5 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                >
-                  {consensusSignal ? (
-                    <span
-                      data-testid={`home-pinned-signal-dot-${ticker}`}
-                      data-signal={consensusSignal}
-                      title={`${ticker} consensus: ${consensusSignal}`}
-                      aria-hidden="true"
-                      className="size-2 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: SIGNAL_DOT_COLOR[consensusSignal],
-                      }}
-                    />
-                  ) : null}
-                  <span className="truncate">{ticker}</span>
-                  {consensusSignal ? (
-                    <span className="sr-only"> ({consensusSignal})</span>
-                  ) : null}
-                </Link>
+      {hasBothMarkets ? (
+        <div
+          data-testid="pinned-ribbon-market-filter"
+          role="group"
+          aria-label="Filter pinned ideas by market"
+          className="al-print-hide print:hidden mt-2 flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+        >
+          {(
+            [
+              {
+                id: "all",
+                label: `All (${marketCounts.all})`,
+                testId: "pinned-filter-all",
+              },
+              {
+                id: "hk",
+                label: `HKEX (${marketCounts.hk})`,
+                testId: "pinned-filter-hk",
+              },
+              {
+                id: "us",
+                label: `US (${marketCounts.us})`,
+                testId: "pinned-filter-us",
+              },
+            ] as const
+          ).map((pill) => {
+            const isActive = effectiveMarketFilter === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                data-testid={pill.testId}
+                aria-pressed={isActive}
+                onClick={() => handleSelectMarketFilter(pill.id)}
+                className={cn(
+                  "inline-flex max-w-full shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  isActive
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)] dark:bg-[#0f172a]",
+                )}
+              >
+                {pill.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
-                <div className="flex shrink-0 items-center gap-1">
-                  {onOpenQuickBrief && hasCoverage ? (
+      <div className="mt-2.5 flex min-w-0 max-w-full flex-wrap items-center gap-2">
+        {visibleRows.map(
+          ({
+            ticker,
+            hasCoverage,
+            consensusSignal,
+            noteEntry,
+            ownedShares,
+            armedAlertCount,
+          }) => {
+            const hasOwned = ownedShares != null && ownedShares > 0;
+            const hasAlerts = armedAlertCount > 0;
+            const hasMetaBadges = hasOwned || hasAlerts;
+
+            return (
+              <div
+                key={ticker}
+                data-testid={`home-pinned-chip-${ticker}`}
+                className={cn(
+                  "inline-flex min-w-0 max-w-full border border-[var(--al-outline)] bg-slate-50 text-xs transition-colors hover:border-[var(--al-gold)]/55 dark:bg-[#0f172a]",
+                  noteEntry
+                    ? "flex-col items-start gap-1 rounded-xl px-2.5 py-1.5 sm:max-w-[22rem]"
+                    : hasMetaBadges
+                      ? "items-center gap-1 rounded-2xl py-1 pl-2.5 pr-1.5"
+                      : "items-center gap-1 rounded-full py-1 pl-2.5 pr-1.5",
+                )}
+              >
+                <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1">
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+                    <Link
+                      href={`/tickers?ticker=${encodeURIComponent(ticker)}`}
+                      onClick={() => onSelectTicker?.(ticker)}
+                      className="inline-flex min-w-0 items-center gap-1.5 rounded-full py-0.5 pr-0.5 font-mono text-xs font-bold tracking-tight text-[var(--al-on-surface)] transition-colors hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    >
+                      {consensusSignal ? (
+                        <span
+                          data-testid={`home-pinned-signal-dot-${ticker}`}
+                          data-signal={consensusSignal}
+                          title={`${ticker} consensus: ${consensusSignal}`}
+                          aria-hidden="true"
+                          className="size-2 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor: SIGNAL_DOT_COLOR[consensusSignal],
+                          }}
+                        />
+                      ) : null}
+                      <span className="truncate">{ticker}</span>
+                      {consensusSignal ? (
+                        <span className="sr-only"> ({consensusSignal})</span>
+                      ) : null}
+                    </Link>
+
+                    {hasOwned ? (
+                      <span
+                        data-testid={`pinned-in-book-${ticker}`}
+                        title={`${ticker} held in Personal Portfolio (${ownedShares.toLocaleString("en-US")} shares)`}
+                        className="inline-flex max-w-full shrink-0 items-center whitespace-nowrap rounded-full border border-emerald-500/40 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-emerald-800 dark:border-emerald-500/40 dark:bg-[#0f2922] dark:text-emerald-300"
+                      >
+                        {`In Book · ${ownedShares.toLocaleString("en-US")} sh`}
+                      </span>
+                    ) : null}
+
+                    {hasAlerts ? (
+                      <span
+                        data-testid={`pinned-alerts-badge-${ticker}`}
+                        title={`${armedAlertCount} price ${armedAlertCount === 1 ? "alert" : "alerts"} armed for ${ticker}`}
+                        aria-label={`${armedAlertCount} price ${armedAlertCount === 1 ? "alert" : "alerts"} armed for ${ticker}`}
+                        className="inline-flex max-w-full shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      >
+                        <BellRing
+                          className="size-2.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>{armedAlertCount}</span>
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
+                    {onOpenQuickBrief && hasCoverage ? (
+                      <button
+                        type="button"
+                        data-testid={`home-pinned-30s-${ticker}`}
+                        onClick={() =>
+                          onOpenQuickBrief(ticker, coveredPinnedTickers)
+                        }
+                        aria-label={`Open 30s brief for ${ticker}`}
+                        title={`Open 30-second instant brief for ${ticker}`}
+                        className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)] px-1.5 font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      >
+                        <Zap
+                          className="size-2.5 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                        <span>30s</span>
+                      </button>
+                    ) : null}
+
                     <button
                       type="button"
-                      data-testid={`home-pinned-30s-${ticker}`}
-                      onClick={() =>
-                        onOpenQuickBrief(ticker, coveredPinnedTickers)
-                      }
-                      aria-label={`Open 30s brief for ${ticker}`}
-                      title={`Open 30-second instant brief for ${ticker}`}
-                      className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-full border border-[var(--al-gold)]/40 bg-[var(--al-gold-container)] px-1.5 font-mono text-[10px] font-bold leading-none text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                      data-testid={`home-pinned-unpin-${ticker}`}
+                      aria-label={`Unpin ${ticker}`}
+                      title={`Unpin ${ticker}`}
+                      onClick={() => handleUnpin(ticker)}
+                      className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/80 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-700/80"
                     >
-                      <Zap
-                        className="size-2.5 shrink-0"
-                        style={{ color: "var(--al-gold)" }}
-                        aria-hidden="true"
-                      />
-                      <span>30s</span>
+                      <X className="size-3 shrink-0" aria-hidden="true" />
                     </button>
-                  ) : null}
+                  </div>
+                </div>
 
-                  <button
-                    type="button"
-                    data-testid={`home-pinned-unpin-${ticker}`}
-                    aria-label={`Unpin ${ticker}`}
-                    title={`Unpin ${ticker}`}
-                    onClick={() => handleUnpin(ticker)}
-                    className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-200/80 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-700/80"
+                {noteEntry ? (
+                  <div
+                    data-testid={`pinned-idea-note-${ticker}`}
+                    title={noteEntry.note}
+                    className="flex w-full min-w-0 items-center gap-1.5 border-t border-[var(--al-outline)]/70 pt-1 text-[11px] leading-4 text-[var(--al-on-surface-muted)]"
                   >
-                    <X className="size-3 shrink-0" aria-hidden="true" />
-                  </button>
-                </div>
+                    <NotebookPen
+                      className="size-3 shrink-0"
+                      style={{ color: "var(--al-gold)" }}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 line-clamp-1 break-words">
+                      {noteEntry.note}
+                    </span>
+                  </div>
+                ) : null}
               </div>
-
-              {noteEntry ? (
-                <div
-                  data-testid={`pinned-idea-note-${ticker}`}
-                  title={noteEntry.note}
-                  className="flex w-full min-w-0 items-center gap-1.5 border-t border-[var(--al-outline)]/70 pt-1 text-[11px] leading-4 text-[var(--al-on-surface-muted)]"
-                >
-                  <NotebookPen
-                    className="size-3 shrink-0"
-                    style={{ color: "var(--al-gold)" }}
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 line-clamp-1 break-words">
-                    {noteEntry.note}
-                  </span>
-                </div>
-              ) : null}
-            </div>
-          ),
+            );
+          },
         )}
       </div>
     </section>

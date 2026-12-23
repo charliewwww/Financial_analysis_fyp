@@ -20,6 +20,7 @@ import {
   Bell,
   BellRing,
   BookOpen,
+  Briefcase,
   Calendar,
   Check,
   ChevronDown,
@@ -32,6 +33,7 @@ import {
   Scale,
   SlidersHorizontal,
   Star,
+  StickyNote,
   Zap,
 } from "lucide-react";
 
@@ -41,6 +43,11 @@ import { useCommuteReviewed } from "@/lib/commute-review-store";
 import { playDeskSound } from "@/lib/desk-audio";
 import { armTickerPlanAlerts, useLevelAlerts } from "@/lib/level-alerts-store";
 import { marketForTicker, type MarketId } from "@/lib/market-context";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+  type PortfolioHolding,
+} from "@/lib/portfolio-store";
 import {
   extractPriceLevels,
   type ExtractedPriceLevels,
@@ -57,6 +64,11 @@ import {
   type TickerDriftDelta,
   type TickerVisitSnapshot,
 } from "@/lib/thesis-drift-store";
+import {
+  normalizeNoteTicker,
+  useTickerNotes,
+  type TickerNoteEntry,
+} from "@/lib/ticker-notes-store";
 import { useTradeJournal } from "@/lib/trade-journal-store";
 import { cn } from "@/lib/utils";
 import type { Signal, SignalCard } from "@/types/api";
@@ -67,7 +79,7 @@ export const COMMUTE_ROUTINE_STORAGE_KEY = "marketpulse-commute-routine";
 const COMMUTE_ROUTINE_EVENT = "marketpulse-commute-routine-change";
 
 export type TriageBucket = "action" | "watch" | "ignore";
-export type TriageFilter = "all" | TriageBucket | "gaps";
+export type TriageFilter = "all" | TriageBucket | "gaps" | "personal";
 export type CommuteMarketScope = "active" | "combined";
 
 export interface CommuteRoutineState {
@@ -230,6 +242,12 @@ const GAPS_FILTER_META = {
   label: "Gaps (≥3%)",
   hint: "Large ≥3.0% single-session move — verify entry & stop levels before market open",
   emptyCopy: "No ≥3.0% gap movers in this scope right now.",
+} as const;
+
+const PERSONAL_FILTER_META = {
+  label: "My Book & Notes",
+  hint: "Stocks held in your Personal Portfolio or tagged with a private thesis note",
+  emptyCopy: "No portfolio holdings or private notes match this scope right now.",
 } as const;
 
 const BUCKET_ORDER: Record<TriageBucket, number> = {
@@ -764,6 +782,16 @@ export function formatCommuteDigestText(
     const section = [`${GAPS_FILTER_META.label} (${gapRows.length})`, ...body].join(
       "\n",
     );
+    return `${headerLines.join("\n")}\n\n${section}`;
+  }
+
+  if (options.activeFilter === "personal") {
+    const body =
+      rows.length > 0 ? rows.map((row) => formatRowLine(row)) : ["- None"];
+    const section = [
+      `${PERSONAL_FILTER_META.label} (${rows.length})`,
+      ...body,
+    ].join("\n");
     return `${headerLines.join("\n")}\n\n${section}`;
   }
 
@@ -2645,6 +2673,40 @@ function downloadCalendarIcsFile(filename: string, content: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function lookupRowHolding(
+  ticker: string,
+  holdingsMap: ReadonlyMap<string, PortfolioHolding>,
+): PortfolioHolding | null {
+  const portfolioKey = normalizePortfolioTicker(ticker);
+  if (portfolioKey) {
+    const direct = holdingsMap.get(portfolioKey);
+    if (direct) return direct;
+  }
+  const noteKey = normalizeNoteTicker(ticker);
+  if (noteKey) {
+    const canonical = holdingsMap.get(noteKey);
+    if (canonical) return canonical;
+  }
+  return null;
+}
+
+function lookupRowNote(
+  ticker: string,
+  notesMap: ReadonlyMap<string, TickerNoteEntry>,
+): TickerNoteEntry | null {
+  const noteKey = normalizeNoteTicker(ticker);
+  if (noteKey) {
+    const direct = notesMap.get(noteKey);
+    if (direct) return direct;
+  }
+  const portfolioKey = normalizePortfolioTicker(ticker);
+  if (portfolioKey) {
+    const fallback = notesMap.get(portfolioKey);
+    if (fallback) return fallback;
+  }
+  return null;
+}
+
 export function CommuteBriefPanel({
   cards,
   activeMarket,
@@ -2698,6 +2760,30 @@ export function CommuteBriefPanel({
 
   const allAlerts = useLevelAlerts();
   const journalEntries = useTradeJournal();
+  const portfolioState = usePortfolioState();
+  const tickerNotes = useTickerNotes();
+  const holdingsByTicker = useMemo(() => {
+    const map = new Map<string, PortfolioHolding>();
+    for (const holding of portfolioState.holdings) {
+      const portfolioKey = normalizePortfolioTicker(holding.ticker);
+      if (portfolioKey) map.set(portfolioKey, holding);
+      const noteKey = normalizeNoteTicker(holding.ticker);
+      if (noteKey && !map.has(noteKey)) map.set(noteKey, holding);
+    }
+    return map;
+  }, [portfolioState.holdings]);
+  const notesByTicker = useMemo(() => {
+    const map = new Map<string, TickerNoteEntry>();
+    for (const [key, entry] of Object.entries(tickerNotes)) {
+      if (!entry || !entry.note.trim()) continue;
+      const rawTicker = entry.ticker || key;
+      const noteKey = normalizeNoteTicker(rawTicker);
+      if (noteKey) map.set(noteKey, entry);
+      const portfolioKey = normalizePortfolioTicker(rawTicker);
+      if (portfolioKey && !map.has(portfolioKey)) map.set(portfolioKey, entry);
+    }
+    return map;
+  }, [tickerNotes]);
   const {
     reviewedTickers: storeReviewedTickers,
     clearReviewed: storeClearReviewed,
@@ -3290,17 +3376,48 @@ export function CommuteBriefPanel({
     return count;
   }, [rows, scopedQuotesMap]);
 
+  const personalMatchCount = useMemo(() => {
+    let count = 0;
+    for (const row of rows) {
+      if (
+        lookupRowHolding(row.ticker, holdingsByTicker) ||
+        lookupRowNote(row.ticker, notesByTicker)
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [rows, holdingsByTicker, notesByTicker]);
+
+  const effectiveFilter: TriageFilter =
+    activeFilter === "personal" && personalMatchCount === 0
+      ? "all"
+      : activeFilter;
+
   const visibleRows = useMemo(() => {
-    if (activeFilter === "all") return rows;
-    if (activeFilter === "gaps") {
+    if (effectiveFilter === "all") return rows;
+    if (effectiveFilter === "gaps") {
       return rows.filter(
         (row) =>
           buildCommuteMove1dView(scopedQuotesMap.get(row.ticker)?.change1dPct)
             ?.isGap === true,
       );
     }
-    return rows.filter((row) => row.bucket === activeFilter);
-  }, [rows, activeFilter, scopedQuotesMap]);
+    if (effectiveFilter === "personal") {
+      return rows.filter(
+        (row) =>
+          lookupRowHolding(row.ticker, holdingsByTicker) !== null ||
+          lookupRowNote(row.ticker, notesByTicker) !== null,
+      );
+    }
+    return rows.filter((row) => row.bucket === effectiveFilter);
+  }, [
+    rows,
+    effectiveFilter,
+    scopedQuotesMap,
+    holdingsByTicker,
+    notesByTicker,
+  ]);
 
   const visibleTickerQueue = useMemo(
     () => visibleRows.map((row) => row.ticker),
@@ -3413,11 +3530,11 @@ export function CommuteBriefPanel({
   const blitzPlan = useMemo(() => {
     if (rows.length === 0) return null;
     let pool: CommuteBriefRow[];
-    let bucket: TriageBucket | "gaps";
+    let bucket: TriageBucket | "gaps" | "personal";
 
-    if (activeFilter !== "all") {
+    if (effectiveFilter !== "all") {
       pool = visibleRows;
-      bucket = activeFilter;
+      bucket = effectiveFilter;
     } else {
       const actionRows = rows.filter((row) => row.bucket === "action");
       const watchRows = rows.filter((row) => row.bucket === "watch");
@@ -3443,11 +3560,15 @@ export function CommuteBriefPanel({
       queue,
       bucket,
       bucketLabel:
-        bucket === "gaps" ? GAPS_FILTER_META.label : TRIAGE_META[bucket].label,
+        bucket === "gaps"
+          ? GAPS_FILTER_META.label
+          : bucket === "personal"
+            ? PERSONAL_FILTER_META.label
+            : TRIAGE_META[bucket].label,
       unreviewedCount: unreviewed.length,
       totalCount: pool.length,
     };
-  }, [rows, visibleRows, activeFilter, normalizedReviewed]);
+  }, [rows, visibleRows, effectiveFilter, normalizedReviewed]);
 
   const refreshTargets = useMemo(() => {
     const out: string[] = [];
@@ -3478,11 +3599,13 @@ export function CommuteBriefPanel({
         ? "Hong Kong (HKEX)"
         : "US Equities";
   const printFilterLabel =
-    activeFilter === "all"
+    effectiveFilter === "all"
       ? null
-      : activeFilter === "gaps"
+      : effectiveFilter === "gaps"
         ? GAPS_FILTER_META.label
-        : TRIAGE_META[activeFilter].label;
+        : effectiveFilter === "personal"
+          ? PERSONAL_FILTER_META.label
+          : TRIAGE_META[effectiveFilter].label;
 
   function handlePrintSheet() {
     if (typeof window !== "undefined" && typeof window.print === "function") {
@@ -3492,7 +3615,7 @@ export function CommuteBriefPanel({
 
   async function handleCopyBrief() {
     const text = formatCommuteDigestText(visibleRows, {
-      activeFilter,
+      activeFilter: effectiveFilter,
       sessions,
       scope: marketScope,
       activeMarket,
@@ -3979,21 +4102,19 @@ export function CommuteBriefPanel({
             <button
               type="button"
               data-testid="readiness-action-pill"
-              data-active={activeFilter === "action" ? "true" : "false"}
-              aria-pressed={activeFilter === "action"}
+              data-active={effectiveFilter === "action" ? "true" : "false"}
+              aria-pressed={effectiveFilter === "action"}
               title={
-                activeFilter === "action"
+                effectiveFilter === "action"
                   ? "Showing Action / Review setups — click to show all"
                   : "Filter brief to Action / Review setups"
               }
               onClick={() =>
-                setActiveFilter((prev) =>
-                  prev === "action" ? "all" : "action",
-                )
+                setActiveFilter(effectiveFilter === "action" ? "all" : "action")
               }
               className={cn(
                 "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold leading-4 tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
-                activeFilter === "action"
+                effectiveFilter === "action"
                   ? "border-[var(--al-gold)]/65 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
                   : readinessSummary.actionCount > 0
                     ? "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/75 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/50"
@@ -4006,15 +4127,15 @@ export function CommuteBriefPanel({
             <button
               type="button"
               data-testid="readiness-gaps-pill"
-              data-active={activeFilter === "gaps" ? "true" : "false"}
+              data-active={effectiveFilter === "gaps" ? "true" : "false"}
               data-tone={readinessSummary.gapCount > 0 ? "amber" : "muted"}
-              aria-pressed={activeFilter === "gaps"}
+              aria-pressed={effectiveFilter === "gaps"}
               disabled={
-                readinessSummary.gapCount === 0 && activeFilter !== "gaps"
+                readinessSummary.gapCount === 0 && effectiveFilter !== "gaps"
               }
               title={
                 readinessSummary.gapCount > 0
-                  ? activeFilter === "gaps"
+                  ? effectiveFilter === "gaps"
                     ? "Showing ≥3.0% gap movers — click to show all"
                     : "Filter brief to ≥3.0% overnight gap movers"
                   : "No ≥3.0% single-session gap movers in this scope"
@@ -4022,24 +4143,24 @@ export function CommuteBriefPanel({
               onClick={() => {
                 if (
                   readinessSummary.gapCount === 0 &&
-                  activeFilter !== "gaps"
+                  effectiveFilter !== "gaps"
                 ) {
                   return;
                 }
-                setActiveFilter((prev) => (prev === "gaps" ? "all" : "gaps"));
+                setActiveFilter(effectiveFilter === "gaps" ? "all" : "gaps");
               }}
               className={cn(
                 "inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold leading-4 tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
-                readinessSummary.gapCount > 0 || activeFilter === "gaps"
+                readinessSummary.gapCount > 0 || effectiveFilter === "gaps"
                   ? "cursor-pointer"
                   : "cursor-default",
-                activeFilter === "gaps"
+                effectiveFilter === "gaps"
                   ? "border-[var(--al-gold)]/65 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
                   : readinessSummary.gapCount === 0 &&
                       "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)]",
               )}
               style={
-                activeFilter !== "gaps" && readinessSummary.gapCount > 0
+                effectiveFilter !== "gaps" && readinessSummary.gapCount > 0
                   ? {
                       borderColor:
                         "color-mix(in srgb, var(--al-amber-bold) 42%, var(--al-outline))",
@@ -4052,7 +4173,7 @@ export function CommuteBriefPanel({
               <Zap
                 className="size-3 shrink-0"
                 style={
-                  activeFilter === "gaps"
+                  effectiveFilter === "gaps"
                     ? { color: "var(--al-gold)" }
                     : readinessSummary.gapCount > 0
                       ? { color: "var(--al-amber-bold)" }
@@ -4278,7 +4399,7 @@ export function CommuteBriefPanel({
           className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
         >
           {triageTabs.map((tab) => {
-            const active = activeFilter === tab.id;
+            const active = effectiveFilter === tab.id;
             return (
               <button
                 key={tab.id}
@@ -4307,24 +4428,24 @@ export function CommuteBriefPanel({
               </button>
             );
           })}
-          {gapCount > 0 || activeFilter === "gaps" ? (
+          {gapCount > 0 || effectiveFilter === "gaps" ? (
             <button
               type="button"
               data-testid="commute-filter-gaps"
-              data-active={activeFilter === "gaps" ? "true" : "false"}
-              aria-pressed={activeFilter === "gaps"}
+              data-active={effectiveFilter === "gaps" ? "true" : "false"}
+              aria-pressed={effectiveFilter === "gaps"}
               title="Show only stocks with a ≥3.0% single-session move"
               onClick={() =>
-                setActiveFilter((prev) => (prev === "gaps" ? "all" : "gaps"))
+                setActiveFilter(effectiveFilter === "gaps" ? "all" : "gaps")
               }
               className={cn(
                 "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
-                activeFilter === "gaps"
+                effectiveFilter === "gaps"
                   ? "border-[var(--al-gold)]/60 bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] shadow-2xs"
                   : "border-[var(--al-outline)] bg-transparent text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:bg-[var(--al-surface-elevated)]/60 hover:text-[var(--al-on-surface)]",
               )}
               style={
-                activeFilter === "gaps"
+                effectiveFilter === "gaps"
                   ? undefined
                   : {
                       borderColor:
@@ -4336,7 +4457,7 @@ export function CommuteBriefPanel({
                 className="size-3 shrink-0"
                 style={{
                   color:
-                    activeFilter === "gaps"
+                    effectiveFilter === "gaps"
                       ? "var(--al-gold)"
                       : "var(--al-amber-bold)",
                 }}
@@ -4346,7 +4467,7 @@ export function CommuteBriefPanel({
               <span
                 className={cn(
                   "font-mono text-[11px] tabular-nums",
-                  activeFilter === "gaps"
+                  effectiveFilter === "gaps"
                     ? "text-[var(--al-on-surface)]"
                     : "text-[var(--al-on-surface-muted)]",
                 )}
@@ -4355,15 +4476,44 @@ export function CommuteBriefPanel({
               </span>
             </button>
           ) : null}
+          {personalMatchCount > 0 ? (
+            <button
+              type="button"
+              data-testid="commute-filter-personal"
+              data-active={effectiveFilter === "personal" ? "true" : "false"}
+              aria-pressed={effectiveFilter === "personal"}
+              title="Show only stocks held in your Personal Portfolio or tagged with a private thesis note"
+              onClick={() => {
+                playDeskSound("tick");
+                setActiveFilter(
+                  effectiveFilter === "personal" ? "all" : "personal",
+                );
+              }}
+              className={cn(
+                "al-print-hide inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                effectiveFilter === "personal"
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] shadow-2xs dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-slate-300 bg-white text-slate-700 hover:border-[var(--al-gold)]/60 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-[#161e2e] dark:text-slate-200 dark:hover:border-[var(--al-gold)]/60 dark:hover:bg-[#1e293b] dark:hover:text-white",
+              )}
+            >
+              <Briefcase className="size-3 shrink-0" aria-hidden="true" />
+              <span>My Book &amp; Notes</span>{" "}
+              <span className="font-mono text-[11px] tabular-nums">
+                ({personalMatchCount})
+              </span>
+            </button>
+          ) : null}
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-[11px] leading-4 text-[var(--al-on-surface-muted)]">
           <p>
-            {activeFilter === "all"
+            {effectiveFilter === "all"
               ? `${counts.action} to review · ${counts.watch} watch · ${counts.ignore} safe to ignore`
-              : activeFilter === "gaps"
+              : effectiveFilter === "gaps"
                 ? GAPS_FILTER_META.hint
-                : TRIAGE_META[activeFilter].hint}
+                : effectiveFilter === "personal"
+                  ? PERSONAL_FILTER_META.hint
+                  : TRIAGE_META[effectiveFilter].hint}
           </p>
           {reviewedCount > 0 ? (
             <span
@@ -4600,7 +4750,7 @@ export function CommuteBriefPanel({
             </div>
 
             <ul
-              key={`${marketScope}:${activeFilter}`}
+              key={`${marketScope}:${effectiveFilter}`}
               role="list"
               aria-label="Commute brief tickers"
               className="mt-1 space-y-2.5 md:mt-0 md:space-y-0 md:divide-y md:divide-[var(--al-outline)]/65"
@@ -4608,6 +4758,11 @@ export function CommuteBriefPanel({
               {visibleRows.map((row, idx) => {
                 const splitText = `${row.bullish}B · ${row.neutral}H · ${row.bearish}S`;
                 const isReviewed = normalizedReviewed.has(row.ticker);
+                const rowHolding = lookupRowHolding(
+                  row.ticker,
+                  holdingsByTicker,
+                );
+                const rowNote = lookupRowNote(row.ticker, notesByTicker);
                 const liveQuote = scopedQuotesMap.get(row.ticker);
                 const move1dView = buildCommuteMove1dView(
                   liveQuote?.change1dPct,
@@ -4734,6 +4889,37 @@ export function CommuteBriefPanel({
                       {row.displayName ? (
                         <div className="mt-0.5 truncate text-[11px] text-[var(--al-on-surface-muted)]">
                           {row.displayName}
+                        </div>
+                      ) : null}
+                      {rowHolding || rowNote ? (
+                        <div className="mt-1 flex min-w-0 max-w-full flex-wrap items-center gap-1">
+                          {rowHolding ? (
+                            <span
+                              data-testid={`commute-in-book-${row.ticker}`}
+                              title={`${row.ticker} held in Personal Portfolio (${rowHolding.shares.toLocaleString("en-US")} sh @ avg ${rowHolding.currency === "HKD" ? "HK$" : "$"}${rowHolding.avgCost.toFixed(2)})`}
+                              className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/35 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums text-emerald-800 dark:border-emerald-400/35 dark:bg-[#0f2922] dark:text-emerald-200"
+                            >
+                              <Briefcase
+                                className="size-2.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>{`In Book · ${rowHolding.shares.toLocaleString("en-US")} sh`}</span>
+                            </span>
+                          ) : null}
+                          {rowNote ? (
+                            <span
+                              data-testid={`commute-note-badge-${row.ticker}`}
+                              title={rowNote.note}
+                              aria-label={`Private note for ${row.ticker}: ${rowNote.note}`}
+                              className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                            >
+                              <StickyNote
+                                className="size-2.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>Note</span>
+                            </span>
+                          ) : null}
                         </div>
                       ) : null}
                     </div>
@@ -4917,17 +5103,19 @@ export function CommuteBriefPanel({
             className="flex min-w-0 max-w-full flex-col items-center gap-2.5 rounded-xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/40 px-4 py-5 text-center text-xs leading-5 text-[var(--al-on-surface-muted)]"
           >
             <p>
-              {activeFilter === "all"
+              {effectiveFilter === "all"
                 ? marketScope === "active" && allRows.length > 0
                   ? `No covered ${marketLabel} signals yet — switch to US + HKEX or refresh your watchlist.`
                   : "No covered signals yet — pick any stock above or refresh your watchlist to build today's 60-second brief."
-                : activeFilter === "gaps"
+                : effectiveFilter === "gaps"
                   ? marketScope === "active"
                     ? `No ≥3.0% gap movers in ${marketLabel} right now.`
                     : GAPS_FILTER_META.emptyCopy
-                  : TRIAGE_META[activeFilter].emptyCopy}
+                  : effectiveFilter === "personal"
+                    ? PERSONAL_FILTER_META.emptyCopy
+                    : TRIAGE_META[effectiveFilter].emptyCopy}
             </p>
-            {activeFilter === "gaps" ? (
+            {effectiveFilter === "gaps" ? (
               <button
                 type="button"
                 data-testid="commute-gaps-show-all-btn"

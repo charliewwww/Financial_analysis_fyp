@@ -18,13 +18,25 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as deskAudio from "@/lib/desk-audio";
+import {
+  armTickerPlanAlerts,
+  clearAllLevelAlerts,
+  removeTickerAlerts,
+  upsertSingleLevelAlert,
+} from "@/lib/level-alerts-store";
 import { MarketProvider } from "@/lib/market-context";
 import {
   clearPinnedTickers,
   isTickerPinned,
   readPinnedTickers,
+  removePinnedTicker,
   togglePinnedTicker,
 } from "@/lib/pinned-tickers-store";
+import {
+  clearPortfolioState,
+  removePortfolioHolding,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
 import * as tearSheet from "@/lib/tear-sheet";
 import { clearTickerNotes, saveTickerNote } from "@/lib/ticker-notes-store";
 import {
@@ -173,6 +185,8 @@ beforeEach(() => {
   window.sessionStorage.clear();
   clearPinnedTickers();
   clearTickerNotes();
+  clearPortfolioState();
+  clearAllLevelAlerts();
   clearInstantPulseCatalystCache();
   clearInstantPulseQuoteCache();
   mockPush.mockReset();
@@ -183,6 +197,8 @@ afterEach(() => {
   vi.useRealTimers();
   clearPinnedTickers();
   clearTickerNotes();
+  clearPortfolioState();
+  clearAllLevelAlerts();
   clearInstantPulseCatalystCache();
   clearInstantPulseQuoteCache();
   window.localStorage.clear();
@@ -649,5 +665,399 @@ describe("Cycle 89C: PinnedIdeasRibbon compare bridge & Copy List Markdown", () 
       vi.advanceTimersByTime(2500);
     });
     expect(consoleErrorSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ── 5. Cycle 106B: In Book Badge, Armed Alerts Badge & Cross-Market Filter Pills ─
+
+describe("Cycle 106B: PinnedIdeasRibbon In Book badge, Armed Alerts badge & Cross-Market filter pills", () => {
+  it("renders emerald In Book · N sh micro-badge only for owned pinned tickers and syncs live with portfolio store", () => {
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("0700.HK");
+
+    const hkHolding = upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 1000,
+      avgCost: 352,
+    });
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 15,
+      avgCost: 136.5,
+    });
+
+    render(<PinnedIdeasRibbon />);
+
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+
+    const hkBadge = within(ribbon).getByTestId("pinned-in-book-0700.HK");
+    expect(hkBadge).toHaveTextContent("In Book · 1,000 sh");
+    expect(hkBadge.className).toContain("bg-emerald-50");
+    expect(hkBadge.className).toContain("text-emerald-800");
+    expect(hkBadge.className).toContain("dark:bg-[#0f2922]");
+    expect(hkBadge.className).toContain("dark:text-emerald-300");
+    expect(hkBadge.className).not.toContain("al-glass");
+    expect(hkBadge.closest("a")).toBeNull();
+    expect(hkBadge.closest("button")).toBeNull();
+
+    const nvdaBadge = within(ribbon).getByTestId("pinned-in-book-NVDA");
+    expect(nvdaBadge).toHaveTextContent("In Book · 15 sh");
+
+    // Unowned pinned ticker renders zero In Book badge clutter
+    expect(
+      within(ribbon).queryByTestId("pinned-in-book-LLY"),
+    ).not.toBeInTheDocument();
+
+    // Live reactive sync: update NVDA shares and remove 0700.HK holding
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 25,
+        avgCost: 140,
+      });
+      if (hkHolding) {
+        removePortfolioHolding(hkHolding.id);
+      }
+    });
+
+    expect(
+      within(ribbon).getByTestId("pinned-in-book-NVDA"),
+    ).toHaveTextContent("In Book · 25 sh");
+    expect(
+      within(ribbon).queryByTestId("pinned-in-book-0700.HK"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders brushed-gold BellRing armed alerts count micro-badge only for tickers with alerts and syncs live with level-alerts-store", () => {
+    togglePinnedTicker("AMD");
+    togglePinnedTicker("9988.HK");
+    togglePinnedTicker("LLY");
+
+    armTickerPlanAlerts({
+      ticker: "LLY",
+      currencyPrefix: "$",
+      entryPrice: 780,
+      stopPrice: 740,
+      targetPrice: 910,
+      armedSpot: 810,
+    });
+    upsertSingleLevelAlert({
+      id: "9988.HK:entry",
+      ticker: "9988.HK",
+      kind: "entry",
+      label: "Pullback Trap",
+      price: 82.5,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+
+    render(<PinnedIdeasRibbon />);
+
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+
+    const llyAlertsBadge = within(ribbon).getByTestId(
+      "pinned-alerts-badge-LLY",
+    );
+    expect(llyAlertsBadge).toHaveTextContent("3");
+    expect(llyAlertsBadge.querySelector("svg")).not.toBeNull();
+    expect(llyAlertsBadge).toHaveAttribute(
+      "aria-label",
+      "3 price alerts armed for LLY",
+    );
+    expect(llyAlertsBadge.className).toContain("border-[var(--al-gold)]");
+    expect(llyAlertsBadge.className).toContain("bg-[#fef9eb]");
+    expect(llyAlertsBadge.className).toContain("text-[#7c5a00]");
+    expect(llyAlertsBadge.className).toContain("dark:bg-[#241d0c]");
+    expect(llyAlertsBadge.className).toContain("dark:text-[#f5d57a]");
+    expect(llyAlertsBadge.className).not.toContain("al-glass");
+    expect(llyAlertsBadge.closest("a")).toBeNull();
+    expect(llyAlertsBadge.closest("button")).toBeNull();
+
+    const hkAlertsBadge = within(ribbon).getByTestId(
+      "pinned-alerts-badge-9988.HK",
+    );
+    expect(hkAlertsBadge).toHaveTextContent("1");
+    expect(hkAlertsBadge).toHaveAttribute(
+      "aria-label",
+      "1 price alert armed for 9988.HK",
+    );
+
+    // Unarmed pinned ticker renders zero alerts badge
+    expect(
+      within(ribbon).queryByTestId("pinned-alerts-badge-AMD"),
+    ).not.toBeInTheDocument();
+
+    // Disarm LLY alerts live -> badge disappears immediately
+    act(() => {
+      removeTickerAlerts("LLY");
+    });
+
+    expect(
+      within(ribbon).queryByTestId("pinned-alerts-badge-LLY"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("pinned-alerts-badge-9988.HK"),
+    ).toHaveTextContent("1");
+  });
+
+  it("hides pinned-ribbon-market-filter when pinned ideas belong strictly to a single market (US-only or HKEX-only)", () => {
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+
+    const { rerender } = render(<PinnedIdeasRibbon />);
+    expect(
+      screen.queryByTestId("pinned-ribbon-market-filter"),
+    ).not.toBeInTheDocument();
+
+    // Replace with HKEX-only pins
+    act(() => {
+      clearPinnedTickers();
+      togglePinnedTicker("0700.HK");
+      togglePinnedTicker("9988.HK");
+    });
+    rerender(<PinnedIdeasRibbon />);
+
+    expect(screen.getByTestId("home-pinned-ideas-ribbon")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("pinned-ribbon-market-filter"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows print:hidden All / HKEX / US filter pills for mixed markets with high-contrast brushed-gold active styling, zero al-chip-btn, tick audio, and exact chip filtering", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("NVDA");
+    togglePinnedTicker("9988.HK");
+
+    render(<PinnedIdeasRibbon />);
+
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+    const filterBar = within(ribbon).getByTestId("pinned-ribbon-market-filter");
+    expect(filterBar.className).toContain("print:hidden");
+    expect(filterBar).toHaveAttribute("role", "group");
+    expect(filterBar.innerHTML).not.toContain("al-chip-btn");
+    expect(filterBar.innerHTML).not.toContain("al-glass");
+
+    const allPill = within(filterBar).getByTestId("pinned-filter-all");
+    const hkPill = within(filterBar).getByTestId("pinned-filter-hk");
+    const usPill = within(filterBar).getByTestId("pinned-filter-us");
+
+    expect(allPill).toHaveTextContent("All (3)");
+    expect(hkPill).toHaveTextContent("HKEX (1)");
+    expect(usPill).toHaveTextContent("US (2)");
+
+    // Default active state: All (high-contrast Light & Dark brushed gold)
+    expect(allPill).toHaveAttribute("aria-pressed", "true");
+    expect(hkPill).toHaveAttribute("aria-pressed", "false");
+    expect(usPill).toHaveAttribute("aria-pressed", "false");
+    expect(allPill.className).toContain("border-[var(--al-gold)]");
+    expect(allPill.className).toContain("bg-[#fef9eb]");
+    expect(allPill.className).toContain("text-[#7c5a00]");
+    expect(allPill.className).toContain("dark:bg-[#241d0c]");
+    expect(allPill.className).toContain("dark:text-[#f5d57a]");
+    expect(allPill.className).not.toContain("al-chip-btn");
+
+    // Neutral solid inactive styling on HKEX & US pills
+    expect(hkPill.className).toContain("bg-slate-50");
+    expect(hkPill.className).toContain("dark:bg-[#0f172a]");
+    expect(hkPill.className).not.toContain("al-chip-btn");
+    expect(usPill.className).toContain("bg-slate-50");
+    expect(usPill.className).toContain("dark:bg-[#0f172a]");
+    expect(usPill.className).not.toContain("al-chip-btn");
+
+    // Switch to HKEX -> plays tick audio, updates active styling, filters strictly to HKEX
+    fireEvent.click(hkPill);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(hkPill).toHaveAttribute("aria-pressed", "true");
+    expect(allPill).toHaveAttribute("aria-pressed", "false");
+    expect(hkPill.className).toContain("bg-[#fef9eb]");
+    expect(hkPill.className).toContain("text-[#7c5a00]");
+    expect(hkPill.className).toContain("dark:bg-[#241d0c]");
+    expect(hkPill.className).toContain("dark:text-[#f5d57a]");
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-9988.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-LLY"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-NVDA"),
+    ).not.toBeInTheDocument();
+
+    // Switch to US -> plays tick audio, filters strictly to US
+    soundSpy.mockClear();
+    fireEvent.click(usPill);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(usPill).toHaveAttribute("aria-pressed", "true");
+    expect(hkPill).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-LLY"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-NVDA"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-9988.HK"),
+    ).not.toBeInTheDocument();
+
+    // Clicking already-active US pill does not fire redundant sound
+    soundSpy.mockClear();
+    fireEvent.click(usPill);
+    expect(soundSpy).not.toHaveBeenCalled();
+
+    // Switch back to All -> shows all 3 chips
+    fireEvent.click(allPill);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(allPill).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-9988.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-LLY"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-NVDA"),
+    ).toBeInTheDocument();
+  });
+
+  it("recovers seamlessly to All without stale empty view when the last ticker of the active market is unpinned via button or external store", () => {
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("9988.HK");
+
+    render(<PinnedIdeasRibbon />);
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+
+    // Filter to HKEX (only 9988.HK visible)
+    fireEvent.click(within(ribbon).getByTestId("pinned-filter-hk"));
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-9988.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-LLY"),
+    ).not.toBeInTheDocument();
+
+    // Unpin the last HKEX ticker via UI button -> filter hides and LLY reappears immediately
+    fireEvent.click(within(ribbon).getByTestId("home-pinned-unpin-9988.HK"));
+    expect(
+      within(ribbon).queryByTestId("pinned-ribbon-market-filter"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-LLY"),
+    ).toBeInTheDocument();
+
+    // Pin 0700.HK -> filter bar reappears defaulted cleanly to All (2)
+    act(() => {
+      togglePinnedTicker("0700.HK");
+    });
+    const filterBar = within(ribbon).getByTestId("pinned-ribbon-market-filter");
+    expect(within(filterBar).getByTestId("pinned-filter-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Switch to US (only LLY visible), then remove LLY EXTERNALLY via store
+    fireEvent.click(within(filterBar).getByTestId("pinned-filter-us"));
+    expect(
+      within(ribbon).queryByTestId("home-pinned-chip-0700.HK"),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      removePinnedTicker("LLY");
+    });
+
+    // Derived effectiveMarketFilter resets cleanly to "all" -> 0700.HK immediately visible
+    expect(
+      within(ribbon).queryByTestId("pinned-ribbon-market-filter"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("home-pinned-chip-0700.HK"),
+    ).toBeInTheDocument();
+  });
+
+  it("maintains zero nested <a><button>, zero .al-glass, zero .al-chip-btn, and mobile-safe flex-wrap when In Book, Alerts, Notes, 30s trigger, and Market Filters are all active together", () => {
+    togglePinnedTicker("LLY");
+    togglePinnedTicker("0700.HK");
+    saveTickerNote("0700.HK", "Core HKEX compounder — hold through pullback");
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 350,
+    });
+    upsertPortfolioHolding({
+      ticker: "LLY",
+      shares: 10,
+      avgCost: 790,
+    });
+    armTickerPlanAlerts({
+      ticker: "0700.HK",
+      currencyPrefix: "HK$",
+      entryPrice: 360,
+      stopPrice: 330,
+      targetPrice: 440,
+    });
+    upsertSingleLevelAlert({
+      id: "LLY:entry",
+      ticker: "LLY",
+      kind: "entry",
+      label: "Support Bid",
+      price: 760,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+
+    const cardsByTicker = new Map<string, SignalCard[]>([
+      ["0700.HK", [makeSignalCard("0700.HK", 1, "BULLISH")]],
+      ["LLY", [makeSignalCard("LLY", 1, "BULLISH")]],
+    ]);
+
+    render(
+      <PinnedIdeasRibbon
+        cardsByTicker={cardsByTicker}
+        onOpenQuickBrief={vi.fn()}
+      />,
+    );
+
+    const ribbon = screen.getByTestId("home-pinned-ideas-ribbon");
+
+    // All new badges + note + filter bar present simultaneously
+    expect(
+      within(ribbon).getByTestId("pinned-ribbon-market-filter"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("pinned-in-book-0700.HK"),
+    ).toHaveTextContent("In Book · 200 sh");
+    expect(
+      within(ribbon).getByTestId("pinned-alerts-badge-0700.HK"),
+    ).toHaveTextContent("3");
+    expect(
+      within(ribbon).getByTestId("pinned-idea-note-0700.HK"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByTestId("pinned-in-book-LLY"),
+    ).toHaveTextContent("In Book · 10 sh");
+    expect(
+      within(ribbon).getByTestId("pinned-alerts-badge-LLY"),
+    ).toHaveTextContent("1");
+
+    // Strict DOM structural hygiene
+    expect(ribbon.querySelectorAll("a a")).toHaveLength(0);
+    expect(ribbon.querySelectorAll("a button")).toHaveLength(0);
+    expect(ribbon.querySelectorAll("button a")).toHaveLength(0);
+
+    // Permanent zero .al-glass / zero backdrop-blur / zero .al-chip-btn guards
+    expect(ribbon.className).not.toContain("al-glass");
+    expect(ribbon.innerHTML).not.toContain("al-glass");
+    expect(ribbon.innerHTML).not.toContain("backdrop-blur");
+    expect(ribbon.innerHTML).not.toContain("al-chip-btn");
+
+    // 390x844 mobile zero-overflow wrapping classes
+    expect(ribbon.className).toContain("min-w-0");
+    expect(ribbon.className).toContain("max-w-full");
+    const hkChip = within(ribbon).getByTestId("home-pinned-chip-0700.HK");
+    expect(hkChip.className).toContain("min-w-0");
+    expect(hkChip.className).toContain("max-w-full");
+    expect(hkChip.innerHTML).toContain("flex-wrap");
   });
 });
