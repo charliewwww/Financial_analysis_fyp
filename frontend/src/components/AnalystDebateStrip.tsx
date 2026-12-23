@@ -6,9 +6,12 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpRight,
+  Check,
   CheckCircle2,
+  Copy,
   MessageSquareText,
   Minus,
+  NotebookPen,
   Scale,
   ShieldAlert,
   Sparkles,
@@ -22,6 +25,12 @@ import {
 import { Pill, type PillVariant } from "@/components/primitives";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import { playDeskSound } from "@/lib/desk-audio";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { cn } from "@/lib/utils";
 
 export interface AnalystDebateItem {
@@ -41,8 +50,27 @@ export interface AnalystDebateStripProps {
   className?: string;
 }
 
+export interface AnalystDebateExportOptions {
+  ticker?: string;
+  agreement?: string;
+  dissent?: string;
+}
+
 type NormalizedSignal = "BULLISH" | "BEARISH" | "NEUTRAL";
 type StanceFilter = "ALL" | NormalizedSignal;
+
+interface DebateTally {
+  bullish: number;
+  bearish: number;
+  neutral: number;
+  bullWeight: number;
+  bearWeight: number;
+  total: number;
+}
+
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
 
 function normalizeSignal(raw: string | null | undefined): NormalizedSignal {
   const upper = (raw ?? "").trim().toUpperCase();
@@ -54,6 +82,96 @@ function normalizeSignal(raw: string | null | undefined): NormalizedSignal {
 function numericConviction(conviction: number | null | undefined): number {
   if (typeof conviction !== "number" || !Number.isFinite(conviction)) return 0;
   return Math.max(0, Math.min(5, Math.round(conviction)));
+}
+
+function computeDebateTally(analysts: AnalystDebateItem[]): DebateTally {
+  let bullish = 0;
+  let bearish = 0;
+  let neutral = 0;
+  let bullWeight = 0;
+  let bearWeight = 0;
+  for (const a of analysts) {
+    const sig = normalizeSignal(a.signal);
+    const weight = numericConviction(a.conviction);
+    if (sig === "BULLISH") {
+      bullish += 1;
+      bullWeight += weight;
+    } else if (sig === "BEARISH") {
+      bearish += 1;
+      bearWeight += weight;
+    } else {
+      neutral += 1;
+    }
+  }
+  return { bullish, bearish, neutral, bullWeight, bearWeight, total: analysts.length };
+}
+
+function cleanDissentText(dissent: string | null | undefined): string {
+  return collapseWhitespace(stripCitationTags(dissent)).replace(
+    /([.!?])\s+([—–])/g,
+    " $2",
+  );
+}
+
+function shortDeskLabel(analyst: AnalystDebateItem): string {
+  const role = analystRoleMeta(analyst.agent_name);
+  return role.shortRole === "Specialist" && analyst.agent_name.trim()
+    ? analyst.agent_name.trim()
+    : role.shortRole;
+}
+
+function formatDeskCompact(analyst: AnalystDebateItem): string {
+  const desk = shortDeskLabel(analyst);
+  const hasConv =
+    typeof analyst.conviction === "number" && Number.isFinite(analyst.conviction);
+  return hasConv ? `${desk} (${numericConviction(analyst.conviction)}/5)` : desk;
+}
+
+function pickStrongestOverall(
+  analysts: AnalystDebateItem[],
+): AnalystDebateItem | null {
+  let best: AnalystDebateItem | null = null;
+  let bestConv = -1;
+  let bestHasThesis = false;
+  for (const analyst of analysts) {
+    const hasConv =
+      typeof analyst.conviction === "number" && Number.isFinite(analyst.conviction);
+    const conv = hasConv ? numericConviction(analyst.conviction) : -1;
+    const hasThesis = Boolean(collapseWhitespace(stripCitationTags(analyst.one_line)));
+    if (
+      best === null ||
+      conv > bestConv ||
+      (conv === bestConv && hasThesis && !bestHasThesis)
+    ) {
+      best = analyst;
+      bestConv = conv;
+      bestHasThesis = hasThesis;
+    }
+  }
+  return best;
+}
+
+function compactConvictionLeanLabel(
+  bullWeight: number,
+  bearWeight: number,
+  bullishCount: number,
+  bearishCount: number,
+): string {
+  const net = bullWeight - bearWeight;
+  if (net > 0) return `Net +${net} Bullish`;
+  if (net < 0) return `Net ${net} Bearish`;
+  if (bullishCount === 0 && bearishCount === 0) return "Neutral Balance";
+  return "Evenly Contested";
+}
+
+function truncateToNoteLimit(
+  raw: string,
+  maxLength = TICKER_NOTE_MAX_LENGTH,
+): string {
+  const collapsed = collapseWhitespace(raw);
+  if (collapsed.length <= maxLength) return collapsed;
+  const budget = Math.max(1, maxLength - 1);
+  return `${collapsed.slice(0, budget).trimEnd()}…`;
 }
 
 function pickStrongestBySignal(
@@ -86,11 +204,7 @@ function formatClashHeader(
   side: "bull" | "bear",
   analyst: AnalystDebateItem,
 ): string {
-  const role = analystRoleMeta(analyst.agent_name);
-  const deskLabel =
-    role.shortRole === "Specialist" && analyst.agent_name.trim()
-      ? analyst.agent_name.trim()
-      : role.shortRole;
+  const deskLabel = shortDeskLabel(analyst);
   const hasConv =
     typeof analyst.conviction === "number" && Number.isFinite(analyst.conviction);
   const prefix = side === "bull" ? "Strongest Bull Case" : "Strongest Bear Case";
@@ -100,7 +214,7 @@ function formatClashHeader(
 }
 
 function formatClashQuote(raw: string | null | undefined): string | null {
-  const cleaned = stripCitationTags(raw)
+  const cleaned = collapseWhitespace(stripCitationTags(raw))
     .replace(/^["“”']+/, "")
     .replace(/["“”']+$/, "")
     .trim();
@@ -396,6 +510,148 @@ function ConvictionMeter({
   );
 }
 
+/**
+ * Builds a crisp institutional Markdown 4-Desk Debate Brief from the specialist
+ * views, vote split, optional Bull vs Bear clash, and key point of tension.
+ */
+export function buildAnalystDebateMarkdown(
+  analysts: AnalystDebateItem[],
+  options?: AnalystDebateExportOptions,
+): string {
+  if (!analysts || analysts.length === 0) return "";
+
+  const tally = computeDebateTally(analysts);
+  const consensus = agreementBadge(
+    options?.agreement,
+    tally.bullish,
+    tally.bearish,
+    tally.neutral,
+  );
+  const lean = convictionLeanMeta(
+    tally.bullWeight,
+    tally.bearWeight,
+    tally.bullish,
+    tally.bearish,
+  );
+  const cleanTicker = (options?.ticker ?? "").trim().toUpperCase();
+  const cleanDissent = cleanDissentText(options?.dissent);
+
+  const lines: string[] = [
+    `# ${cleanTicker ? `${cleanTicker} — ` : ""}Specialist Debate Matrix (${consensus.label})`,
+    "",
+    `Vote Split: ${tally.bullish} Bullish / ${tally.neutral} Neutral / ${tally.bearish} Bearish · ${lean.label}`,
+  ];
+
+  const topBull =
+    tally.bullish > 0 ? pickStrongestBySignal(analysts, "BULLISH") : null;
+  const topBear =
+    tally.bearish > 0 ? pickStrongestBySignal(analysts, "BEARISH") : null;
+
+  if (topBull && topBear) {
+    const bullQuote =
+      formatClashQuote(topBull.one_line) ?? "No concise thesis headline provided.";
+    const bearQuote =
+      formatClashQuote(topBear.one_line) ?? "No concise thesis headline provided.";
+    lines.push("");
+    lines.push("## Bull vs Bear Clash");
+    lines.push("");
+    lines.push(`- **${formatClashHeader("bull", topBull)}:** ${bullQuote}`);
+    lines.push(`- **${formatClashHeader("bear", topBear)}:** ${bearQuote}`);
+  }
+
+  lines.push("");
+  lines.push("## Desk Breakdown");
+  lines.push("");
+  for (const analyst of analysts) {
+    const agentName = analyst.agent_name.trim() || "Specialist";
+    const sig = normalizeSignal(analyst.signal);
+    const hasConv =
+      typeof analyst.conviction === "number" && Number.isFinite(analyst.conviction);
+    const convText = hasConv ? `, ${numericConviction(analyst.conviction)}/5` : "";
+    const cleanOneLine =
+      collapseWhitespace(stripCitationTags(analyst.one_line)) ||
+      "No thesis summary provided.";
+    lines.push(`- **${agentName}** (${sig}${convText}): ${cleanOneLine}`);
+  }
+
+  if (cleanDissent) {
+    lines.push("");
+    lines.push("## Key Point of Tension");
+    lines.push("");
+    lines.push(cleanDissent);
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Builds a single-line private ticker notebook takeaway strictly capped at
+ * `TICKER_NOTE_MAX_LENGTH` (200 chars), truncated cleanly with `…` if needed.
+ */
+export function buildAnalystDebateNoteSummary(
+  analysts: AnalystDebateItem[],
+  options?: AnalystDebateExportOptions,
+): string {
+  if (!analysts || analysts.length === 0) return "";
+
+  const tally = computeDebateTally(analysts);
+  const consensus = agreementBadge(
+    options?.agreement,
+    tally.bullish,
+    tally.bearish,
+    tally.neutral,
+  );
+  const compactLean = compactConvictionLeanLabel(
+    tally.bullWeight,
+    tally.bearWeight,
+    tally.bullish,
+    tally.bearish,
+  );
+  const prefix = `[${tally.total}-Desk Debate · ${consensus.label} · ${compactLean}]`;
+
+  const topBull =
+    tally.bullish > 0 ? pickStrongestBySignal(analysts, "BULLISH") : null;
+  const topBear =
+    tally.bearish > 0 ? pickStrongestBySignal(analysts, "BEARISH") : null;
+  const lead = pickStrongestOverall(analysts);
+
+  let matchup = "";
+  if (topBull && topBear) {
+    matchup = `Bull: ${formatDeskCompact(topBull)} vs Bear: ${formatDeskCompact(topBear)}`;
+  } else if (tally.bullish > 0 && lead) {
+    matchup = `${tally.bullish}/${tally.total} Bullish · Lead: ${formatDeskCompact(lead)}`;
+  } else if (tally.bearish > 0 && lead) {
+    matchup = `${tally.bearish}/${tally.total} Bearish · Lead: ${formatDeskCompact(lead)}`;
+  } else if (lead) {
+    matchup = `${tally.neutral}/${tally.total} Neutral · Lead: ${formatDeskCompact(lead)}`;
+  }
+
+  const cleanDissent = cleanDissentText(options?.dissent);
+  let fallbackThesis = "";
+  if (!cleanDissent) {
+    const preferredOrder: Array<AnalystDebateItem | null> =
+      topBull && topBear
+        ? numericConviction(topBull.conviction) >= numericConviction(topBear.conviction)
+          ? [topBull, topBear, ...analysts]
+          : [topBear, topBull, ...analysts]
+        : [lead, ...analysts];
+    for (const candidate of preferredOrder) {
+      if (!candidate) continue;
+      const cleaned = collapseWhitespace(stripCitationTags(candidate.one_line));
+      if (cleaned) {
+        fallbackThesis = cleaned;
+        break;
+      }
+    }
+  }
+
+  const takeaway = cleanDissent || fallbackThesis;
+  const body = [matchup, takeaway].filter(Boolean).join(" — ");
+  const full = body ? `${prefix} ${body}` : prefix;
+
+  return truncateToNoteLimit(full, TICKER_NOTE_MAX_LENGTH);
+}
+
 export function AnalystDebateStrip({
   analysts,
   agreement,
@@ -403,29 +659,39 @@ export function AnalystDebateStrip({
   ticker,
   className,
 }: AnalystDebateStripProps) {
-  const [stanceFilter, setStanceFilter] = React.useState<StanceFilter>("ALL");
+  const normalizedTicker = (ticker ?? "").trim().toUpperCase();
+  const scopeKey = normalizedTicker;
+  const [stanceFilterState, setStanceFilterState] = React.useState<{
+    scope: string;
+    filter: StanceFilter;
+  }>({ scope: scopeKey, filter: "ALL" });
+  const [copiedScopeKey, setCopiedScopeKey] = React.useState<string | null>(null);
+  const [savedNoteScopeKey, setSavedNoteScopeKey] = React.useState<string | null>(null);
+  const copyTimerRef = React.useRef<number | null>(null);
+  const saveNoteTimerRef = React.useRef<number | null>(null);
+  const mountedRef = React.useRef(true);
 
-  const tally = React.useMemo(() => {
-    let bullish = 0;
-    let bearish = 0;
-    let neutral = 0;
-    let bullWeight = 0;
-    let bearWeight = 0;
-    for (const a of analysts) {
-      const sig = normalizeSignal(a.signal);
-      const weight = numericConviction(a.conviction);
-      if (sig === "BULLISH") {
-        bullish += 1;
-        bullWeight += weight;
-      } else if (sig === "BEARISH") {
-        bearish += 1;
-        bearWeight += weight;
-      } else {
-        neutral += 1;
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
-    }
-    return { bullish, bearish, neutral, bullWeight, bearWeight, total: analysts.length };
-  }, [analysts]);
+      if (saveNoteTimerRef.current != null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const stanceFilter: StanceFilter =
+    stanceFilterState.scope === scopeKey ? stanceFilterState.filter : "ALL";
+  const isCopied = copiedScopeKey === scopeKey;
+  const isSavedNote = savedNoteScopeKey === scopeKey;
+
+  const tally = React.useMemo(() => computeDebateTally(analysts), [analysts]);
 
   const distinctStances =
     (tally.bullish > 0 ? 1 : 0) +
@@ -467,9 +733,7 @@ export function AnalystDebateStrip({
   const LeanIcon = lean.icon;
 
   const consensus = agreementBadge(agreement, tally.bullish, tally.bearish, tally.neutral);
-  const trimmedDissent = (dissent ?? "")
-    .trim()
-    .replace(/([.!?])\s+([—–])/g, " $2");
+  const trimmedDissent = cleanDissentText(dissent);
 
   const clashPair = React.useMemo(() => {
     if (tally.bullish === 0 || tally.bearish === 0) return null;
@@ -479,9 +743,62 @@ export function AnalystDebateStrip({
     return { topBull, topBear };
   }, [analysts, tally.bullish, tally.bearish]);
 
+  async function handleCopyDebate() {
+    const markdown = buildAnalystDebateMarkdown(analysts, {
+      ticker: normalizedTicker || undefined,
+      agreement,
+      dissent,
+    });
+    if (!markdown) return;
+    const copiedOk = await copyTextToClipboard(markdown);
+    if (!copiedOk || !mountedRef.current) return;
+    playDeskSound("tick");
+    const targetScope = scopeKey;
+    setCopiedScopeKey(targetScope);
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedScopeKey((current) => (current === targetScope ? null : current));
+      }
+      copyTimerRef.current = null;
+    }, 1800);
+  }
+
+  function handleSaveToNote() {
+    if (!normalizedTicker) return;
+    const summary = buildAnalystDebateNoteSummary(analysts, {
+      ticker: normalizedTicker,
+      agreement,
+      dissent,
+    });
+    if (!summary) return;
+    const saved = saveTickerNote(normalizedTicker, summary);
+    if (!saved) return;
+    playDeskSound("complete");
+    const targetScope = scopeKey;
+    setSavedNoteScopeKey(targetScope);
+    if (saveNoteTimerRef.current != null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteScopeKey((current) => (current === targetScope ? null : current));
+      }
+      saveNoteTimerRef.current = null;
+    }, 1800);
+  }
+
+  function handleSelectStanceFilter(nextFilter: StanceFilter) {
+    setStanceFilterState({ scope: scopeKey, filter: nextFilter });
+    playDeskSound("tick");
+  }
+
   if (analysts.length === 0) {
     return (
       <section
+        data-testid="analyst-debate-strip"
         aria-label="Specialist debate matrix"
         className={cn(
           "rounded-2xl border border-dashed border-[var(--al-outline)] bg-[var(--al-surface-card)] p-5 text-center",
@@ -511,9 +828,10 @@ export function AnalystDebateStrip({
 
   return (
     <section
+      data-testid="analyst-debate-strip"
       aria-label={ticker ? `${ticker} specialist debate matrix` : "Specialist debate matrix"}
       className={cn(
-        "rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 backdrop-blur-md sm:p-5",
+        "rounded-2xl border border-[var(--al-outline)] bg-[var(--al-surface-card)] p-4 sm:p-5",
         className,
       )}
     >
@@ -541,10 +859,64 @@ export function AnalystDebateStrip({
           </div>
         </div>
 
-        <Pill variant={consensus.variant} className="normal-case">
-          <CheckCircle2 className="size-3" aria-hidden />
-          {consensus.label}
-        </Pill>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <Pill variant={consensus.variant} className="normal-case">
+            <CheckCircle2 className="size-3" aria-hidden />
+            {consensus.label}
+          </Pill>
+
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden">
+            <button
+              type="button"
+              data-testid="debate-copy-brief-btn"
+              data-copied={isCopied ? "true" : "false"}
+              onClick={() => void handleCopyDebate()}
+              title={
+                normalizedTicker
+                  ? `Copy ${normalizedTicker} specialist debate brief as Markdown`
+                  : "Copy specialist debate brief as Markdown"
+              }
+              className={cn(
+                "al-chip-btn max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                isCopied &&
+                  "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-300 dark:hover:text-emerald-300",
+              )}
+            >
+              {isCopied ? (
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{isCopied ? "Copied" : "Copy Debate"}</span>
+            </button>
+
+            {normalizedTicker ? (
+              <button
+                type="button"
+                data-testid="debate-save-note-btn"
+                data-saved={isSavedNote ? "true" : "false"}
+                onClick={handleSaveToNote}
+                title={`Save ${normalizedTicker} debate takeaway to private ticker notebook`}
+                className={cn(
+                  "al-chip-btn max-w-full shrink-0 whitespace-nowrap text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                  isSavedNote &&
+                    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+                )}
+              >
+                {isSavedNote ? (
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <NotebookPen
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{isSavedNote ? "Saved" : "Save to Note"}</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
       </div>
 
       {/* Interactive stance filter chips (only when >= 2 distinct stances exist) */}
@@ -562,27 +934,18 @@ export function AnalystDebateStrip({
                 type="button"
                 aria-pressed={active}
                 data-active={active}
-                onClick={() => setStanceFilter(chip.key)}
+                onClick={() => handleSelectStanceFilter(chip.key)}
                 className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all duration-150",
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
                   active
-                    ? "border-transparent shadow-[var(--al-shadow-gold)]"
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
                     : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)]",
                 )}
-                style={
-                  active
-                    ? {
-                        background:
-                          "linear-gradient(135deg, var(--al-gold) 0%, var(--al-gold-light) 100%)",
-                        color: "var(--al-gold-on)",
-                      }
-                    : undefined
-                }
               >
                 {chip.dot && (
                   <span
                     className="inline-block size-1.5 shrink-0 rounded-full"
-                    style={{ background: active ? "currentColor" : chip.dot }}
+                    style={{ background: chip.dot }}
                     aria-hidden
                   />
                 )}

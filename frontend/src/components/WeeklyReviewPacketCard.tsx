@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -7,6 +8,8 @@ import {
   Check,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FileText,
   Flame,
   ImageDown,
@@ -59,6 +62,16 @@ export interface LowestProcessPillarTip {
   pillar: WeeklyReviewPillarKey | null;
   title: string;
   tip: string;
+}
+
+export interface WeakestPillarAction {
+  href: string;
+  label: string;
+}
+
+export interface BuildWeeklyReviewMarkdownOptions {
+  /** When true, masks US/HKEX account balances, max-loss dollar amounts, and idle cash with `••••`. */
+  maskBalances?: boolean;
 }
 
 export const WEEKLY_REVIEW_PILLAR_MAX: Readonly<
@@ -148,6 +161,7 @@ export interface WeeklyReviewPacketCardProps {
 }
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const MASKED_BALANCE = "••••";
 
 const GRADE_LABELS: Readonly<Record<WeeklyReviewGrade, string>> = {
   A: "Institutional Discipline",
@@ -228,9 +242,21 @@ function escapeMarkdownTableCell(text: string): string {
     .replaceAll("|", "\\|");
 }
 
-function resolveDateStamp(now?: Date, fallbackDateKey?: string): string {
-  if (now instanceof Date && !Number.isNaN(now.getTime())) {
-    return now.toISOString().slice(0, 10);
+function resolveDateStamp(
+  nowOrDateStamp?: Date | string,
+  fallbackDateKey?: string,
+): string {
+  if (
+    typeof nowOrDateStamp === "string" &&
+    DATE_KEY_PATTERN.test(nowOrDateStamp)
+  ) {
+    return nowOrDateStamp;
+  }
+  if (
+    nowOrDateStamp instanceof Date &&
+    !Number.isNaN(nowOrDateStamp.getTime())
+  ) {
+    return nowOrDateStamp.toISOString().slice(0, 10);
   }
   if (fallbackDateKey && DATE_KEY_PATTERN.test(fallbackDateKey)) {
     return fallbackDateKey;
@@ -502,18 +528,40 @@ export function computeWeeklyReviewSummary({
  * Pure Markdown builder producing a Notion / Obsidian / Apple Notes-ready
  * Weekly Execution & Discipline Review packet with structured tables and a
  * 3-point Sunday Pre-Market Checklist.
+ *
+ * When `options?.maskBalances` is true, US/HKEX account balances, max-loss
+ * dollar amounts, and idle cash dollar amounts are replaced with `••••` while
+ * preserving `%` risk rules, process scores, R-multiples, streaks, and counts.
  */
 export function buildWeeklyReviewMarkdown(
   summary: WeeklyReviewSummary,
-  now?: Date,
+  nowOrDateStamp?: Date | string,
+  options?: BuildWeeklyReviewMarkdownOptions,
 ): string {
-  const dateStamp = resolveDateStamp(now, summary.discipline.todayKey);
+  const dateStamp = resolveDateStamp(nowOrDateStamp, summary.discipline.todayKey);
+  const maskBalances = Boolean(options?.maskBalances);
   const { riskRules, discipline, journal, portfolio } = summary;
 
-  const riskCapValue = `${fmtRiskPct(riskRules.defaultRiskPct)}% (${fmtCash(
-    riskRules.usMaxLossPerTrade,
-    "$",
-  )} US / ${fmtCash(riskRules.hkMaxLossPerTrade, "HK$")} HKEX max loss)`;
+  const usEquityDisplay = maskBalances
+    ? MASKED_BALANCE
+    : fmtCash(riskRules.usAccountUsd, "$");
+  const hkEquityDisplay = maskBalances
+    ? MASKED_BALANCE
+    : fmtCash(riskRules.hkAccountHkd, "HK$");
+  const usMaxLossDisplay = maskBalances
+    ? MASKED_BALANCE
+    : fmtCash(riskRules.usMaxLossPerTrade, "$");
+  const hkMaxLossDisplay = maskBalances
+    ? MASKED_BALANCE
+    : fmtCash(riskRules.hkMaxLossPerTrade, "HK$");
+  const idleCashUsdDisplay = maskBalances
+    ? MASKED_BALANCE
+    : fmtCash(portfolio.idleCashUsd, "$");
+  const idleCashHkdDisplay = maskBalances
+    ? MASKED_BALANCE
+    : fmtCash(portfolio.idleCashHkd, "HK$");
+
+  const riskCapValue = `${fmtRiskPct(riskRules.defaultRiskPct)}% (${usMaxLossDisplay} US / ${hkMaxLossDisplay} HKEX max loss)`;
 
   const loggedPlansValue = `${journal.total} total (${journal.openCount} open · ${journal.closedCount} closed)`;
   const winRateValue =
@@ -548,8 +596,8 @@ export function buildWeeklyReviewMarkdown(
     "",
     "| Rule | Setting |",
     "| --- | --- |",
-    `| US Account Equity | ${escapeMarkdownTableCell(fmtCash(riskRules.usAccountUsd, "$"))} |`,
-    `| HKEX Account Equity | ${escapeMarkdownTableCell(fmtCash(riskRules.hkAccountHkd, "HK$"))} |`,
+    `| US Account Equity | ${escapeMarkdownTableCell(usEquityDisplay)} |`,
+    `| HKEX Account Equity | ${escapeMarkdownTableCell(hkEquityDisplay)} |`,
     `| Risk per Trade | ${escapeMarkdownTableCell(riskCapValue)} |`,
     `| Max Single-Name Cap | ${riskRules.maxSingleNameCapPct}% |`,
     `| Preferred Broker | ${escapeMarkdownTableCell(riskRules.preferredBroker)} |`,
@@ -583,11 +631,11 @@ export function buildWeeklyReviewMarkdown(
     `| Total Holdings | ${portfolio.holdingsCount} |`,
     `| Market Split | HKEX ${portfolio.hkexHoldingsCount} · US ${portfolio.usHoldingsCount} |`,
     `| Stop Protection | ${escapeMarkdownTableCell(stopProtectedValue)} |`,
-    `| Idle Cash | ${escapeMarkdownTableCell(`${fmtCash(portfolio.idleCashUsd, "$")} US · ${fmtCash(portfolio.idleCashHkd, "HK$")} HKEX`)} |`,
+    `| Idle Cash | ${escapeMarkdownTableCell(`${idleCashUsdDisplay} US · ${idleCashHkdDisplay} HKEX`)} |`,
     "",
     "## 5. Sunday Pre-Market Checklist",
     "",
-    `- [ ] **Audit Stops & Risk Cap:** Confirm every open position and GTC stop sits within your ${fmtRiskPct(riskRules.defaultRiskPct)}% risk limit (${fmtCash(riskRules.usMaxLossPerTrade, "$")} US / ${fmtCash(riskRules.hkMaxLossPerTrade, "HK$")} HKEX) on ${riskRules.preferredBroker}.`,
+    `- [ ] **Audit Stops & Risk Cap:** Confirm every open position and GTC stop sits within your ${fmtRiskPct(riskRules.defaultRiskPct)}% risk limit (${usMaxLossDisplay} US / ${hkMaxLossDisplay} HKEX) on ${riskRules.preferredBroker}.`,
     `- [ ] **Check Concentration & Earnings Gaps:** Verify no single holding breaches your ${riskRules.maxSingleNameCapPct}% cap across ${portfolio.holdingsCount} tracked ${portfolio.holdingsCount === 1 ? "holding" : "holdings"} (${portfolio.hkexHoldingsCount} HKEX · ${portfolio.usHoldingsCount} US) and halve size into upcoming earnings.`,
     `- [ ] **Stage Monday HKT & US Plan:** Pre-arm alert levels before HKEX 09:30 HKT / US cash open and pass any setup below 2.0:1 reward-to-risk.`,
     "",
@@ -738,6 +786,27 @@ export function getLowestProcessPillarTip(
   };
 }
 
+/**
+ * Maps the lowest-scoring Weekly Process pillar to its 1-click destination
+ * so busy traders can immediately remediate their weakest habit pillar.
+ */
+export function getWeakestPillarAction(
+  pillar: WeeklyReviewPillarKey | null,
+): WeakestPillarAction | null {
+  switch (pillar) {
+    case "discipline":
+      return { href: "#discipline-heatmap", label: "Log Check-In →" };
+    case "riskRules":
+      return { href: "#risk-defaults", label: "Tune Risk Rules →" };
+    case "journal":
+      return { href: "#trade-journal", label: "Log Trade Plan →" };
+    case "portfolio":
+      return { href: "/portfolio", label: "Open Portfolio →" };
+    default:
+      return null;
+  }
+}
+
 export function WeeklyReviewPacketCard({
   todayHktKey,
   now,
@@ -748,6 +817,7 @@ export function WeeklyReviewPacketCard({
   const portfolioState = usePortfolioState();
   const magneticCardProps = useMagneticPointerProps<HTMLElement>();
 
+  const [hideBalances, setHideBalances] = useState(false);
   const [copiedReview, setCopiedReview] = useState(false);
   const [savedMarkdown, setSavedMarkdown] = useState(false);
   const [savedShareCard, setSavedShareCard] = useState(false);
@@ -818,6 +888,16 @@ export function WeeklyReviewPacketCard({
     [summary],
   );
 
+  const weakestPillarAction = useMemo(
+    () => getWeakestPillarAction(lowestPillarTip.pillar),
+    [lowestPillarTip.pillar],
+  );
+
+  const handleTogglePrivacyMask = useCallback(() => {
+    playDeskSound("tick");
+    setHideBalances((prev) => !prev);
+  }, []);
+
   const pillarBreakdownRows = useMemo(
     () => [
       {
@@ -872,7 +952,9 @@ export function WeeklyReviewPacketCard({
   );
 
   const handleCopyWeeklyReview = useCallback(async () => {
-    const markdown = buildWeeklyReviewMarkdown(summary, now);
+    const markdown = buildWeeklyReviewMarkdown(summary, now, {
+      maskBalances: hideBalances,
+    });
     if (!markdown) return;
 
     playDeskSound("complete");
@@ -895,10 +977,12 @@ export function WeeklyReviewPacketCard({
         copyTimerRef.current = null;
       }, 2000);
     }
-  }, [summary, now]);
+  }, [summary, now, hideBalances]);
 
   const handleDownloadMarkdown = useCallback(() => {
-    const markdown = buildWeeklyReviewMarkdown(summary, now);
+    const markdown = buildWeeklyReviewMarkdown(summary, now, {
+      maskBalances: hideBalances,
+    });
     if (!markdown) return;
     const filename = weeklyReviewFilename(dateStamp);
 
@@ -946,7 +1030,7 @@ export function WeeklyReviewPacketCard({
         downloadTimerRef.current = null;
       }, 2000);
     }
-  }, [summary, now, dateStamp]);
+  }, [summary, now, dateStamp, hideBalances]);
 
   const handleShareCard = useCallback(async () => {
     playDeskSound("complete");
@@ -1110,9 +1194,14 @@ export function WeeklyReviewPacketCard({
               />
               <span className="al-eyebrow truncate">Personal Risk Rules</span>
             </div>
-            <div className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]">
-              {fmtCash(riskRules.usAccountUsd, "$")} ·{" "}
-              {fmtCash(riskRules.hkAccountHkd, "HK$")}
+            <div
+              data-testid="weekly-review-pillar-risk-balances"
+              data-masked={hideBalances ? "true" : "false"}
+              className="mt-0.5 truncate font-mono text-xs font-bold tabular-nums text-[var(--al-on-surface)]"
+            >
+              {hideBalances
+                ? `${MASKED_BALANCE} · ${MASKED_BALANCE}`
+                : `${fmtCash(riskRules.usAccountUsd, "$")} · ${fmtCash(riskRules.hkAccountHkd, "HK$")}`}
             </div>
             <div
               className="font-mono text-[11px] leading-snug tabular-nums"
@@ -1329,37 +1418,61 @@ export function WeeklyReviewPacketCard({
           {/* 1-Line Fastest Upgrade to Next Grade Coaching Callout */}
           <div
             data-testid="weekly-review-next-upgrade"
-            className="flex min-w-0 max-w-full items-start gap-2 rounded-lg border border-[var(--al-outline)] bg-white px-3 py-2 text-xs leading-5 dark:bg-[#161e2e]"
+            className="flex min-w-0 max-w-full flex-col gap-2 rounded-lg border border-[var(--al-outline)] bg-white px-3 py-2 text-xs leading-5 sm:flex-row sm:items-center sm:justify-between dark:bg-[#161e2e]"
           >
-            <Sparkles
-              className="mt-0.5 size-3.5 shrink-0"
-              style={{
-                color:
-                  lowestPillarTip.pillar === null
-                    ? "var(--al-bullish)"
-                    : "var(--al-gold)",
-              }}
-              aria-hidden="true"
-            />
-            <p className="min-w-0 break-words text-[var(--al-on-surface)]">
-              <span
-                className="font-semibold"
+            <div className="flex min-w-0 flex-1 items-start gap-2">
+              <Sparkles
+                className="mt-0.5 size-3.5 shrink-0"
                 style={{
                   color:
                     lowestPillarTip.pillar === null
-                      ? "var(--al-green-fg)"
+                      ? "var(--al-bullish)"
                       : "var(--al-gold)",
                 }}
-              >
-                {lowestPillarTip.pillar === null
-                  ? lowestPillarTip.title
-                  : `Fastest Upgrade to Next Grade · ${lowestPillarTip.title}`}
-                :
-              </span>{" "}
-              <span style={{ color: "var(--al-on-surface-muted)" }}>
-                {lowestPillarTip.tip}
-              </span>
-            </p>
+                aria-hidden="true"
+              />
+              <p className="min-w-0 break-words text-[var(--al-on-surface)]">
+                <span
+                  className="font-semibold"
+                  style={{
+                    color:
+                      lowestPillarTip.pillar === null
+                        ? "var(--al-green-fg)"
+                        : "var(--al-gold)",
+                  }}
+                >
+                  {lowestPillarTip.pillar === null
+                    ? lowestPillarTip.title
+                    : `Fastest Upgrade to Next Grade · ${lowestPillarTip.title}`}
+                  :
+                </span>{" "}
+                <span style={{ color: "var(--al-on-surface-muted)" }}>
+                  {lowestPillarTip.tip}
+                </span>
+              </p>
+            </div>
+
+            {weakestPillarAction ? (
+              weakestPillarAction.href.startsWith("/") ? (
+                <Link
+                  href={weakestPillarAction.href}
+                  data-testid="weekly-review-fix-pillar-link"
+                  onClick={() => playDeskSound("tick")}
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center justify-center self-start whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:self-center dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                >
+                  {weakestPillarAction.label}
+                </Link>
+              ) : (
+                <a
+                  href={weakestPillarAction.href}
+                  data-testid="weekly-review-fix-pillar-link"
+                  onClick={() => playDeskSound("tick")}
+                  className="al-print-hide print:hidden inline-flex max-w-full shrink-0 items-center justify-center self-start whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-1 text-[11px] font-semibold text-[#7c5a00] transition-colors hover:bg-[#fdf3d7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 sm:self-center dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#2f250f]"
+                >
+                  {weakestPillarAction.label}
+                </a>
+              )
+            ) : null}
           </div>
         </div>
 
@@ -1369,6 +1482,32 @@ export function WeeklyReviewPacketCard({
           className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2.5 border-t border-[var(--al-outline)]/80 pt-3.5"
         >
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="weekly-review-privacy-toggle"
+              aria-pressed={hideBalances}
+              onClick={handleTogglePrivacyMask}
+              title={
+                hideBalances
+                  ? "Privacy mask ON — account balances, max-loss $, and idle cash hidden on screen and in exported Markdown"
+                  : "Privacy mask OFF — click to mask dollar amounts with •••• on screen and in exported Markdown"
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                hideBalances
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-slate-50 text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:text-[var(--al-on-surface)] dark:bg-[#1e293b]",
+              )}
+            >
+              {hideBalances ? (
+                <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>Hide $</span>
+            </button>
+
             <button
               type="button"
               data-testid="weekly-review-copy-btn"
@@ -1395,7 +1534,7 @@ export function WeeklyReviewPacketCard({
               {copiedReview ? (
                 <>
                   <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>✓ Copied Review</span>
+                  <span>Copied Review</span>
                 </>
               ) : (
                 <>
@@ -1425,7 +1564,7 @@ export function WeeklyReviewPacketCard({
               {savedMarkdown ? (
                 <>
                   <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>✓ Saved .md</span>
+                  <span>Saved .md</span>
                 </>
               ) : (
                 <>
@@ -1455,7 +1594,7 @@ export function WeeklyReviewPacketCard({
               {savedShareCard ? (
                 <>
                   <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>✓ Card Saved</span>
+                  <span>Card Saved</span>
                 </>
               ) : (
                 <>

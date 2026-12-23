@@ -59,7 +59,9 @@ import {
 import { downloadCompareShareCardPng } from "@/lib/share-card-export";
 import { copyTextToClipboard } from "@/lib/tear-sheet";
 import {
+  TICKER_NOTE_MAX_LENGTH,
   normalizeNoteTicker,
+  saveTickerNote,
   useTickerNotes,
   type TickerNoteEntry,
 } from "@/lib/ticker-notes-store";
@@ -1890,6 +1892,42 @@ export function summarizeHeadToHeadEdge(
   };
 }
 
+/**
+ * Build a clean single-line private notebook summary for a head-to-head edge
+ * comparison, strictly capped at `TICKER_NOTE_MAX_LENGTH` (200 chars) with `…` truncation.
+ */
+export function buildCompareEdgeNoteSummary(
+  primaryTicker: string,
+  peerTicker: string,
+  edgeSummary: {
+    winnerTicker: string | null;
+    edgeTag: string;
+    headline: string;
+  },
+): string {
+  const primary = normalizeTicker(primaryTicker);
+  const peer = normalizeTicker(peerTicker);
+  const pairLabel =
+    primary && peer
+      ? `${primary} vs ${peer}`
+      : primary || peer || "Head-to-Head";
+  const cleanTag = edgeSummary.edgeTag.replace(/\s+/g, " ").trim();
+  const prefixParts = ["Compare", pairLabel];
+  if (cleanTag) {
+    prefixParts.push(cleanTag);
+  }
+  const prefix = `[${prefixParts.join(" · ")}]`;
+  const cleanHeadline = stripCitationTags(edgeSummary.headline)
+    .replace(/\s+/g, " ")
+    .trim();
+  const full = cleanHeadline ? `${prefix} ${cleanHeadline}` : prefix;
+  if (full.length <= TICKER_NOTE_MAX_LENGTH) {
+    return full;
+  }
+  const budget = Math.max(1, TICKER_NOTE_MAX_LENGTH - 1);
+  return `${full.slice(0, budget).trimEnd()}…`;
+}
+
 function cleanBriefTableCell(
   value: string | null | undefined,
   fallback = "—",
@@ -3668,14 +3706,24 @@ export function TickerComparePanel({
     return summarizeHeadToHeadEdge(primaryMetrics, peerMetrics);
   }, [primaryLoading, peerSignalsQuery.isLoading, primaryMetrics, peerMetrics]);
 
+  const winnerTicker = edgeSummary?.winnerTicker ?? null;
+  const winnerPinned = Boolean(
+    winnerTicker && pinnedSet.has(normalizePinnedTicker(winnerTicker)),
+  );
+
   const pairKey = `${normalizedPrimary}:${peerTicker}`;
   const [copiedPairKey, setCopiedPairKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [sharedPairKey, setSharedPairKey] = useState<string | null>(null);
   const shareTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [savedEdgeNotePairKey, setSavedEdgeNotePairKey] = useState<string | null>(
+    null,
+  );
+  const saveEdgeNoteTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
   const briefCopied = copiedPairKey === pairKey;
   const compareCardSaved = sharedPairKey === pairKey;
+  const edgeNoteSaved = savedEdgeNotePairKey === pairKey;
   const canShareCompare =
     !primaryLoading &&
     !peerSignalsQuery.isLoading &&
@@ -3694,8 +3742,45 @@ export function TickerComparePanel({
         clearTimeout(shareTimerRef.current);
         shareTimerRef.current = null;
       }
+      if (saveEdgeNoteTimerRef.current != null) {
+        window.clearTimeout(saveEdgeNoteTimerRef.current);
+        saveEdgeNoteTimerRef.current = null;
+      }
     };
   }, []);
+
+  function handleSaveEdgeNote() {
+    if (!edgeSummary) return;
+    const targetTicker = edgeSummary.winnerTicker ?? normalizedPrimary;
+    if (!targetTicker) return;
+    const noteSummary = buildCompareEdgeNoteSummary(
+      normalizedPrimary,
+      peerTicker,
+      edgeSummary,
+    );
+    const saved = saveTickerNote(targetTicker, noteSummary);
+    if (!saved) return;
+    playDeskSound("complete");
+    const targetPairKey = pairKey;
+    setSavedEdgeNotePairKey(targetPairKey);
+    if (saveEdgeNoteTimerRef.current != null) {
+      window.clearTimeout(saveEdgeNoteTimerRef.current);
+    }
+    saveEdgeNoteTimerRef.current = window.setTimeout(() => {
+      if (isMountedRef.current) {
+        setSavedEdgeNotePairKey((current) =>
+          current === targetPairKey ? null : current,
+        );
+      }
+      saveEdgeNoteTimerRef.current = null;
+    }, 1800);
+  }
+
+  function handleToggleWinnerPin() {
+    if (!winnerTicker) return;
+    togglePinnedTicker(winnerTicker);
+    playDeskSound("tick");
+  }
 
   async function handleCopyBrief() {
     const markdown = buildCompareBriefMarkdown(
@@ -3975,7 +4060,7 @@ export function TickerComparePanel({
           data-testid="compare-edge-summary"
           data-winner={edgeSummary.winnerTicker ?? "NONE"}
           aria-label="Head-to-head edge summary"
-          className="relative flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-xl border bg-[var(--al-surface-elevated)] py-2.5 pl-4 pr-3.5 sm:flex-row sm:items-center sm:gap-3"
+          className="relative flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-xl border bg-[var(--al-surface-elevated)] py-2.5 pl-4 pr-3.5 lg:flex-row lg:items-center lg:gap-3"
           style={{
             borderColor:
               "color-mix(in srgb, var(--al-gold) 36%, var(--al-outline))",
@@ -3991,7 +4076,7 @@ export function TickerComparePanel({
           />
           <Pill
             variant={edgeSummary.winnerTicker ? "gold" : "gray"}
-            className="normal-case shrink-0 self-start sm:self-auto"
+            className="normal-case shrink-0 self-start lg:self-auto"
           >
             <Sparkles className="size-3 shrink-0" aria-hidden />
             {edgeSummary.edgeTag}
@@ -3999,30 +4084,93 @@ export function TickerComparePanel({
           <p className="min-w-0 flex-1 break-words text-xs font-medium leading-5 text-[var(--al-on-surface)]">
             {edgeSummary.headline}
           </p>
-          {edgeSummary.winnerTicker ? (
-            <Link
-              href={`/tickers?ticker=${encodeURIComponent(edgeSummary.winnerTicker)}#trade-discipline-planner`}
-              data-testid="compare-size-winner-link"
-              onClick={(event) =>
-                handleOpenTradePlan(edgeSummary.winnerTicker!, event)
-              }
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 self-start lg:shrink-0 lg:self-auto print:hidden">
+            {edgeSummary.winnerTicker ? (
+              <button
+                type="button"
+                data-testid="compare-pin-winner-btn"
+                aria-pressed={winnerPinned}
+                aria-label={
+                  winnerPinned
+                    ? `Unpin ${edgeSummary.winnerTicker} from Pinned Ideas`
+                    : `Pin ${edgeSummary.winnerTicker} to Pinned Ideas`
+                }
+                title={
+                  winnerPinned
+                    ? `Unpin ${edgeSummary.winnerTicker} from Pinned Ideas`
+                    : `Pin ${edgeSummary.winnerTicker} to Pinned Ideas`
+                }
+                onClick={handleToggleWinnerPin}
+                className={cn(
+                  "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                  winnerPinned
+                    ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                    : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                )}
+              >
+                <Star
+                  className={cn("size-3 shrink-0", winnerPinned && "fill-current")}
+                  fill={winnerPinned ? "currentColor" : "none"}
+                  aria-hidden="true"
+                />
+                <span>
+                  {winnerPinned
+                    ? "Pinned"
+                    : `Pin ${edgeSummary.winnerTicker}`}
+                </span>
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              data-testid="compare-save-note-btn"
+              data-saved={edgeNoteSaved ? "true" : "false"}
+              onClick={handleSaveEdgeNote}
+              title={`Save head-to-head edge summary to ${edgeSummary.winnerTicker ?? normalizedPrimary} private notebook`}
               className={cn(
-                "inline-flex max-w-full shrink-0 items-center gap-1.5 self-start rounded-full border px-3 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98] sm:self-auto",
-                "border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/75 text-[var(--al-amber-fg)]",
-                "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-tight transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                edgeNoteSaved
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
               )}
             >
-              <ShieldCheck
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-gold)" }}
-                aria-hidden
-              />
-              <span className="truncate">
-                Size {edgeSummary.winnerTicker} in Trade Plan →
-              </span>
-            </Link>
-          ) : null}
+              {edgeNoteSaved ? (
+                <Check className="size-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <NotebookPen
+                  className="size-3 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{edgeNoteSaved ? "Saved" : "Save Edge to Note"}</span>
+            </button>
+
+            {edgeSummary.winnerTicker ? (
+              <Link
+                href={`/tickers?ticker=${encodeURIComponent(edgeSummary.winnerTicker)}#trade-discipline-planner`}
+                data-testid="compare-size-winner-link"
+                onClick={(event) =>
+                  handleOpenTradePlan(edgeSummary.winnerTicker!, event)
+                }
+                className={cn(
+                  "inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold transition-all duration-150 active:scale-[0.98]",
+                  "border-[var(--al-gold)]/55 bg-[var(--al-gold-container)]/75 text-[var(--al-amber-fg)]",
+                  "hover:border-[var(--al-gold)] hover:bg-[var(--al-gold-container)]",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                )}
+              >
+                <ShieldCheck
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden
+                />
+                <span className="truncate">
+                  Size {edgeSummary.winnerTicker} in Trade Plan →
+                </span>
+              </Link>
+            ) : null}
+          </div>
         </div>
       ) : null}
 

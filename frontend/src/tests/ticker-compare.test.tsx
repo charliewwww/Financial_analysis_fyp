@@ -4886,3 +4886,546 @@ describe("TickerComparePanel Portfolio, Pin & Private-Note Awareness (Cycle 93A)
     }
   });
 });
+
+// ── 13. Compare Edge Save-to-Note & Pin Winner Actions (Cycle 111C) ──────────
+
+describe("TickerComparePanel Edge Summary Save-to-Note & Pin Winner (Cycle 111C)", () => {
+  const fetchSignalsMock = vi.fn();
+  const fetchSignalCardMock = vi.fn();
+  const fetchMarketCatalystsMock = vi.fn();
+  const fetchMarketQuotesMock = vi.fn();
+
+  const ALIBABA_STRONG_CARDS: SignalCard[] = [
+    makeCard({
+      id: 9901,
+      ticker: "9988.HK",
+      agent_id: 1,
+      signal: "BULLISH",
+      conviction: 5,
+      confidence: 0.92,
+      key_catalyst: "Cloud AI workload growth and accelerated share buybacks.",
+      key_risk: "Domestic e-commerce take-rate competition.",
+    }),
+    makeCard({
+      id: 9902,
+      ticker: "9988.HK",
+      agent_id: 2,
+      signal: "BULLISH",
+      conviction: 5,
+      confidence: 0.9,
+    }),
+    makeCard({
+      id: 9903,
+      ticker: "9988.HK",
+      agent_id: 3,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.88,
+    }),
+    makeCard({
+      id: 9904,
+      ticker: "9988.HK",
+      agent_id: 4,
+      signal: "BULLISH",
+      conviction: 4,
+      confidence: 0.86,
+    }),
+  ];
+
+  const ALIBABA_TIED_WITH_TENCENT_CARDS: SignalCard[] = TENCENT_CARDS.map(
+    (card, idx) => ({
+      ...card,
+      id: 9950 + idx,
+      ticker: "9988.HK",
+    }),
+  );
+
+  async function createIsolatedCompareWrapper() {
+    const { MarketProvider: FreshMarketProvider } = await import(
+      "@/lib/market-context"
+    );
+    const { OvernightProvider: FreshOvernightProvider } = await import(
+      "@/components/overnight/OvernightContext"
+    );
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    return function IsolatedCompareWrapper({
+      children,
+    }: {
+      children: React.ReactNode;
+    }) {
+      return (
+        <QueryClientProvider client={qc}>
+          <FreshMarketProvider>
+            <FreshOvernightProvider>{children}</FreshOvernightProvider>
+          </FreshMarketProvider>
+        </QueryClientProvider>
+      );
+    };
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    window.localStorage.clear();
+    fetchSignalsMock.mockReset();
+    fetchSignalCardMock.mockReset();
+    fetchMarketCatalystsMock.mockReset();
+    fetchMarketQuotesMock.mockReset();
+    fetchSignalCardMock.mockResolvedValue(null);
+    fetchMarketCatalystsMock.mockResolvedValue({
+      as_of: "2026-12-23T00:00:00Z",
+      items: [],
+    });
+    fetchMarketQuotesMock.mockResolvedValue({
+      market: { id: "us", name: "US", currency: "USD" },
+      scanned_at: 1766448000,
+      count: 0,
+      rows: [],
+    });
+    fetchSignalsMock.mockImplementation(async (params?: { ticker?: string }) => {
+      if (params?.ticker === "0700.HK") {
+        return {
+          items: TENCENT_CARDS,
+          total: TENCENT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "9988.HK") {
+        return {
+          items: ALIBABA_STRONG_CARDS,
+          total: ALIBABA_STRONG_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      if (params?.ticker === "MSFT") {
+        return {
+          items: MSFT_CARDS,
+          total: MSFT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+    vi.doMock("@/lib/api", () => ({
+      fetchSignals: fetchSignalsMock,
+      fetchSignalCard: fetchSignalCardMock,
+      fetchMarketCatalysts: fetchMarketCatalystsMock,
+      fetchMarketQuotes: fetchMarketQuotesMock,
+    }));
+  });
+
+  afterEach(() => {
+    vi.doUnmock("@/lib/api");
+    vi.resetModules();
+  });
+
+  it("buildCompareEdgeNoteSummary formats clean single-line summaries and enforces the 200-char ellipsis cap", async () => {
+    const { buildCompareEdgeNoteSummary } = await import(
+      "@/components/TickerComparePanel"
+    );
+    const { TICKER_NOTE_MAX_LENGTH } = await import(
+      "@/lib/ticker-notes-store"
+    );
+
+    const formatted = buildCompareEdgeNoteSummary(" nvda ", " 0700.hk ", {
+      winnerTicker: "NVDA",
+      edgeTag: "Edge · NVDA",
+      headline:
+        "Stronger setup: NVDA (NVIDIA) —\n  higher conviction (4.3/5)   & 86% evidence [SOURCE: Reuters]",
+    });
+    expect(formatted).toBe(
+      "[Compare · NVDA vs 0700.HK · Edge · NVDA] Stronger setup: NVDA (NVIDIA) — higher conviction (4.3/5) & 86% evidence",
+    );
+    expect(formatted).not.toMatch(/[\r\n]/);
+
+    const longHeadline =
+      "Stronger setup: 9988.HK (Alibaba) — " +
+      "overwhelming specialist alignment across supply chain, momentum, value, and risk desks with verified filings and capital return support ".repeat(
+        3,
+      );
+    const capped = buildCompareEdgeNoteSummary("0700.HK", "9988.HK", {
+      winnerTicker: "9988.HK",
+      edgeTag: "Edge · 9988.HK",
+      headline: longHeadline,
+    });
+    expect(capped.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(capped.endsWith("…")).toBe(true);
+    expect(capped.startsWith("[Compare · 0700.HK vs 9988.HK · Edge · 9988.HK]")).toBe(
+      true,
+    );
+    expect(capped).not.toMatch(/[\r\n]/);
+    expect(capped).not.toMatch(/\s…$/);
+  });
+
+  it("compare-save-note-btn saves under winner ticker, plays complete sound, flips to Saved without duplicate checkmark for 1800ms, and clears timer on unmount", async () => {
+    const deskAudio = await import("@/lib/desk-audio");
+    const notesStore = await import("@/lib/ticker-notes-store");
+    notesStore.clearTickerNotes();
+    const playSoundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      const { unmount } = render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      const edgeBanner = await screen.findByTestId("compare-edge-summary");
+      await waitFor(() => {
+        expect(edgeBanner).toHaveAttribute("data-winner", "NVDA");
+      });
+
+      const saveNoteBtn = within(edgeBanner).getByTestId(
+        "compare-save-note-btn",
+      );
+      expect(saveNoteBtn).toHaveTextContent("Save Edge to Note");
+      expect(saveNoteBtn).toHaveAttribute("data-saved", "false");
+
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      try {
+        fireEvent.click(saveNoteBtn);
+
+        expect(playSoundSpy).toHaveBeenCalledWith("complete");
+        const savedEntry = notesStore.getTickerNote("NVDA");
+        expect(savedEntry).not.toBeNull();
+        expect(savedEntry?.note).toContain("[Compare · NVDA vs 0700.HK · Edge · NVDA]");
+        expect(savedEntry?.note.length).toBeLessThanOrEqual(
+          notesStore.TICKER_NOTE_MAX_LENGTH,
+        );
+        expect(notesStore.getTickerNote("0700.HK")).toBeNull();
+
+        // Shows <Check /> + "Saved" with ZERO duplicate "✓ " prefix
+        expect(saveNoteBtn).toHaveAttribute("data-saved", "true");
+        expect(saveNoteBtn.textContent).toBe("Saved");
+        expect(saveNoteBtn.textContent).not.toContain("✓");
+        expect(saveNoteBtn.querySelector("svg")).not.toBeNull();
+
+        act(() => {
+          vi.advanceTimersByTime(1750);
+        });
+        expect(saveNoteBtn.textContent).toBe("Saved");
+
+        act(() => {
+          vi.advanceTimersByTime(100);
+        });
+        expect(saveNoteBtn).toHaveAttribute("data-saved", "false");
+        expect(saveNoteBtn.textContent).toBe("Save Edge to Note");
+
+        // Trigger again and unmount mid-timer -> clears pending timeout cleanly
+        clearTimeoutSpy.mockClear();
+        fireEvent.click(saveNoteBtn);
+        expect(saveNoteBtn.textContent).toBe("Saved");
+        unmount();
+        expect(clearTimeoutSpy).toHaveBeenCalled();
+      } finally {
+        clearTimeoutSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    } finally {
+      playSoundSpy.mockRestore();
+      notesStore.clearTickerNotes();
+    }
+  });
+
+  it("compare-save-note-btn saves under HKEX winner (0700.HK vs 9988.HK) and resets Saved state immediately on pair switch", async () => {
+    const notesStore = await import("@/lib/ticker-notes-store");
+    notesStore.clearTickerNotes();
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      render(
+        <TickerComparePanel
+          primaryTicker="0700.HK"
+          primaryCards={TENCENT_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="9988.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      const edgeBanner = await screen.findByTestId("compare-edge-summary");
+      await waitFor(() => {
+        expect(edgeBanner).toHaveAttribute("data-winner", "9988.HK");
+      });
+
+      const saveNoteBtn = within(edgeBanner).getByTestId(
+        "compare-save-note-btn",
+      );
+      fireEvent.click(saveNoteBtn);
+
+      const savedHkWinner = notesStore.getTickerNote("9988.HK");
+      expect(savedHkWinner).not.toBeNull();
+      expect(savedHkWinner?.note).toContain(
+        "[Compare · 0700.HK vs 9988.HK · Edge · 9988.HK]",
+      );
+      expect(notesStore.getTickerNote("0700.HK")).toBeNull();
+      expect(saveNoteBtn.textContent).toBe("Saved");
+      expect(saveNoteBtn.textContent).not.toContain("✓");
+
+      // Switching pair to MSFT resets Saved state immediately without waiting 1800ms
+      fireEvent.click(screen.getByRole("button", { name: "MSFT" }));
+      await waitFor(() => {
+        expect(
+          within(screen.getByTestId("compare-col-peer")).getByText("Microsoft"),
+        ).toBeInTheDocument();
+      });
+      const updatedSaveBtn = screen.getByTestId("compare-save-note-btn");
+      expect(updatedSaveBtn).toHaveAttribute("data-saved", "false");
+      expect(updatedSaveBtn.textContent).toBe("Save Edge to Note");
+    } finally {
+      cleanup();
+      notesStore.clearTickerNotes();
+    }
+  });
+
+  it("compare-save-note-btn persists under primary ticker on tie (0700.HK vs 9988.HK evenly matched)", async () => {
+    const deskAudio = await import("@/lib/desk-audio");
+    const notesStore = await import("@/lib/ticker-notes-store");
+    notesStore.clearTickerNotes();
+    const playSoundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    fetchSignalsMock.mockImplementation(async (params?: { ticker?: string }) => {
+      if (params?.ticker === "9988.HK") {
+        return {
+          items: ALIBABA_TIED_WITH_TENCENT_CARDS,
+          total: ALIBABA_TIED_WITH_TENCENT_CARDS.length,
+          page: 1,
+          page_size: 20,
+        };
+      }
+      return { items: [], total: 0, page: 1, page_size: 20 };
+    });
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      render(
+        <TickerComparePanel
+          primaryTicker="0700.HK"
+          primaryCards={TENCENT_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="9988.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      const edgeBanner = await screen.findByTestId("compare-edge-summary");
+      await waitFor(() => {
+        expect(edgeBanner).toHaveAttribute("data-winner", "NONE");
+      });
+      expect(edgeBanner).toHaveTextContent("Evenly Matched");
+
+      const saveNoteBtn = within(edgeBanner).getByTestId(
+        "compare-save-note-btn",
+      );
+      fireEvent.click(saveNoteBtn);
+
+      expect(playSoundSpy).toHaveBeenCalledWith("complete");
+      const savedPrimary = notesStore.getTickerNote("0700.HK");
+      expect(savedPrimary).not.toBeNull();
+      expect(savedPrimary?.note).toContain(
+        "[Compare · 0700.HK vs 9988.HK · Evenly Matched]",
+      );
+      expect(notesStore.getTickerNote("9988.HK")).toBeNull();
+      expect(saveNoteBtn.textContent).toBe("Saved");
+      expect(saveNoteBtn.textContent).not.toContain("✓");
+    } finally {
+      cleanup();
+      playSoundSpy.mockRestore();
+      notesStore.clearTickerNotes();
+    }
+  });
+
+  it("compare-pin-winner-btn toggles pinned-tickers-store, updates aria-pressed, label, brushed-gold classes, and plays tick sound", async () => {
+    const deskAudio = await import("@/lib/desk-audio");
+    const pinnedStore = await import("@/lib/pinned-tickers-store");
+    pinnedStore.clearPinnedTickers();
+    const playSoundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      render(
+        <TickerComparePanel
+          primaryTicker="0700.HK"
+          primaryCards={TENCENT_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="9988.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      const edgeBanner = await screen.findByTestId("compare-edge-summary");
+      await waitFor(() => {
+        expect(edgeBanner).toHaveAttribute("data-winner", "9988.HK");
+      });
+
+      const pinWinnerBtn = within(edgeBanner).getByTestId(
+        "compare-pin-winner-btn",
+      );
+      // Unpinned state
+      expect(pinWinnerBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinWinnerBtn).toHaveTextContent("Pin 9988.HK");
+      expect(pinWinnerBtn.className).toContain("border-[var(--al-outline)]");
+      expect(pinWinnerBtn.className).toContain("bg-[var(--al-surface-card)]");
+      expect(pinWinnerBtn.className).toContain("text-[var(--al-on-surface-muted)]");
+      expect(pinWinnerBtn.querySelector("svg")).not.toHaveClass("fill-current");
+
+      // Pin winner
+      fireEvent.click(pinWinnerBtn);
+      expect(playSoundSpy).toHaveBeenCalledWith("tick");
+      expect(pinnedStore.readPinnedTickers()).toEqual(["9988.HK"]);
+      expect(pinWinnerBtn).toHaveAttribute("aria-pressed", "true");
+      expect(pinWinnerBtn.textContent).toBe("Pinned");
+      expect(pinWinnerBtn.className).toContain("border-[var(--al-gold)]");
+      expect(pinWinnerBtn.className).toContain("bg-[#fef9eb]");
+      expect(pinWinnerBtn.className).toContain("text-[#7c5a00]");
+      expect(pinWinnerBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(pinWinnerBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(pinWinnerBtn.querySelector("svg")).toHaveClass("fill-current");
+
+      // Unpin winner
+      playSoundSpy.mockClear();
+      fireEvent.click(pinWinnerBtn);
+      expect(playSoundSpy).toHaveBeenCalledWith("tick");
+      expect(pinnedStore.readPinnedTickers()).toEqual([]);
+      expect(pinWinnerBtn).toHaveAttribute("aria-pressed", "false");
+      expect(pinWinnerBtn).toHaveTextContent("Pin 9988.HK");
+      expect(pinWinnerBtn.querySelector("svg")).not.toHaveClass("fill-current");
+    } finally {
+      cleanup();
+      playSoundSpy.mockRestore();
+      pinnedStore.clearPinnedTickers();
+    }
+  });
+
+  it("omits compare-pin-winner-btn when edgeSummary.winnerTicker is null (tie / split decision)", async () => {
+    const { TickerComparePanel } = await import(
+      "@/components/TickerComparePanel"
+    );
+    const Wrapper = await createIsolatedCompareWrapper();
+
+    render(
+      <TickerComparePanel
+        primaryTicker="NVDA"
+        primaryCards={NVDA_CARDS}
+        agents={CORE_AGENTS}
+        initialPeerTicker="MSFT"
+        onSwapPrimary={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    const edgeBanner = await screen.findByTestId("compare-edge-summary");
+    await waitFor(() => {
+      expect(edgeBanner).toHaveAttribute("data-winner", "NONE");
+    });
+
+    expect(
+      within(edgeBanner).queryByTestId("compare-pin-winner-btn"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(edgeBanner).queryByTestId("compare-size-winner-link"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(edgeBanner).getByTestId("compare-save-note-btn"),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps compare-edge-summary action cluster free of .al-glass tokens and mobile-safe with print:hidden", async () => {
+    const pinnedStore = await import("@/lib/pinned-tickers-store");
+    const notesStore = await import("@/lib/ticker-notes-store");
+    pinnedStore.clearPinnedTickers();
+    notesStore.clearTickerNotes();
+
+    try {
+      const { TickerComparePanel } = await import(
+        "@/components/TickerComparePanel"
+      );
+      const Wrapper = await createIsolatedCompareWrapper();
+
+      const { container } = render(
+        <TickerComparePanel
+          primaryTicker="NVDA"
+          primaryCards={NVDA_CARDS}
+          agents={CORE_AGENTS}
+          initialPeerTicker="0700.HK"
+          onSwapPrimary={vi.fn()}
+          onClose={vi.fn()}
+        />,
+        { wrapper: Wrapper },
+      );
+
+      const edgeBanner = await screen.findByTestId("compare-edge-summary");
+      await waitFor(() => {
+        expect(edgeBanner).toHaveAttribute("data-winner", "NVDA");
+      });
+
+      const pinBtn = within(edgeBanner).getByTestId("compare-pin-winner-btn");
+      const saveBtn = within(edgeBanner).getByTestId("compare-save-note-btn");
+      const sizeLink = within(edgeBanner).getByTestId(
+        "compare-size-winner-link",
+      );
+
+      // Action cluster wraps cleanly on 390px mobile and hides on print
+      const cluster = saveBtn.parentElement;
+      expect(cluster).not.toBeNull();
+      expect(cluster).toContainElement(pinBtn);
+      expect(cluster).toContainElement(sizeLink);
+      expect(cluster?.className).toContain("flex");
+      expect(cluster?.className).toContain("flex-wrap");
+      expect(cluster?.className).toContain("items-center");
+      expect(cluster?.className).toContain("gap-1.5");
+      expect(cluster?.className).toContain("print:hidden");
+      expect(cluster?.className).toContain("min-w-0");
+      expect(cluster?.className).toContain("max-w-full");
+
+      // Active pinned + saved states remain 100% free of .al-glass and nested interactive elements
+      fireEvent.click(pinBtn);
+      fireEvent.click(saveBtn);
+      expect(container.querySelector(".al-glass")).toBeNull();
+      expect(
+        screen.getByTestId("ticker-compare-panel").innerHTML,
+      ).not.toContain("al-glass");
+      expect(container.querySelector("a button")).toBeNull();
+      expect(container.querySelector("button a")).toBeNull();
+    } finally {
+      cleanup();
+      pinnedStore.clearPinnedTickers();
+      notesStore.clearTickerNotes();
+    }
+  });
+});

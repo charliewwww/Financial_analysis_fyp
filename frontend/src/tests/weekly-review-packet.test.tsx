@@ -8,6 +8,7 @@ import {
   buildWeeklyReviewMarkdown,
   computeWeeklyReviewSummary,
   getLowestProcessPillarTip,
+  getWeakestPillarAction,
   WeeklyReviewPacketCard,
   weeklyReviewFilename,
   type WeeklyReviewSummary,
@@ -623,7 +624,7 @@ describe("WeeklyReviewPacketCard component", () => {
     ).toContain("print:hidden");
   });
 
-  it("handles Copy Weekly Review (complete cue + 2s ✓ Copied Review + unmount-safe timer), Download .md (tick cue + marketpulse-weekly-review-*.md + ✓ Saved .md), and Print / PDF", async () => {
+  it("handles Copy Weekly Review (complete cue + 2s single-check Copied Review + unmount-safe timer), Download .md (tick cue + marketpulse-weekly-review-*.md + single-check Saved .md), and Print / PDF", async () => {
     vi.useFakeTimers();
 
     const originalClipboard = Object.getOwnPropertyDescriptor(
@@ -673,13 +674,14 @@ describe("WeeklyReviewPacketCard component", () => {
         "# MarketPulse — Weekly Execution & Discipline Review (2026-12-23)",
       );
       expect(copiedMd).toContain("## 5. Sunday Pre-Market Checklist");
-      expect(copyBtn).toHaveTextContent("✓ Copied Review");
+      expect(copyBtn.textContent).toBe("Copied Review");
+      expect(copyBtn.textContent).not.toContain("✓");
       expect(copyBtn.style.backgroundColor).toBe("var(--al-green-bg)");
 
       act(() => {
         vi.advanceTimersByTime(1900);
       });
-      expect(copyBtn).toHaveTextContent("✓ Copied Review");
+      expect(copyBtn.textContent).toBe("Copied Review");
 
       act(() => {
         vi.advanceTimersByTime(150);
@@ -698,7 +700,8 @@ describe("WeeklyReviewPacketCard component", () => {
       expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
       expect(anchorClickSpy).toHaveBeenCalledTimes(1);
       expect(downloads).toEqual(["marketpulse-weekly-review-2026-12-23.md"]);
-      expect(downloadBtn).toHaveTextContent("✓ Saved .md");
+      expect(downloadBtn.textContent).toBe("Saved .md");
+      expect(downloadBtn.textContent).not.toContain("✓");
       expect(downloadBtn.style.backgroundColor).toBe("var(--al-green-bg)");
 
       act(() => {
@@ -730,6 +733,7 @@ describe("WeeklyReviewPacketCard component", () => {
       });
       expect(errorSpy).not.toHaveBeenCalled();
     } finally {
+      vi.useRealTimers();
       errorSpy.mockRestore();
       anchorClickSpy.mockRestore();
       revokeObjectUrlSpy.mockRestore();
@@ -1074,7 +1078,7 @@ describe("WeeklyReviewPacketCard component", () => {
     );
   });
 
-  it("wires weekly-review-share-card-btn (print:hidden) to privacy-safe PNG export, playDeskSound('complete'), 2s emerald ✓ Card Saved, and unmount-safe timer cleanup", async () => {
+  it("wires weekly-review-share-card-btn (print:hidden) to privacy-safe PNG export, playDeskSound('complete'), 2s emerald single-check Card Saved, and unmount-safe timer cleanup", async () => {
     vi.useFakeTimers();
 
     savePersonalRiskProfile({
@@ -1151,14 +1155,15 @@ describe("WeeklyReviewPacketCard component", () => {
       expect(exportedSvg).not.toContain("$");
       expect(exportedSvg).not.toContain("HK$");
 
-      // Emerald 2s confirmation state
-      expect(shareBtn).toHaveTextContent("✓ Card Saved");
+      // Emerald 2s single-check confirmation state (zero literal "✓")
+      expect(shareBtn.textContent).toBe("Card Saved");
+      expect(shareBtn.textContent).not.toContain("✓");
       expect(shareBtn.style.backgroundColor).toBe("var(--al-green-bg)");
 
       act(() => {
         vi.advanceTimersByTime(1900);
       });
-      expect(shareBtn).toHaveTextContent("✓ Card Saved");
+      expect(shareBtn.textContent).toBe("Card Saved");
 
       act(() => {
         vi.advanceTimersByTime(150);
@@ -1169,13 +1174,14 @@ describe("WeeklyReviewPacketCard component", () => {
       await act(async () => {
         fireEvent.click(shareBtn);
       });
-      expect(shareBtn).toHaveTextContent("✓ Card Saved");
+      expect(shareBtn.textContent).toBe("Card Saved");
       unmount();
       act(() => {
         vi.advanceTimersByTime(2500);
       });
       expect(errorSpy).not.toHaveBeenCalled();
     } finally {
+      vi.useRealTimers();
       errorSpy.mockRestore();
     }
   });
@@ -1201,6 +1207,544 @@ describe("WeeklyReviewPacketCard component", () => {
     expect(
       screen.getByTestId("weekly-review-share-card-btn").className,
     ).toContain("print:hidden");
+  });
+
+  it("buildWeeklyReviewMarkdown masks account balances, max-loss $, and idle cash with •••• when options.maskBalances=true while preserving %, R, streaks, and holding counts", () => {
+    const history: Record<string, DailyDisciplineRecord> = {
+      "2026-06-13": makeRecord(3),
+      "2026-06-14": makeRecord(3),
+      "2026-06-15": makeRecord(3),
+    };
+    const summary = computeWeeklyReviewSummary({
+      riskProfile: {
+        usAccountUsd: 88_000,
+        hkAccountHkd: 720_000,
+        defaultRiskPct: 1.5,
+        maxSingleNameCapPct: 25,
+        preferredBroker: "IBKR",
+        customized: true,
+      },
+      streakSummary: computeDisciplineStreak(history, "2026-06-15"),
+      journalEntries: [
+        makeJournalEntry({
+          id: "mask-1",
+          ticker: "NVDA",
+          status: "hit_target",
+          plannedRr: 2.6,
+          riskPct: 1.0,
+        }),
+        makeJournalEntry({
+          id: "mask-2",
+          ticker: "0700.HK",
+          status: "stopped",
+          entryPrice: 520,
+          stopPrice: 495,
+          plannedRr: 2.0,
+          riskPct: 1.5,
+        }),
+      ],
+      portfolioState: {
+        holdings: [
+          {
+            id: "mp-h1",
+            ticker: "0700.HK",
+            shares: 200,
+            avgCost: 500,
+            currency: "HKD",
+            addedAt: "2026-06-01T00:00:00Z",
+          },
+          {
+            id: "mp-h2",
+            ticker: "NVDA",
+            shares: 30,
+            avgCost: 190,
+            currency: "USD",
+            addedAt: "2026-06-02T00:00:00Z",
+          },
+        ],
+        idleCashUsd: 14_500,
+        idleCashHkd: 112_000,
+      },
+    });
+
+    const maskedMd = buildWeeklyReviewMarkdown(summary, "2026-12-23", {
+      maskBalances: true,
+    });
+
+    // Strict privacy: ZERO dollar or HK$ amounts anywhere in masked Markdown
+    expect(maskedMd).not.toContain("$");
+    expect(maskedMd).not.toContain("HK$");
+    expect(maskedMd).not.toContain("88,000");
+    expect(maskedMd).not.toContain("720,000");
+    expect(maskedMd).not.toContain("1,320");
+    expect(maskedMd).not.toContain("10,800");
+    expect(maskedMd).not.toContain("14,500");
+    expect(maskedMd).not.toContain("112,000");
+
+    // Masked balance cells use ••••
+    expect(maskedMd).toContain("| US Account Equity | •••• |");
+    expect(maskedMd).toContain("| HKEX Account Equity | •••• |");
+    expect(maskedMd).toContain(
+      "| Risk per Trade | 1.5% (•••• US / •••• HKEX max loss) |",
+    );
+    expect(maskedMd).toContain("| Idle Cash | •••• US · •••• HKEX |");
+    expect(maskedMd).toContain("1.5% risk limit (•••• US / •••• HKEX) on IBKR");
+
+    // Non-dollar metrics preserved 100%
+    expect(maskedMd).toContain(
+      "# MarketPulse — Weekly Execution & Discipline Review (2026-12-23)",
+    );
+    expect(maskedMd).toContain(
+      `**Weekly Process Score:** ${summary.processScore}/100 · **Grade ${summary.grade}**`,
+    );
+    expect(maskedMd).toContain("| Max Single-Name Cap | 25% |");
+    expect(maskedMd).toContain("| Current Streak | 3d |");
+    expect(maskedMd).toContain("| Last 7d Consistency | 3/7 |");
+    expect(maskedMd).toContain("| Realized Expectancy | +0.80R |");
+    expect(maskedMd).toContain("| Net Realized R | +1.60R |");
+    expect(maskedMd).toContain("| Total Holdings | 2 |");
+    expect(maskedMd).toContain("| Market Split | HKEX 1 · US 1 |");
+  });
+
+  it("weekly-review-privacy-toggle flips aria-pressed, applies brushed-gold active styling, plays tick sound, and masks on-screen Pillar 1 balances to •••• while preserving % and R", () => {
+    savePersonalRiskProfile({
+      usAccountUsd: 65_000,
+      hkAccountHkd: 520_000,
+      defaultRiskPct: 1.5,
+      maxSingleNameCapPct: 25,
+      preferredBroker: "IBKR",
+    });
+    recordDailyDisciplineProgress("2026-06-15", 3);
+    addTradeJournalEntry(
+      makeJournalEntry({
+        id: "priv-1",
+        ticker: "NVDA",
+        status: "hit_target",
+        plannedRr: 2.5,
+        riskPct: 1.0,
+      }),
+    );
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<WeeklyReviewPacketCard todayHktKey="2026-06-15" />);
+
+    const toggle = screen.getByTestId("weekly-review-privacy-toggle");
+    const riskPillar = screen.getByTestId("weekly-review-pillar-risk");
+    const balancesEl = screen.getByTestId("weekly-review-pillar-risk-balances");
+    const journalPillar = screen.getByTestId("weekly-review-pillar-journal");
+
+    // Default state: unmasked
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(toggle).toHaveTextContent("Hide $");
+    expect(toggle.className).toContain("print:hidden");
+    expect(toggle.className).not.toContain("al-glass");
+    expect(toggle.className).not.toContain("bg-[#fef9eb]");
+    expect(balancesEl).toHaveAttribute("data-masked", "false");
+    expect(balancesEl).toHaveTextContent("$65,000 · HK$520,000");
+
+    // Click to mask balances
+    fireEvent.click(toggle);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(toggle.className).toContain("border-[var(--al-gold)]");
+    expect(toggle.className).toContain("bg-[#fef9eb]");
+    expect(toggle.className).toContain("text-[#7c5a00]");
+    expect(toggle.className).toContain("dark:bg-[#241d0c]");
+    expect(toggle.className).toContain("dark:text-[#f5d57a]");
+    expect(balancesEl).toHaveAttribute("data-masked", "true");
+    expect(balancesEl).toHaveTextContent("•••• · ••••");
+    expect(riskPillar.textContent).not.toContain("$65,000");
+    expect(riskPillar.textContent).not.toContain("HK$520,000");
+
+    // % risk rules, broker, and journal R-multiples remain fully visible
+    expect(riskPillar).toHaveTextContent("Risk 1.5% · Cap 25%");
+    expect(riskPillar).toHaveTextContent("IBKR");
+    expect(journalPillar).toHaveTextContent("Win 100%");
+    expect(journalPillar).toHaveTextContent("+2.50R");
+
+    // Toggle back off -> restores balances
+    soundSpy.mockClear();
+    fireEvent.click(toggle);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(balancesEl).toHaveAttribute("data-masked", "false");
+    expect(balancesEl).toHaveTextContent("$65,000 · HK$520,000");
+  });
+
+  it("wires Hide $ privacy state into both Copy Weekly Review and Download .md Markdown exports", async () => {
+    savePersonalRiskProfile({
+      usAccountUsd: 92_000,
+      hkAccountHkd: 740_000,
+      defaultRiskPct: 1.0,
+      maxSingleNameCapPct: 25,
+      preferredBroker: "IBKR",
+    });
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 10,
+      avgCost: 195,
+      currency: "USD",
+    });
+
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const createdBlobs: Blob[] = [];
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj) => {
+        if (obj instanceof Blob) createdBlobs.push(obj);
+        return "blob:mock-masked-md";
+      });
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+    try {
+      const fixedNow = new Date("2026-12-23T08:00:00Z");
+      const { unmount } = render(
+        <WeeklyReviewPacketCard todayHktKey="2026-12-23" now={fixedNow} />,
+      );
+
+      // Turn on Hide $
+      fireEvent.click(screen.getByTestId("weekly-review-privacy-toggle"));
+
+      // Copy Weekly Review exports masked Markdown
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("weekly-review-copy-btn"));
+      });
+      const copiedMd = String(writeTextMock.mock.calls[0]?.[0] ?? "");
+      expect(copiedMd).toContain("| US Account Equity | •••• |");
+      expect(copiedMd).toContain("| HKEX Account Equity | •••• |");
+      expect(copiedMd).toContain("| Idle Cash | •••• US · •••• HKEX |");
+      expect(copiedMd).toContain("1.0% (•••• US / •••• HKEX max loss)");
+      expect(copiedMd).not.toContain("$");
+      expect(copiedMd).not.toContain("HK$");
+      expect(copiedMd).not.toContain("92,000");
+      expect(copiedMd).not.toContain("740,000");
+
+      // Download .md exports masked Markdown Blob
+      act(() => {
+        fireEvent.click(screen.getByTestId("weekly-review-download-btn"));
+      });
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+      expect(createdBlobs).toHaveLength(1);
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
+
+    const downloadedMd = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(createdBlobs[0]!);
+    });
+    expect(downloadedMd).toContain("| US Account Equity | •••• |");
+    expect(downloadedMd).toContain("| HKEX Account Equity | •••• |");
+    expect(downloadedMd).toContain("| Idle Cash | •••• US · •••• HKEX |");
+    expect(downloadedMd).toContain("1.0% risk limit (•••• US / •••• HKEX)");
+    expect(downloadedMd).not.toContain("$");
+    expect(downloadedMd).not.toContain("HK$");
+    expect(downloadedMd).not.toContain("92,000");
+    expect(downloadedMd).not.toContain("740,000");
+  });
+
+  it("getWeakestPillarAction maps all 4 pillars to exact 1-click destinations and returns null for null", () => {
+    expect(getWeakestPillarAction("discipline")).toEqual({
+      href: "#discipline-heatmap",
+      label: "Log Check-In →",
+    });
+    expect(getWeakestPillarAction("riskRules")).toEqual({
+      href: "#risk-defaults",
+      label: "Tune Risk Rules →",
+    });
+    expect(getWeakestPillarAction("journal")).toEqual({
+      href: "#trade-journal",
+      label: "Log Trade Plan →",
+    });
+    expect(getWeakestPillarAction("portfolio")).toEqual({
+      href: "/portfolio",
+      label: "Open Portfolio →",
+    });
+    expect(getWeakestPillarAction(null)).toBeNull();
+  });
+
+  it("renders weekly-review-fix-pillar-link with exact href, label, brushed-gold styling, and print:hidden for every weakest pillar", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    // 1. Empty account -> discipline is lowest (0/30)
+    render(<WeeklyReviewPacketCard todayHktKey="2026-06-15" />);
+    let link = screen.getByTestId("weekly-review-fix-pillar-link");
+    expect(link).toHaveAttribute("href", "#discipline-heatmap");
+    expect(link).toHaveTextContent("Log Check-In →");
+    expect(link.className).toContain("print:hidden");
+    expect(link.className).toContain("border-[var(--al-gold)]");
+    expect(link.className).toContain("bg-[#fef9eb]");
+    expect(link.className).toContain("text-[#7c5a00]");
+    expect(link.className).toContain("dark:bg-[#241d0c]");
+    expect(link.className).toContain("dark:text-[#f5d57a]");
+    expect(link.className).not.toContain("al-glass");
+
+    fireEvent.click(link);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+
+    // 2. Max discipline (30/30) -> journal is lowest (0/30 vs riskRules 10/20, tie with portfolio 0/20 breaks to journal)
+    act(() => {
+      for (let day = 25; day <= 31; day += 1) {
+        recordDailyDisciplineProgress(
+          `2026-05-${String(day).padStart(2, "0")}`,
+          3,
+        );
+      }
+      for (let day = 1; day <= 15; day += 1) {
+        recordDailyDisciplineProgress(
+          `2026-06-${String(day).padStart(2, "0")}`,
+          3,
+        );
+      }
+    });
+    link = screen.getByTestId("weekly-review-fix-pillar-link");
+    expect(link).toHaveAttribute("href", "#trade-journal");
+    expect(link).toHaveTextContent("Log Trade Plan →");
+
+    // 3. Max journal (30/30) -> portfolio is lowest (0/20 vs riskRules 10/20)
+    act(() => {
+      addTradeJournalEntry(
+        makeJournalEntry({
+          id: "cta-1",
+          ticker: "NVDA",
+          status: "hit_target",
+          plannedRr: 2.5,
+          riskPct: 1.0,
+        }),
+      );
+      addTradeJournalEntry(
+        makeJournalEntry({
+          id: "cta-2",
+          ticker: "0700.HK",
+          status: "hit_target",
+          entryPrice: 520,
+          stopPrice: 495,
+          plannedRr: 2.0,
+          riskPct: 1.0,
+        }),
+      );
+      addTradeJournalEntry(
+        makeJournalEntry({
+          id: "cta-3",
+          ticker: "MSFT",
+          status: "open",
+          plannedRr: 2.0,
+          riskPct: 1.0,
+        }),
+      );
+    });
+    link = screen.getByTestId("weekly-review-fix-pillar-link");
+    expect(link).toHaveAttribute("href", "/portfolio");
+    expect(link).toHaveTextContent("Open Portfolio →");
+
+    // 4. Max portfolio (20/20) while riskRules stays default (10/20) -> riskRules is lowest
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "NVDA",
+        shares: 20,
+        avgCost: 195,
+        currency: "USD",
+      });
+      upsertPortfolioHolding({
+        ticker: "0700.HK",
+        shares: 200,
+        avgCost: 510,
+        currency: "HKD",
+      });
+    });
+    link = screen.getByTestId("weekly-review-fix-pillar-link");
+    expect(link).toHaveAttribute("href", "#risk-defaults");
+    expect(link).toHaveTextContent("Tune Risk Rules →");
+  });
+
+  it("hides weekly-review-fix-pillar-link when all 4 pillars reach Grade A Maintained (100/100)", () => {
+    savePersonalRiskProfile({
+      usAccountUsd: 80_000,
+      hkAccountHkd: 640_000,
+      defaultRiskPct: 1.0,
+      maxSingleNameCapPct: 25,
+      preferredBroker: "IBKR",
+    });
+    for (let day = 25; day <= 31; day += 1) {
+      recordDailyDisciplineProgress(
+        `2026-05-${String(day).padStart(2, "0")}`,
+        3,
+      );
+    }
+    for (let day = 1; day <= 15; day += 1) {
+      recordDailyDisciplineProgress(
+        `2026-06-${String(day).padStart(2, "0")}`,
+        3,
+      );
+    }
+    addTradeJournalEntry(
+      makeJournalEntry({
+        id: "ga-1",
+        ticker: "NVDA",
+        status: "hit_target",
+        plannedRr: 2.5,
+        riskPct: 1.0,
+      }),
+    );
+    addTradeJournalEntry(
+      makeJournalEntry({
+        id: "ga-2",
+        ticker: "0700.HK",
+        status: "hit_target",
+        entryPrice: 520,
+        stopPrice: 495,
+        plannedRr: 2.0,
+        riskPct: 1.0,
+      }),
+    );
+    addTradeJournalEntry(
+      makeJournalEntry({
+        id: "ga-3",
+        ticker: "MSFT",
+        status: "open",
+        plannedRr: 2.0,
+        riskPct: 0.75,
+      }),
+    );
+    upsertPortfolioHolding({
+      ticker: "NVDA",
+      shares: 25,
+      avgCost: 195,
+      currency: "USD",
+    });
+    upsertPortfolioHolding({
+      ticker: "0700.HK",
+      shares: 200,
+      avgCost: 510,
+      currency: "HKD",
+    });
+
+    render(<WeeklyReviewPacketCard todayHktKey="2026-06-15" />);
+
+    expect(screen.getByTestId("weekly-review-process-score")).toHaveTextContent(
+      "100/100",
+    );
+    expect(screen.getByTestId("weekly-review-next-upgrade")).toHaveTextContent(
+      "Grade A Maintained",
+    );
+    expect(
+      screen.queryByTestId("weekly-review-fix-pillar-link"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders zero .al-glass tokens and single-check confirmations (zero duplicate ✓) across Copy, Download .md, and Share Card buttons with unmount clearTimeout safety", async () => {
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    });
+    vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+    const downloadPngSpy = vi
+      .spyOn(shareCardExport, "downloadShareCardPng")
+      .mockResolvedValue(true);
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:mock-single-check");
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+    try {
+      const { unmount } = render(
+        <WeeklyReviewPacketCard
+          todayHktKey="2026-12-23"
+          now={new Date("2026-12-23T08:00:00Z")}
+        />,
+      );
+
+      const card = screen.getByTestId("weekly-review-packet-card");
+      expect(card.className).not.toContain("al-glass");
+      expect(card.innerHTML).not.toContain("al-glass");
+      expect(card.innerHTML).not.toContain("backdrop-blur");
+
+      const copyBtn = screen.getByTestId("weekly-review-copy-btn");
+      const downloadBtn = screen.getByTestId("weekly-review-download-btn");
+      const shareBtn = screen.getByTestId("weekly-review-share-card-btn");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        fireEvent.click(downloadBtn);
+        fireEvent.click(shareBtn);
+      });
+
+      expect(downloadPngSpy).toHaveBeenCalledTimes(1);
+
+      // Single-check emerald confirmations: Lucide <Check /> SVG + clean label with ZERO literal "✓"
+      expect(copyBtn.textContent).toBe("Copied Review");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelector("svg")).not.toBeNull();
+
+      expect(downloadBtn.textContent).toBe("Saved .md");
+      expect(downloadBtn.textContent).not.toContain("✓");
+      expect(downloadBtn.querySelector("svg")).not.toBeNull();
+
+      expect(shareBtn.textContent).toBe("Card Saved");
+      expect(shareBtn.textContent).not.toContain("✓");
+      expect(shareBtn.querySelector("svg")).not.toBeNull();
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      anchorClickSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+      downloadPngSpy.mockRestore();
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
   });
 });
 
