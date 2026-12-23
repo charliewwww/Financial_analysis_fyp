@@ -1350,11 +1350,12 @@ describe("KeyboardShortcutsModal solid opaque cheat-sheet", () => {
     expect(modal.className).not.toContain("al-glass");
 
     const list = within(modal).getByRole("list", { name: /available keyboard shortcuts/i });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(list).getAllByRole("listitem")).toHaveLength(8);
     expect(within(list).getByText(/NVDA vs 0700\.HK/i)).toBeInTheDocument();
     expect(within(list).getByText(/plus Commute Brief \(\/\)/i)).toBeInTheDocument();
     expect(within(list).getByText(/Blitz mode/i)).toBeInTheDocument();
     expect(within(list).getByText(/HKT daily sync/i)).toBeInTheDocument();
+    expect(within(list).getByText(/Jump to Next Unreviewed Stock/i)).toBeInTheDocument();
     expect(within(list).getByText(/Step Previous \/ Next Covered Stock/i)).toBeInTheDocument();
     expect(within(list).getByText(/Keyboard Shortcuts Cheat-Sheet/i)).toBeInTheDocument();
     expect(within(list).getByText(/Close Active Drawer, Modal, or Popover/i)).toBeInTheDocument();

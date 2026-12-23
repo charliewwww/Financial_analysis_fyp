@@ -32,10 +32,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as deskAudio from "@/lib/desk-audio";
 import {
+  clearPortfolioState,
+  upsertPortfolioHolding,
+} from "@/lib/portfolio-store";
+import {
   buildReportRichSources,
   buildReportTearSheetMarkdown,
   reportTearSheetFilename,
 } from "@/lib/tear-sheet";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { MarketProvider } from "@/lib/market-context";
 import ReportDetailPage from "@/app/reports/[id]/page";
 import SettingsPage from "@/app/settings/page";
@@ -261,6 +270,8 @@ function renderWithProviders(ui: React.ReactElement) {
 
 beforeEach(() => {
   window.localStorage.clear();
+  clearPortfolioState();
+  clearTickerNotes();
   mockedParamsId = "1";
   mockedPathname = "/reports/1";
   mockFetchReport.mockResolvedValue(US_SECTOR_REPORT);
@@ -269,6 +280,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearPortfolioState();
+  clearTickerNotes();
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -1240,5 +1253,252 @@ describe("ReportDetailPage editorial reading ergonomics parity (Focus Width + Co
       "aria-expanded",
       "true",
     );
+  });
+});
+
+// ── 6. Live Book Overlap Strip & 1-Click Save Takeaway to Note (Cycle 114A) ──
+
+describe("ReportDetailPage Your Book overlap strip & 1-click Save Takeaway to Note", () => {
+  it("keeps report-detail-book-overlap hidden when portfolio is empty or holds only tickers outside the report", async () => {
+    renderWithProviders(<ReportDetailPage />);
+    await screen.findByRole("heading", { name: "AI & Semiconductors" });
+    expect(screen.queryByTestId("report-detail-book-overlap")).toBeNull();
+
+    // Holding a ticker not mentioned in US_SECTOR_REPORT keeps strip hidden
+    act(() => {
+      upsertPortfolioHolding({
+        ticker: "1299.HK",
+        shares: 1000,
+        avgCost: 68.5,
+      });
+    });
+    expect(screen.queryByTestId("report-detail-book-overlap")).toBeNull();
+  });
+
+  it("renders report-detail-book-overlap for owned US & HKEX holdings with 4-digit HKEX zero-padding fallback, share counts, /tickers links, and solid brushed-gold tokens", async () => {
+    const CROSS_MARKET_REPORT: ReportDetail = {
+      ...US_SECTOR_REPORT,
+      predictions: [
+        ...US_SECTOR_REPORT.predictions,
+        {
+          ...US_SECTOR_REPORT.predictions[0],
+          id: 920,
+          ticker: "700.HK",
+          price_at_report: 520,
+        },
+      ],
+      analysis: [
+        US_SECTOR_REPORT.analysis,
+        "**0700.HK**: BULLISH | Expected move: +4% to +7%",
+        "**9988.HK**: NEUTRAL | Expected move: -1% to +2%",
+      ].join("\n"),
+    };
+    mockFetchReport.mockResolvedValue(CROSS_MARKET_REPORT);
+
+    upsertPortfolioHolding({ ticker: "NVDA", shares: 15, avgCost: 136.5 });
+    upsertPortfolioHolding({ ticker: "0700.HK", shares: 200, avgCost: 352.0 });
+    upsertPortfolioHolding({ ticker: "MSFT", shares: 10, avgCost: 438.0 });
+
+    const { container } = renderWithProviders(<ReportDetailPage />);
+
+    const strip = await screen.findByTestId("report-detail-book-overlap");
+    expect(strip).toHaveTextContent(/In Your Book/i);
+    expect(strip.className).toContain("flex-wrap");
+    expect(strip.className).toContain("min-w-0");
+    expect(strip.className).toContain("max-w-full");
+    expect(strip.className).toContain("border-[var(--al-gold)]");
+    expect(strip.className).toContain("bg-[#fef9eb]");
+    expect(strip.className).toContain("text-[#7c5a00]");
+    expect(strip.className).toContain("dark:bg-[#241d0c]");
+    expect(strip.className).toContain("dark:text-[#f5d57a]");
+
+    // US holding pill
+    const nvdaPill = within(strip).getByTestId("report-detail-book-pill-NVDA");
+    expect(nvdaPill).toHaveTextContent("NVDA · 15 sh");
+    expect(nvdaPill).toHaveAttribute("href", "/tickers?ticker=NVDA");
+    expect(nvdaPill.className).toContain("border-[var(--al-gold)]");
+    expect(nvdaPill.className).toContain("bg-[#fef9eb]");
+    expect(nvdaPill.className).toContain("text-[#7c5a00]");
+    expect(nvdaPill.className).toContain("dark:bg-[#241d0c]");
+    expect(nvdaPill.className).toContain("dark:text-[#f5d57a]");
+
+    // HKEX holding pill matched across 700.HK (report prediction) & 0700.HK (extractedSignals & portfolio) without duplication
+    const hkPills = within(strip).getAllByTestId("report-detail-book-pill-0700.HK");
+    expect(hkPills).toHaveLength(1);
+    expect(hkPills[0]).toHaveTextContent("0700.HK · 200 sh");
+    expect(hkPills[0]).toHaveAttribute("href", "/tickers?ticker=0700.HK");
+
+    // Unmentioned portfolio holding & unowned report ticker are omitted
+    expect(within(strip).queryByTestId("report-detail-book-pill-MSFT")).toBeNull();
+    expect(within(strip).queryByTestId("report-detail-book-pill-9988.HK")).toBeNull();
+
+    // Zero .al-glass tokens in DOM
+    expect(container.querySelector(".al-glass")).toBeNull();
+  });
+
+  it("targets owned ticker first for report-detail-save-note-btn, and falls back to first prediction or first extracted signal ticker when unowned", async () => {
+    const MULTI_PRED_REPORT: ReportDetail = {
+      ...US_SECTOR_REPORT,
+      predictions: [
+        {
+          ...US_SECTOR_REPORT.predictions[0],
+          id: 930,
+          ticker: "AMD",
+        },
+        {
+          ...US_SECTOR_REPORT.predictions[0],
+          id: 931,
+          ticker: "NVDA",
+        },
+      ],
+    };
+    mockFetchReport.mockResolvedValue(MULTI_PRED_REPORT);
+
+    // 1. Unowned -> falls back to first prediction ticker (AMD)
+    renderWithProviders(<ReportDetailPage />);
+    const btn = await screen.findByTestId("report-detail-save-note-btn");
+    expect(btn).toHaveAttribute(
+      "title",
+      "Save report takeaway to AMD private note",
+    );
+    expect(btn.className).toContain("print:hidden");
+    expect(btn.className).toContain("al-print-hide");
+
+    // 2. Adding NVDA to portfolio dynamically flips lead target to owned ticker NVDA
+    act(() => {
+      upsertPortfolioHolding({ ticker: "NVDA", shares: 25, avgCost: 140 });
+    });
+    expect(btn).toHaveAttribute(
+      "title",
+      "Save report takeaway to NVDA private note",
+    );
+
+    // 3. When predictions is empty and unowned -> falls back to first extractedSignal ticker (0700.HK)
+    cleanup();
+    clearPortfolioState();
+    mockedParamsId = "3";
+    mockedPathname = "/reports/3";
+    mockFetchReport.mockResolvedValue({ ...HK_SECTOR_REPORT, predictions: [] });
+
+    renderWithProviders(<ReportDetailPage />);
+    const hkBtn = await screen.findByTestId("report-detail-save-note-btn");
+    expect(hkBtn).toHaveAttribute(
+      "title",
+      "Save report takeaway to 0700.HK private note",
+    );
+  });
+
+  it("hides report-detail-save-note-btn cleanly when the report contains neither predictions nor extracted signal tickers", async () => {
+    const MACRO_ONLY_REPORT: ReportDetail = {
+      ...US_SECTOR_REPORT,
+      predictions: [],
+      analysis: [
+        "## THESIS",
+        "Global semiconductor capex remains resilient across leading-edge fabs.",
+        "",
+        "## KEY DEVELOPMENTS",
+        "Foundry utilization tracked above 90% in Q2.",
+      ].join("\n"),
+    };
+    mockFetchReport.mockResolvedValue(MACRO_ONLY_REPORT);
+
+    renderWithProviders(<ReportDetailPage />);
+    await screen.findByRole("heading", { name: "AI & Semiconductors" });
+    expect(screen.queryByTestId("report-detail-save-note-btn")).toBeNull();
+    expect(screen.queryByTestId("report-detail-book-overlap")).toBeNull();
+  });
+
+  it("saves <= 200 char clean summary with stripped [SOURCE:...] tags and ellipsis truncation, plays 'complete', renders 'Saved' with zero duplicate checkmark prefix, and resets after 1800ms", async () => {
+    const LONG_THESIS_REPORT: ReportDetail = {
+      ...US_SECTOR_REPORT,
+      analysis: [
+        "## THESIS",
+        "Blackwell rack deliveries accelerate hyperscaler datacenter capex across global cloud providers while CoWoS advanced packaging capacity stays completely booked through Q4 and networking attach rates expand meaningfully across enterprise clusters [1] [SOURCE: SEC NVDA 10-Q].",
+        "",
+        "## KEY DEVELOPMENTS",
+        "Data Center revenue grew 42% YoY [1].",
+      ].join("\n"),
+    };
+    mockFetchReport.mockResolvedValue(LONG_THESIS_REPORT);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithProviders(<ReportDetailPage />);
+      const saveBtn = await screen.findByTestId("report-detail-save-note-btn");
+      expect(saveBtn).toHaveTextContent("Save to Note");
+
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(saveBtn);
+
+        const savedEntry = getTickerNote("NVDA");
+        expect(savedEntry).not.toBeNull();
+        expect(savedEntry!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+        expect(savedEntry!.note).toMatch(/^\[Report #1 · AI & Semiconductors\] /);
+        expect(savedEntry!.note).not.toContain("[SOURCE:");
+        expect(savedEntry!.note).not.toContain("[1]");
+        expect(savedEntry!.note.endsWith("…")).toBe(true);
+
+        expect(soundSpy).toHaveBeenCalledWith("complete");
+        expect(saveBtn).toHaveAttribute("data-saved", "true");
+        expect(saveBtn.textContent?.trim()).toBe("Saved");
+        expect(saveBtn.textContent).not.toContain("✓");
+
+        // Holds Saved state just before 1800ms
+        act(() => {
+          vi.advanceTimersByTime(1700);
+        });
+        expect(saveBtn).toHaveAttribute("data-saved", "true");
+        expect(saveBtn.textContent?.trim()).toBe("Saved");
+
+        // Reverts cleanly at 1800ms
+        act(() => {
+          vi.advanceTimersByTime(150);
+        });
+        expect(saveBtn).toHaveAttribute("data-saved", "false");
+        expect(saveBtn.textContent?.trim()).toBe("Save to Note");
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("clears pending Save to Note confirmation timeout cleanly on unmount", async () => {
+    const { unmount } = renderWithProviders(<ReportDetailPage />);
+    const saveBtn = await screen.findByTestId("report-detail-save-note-btn");
+
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    try {
+      fireEvent.click(saveBtn);
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      // Advancing past 1800ms after unmount does not throw or trigger stale state updates
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+    } finally {
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces strict default-only Next.js 16 page export and zero .al-glass tokens in reports/[id]/page.tsx", async () => {
+    const pageModule = await import("@/app/reports/[id]/page");
+    expect(Object.keys(pageModule)).toEqual(["default"]);
+
+    const pageSource = fs.readFileSync(
+      path.resolve(__dirname, "../app/reports/[id]/page.tsx"),
+      "utf8",
+    );
+    expect(pageSource).not.toMatch(/\bal-glass\b/);
+    expect(pageSource).not.toMatch(/export\s+(?:const|function|type|interface|class)\s+/);
   });
 });

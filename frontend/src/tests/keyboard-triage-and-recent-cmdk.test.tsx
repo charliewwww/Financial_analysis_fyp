@@ -25,6 +25,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as deskAudio from "@/lib/desk-audio";
+import * as tearSheet from "@/lib/tear-sheet";
 import {
   clearAllLevelAlerts,
   upsertSingleLevelAlert,
@@ -41,11 +42,15 @@ import {
 } from "@/lib/ticker-notes-store";
 import SignalsPage from "@/app/signals/page";
 import { AppNav } from "@/components/AppNav";
+import { HubSubNav } from "@/components/HubSubNav";
 import {
   KeyboardShortcuts,
   triggerKeyboardShortcutsModal,
 } from "@/components/KeyboardShortcuts";
-import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
+import {
+  KeyboardShortcutsModal,
+  buildKeyboardShortcutsMarkdown,
+} from "@/components/KeyboardShortcutsModal";
 import {
   CommandPalette,
   RECENT_CMDK_STORAGE_KEY,
@@ -667,8 +672,8 @@ describe("Cycle 91C: KeyboardShortcutsModal power-user upgrade & ListBoard note 
     const body = within(modal).getByTestId("keyboard-shortcuts-body");
     expect(body).toHaveClass("overflow-y-auto");
 
-    // All 10 shortcut cards rendered across Workspace (7) + Decision Desk & Private Notes (3)
-    expect(within(modal).getAllByRole("listitem")).toHaveLength(10);
+    // All 11 shortcut cards rendered across Workspace (8) + Decision Desk & Private Notes (3)
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(11);
 
     // Upgraded Command Palette & layered Escape descriptions
     expect(modal).toHaveTextContent("YOUR NOTES (筆記)");
@@ -1404,5 +1409,231 @@ describe("CommandPalette YOUR ARMED ALERTS bilingual search section", () => {
     // Clicking an armed alert does not pollute Recent history with hash-fragment entries
     fireEvent.click(nvdaRow);
     expect(window.localStorage.getItem(RECENT_CMDK_STORAGE_KEY)).toBeNull();
+  });
+});
+
+// ── 7. Cycle 114 Track 114C: Shortcuts Filter, Markdown Copy, U/Alerts Docs & Solid HubSubNav ──
+
+describe("Cycle 114C: KeyboardShortcutsModal filter, Markdown copy, U/Alerts docs & solid HubSubNav", () => {
+  it("documents U (Jump to Next Unreviewed Stock) right after R and mentions YOUR ARMED ALERTS (止損/提醒) in ⌘K", () => {
+    render(<KeyboardShortcutsModal />);
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    expect(modal.className).not.toContain("al-glass");
+    expect(modal.querySelector(".al-glass")).toBeNull();
+
+    const workspaceList = within(modal).getByRole("list", {
+      name: /available keyboard shortcuts/i,
+    });
+    const workspaceItems = within(workspaceList).getAllByRole("listitem");
+    expect(workspaceItems).toHaveLength(8);
+
+    // ⌘K card documents YOUR ARMED ALERTS (止損/提醒)
+    expect(workspaceItems[0]).toHaveTextContent("YOUR ARMED ALERTS (止損/提醒)");
+
+    // U appears right after R (index 3 = R, index 4 = U)
+    expect(within(workspaceItems[3]).getByText("R")).toBeInTheDocument();
+    expect(within(workspaceItems[4]).getByText("U")).toBeInTheDocument();
+    expect(workspaceItems[4]).toHaveTextContent("Jump to Next Unreviewed Stock");
+    expect(workspaceItems[4]).toHaveTextContent(
+      /Skip already-reviewed stocks and jump straight to the next unreviewed ticker inside the 30s Instant Brief drawer/i,
+    );
+    expect(workspaceItems[4]).toHaveTextContent("30s Blitz · HKT");
+  });
+
+  it("filters shortcuts live case-insensitively across keys, title, detail, and scope, and clears via shortcuts-filter-clear", () => {
+    render(<KeyboardShortcutsModal />);
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    const filterInput = within(modal).getByTestId("shortcuts-filter-input");
+    expect(filterInput).toHaveAttribute("aria-label", "Filter keyboard shortcuts");
+    expect(filterInput).toHaveAttribute(
+      "placeholder",
+      "Filter shortcuts by key, action, or route…",
+    );
+    expect(within(modal).queryByTestId("shortcuts-filter-clear")).not.toBeInTheDocument();
+
+    // Typing "unreviewed" isolates ONLY the U shortcut and hides empty Desk/Notes section
+    fireEvent.change(filterInput, { target: { value: "UNREVIEWED" } });
+    const filteredItems = within(modal).getAllByRole("listitem");
+    expect(filteredItems).toHaveLength(1);
+    expect(within(filteredItems[0]).getByText("U")).toBeInTheDocument();
+    expect(filteredItems[0]).toHaveTextContent("Jump to Next Unreviewed Stock");
+    expect(
+      within(modal).queryByTestId("shortcuts-desk-notes-section"),
+    ).not.toBeInTheDocument();
+
+    // Filtering by route/scope "/tickers" matches Decision Desk entries
+    fireEvent.change(filterInput, { target: { value: "/tickers" } });
+    const deskSection = within(modal).getByTestId("shortcuts-desk-notes-section");
+    expect(within(deskSection).getByText("B")).toBeInTheDocument();
+    expect(within(deskSection).getByText("P")).toBeInTheDocument();
+
+    // Inline clear (×) button resets query and restores all 11 shortcuts
+    const clearBtn = within(modal).getByTestId("shortcuts-filter-clear");
+    fireEvent.click(clearBtn);
+    expect(filterInput).toHaveValue("");
+    expect(within(modal).queryByTestId("shortcuts-filter-clear")).not.toBeInTheDocument();
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(11);
+  });
+
+  it("shows a calm solid empty state with Reset filter, clears non-empty query on first Escape before closing modal, and resets query on close", () => {
+    render(<KeyboardShortcutsModal />);
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+    const modal = screen.getByTestId("keyboard-shortcuts-modal");
+    const filterInput = within(modal).getByTestId("shortcuts-filter-input");
+
+    // Non-matching query displays calm solid empty state + 1-click Reset filter
+    fireEvent.change(filterInput, { target: { value: "zzz" } });
+    expect(within(modal).queryAllByRole("listitem")).toHaveLength(0);
+    const emptyState = within(modal).getByTestId("shortcuts-filter-empty");
+    expect(emptyState).toHaveTextContent(/No shortcuts match/i);
+    expect(emptyState.className).not.toContain("al-glass");
+    expect(emptyState.className).not.toContain("backdrop-blur");
+
+    fireEvent.click(within(emptyState).getByRole("button", { name: /Reset filter/i }));
+    expect(filterInput).toHaveValue("");
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(11);
+
+    // Layered Escape while typing inside shortcuts-filter-input:
+    // 1st Escape clears query without closing modal; 2nd Escape closes modal
+    filterInput.focus();
+    fireEvent.change(filterInput, { target: { value: "unreviewed" } });
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(1);
+
+    fireEvent.keyDown(filterInput, { key: "Escape" });
+    expect(screen.getByTestId("keyboard-shortcuts-modal")).toBeInTheDocument();
+    expect(filterInput).toHaveValue("");
+    expect(within(modal).getAllByRole("listitem")).toHaveLength(11);
+
+    fireEvent.keyDown(filterInput, { key: "Escape" });
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    // Closing via X button while filter is non-empty resets filter cleanly for next open
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    const reopenedInput = screen.getByTestId("shortcuts-filter-input");
+    fireEvent.change(reopenedInput, { target: { value: "unreviewed" } });
+    fireEvent.click(
+      within(screen.getByTestId("keyboard-shortcuts-modal")).getByRole("button", {
+        name: "Close keyboard shortcuts",
+      }),
+    );
+    expect(screen.queryByTestId("keyboard-shortcuts-modal")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    expect(screen.getByTestId("shortcuts-filter-input")).toHaveValue("");
+    expect(
+      within(screen.getByTestId("keyboard-shortcuts-modal")).getAllByRole("listitem"),
+    ).toHaveLength(11);
+  });
+
+  it("buildKeyboardShortcutsMarkdown formats all workspace and Desk/Notes shortcuts into clean Markdown tables", () => {
+    const md = buildKeyboardShortcutsMarkdown();
+
+    expect(md).toContain("# MarketPulse Keyboard Shortcuts");
+    expect(md).toContain("| Keys | Action | Scope | Details |");
+    expect(md).toContain("| --- | --- | --- | --- |");
+
+    // Workspace & 30s Blitz entries including U & YOUR ARMED ALERTS
+    expect(md).toContain("`⌘K` / `Ctrl+K`");
+    expect(md).toContain("YOUR ARMED ALERTS (止損/提醒)");
+    expect(md).toContain("| `U` | Jump to Next Unreviewed Stock | 30s Blitz · HKT |");
+    expect(md).toContain("| `R` | Mark Reviewed (HKT Sync) & Advance | 30s Blitz · HKT |");
+    expect(md).toContain("`←` / `→`");
+
+    // Decision Desk & Private Notes entries
+    expect(md).toContain("| `B` | Anti-FOMO Buy Reality Check | /tickers Desk |");
+    expect(md).toContain("| `P` | Jump to Trade Discipline Planner | /tickers Desk |");
+    expect(md).toContain("`⌘+↵` / `Ctrl+↵`");
+    expect(md).toContain("Save Private Ticker Note");
+  });
+
+  it("shortcuts-copy-btn copies Markdown cheat-sheet, plays tick, shows Copied with zero duplicate checkmark, resets after 1800ms, and clears timer on unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      const copySpy = vi
+        .spyOn(tearSheet, "copyTextToClipboard")
+        .mockResolvedValue(true);
+      const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+      deskAudio.setDeskSoundEnabled(true);
+
+      const { unmount } = render(<KeyboardShortcutsModal />);
+      fireEvent.keyDown(window, { key: "?", shiftKey: true });
+
+      const copyBtn = screen.getByTestId("shortcuts-copy-btn");
+      expect(copyBtn).toHaveTextContent("Copy Cheat-Sheet");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.className).not.toContain("al-glass");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      expect(copySpy).toHaveBeenCalledWith(buildKeyboardShortcutsMarkdown());
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(copyBtn.textContent).toBe("Copied");
+      expect(copyBtn.textContent).not.toContain("✓");
+
+      // Remains "Copied" up to 1799ms, resets cleanly at 1800ms
+      act(() => {
+        vi.advanceTimersByTime(1799);
+      });
+      expect(copyBtn.textContent).toBe("Copied");
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(copyBtn.textContent).toBe("Copy Cheat-Sheet");
+
+      // Trigger another copy and unmount before 1800ms -> clears pending timeout
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(copyBtn.textContent).toBe("Copied");
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("HubSubNav renders 100% solid opaque pill bar with zero backdrop-blur and zero .al-glass", () => {
+    const { container } = render(
+      <HubSubNav
+        ariaLabel="Research sections"
+        items={[
+          { href: "/signals", label: "Signals", badge: 12 },
+          { href: "/reports", label: "Reports", badge: 4 },
+          { href: "/performance", label: "Track Record" },
+        ]}
+      />,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "Research sections" });
+    expect(nav).toHaveClass("max-w-full", "min-w-0");
+
+    const signalsLink = screen.getByRole("link", { name: /Signals/i });
+    expect(signalsLink).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: /Reports/i })).not.toHaveAttribute(
+      "aria-current",
+    );
+
+    // Zero backdrop-blur and zero .al-glass anywhere inside HubSubNav
+    const allNodes = [nav, ...Array.from(container.querySelectorAll("*"))];
+    for (const node of allNodes) {
+      const cls = node.getAttribute("class") ?? "";
+      expect(cls).not.toContain("backdrop-blur");
+      expect(cls).not.toContain("al-glass");
+    }
+    expect(container.querySelector(".al-glass")).toBeNull();
   });
 });

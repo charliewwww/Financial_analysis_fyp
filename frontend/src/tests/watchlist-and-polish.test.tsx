@@ -14,7 +14,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MarketProvider } from "@/lib/market-context";
+import * as deskAudio from "@/lib/desk-audio";
+import { MarketProvider, useMarket } from "@/lib/market-context";
+import { clearTickerNotes, saveTickerNote } from "@/lib/ticker-notes-store";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import type {
   AgentSummary,
@@ -168,6 +170,7 @@ const originalFetch = globalThis.fetch;
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  clearTickerNotes();
   document.documentElement.classList.remove("dark");
   mockedPathname = "/list";
   globalThis.fetch = vi.fn().mockResolvedValue({ ok: false }) as unknown as typeof fetch;
@@ -175,6 +178,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearTickerNotes();
   vi.clearAllMocks();
   globalThis.fetch = originalFetch;
 });
@@ -853,5 +857,520 @@ describe("ObservabilityPage (HealthGaugeCard header polish)", () => {
     expect(headerRow.className).not.toContain("flex-wrap");
     expect(labelEl.className).toContain("truncate");
     expect(pillEl.className).toContain("shrink-0");
+  });
+});
+
+// ── Cycle 114B: ListBoard Noted Quick-Filter & Copy Shortlist (.md) ───────────
+
+function MarketSwitchControls() {
+  const { setMarket } = useMarket();
+  return (
+    <div>
+      <button type="button" data-testid="test-switch-us" onClick={() => setMarket("us")}>
+        Switch US
+      </button>
+      <button type="button" data-testid="test-switch-hk" onClick={() => setMarket("hk")}>
+        Switch HK
+      </button>
+    </div>
+  );
+}
+
+function makeUsQuotes(): MarketQuotesResponse {
+  return {
+    market: { id: "us", name: "US", currency: "USD" },
+    scanned_at: Math.floor(Date.now() / 1000),
+    count: 4,
+    rows: [
+      {
+        ticker: "NVDA",
+        sectors: ["AI & Semiconductors"],
+        price: 196.4,
+        change_1d_pct: 2.4,
+        change_1w_pct: 5.1,
+        volume: 42_000_000,
+        error: null,
+      },
+      {
+        ticker: "MSFT",
+        sectors: ["Cloud & Software"],
+        price: 448.2,
+        change_1d_pct: -0.6,
+        change_1w_pct: 1.2,
+        volume: 18_500_000,
+        error: null,
+      },
+      {
+        ticker: "TSLA",
+        sectors: ["EV & Autonomy"],
+        price: 230.1,
+        change_1d_pct: -1.8,
+        change_1w_pct: -3.2,
+        volume: 55_000_000,
+        error: null,
+      },
+      {
+        ticker: "AAPL",
+        sectors: ["Consumer Tech"],
+        price: 212.5,
+        change_1d_pct: 0.4,
+        change_1w_pct: 0.8,
+        volume: 31_000_000,
+        error: null,
+      },
+    ],
+  };
+}
+
+function makeHkQuotes(): MarketQuotesResponse {
+  return {
+    market: { id: "hk", name: "HK", currency: "HKD" },
+    scanned_at: Math.floor(Date.now() / 1000),
+    count: 3,
+    rows: [
+      {
+        ticker: "0700.HK",
+        sectors: ["HK China Tech"],
+        price: 512.5,
+        change_1d_pct: 1.6,
+        change_1w_pct: 3.4,
+        volume: 21_000_000,
+        error: null,
+      },
+      {
+        ticker: "9988.HK",
+        sectors: ["HK China Tech"],
+        price: 118.4,
+        change_1d_pct: -1.1,
+        change_1w_pct: -2.0,
+        volume: 45_000_000,
+        error: null,
+      },
+      {
+        ticker: "1299.HK",
+        sectors: ["HK Financials"],
+        price: 68.2,
+        change_1d_pct: 0.3,
+        change_1w_pct: 0.9,
+        volume: 14_000_000,
+        error: null,
+      },
+    ],
+  };
+}
+
+describe("Cycle 114B: ListBoard Noted quick-filter pill & 1-click Copy Shortlist (.md)", () => {
+  it("buildListShortlistMarkdown formats empty list, US/HKEX rows, fallbacks, filter summary, and maxRows truncation cap", async () => {
+    const { buildListShortlistMarkdown } = await import("@/components/ListBoard");
+
+    // Empty rows return empty string
+    expect(buildListShortlistMarkdown([])).toBe("");
+
+    // US + HKEX rows + missing fallback fields + filter summary
+    const md = buildListShortlistMarkdown(
+      [
+        {
+          ticker: "NVDA",
+          company: "NVIDIA",
+          sectors: ["AI & Semiconductors"],
+          price: 196.4,
+          currency: "USD",
+          change1dPct: 2.4,
+          signal: "BULLISH",
+          conviction: 3.5,
+          evidencePct: 84,
+        },
+        {
+          ticker: "0700.HK",
+          company: "Tencent 騰訊",
+          sector: "HK China Tech",
+          price: 512.5,
+          currency: "HKD",
+          change1dPct: -1.2,
+          signal: "BULLISH",
+          conviction: 4.2,
+          evidencePct: 0.91,
+        },
+        {
+          ticker: "UNCV",
+          company: null,
+          sectors: [],
+          price: null,
+          change1dPct: null,
+          signal: null,
+          conviction: null,
+          evidencePct: null,
+        },
+      ],
+      { market: "us", filterSummary: "Bullish · Noted" },
+    );
+
+    expect(md).toContain("# MarketPulse Screener Shortlist — US (Bullish · Noted)");
+    expect(md).toContain("3 stocks shown");
+    expect(md).toContain(
+      "| Ticker | Company | Sector | Price / 1D | Signal | Conviction | Evidence |",
+    );
+    expect(md).toContain(
+      "| NVDA | NVIDIA | AI & Semiconductors | $196.40 / +2.4% | BULLISH | 3.5/5 | 84% |",
+    );
+    expect(md).toContain(
+      "| 0700.HK | Tencent 騰訊 | HK China Tech | HK$512.50 / -1.2% | BULLISH | 4.2/5 | 91% |",
+    );
+    expect(md).toContain("| UNCV | — | — | — | — | — | — |");
+
+    // Default truncation cap (25) and custom maxRows cap
+    const thirtyRows = Array.from({ length: 30 }, (_, idx) => ({
+      ticker: `SYM${String(idx + 1).padStart(2, "0")}`,
+      company: `Company ${idx + 1}`,
+      sector: "Tech",
+      price: 100 + idx,
+      change1dPct: 1.0,
+      signal: "BULLISH",
+      conviction: 4,
+      evidencePct: 85,
+    }));
+
+    const cappedDefault = buildListShortlistMarkdown(thirtyRows, { market: "hk" });
+    expect(cappedDefault).toContain("# MarketPulse Screener Shortlist — HKEX");
+    expect(cappedDefault).toContain("30 stocks shown (showing top 25 of 30)");
+    const defaultDataRows = cappedDefault
+      .split("\n")
+      .filter((line) => line.startsWith("| SYM"));
+    expect(defaultDataRows).toHaveLength(25);
+    expect(cappedDefault).toContain("| SYM25 |");
+    expect(cappedDefault).not.toContain("| SYM26 |");
+
+    const cappedFive = buildListShortlistMarkdown(thirtyRows, { maxRows: 5 });
+    expect(cappedFive).toContain("30 stocks shown (showing top 5 of 30)");
+    const fiveDataRows = cappedFive
+      .split("\n")
+      .filter((line) => line.startsWith("| SYM"));
+    expect(fiveDataRows).toHaveLength(5);
+  });
+
+  it("hides list-filter-noted completely when 0 notes exist in the active market (even if another market has notes)", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(makeUsQuotes());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const { ListBoard } = await import("@/components/ListBoard");
+    renderWithProviders(<ListBoard />);
+
+    await screen.findAllByTestId("list-quote-row");
+    expect(screen.queryByTestId("list-filter-noted")).not.toBeInTheDocument();
+
+    // Saving an HKEX note while on US market keeps the US filter bar clean
+    act(() => {
+      saveTickerNote("700", "Watch HKEX gaming rebound");
+    });
+    expect(screen.queryByTestId("list-filter-noted")).not.toBeInTheDocument();
+  });
+
+  it("shows list-filter-noted with count, filters US rows with brushed-gold active contrast + aria-pressed + playDeskSound('tick'), and toggles off cleanly", async () => {
+    const api = await import("@/lib/api");
+    saveTickerNote("NVDA", "Blackwell CoWoS ramp thesis");
+    saveTickerNote("TSLA", "Watch FSD robotaxi margins");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(makeUsQuotes());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeCard({ id: 1, ticker: "NVDA", signal: "BULLISH", conviction: 4 })],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([makeAgent()]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { ListBoard } = await import("@/components/ListBoard");
+      renderWithProviders(<ListBoard />);
+
+      const notedBtn = await screen.findByTestId("list-filter-noted");
+      expect(notedBtn).toHaveClass("print:hidden");
+      expect(notedBtn).toHaveTextContent("Noted (2)");
+      expect(notedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(notedBtn.querySelector("svg")).not.toBeNull();
+
+      const visibleTickers = () =>
+        screen
+          .queryAllByTestId("list-quote-row")
+          .map((row) => row.getAttribute("data-ticker"));
+      expect(visibleTickers()).toEqual(["NVDA", "AAPL", "MSFT", "TSLA"]);
+
+      // Activate Noted (2) filter
+      soundSpy.mockClear();
+      fireEvent.click(notedBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(notedBtn).toHaveAttribute("aria-pressed", "true");
+      expect(notedBtn.className).toContain("border-[var(--al-gold)]");
+      expect(notedBtn.className).toContain("bg-[#fef9eb]");
+      expect(notedBtn.className).toContain("text-[#7c5a00]");
+      expect(notedBtn.className).toContain("dark:bg-[#241d0c]");
+      expect(notedBtn.className).toContain("dark:text-[#f5d57a]");
+      expect(visibleTickers()).toEqual(["NVDA", "TSLA"]);
+
+      // Toggle back off cleanly
+      soundSpy.mockClear();
+      fireEvent.click(notedBtn);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(notedBtn).toHaveAttribute("aria-pressed", "false");
+      expect(notedBtn.className).not.toContain("bg-[#fef9eb]");
+      expect(visibleTickers()).toEqual(["NVDA", "AAPL", "MSFT", "TSLA"]);
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("normalizes HKEX notes (700 -> 0700.HK) and scopes Noted active filter by market without useEffect state resets", async () => {
+    const api = await import("@/lib/api");
+    saveTickerNote("NVDA", "US note");
+    saveTickerNote("700", "HKEX Tencent note");
+
+    vi.mocked(api.fetchMarketQuotes).mockImplementation(async (mkt) =>
+      mkt === "hk" ? makeHkQuotes() : makeUsQuotes(),
+    );
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const { ListBoard } = await import("@/components/ListBoard");
+    renderWithProviders(
+      <>
+        <MarketSwitchControls />
+        <ListBoard />
+      </>,
+    );
+
+    const usNotedBtn = await screen.findByTestId("list-filter-noted");
+    expect(usNotedBtn).toHaveTextContent("Noted (1)");
+    fireEvent.click(usNotedBtn);
+    expect(usNotedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getAllByTestId("list-quote-row").map((r) => r.getAttribute("data-ticker")),
+    ).toEqual(["NVDA"]);
+
+    // Switch to HKEX: active state stays scoped to US, HKEX shows Noted (1) unpressed & all 3 HKEX rows
+    fireEvent.click(screen.getByTestId("test-switch-hk"));
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByTestId("list-quote-row").map((r) => r.getAttribute("data-ticker")),
+      ).toEqual(["0700.HK", "1299.HK", "9988.HK"]);
+    });
+
+    const hkNotedBtn = screen.getByTestId("list-filter-noted");
+    expect(hkNotedBtn).toHaveTextContent("Noted (1)");
+    expect(hkNotedBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Clicking Noted (1) in HKEX filters strictly to 0700.HK
+    fireEvent.click(hkNotedBtn);
+    expect(hkNotedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getAllByTestId("list-quote-row").map((r) => r.getAttribute("data-ticker")),
+    ).toEqual(["0700.HK"]);
+  });
+
+  it("copies filtered Markdown shortlist via list-copy-shortlist-btn with zero duplicate checkmarks, plays 'tick', resets after 1800ms, and disables when 0 rows match", async () => {
+    const api = await import("@/lib/api");
+    saveTickerNote("NVDA", "Datacenter GPU margin inflection");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(makeUsQuotes());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        makeCard({ id: 1, ticker: "NVDA", agent_id: 1, signal: "BULLISH", conviction: 4, confidence: 0.84 }),
+        makeCard({ id: 2, ticker: "NVDA", agent_id: 2, signal: "BULLISH", conviction: 3, confidence: 0.84 }),
+      ],
+      total: 2,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([
+      makeAgent({ id: 1, name: "Supply Chain Analyst" }),
+      makeAgent({ id: 2, name: "Momentum Analyst" }),
+    ]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { ListBoard } = await import("@/components/ListBoard");
+      renderWithProviders(<ListBoard />);
+
+      const notedBtn = await screen.findByTestId("list-filter-noted");
+      const copyBtn = screen.getByTestId("list-copy-shortlist-btn");
+      expect(copyBtn).toHaveClass("print:hidden");
+      expect(copyBtn).toBeEnabled();
+      expect(copyBtn).toHaveTextContent("Copy Shortlist");
+
+      // Filter strictly to Noted (NVDA) first
+      fireEvent.click(notedBtn);
+      soundSpy.mockClear();
+
+      vi.useFakeTimers();
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const md = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(md).toContain("# MarketPulse Screener Shortlist — US (Noted)");
+      expect(md).toContain("1 stock shown");
+      expect(md).toContain(
+        "| Ticker | Company | Sector | Price / 1D | Signal | Conviction | Evidence |",
+      );
+      expect(md).toContain(
+        "| NVDA | NVIDIA | AI & Semiconductors | $196.40 / +2.4% | BULLISH | 3.5/5 | 84% |",
+      );
+      expect(md).not.toContain("| MSFT |");
+      expect(md).not.toContain("| AAPL |");
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(copyBtn).toHaveTextContent("Copied shortlist");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelector("svg")).not.toBeNull();
+
+      // Holds for 1800ms then resets cleanly
+      act(() => {
+        vi.advanceTimersByTime(1750);
+      });
+      expect(copyBtn).toHaveTextContent("Copied shortlist");
+
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Shortlist");
+
+      // Filtering to 0 visible rows disables Copy Shortlist
+      const searchInput = screen.getByLabelText("Filter by ticker");
+      fireEvent.change(searchInput, { target: { value: "ZZZZ" } });
+      expect(copyBtn).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+      soundSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("clears pending 1800ms copy-shortlist reset timeout cleanly on unmount", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(makeUsQuotes());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const { ListBoard } = await import("@/components/ListBoard");
+      const { unmount } = renderWithProviders(<ListBoard />);
+
+      await screen.findAllByTestId("list-quote-row");
+      const copyBtn = screen.getByTestId("list-copy-shortlist-btn");
+
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(copyBtn).toHaveTextContent("Copied shortlist");
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      errorSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("renders zero .al-glass tokens and preserves mobile flex-wrap min-w-0 max-w-full layout across Noted pill and Copy Shortlist controls", async () => {
+    const api = await import("@/lib/api");
+    saveTickerNote("NVDA", "Mobile layout check");
+
+    vi.mocked(api.fetchMarketQuotes).mockResolvedValue(makeUsQuotes());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [makeCard({ id: 1, ticker: "NVDA", signal: "BULLISH", conviction: 4 })],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    });
+    vi.mocked(api.fetchAgents).mockResolvedValue([makeAgent()]);
+    vi.mocked(api.fetchWatchlist).mockResolvedValue([]);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformance());
+
+    const { ListBoard } = await import("@/components/ListBoard");
+    const { container } = renderWithProviders(<ListBoard />);
+
+    const notedBtn = await screen.findByTestId("list-filter-noted");
+    fireEvent.click(notedBtn);
+
+    const copyBtn = screen.getByTestId("list-copy-shortlist-btn");
+
+    // Zero .al-glass tokens anywhere in DOM
+    expect(container.querySelectorAll(".al-glass")).toHaveLength(0);
+    expect(container.innerHTML).not.toContain("al-glass");
+
+    // Mobile 390x844 zero-overflow wrapping classes on parent groups
+    const quickFilterGroup = notedBtn.parentElement as HTMLElement;
+    expect(quickFilterGroup.className).toContain("flex-wrap");
+    expect(quickFilterGroup.className).toContain("min-w-0");
+    expect(quickFilterGroup.className).toContain("max-w-full");
+
+    const toolbarGroup = copyBtn.parentElement as HTMLElement;
+    expect(toolbarGroup.className).toContain("flex-wrap");
+    expect(toolbarGroup.className).toContain("min-w-0");
+    expect(toolbarGroup.className).toContain("max-w-full");
   });
 });

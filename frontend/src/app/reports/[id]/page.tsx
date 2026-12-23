@@ -25,6 +25,7 @@ import {
   BarChart3,
   BookOpen,
   Brain,
+  Briefcase,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -42,6 +43,7 @@ import {
   LinkIcon,
   Maximize2,
   Newspaper,
+  NotebookPen,
   Printer,
   ShieldAlert,
   ShieldCheck,
@@ -63,8 +65,13 @@ import {
   linkifyCitations,
   parseInteractiveCitationHref,
   resolveCitationEntry,
+  stripInlineMarkupAndSourceTags,
 } from "@/lib/citations";
 import { RESEARCH_SUB_NAV } from "@/lib/hub-nav";
+import {
+  normalizePortfolioTicker,
+  usePortfolioState,
+} from "@/lib/portfolio-store";
 import {
   buildReportRichSources,
   buildReportTearSheetMarkdown,
@@ -72,7 +79,11 @@ import {
   downloadMarkdownFile,
   reportTearSheetFilename,
 } from "@/lib/tear-sheet";
-import type { Prediction, Signal, SignalCard } from "@/types/api";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
+import type { Prediction, ReportDetail, Signal, SignalCard } from "@/types/api";
 import { HubSubNav } from "@/components/HubSubNav";
 import { ReadingProgressBar } from "@/components/ReadingProgressBar";
 import {
@@ -239,6 +250,59 @@ function countAnalysisWords(analysis: string): number {
 function estimateReportReadMinutes(wordCount: number): number {
   if (!Number.isFinite(wordCount) || wordCount <= 0) return 1;
   return Math.max(1, Math.round(wordCount / 240));
+}
+
+function canonicalizeReportTicker(raw: string | null | undefined): string {
+  if (typeof raw !== "string") return "";
+  const norm = normalizePortfolioTicker(raw);
+  if (!norm) return "";
+  const hkMatch = /^(\d{1,5})(?:\.HK)?$/.exec(norm);
+  if (hkMatch) {
+    const num = Number.parseInt(hkMatch[1], 10);
+    if (!Number.isFinite(num) || num <= 0 || num > 99999) return "";
+    const padded = num > 9999 ? String(num) : String(num).padStart(4, "0");
+    return `${padded}.HK`;
+  }
+  return norm;
+}
+
+function formatHoldingShares(shares: number): string {
+  return Number.isInteger(shares)
+    ? shares.toLocaleString("en-US")
+    : shares.toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
+
+function buildReportTakeawayNoteSummary(
+  report: Pick<ReportDetail, "id" | "sector_name" | "news_summary">,
+  rawThesis: string,
+  fallbackText?: string,
+): string {
+  const sectorLabel = (report.sector_name || "Sector Report")
+    .replace(/\s+/g, " ")
+    .trim();
+  const prefix = `[Report #${report.id} · ${sectorLabel}]`;
+  const sourceCandidate =
+    rawThesis || fallbackText || report.news_summary || "";
+  const cleanThesis = stripInlineMarkupAndSourceTags(sourceCandidate)
+    .replace(/\s*\[\d{1,2}\]/g, "")
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  const full = cleanThesis ? `${prefix} ${cleanThesis}` : prefix;
+  if (full.length <= TICKER_NOTE_MAX_LENGTH) {
+    return full;
+  }
+
+  const budget = Math.max(1, TICKER_NOTE_MAX_LENGTH - 1);
+  const sliced = full.slice(0, budget).trimEnd();
+  const lastSpace = sliced.lastIndexOf(" ");
+  const cleanCut =
+    lastSpace > Math.floor(budget * 0.65)
+      ? sliced.slice(0, lastSpace).trimEnd()
+      : sliced;
+  return `${cleanCut.replace(/[,;:\-–—]+$/, "").trimEnd()}…`;
 }
 
 function fmtDate(iso: string | null | undefined): string {
@@ -2009,12 +2073,23 @@ export default function ReportDetailPage() {
     idx: number;
   }>({ reportId, idx: 0 });
   const [copiedBrief, setCopiedBrief] = useState(false);
+  const [savedNoteKey, setSavedNoteKey] = useState<string | null>(null);
   const copyBriefTimerRef = useRef<number | null>(null);
+  const saveNoteTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const portfolio = usePortfolioState();
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyBriefTimerRef.current != null) {
         window.clearTimeout(copyBriefTimerRef.current);
+        copyBriefTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current != null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -2276,6 +2351,79 @@ export default function ReportDetailPage() {
     return Array.from(set);
   }, [parsed.parsedSignals, priceRows, report?.predictions, technicalRows]);
 
+  const mentionedReportTickers = useMemo(() => {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const addTicker = (raw: string | null | undefined) => {
+      const canonical = canonicalizeReportTicker(raw);
+      if (!canonical || seen.has(canonical)) return;
+      seen.add(canonical);
+      ordered.push(canonical);
+    };
+    for (const pred of report?.predictions ?? []) {
+      addTicker(pred.ticker);
+    }
+    for (const sig of parsed.parsedSignals) {
+      addTicker(sig.ticker);
+    }
+    return ordered;
+  }, [parsed.parsedSignals, report?.predictions]);
+
+  const ownedMatches = useMemo(() => {
+    if (mentionedReportTickers.length === 0 || portfolio.holdings.length === 0) {
+      return [];
+    }
+    const holdingByCanonical = new Map<
+      string,
+      { ticker: string; shares: number }
+    >();
+    for (const holding of portfolio.holdings) {
+      if (!Number.isFinite(holding.shares) || holding.shares <= 0) continue;
+      const canonical = canonicalizeReportTicker(holding.ticker);
+      if (!canonical) continue;
+      const existing = holdingByCanonical.get(canonical);
+      if (existing) {
+        existing.shares =
+          Math.round((existing.shares + holding.shares) * 100) / 100;
+      } else {
+        holdingByCanonical.set(canonical, {
+          ticker: canonical,
+          shares: holding.shares,
+        });
+      }
+    }
+    const matches: Array<{
+      ticker: string;
+      shares: number;
+      sharesFormatted: string;
+    }> = [];
+    for (const ticker of mentionedReportTickers) {
+      const match = holdingByCanonical.get(ticker);
+      if (!match) continue;
+      matches.push({
+        ticker: match.ticker,
+        shares: match.shares,
+        sharesFormatted: formatHoldingShares(match.shares),
+      });
+    }
+    return matches;
+  }, [mentionedReportTickers, portfolio.holdings]);
+
+  const leadNoteTicker = useMemo(() => {
+    if (ownedMatches.length > 0) {
+      return ownedMatches[0].ticker;
+    }
+    for (const pred of report?.predictions ?? []) {
+      const canonical = canonicalizeReportTicker(pred.ticker);
+      if (canonical) return canonical;
+    }
+    for (const sig of parsed.parsedSignals) {
+      const canonical = canonicalizeReportTicker(sig.ticker);
+      if (canonical) return canonical;
+    }
+    return "";
+  }, [ownedMatches, parsed.parsedSignals, report?.predictions]);
+
   const handleCitationClick = useCallback(
     (citeLabel: string) => {
       const matched = resolveCitationEntry(citeLabel, richSources);
@@ -2330,11 +2478,42 @@ export default function ReportDetailPage() {
   const predictions = Array.isArray(report.predictions) ? report.predictions : [];
   const callCount = predictions.length || parsed.parsedSignals.length;
   const articlesCount = report.news_used ?? newsSnapshotCount;
+  const currentNoteKey = leadNoteTicker ? `${report.id}:${leadNoteTicker}` : null;
+  const isNoteSaved = Boolean(currentNoteKey && savedNoteKey === currentNoteKey);
 
   function handleInspectSource(src: RichSource) {
     setActiveSourceId(src.id ?? null);
     setActiveLabel(src.title || src.domain || null);
     setDrawerOpen(true);
+  }
+
+  function handleSaveTakeawayToNote() {
+    if (!report || !leadNoteTicker || !currentNoteKey) return;
+    const fallbackSnippet =
+      predictions[0]?.ai_reasoning ||
+      parsed.parsedSignals[0]?.reasoning ||
+      structuredSections[0]?.content ||
+      report.news_summary ||
+      "";
+    const summary = buildReportTakeawayNoteSummary(
+      report,
+      parsed.thesis,
+      fallbackSnippet,
+    );
+    const saved = saveTickerNote(leadNoteTicker, summary);
+    if (!saved) return;
+    playDeskSound("complete");
+    const targetKey = currentNoteKey;
+    setSavedNoteKey(targetKey);
+    if (saveNoteTimerRef.current != null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteKey((current) => (current === targetKey ? null : current));
+      }
+      saveNoteTimerRef.current = null;
+    }, 1800);
   }
 
   async function handleCopyReportBrief() {
@@ -2402,8 +2581,35 @@ export default function ReportDetailPage() {
             <div
               role="group"
               aria-label="Export report tear sheet"
-              className="al-print-hide flex flex-wrap items-center gap-1.5 print:hidden"
+              className="al-print-hide flex min-w-0 max-w-full flex-wrap items-center gap-1.5 print:hidden"
             >
+              {leadNoteTicker ? (
+                <button
+                  type="button"
+                  data-testid="report-detail-save-note-btn"
+                  data-saved={isNoteSaved ? "true" : "false"}
+                  data-note-ticker={leadNoteTicker}
+                  onClick={handleSaveTakeawayToNote}
+                  title={`Save report takeaway to ${leadNoteTicker} private note`}
+                  className={cn(
+                    "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                    isNoteSaved
+                      ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                      : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-gold)]",
+                  )}
+                >
+                  {isNoteSaved ? (
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <NotebookPen
+                      className="size-3.5 shrink-0 text-[var(--al-gold)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{isNoteSaved ? "Saved" : "Save to Note"}</span>
+                </button>
+              ) : null}
+
               <button
                 type="button"
                 onClick={handleCopyReportBrief}
@@ -2476,6 +2682,38 @@ export default function ReportDetailPage() {
               {report.status ? <Pill variant="gray">{report.status}</Pill> : null}
             </div>
           </div>
+
+          {/* Live Your Book in This Report Strip */}
+          {ownedMatches.length > 0 ? (
+            <div
+              data-testid="report-detail-book-overlap"
+              role="region"
+              aria-label="Your book holdings in this report"
+              className="al-print-block flex min-w-0 max-w-full flex-wrap items-center gap-2 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3.5 py-2.5 text-xs text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+            >
+              <span className="inline-flex shrink-0 items-center gap-1.5 font-bold uppercase tracking-[0.08em]">
+                <Briefcase className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>In Your Book</span>
+              </span>
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                {ownedMatches.map((item) => (
+                  <Link
+                    key={item.ticker}
+                    href={`/tickers?ticker=${encodeURIComponent(item.ticker)}`}
+                    data-testid={`report-detail-book-pill-${item.ticker}`}
+                    title={`Open ${item.ticker} (${item.sharesFormatted} sh in your portfolio) on Decision Desk`}
+                    className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--al-gold)] bg-[#fef9eb] px-2.5 py-1 font-mono text-[11px] font-bold leading-none tabular-nums text-[#7c5a00] no-underline transition-colors duration-150 hover:bg-[#fdf1cf] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60 dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#322810]"
+                  >
+                    <span>{`${item.ticker} · ${item.sharesFormatted} sh`}</span>
+                    <ArrowUpRight
+                      className="al-print-hide size-3 shrink-0 opacity-75 print:hidden"
+                      aria-hidden="true"
+                    />
+                  </Link>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </div>
       </section>
 

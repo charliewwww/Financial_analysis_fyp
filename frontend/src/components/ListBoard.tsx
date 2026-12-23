@@ -19,6 +19,7 @@ import {
   BookOpen,
   Briefcase,
   Calculator,
+  Check,
   Copy,
   Download,
   Heart,
@@ -1167,6 +1168,166 @@ function escapeMarkdownCell(value: string): string {
   return value.replace(/\s+/g, " ").trim().replaceAll("|", "\\|");
 }
 
+function getSavedNoteForTicker(
+  ticker: string,
+  notes: Readonly<Record<string, TickerNoteEntry>>,
+): TickerNoteEntry | null {
+  const normalized = normalizeNoteTicker(ticker);
+  if (normalized && notes[normalized]) return notes[normalized];
+  const upper = ticker.trim().toUpperCase();
+  if (upper && notes[upper]) return notes[upper];
+  return null;
+}
+
+export interface ListShortlistRow {
+  ticker: string;
+  company?: string | null;
+  sector?: string | null;
+  sectors?: readonly string[] | null;
+  price?: number | null;
+  currency?: string | null;
+  change1dPct?: number | null;
+  change_1d_pct?: number | null;
+  signal?: string | null;
+  conviction?: number | null;
+  evidencePct?: number | null;
+}
+
+export interface BuildListShortlistOptions {
+  market?: string;
+  filterSummary?: string;
+  maxRows?: number;
+}
+
+const DEFAULT_SHORTLIST_MAX_ROWS = 25;
+
+function formatShortlistMarketLabel(market: string | undefined): string {
+  const raw = market?.trim() ?? "";
+  if (!raw) return "";
+  const lower = raw.toLowerCase();
+  if (lower === "hk" || lower === "hkex") return "HKEX";
+  if (lower === "us") return "US";
+  return raw.toUpperCase();
+}
+
+function formatShortlistEvidence(evidencePct: number | null | undefined): string {
+  if (typeof evidencePct !== "number" || !Number.isFinite(evidencePct)) {
+    return "—";
+  }
+  const scaled =
+    evidencePct > 0 && evidencePct <= 1 ? evidencePct * 100 : evidencePct;
+  return `${Math.round(Math.max(0, Math.min(100, scaled)))}%`;
+}
+
+function formatShortlistPriceAndChange(
+  row: ListShortlistRow,
+  tickerKey: string,
+  marketLabel: string,
+): string {
+  const hasPrice =
+    typeof row.price === "number" && Number.isFinite(row.price);
+  const raw1d =
+    row.change1dPct !== undefined ? row.change1dPct : (row.change_1d_pct ?? null);
+  const has1d = typeof raw1d === "number" && Number.isFinite(raw1d);
+
+  if (!hasPrice && !has1d) return "—";
+
+  const isHk =
+    row.currency?.trim().toUpperCase() === "HKD" ||
+    tickerKey.endsWith(".HK") ||
+    marketLabel === "HKEX";
+  const pricePrefix = isHk ? "HK$" : "$";
+  const pricePart = hasPrice
+    ? `${pricePrefix}${priceText(row.price as number)}`
+    : "—";
+  const changePart = has1d ? pctText(raw1d as number) : "—";
+  return `${pricePart} / ${changePart}`;
+}
+
+export function buildListShortlistMarkdown(
+  rows: readonly ListShortlistRow[],
+  options?: BuildListShortlistOptions,
+): string {
+  if (!rows || rows.length === 0) return "";
+
+  const rawMax = options?.maxRows;
+  const maxRows =
+    typeof rawMax === "number" && Number.isFinite(rawMax) && rawMax > 0
+      ? Math.floor(rawMax)
+      : DEFAULT_SHORTLIST_MAX_ROWS;
+  const shownRows = rows.slice(0, maxRows);
+  const marketLabel = formatShortlistMarketLabel(options?.market);
+  const filterSummary = options?.filterSummary?.trim() ?? "";
+
+  let heading = "# MarketPulse Screener Shortlist";
+  if (marketLabel && filterSummary) {
+    heading += ` — ${marketLabel} (${filterSummary})`;
+  } else if (marketLabel) {
+    heading += ` — ${marketLabel}`;
+  } else if (filterSummary) {
+    heading += ` (${filterSummary})`;
+  }
+
+  const countLabel =
+    rows.length === 1 ? "1 stock shown" : `${rows.length} stocks shown`;
+  const summaryLine =
+    rows.length > shownRows.length
+      ? `${countLabel} (showing top ${shownRows.length} of ${rows.length})`
+      : countLabel;
+
+  const lines: string[] = [
+    heading,
+    "",
+    summaryLine,
+    "",
+    "| Ticker | Company | Sector | Price / 1D | Signal | Conviction | Evidence |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+  ];
+
+  for (const row of shownRows) {
+    const tickerKey = row.ticker.trim().toUpperCase();
+    const tickerCell = tickerKey || "—";
+    const companyCell =
+      row.company !== undefined
+        ? row.company?.trim() || "—"
+        : (TICKER_COMPANY_NAMES[tickerKey] ?? "—");
+    const sectorCell =
+      typeof row.sector === "string" && row.sector.trim()
+        ? row.sector.trim()
+        : Array.isArray(row.sectors) && row.sectors.length > 0
+          ? row.sectors
+              .map((s) => s.trim())
+              .filter(Boolean)
+              .join(" · ") || "—"
+          : "—";
+    const priceChangeCell = formatShortlistPriceAndChange(
+      row,
+      tickerKey,
+      marketLabel,
+    );
+    const signalCell =
+      typeof row.signal === "string" && row.signal.trim()
+        ? row.signal.trim().toUpperCase()
+        : "—";
+    const convictionCell =
+      typeof row.conviction === "number" && Number.isFinite(row.conviction)
+        ? `${row.conviction.toFixed(1)}/5`
+        : "—";
+    const evidenceCell = formatShortlistEvidence(row.evidencePct);
+
+    lines.push(
+      `| ${escapeMarkdownCell(tickerCell)} | ${escapeMarkdownCell(companyCell)} | ${escapeMarkdownCell(sectorCell)} | ${escapeMarkdownCell(priceChangeCell)} | ${escapeMarkdownCell(signalCell)} | ${escapeMarkdownCell(convictionCell)} | ${escapeMarkdownCell(evidenceCell)} |`,
+    );
+  }
+
+  lines.push("");
+  lines.push(
+    "> Not financial advice. Generated by MarketPulse for research & educational use.",
+  );
+
+  return lines.join("\n");
+}
+
 const TRADINGVIEW_NYSE_TICKERS = new Set<string>([
   "LLY",
   "TSM",
@@ -1296,6 +1457,7 @@ function buildWatchlistPacketMarkdown(params: {
   investorLens: InvestorLens;
   quickFilter: QuickFilter;
   inBookOnly?: boolean;
+  notedOnly?: boolean;
   sector: string;
   query: string;
   sort: SortKey;
@@ -1312,6 +1474,7 @@ function buildWatchlistPacketMarkdown(params: {
     investorLens,
     quickFilter,
     inBookOnly = false,
+    notedOnly = false,
     sector,
     query,
     sort,
@@ -1336,11 +1499,14 @@ function buildWatchlistPacketMarkdown(params: {
     if (setupCueByTicker.has(key)) activeSetupCount += 1;
   }
 
-  const filterScopeLabel = inBookOnly
-    ? quickFilter === "all"
-      ? "In Book"
-      : `${QUICK_FILTER_LABELS[quickFilter]} · In Book`
-    : QUICK_FILTER_LABELS[quickFilter];
+  const filterTags: string[] = [];
+  if (quickFilter !== "all") {
+    filterTags.push(QUICK_FILTER_LABELS[quickFilter]);
+  }
+  if (inBookOnly) filterTags.push("In Book");
+  if (notedOnly) filterTags.push("Noted");
+  const filterScopeLabel =
+    filterTags.length > 0 ? filterTags.join(" · ") : QUICK_FILTER_LABELS.all;
 
   const scopeParts = [
     `Filter: ${filterScopeLabel}`,
@@ -1410,6 +1576,10 @@ export function ListBoard() {
   const [query, setQuery] = useState("");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
   const [inBookOnly, setInBookOnly] = useState(false);
+  const [notedOnlyState, setNotedOnlyState] = useState<{
+    market: string;
+    active: boolean;
+  }>({ market, active: false });
   const [sector, setSector] = useState("all");
   const [sort, setSort] = useState<SortKey>("1d");
   const investorLens = useSyncExternalStore(
@@ -1437,6 +1607,7 @@ export function ListBoard() {
   const [selectedCompareTickers, setSelectedCompareTickers] = useState<string[]>([]);
   const [allocatorOpen, setAllocatorOpen] = useState(false);
   const [exportedPacket, setExportedPacket] = useState(false);
+  const [copiedShortlist, setCopiedShortlist] = useState(false);
   const [copiedTvCount, setCopiedTvCount] = useState<number | null>(null);
   const [catalystsByTicker, setCatalystsByTicker] = useState<
     Record<string, MarketCatalystItem>
@@ -1444,6 +1615,7 @@ export function ListBoard() {
   const magneticSpectrumProps = useMagneticPointerProps<HTMLElement>();
   const magneticSummaryTileProps = useMagneticPointerProps<HTMLDivElement>();
   const exportTimerRef = useRef<number | null>(null);
+  const copyShortlistTimerRef = useRef<number | null>(null);
   const copyTvTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
   const rowNodeRefs = useRef<Map<string, HTMLLIElement>>(new Map());
@@ -1479,6 +1651,10 @@ export function ListBoard() {
       if (exportTimerRef.current != null) {
         window.clearTimeout(exportTimerRef.current);
         exportTimerRef.current = null;
+      }
+      if (copyShortlistTimerRef.current != null) {
+        window.clearTimeout(copyShortlistTimerRef.current);
+        copyShortlistTimerRef.current = null;
       }
       if (copyTvTimerRef.current != null) {
         window.clearTimeout(copyTvTimerRef.current);
@@ -1674,6 +1850,25 @@ export function ListBoard() {
 
   const effectiveInBookOnly = inBookOnly && heldRowCount > 0;
 
+  const notedCount = useMemo(() => {
+    let count = 0;
+    for (const row of rows) {
+      if (getSavedNoteForTicker(row.ticker, tickerNotes)) count += 1;
+    }
+    return count;
+  }, [rows, tickerNotes]);
+
+  const notedOnly = notedOnlyState.market === market && notedOnlyState.active;
+  const effectiveNotedOnly = notedOnly && notedCount > 0;
+
+  const handleToggleNotedOnly = useCallback(() => {
+    playDeskSound("tick");
+    setNotedOnlyState((prev) => ({
+      market,
+      active: prev.market === market ? !prev.active : true,
+    }));
+  }, [market]);
+
   const pinnedCountInMarket = useMemo(() => {
     let count = 0;
     for (const row of rows) {
@@ -1778,6 +1973,12 @@ export function ListBoard() {
       ) {
         return false;
       }
+      if (
+        effectiveNotedOnly &&
+        !getSavedNoteForTicker(row.ticker, tickerNotes)
+      ) {
+        return false;
+      }
       if (effectiveQuickFilter === "covered") return deskByTicker.has(key);
       if (effectiveQuickFilter === "bullish") return deskByTicker.get(key)?.consensus === "BULLISH";
       if (effectiveQuickFilter === "mixed") return deskByTicker.get(key)?.consensus === "MIXED";
@@ -1804,6 +2005,8 @@ export function ListBoard() {
     baseFiltered,
     effectiveInBookOnly,
     holdingsByTicker,
+    effectiveNotedOnly,
+    tickerNotes,
     effectiveQuickFilter,
     deskByTicker,
     favourites,
@@ -2257,6 +2460,7 @@ export function ListBoard() {
     effectiveSector !== "all" ||
     effectiveQuickFilter !== "all" ||
     effectiveInBookOnly ||
+    effectiveNotedOnly ||
     investorLens !== "all";
   const showCounts = !quotes.isLoading || rows.length > 0;
   const spectrumSegments = useMemo(
@@ -2356,6 +2560,7 @@ export function ListBoard() {
       investorLens,
       quickFilter: effectiveQuickFilter,
       inBookOnly: effectiveInBookOnly,
+      notedOnly: effectiveNotedOnly,
       sector: effectiveSector,
       query: query.trim(),
       sort,
@@ -2375,6 +2580,63 @@ export function ListBoard() {
       setExportedPacket(false);
       exportTimerRef.current = null;
     }, 2000);
+  }
+
+  const shortlistFilterSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (activeLensMeta) parts.push(`${activeLensMeta.label} lens`);
+    if (effectiveQuickFilter !== "all") {
+      parts.push(QUICK_FILTER_LABELS[effectiveQuickFilter]);
+    }
+    if (effectiveInBookOnly) parts.push("In Book");
+    if (effectiveNotedOnly) parts.push("Noted");
+    if (effectiveSector !== "all") parts.push(effectiveSector);
+    if (query.trim()) parts.push(`"${query.trim()}"`);
+    return parts.length > 0 ? parts.join(" · ") : "All stocks";
+  }, [
+    activeLensMeta,
+    effectiveQuickFilter,
+    effectiveInBookOnly,
+    effectiveNotedOnly,
+    effectiveSector,
+    query,
+  ]);
+
+  async function handleCopyShortlist() {
+    if (visible.length === 0) return;
+    const shortlistRows: ListShortlistRow[] = visible.map((row) => {
+      const key = row.ticker.trim().toUpperCase();
+      const desk = deskByTicker.get(key);
+      return {
+        ticker: row.ticker,
+        company: TICKER_COMPANY_NAMES[key] ?? null,
+        sectors: row.sectors,
+        price: row.price,
+        currency,
+        change1dPct: row.change_1d_pct,
+        signal: desk?.consensus ?? null,
+        conviction: desk?.avgConviction ?? null,
+        evidencePct: desk?.avgEvidencePct ?? null,
+      };
+    });
+    const markdown = buildListShortlistMarkdown(shortlistRows, {
+      market,
+      filterSummary: shortlistFilterSummary,
+    });
+    if (!markdown) return;
+    const copied = await copyTextToClipboard(markdown);
+    if (!copied || !isMountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedShortlist(true);
+    if (copyShortlistTimerRef.current != null) {
+      window.clearTimeout(copyShortlistTimerRef.current);
+    }
+    copyShortlistTimerRef.current = window.setTimeout(() => {
+      if (isMountedRef.current) {
+        setCopiedShortlist(false);
+      }
+      copyShortlistTimerRef.current = null;
+    }, 1800);
   }
 
   const tradingViewWatchlist = useMemo(() => {
@@ -2414,11 +2676,16 @@ export function ListBoard() {
   const printMarketLabel =
     market === "hk" ? "Hong Kong (HKEX)" : "US Equities";
   const printLensLabel = activeLensMeta?.label ?? "All";
-  const printFilterLabel = effectiveInBookOnly
-    ? effectiveQuickFilter === "all"
-      ? "In Book"
-      : `${QUICK_FILTER_LABELS[effectiveQuickFilter]} · In Book`
-    : QUICK_FILTER_LABELS[effectiveQuickFilter];
+  const printFilterTags: string[] = [];
+  if (effectiveQuickFilter !== "all") {
+    printFilterTags.push(QUICK_FILTER_LABELS[effectiveQuickFilter]);
+  }
+  if (effectiveInBookOnly) printFilterTags.push("In Book");
+  if (effectiveNotedOnly) printFilterTags.push("Noted");
+  const printFilterLabel =
+    printFilterTags.length > 0
+      ? printFilterTags.join(" · ")
+      : QUICK_FILTER_LABELS.all;
   const printDateStamp = new Date().toISOString().slice(0, 10);
 
   return (
@@ -3005,6 +3272,44 @@ export function ListBoard() {
               </button>
               <button
                 type="button"
+                data-testid="list-copy-shortlist-btn"
+                data-copied={copiedShortlist ? "true" : "false"}
+                onClick={() => void handleCopyShortlist()}
+                disabled={visible.length === 0}
+                title={
+                  visible.length === 0
+                    ? "No visible stocks to copy"
+                    : `Copy ${visible.length} visible ${visible.length === 1 ? "stock" : "stocks"} as Markdown shortlist`
+                }
+                className={cn(
+                  "al-chip-btn al-print-hide min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 print:hidden",
+                  "disabled:cursor-not-allowed disabled:opacity-50",
+                )}
+                style={
+                  copiedShortlist
+                    ? {
+                        borderColor:
+                          "color-mix(in srgb, var(--al-bullish) 40%, transparent)",
+                        backgroundColor: "var(--al-green-bg)",
+                        color: "var(--al-green-fg)",
+                      }
+                    : undefined
+                }
+              >
+                {copiedShortlist ? (
+                  <>
+                    <Check className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Copied shortlist</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Copy Shortlist</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
                 data-testid="list-copy-tv-btn"
                 onClick={() => void handleCopyTradingView()}
                 disabled={visible.length === 0 || !tradingViewWatchlist.text}
@@ -3155,10 +3460,15 @@ export function ListBoard() {
           aria-label="Quick desk intuition filters"
         >
           <FilterChip
-            active={effectiveQuickFilter === "all" && !effectiveInBookOnly}
+            active={
+              effectiveQuickFilter === "all" &&
+              !effectiveInBookOnly &&
+              !effectiveNotedOnly
+            }
             onClick={() => {
               setQuickFilter("all");
               setInBookOnly(false);
+              setNotedOnlyState({ market, active: false });
             }}
           >
             All
@@ -3332,6 +3642,31 @@ export function ListBoard() {
               </span>
             </FilterChip>
           ) : null}
+          {notedCount > 0 || effectiveNotedOnly ? (
+            <button
+              type="button"
+              data-testid="list-filter-noted"
+              data-active={effectiveNotedOnly ? "true" : "false"}
+              aria-pressed={effectiveNotedOnly}
+              onClick={handleToggleNotedOnly}
+              title="Show only stocks with a saved private thesis note"
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold tabular-nums transition-all duration-150 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                effectiveNotedOnly
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/50 hover:bg-[var(--al-hover)] hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              <NotebookPen
+                className="size-3 shrink-0"
+                style={{
+                  color: effectiveNotedOnly ? "currentColor" : "var(--al-gold)",
+                }}
+                aria-hidden="true"
+              />
+              <span>{`Noted (${notedCount})`}</span>
+            </button>
+          ) : null}
         </div>
 
         {legendOpen ? (
@@ -3468,6 +3803,8 @@ export function ListBoard() {
             >
               {effectiveInBookOnly ? (
                 <Briefcase className="size-5" aria-hidden />
+              ) : effectiveNotedOnly ? (
+                <NotebookPen className="size-5" aria-hidden />
               ) : effectiveQuickFilter === "pinned" ? (
                 <Star className="size-5" aria-hidden />
               ) : effectiveQuickFilter === "favourites" ? (
@@ -3486,7 +3823,11 @@ export function ListBoard() {
                   ? `No In Book holdings in ${effectiveSector} right now.`
                   : effectiveInBookOnly
                     ? "No In Book holdings match this filter"
-                    : effectiveQuickFilter === "pinned" && effectiveSector !== "all"
+                    : effectiveNotedOnly && effectiveSector !== "all"
+                      ? `No noted stocks in ${effectiveSector} right now.`
+                      : effectiveNotedOnly
+                        ? "No noted stocks match this filter"
+                        : effectiveQuickFilter === "pinned" && effectiveSector !== "all"
                       ? `No pinned stocks in ${effectiveSector} right now.`
                       : effectiveQuickFilter === "pinned"
                         ? "No pinned stocks match this filter"
@@ -3507,7 +3848,11 @@ export function ListBoard() {
                   ? `You hold ${heldRowCount} ${heldRowCount === 1 ? "stock" : "stocks"} in this market across other sectors. Clear the sector filter to see them, or show all stocks.`
                   : effectiveInBookOnly
                     ? `You hold ${heldRowCount} ${heldRowCount === 1 ? "stock" : "stocks"} in this market. Clear the conflicting filter to view your holdings, or reset all filters.`
-                    : effectiveQuickFilter === "pinned" && effectiveSector !== "all"
+                    : effectiveNotedOnly && effectiveSector !== "all"
+                      ? `You have ${notedCount} noted ${notedCount === 1 ? "stock" : "stocks"} in this market across other sectors. Clear the sector filter to see them, or show all stocks.`
+                      : effectiveNotedOnly
+                        ? `You have ${notedCount} noted ${notedCount === 1 ? "stock" : "stocks"} in this market. Clear the Noted filter or reset all filters to view all stocks.`
+                        : effectiveQuickFilter === "pinned" && effectiveSector !== "all"
                       ? `You have ${pinnedCountInMarket} pinned ${pinnedCountInMarket === 1 ? "stock" : "stocks"} in this market across other sectors. Clear the sector filter to see them, or show all stocks.`
                       : effectiveQuickFilter === "pinned"
                         ? `You have ${pinnedCountInMarket} pinned ${pinnedCountInMarket === 1 ? "stock" : "stocks"} in this market. Clear the Pinned filter or reset filters to view all stocks.`
@@ -3565,6 +3910,7 @@ export function ListBoard() {
                     setSector("all");
                     setQuickFilter("all");
                     setInBookOnly(false);
+                    setNotedOnlyState({ market, active: false });
                     setInvestorLens("all");
                   }}
                 >
@@ -3600,6 +3946,44 @@ export function ListBoard() {
                     setSector("all");
                     setQuickFilter("all");
                     setInBookOnly(false);
+                    setNotedOnlyState({ market, active: false });
+                    setInvestorLens("all");
+                  }}
+                >
+                  Reset filters
+                </button>
+              </div>
+            ) : effectiveNotedOnly ? (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {effectiveSector !== "all" ? (
+                  <button
+                    type="button"
+                    data-testid="list-clear-sector-btn"
+                    data-active="true"
+                    className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                    onClick={() => setSector("all")}
+                  >
+                    Clear sector filter
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  data-testid="list-clear-noted-btn"
+                  data-active={effectiveSector === "all" ? "true" : undefined}
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  onClick={() => setNotedOnlyState({ market, active: false })}
+                >
+                  Clear Noted filter
+                </button>
+                <button
+                  type="button"
+                  className="al-chip-btn active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+                  onClick={() => {
+                    setQuery("");
+                    setSector("all");
+                    setQuickFilter("all");
+                    setInBookOnly(false);
+                    setNotedOnlyState({ market, active: false });
                     setInvestorLens("all");
                   }}
                 >
@@ -3633,6 +4017,7 @@ export function ListBoard() {
                     setSector("all");
                     setQuickFilter("all");
                     setInBookOnly(false);
+                    setNotedOnlyState({ market, active: false });
                     setInvestorLens("all");
                   }}
                 >
@@ -3658,6 +4043,7 @@ export function ListBoard() {
                     setSector("all");
                     setQuickFilter("all");
                     setInBookOnly(false);
+                    setNotedOnlyState({ market, active: false });
                     setInvestorLens("all");
                   }}
                 >
@@ -3683,6 +4069,7 @@ export function ListBoard() {
                     setSector("all");
                     setQuickFilter("all");
                     setInBookOnly(false);
+                    setNotedOnlyState({ market, active: false });
                     setInvestorLens("all");
                   }}
                 >
@@ -3698,6 +4085,7 @@ export function ListBoard() {
                   setSector("all");
                   setQuickFilter("all");
                   setInBookOnly(false);
+                  setNotedOnlyState({ market, active: false });
                   setInvestorLens("all");
                 }}
               >
@@ -3707,7 +4095,7 @@ export function ListBoard() {
           </div>
         ) : (
           <ul
-            key={`${market}:${investorLens}:${effectiveQuickFilter}:${effectiveInBookOnly ? "book" : "all"}:${effectiveQuickFilter === "setups" ? "setups" : "all"}:${effectiveSector}:${sort}`}
+            key={`${market}:${investorLens}:${effectiveQuickFilter}:${effectiveInBookOnly ? "book" : "all"}:${effectiveNotedOnly ? "noted" : "all"}:${effectiveQuickFilter === "setups" ? "setups" : "all"}:${effectiveSector}:${sort}`}
           >
             {visible.map((row, idx) => {
               const tickerKey = row.ticker.trim().toUpperCase();
@@ -3718,10 +4106,7 @@ export function ListBoard() {
               const holding =
                 holdingsByTicker.get(normalizePortfolioTicker(row.ticker)) ??
                 null;
-              const savedNote =
-                tickerNotes[normalizeNoteTicker(row.ticker)] ??
-                tickerNotes[tickerKey] ??
-                null;
+              const savedNote = getSavedNoteForTicker(row.ticker, tickerNotes);
               return (
                 <QuoteLine
                   key={row.ticker}

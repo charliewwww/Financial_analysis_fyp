@@ -61,10 +61,10 @@ export function HubSubNav({ items, ariaLabel = "Section navigation", className }
   if (items.length === 0) return null;
 
   return (
-    <nav aria-label={ariaLabel} className={cn("inline-flex max-w-full", className)}>
+    <nav aria-label={ariaLabel} className={cn("inline-flex min-w-0 max-w-full", className)}>
       <div
         className={cn(
-          "inline-flex flex-wrap items-center gap-1 rounded-2xl border p-1 backdrop-blur-md",
+          "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 rounded-2xl border p-1",
           "border-[var(--al-outline)] bg-[var(--al-surface-card)]",
         )}
       >
