@@ -5,9 +5,12 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Check,
+  Copy,
   Gavel,
   Layers,
   MessageSquareText,
+  NotebookPen,
   RefreshCw,
   Scale,
   ShieldAlert,
@@ -17,6 +20,12 @@ import {
 import * as api from "@/lib/api";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import { playDeskSound } from "@/lib/desk-audio";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import {
   hasHorizonCall,
   HorizonBadges,
@@ -56,9 +65,25 @@ interface AnalystSnapshotItem {
   one_line?: string | null;
 }
 
-type ChiefVerdictWithSnapshot = ChiefVerdict & {
+export type ChiefVerdictWithSnapshot = ChiefVerdict & {
   analyst_snapshot?: AnalystSnapshotItem[] | null;
 };
+
+interface NormalizedAnalystVote {
+  key: string;
+  name: string;
+  stance: string;
+  conviction: number | null;
+  oneLine: string;
+}
+
+interface NormalizedHorizonRow {
+  key: keyof HorizonMap;
+  code: string;
+  windowLabel: string;
+  call: NonNullable<HorizonMap[keyof HorizonMap]>;
+  summary: string;
+}
 
 const TICKER_COMPANY_LABELS: Record<string, string> = {
   // US core equities
@@ -127,6 +152,73 @@ function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function truncateToNoteLimit(
+  raw: string,
+  maxLength = TICKER_NOTE_MAX_LENGTH,
+): string {
+  const collapsed = collapseWhitespace(raw);
+  if (collapsed.length <= maxLength) return collapsed;
+  const budget = Math.max(1, maxLength - 1);
+  return `${collapsed.slice(0, budget).trimEnd()}…`;
+}
+
+function normalizeAnalystVotes(
+  verdict: ChiefVerdictWithSnapshot | null,
+): NormalizedAnalystVote[] {
+  if (!verdict) return [];
+  const list: AnalystSnapshotItem[] =
+    Array.isArray(verdict.analyst_snapshot) && verdict.analyst_snapshot.length > 0
+      ? verdict.analyst_snapshot
+      : Array.isArray(verdict.analysts)
+        ? verdict.analysts
+        : [];
+
+  return list.map((item, idx) => {
+    const name = asText(item.agent_name) || asText(item.name) || `Desk ${idx + 1}`;
+    const stance = (asText(item.signal) || asText(item.stance) || "NEUTRAL").toUpperCase();
+    const parsedConviction =
+      typeof item.conviction === "number"
+        ? item.conviction
+        : typeof item.conviction === "string" && item.conviction.trim() !== ""
+          ? Number(item.conviction)
+          : Number.NaN;
+    const conviction = Number.isFinite(parsedConviction)
+      ? Math.max(0, Math.min(5, Math.round(parsedConviction)))
+      : null;
+    const oneLine = collapseWhitespace(stripCitationTags(asText(item.one_line)));
+    return {
+      key: `${item.agent_id ?? idx}-${name}`,
+      name,
+      stance,
+      conviction,
+      oneLine,
+    };
+  });
+}
+
+function normalizeHorizonRows(
+  verdict: ChiefVerdictWithSnapshot | null,
+): NormalizedHorizonRow[] {
+  if (!verdict || !hasHorizonCall(verdict.horizons)) return [];
+  return HORIZON_ORDER.flatMap((entry) => {
+    const call = verdict.horizons?.[entry.key];
+    if (!call?.stance) return [];
+    const why = collapseWhitespace(stripCitationTags(call.why));
+    const invalidation = collapseWhitespace(stripCitationTags(call.invalidated_if));
+    return [
+      {
+        ...entry,
+        call,
+        summary: why || (invalidation ? `Invalidated if ${invalidation}` : ""),
+      },
+    ];
+  });
+}
+
 function actionVariant(action: string | null | undefined): PillVariant {
   const upper = (action ?? "").trim().toUpperCase();
   if (upper === "BUY" || upper === "BULLISH") return "green";
@@ -187,6 +279,161 @@ function defaultBenchmarkForTicker(ticker: string): string {
   return ticker.toUpperCase().endsWith(".HK") ? "^HSI" : "SPY";
 }
 
+function formatOutcomeLine(
+  outcomeContext: HouseVerdictOutcomeContext,
+  ticker: string,
+): string {
+  const badge = formatOutcomeBadge(outcomeContext);
+  if (
+    typeof outcomeContext.excessPct === "number" &&
+    Number.isFinite(outcomeContext.excessPct)
+  ) {
+    const benchmark =
+      asText(outcomeContext.benchmarkTicker) || defaultBenchmarkForTicker(ticker);
+    return `Outcome: ${badge} (Excess ${formatSignedPct(outcomeContext.excessPct, 2)} vs ${benchmark})`;
+  }
+  return `Outcome: ${badge}`;
+}
+
+/**
+ * Pure helper generating a structured Markdown audit brief for a House Verdict.
+ */
+export function buildHouseVerdictAuditMarkdown(
+  verdict: ChiefVerdictWithSnapshot,
+  outcomeContext?: HouseVerdictOutcomeContext | null,
+  ticker?: string | null,
+): string {
+  const resolvedTicker =
+    (asText(ticker) || asText(verdict.ticker)).toUpperCase() || "UNKNOWN";
+  const action = asText(verdict.action).toUpperCase() || "HOLD";
+  const parsedConviction =
+    typeof verdict.conviction === "number" && Number.isFinite(verdict.conviction)
+      ? Math.max(0, Math.min(5, Math.round(verdict.conviction)))
+      : typeof outcomeContext?.conviction === "number" &&
+          Number.isFinite(outcomeContext.conviction)
+        ? Math.max(0, Math.min(5, Math.round(outcomeContext.conviction)))
+        : null;
+  const convictionLabel = parsedConviction != null ? `${parsedConviction}/5` : "—/5";
+  const agreement = asText(verdict.agreement);
+  const verdictDate = formatVerdictDate(
+    verdict.generated_at || outcomeContext?.createdAt,
+  );
+
+  const lines: string[] = [];
+  lines.push(`# ${resolvedTicker} — House Verdict Audit (${action} · ${convictionLabel})`);
+  lines.push("");
+
+  const metaParts: string[] = [];
+  if (agreement) metaParts.push(`**Agreement:** ${agreement}`);
+  if (verdictDate) metaParts.push(`**Date:** ${verdictDate}`);
+  if (metaParts.length > 0) {
+    lines.push(metaParts.join(" · "));
+  }
+  if (outcomeContext) {
+    lines.push(formatOutcomeLine(outcomeContext, resolvedTicker));
+  }
+  if (metaParts.length > 0 || outcomeContext) {
+    lines.push("");
+  }
+
+  const cleanDecidingReason = collapseWhitespace(
+    stripCitationTags(verdict.deciding_reason),
+  );
+  lines.push("## Deciding Factor");
+  lines.push("");
+  lines.push(
+    cleanDecidingReason || "_No deciding factor recorded on this house verdict._",
+  );
+  lines.push("");
+
+  const cleanSummary = collapseWhitespace(stripCitationTags(verdict.summary));
+  if (cleanSummary) {
+    lines.push("## Weighted Synthesis");
+    lines.push("");
+    lines.push(cleanSummary);
+    lines.push("");
+  }
+
+  const votes = normalizeAnalystVotes(verdict);
+  lines.push("## 4-Desk Vote Snapshot");
+  lines.push("");
+  if (votes.length === 0) {
+    lines.push("_No individual desk votes captured on this house verdict._");
+  } else {
+    for (const vote of votes) {
+      const convSuffix = vote.conviction != null ? ` (${vote.conviction}/5)` : "";
+      const detailSuffix = vote.oneLine ? `: ${vote.oneLine}` : "";
+      lines.push(`- **${vote.name}** — ${vote.stance}${convSuffix}${detailSuffix}`);
+    }
+  }
+  lines.push("");
+
+  const cleanDissent = collapseWhitespace(stripCitationTags(verdict.dissent));
+  const cleanRisk = collapseWhitespace(stripCitationTags(verdict.risk_assessment));
+  if (cleanDissent || cleanRisk) {
+    lines.push("## Dissent & Risk Assessment");
+    lines.push("");
+    if (cleanDissent) {
+      lines.push(`- **Strongest Dissent:** ${cleanDissent}`);
+    }
+    if (cleanRisk) {
+      lines.push(`- **Risk Assessment:** ${cleanRisk}`);
+    }
+    lines.push("");
+  }
+
+  const horizons = normalizeHorizonRows(verdict);
+  if (horizons.length > 0) {
+    lines.push("## 3-Horizon House Stances");
+    lines.push("");
+    for (const entry of horizons) {
+      const windowText = asText(entry.call.window) || entry.windowLabel;
+      const convText =
+        typeof entry.call.conviction === "number" &&
+        Number.isFinite(entry.call.conviction)
+          ? ` (${Math.round(entry.call.conviction)}/5)`
+          : "";
+      const summaryText = entry.summary ? ` — ${entry.summary}` : "";
+      lines.push(
+        `- **${entry.code} (${windowText}):** ${stanceLabel(entry.call.stance)}${convText}${summaryText}`,
+      );
+    }
+    lines.push("");
+  }
+
+  lines.push(
+    "> Not financial advice. Generated by MarketPulse for research & educational use.",
+  );
+
+  return lines.join("\n");
+}
+
+/**
+ * Pure helper generating a crisp single-line private ticker note capped strictly
+ * at `TICKER_NOTE_MAX_LENGTH` (200 chars), cleanly truncated with `…` if longer.
+ */
+export function buildHouseVerdictNoteSummary(
+  verdict: ChiefVerdictWithSnapshot,
+  outcomeContext?: HouseVerdictOutcomeContext | null,
+): string {
+  const parts: string[] = ["House Call"];
+  const action = asText(verdict.action).toUpperCase();
+  if (action) parts.push(action);
+  if (typeof verdict.conviction === "number" && Number.isFinite(verdict.conviction)) {
+    parts.push(`${Math.max(0, Math.min(5, Math.round(verdict.conviction)))}/5`);
+  }
+  if (outcomeContext) {
+    parts.push(formatOutcomeBadge(outcomeContext));
+  }
+
+  const prefix = `[${parts.join(" · ")}]`;
+  const cleanBody =
+    collapseWhitespace(stripCitationTags(verdict.deciding_reason)) ||
+    collapseWhitespace(stripCitationTags(verdict.summary));
+  const full = cleanBody ? `${prefix} ${cleanBody}` : prefix;
+  return truncateToNoteLimit(full, TICKER_NOTE_MAX_LENGTH);
+}
+
 export function HouseVerdictInspectDrawer({
   ticker,
   verdictId = null,
@@ -200,6 +447,26 @@ export function HouseVerdictInspectDrawer({
       ? verdictId
       : null;
   const open = normalizedTicker.length > 0;
+  const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
+  const [savedNoteKey, setSavedNoteKey] = React.useState<string | null>(null);
+  const copyTimerRef = React.useRef<number | null>(null);
+  const saveNoteTimerRef = React.useRef<number | null>(null);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current != null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const query = useQuery({
     queryKey: [
@@ -243,56 +510,23 @@ export function HouseVerdictInspectDrawer({
 
   const verdict = (query.data ?? null) as ChiefVerdictWithSnapshot | null;
 
-  const analystVotes = React.useMemo(() => {
-    if (!verdict) return [];
-    const list: AnalystSnapshotItem[] =
-      Array.isArray(verdict.analyst_snapshot) && verdict.analyst_snapshot.length > 0
-        ? verdict.analyst_snapshot
-        : Array.isArray(verdict.analysts)
-          ? verdict.analysts
-          : [];
+  const analystVotes = React.useMemo(
+    () => normalizeAnalystVotes(verdict),
+    [verdict],
+  );
 
-    return list.map((item, idx) => {
-      const name = asText(item.agent_name) || asText(item.name) || `Desk ${idx + 1}`;
-      const stance = (asText(item.signal) || asText(item.stance) || "NEUTRAL").toUpperCase();
-      const parsedConviction =
-        typeof item.conviction === "number"
-          ? item.conviction
-          : typeof item.conviction === "string" && item.conviction.trim() !== ""
-            ? Number(item.conviction)
-            : Number.NaN;
-      const conviction = Number.isFinite(parsedConviction)
-        ? Math.max(0, Math.min(5, Math.round(parsedConviction)))
-        : null;
-      const oneLine = stripCitationTags(asText(item.one_line));
-      return {
-        key: `${item.agent_id ?? idx}-${name}`,
-        name,
-        stance,
-        conviction,
-        oneLine,
-      };
-    });
-  }, [verdict]);
-
-  const horizonRows = React.useMemo(() => {
-    if (!verdict || !hasHorizonCall(verdict.horizons)) return [];
-    return HORIZON_ORDER.flatMap((entry) => {
-      const call = verdict.horizons?.[entry.key];
-      if (!call?.stance) return [];
-      const why = stripCitationTags(call.why);
-      const invalidation = stripCitationTags(call.invalidated_if);
-      return [
-        {
-          ...entry,
-          call,
-          summary: why || (invalidation ? `Invalidated if ${invalidation}` : ""),
-        },
-      ];
-    });
-  }, [verdict]);
+  const horizonRows = React.useMemo(
+    () => normalizeHorizonRows(verdict),
+    [verdict],
+  );
 
   if (!open || !isClient) return null;
+
+  const verdictScopeKey = verdict
+    ? `${normalizedTicker}:${resolvedVerdictId ?? verdict.generated_at ?? verdict.action}`
+    : null;
+  const isCopied = Boolean(verdictScopeKey && copiedKey === verdictScopeKey);
+  const isSavedNote = Boolean(verdictScopeKey && savedNoteKey === verdictScopeKey);
 
   const companyLabel = TICKER_COMPANY_LABELS[normalizedTicker] ?? null;
   const outcomeBadgeText = outcomeContext ? formatOutcomeBadge(outcomeContext) : null;
@@ -310,6 +544,48 @@ export function HouseVerdictInspectDrawer({
   const cleanDissent = verdict ? stripCitationTags(verdict.dissent) : "";
   const cleanRiskAssessment = verdict ? stripCitationTags(verdict.risk_assessment) : "";
   const decisionDeskHref = `/tickers?ticker=${encodeURIComponent(normalizedTicker)}`;
+
+  async function handleCopyAudit() {
+    if (!verdict || !verdictScopeKey) return;
+    const markdown = buildHouseVerdictAuditMarkdown(
+      verdict,
+      outcomeContext,
+      normalizedTicker,
+    );
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !mountedRef.current) return;
+    playDeskSound("tick");
+    const targetKey = verdictScopeKey;
+    setCopiedKey(targetKey);
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedKey((current) => (current === targetKey ? null : current));
+      }
+      copyTimerRef.current = null;
+    }, 1800);
+  }
+
+  function handleSaveToNote() {
+    if (!verdict || !normalizedTicker || !verdictScopeKey) return;
+    const noteSummary = buildHouseVerdictNoteSummary(verdict, outcomeContext);
+    const saved = saveTickerNote(normalizedTicker, noteSummary);
+    if (!saved) return;
+    playDeskSound("complete");
+    const targetKey = verdictScopeKey;
+    setSavedNoteKey(targetKey);
+    if (saveNoteTimerRef.current != null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteKey((current) => (current === targetKey ? null : current));
+      }
+      saveNoteTimerRef.current = null;
+    }, 1800);
+  }
 
   function handleAskChat() {
     if (!normalizedTicker) return;
@@ -803,24 +1079,70 @@ export function HouseVerdictInspectDrawer({
         </div>
 
         {/* Sticky Action Footer */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5">
-          <button
-            type="button"
-            onClick={handleAskChat}
-            className="al-chip-btn"
-          >
-            <MessageSquareText
-              className="size-3.5 shrink-0"
-              style={{ color: "var(--al-gold)" }}
-              aria-hidden="true"
-            />
-            <span>Ask Chat</span>
-          </button>
+        <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="house-verdict-copy-btn"
+              data-copied={isCopied ? "true" : "false"}
+              onClick={() => void handleCopyAudit()}
+              disabled={!verdict}
+              className={cn(
+                "al-chip-btn max-w-full whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
+                isCopied &&
+                  "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-300 dark:hover:text-emerald-300",
+              )}
+            >
+              {isCopied ? (
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{isCopied ? "Copied" : "Copy Audit"}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="house-verdict-save-note-btn"
+              data-saved={isSavedNote ? "true" : "false"}
+              onClick={handleSaveToNote}
+              disabled={!verdict || !normalizedTicker}
+              className={cn(
+                "al-chip-btn max-w-full whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
+                isSavedNote &&
+                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              )}
+            >
+              {isSavedNote ? (
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <NotebookPen
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{isSavedNote ? "Saved" : "Save to Note"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleAskChat}
+              className="al-chip-btn max-w-full whitespace-nowrap"
+            >
+              <MessageSquareText
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-gold)" }}
+                aria-hidden="true"
+              />
+              <span>Ask Chat</span>
+            </button>
+          </div>
 
           <Link
             href={decisionDeskHref}
             onClick={onClose}
-            className="al-gold-gradient inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold"
+            className="al-gold-gradient inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-semibold"
           >
             Open Decision Desk →
           </Link>

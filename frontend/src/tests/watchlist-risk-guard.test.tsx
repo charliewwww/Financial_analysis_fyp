@@ -31,6 +31,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getHktDateKey } from "@/lib/commute-review-store";
 import * as deskAudio from "@/lib/desk-audio";
+import * as tearSheet from "@/lib/tear-sheet";
 import {
   LEVEL_ALERTS_STORAGE_KEY,
   armTickerPlanAlerts,
@@ -59,9 +60,15 @@ import { AppNav } from "@/components/AppNav";
 import { MobileNav } from "@/components/MobileNav";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import {
+  OVERNIGHT_HEAT_CEILING_PRESETS,
+  OVERNIGHT_HEAT_CEILING_STORAGE_KEY,
   WatchlistRiskGuard,
+  buildWatchlistRiskGuardBriefMarkdown,
   clearGuardRegimeCache,
   computeOvernightHeatBudget,
+  computeWatchlistRiskSummary,
+  readOvernightHeatCeilingPct,
+  writeOvernightHeatCeilingPct,
   type WatchlistRiskRow,
 } from "@/components/WatchlistRiskGuard";
 import { FloatingEvidenceChat } from "@/components/FloatingEvidenceChat";
@@ -8444,5 +8451,321 @@ describe("ListBoard Direct Row Pin, Conditional Pinned Filter & Evidence/Convict
     expect(screen.getByTestId("list-filter-pinned")).toHaveClass("shrink-0", "whitespace-nowrap");
     expect(screen.getByTestId("list-filter-in-book")).toHaveClass("shrink-0", "whitespace-nowrap");
     expect(screen.getByTestId("list-row-in-book-NVDA")).toHaveClass("shrink-0", "whitespace-nowrap");
+  });
+});
+
+describe("Cycle 109 Track 109C: Sleep-Well Heat Ceiling Quick-Tuner & Copy Risk Brief", () => {
+  const fourDirectionalRows: WatchlistRiskRow[] = [
+    { ticker: "NVDA", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 92 },
+    { ticker: "AMD", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 84 },
+    { ticker: "AVGO", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 80 },
+    { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 86 },
+    { ticker: "MSFT", sector: "Cloud & Software", signal: "NEUTRAL", evidencePct: 78 },
+  ];
+
+  it("tunes the Sleep-Well heat ceiling across 3% / 5% / 8%, flipping a 4% heat budget between safe and elevated, persisting to localStorage, and playing tick audio", () => {
+    expect(OVERNIGHT_HEAT_CEILING_PRESETS).toEqual([3, 5, 8]);
+    expect(readOvernightHeatCeilingPct()).toBe(5);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { unmount } = render(<WatchlistRiskGuard rows={fourDirectionalRows} />);
+
+      const heatStrip = screen.getByTestId("watchlist-heat-budget");
+      const ceilingGroup = within(heatStrip).getByRole("group", {
+        name: "Heat ceiling",
+      });
+      const btn3 = within(ceilingGroup).getByTestId("heat-ceiling-pct-3");
+      const btn5 = within(ceilingGroup).getByTestId("heat-ceiling-pct-5");
+      const btn8 = within(ceilingGroup).getByTestId("heat-ceiling-pct-8");
+
+      // Default 5% ceiling: 4 × 1% = 4% -> safe (80% utilization)
+      expect(btn5).toHaveAttribute("aria-pressed", "true");
+      expect(btn5).toHaveAttribute("data-active", "true");
+      expect(btn3).toHaveAttribute("aria-pressed", "false");
+      expect(btn8).toHaveAttribute("aria-pressed", "false");
+      expect(heatStrip).toHaveAttribute("data-heat-status", "safe");
+      expect(within(heatStrip).getByTestId("watchlist-heat-status-pill")).toHaveTextContent(
+        "Within 5% Sleep-Well ceiling",
+      );
+      expect(within(heatStrip).getByTestId("watchlist-heat-bar-fill")).toHaveStyle({
+        width: "80%",
+      });
+
+      // Switch ceiling from 5% -> 3%: 4% heat flips to elevated (100% bar, cap at 3 trades)
+      soundSpy.mockClear();
+      fireEvent.click(btn3);
+      expect(btn3).toHaveAttribute("aria-pressed", "true");
+      expect(btn3).toHaveAttribute("data-active", "true");
+      expect(btn5).toHaveAttribute("aria-pressed", "false");
+      expect(heatStrip).toHaveAttribute("data-heat-status", "elevated");
+      expect(within(heatStrip).getByTestId("watchlist-heat-status-pill")).toHaveTextContent(
+        "Over 3% ceiling · cap at 3 trades",
+      );
+      expect(within(heatStrip).getByTestId("watchlist-heat-bar-fill")).toHaveStyle({
+        width: "100%",
+      });
+      expect(window.localStorage.getItem(OVERNIGHT_HEAT_CEILING_STORAGE_KEY)).toBe("3");
+      expect(readOvernightHeatCeilingPct()).toBe(3);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Remount preserves persisted 3% ceiling
+      unmount();
+      render(<WatchlistRiskGuard rows={fourDirectionalRows} />);
+      const remountedStrip = screen.getByTestId("watchlist-heat-budget");
+      expect(within(remountedStrip).getByTestId("heat-ceiling-pct-3")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(remountedStrip).toHaveAttribute("data-heat-status", "elevated");
+
+      // Switch ceiling to 8%: 4% heat returns to safe (50% utilization)
+      fireEvent.click(within(remountedStrip).getByTestId("heat-ceiling-pct-8"));
+      expect(within(remountedStrip).getByTestId("heat-ceiling-pct-8")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(remountedStrip).toHaveAttribute("data-heat-status", "safe");
+      expect(
+        within(remountedStrip).getByTestId("watchlist-heat-status-pill"),
+      ).toHaveTextContent("Within 8% Sleep-Well ceiling");
+      expect(within(remountedStrip).getByTestId("watchlist-heat-bar-fill")).toHaveStyle({
+        width: "50%",
+      });
+      expect(window.localStorage.getItem(OVERNIGHT_HEAT_CEILING_STORAGE_KEY)).toBe("8");
+
+      // External writer updates mounted component reactively
+      act(() => {
+        writeOvernightHeatCeilingPct(5);
+      });
+      expect(within(remountedStrip).getByTestId("heat-ceiling-pct-5")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("renders high-contrast solid editorial brushed-gold active pill classes (zero .al-glass, zero .al-chip-btn on Ceiling) and mobile-safe wrapping", () => {
+    const { container } = render(<WatchlistRiskGuard rows={fourDirectionalRows} />);
+
+    // Zero .al-glass tokens anywhere in WatchlistRiskGuard
+    expect(container.querySelectorAll(".al-glass")).toHaveLength(0);
+    expect(container.innerHTML).not.toMatch(/\bal-glass\b/);
+
+    const activeCeiling = screen.getByTestId("heat-ceiling-pct-5");
+    const inactiveCeiling = screen.getByTestId("heat-ceiling-pct-3");
+
+    expect(activeCeiling.className).not.toContain("al-chip-btn");
+    expect(activeCeiling.className).toContain("border-[var(--al-gold)]");
+    expect(activeCeiling.className).toContain("bg-[#fef9eb]");
+    expect(activeCeiling.className).toContain("text-[#7c5a00]");
+    expect(activeCeiling.className).toContain("dark:bg-[#241d0c]");
+    expect(activeCeiling.className).toContain("dark:text-[#f5d57a]");
+    expect(inactiveCeiling.className).not.toContain("al-chip-btn");
+    expect(inactiveCeiling.className).not.toContain("bg-[#fef9eb]");
+
+    // Risk/trade preserves .al-chip-btn & data-active while upgrading selected contrast
+    const activeRisk = screen.getByTestId("heat-risk-pct-1");
+    expect(activeRisk.className).toContain("al-chip-btn");
+    expect(activeRisk).toHaveAttribute("data-active", "true");
+    expect(activeRisk).toHaveAttribute("aria-pressed", "true");
+    expect(activeRisk.className).toContain("bg-[#fef9eb]");
+    expect(activeRisk.className).toContain("bg-none");
+    expect(activeRisk.className).toContain("text-[#7c5a00]");
+    expect(activeRisk.className).toContain("dark:bg-[#241d0c]");
+    expect(activeRisk.className).toContain("dark:text-[#f5d57a]");
+
+    // Mobile 390x844 overflow guards
+    const guard = screen.getByTestId("watchlist-risk-guard");
+    expect(guard).toHaveClass("min-w-0", "max-w-full");
+    expect(screen.getByRole("group", { name: "Heat ceiling" })).toHaveClass("flex-wrap");
+    expect(screen.getByTestId("risk-guard-copy-brief-btn")).toHaveClass(
+      "shrink-0",
+      "whitespace-nowrap",
+    );
+  });
+
+  it("formats buildWatchlistRiskGuardBriefMarkdown for a concentrated, over-ceiling portfolio with live macro regime & scope label", () => {
+    const summary = computeWatchlistRiskSummary(fourDirectionalRows);
+    expect(summary).not.toBeNull();
+    const heat = computeOvernightHeatBudget(fourDirectionalRows, 1, 3);
+    const regime: MarketRegimeResponse = {
+      as_of: "2026-12-23T12:00:00Z",
+      regime: "risk_off",
+      regime_label: "Risk-Off",
+      vix_level: 27.4,
+      regime_note: "Elevated volatility",
+      indices: [],
+    };
+
+    const md = buildWatchlistRiskGuardBriefMarkdown(summary!, heat, regime, "US Universe");
+
+    expect(md).toContain("# Watchlist Portfolio Guard Brief (US Universe)");
+    expect(md).toContain("Concentrated");
+    expect(md).toContain("Top Sector: AI & Semiconductors 60% (3/5)");
+    expect(md).toContain("correlated drawdown risk");
+    expect(md).toContain("60% Bullish / 20% Bearish (5 directional calls)");
+    expect(md).toContain("84% across 5 covered stocks");
+    expect(md).toContain(
+      "4 × 1% = 4% vs 3% Sleep-Well ceiling (OVER CEILING, max 3 safe trades)",
+    );
+    expect(md).toContain("Macro Regime:** Risk-Off · VIX 27.4");
+    expect(md).toContain("Suggested Pair Comparison:** NVDA vs LLY");
+  });
+
+  it("formats buildWatchlistRiskGuardBriefMarkdown cleanly for balanced spread, safe heat, omitted regime/scope, and N/A evidence", () => {
+    const balancedRows: WatchlistRiskRow[] = [
+      { ticker: "NVDA", sector: "AI & Semiconductors", signal: "BULLISH", evidencePct: 88 },
+      { ticker: "MSFT", sector: "Cloud & Software", signal: "NEUTRAL", evidencePct: 76 },
+      { ticker: "LLY", sector: "Healthcare", signal: "BEARISH", evidencePct: 82 },
+    ];
+    const balancedSummary = computeWatchlistRiskSummary(balancedRows)!;
+    const safeHeat = computeOvernightHeatBudget(balancedRows, 1, 5);
+
+    const balancedMd = buildWatchlistRiskGuardBriefMarkdown(balancedSummary, safeHeat, null);
+    expect(balancedMd).toMatch(/^# Watchlist Portfolio Guard Brief\n/);
+    expect(balancedMd).toContain("Balanced Spread (3 sectors)");
+    expect(balancedMd).not.toContain("correlated drawdown risk");
+    expect(balancedMd).toContain(
+      "2 × 1% = 2% vs 5% Sleep-Well ceiling (Within ceiling, max 5 safe trades)",
+    );
+    expect(balancedMd).not.toContain("Macro Regime:");
+
+    // Uncovered rows: N/A evidence + idle heat (no Overnight Heat Budget line) + no compare pair
+    const uncoveredRows: WatchlistRiskRow[] = [
+      { ticker: "AAPL", sector: "Consumer Tech", signal: null, evidencePct: null },
+      { ticker: "MSFT", sector: "Cloud & Software", signal: null, evidencePct: null },
+    ];
+    const uncoveredSummary = computeWatchlistRiskSummary(uncoveredRows)!;
+    const idleHeat = computeOvernightHeatBudget(uncoveredRows, 1, 5);
+    const uncoveredMd = buildWatchlistRiskGuardBriefMarkdown(uncoveredSummary, idleHeat);
+
+    expect(uncoveredMd).toContain("Avg Evidence Backing:** N/A");
+    expect(uncoveredMd).not.toContain("Overnight Heat Budget:");
+    expect(uncoveredMd).not.toContain("Suggested Pair Comparison:");
+  });
+
+  it("copies Markdown brief on click, renders <Check /> + 'Copied brief' with ZERO duplicate '✓ ', plays tick audio, and reverts after 1800ms", async () => {
+    const copySpy = vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    vi.useFakeTimers();
+    try {
+      render(
+        <WatchlistRiskGuard rows={fourDirectionalRows} scopeLabel="US Universe" />,
+      );
+
+      const copyBtn = screen.getByTestId("risk-guard-copy-brief-btn");
+      expect(copyBtn).toHaveTextContent("Copy Risk Brief");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copiedText = copySpy.mock.calls[0]?.[0] ?? "";
+      expect(copiedText).toContain("# Watchlist Portfolio Guard Brief (US Universe)");
+      expect(copiedText).toContain("Top Sector: AI & Semiconductors 60% (3/5)");
+      expect(copiedText).toContain(
+        "4 × 1% = 4% vs 5% Sleep-Well ceiling (Within ceiling, max 5 safe trades)",
+      );
+
+      // Shows <Check /> SVG + "Copied brief" with ZERO duplicate "✓ " prefix
+      expect(copyBtn).toHaveTextContent("Copied brief");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelector("svg")).not.toBeNull();
+      expect(copyBtn.className).toContain("border-[var(--al-gold)]");
+      expect(copyBtn.className).toContain("bg-[#fef9eb]");
+      expect(copyBtn.className).toContain("text-[#7c5a00]");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Reverts cleanly after 1800ms
+      act(() => {
+        vi.advanceTimersByTime(1799);
+      });
+      expect(copyBtn).toHaveTextContent("Copied brief");
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Risk Brief");
+    } finally {
+      vi.useRealTimers();
+      copySpy.mockRestore();
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("cleans up the pending 1800ms Copy Risk Brief timer on unmount via window.clearTimeout", async () => {
+    const copySpy = vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(true);
+
+    vi.useFakeTimers();
+    try {
+      const setTimeoutSpy = vi.spyOn(window, "setTimeout");
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+      try {
+        const { unmount } = render(<WatchlistRiskGuard rows={fourDirectionalRows} />);
+
+        const copyBtn = screen.getByTestId("risk-guard-copy-brief-btn");
+        setTimeoutSpy.mockClear();
+        await act(async () => {
+          fireEvent.click(copyBtn);
+          await Promise.resolve();
+        });
+        expect(copyBtn).toHaveTextContent("Copied brief");
+
+        const copyTimerCallIdx = setTimeoutSpy.mock.calls.findIndex(
+          (call) => call[1] === 1800,
+        );
+        expect(copyTimerCallIdx).toBeGreaterThanOrEqual(0);
+        const copyTimerId = setTimeoutSpy.mock.results[copyTimerCallIdx]?.value;
+        expect(copyTimerId).toBeDefined();
+
+        clearTimeoutSpy.mockClear();
+        unmount();
+        expect(clearTimeoutSpy).toHaveBeenCalledWith(copyTimerId);
+      } finally {
+        clearTimeoutSpy.mockRestore();
+        setTimeoutSpy.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+      copySpy.mockRestore();
+    }
+  });
+
+  it("stays idle without showing Copied brief or playing audio if clipboard write fails", async () => {
+    const copySpy = vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(false);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      render(<WatchlistRiskGuard rows={fourDirectionalRows} />);
+
+      const copyBtn = screen.getByTestId("risk-guard-copy-brief-btn");
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      expect(copyBtn).toHaveTextContent("Copy Risk Brief");
+      expect(copyBtn).not.toHaveTextContent("Copied brief");
+      expect(soundSpy).not.toHaveBeenCalled();
+
+      copySpy.mockRejectedValueOnce(new Error("Clipboard denied"));
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(copyBtn).toHaveTextContent("Copy Risk Brief");
+      expect(soundSpy).not.toHaveBeenCalled();
+    } finally {
+      copySpy.mockRestore();
+      soundSpy.mockRestore();
+    }
   });
 });

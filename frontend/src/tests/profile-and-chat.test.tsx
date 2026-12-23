@@ -2223,13 +2223,415 @@ describe("SignalEvidenceChat (Cycle 95B: Save to Note & Copy Thread)", () => {
     } finally {
       setTimeoutSpy?.mockRestore();
       clearTimeoutSpy?.mockRestore();
-      vi.useRealTimers();
       errorSpy.mockRestore();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
       if (originalClipboard) {
         Object.defineProperty(navigator, "clipboard", originalClipboard);
       } else {
         Reflect.deleteProperty(navigator, "clipboard");
       }
     }
+  });
+});
+
+// ── SignalEvidenceChat (Cycle 109B: Guided Angles, Clear Thread & Mobile Input) ─
+
+describe("SignalEvidenceChat (Cycle 109B: Guided Angles, Clear Thread & Mobile Input)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("getAngleSuggestedQuestions returns curated US & HKEX prompt packs per angle and preserves custom thesis prompts", async () => {
+    const { getAngleSuggestedQuestions } = await import(
+      "@/components/SignalEvidenceChat"
+    );
+
+    expect(getAngleSuggestedQuestions("thesis", "NVDA")).toEqual([
+      "What changed?",
+      "What would invalidate this?",
+      "Supply-chain ripple to peers?",
+      "Which claims are verified?",
+    ]);
+    expect(getAngleSuggestedQuestions("thesis", "0700.hk")).toEqual([
+      "Key HK$ support & invalidation?",
+      "Southbound & China macro risks?",
+      "Where do the 4 desks disagree?",
+      "Which claims are verified?",
+    ]);
+    expect(
+      getAngleSuggestedQuestions("thesis", "NVDA", ["Custom thesis check?"]),
+    ).toEqual(["Custom thesis check?"]);
+
+    expect(getAngleSuggestedQuestions("risk", "NVDA")).toEqual([
+      "What price invalidates this?",
+      "Biggest downside catalyst?",
+      "Earnings or guidance gap risk?",
+      "Where do desks disagree on risk?",
+    ]);
+    expect(getAngleSuggestedQuestions("risk", "0700.HK")).toEqual([
+      "Key HK$ stop & invalidation?",
+      "Southbound or policy gap risk?",
+      "Earnings or guidance downside?",
+      "Where do desks disagree on risk?",
+    ]);
+
+    expect(getAngleSuggestedQuestions("positioning", "NVDA")).toEqual([
+      "Bull vs bear in 3 bullets?",
+      "What proves the bull case next?",
+      "How strong is citation grounding?",
+      "How does this compare to peers?",
+    ]);
+    expect(getAngleSuggestedQuestions("positioning", "0700.HK")).toEqual([
+      "Bull vs bear in 3 bullets?",
+      "Key catalyst for re-rating?",
+      "How strong is citation grounding?",
+      "Compare HKEX sector peers?",
+    ]);
+    // Custom thesis prompts do not override risk or positioning packs
+    expect(
+      getAngleSuggestedQuestions("risk", "NVDA", ["Custom thesis check?"]),
+    ).toEqual([
+      "What price invalidates this?",
+      "Biggest downside catalyst?",
+      "Earnings or guidance gap risk?",
+      "Where do desks disagree on risk?",
+    ]);
+  });
+
+  it("switches US guided angles (Thesis -> Risk & Stop -> Positioning) with high-contrast brushed-gold active styling, aria-selected, tick audio, and submits clicked angle prompt", async () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+    const api = await import("@/lib/api");
+    vi.mocked(api.askSignalEvidence).mockResolvedValue({
+      answer: "Bull case rests on CoWoS expansion; bear case watches capex digestion.",
+      citations: [],
+      limitations: [],
+      grounded: true,
+      suggested_questions: [],
+    });
+
+    const { SignalEvidenceChat } = await import(
+      "@/components/SignalEvidenceChat"
+    );
+    renderWithProviders(<SignalEvidenceChat cardId={901} ticker="NVDA" />);
+
+    const tablist = screen.getByTestId("chat-angle-tabs");
+    expect(tablist).toHaveAttribute("role", "tablist");
+    expect(tablist).toHaveAttribute("aria-label", "Question angle");
+
+    const thesisTab = screen.getByTestId("chat-angle-thesis");
+    const riskTab = screen.getByTestId("chat-angle-risk");
+    const positioningTab = screen.getByTestId("chat-angle-positioning");
+
+    expect(thesisTab).toHaveAttribute("role", "tab");
+    expect(thesisTab).toHaveAttribute("aria-selected", "true");
+    expect(riskTab).toHaveAttribute("aria-selected", "false");
+    expect(positioningTab).toHaveAttribute("aria-selected", "false");
+
+    // High-contrast solid brushed-gold active classes (never .al-chip-btn)
+    expect(thesisTab.className).toContain("border-[var(--al-gold)]");
+    expect(thesisTab.className).toContain("bg-[#fef9eb]");
+    expect(thesisTab.className).toContain("text-[#7c5a00]");
+    expect(thesisTab.className).toContain("dark:bg-[#241d0c]");
+    expect(thesisTab.className).toContain("dark:text-[#f5d57a]");
+    expect(thesisTab.className).not.toContain("al-chip-btn");
+    expect(riskTab.className).toContain("bg-[var(--al-surface-elevated)]");
+    expect(riskTab.className).toContain("text-[var(--al-on-surface-muted)]");
+
+    // Switch to Risk & Stop
+    soundSpy.mockClear();
+    fireEvent.click(riskTab);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(riskTab).toHaveAttribute("aria-selected", "true");
+    expect(thesisTab).toHaveAttribute("aria-selected", "false");
+    expect(riskTab.className).toContain("bg-[#fef9eb]");
+    expect(riskTab.className).toContain("text-[#7c5a00]");
+    expect(riskTab.className).toContain("dark:bg-[#241d0c]");
+    expect(riskTab.className).toContain("dark:text-[#f5d57a]");
+    expect(
+      screen.getByRole("button", { name: "What price invalidates this?" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Biggest downside catalyst?" }),
+    ).toBeInTheDocument();
+
+    // Switch to Positioning & click a prompt to submit exact question
+    soundSpy.mockClear();
+    fireEvent.click(positioningTab);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(positioningTab).toHaveAttribute("aria-selected", "true");
+    expect(riskTab).toHaveAttribute("aria-selected", "false");
+
+    const bullBearPrompt = screen.getByRole("button", {
+      name: "Bull vs bear in 3 bullets?",
+    });
+    expect(bullBearPrompt).toBeInTheDocument();
+    fireEvent.click(bullBearPrompt);
+
+    await waitFor(() => {
+      expect(api.askSignalEvidence).toHaveBeenCalledWith(
+        901,
+        expect.objectContaining({ question: "Bull vs bear in 3 bullets?" }),
+      );
+    });
+  });
+
+  it("switches HKEX (.HK) guided angles, clears follow-up suggestionOverride on angle switch, and submits clicked HKEX prompt", async () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+    const api = await import("@/lib/api");
+    vi.mocked(api.askSignalEvidence)
+      .mockResolvedValueOnce({
+        answer: "Support sits near HK$374.20.",
+        citations: [],
+        limitations: [],
+        grounded: true,
+        suggested_questions: ["Follow-up HKEX check?"],
+      })
+      .mockResolvedValueOnce({
+        answer: "Daily close below HK$365.00 invalidates the HKEX setup.",
+        citations: [],
+        limitations: [],
+        grounded: true,
+        suggested_questions: [],
+      });
+
+    const { SignalEvidenceChat } = await import(
+      "@/components/SignalEvidenceChat"
+    );
+    renderWithProviders(<SignalEvidenceChat cardId={902} ticker="0700.HK" />);
+
+    // Turn 1 sets follow-up suggestionOverride while on thesis
+    fireEvent.click(
+      screen.getByRole("button", { name: "Key HK$ support & invalidation?" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Follow-up HKEX check?" }),
+    ).toBeInTheDocument();
+
+    // Switching to Risk & Stop clears suggestionOverride and shows HKEX risk pack
+    soundSpy.mockClear();
+    fireEvent.click(screen.getByTestId("chat-angle-risk"));
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(
+      screen.queryByRole("button", { name: "Follow-up HKEX check?" }),
+    ).not.toBeInTheDocument();
+
+    const hkStopPrompt = screen.getByRole("button", {
+      name: "Key HK$ stop & invalidation?",
+    });
+    expect(hkStopPrompt).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Southbound or policy gap risk?" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(hkStopPrompt);
+    await waitFor(() => {
+      expect(api.askSignalEvidence).toHaveBeenLastCalledWith(
+        902,
+        expect.objectContaining({ question: "Key HK$ stop & invalidation?" }),
+      );
+    });
+
+    // Switch to Positioning for HKEX pack
+    fireEvent.click(screen.getByTestId("chat-angle-positioning"));
+    expect(
+      screen.getByRole("button", { name: "Key catalyst for re-rating?" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Compare HKEX sector peers?" }),
+    ).toBeInTheDocument();
+  });
+
+  it("hides chat-clear-btn when empty, disables while pending, and clears messages, follow-ups, and active angle with tick audio on click", async () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+    const api = await import("@/lib/api");
+
+    let resolveReply!: (
+      value: Awaited<ReturnType<typeof api.askSignalEvidence>>,
+    ) => void;
+    const pendingReply = new Promise<
+      Awaited<ReturnType<typeof api.askSignalEvidence>>
+    >((resolve) => {
+      resolveReply = resolve;
+    });
+    vi.mocked(api.askSignalEvidence).mockReturnValueOnce(pendingReply);
+
+    const { SignalEvidenceChat } = await import(
+      "@/components/SignalEvidenceChat"
+    );
+    renderWithProviders(<SignalEvidenceChat cardId={903} ticker="NVDA" />);
+
+    // Hidden when empty
+    expect(screen.queryByTestId("chat-clear-btn")).not.toBeInTheDocument();
+
+    // Switch to Risk & Stop and send a prompt
+    fireEvent.click(screen.getByTestId("chat-angle-risk"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "What price invalidates this?" }),
+    );
+
+    // Visible and disabled while mutation is pending
+    const pendingClearBtn = screen.getByTestId("chat-clear-btn");
+    expect(pendingClearBtn).toBeDisabled();
+    expect(pendingClearBtn).toHaveAttribute("aria-label", "Clear chat thread");
+    expect(pendingClearBtn).toHaveTextContent("Clear");
+    expect(pendingClearBtn.textContent).not.toContain("✓");
+    expect(pendingClearBtn.querySelector("svg")).not.toBeNull();
+
+    await act(async () => {
+      resolveReply({
+        answer: "A daily close below $118 invalidates the breakout.",
+        citations: [],
+        limitations: [],
+        grounded: true,
+        suggested_questions: ["Check stop placement?"],
+      });
+    });
+
+    const clearBtn = await screen.findByTestId("chat-clear-btn");
+    expect(clearBtn).not.toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Check stop placement?" }),
+    ).toBeInTheDocument();
+
+    // Clicking Clear resets thread, restores thesis angle & default prompts, and plays tick
+    soundSpy.mockClear();
+    fireEvent.click(clearBtn);
+
+    expect(soundSpy).toHaveBeenCalledTimes(1);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.queryByTestId("chat-clear-btn")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("A daily close below $118 invalidates the breakout."),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Ask about the catalyst, risk, sources, claims, or supply-chain ripple attached to this card.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("chat-angle-thesis")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(
+      screen.getByRole("button", { name: "What changed?" }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders chat-clear-btn in compact/floating drawer mode (showHeader={false}) and clears thread cleanly", async () => {
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+    const api = await import("@/lib/api");
+    vi.mocked(api.askSignalEvidence).mockResolvedValueOnce({
+      answer: "CoWoS demand remained tight.",
+      citations: [],
+      limitations: [],
+      grounded: true,
+      suggested_questions: [],
+    });
+
+    const { SignalEvidenceChat } = await import(
+      "@/components/SignalEvidenceChat"
+    );
+    renderWithProviders(
+      <SignalEvidenceChat
+        cardId={904}
+        ticker="NVDA"
+        compact
+        showHeader={false}
+      />,
+    );
+
+    expect(screen.queryByTestId("chat-clear-btn")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "What changed?" }));
+    expect(
+      await screen.findByText("CoWoS demand remained tight."),
+    ).toBeInTheDocument();
+
+    const clearBtn = screen.getByTestId("chat-clear-btn");
+    expect(clearBtn).not.toBeDisabled();
+
+    soundSpy.mockClear();
+    fireEvent.click(clearBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.queryByTestId("chat-clear-btn")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("CoWoS demand remained tight."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("resets active angle cleanly back to thesis when cardId changes", async () => {
+    const { SignalEvidenceChat } = await import(
+      "@/components/SignalEvidenceChat"
+    );
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <SignalEvidenceChat cardId={905} ticker="NVDA" />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("chat-angle-positioning"));
+    expect(screen.getByTestId("chat-angle-positioning")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(
+      screen.getByRole("button", { name: "How does this compare to peers?" }),
+    ).toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MarketProvider>
+          <SignalEvidenceChat cardId={906} ticker="0700.HK" />
+        </MarketProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId("chat-angle-thesis")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByTestId("chat-angle-positioning")).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
+    expect(
+      screen.getByRole("button", { name: "Key HK$ support & invalidation?" }),
+    ).toBeInTheDocument();
+  });
+
+  it("uses mobile flex-column-safe min-h-10 shrink-0 sm:flex-1 sm:shrink input classes with zero bare flex-1 and zero .al-glass", async () => {
+    const { SignalEvidenceChat } = await import(
+      "@/components/SignalEvidenceChat"
+    );
+    const { container } = renderWithProviders(
+      <SignalEvidenceChat cardId={907} ticker="NVDA" />,
+    );
+
+    const input = screen.getByLabelText("Evidence question");
+    const classTokens = input.className.trim().split(/\s+/);
+    expect(classTokens).toContain("min-h-10");
+    expect(classTokens).toContain("min-w-0");
+    expect(classTokens).toContain("shrink-0");
+    expect(classTokens).toContain("sm:flex-1");
+    expect(classTokens).toContain("sm:shrink");
+    expect(classTokens).not.toContain("flex-1");
+    expect(classTokens).not.toContain("h-10");
+    expect(container.querySelector(".al-glass")).toBeNull();
   });
 });

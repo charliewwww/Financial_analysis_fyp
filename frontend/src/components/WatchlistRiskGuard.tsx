@@ -1,11 +1,28 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Activity, Network, Scale, ShieldAlert, ShieldCheck } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  Activity,
+  Check,
+  Copy,
+  Network,
+  Scale,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
 
 import { Pill } from "@/components/primitives";
 import * as api from "@/lib/api";
+import { playDeskSound } from "@/lib/desk-audio";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 export type RiskGuardSignal = "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED" | null;
@@ -125,6 +142,13 @@ export const OVERNIGHT_HEAT_RISK_STORAGE_KEY = "mp_watchlist_risk_per_trade_pct_
 const OVERNIGHT_HEAT_RISK_EVENT = "mp-watchlist-heat-risk-change";
 export const OVERNIGHT_HEAT_RISK_PRESETS = [0.5, 1, 2] as const;
 export type OvernightHeatRiskPct = (typeof OVERNIGHT_HEAT_RISK_PRESETS)[number];
+
+export const OVERNIGHT_HEAT_CEILING_STORAGE_KEY = "mp_watchlist_heat_ceiling_pct_v1";
+const OVERNIGHT_HEAT_CEILING_EVENT = "mp-watchlist-heat-ceiling-change";
+export const OVERNIGHT_HEAT_CEILING_PRESETS = [3, 5, 8] as const;
+export type OvernightHeatCeilingPct = (typeof OVERNIGHT_HEAT_CEILING_PRESETS)[number];
+const DEFAULT_OVERNIGHT_HEAT_CEILING_PCT: OvernightHeatCeilingPct = 5;
+
 export type OvernightHeatStatus = "idle" | "safe" | "elevated";
 
 export interface OvernightHeatBudget {
@@ -138,6 +162,59 @@ export interface OvernightHeatBudget {
 }
 
 let memoryHeatRiskPct: OvernightHeatRiskPct = 1;
+let memoryHeatCeilingPct: OvernightHeatCeilingPct = DEFAULT_OVERNIGHT_HEAT_CEILING_PCT;
+
+function parseStoredHeatCeilingPct(raw: string | null): OvernightHeatCeilingPct | null {
+  if (raw == null) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (parsed === 3 || parsed === 5 || parsed === 8) {
+    return parsed;
+  }
+  return null;
+}
+
+function subscribeHeatCeilingPct(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === OVERNIGHT_HEAT_CEILING_STORAGE_KEY) {
+      onStoreChange();
+    }
+  };
+  const handleCustom = () => onStoreChange();
+  window.addEventListener("storage", handleStorage);
+  window.addEventListener(OVERNIGHT_HEAT_CEILING_EVENT, handleCustom);
+  return () => {
+    window.removeEventListener("storage", handleStorage);
+    window.removeEventListener(OVERNIGHT_HEAT_CEILING_EVENT, handleCustom);
+  };
+}
+
+export function readOvernightHeatCeilingPct(): OvernightHeatCeilingPct {
+  if (typeof window === "undefined") return DEFAULT_OVERNIGHT_HEAT_CEILING_PCT;
+  try {
+    const raw = window.localStorage.getItem(OVERNIGHT_HEAT_CEILING_STORAGE_KEY);
+    return parseStoredHeatCeilingPct(raw) ?? DEFAULT_OVERNIGHT_HEAT_CEILING_PCT;
+  } catch {
+    return memoryHeatCeilingPct;
+  }
+}
+
+function getServerHeatCeilingSnapshot(): OvernightHeatCeilingPct {
+  return DEFAULT_OVERNIGHT_HEAT_CEILING_PCT;
+}
+
+export function writeOvernightHeatCeilingPct(next: OvernightHeatCeilingPct): void {
+  memoryHeatCeilingPct = next;
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(OVERNIGHT_HEAT_CEILING_STORAGE_KEY, String(next));
+  } catch {
+    /* ignore storage quota / private browsing failures */
+  }
+  window.dispatchEvent(new Event(OVERNIGHT_HEAT_CEILING_EVENT));
+}
 
 function sanitizeRiskPerTradePct(value: number): OvernightHeatRiskPct {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
@@ -478,6 +555,96 @@ export function computeWatchlistRiskSummary(
   };
 }
 
+/**
+ * Pure, deterministic Markdown brief builder for Watchlist Portfolio Guard
+ * concentration, directional crowding, evidence depth, Sleep-Well overnight
+ * heat budget, live macro regime, and suggested comparison pair.
+ */
+export function buildWatchlistRiskGuardBriefMarkdown(
+  summary: WatchlistRiskSummary,
+  heatBudget?: OvernightHeatBudget | null,
+  regimeData?: api.MarketRegimeResponse | null,
+  scopeLabel?: string,
+): string {
+  const cleanScope = scopeLabel?.trim();
+  const lines: string[] = [
+    cleanScope
+      ? `# Watchlist Portfolio Guard Brief (${cleanScope})`
+      : "# Watchlist Portfolio Guard Brief",
+    "",
+  ];
+
+  const spreadLead = summary.isConcentrated
+    ? "Concentrated"
+    : `Balanced Spread (${summary.sectorCount} ${summary.sectorCount === 1 ? "sector" : "sectors"})`;
+  const concentrationWarn = summary.isConcentrated
+    ? " — Warning: correlated drawdown risk if this theme reverses."
+    : "";
+  lines.push(
+    `- **Status & Sector Spread:** ${spreadLead} · Top Sector: ${summary.topSector.sector} ${summary.topSector.pct}% (${summary.topSector.count}/${summary.totalStocks})${concentrationWarn}`,
+  );
+
+  if (summary.signalCoveredCount > 0) {
+    const callsWord =
+      summary.signalCoveredCount === 1 ? "directional call" : "directional calls";
+    const crowdingWarn = summary.isBullishCrowded
+      ? " — One-sided bullish bias"
+      : summary.isBearishCrowded
+        ? " — One-sided bearish bias"
+        : "";
+    lines.push(
+      `- **Directional Crowding:** ${summary.bullPct}% Bullish / ${summary.bearPct}% Bearish (${summary.signalCoveredCount} ${callsWord})${crowdingWarn}`,
+    );
+  } else {
+    lines.push("- **Directional Crowding:** No directional calls yet (0 directional calls)");
+  }
+
+  if (summary.avgEvidence != null) {
+    const stocksWord = summary.coveredCount === 1 ? "covered stock" : "covered stocks";
+    lines.push(
+      `- **Avg Evidence Backing:** ${summary.avgEvidence}% across ${summary.coveredCount} ${stocksWord}`,
+    );
+  } else {
+    lines.push("- **Avg Evidence Backing:** N/A");
+  }
+
+  if (heatBudget && heatBudget.activeSetups > 0) {
+    const heatVerdict =
+      heatBudget.status === "elevated" ? "OVER CEILING" : "Within ceiling";
+    const tradesWord =
+      heatBudget.maxSafePositions === 1 ? "safe trade" : "safe trades";
+    lines.push(
+      `- **Overnight Heat Budget:** ${heatBudget.activeSetups} × ${heatBudget.riskPerTradePct}% = ${heatBudget.totalHeatPct}% vs ${heatBudget.ceilingPct}% Sleep-Well ceiling (${heatVerdict}, max ${heatBudget.maxSafePositions} ${tradesWord})`,
+    );
+  }
+
+  if (regimeData) {
+    const label =
+      regimeData.regime_label?.trim() ||
+      REGIME_FALLBACK_LABELS[regimeData.regime] ||
+      regimeData.regime;
+    const vixSuffix =
+      typeof regimeData.vix_level === "number" && Number.isFinite(regimeData.vix_level)
+        ? ` · VIX ${regimeData.vix_level.toFixed(1)}`
+        : "";
+    lines.push(`- **Macro Regime:** ${label}${vixSuffix}`);
+  }
+
+  if (summary.comparePair) {
+    const cleanPairLabel = summary.comparePair.label.replace(/\s*→\s*$/, "");
+    lines.push(
+      `- **Suggested Pair Comparison:** ${summary.comparePair.primary} vs ${summary.comparePair.secondary} (${cleanPairLabel})`,
+    );
+  }
+
+  lines.push("");
+  lines.push(
+    "> Not financial advice. Generated by MarketPulse for research & educational use.",
+  );
+
+  return lines.join("\n");
+}
+
 export function WatchlistRiskGuard({
   rows,
   activeSector,
@@ -490,14 +657,62 @@ export function WatchlistRiskGuard({
     getHeatRiskSnapshot,
     getServerHeatRiskSnapshot,
   );
+  const heatCeilingPct = useSyncExternalStore(
+    subscribeHeatCeilingPct,
+    readOvernightHeatCeilingPct,
+    getServerHeatCeilingSnapshot,
+  );
   const heatBudget = useMemo(
-    () => computeOvernightHeatBudget(rows, riskPerTradePct),
-    [rows, riskPerTradePct],
+    () => computeOvernightHeatBudget(rows, riskPerTradePct, heatCeilingPct),
+    [rows, riskPerTradePct, heatCeilingPct],
   );
   const [regimeData, setRegimeData] = useState<api.MarketRegimeResponse | null>(
     () => readFreshGuardRegimeCache(),
   );
+  const [copiedBrief, setCopiedBrief] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
   const shouldFetchRegime = Boolean(summary && heatBudget.activeSetups > 0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopyRiskBrief = useCallback(async () => {
+    if (!summary) return;
+    const markdown = buildWatchlistRiskGuardBriefMarkdown(
+      summary,
+      heatBudget,
+      regimeData,
+      scopeLabel,
+    );
+    let copied = false;
+    try {
+      copied = await copyTextToClipboard(markdown);
+    } catch {
+      copied = false;
+    }
+    if (!copied || !mountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedBrief(true);
+    if (typeof window !== "undefined") {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        if (!mountedRef.current) return;
+        setCopiedBrief(false);
+        copyTimerRef.current = null;
+      }, 1800);
+    }
+  }, [summary, heatBudget, regimeData, scopeLabel]);
 
   useEffect(() => {
     if (!shouldFetchRegime) return;
@@ -845,35 +1060,82 @@ export function WatchlistRiskGuard({
               )}
             </div>
 
-            {/* Right: Per-Trade Risk Selector (0.5% / 1% / 2%) */}
-            <div
-              role="group"
-              aria-label="Risk per trade"
-              className="flex shrink-0 flex-wrap items-center gap-1"
-            >
-              <span
-                className="mr-0.5 text-[10px] font-semibold uppercase tracking-wider"
-                style={{ color: "var(--al-on-surface-muted)" }}
+            {/* Right: Per-Trade Risk Selector (0.5% / 1% / 2%) + Heat Ceiling Tuner (3% / 5% / 8%) */}
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1.5">
+              <div
+                role="group"
+                aria-label="Risk per trade"
+                className="flex min-w-0 flex-wrap items-center gap-1"
               >
-                Risk/trade
-              </span>
-              {OVERNIGHT_HEAT_RISK_PRESETS.map((preset) => {
-                const selected = heatBudget.riskPerTradePct === preset;
-                return (
-                  <button
-                    key={preset}
-                    type="button"
-                    data-testid={`heat-risk-pct-${preset}`}
-                    aria-pressed={selected}
-                    data-active={selected ? "true" : "false"}
-                    onClick={() => writeHeatRiskPct(preset)}
-                    title={`Assume ${preset}% portfolio risk per stop-loss`}
-                    className="al-chip-btn px-2 py-0.5 text-[11px] leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-                  >
-                    {preset}%
-                  </button>
-                );
-              })}
+                <span
+                  className="mr-0.5 text-[10px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Risk/trade
+                </span>
+                {OVERNIGHT_HEAT_RISK_PRESETS.map((preset) => {
+                  const selected = heatBudget.riskPerTradePct === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      data-testid={`heat-risk-pct-${preset}`}
+                      aria-pressed={selected}
+                      data-active={selected ? "true" : "false"}
+                      onClick={() => {
+                        writeHeatRiskPct(preset);
+                        playDeskSound("tick");
+                      }}
+                      title={`Assume ${preset}% portfolio risk per stop-loss`}
+                      className={cn(
+                        "al-chip-btn shrink-0 whitespace-nowrap px-2 py-0.5 text-[11px] leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        selected &&
+                          "border-[var(--al-gold)] bg-[#fef9eb] bg-none text-[#7c5a00] shadow-none dark:bg-[#241d0c] dark:text-[#f5d57a]",
+                      )}
+                    >
+                      {preset}%
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                role="group"
+                aria-label="Heat ceiling"
+                className="flex min-w-0 flex-wrap items-center gap-1"
+              >
+                <span
+                  className="mr-0.5 text-[10px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--al-on-surface-muted)" }}
+                >
+                  Ceiling
+                </span>
+                {OVERNIGHT_HEAT_CEILING_PRESETS.map((preset) => {
+                  const selected = heatBudget.ceilingPct === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      data-testid={`heat-ceiling-pct-${preset}`}
+                      aria-pressed={selected}
+                      data-active={selected ? "true" : "false"}
+                      onClick={() => {
+                        writeOvernightHeatCeilingPct(preset);
+                        playDeskSound("tick");
+                      }}
+                      title={`Set Sleep-Well overnight heat ceiling to ${preset}%`}
+                      className={cn(
+                        "inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-tight tabular-nums transition-colors duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+                        selected
+                          ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-[var(--al-on-surface)]",
+                      )}
+                    >
+                      {preset}%
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
@@ -930,7 +1192,10 @@ export function WatchlistRiskGuard({
                 <button
                   type="button"
                   data-testid="risk-guard-defensive-btn"
-                  onClick={() => writeHeatRiskPct(0.5)}
+                  onClick={() => {
+                    writeHeatRiskPct(0.5);
+                    playDeskSound("tick");
+                  }}
                   title="Switch overnight risk budget to 0.5% per trade for elevated volatility"
                   className="al-chip-btn shrink-0 px-2 py-0.5 text-[11px] font-semibold leading-tight tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
                 >
@@ -1124,6 +1389,36 @@ export function WatchlistRiskGuard({
             </span>
           </Link>
         ) : null}
+
+        <button
+          type="button"
+          data-testid="risk-guard-copy-brief-btn"
+          onClick={() => void handleCopyRiskBrief()}
+          title="Copy Portfolio Guard risk brief as Markdown (.md)"
+          className={cn(
+            "inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-all duration-150",
+            "active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+            copiedBrief
+              ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+              : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60",
+          )}
+        >
+          {copiedBrief ? (
+            <>
+              <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Copied brief</span>
+            </>
+          ) : (
+            <>
+              <Copy
+                className="size-3.5 shrink-0"
+                style={{ color: "var(--al-on-surface-muted)" }}
+                aria-hidden="true"
+              />
+              <span>Copy Risk Brief</span>
+            </>
+          )}
+        </button>
       </div>
     </section>
   );

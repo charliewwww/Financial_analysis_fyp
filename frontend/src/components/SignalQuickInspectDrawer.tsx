@@ -11,6 +11,7 @@ import {
   ExternalLink,
   FileText,
   MessageSquareText,
+  NotebookPen,
   RefreshCw,
   X,
 } from "lucide-react";
@@ -18,11 +19,16 @@ import {
 import * as api from "@/lib/api";
 import { openEvidenceChat } from "@/lib/chat-events";
 import { stripCitationTags } from "@/lib/citations";
+import { playDeskSound } from "@/lib/desk-audio";
 import { extractThesis } from "@/lib/parse-analysis";
 import {
   buildSignalTearSheetMarkdown,
   copyTextToClipboard,
 } from "@/lib/tear-sheet";
+import {
+  saveTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import { hasHorizonCall, HorizonBadges, stanceLabel } from "@/components/HorizonCalls";
 import { CatalystRiskBalance, ConvictionPips } from "@/components/IntuitionSignals";
 import { Pill, ThesisBanner, type PillVariant } from "@/components/primitives";
@@ -86,6 +92,56 @@ function asText(value: unknown): string {
 
 function collapseWhitespace(text: string): string {
   return text.replace(/\s+/g, " ").trim();
+}
+
+function truncateToNoteLimit(
+  raw: string,
+  maxLength = TICKER_NOTE_MAX_LENGTH,
+): string {
+  const collapsed = collapseWhitespace(raw);
+  if (collapsed.length <= maxLength) return collapsed;
+  const budget = Math.max(1, maxLength - 1);
+  return `${collapsed.slice(0, budget).trimEnd()}…`;
+}
+
+/**
+ * Pure helper generating a crisp single-line private ticker note from a SignalCard
+ * capped strictly at `TICKER_NOTE_MAX_LENGTH` (200 chars), cleanly truncated with `…`.
+ */
+export function buildSignalInspectNoteSummary(
+  card: Pick<
+    SignalCard,
+    | "signal"
+    | "conviction"
+    | "conviction_stated"
+    | "analysis_text"
+    | "one_line"
+    | "key_catalyst"
+  >,
+  outcomeContext?: SignalQuickInspectOutcomeContext | null,
+): string {
+  const parts: string[] = ["Signal"];
+  const signalLabel = asText(card.signal).toUpperCase();
+  if (signalLabel) parts.push(signalLabel);
+  if (
+    card.conviction_stated !== false &&
+    typeof card.conviction === "number" &&
+    Number.isFinite(card.conviction)
+  ) {
+    parts.push(`${Math.max(0, Math.min(5, Math.round(card.conviction)))}/5`);
+  }
+  if (outcomeContext) {
+    parts.push(formatOutcomeBadge(outcomeContext));
+  }
+
+  const prefix = `[${parts.join(" · ")}]`;
+  const rawThesis =
+    extractThesis(card.analysis_text ?? "") ||
+    asText(card.one_line) ||
+    asText(card.key_catalyst);
+  const cleanBody = collapseWhitespace(stripCitationTags(rawThesis));
+  const full = cleanBody ? `${prefix} ${cleanBody}` : prefix;
+  return truncateToNoteLimit(full, TICKER_NOTE_MAX_LENGTH);
 }
 
 function isValidHttpUrl(url: string | null | undefined): url is string {
@@ -196,12 +252,24 @@ export function SignalQuickInspectDrawer({
   const isClient = useIsClient();
   const open = cardId != null;
   const [copiedCardId, setCopiedCardId] = React.useState<number | null>(null);
+  const [savedNoteCardId, setSavedNoteCardId] = React.useState<number | null>(
+    null,
+  );
   const copyTimerRef = React.useRef<number | null>(null);
+  const saveNoteTimerRef = React.useRef<number | null>(null);
+  const mountedRef = React.useRef(true);
 
   React.useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current != null) {
         window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (saveNoteTimerRef.current != null) {
+        window.clearTimeout(saveNoteTimerRef.current);
+        saveNoteTimerRef.current = null;
       }
     };
   }, []);
@@ -273,6 +341,8 @@ export function SignalQuickInspectDrawer({
 
   const evidencePct = card ? normalizeEvidencePct(card.confidence) : null;
   const isCopied = Boolean(card && copiedCardId === card.id);
+  const isSavedNote = Boolean(card && savedNoteCardId === card.id);
+  const normalizedCardTicker = card?.ticker?.trim().toUpperCase() ?? "";
   const outcomeBadgeText = outcomeContext ? formatOutcomeBadge(outcomeContext) : null;
   const hasExcessPct =
     outcomeContext != null &&
@@ -284,17 +354,38 @@ export function SignalQuickInspectDrawer({
     if (!card) return;
     const markdown = buildSignalTearSheetMarkdown(card);
     const ok = await copyTextToClipboard(markdown);
-    if (ok) {
-      const targetId = card.id;
-      setCopiedCardId(targetId);
-      if (copyTimerRef.current != null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedCardId((current) => (current === targetId ? null : current));
-        copyTimerRef.current = null;
-      }, 1800);
+    if (!ok || !mountedRef.current) return;
+    playDeskSound("tick");
+    const targetId = card.id;
+    setCopiedCardId(targetId);
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
     }
+    copyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedCardId((current) => (current === targetId ? null : current));
+      }
+      copyTimerRef.current = null;
+    }, 1800);
+  }
+
+  function handleSaveToNote() {
+    if (!card || !normalizedCardTicker) return;
+    const noteSummary = buildSignalInspectNoteSummary(card, outcomeContext);
+    const saved = saveTickerNote(normalizedCardTicker, noteSummary);
+    if (!saved) return;
+    playDeskSound("complete");
+    const targetId = card.id;
+    setSavedNoteCardId(targetId);
+    if (saveNoteTimerRef.current != null) {
+      window.clearTimeout(saveNoteTimerRef.current);
+    }
+    saveNoteTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setSavedNoteCardId((current) => (current === targetId ? null : current));
+      }
+      saveNoteTimerRef.current = null;
+    }, 1800);
   }
 
   function handleAskChat() {
@@ -698,20 +789,21 @@ export function SignalQuickInspectDrawer({
         </div>
 
         {/* Sticky Action Footer */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-4 py-3 sm:px-5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <button
               type="button"
+              data-copied={isCopied ? "true" : "false"}
               onClick={() => void handleCopyBrief()}
               disabled={!card}
-              className="al-chip-btn disabled:cursor-not-allowed disabled:opacity-50"
+              className={cn(
+                "al-chip-btn max-w-full whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
+                isCopied &&
+                  "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-300 dark:hover:text-emerald-300",
+              )}
             >
               {isCopied ? (
-                <Check
-                  className="size-3.5 shrink-0"
-                  style={{ color: "var(--al-bullish)" }}
-                  aria-hidden="true"
-                />
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
               ) : (
                 <Copy className="size-3.5 shrink-0" aria-hidden="true" />
               )}
@@ -720,9 +812,33 @@ export function SignalQuickInspectDrawer({
 
             <button
               type="button"
+              data-testid="signal-inspect-save-note-btn"
+              data-saved={isSavedNote ? "true" : "false"}
+              onClick={handleSaveToNote}
+              disabled={!card || !normalizedCardTicker}
+              className={cn(
+                "al-chip-btn max-w-full whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50",
+                isSavedNote &&
+                  "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] hover:border-[var(--al-gold)] hover:bg-[#fef9eb] hover:text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a] dark:hover:bg-[#241d0c] dark:hover:text-[#f5d57a]",
+              )}
+            >
+              {isSavedNote ? (
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <NotebookPen
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{isSavedNote ? "Saved" : "Save to Note"}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleAskChat}
               disabled={!card}
-              className="al-chip-btn disabled:cursor-not-allowed disabled:opacity-50"
+              className="al-chip-btn max-w-full whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
             >
               <MessageSquareText
                 className="size-3.5 shrink-0"
@@ -736,7 +852,7 @@ export function SignalQuickInspectDrawer({
           <Link
             href={`/signals/${card?.id ?? cardId}`}
             onClick={onClose}
-            className="al-gold-gradient inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold"
+            className="al-gold-gradient inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-semibold"
           >
             Open Full Memo →
           </Link>

@@ -13,6 +13,7 @@
 
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -26,6 +27,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MarketProvider } from "@/lib/market-context";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import { OPEN_EVIDENCE_CHAT_EVENT, type OpenEvidenceChatDetail } from "@/lib/chat-events";
+import * as deskAudio from "@/lib/desk-audio";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import type {
   AgentSummary,
   AccuracyStats,
@@ -71,7 +78,10 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import * as api from "@/lib/api";
-import { SignalQuickInspectDrawer } from "@/components/SignalQuickInspectDrawer";
+import {
+  buildSignalInspectNoteSummary,
+  SignalQuickInspectDrawer,
+} from "@/components/SignalQuickInspectDrawer";
 import PerformancePage from "@/app/performance/page";
 import AccuracyPage from "@/app/accuracy/page";
 import { ListBoard } from "@/components/ListBoard";
@@ -295,6 +305,7 @@ const originalFetch = globalThis.fetch;
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  clearTickerNotes();
   document.body.style.overflow = "";
   mockedPathname = "/performance";
   globalThis.fetch = vi.fn().mockResolvedValue({ ok: false }) as unknown as typeof fetch;
@@ -302,6 +313,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearTickerNotes();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   document.body.style.overflow = "";
   globalThis.fetch = originalFetch;
@@ -435,6 +448,159 @@ describe("SignalQuickInspectDrawer", () => {
     expect(
       within(errorBox).getByRole("link", { name: /Open Full Memo/i }),
     ).toHaveAttribute("href", "/signals/999");
+    expect(
+      screen.getByTestId("signal-inspect-save-note-btn"),
+    ).toBeDisabled();
+  });
+
+  it("buildSignalInspectNoteSummary strips citations, formats outcome badge, omits unstated conviction, and strictly truncates at 200 chars with ellipsis", () => {
+    const concise = buildSignalInspectNoteSummary(makeSignalCard(), {
+      label: "HIT",
+      variant: "green",
+      returnPct: 6.2,
+    });
+    expect(concise).toBe(
+      "[Signal · BULLISH · 4/5 · HIT +6.20%] Hyperscaler GB200 rack orders accelerate CoWoS utilization into 2H.",
+    );
+    expect(concise.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(concise).not.toContain("[SOURCE:");
+
+    const unstatedConviction = buildSignalInspectNoteSummary(
+      makeSignalCard({ conviction_stated: false }),
+      null,
+    );
+    expect(unstatedConviction).toContain("[Signal · BULLISH]");
+    expect(unstatedConviction).not.toContain("4/5");
+
+    const longCard = makeSignalCard({
+      analysis_text:
+        "## THESIS\nExtended multi-quarter sovereign infrastructure demand combines with foundry wafer allocation upgrades across advanced packaging facilities to keep operating leverage expanding faster than sell-side consensus models currently anticipate [SOURCE: Filing].",
+    });
+    const truncated = buildSignalInspectNoteSummary(longCard, {
+      label: "HIT",
+      variant: "green",
+      returnPct: 6.2,
+    });
+    expect(truncated.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(truncated.endsWith("…")).toBe(true);
+    expect(truncated).not.toContain("\n");
+  });
+
+  it("saves HKEX 0700.HK signal takeaway to ticker-notes-store via Save to Note, plays desk audio on Copy Brief & Save to Note, avoids duplicate checkmarks or al-glass, and cleans up timers on unmount", async () => {
+    const hkCard = makeSignalCard({
+      id: 700,
+      ticker: "0700.HK",
+      signal: "BULLISH",
+      conviction: 4,
+      analysis_text:
+        "## THESIS\nTencent mini-games and AI ad ranking accelerate margin expansion into Q4 [SOURCE: HKEX Filing].",
+    });
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(hkCard);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    const { unmount } = renderWithProviders(
+      <SignalQuickInspectDrawer
+        cardId={700}
+        onClose={vi.fn()}
+        outcomeContext={{
+          label: "HIT",
+          variant: "green",
+          returnPct: 6.2,
+          benchmarkTicker: "^HSI",
+          excessPct: 4.05,
+        }}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Signal quick inspect/i,
+    });
+    await within(dialog).findByText(
+      "Tencent mini-games and AI ad ranking accelerate margin expansion into Q4.",
+    );
+
+    // Solid editorial surfaces only — zero .al-glass tokens
+    expect(dialog.querySelector(".al-glass")).toBeNull();
+
+    const copyBtn = within(dialog).getByRole("button", { name: /Copy Brief/i });
+    const saveBtn = within(dialog).getByTestId("signal-inspect-save-note-btn");
+    expect(saveBtn).toBeEnabled();
+    expect(saveBtn).toHaveTextContent("Save to Note");
+
+    try {
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+      // Copy Brief plays desk audio and shows "Copied" without duplicate checkmark
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(copyBtn).toHaveTextContent("Copied");
+      expect(copyBtn.textContent).not.toContain("✓");
+
+      // Save to Note writes to ticker-notes-store under 0700.HK and shows "Saved" without duplicate checkmark
+      act(() => {
+        fireEvent.click(saveBtn);
+      });
+      const savedEntry = getTickerNote("0700.HK");
+      expect(savedEntry).not.toBeNull();
+      expect(savedEntry?.ticker).toBe("0700.HK");
+      expect(savedEntry?.note).toBe(
+        "[Signal · BULLISH · 4/5 · HIT +6.20%] Tencent mini-games and AI ad ranking accelerate margin expansion into Q4.",
+      );
+      expect(savedEntry!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveBtn).toHaveTextContent("Saved");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+      // Reverts cleanly after 1800ms
+      act(() => {
+        vi.advanceTimersByTime(1800);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Brief");
+      expect(saveBtn).toHaveTextContent("Save to Note");
+      expect(saveBtn).toHaveAttribute("data-saved", "false");
+
+      // Pending timer cleared on unmount
+      act(() => {
+        fireEvent.click(saveBtn);
+      });
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("disables Save to Note when card ticker is blank", async () => {
+    vi.mocked(api.fetchSignalCard).mockResolvedValue(
+      makeSignalCard({ id: 702, ticker: "   " }),
+    );
+
+    renderWithProviders(
+      <SignalQuickInspectDrawer cardId={702} onClose={vi.fn()} />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Signal quick inspect/i,
+    });
+    await within(dialog).findByTestId("quick-inspect-evidence-score");
+    expect(
+      within(dialog).getByTestId("signal-inspect-save-note-btn"),
+    ).toBeDisabled();
   });
 });
 

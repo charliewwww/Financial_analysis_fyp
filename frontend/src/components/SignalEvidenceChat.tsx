@@ -11,6 +11,7 @@ import {
   Loader2,
   MessageSquareText,
   NotebookPen,
+  RotateCcw,
   Send,
   ShieldCheck,
 } from "lucide-react";
@@ -27,6 +28,8 @@ import { Button } from "@/components/ui/button";
 import { Pill } from "@/components/primitives";
 import { cn } from "@/lib/utils";
 
+export type EvidenceChatAngle = "thesis" | "risk" | "positioning";
+
 const US_DEFAULT_SUGGESTIONS = [
   "What changed?",
   "What would invalidate this?",
@@ -41,8 +44,63 @@ const HKEX_DEFAULT_SUGGESTIONS = [
   "Which claims are verified?",
 ];
 
+const US_RISK_SUGGESTIONS = [
+  "What price invalidates this?",
+  "Biggest downside catalyst?",
+  "Earnings or guidance gap risk?",
+  "Where do desks disagree on risk?",
+];
+
+const HKEX_RISK_SUGGESTIONS = [
+  "Key HK$ stop & invalidation?",
+  "Southbound or policy gap risk?",
+  "Earnings or guidance downside?",
+  "Where do desks disagree on risk?",
+];
+
+const US_POSITIONING_SUGGESTIONS = [
+  "Bull vs bear in 3 bullets?",
+  "What proves the bull case next?",
+  "How strong is citation grounding?",
+  "How does this compare to peers?",
+];
+
+const HKEX_POSITIONING_SUGGESTIONS = [
+  "Bull vs bear in 3 bullets?",
+  "Key catalyst for re-rating?",
+  "How strong is citation grounding?",
+  "Compare HKEX sector peers?",
+];
+
+const EVIDENCE_CHAT_ANGLES: ReadonlyArray<{
+  id: EvidenceChatAngle;
+  label: string;
+}> = [
+  { id: "thesis", label: "Thesis" },
+  { id: "risk", label: "Risk & Stop" },
+  { id: "positioning", label: "Positioning" },
+];
+
 function isHkTicker(ticker?: string): boolean {
   return Boolean(ticker?.trim().toUpperCase().endsWith(".HK"));
+}
+
+export function getAngleSuggestedQuestions(
+  angle: EvidenceChatAngle,
+  ticker?: string,
+  customThesisSuggestions?: string[],
+): string[] {
+  const hk = isHkTicker(ticker);
+  if (angle === "risk") {
+    return hk ? HKEX_RISK_SUGGESTIONS : US_RISK_SUGGESTIONS;
+  }
+  if (angle === "positioning") {
+    return hk ? HKEX_POSITIONING_SUGGESTIONS : US_POSITIONING_SUGGESTIONS;
+  }
+  if (customThesisSuggestions !== undefined) {
+    return customThesisSuggestions;
+  }
+  return hk ? HKEX_DEFAULT_SUGGESTIONS : US_DEFAULT_SUGGESTIONS;
 }
 
 interface LocalMessage {
@@ -998,6 +1056,34 @@ function CopyTranscriptButton({
   );
 }
 
+function ClearThreadButton({
+  onClick,
+  disabled,
+}: {
+  onClick: () => void;
+  disabled: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid="chat-clear-btn"
+      aria-label="Clear chat thread"
+      onClick={onClick}
+      disabled={disabled}
+      className={cn(
+        "print:hidden inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors duration-150",
+        "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)]",
+        "hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+        "disabled:pointer-events-none disabled:opacity-50",
+      )}
+    >
+      <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
+      <span>Clear</span>
+    </button>
+  );
+}
+
 function CitationList({ citations }: { citations: SignalChatCitation[] | undefined }) {
   if (!citations?.length) return null;
 
@@ -1072,6 +1158,10 @@ export function SignalEvidenceChat({
     cardId: number | null | undefined;
     items: LocalMessage[];
   }>({ cardId, items: [] });
+  const [angleState, setAngleState] = useState<{
+    cardId: number | null | undefined;
+    value: EvidenceChatAngle;
+  }>({ cardId, value: "thesis" });
   const [suggestionOverride, setSuggestionOverride] = useState<{
     cardId: number | null | undefined;
     base: string[];
@@ -1079,12 +1169,13 @@ export function SignalEvidenceChat({
   } | null>(null);
   const disabled = cardId == null;
 
-  const baseSuggestions = useMemo(() => {
-    if (suggestedQuestions !== undefined) {
-      return suggestedQuestions;
-    }
-    return isHkTicker(ticker) ? HKEX_DEFAULT_SUGGESTIONS : US_DEFAULT_SUGGESTIONS;
-  }, [suggestedQuestions, ticker]);
+  const activeAngle: EvidenceChatAngle =
+    angleState.cardId === cardId ? angleState.value : "thesis";
+
+  const baseSuggestions = useMemo(
+    () => getAngleSuggestedQuestions(activeAngle, ticker, suggestedQuestions),
+    [activeAngle, suggestedQuestions, ticker],
+  );
 
   const draft = draftState.cardId === cardId ? draftState.value : "";
   const messages = useMemo(
@@ -1136,12 +1227,29 @@ export function SignalEvidenceChat({
     () => suggestions.filter((item) => item.trim()).slice(0, compact ? 3 : 4),
     [compact, suggestions],
   );
+  const hasMessages = messages.length > 0;
   const hasAssistantReply = useMemo(
     () => messages.some((message) => message.role === "assistant"),
     [messages],
   );
   const canCopyThread = messages.length >= 2;
   const saveableTicker = resolveSaveableTicker(ticker);
+
+  function selectAngle(nextAngle: EvidenceChatAngle) {
+    if (disabled || mutation.isPending) return;
+    setAngleState({ cardId, value: nextAngle });
+    setSuggestionOverride(null);
+    playDeskSound("tick");
+  }
+
+  function handleClearThread() {
+    if (mutation.isPending) return;
+    setMessageState({ cardId, items: [] });
+    setSuggestionOverride(null);
+    setAngleState({ cardId, value: "thesis" });
+    mutation.reset();
+    playDeskSound("tick");
+  }
 
   function ask(question: string) {
     const trimmed = question.trim();
@@ -1192,6 +1300,12 @@ export function SignalEvidenceChat({
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {hasMessages ? (
+              <ClearThreadButton
+                onClick={handleClearThread}
+                disabled={mutation.isPending}
+              />
+            ) : null}
             {canCopyThread ? (
               <CopyThreadButton messages={messages} ticker={ticker} title={title} />
             ) : null}
@@ -1204,8 +1318,12 @@ export function SignalEvidenceChat({
             </Pill>
           </div>
         </div>
-      ) : hasAssistantReply || canCopyThread ? (
+      ) : hasMessages ? (
         <div className="mb-2 flex flex-wrap items-center justify-end gap-1.5 print:hidden">
+          <ClearThreadButton
+            onClick={handleClearThread}
+            disabled={mutation.isPending}
+          />
           {canCopyThread ? (
             <CopyThreadButton messages={messages} ticker={ticker} title={title} />
           ) : null}
@@ -1303,7 +1421,38 @@ export function SignalEvidenceChat({
         </div>
       ) : null}
 
-      <div className="mt-3.5 flex flex-wrap gap-1.5">
+      <div
+        data-testid="chat-angle-tabs"
+        role="tablist"
+        aria-label="Question angle"
+        className="mt-3.5 flex flex-wrap items-center gap-1.5 print:hidden"
+      >
+        {EVIDENCE_CHAT_ANGLES.map((tab) => {
+          const isActive = activeAngle === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              data-testid={`chat-angle-${tab.id}`}
+              onClick={() => selectAngle(tab.id)}
+              disabled={disabled || mutation.isPending}
+              className={cn(
+                "inline-flex shrink-0 cursor-pointer items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors duration-150",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50 disabled:pointer-events-none disabled:opacity-50",
+                isActive
+                  ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/45 hover:text-[var(--al-on-surface)]",
+              )}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mt-2 flex flex-wrap gap-1.5">
         {visibleSuggestions.map((question) => (
           <button
             key={question}
@@ -1323,7 +1472,7 @@ export function SignalEvidenceChat({
           onChange={(event) => setDraftState({ cardId, value: event.target.value })}
           disabled={disabled || mutation.isPending}
           className={cn(
-            "h-10 min-w-0 flex-1 rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 px-3.5 text-sm",
+            "min-h-10 min-w-0 shrink-0 sm:flex-1 sm:shrink rounded-xl border border-[var(--al-outline)] bg-[var(--al-surface-elevated)]/90 px-3.5 text-sm",
             "text-[var(--al-on-surface)] placeholder:text-[var(--al-on-surface-muted)]",
             "transition-colors duration-150 focus:border-[var(--al-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--al-gold)]/25 disabled:opacity-60",
           )}

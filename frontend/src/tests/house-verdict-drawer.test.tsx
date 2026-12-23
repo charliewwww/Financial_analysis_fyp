@@ -17,6 +17,7 @@
 
 import React from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -32,6 +33,12 @@ import {
   OPEN_EVIDENCE_CHAT_EVENT,
   type OpenEvidenceChatDetail,
 } from "@/lib/chat-events";
+import * as deskAudio from "@/lib/desk-audio";
+import {
+  clearTickerNotes,
+  getTickerNote,
+  TICKER_NOTE_MAX_LENGTH,
+} from "@/lib/ticker-notes-store";
 import type {
   AccuracyStats,
   ChiefVerdict,
@@ -60,7 +67,11 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import * as api from "@/lib/api";
-import { HouseVerdictInspectDrawer } from "@/components/HouseVerdictInspectDrawer";
+import {
+  buildHouseVerdictAuditMarkdown,
+  buildHouseVerdictNoteSummary,
+  HouseVerdictInspectDrawer,
+} from "@/components/HouseVerdictInspectDrawer";
 import PerformancePage from "@/app/performance/page";
 import AccuracyPage from "@/app/accuracy/page";
 
@@ -264,6 +275,7 @@ const originalFetch = globalThis.fetch;
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
+  clearTickerNotes();
   document.body.style.overflow = "";
   mockedPathname = "/performance";
   globalThis.fetch = vi
@@ -273,6 +285,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearTickerNotes();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   document.body.style.overflow = "";
   globalThis.fetch = originalFetch;
@@ -525,6 +539,261 @@ describe("HouseVerdictInspectDrawer", () => {
     expect(
       within(dialog).getByRole("link", { name: /Open Decision Desk/i }),
     ).toHaveAttribute("href", "/tickers?ticker=MSFT");
+    expect(
+      within(dialog).getByTestId("house-verdict-copy-btn"),
+    ).toBeDisabled();
+    expect(
+      within(dialog).getByTestId("house-verdict-save-note-btn"),
+    ).toBeDisabled();
+  });
+
+  it("buildHouseVerdictAuditMarkdown builds structured audit brief with stripped citations, outcome excess, 4-desk votes, dissent/risk, horizons, and omits empty optional sections", () => {
+    const fullMd = buildHouseVerdictAuditMarkdown(
+      makeChiefVerdict(),
+      {
+        label: "HIT",
+        variant: "green",
+        returnPct: 8.4,
+        benchmarkTicker: "SPY",
+        excessPct: 5.1,
+      },
+      "NVDA",
+    );
+
+    expect(fullMd).toContain("# NVDA — House Verdict Audit (BUY · 4/5)");
+    expect(fullMd).toContain("**Agreement:** mixed");
+    expect(fullMd).toContain("Outcome: HIT +8.40% (Excess +5.10% vs SPY)");
+    expect(fullMd).toContain("## Deciding Factor");
+    expect(fullMd).toContain(
+      "Hyperscaler GB200 rack demand and TSMC CoWoS-L expansion outweigh near-term export noise.",
+    );
+    expect(fullMd).not.toContain("[SOURCE:");
+    expect(fullMd).toContain("## Weighted Synthesis");
+    expect(fullMd).toContain("## 4-Desk Vote Snapshot");
+    expect(fullMd).toContain(
+      "- **Supply Chain Analyst** — BULLISH (5/5): CoWoS-L packaging ramp accelerates into Q4.",
+    );
+    expect(fullMd).toContain("## Dissent & Risk Assessment");
+    expect(fullMd).toContain("**Strongest Dissent:**");
+    expect(fullMd).toContain("**Risk Assessment:**");
+    expect(fullMd).toContain("## 3-Horizon House Stances");
+    expect(fullMd).toContain("- **S (5d):**");
+    expect(fullMd).toContain("- **M (1–3m):**");
+    expect(fullMd).toContain("- **L (6–12m):**");
+
+    const pendingMinimal = buildHouseVerdictAuditMarkdown(
+      makeChiefVerdict({
+        ticker: "0700.HK",
+        action: "HOLD",
+        conviction: 3,
+        summary: "",
+        dissent: "",
+        risk_assessment: "",
+        horizons: undefined,
+      }),
+      {
+        label: "PENDING",
+        variant: "gray",
+      },
+      "0700.HK",
+    );
+    expect(pendingMinimal).toContain("# 0700.HK — House Verdict Audit (HOLD · 3/5)");
+    expect(pendingMinimal).toContain("Outcome: PENDING");
+    expect(pendingMinimal).not.toContain("## Weighted Synthesis");
+    expect(pendingMinimal).not.toContain("## Dissent & Risk Assessment");
+    expect(pendingMinimal).not.toContain("## 3-Horizon House Stances");
+  });
+
+  it("buildHouseVerdictNoteSummary strips citations, includes outcome badge, and strictly truncates to 200 chars with ellipsis", () => {
+    const shortNote = buildHouseVerdictNoteSummary(makeChiefVerdict(), {
+      label: "HIT",
+      variant: "green",
+      returnPct: 8.4,
+    });
+    expect(shortNote).toBe(
+      "[House Call · BUY · 4/5 · HIT +8.40%] Hyperscaler GB200 rack demand and TSMC CoWoS-L expansion outweigh near-term export noise.",
+    );
+    expect(shortNote.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(shortNote).not.toContain("[SOURCE:");
+
+    const longReason =
+      "Multi-quarter cloud capital expenditure acceleration across North America and Asia-Pacific sustains high-margin rack shipment visibility well beyond street consensus estimates while supply bottlenecks ease across advanced packaging lines [SOURCE: 10-K].";
+    const truncated = buildHouseVerdictNoteSummary(
+      makeChiefVerdict({ deciding_reason: longReason }),
+      {
+        label: "HIT",
+        variant: "green",
+        returnPct: 8.4,
+      },
+    );
+    expect(truncated.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+    expect(truncated.endsWith("…")).toBe(true);
+    expect(truncated).not.toContain("\n");
+
+    const fallbackSummaryNote = buildHouseVerdictNoteSummary(
+      makeChiefVerdict({ deciding_reason: "   " }),
+      null,
+    );
+    expect(fallbackSummaryNote).toContain("[House Call · BUY · 4/5]");
+    expect(fallbackSummaryNote).toContain(
+      "Three of four desks align constructively",
+    );
+  });
+
+  it("copies structured House Verdict audit via Copy Audit button with sound, zero duplicate checkmarks, zero al-glass, 1800ms reset, and unmount clearTimeout cleanup", async () => {
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict(),
+    );
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    const { unmount } = renderWithProviders(
+      <HouseVerdictInspectDrawer
+        ticker="NVDA"
+        verdictId={42}
+        onClose={vi.fn()}
+        outcomeContext={{
+          label: "HIT",
+          variant: "green",
+          returnPct: 8.4,
+          benchmarkTicker: "SPY",
+          excessPct: 5.1,
+        }}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /House verdict inspect/i,
+    });
+    await within(dialog).findByTestId("house-verdict-action-pill");
+
+    // Solid editorial surfaces only — zero .al-glass tokens
+    expect(dialog.querySelector(".al-glass")).toBeNull();
+
+    const copyBtn = within(dialog).getByTestId("house-verdict-copy-btn");
+    expect(copyBtn).toBeEnabled();
+    expect(copyBtn).toHaveTextContent("Copy Audit");
+
+    try {
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedText = writeText.mock.calls[0][0] as string;
+      expect(copiedText).toContain("# NVDA — House Verdict Audit (BUY · 4/5)");
+      expect(copiedText).toContain(
+        "Outcome: HIT +8.40% (Excess +5.10% vs SPY)",
+      );
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(copyBtn).toHaveTextContent("Copied");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn).toHaveAttribute("data-copied", "true");
+
+      act(() => {
+        vi.advanceTimersByTime(1800);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Audit");
+      expect(copyBtn).toHaveAttribute("data-copied", "false");
+
+      // Trigger again and unmount before timer elapses -> clearTimeout cleans up
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(copyBtn).toHaveTextContent("Copied");
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("saves HKEX 0700.HK House Verdict summary to ticker-notes-store via Save to Note with sound, zero duplicate checkmarks, and unmount clearTimeout cleanup", async () => {
+    vi.mocked(api.fetchStoredChiefVerdict).mockResolvedValue(
+      makeChiefVerdict({
+        ticker: "0700.HK",
+        action: "BUY",
+        conviction: 4,
+        deciding_reason:
+          "WeChat mini-games and AI ad targeting lift gross margin [SOURCE: HKEX 10-Q].",
+      }),
+    );
+    const soundSpy = vi
+      .spyOn(deskAudio, "playDeskSound")
+      .mockReturnValue(true);
+
+    const { unmount } = renderWithProviders(
+      <HouseVerdictInspectDrawer
+        ticker="0700.HK"
+        verdictId={88}
+        onClose={vi.fn()}
+        outcomeContext={{
+          label: "HIT",
+          variant: "green",
+          returnPct: 5.25,
+          benchmarkTicker: "^HSI",
+          excessPct: 3.1,
+        }}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /House verdict inspect/i,
+    });
+    await within(dialog).findByTestId("house-verdict-action-pill");
+
+    const saveBtn = within(dialog).getByTestId("house-verdict-save-note-btn");
+    expect(saveBtn).toBeEnabled();
+    expect(saveBtn).toHaveTextContent("Save to Note");
+
+    try {
+      vi.useFakeTimers();
+      const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+
+      act(() => {
+        fireEvent.click(saveBtn);
+      });
+
+      const stored = getTickerNote("0700.HK");
+      expect(stored).not.toBeNull();
+      expect(stored?.ticker).toBe("0700.HK");
+      expect(stored?.note).toBe(
+        "[House Call · BUY · 4/5 · HIT +5.25%] WeChat mini-games and AI ad targeting lift gross margin.",
+      );
+      expect(stored!.note.length).toBeLessThanOrEqual(TICKER_NOTE_MAX_LENGTH);
+
+      expect(soundSpy).toHaveBeenCalledWith("complete");
+      expect(saveBtn).toHaveTextContent("Saved");
+      expect(saveBtn.textContent).not.toContain("✓");
+      expect(saveBtn).toHaveAttribute("data-saved", "true");
+
+      act(() => {
+        vi.advanceTimersByTime(1800);
+      });
+      expect(saveBtn).toHaveTextContent("Save to Note");
+
+      act(() => {
+        fireEvent.click(saveBtn);
+      });
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
