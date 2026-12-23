@@ -7,10 +7,12 @@ import {
   Award,
   Check,
   CheckCircle2,
+  Copy,
   Flame,
   ImageDown,
   Lock,
   Moon,
+  RotateCcw,
   ShieldCheck,
 } from "lucide-react";
 
@@ -26,6 +28,7 @@ import {
 } from "@/lib/discipline-streak-store";
 import { useMagneticPointerProps } from "@/lib/magnetic-hover";
 import { downloadDisciplineStreakShareCardPng } from "@/lib/share-card-export";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 export interface DisciplineHeatmapCardProps {
@@ -146,13 +149,109 @@ function formatCellTooltip(cell: DisciplineHeatmapCell): string {
 }
 
 function formatInspectedDayStatus(cell: DisciplineHeatmapCell): string {
+  const dateLabel = cell.isToday ? `${cell.dateKey} (Today)` : cell.dateKey;
   if (cell.completed) {
-    return `${cell.dateKey} · ✓ Sleep-Well Routine Completed`;
+    return `${dateLabel} · 3/3 steps completed · Full Sleep-Well Day`;
   }
   if (cell.stepsDone > 0) {
-    return `${cell.dateKey} · ${cell.stepsDone}/3 steps logged`;
+    return `${dateLabel} · ${cell.stepsDone}/3 steps logged · Partial check-in`;
   }
-  return `${cell.dateKey} · No check-in logged`;
+  return `${dateLabel} · 0/3 steps · Rest day`;
+}
+
+export interface DisciplineStreakMarkdownOptions {
+  /** Optional ISO calendar date override (`YYYY-MM-DD`) for the brief header. */
+  isoDate?: string;
+}
+
+/**
+ * Pure helper generating a Notion/Obsidian-ready Markdown brief summarizing
+ * the user's Sleep-Well Discipline Streak, 30-day active days, habit milestone
+ * unlocks (3d / 7d / 14d / 30d), and progress toward the next milestone.
+ */
+export function buildDisciplineStreakMarkdown(
+  summary: DisciplineStreakSummary,
+  options?: DisciplineStreakMarkdownOptions,
+): string {
+  const isoDate =
+    options?.isoDate?.trim() || summary.todayKey || getDisciplineHktDateKey();
+  const currentStreakDays = Math.max(
+    0,
+    Number.isFinite(summary.currentStreakDays)
+      ? Math.round(summary.currentStreakDays)
+      : 0,
+  );
+  const bestStreakDays = Math.max(
+    0,
+    Number.isFinite(summary.bestStreakDays)
+      ? Math.round(summary.bestStreakDays)
+      : 0,
+  );
+  const completedLast30Days = Math.max(
+    0,
+    Math.min(
+      30,
+      Number.isFinite(summary.completedLast30Days)
+        ? Math.round(summary.completedLast30Days)
+        : 0,
+    ),
+  );
+  const consistencyPct = Math.max(
+    0,
+    Math.min(
+      100,
+      Number.isFinite(summary.consistencyPct)
+        ? Math.round(summary.consistencyPct)
+        : Math.round((completedLast30Days / 30) * 100),
+    ),
+  );
+  const completedLast7Days = summary.cells
+    .slice(-7)
+    .filter((cell) => cell.completed).length;
+  const todayCell =
+    summary.cells.find((cell) => cell.isToday) ??
+    summary.cells[summary.cells.length - 1];
+  const todayStatus = todayCell
+    ? todayCell.completed
+      ? "3/3 steps completed · Full Sleep-Well Day"
+      : todayCell.stepsDone > 0
+        ? `${todayCell.stepsDone}/3 steps logged · Partial check-in`
+        : "0/3 steps · Rest day"
+    : summary.todayCompleted
+      ? "3/3 steps completed · Full Sleep-Well Day"
+      : "0/3 steps · Rest day";
+
+  const milestones = computeDisciplineMilestones(summary);
+  const milestoneLines = milestones.items.map(
+    (item) =>
+      `- [${item.unlocked ? "x" : " "}] **${item.targetDays}d** — ${item.label} (${item.unlocked ? "Unlocked" : "Locked"})`,
+  );
+
+  const nextMilestoneLine = milestones.nextMilestone
+    ? `- **Next Milestone:** ${milestones.nextMilestone.label} (${milestones.nextMilestone.targetDays}d) — ${milestones.remainingDays} more ${milestones.remainingDays === 1 ? "night" : "nights"} to unlock (${milestones.progressPct}% complete)`
+    : "- **Next Milestone:** All 4 Institutional Discipline Milestones Unlocked (100% complete)";
+
+  const lines: string[] = [
+    `# MarketPulse Sleep-Well Discipline Streak (${isoDate})`,
+    "",
+    `- **Current Streak:** ${currentStreakDays}d (${summary.todayCompleted ? "Today complete" : "Today pending"})`,
+    `- **Best Streak:** ${bestStreakDays}d`,
+    `- **30-Day Active Days:** ${completedLast30Days}/30 (${consistencyPct}% consistency)`,
+    `- **Last 7 Days:** ${completedLast7Days}/7`,
+    `- **Today's Ritual (${isoDate}):** ${todayStatus}`,
+    "",
+    `## Habit Milestones (${milestones.unlockedCount}/4 Unlocked)`,
+    "",
+    ...milestoneLines,
+    "",
+    "## Next Milestone Progress",
+    "",
+    nextMilestoneLine,
+    "",
+    "_Generated from MarketPulse Sleep-Well Discipline Ritual (HKT). Rewards checking stops, passing noisy setups, and staging GTC orders — never overtrading._",
+  ];
+
+  return lines.join("\n");
 }
 
 export function DisciplineHeatmapCard({
@@ -165,9 +264,11 @@ export function DisciplineHeatmapCard({
   const [hoveredDateKey, setHoveredDateKey] = useState<string | null>(null);
   const [pinnedDateKey, setPinnedDateKey] = useState<string | null>(null);
   const [savedShareCard, setSavedShareCard] = useState(false);
+  const [copiedBrief, setCopiedBrief] = useState(false);
 
   const mountedRef = useRef(true);
   const savedTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -176,6 +277,10 @@ export function DisciplineHeatmapCard({
       if (savedTimerRef.current !== null && typeof window !== "undefined") {
         window.clearTimeout(savedTimerRef.current);
         savedTimerRef.current = null;
+      }
+      if (copiedTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
       }
     };
   }, []);
@@ -199,6 +304,32 @@ export function DisciplineHeatmapCard({
     recordDailyDisciplineProgress(resolvedTodayKey, 3);
     playDeskSound("complete");
   }, [resolvedTodayKey]);
+
+  const handleJumpToToday = useCallback(() => {
+    setPinnedDateKey(null);
+    setHoveredDateKey(null);
+    playDeskSound("tick");
+  }, []);
+
+  const handleCopyStreakBrief = useCallback(async () => {
+    const markdown = buildDisciplineStreakMarkdown(summary, {
+      isoDate: summary.todayKey,
+    });
+    const ok = await copyTextToClipboard(markdown);
+    if (!ok || !mountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedBrief(true);
+    if (copiedTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    if (typeof window !== "undefined") {
+      copiedTimerRef.current = window.setTimeout(() => {
+        if (!mountedRef.current) return;
+        setCopiedBrief(false);
+        copiedTimerRef.current = null;
+      }, 2000);
+    }
+  }, [summary]);
 
   const completedLast7Days = useMemo(
     () => summary.cells.slice(-7).filter((cell) => cell.completed).length,
@@ -344,7 +475,7 @@ export function DisciplineHeatmapCard({
             </p>
           </div>
 
-          <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:justify-end">
             {!summary.todayCompleted ? (
               <button
                 type="button"
@@ -361,6 +492,40 @@ export function DisciplineHeatmapCard({
                 <span>Log Today&apos;s Check-In</span>
               </button>
             ) : null}
+
+            <button
+              type="button"
+              data-testid="heatmap-copy-brief-btn"
+              onClick={() => void handleCopyStreakBrief()}
+              title="Copy Sleep-Well Discipline Streak brief as Markdown"
+              aria-label={
+                copiedBrief
+                  ? "Copied Discipline Streak brief as Markdown"
+                  : "Copy Discipline Streak brief as Markdown"
+              }
+              className={cn(
+                "al-print-hide print:hidden inline-flex max-w-full shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                copiedBrief
+                  ? "border-emerald-500/40 bg-emerald-50 text-emerald-700 dark:border-emerald-400/40 dark:bg-[#0f2922] dark:text-emerald-300"
+                  : "border-[var(--al-outline)] bg-[var(--al-surface)] text-[var(--al-on-surface)] hover:border-[var(--al-gold)]/60",
+              )}
+            >
+              {copiedBrief ? (
+                <>
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copied Brief</span>
+                </>
+              ) : (
+                <>
+                  <Copy
+                    className="size-3.5 shrink-0"
+                    style={{ color: "var(--al-gold)" }}
+                    aria-hidden="true"
+                  />
+                  <span>Copy Streak Brief</span>
+                </>
+              )}
+            </button>
 
             <button
               type="button"
@@ -521,9 +686,12 @@ export function DisciplineHeatmapCard({
                   title={tooltip}
                   aria-label={tooltip}
                   onMouseEnter={() => setHoveredDateKey(cell.dateKey)}
-                  onFocus={() => setPinnedDateKey(cell.dateKey)}
+                  onFocus={() =>
+                    setPinnedDateKey(cell.isToday ? null : cell.dateKey)
+                  }
                   onClick={() => {
-                    setPinnedDateKey(cell.dateKey);
+                    setHoveredDateKey(null);
+                    setPinnedDateKey(cell.isToday ? null : cell.dateKey);
                     playDeskSound("tick");
                   }}
                   className={cn(
@@ -532,19 +700,19 @@ export function DisciplineHeatmapCard({
                     cell.isToday && "ring-2 ring-[var(--al-on-surface)]/40",
                     isInspected &&
                       !cell.isToday &&
-                      "ring-2 ring-[var(--al-gold)]",
+                      "ring-2 ring-[var(--al-gold)] ring-offset-1 ring-offset-[var(--al-surface)]",
                   )}
                 />
               );
             })}
           </div>
 
-          {/* Interactive Day Focus/Hover Inspection Pill (zero layout shift) */}
+          {/* Interactive Day-Cell Inspector Readout (solid opaque, zero layout shift) */}
           {inspectedCell ? (
             <div
-              data-testid="discipline-selected-day-pill"
+              data-testid="heatmap-day-inspector"
               aria-live="polite"
-              className="flex min-h-[36px] min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--al-outline)] bg-[var(--al-surface-elevated)] px-3 py-1.5 text-xs"
+              className="flex min-h-[36px] min-w-0 max-w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--al-outline)] bg-slate-50 px-3 py-2 font-mono text-[11px] tabular-nums dark:bg-[#1e293b]"
             >
               <div className="flex min-w-0 items-center gap-2">
                 <span
@@ -560,7 +728,7 @@ export function DisciplineHeatmapCard({
                 />
                 <span
                   className={cn(
-                    "min-w-0 break-words font-mono text-[11.5px] font-semibold tabular-nums",
+                    "min-w-0 break-words font-semibold",
                     inspectedCell.completed
                       ? "text-[var(--al-on-surface)]"
                       : "text-[var(--al-on-surface-muted)]",
@@ -569,11 +737,24 @@ export function DisciplineHeatmapCard({
                   {formatInspectedDayStatus(inspectedCell)}
                 </span>
               </div>
-              <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-[var(--al-on-surface-muted)]">
-                {inspectedCell.isToday
-                  ? "Today · HKT"
-                  : `${inspectedCell.shortLabel} · ${inspectedCell.stepsDone}/3`}
-              </span>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {!inspectedCell.isToday ? (
+                  <button
+                    type="button"
+                    data-testid="heatmap-jump-today-btn"
+                    onClick={handleJumpToToday}
+                    className="al-print-hide print:hidden inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-[var(--al-gold)]/55 bg-white px-2 py-0.5 font-sans text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:bg-[#161e2e]"
+                  >
+                    <RotateCcw className="size-3 shrink-0" aria-hidden="true" />
+                    <span>Jump to Today</span>
+                  </button>
+                ) : (
+                  <span className="shrink-0 font-semibold text-[var(--al-on-surface-muted)]">
+                    Today · HKT
+                  </span>
+                )}
+              </div>
             </div>
           ) : null}
 

@@ -63,6 +63,7 @@ import * as api from "@/lib/api";
 import {
   AgentGallery,
   buildAgentSandboxMarkdown,
+  computeRegimeSensitivityMatrix,
 } from "@/components/AgentGallery";
 import PerformancePage from "@/app/performance/page";
 
@@ -1884,5 +1885,347 @@ describe("Cycle 96C: Persistent Desk Weights & Portfolio In Book Awareness", () 
     expect(agentGallerySource).not.toMatch(/\bal-glass\b/);
     expect(agentGallerySource).toContain("marketpulse-desk-weights-v1");
     expect(agentGallerySource).not.toMatch(/useEffect\([\s\S]{0,400}\bset[A-Z]\w*\(/);
+  });
+});
+
+// ── Cycle 107A: 4-Philosophy Regime Sensitivity Matrix ───────────────────────
+
+describe("Cycle 107A: 4-Philosophy Regime Sensitivity Matrix", () => {
+  function mockSensitivitySandboxApi() {
+    vi.mocked(api.fetchAgents).mockResolvedValue(BUILTIN_AGENTS);
+    vi.mocked(api.fetchPerformance).mockResolvedValue(makePerformanceReport());
+    vi.mocked(api.fetchSignals).mockResolvedValue({
+      items: [
+        // NVDA (Weight-Sensitive):
+        // Equal: +21 (BULLISH), Risk-First: -6 (MIXED), Accuracy: +58 (BULLISH) -> spread 64
+        makeSignalCard({
+          id: 10701,
+          ticker: "NVDA",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          confidence: 0.86,
+          created_at: "2026-12-15T12:00:00Z",
+        }),
+        makeSignalCard({
+          id: 10702,
+          ticker: "NVDA",
+          agent_id: 2,
+          signal: "BULLISH",
+          conviction: 3,
+          confidence: 0.8,
+          created_at: "2026-12-15T12:01:00Z",
+        }),
+        makeSignalCard({
+          id: 10703,
+          ticker: "NVDA",
+          agent_id: 3,
+          signal: "NEUTRAL",
+          conviction: 3,
+          confidence: 0.74,
+          created_at: "2026-12-15T12:02:00Z",
+        }),
+        makeSignalCard({
+          id: 10704,
+          ticker: "NVDA",
+          agent_id: 4,
+          signal: "BEARISH",
+          conviction: 4,
+          confidence: 0.78,
+          created_at: "2026-12-15T12:03:00Z",
+        }),
+        // MSFT (Unanimous Bearish across all 3 regimes: -100, spread 0)
+        makeSignalCard({
+          id: 10705,
+          ticker: "MSFT",
+          agent_id: 3,
+          signal: "BEARISH",
+          conviction: 4,
+          created_at: "2026-12-15T11:30:00Z",
+        }),
+        // LLY (Unanimous Bullish across all 3 regimes with non-zero spread)
+        makeSignalCard({
+          id: 10706,
+          ticker: "LLY",
+          agent_id: 1,
+          signal: "BULLISH",
+          conviction: 4,
+          created_at: "2026-12-15T11:15:00Z",
+        }),
+        makeSignalCard({
+          id: 10707,
+          ticker: "LLY",
+          agent_id: 4,
+          signal: "NEUTRAL",
+          conviction: 3,
+          created_at: "2026-12-15T11:16:00Z",
+        }),
+      ],
+      total: 7,
+      page: 1,
+      page_size: 40,
+    });
+  }
+
+  it("computeRegimeSensitivityMatrix computes weight-sensitive spread, normalized weights, and matched preset cleanly", () => {
+    const cardsByDesk = {
+      supply_chain: makeSignalCard({ id: 1, agent_id: 1, signal: "BULLISH", conviction: 4 }),
+      momentum: makeSignalCard({ id: 2, agent_id: 2, signal: "BULLISH", conviction: 3 }),
+      value: makeSignalCard({ id: 3, agent_id: 3, signal: "NEUTRAL", conviction: 3 }),
+      risk: makeSignalCard({ id: 4, agent_id: 4, signal: "BEARISH", conviction: 4 }),
+    };
+
+    const result = computeRegimeSensitivityMatrix({
+      cardsByDesk,
+      activeWeights: { supply_chain: 1, momentum: 1, value: 1, risk: 2 },
+      accuracyWeights: { supply_chain: 1.75, momentum: 1.5, value: 1, risk: 0.5 },
+    });
+
+    expect(result.isUnanimous).toBe(false);
+    expect(result.stabilityLabel).toBe("Weight-sensitive call");
+    expect(result.minScore).toBe(-6);
+    expect(result.maxScore).toBe(58);
+    expect(result.scoreSpread).toBe(64);
+
+    expect(result.rows.map((r) => r.id)).toEqual([
+      "equal",
+      "risk_first",
+      "accuracy_weighted",
+      "active",
+    ]);
+
+    const [equalRow, riskRow, accuracyRow, activeRow] = result.rows;
+    expect(equalRow.score).toBe(21);
+    expect(equalRow.posture).toBe("BULLISH");
+    expect(equalRow.normalizedWeights).toEqual({
+      supply_chain: 0.25,
+      momentum: 0.25,
+      value: 0.25,
+      risk: 0.25,
+    });
+    expect(equalRow.isMatched).toBe(false);
+
+    expect(riskRow.score).toBe(-6);
+    expect(riskRow.posture).toBe("MIXED");
+    expect(riskRow.normalizedWeights).toEqual({
+      supply_chain: 0.2,
+      momentum: 0.2,
+      value: 0.2,
+      risk: 0.4,
+    });
+    expect(riskRow.isMatched).toBe(true);
+
+    expect(accuracyRow.score).toBe(58);
+    expect(accuracyRow.posture).toBe("BULLISH");
+    expect(accuracyRow.isMatched).toBe(false);
+
+    expect(activeRow.score).toBe(-6);
+    expect(activeRow.posture).toBe("MIXED");
+    expect(activeRow.isMatched).toBe(false);
+  });
+
+  it("computeRegimeSensitivityMatrix flags unanimous calls across all 3 canonical regimes with exact rounded spread", () => {
+    const cardsByDesk = {
+      supply_chain: makeSignalCard({ id: 11, agent_id: 1, signal: "BULLISH", conviction: 4 }),
+      momentum: makeSignalCard({ id: 12, agent_id: 2, signal: "BULLISH", conviction: 4 }),
+      value: makeSignalCard({ id: 13, agent_id: 3, signal: "BULLISH", conviction: 3 }),
+      risk: makeSignalCard({ id: 14, agent_id: 4, signal: "NEUTRAL", conviction: 3 }),
+    };
+
+    const result = computeRegimeSensitivityMatrix({
+      cardsByDesk,
+      activeWeights: { supply_chain: 0.5, momentum: 1.5, value: 1.0, risk: 1.0 },
+      accuracyWeights: { supply_chain: 1.75, momentum: 1.5, value: 1.0, risk: 0.5 },
+      activePreset: "custom",
+    });
+
+    // Equal: +79 BULLISH, Risk-First: +65 BULLISH, Accuracy: +91 BULLISH -> unanimous, spread 26
+    expect(result.isUnanimous).toBe(true);
+    expect(result.stabilityLabel).toBe("Unanimous across regimes");
+    expect(result.minScore).toBe(65);
+    expect(result.maxScore).toBe(91);
+    expect(result.scoreSpread).toBe(26);
+    expect(result.rows[0].posture).toBe("BULLISH");
+    expect(result.rows[1].posture).toBe("BULLISH");
+    expect(result.rows[2].posture).toBe("BULLISH");
+    expect(result.rows[3].isMatched).toBe(true);
+  });
+
+  it("renders agents-preset-comparison with solid opaque surface, all 4 philosophy rows, and amber Weight-Sensitive badge on NVDA", async () => {
+    mockSensitivitySandboxApi();
+
+    const { container } = renderWithProviders(<AgentGallery />);
+    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const matrix = within(sandbox).getByTestId("agents-preset-comparison");
+
+    // Solid opaque surface — zero .al-glass, zero backdrop-blur
+    expect(matrix.className).toContain("bg-slate-50");
+    expect(matrix.className).toContain("dark:bg-[#1e293b]");
+    expect(matrix.className).toContain("border-[var(--al-outline)]");
+    expect(matrix.className).not.toContain("al-glass");
+    expect(matrix.className).not.toContain("backdrop-blur");
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    // Header eyebrow & amber Weight-Sensitive stability pill
+    expect(within(matrix).getByText("REGIME SENSITIVITY MATRIX")).toBeInTheDocument();
+    const badge = within(matrix).getByTestId("agents-sensitivity-badge");
+    expect(badge).toHaveAttribute("data-variant", "amber");
+    expect(badge).toHaveTextContent("Weight-Sensitive · Δ64");
+
+    // All 4 philosophy rows rendered with labels, scores, and posture pills
+    const equalRow = within(matrix).getByTestId("agents-regime-row-equal");
+    const riskRow = within(matrix).getByTestId("agents-regime-row-risk_first");
+    const accuracyRow = within(matrix).getByTestId("agents-regime-row-accuracy_weighted");
+    const activeRow = within(matrix).getByTestId("agents-regime-row-active");
+
+    expect(equalRow).toHaveTextContent("Equal (25% × 4)");
+    expect(within(equalRow).getByTestId("agents-regime-score-equal")).toHaveTextContent("+21");
+    expect(within(equalRow).getByTestId("agents-regime-posture-equal")).toHaveTextContent("BULLISH");
+
+    expect(riskRow).toHaveTextContent("Risk-First");
+    expect(within(riskRow).getByTestId("agents-regime-score-risk_first")).toHaveTextContent("-6");
+    expect(within(riskRow).getByTestId("agents-regime-posture-risk_first")).toHaveTextContent("MIXED");
+
+    expect(accuracyRow).toHaveTextContent("Accuracy-Weighted");
+    expect(within(accuracyRow).getByTestId("agents-regime-score-accuracy_weighted")).toHaveTextContent("+58");
+    expect(within(accuracyRow).getByTestId("agents-regime-posture-accuracy_weighted")).toHaveTextContent("BULLISH");
+
+    expect(activeRow).toHaveTextContent("Active Mix");
+    expect(within(activeRow).getByTestId("agents-regime-score-active")).toHaveTextContent("+21");
+    expect(within(activeRow).getByTestId("agents-regime-posture-active")).toHaveTextContent("BULLISH");
+  });
+
+  it("clicking any regime preset card applies that preset, plays tick, and moves explicit high-contrast brushed-gold highlight cleanly", async () => {
+    mockSensitivitySandboxApi();
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      renderWithProviders(<AgentGallery />);
+      const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+      const matrix = within(sandbox).getByTestId("agents-preset-comparison");
+
+      const equalRow = within(matrix).getByTestId("agents-regime-row-equal");
+      const riskRow = within(matrix).getByTestId("agents-regime-row-risk_first");
+      const accuracyRow = within(matrix).getByTestId("agents-regime-row-accuracy_weighted");
+
+      // Never uses .al-chip-btn dark-mode gold clash on matrix cards
+      for (const row of [equalRow, riskRow, accuracyRow]) {
+        expect(row.className).not.toContain("al-chip-btn");
+      }
+
+      // Initially Equal is highlighted in high-contrast light & dark brushed gold
+      expect(equalRow).toHaveAttribute("aria-pressed", "true");
+      expect(equalRow.className).toContain("border-[var(--al-gold)]");
+      expect(equalRow.className).toContain("bg-[#fef9eb]");
+      expect(equalRow.className).toContain("text-[#7c5a00]");
+      expect(equalRow.className).toContain("dark:bg-[#241d0c]");
+      expect(equalRow.className).toContain("dark:text-[#f5d57a]");
+      expect(riskRow).toHaveAttribute("aria-pressed", "false");
+
+      // Click Risk-First card -> applies Risk-First preset, plays tick, shifts score to -6 MIXED & moves brushed-gold highlight
+      soundSpy.mockClear();
+      fireEvent.click(riskRow);
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(within(sandbox).getByTestId("sandbox-weighted-score")).toHaveTextContent("-6");
+      expect(within(sandbox).getByTestId("sandbox-posture-pill")).toHaveTextContent("MIXED");
+      expect(within(sandbox).getByTestId("sandbox-weight-risk")).toHaveTextContent("2.00×");
+      expect(riskRow).toHaveAttribute("aria-pressed", "true");
+      expect(riskRow.className).toContain("bg-[#fef9eb]");
+      expect(riskRow.className).toContain("dark:bg-[#241d0c]");
+      expect(riskRow.className).toContain("dark:text-[#f5d57a]");
+      expect(equalRow).toHaveAttribute("aria-pressed", "false");
+      expect(equalRow.className).not.toContain("bg-[#fef9eb]");
+
+      // Click Accuracy-Weighted card -> applies Accuracy-Weighted preset, plays tick, shifts score to +58 BULLISH
+      soundSpy.mockClear();
+      fireEvent.click(accuracyRow);
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(within(sandbox).getByTestId("sandbox-weighted-score")).toHaveTextContent("+58");
+      expect(within(sandbox).getByTestId("sandbox-posture-pill")).toHaveTextContent("BULLISH");
+      expect(accuracyRow).toHaveAttribute("aria-pressed", "true");
+      expect(accuracyRow.className).toContain("bg-[#fef9eb]");
+      expect(riskRow).toHaveAttribute("aria-pressed", "false");
+
+      // Click Equal card -> returns to +21 baseline and restores brushed-gold highlight on Equal
+      soundSpy.mockClear();
+      fireEvent.click(equalRow);
+
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+      expect(within(sandbox).getByTestId("sandbox-weighted-score")).toHaveTextContent("+21");
+      expect(equalRow).toHaveAttribute("aria-pressed", "true");
+      expect(accuracyRow).toHaveAttribute("aria-pressed", "false");
+    } finally {
+      soundSpy.mockRestore();
+    }
+  });
+
+  it("highlights Active Mix row in brushed gold when custom sliders diverge from canonical presets", async () => {
+    mockSensitivitySandboxApi();
+
+    renderWithProviders(<AgentGallery />);
+    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const matrix = within(sandbox).getByTestId("agents-preset-comparison");
+
+    // Drag Supply Chain down to 0.5x and Risk up to 2.0x -> Active Mix becomes BEARISH (-19)
+    fireEvent.change(
+      within(sandbox).getByRole("slider", { name: "Supply Chain weight" }),
+      { target: { value: "0.5" } },
+    );
+    fireEvent.change(
+      within(sandbox).getByRole("slider", { name: "Risk weight" }),
+      { target: { value: "2" } },
+    );
+
+    const activeRow = within(matrix).getByTestId("agents-regime-row-active");
+    expect(activeRow).toHaveAttribute("data-active", "true");
+    expect(activeRow.className).toContain("border-[var(--al-gold)]");
+    expect(activeRow.className).toContain("bg-[#fef9eb]");
+    expect(activeRow.className).toContain("text-[#7c5a00]");
+    expect(activeRow.className).toContain("dark:bg-[#241d0c]");
+    expect(activeRow.className).toContain("dark:text-[#f5d57a]");
+    expect(within(activeRow).getByTestId("agents-regime-score-active")).toHaveTextContent("-19");
+    expect(within(activeRow).getByTestId("agents-regime-posture-active")).toHaveTextContent("BEARISH");
+
+    // Canonical preset cards remain unselected and preserve their reference scores
+    expect(within(matrix).getByTestId("agents-regime-row-equal")).toHaveAttribute("aria-pressed", "false");
+    expect(within(matrix).getByTestId("agents-regime-row-risk_first")).toHaveAttribute("aria-pressed", "false");
+    expect(within(matrix).getByTestId("agents-regime-row-accuracy_weighted")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("flips agents-sensitivity-badge to emerald Unanimous on unanimous tickers and enforces zero .al-glass / backdrop-blur in AgentGallery source", async () => {
+    mockSensitivitySandboxApi();
+
+    renderWithProviders(<AgentGallery />);
+    const sandbox = await screen.findByTestId("desk-weighting-sandbox");
+    const tickerGroup = within(sandbox).getByRole("group", { name: /Covered tickers/i });
+
+    // Switch to MSFT (unanimous BEARISH across all regimes)
+    fireEvent.click(within(tickerGroup).getByRole("button", { name: /MSFT/i }));
+
+    const matrix = within(sandbox).getByTestId("agents-preset-comparison");
+    const badge = within(matrix).getByTestId("agents-sensitivity-badge");
+    expect(badge).toHaveAttribute("data-variant", "green");
+    expect(badge).toHaveTextContent("Unanimous across regimes");
+    expect(within(matrix).getByTestId("agents-regime-score-equal")).toHaveTextContent("-100");
+    expect(within(matrix).getByTestId("agents-regime-score-risk_first")).toHaveTextContent("-100");
+    expect(within(matrix).getByTestId("agents-regime-score-accuracy_weighted")).toHaveTextContent("-100");
+
+    // Switch to LLY (unanimous BULLISH across all regimes)
+    fireEvent.click(within(tickerGroup).getByRole("button", { name: /LLY/i }));
+    expect(badge).toHaveAttribute("data-variant", "green");
+    expect(badge).toHaveTextContent("Unanimous across regimes");
+    expect(within(matrix).getByTestId("agents-regime-posture-equal")).toHaveTextContent("BULLISH");
+    expect(within(matrix).getByTestId("agents-regime-posture-risk_first")).toHaveTextContent("BULLISH");
+    expect(within(matrix).getByTestId("agents-regime-posture-accuracy_weighted")).toHaveTextContent("BULLISH");
+
+    // Source invariant check: zero .al-glass, zero backdrop-blur
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../components/AgentGallery.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toMatch(/\bbackdrop-blur\b/);
   });
 });

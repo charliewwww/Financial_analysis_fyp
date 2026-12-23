@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   DisciplineHeatmapCard,
+  buildDisciplineStreakMarkdown,
   computeDisciplineMilestones,
 } from "@/components/DisciplineHeatmapCard";
 import * as deskAudio from "@/lib/desk-audio";
@@ -17,6 +18,7 @@ import {
   seedSampleDisciplineHistory,
   type DailyDisciplineRecord,
 } from "@/lib/discipline-streak-store";
+import * as tearSheet from "@/lib/tear-sheet";
 
 vi.mock("next/link", () => ({
   default: ({
@@ -305,7 +307,7 @@ describe("DisciplineHeatmapCard UI", () => {
     expect(screen.getByTestId("heatmap-consistency-pct")).toHaveTextContent("7%");
   });
 
-  it("updates discipline-selected-day-pill cleanly on hover, focus, and click across completed, partial, and missed tiles", () => {
+  it("updates heatmap-day-inspector cleanly on hover, focus, and click across completed, partial, and rest tiles", () => {
     recordDailyDisciplineProgress("2026-06-10", 2);
     recordDailyDisciplineProgress("2026-06-14", 3);
     recordDailyDisciplineProgress("2026-06-15", 3);
@@ -314,10 +316,10 @@ describe("DisciplineHeatmapCard UI", () => {
 
     render(<DisciplineHeatmapCard todayHktKey="2026-06-15" />);
 
-    const selectedPill = screen.getByTestId("discipline-selected-day-pill");
+    const inspector = screen.getByTestId("heatmap-day-inspector");
     // Defaults to today HKT (zero layout shift on initial render)
-    expect(selectedPill).toHaveTextContent(
-      "2026-06-15 · ✓ Sleep-Well Routine Completed",
+    expect(inspector).toHaveTextContent(
+      "2026-06-15 (Today) · 3/3 steps completed · Full Sleep-Well Day",
     );
 
     const missedCell = screen.getByTestId("heatmap-cell-2026-06-01");
@@ -328,26 +330,28 @@ describe("DisciplineHeatmapCard UI", () => {
     expect(missedCell.tagName).toBe("BUTTON");
     expect(missedCell).toHaveAttribute("aria-label", "2026-06-01 · 0/3 steps");
 
-    // Hover updates pill immediately, mouseLeave restores pinned/today date
+    // Hover updates inspector immediately, mouseLeave restores pinned/today date
     fireEvent.mouseEnter(missedCell);
-    expect(selectedPill).toHaveTextContent("2026-06-01 · No check-in logged");
+    expect(inspector).toHaveTextContent("2026-06-01 · 0/3 steps · Rest day");
 
     const grid = screen.getByRole("grid", {
       name: /30-day sleep-well discipline heatmap/i,
     });
     fireEvent.mouseLeave(grid);
-    expect(selectedPill).toHaveTextContent(
-      "2026-06-15 · ✓ Sleep-Well Routine Completed",
+    expect(inspector).toHaveTextContent(
+      "2026-06-15 (Today) · 3/3 steps completed · Full Sleep-Well Day",
     );
 
-    // Focus updates pill for keyboard users
+    // Focus updates inspector for keyboard users
     fireEvent.focus(partialCell);
-    expect(selectedPill).toHaveTextContent("2026-06-10 · 2/3 steps logged");
+    expect(inspector).toHaveTextContent(
+      "2026-06-10 · 2/3 steps logged · Partial check-in",
+    );
 
     // Click pins the selected historical day and plays subtle tick cue
     fireEvent.click(completedCell);
-    expect(selectedPill).toHaveTextContent(
-      "2026-06-14 · ✓ Sleep-Well Routine Completed",
+    expect(inspector).toHaveTextContent(
+      "2026-06-14 · 3/3 steps completed · Full Sleep-Well Day",
     );
     expect(completedCell).toHaveAttribute("aria-selected", "true");
     expect(soundSpy).toHaveBeenCalledWith("tick");
@@ -619,5 +623,295 @@ describe("DisciplineHeatmapCard UI", () => {
     expect(
       screen.queryByTestId("discipline-quick-checkin-btn"),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("Cycle 107B: Interactive Day-Cell Inspector & Copy Streak Brief (.md)", () => {
+  it("defaults heatmap-day-inspector cleanly to Today with solid opaque readout classes and zero Jump to Today button until an older date is inspected", () => {
+    recordDailyDisciplineProgress("2026-12-23", 3);
+
+    const { rerender } = render(
+      <DisciplineHeatmapCard todayHktKey="2026-12-23" />,
+    );
+
+    const inspector = screen.getByTestId("heatmap-day-inspector");
+    expect(inspector).toHaveTextContent(
+      "2026-12-23 (Today) · 3/3 steps completed · Full Sleep-Well Day",
+    );
+    expect(inspector.className).toContain("bg-slate-50");
+    expect(inspector.className).toContain("dark:bg-[#1e293b]");
+    expect(inspector.className).toContain("border");
+    expect(inspector.className).toContain("rounded-lg");
+    expect(inspector.className).toContain("font-mono");
+    expect(inspector.className).toContain("text-[11px]");
+    expect(inspector.className).toContain("tabular-nums");
+    expect(inspector.className).not.toContain("al-glass");
+    expect(inspector.className).not.toContain("backdrop-blur");
+
+    expect(screen.getByTestId("heatmap-cell-2026-12-23")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(
+      screen.queryByTestId("heatmap-jump-today-btn"),
+    ).not.toBeInTheDocument();
+
+    // Uncompleted rest day Today renders clean 0/3 rest-day copy
+    act(() => {
+      recordDailyDisciplineProgress("2026-12-23", 0);
+    });
+    rerender(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+    expect(screen.getByTestId("heatmap-day-inspector")).toHaveTextContent(
+      "2026-12-23 (Today) · 0/3 steps · Rest day",
+    );
+  });
+
+  it("selects an earlier day cell with brushed-gold ring, plays tick, updates inspector, and resets cleanly via Jump to Today", () => {
+    recordDailyDisciplineProgress("2026-12-18", 2);
+    recordDailyDisciplineProgress("2026-12-23", 3);
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+
+    const restCell = screen.getByTestId("heatmap-cell-2026-12-10");
+    const partialCell = screen.getByTestId("heatmap-cell-2026-12-18");
+    const todayCell = screen.getByTestId("heatmap-cell-2026-12-23");
+
+    // Clicking an earlier rest day pins it with brushed-gold ring + tick sound
+    fireEvent.click(restCell);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(restCell).toHaveAttribute("data-level", "0");
+    expect(restCell).toHaveAttribute("aria-selected", "true");
+    expect(restCell).toHaveAttribute("data-selected", "true");
+    expect(restCell.className).toContain("ring-2");
+    expect(restCell.className).toContain("ring-[var(--al-gold)]");
+
+    const inspector = screen.getByTestId("heatmap-day-inspector");
+    expect(inspector).toHaveTextContent("2026-12-10 · 0/3 steps · Rest day");
+
+    const jumpBtn = screen.getByTestId("heatmap-jump-today-btn");
+    expect(jumpBtn).toHaveTextContent("Jump to Today");
+    expect(jumpBtn.className).toContain("print:hidden");
+
+    // Selecting another earlier partial day moves the brushed-gold selection cleanly
+    fireEvent.click(partialCell);
+    expect(partialCell).toHaveAttribute("data-level", "2");
+    expect(partialCell).toHaveAttribute("aria-selected", "true");
+    expect(partialCell.className).toContain("ring-2");
+    expect(partialCell.className).toContain("ring-[var(--al-gold)]");
+    expect(restCell).toHaveAttribute("aria-selected", "false");
+    expect(inspector).toHaveTextContent(
+      "2026-12-18 · 2/3 steps logged · Partial check-in",
+    );
+
+    // Clicking Jump to Today resets selection back to Today and plays tick
+    soundSpy.mockClear();
+    fireEvent.click(jumpBtn);
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(inspector).toHaveTextContent(
+      "2026-12-23 (Today) · 3/3 steps completed · Full Sleep-Well Day",
+    );
+    expect(todayCell).toHaveAttribute("aria-selected", "true");
+    expect(partialCell).toHaveAttribute("aria-selected", "false");
+    expect(
+      screen.queryByTestId("heatmap-jump-today-btn"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("buildDisciplineStreakMarkdown produces a complete Notion/Obsidian-ready packet with streaks, 30d active days, milestones (3d/7d/14d/30d), and next milestone progress", () => {
+    const history: Record<string, DailyDisciplineRecord> = {
+      // 9-day earlier best run
+      "2026-11-26": makeRecord(3),
+      "2026-11-27": makeRecord(3),
+      "2026-11-28": makeRecord(3),
+      "2026-11-29": makeRecord(3),
+      "2026-11-30": makeRecord(3),
+      "2026-12-01": makeRecord(3),
+      "2026-12-02": makeRecord(3),
+      "2026-12-03": makeRecord(3),
+      "2026-12-04": makeRecord(3),
+      // 3-day current streak ending on 2026-12-23 -> 12/30 = 40%
+      "2026-12-21": makeRecord(3),
+      "2026-12-22": makeRecord(3),
+      "2026-12-23": makeRecord(3),
+    };
+
+    const summary = computeDisciplineStreak(history, "2026-12-23");
+    const markdown = buildDisciplineStreakMarkdown(summary);
+
+    expect(markdown).toContain(
+      "# MarketPulse Sleep-Well Discipline Streak (2026-12-23)",
+    );
+    expect(markdown).toContain("- **Current Streak:** 3d (Today complete)");
+    expect(markdown).toContain("- **Best Streak:** 9d");
+    expect(markdown).toContain("- **30-Day Active Days:** 12/30 (40% consistency)");
+    expect(markdown).toContain("- [x] **3d** — 3-Day Spark (Unlocked)");
+    expect(markdown).toContain(
+      "- [x] **7d** — 7-Day Sleep-Well Week (Unlocked)",
+    );
+    expect(markdown).toContain(
+      "- [ ] **14d** — 14-Day Iron Discipline (Locked)",
+    );
+    expect(markdown).toContain("- [ ] **30d** — 30-Day Pro Routine (Locked)");
+    expect(markdown).toContain(
+      "- **Next Milestone:** 14-Day Iron Discipline (14d) — 5 more nights to unlock (64% complete)",
+    );
+
+    // Full 30/30 history unlocks all 4 milestones and reports 100% complete
+    const fullHistory: Record<string, DailyDisciplineRecord> = {};
+    const todayMs = Date.UTC(2026, 11, 23);
+    for (let i = 0; i < 30; i += 1) {
+      const dt = new Date(todayMs - i * 86_400_000);
+      const key = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+      fullHistory[key] = makeRecord(3);
+    }
+    const fullMd = buildDisciplineStreakMarkdown(
+      computeDisciplineStreak(fullHistory, "2026-12-23"),
+      { isoDate: "2026-12-23" },
+    );
+    expect(fullMd).toContain("- **30-Day Active Days:** 30/30 (100% consistency)");
+    expect(fullMd).toContain("- [x] **30d** — 30-Day Pro Routine (Unlocked)");
+    expect(fullMd).toContain(
+      "All 4 Institutional Discipline Milestones Unlocked (100% complete)",
+    );
+  });
+
+  it("heatmap-copy-brief-btn copies Markdown brief, plays tick, flips to single-check emerald Copied Brief without literal checkmark for 2s, and reverts cleanly", async () => {
+    recordDailyDisciplineProgress("2026-12-21", 3);
+    recordDailyDisciplineProgress("2026-12-22", 3);
+    recordDailyDisciplineProgress("2026-12-23", 3);
+
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    vi.useFakeTimers();
+    try {
+      render(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+
+      const copyBtn = screen.getByTestId("heatmap-copy-brief-btn");
+      expect(copyBtn).toHaveTextContent("Copy Streak Brief");
+      expect(copyBtn.className).toContain("print:hidden");
+
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      const copiedMarkdown = copySpy.mock.calls[0]?.[0] ?? "";
+      expect(copiedMarkdown).toContain(
+        "# MarketPulse Sleep-Well Discipline Streak (2026-12-23)",
+      );
+      expect(copiedMarkdown).toContain("- **Current Streak:** 3d (Today complete)");
+      expect(copiedMarkdown).toContain("- **30-Day Active Days:** 3/30");
+      expect(copiedMarkdown).toContain("- [x] **3d** — 3-Day Spark (Unlocked)");
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Single-check emerald confirmation: Lucide <Check /> icon + "Copied Brief", ZERO literal "✓"
+      expect(copyBtn).toHaveTextContent("Copied Brief");
+      expect(copyBtn.textContent).not.toContain("✓");
+      expect(copyBtn.querySelector("svg")).not.toBeNull();
+      expect(copyBtn.className).toContain("bg-emerald-50");
+      expect(copyBtn.className).toContain("text-emerald-700");
+      expect(copyBtn.className).toContain("dark:bg-[#0f2922]");
+      expect(copyBtn.className).toContain("dark:text-emerald-300");
+
+      // Holds through 1900ms, reverts cleanly after 2000ms
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(copyBtn).toHaveTextContent("Copied Brief");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(copyBtn).toHaveTextContent("Copy Streak Brief");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cleans up heatmap-copy-brief-btn timeout via clearTimeout on unmount and avoids false confirmation on clipboard failure", async () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    try {
+      const { unmount } = render(
+        <DisciplineHeatmapCard todayHktKey="2026-12-23" />,
+      );
+      const copyBtn = screen.getByTestId("heatmap-copy-brief-btn");
+
+      // 1. Clipboard failure skips confirmation state, sound, and timeout
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(copySpy).toHaveBeenCalledTimes(1);
+      expect(soundSpy).not.toHaveBeenCalled();
+      expect(copyBtn).toHaveTextContent("Copy Streak Brief");
+      expect(vi.getTimerCount()).toBe(0);
+
+      // 2. Clipboard success schedules 2s timeout; unmounting clears it cleanly
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(copyBtn).toHaveTextContent("Copied Brief");
+      expect(vi.getTimerCount()).toBe(1);
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("enforces zero .al-glass, zero backdrop-blur, and mobile overflow containment across inspector, Copy Streak Brief, and Jump to Today states", async () => {
+    recordDailyDisciplineProgress("2026-12-23", 3);
+    vi.spyOn(tearSheet, "copyTextToClipboard").mockResolvedValue(true);
+    vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    render(<DisciplineHeatmapCard todayHktKey="2026-12-23" />);
+
+    // Trigger both active states simultaneously (older day inspected + Copied Brief emerald)
+    fireEvent.click(screen.getByTestId("heatmap-cell-2026-12-01"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("heatmap-copy-brief-btn"));
+      await Promise.resolve();
+    });
+
+    const card = screen.getByTestId("discipline-heatmap-card");
+    expect(card.className).toContain("min-w-0");
+    expect(card.className).toContain("max-w-full");
+    expect(card.className).toContain("overflow-hidden");
+    expect(card.querySelector(".al-glass")).toBeNull();
+    expect(card.innerHTML).not.toContain("al-glass");
+    expect(card.innerHTML).not.toContain("backdrop-blur");
+
+    const inspector = screen.getByTestId("heatmap-day-inspector");
+    expect(inspector.className).toContain("min-w-0");
+    expect(inspector.className).toContain("max-w-full");
+    expect(inspector.className).toContain("flex-wrap");
+
+    expect(screen.getByTestId("heatmap-jump-today-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("heatmap-copy-brief-btn")).toHaveTextContent(
+      "Copied Brief",
+    );
   });
 });

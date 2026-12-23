@@ -53,7 +53,12 @@ const DESK_WEIGHTS_STORAGE_KEY = "marketpulse-desk-weights-v1";
 export type DeskKey = "supply_chain" | "momentum" | "value" | "risk";
 export type WeightPresetId = "equal" | "risk_first" | "accuracy" | "custom";
 export type DeskWeights = Record<DeskKey, number>;
-type SandboxPosture = "BULLISH" | "MIXED" | "NEUTRAL" | "BEARISH";
+export type SandboxPosture = "BULLISH" | "MIXED" | "NEUTRAL" | "BEARISH";
+export type RegimePhilosophyId =
+  | "equal"
+  | "risk_first"
+  | "accuracy_weighted"
+  | "active";
 type TopDeskBadgeMode = "none" | "unique" | "partial_tie" | "evenly_matched";
 type SignalCardWithAgentName = SignalCard & { agent_name?: string | null };
 
@@ -440,7 +445,7 @@ interface CoveredTickerEntry {
   latestMs: number;
 }
 
-interface WeightedVerdictResult {
+export interface WeightedVerdictResult {
   score: number;
   posture: SandboxPosture;
   compassSignal: Signal;
@@ -450,6 +455,77 @@ interface WeightedVerdictResult {
   bullishCount: number;
   neutralCount: number;
   bearishCount: number;
+}
+
+export interface RegimeSensitivityRow {
+  id: RegimePhilosophyId;
+  label: string;
+  presetId: Exclude<WeightPresetId, "custom"> | null;
+  weights: DeskWeights;
+  normalizedWeights: DeskWeights;
+  verdict: WeightedVerdictResult;
+  score: number;
+  posture: SandboxPosture;
+  isMatched: boolean;
+}
+
+export interface RegimeSensitivityMatrixInput {
+  cardsByDesk: Partial<Record<DeskKey, SignalCard>>;
+  activeWeights: DeskWeights;
+  accuracyWeights?: DeskWeights;
+  activePreset?: WeightPresetId;
+}
+
+export interface RegimeSensitivityMatrix {
+  rows: readonly [
+    RegimeSensitivityRow,
+    RegimeSensitivityRow,
+    RegimeSensitivityRow,
+    RegimeSensitivityRow,
+  ];
+  isUnanimous: boolean;
+  stabilityLabel: "Unanimous across regimes" | "Weight-sensitive call";
+  scoreSpread: number;
+  minScore: number;
+  maxScore: number;
+}
+
+function normalizeDeskWeights(weights: DeskWeights): DeskWeights {
+  const sc =
+    Number.isFinite(weights.supply_chain) && weights.supply_chain > 0
+      ? weights.supply_chain
+      : 0;
+  const mom =
+    Number.isFinite(weights.momentum) && weights.momentum > 0
+      ? weights.momentum
+      : 0;
+  const val =
+    Number.isFinite(weights.value) && weights.value > 0 ? weights.value : 0;
+  const risk =
+    Number.isFinite(weights.risk) && weights.risk > 0 ? weights.risk : 0;
+  const total = sc + mom + val + risk;
+  if (total <= 0) {
+    return {
+      supply_chain: 0.25,
+      momentum: 0.25,
+      value: 0.25,
+      risk: 0.25,
+    };
+  }
+  return {
+    supply_chain: Math.round((sc / total) * 10000) / 10000,
+    momentum: Math.round((mom / total) * 10000) / 10000,
+    value: Math.round((val / total) * 10000) / 10000,
+    risk: Math.round((risk / total) * 10000) / 10000,
+  };
+}
+
+function formatNormalizedShares(normalized: DeskWeights): string {
+  const sc = Math.round(normalized.supply_chain * 100);
+  const mom = Math.round(normalized.momentum * 100);
+  const val = Math.round(normalized.value * 100);
+  const risk = Math.round(normalized.risk * 100);
+  return `SC ${sc}% · M ${mom}% · V ${val}% · R ${risk}%`;
 }
 
 function computeWeightedVerdict(
@@ -562,6 +638,125 @@ function computeWeightedVerdict(
 function formatSignedScore(score: number): string {
   if (score > 0) return `+${score}`;
   return String(score);
+}
+
+/**
+ * Computes a 4-philosophy sensitivity stress-test across the 3 canonical weighting
+ * regimes (`equal`, `risk_first`, `accuracy_weighted`) plus the user's current
+ * `active` mix. Unanimity and score spread are evaluated over the 3 canonical
+ * regimes so investors immediately see how resilient the ticker's house call is
+ * to specialist disagreement.
+ */
+export function computeRegimeSensitivityMatrix(
+  input: RegimeSensitivityMatrixInput,
+): RegimeSensitivityMatrix {
+  const resolvedAccuracyWeights: DeskWeights = input.accuracyWeights
+    ? { ...input.accuracyWeights }
+    : { ...EQUAL_WEIGHTS };
+  const resolvedActiveWeights: DeskWeights = { ...input.activeWeights };
+
+  const equalVerdict = computeWeightedVerdict(input.cardsByDesk, EQUAL_WEIGHTS);
+  const riskFirstVerdict = computeWeightedVerdict(
+    input.cardsByDesk,
+    RISK_FIRST_WEIGHTS,
+  );
+  const accuracyVerdict = computeWeightedVerdict(
+    input.cardsByDesk,
+    resolvedAccuracyWeights,
+  );
+  const activeVerdict = computeWeightedVerdict(
+    input.cardsByDesk,
+    resolvedActiveWeights,
+  );
+
+  let matchedRegime: RegimePhilosophyId;
+  if (input.activePreset === "equal") {
+    matchedRegime = "equal";
+  } else if (input.activePreset === "risk_first") {
+    matchedRegime = "risk_first";
+  } else if (input.activePreset === "accuracy") {
+    matchedRegime = "accuracy_weighted";
+  } else if (input.activePreset === "custom") {
+    matchedRegime = "active";
+  } else if (weightsMatch(resolvedActiveWeights, EQUAL_WEIGHTS)) {
+    matchedRegime = "equal";
+  } else if (weightsMatch(resolvedActiveWeights, RISK_FIRST_WEIGHTS)) {
+    matchedRegime = "risk_first";
+  } else if (weightsMatch(resolvedActiveWeights, resolvedAccuracyWeights)) {
+    matchedRegime = "accuracy_weighted";
+  } else {
+    matchedRegime = "active";
+  }
+
+  const rows: RegimeSensitivityMatrix["rows"] = [
+    {
+      id: "equal",
+      label: "Equal (25% × 4)",
+      presetId: "equal",
+      weights: { ...EQUAL_WEIGHTS },
+      normalizedWeights: normalizeDeskWeights(EQUAL_WEIGHTS),
+      verdict: equalVerdict,
+      score: equalVerdict.score,
+      posture: equalVerdict.posture,
+      isMatched: matchedRegime === "equal",
+    },
+    {
+      id: "risk_first",
+      label: "Risk-First",
+      presetId: "risk_first",
+      weights: { ...RISK_FIRST_WEIGHTS },
+      normalizedWeights: normalizeDeskWeights(RISK_FIRST_WEIGHTS),
+      verdict: riskFirstVerdict,
+      score: riskFirstVerdict.score,
+      posture: riskFirstVerdict.posture,
+      isMatched: matchedRegime === "risk_first",
+    },
+    {
+      id: "accuracy_weighted",
+      label: "Accuracy-Weighted",
+      presetId: "accuracy",
+      weights: resolvedAccuracyWeights,
+      normalizedWeights: normalizeDeskWeights(resolvedAccuracyWeights),
+      verdict: accuracyVerdict,
+      score: accuracyVerdict.score,
+      posture: accuracyVerdict.posture,
+      isMatched: matchedRegime === "accuracy_weighted",
+    },
+    {
+      id: "active",
+      label: "Active Mix",
+      presetId: null,
+      weights: resolvedActiveWeights,
+      normalizedWeights: normalizeDeskWeights(resolvedActiveWeights),
+      verdict: activeVerdict,
+      score: activeVerdict.score,
+      posture: activeVerdict.posture,
+      isMatched: matchedRegime === "active",
+    },
+  ];
+
+  const canonicalScores = [
+    equalVerdict.score,
+    riskFirstVerdict.score,
+    accuracyVerdict.score,
+  ];
+  const minScore = Math.min(...canonicalScores);
+  const maxScore = Math.max(...canonicalScores);
+  const scoreSpread = Math.round(maxScore - minScore);
+  const isUnanimous =
+    equalVerdict.posture === riskFirstVerdict.posture &&
+    equalVerdict.posture === accuracyVerdict.posture;
+
+  return {
+    rows,
+    isUnanimous,
+    stabilityLabel: isUnanimous
+      ? "Unanimous across regimes"
+      : "Weight-sensitive call",
+    scoreSpread,
+    minScore,
+    maxScore,
+  };
 }
 
 function weightPresetLabel(preset: WeightPresetId): string {
@@ -1098,6 +1293,16 @@ export function AgentGallery() {
       hasVerdictShift,
     };
   }, [activeTickerEntry, effectiveWeights]);
+
+  const regimeMatrix = useMemo<RegimeSensitivityMatrix | null>(() => {
+    if (!activeTickerEntry) return null;
+    return computeRegimeSensitivityMatrix({
+      cardsByDesk: activeTickerEntry.cardsByDesk,
+      activeWeights: effectiveWeights,
+      accuracyWeights,
+      activePreset,
+    });
+  }, [accuracyWeights, activePreset, activeTickerEntry, effectiveWeights]);
 
   const counts = useMemo(() => {
     let builtin = 0;
@@ -2325,6 +2530,134 @@ export function AgentGallery() {
               </Link>
             </div>
           </div>
+
+          {/* 4-Philosophy Regime Sensitivity Matrix */}
+          {regimeMatrix ? (
+            <div
+              data-testid="agents-preset-comparison"
+              className="mt-4 min-w-0 max-w-full space-y-2.5 rounded-xl border border-[var(--al-outline)] bg-slate-50 p-3.5 dark:bg-[#1e293b]"
+            >
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="al-eyebrow">REGIME SENSITIVITY MATRIX</span>
+                  <span
+                    className="font-mono text-[10px] tabular-nums"
+                    style={{ color: "var(--al-on-surface-muted)" }}
+                  >
+                    {activeTickerEntry.ticker} · Click a philosophy to apply
+                  </span>
+                </div>
+                <Pill
+                  data-testid="agents-sensitivity-badge"
+                  variant={regimeMatrix.isUnanimous ? "green" : "amber"}
+                  title={regimeMatrix.stabilityLabel}
+                  className="shrink-0 normal-case font-mono tabular-nums"
+                >
+                  {regimeMatrix.isUnanimous
+                    ? "Unanimous across regimes"
+                    : `Weight-Sensitive · Δ${regimeMatrix.scoreSpread}`}
+                </Pill>
+              </div>
+
+              <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                {regimeMatrix.rows.map((row) => {
+                  const sharesText = formatNormalizedShares(row.normalizedWeights);
+                  const activeHighlightClasses =
+                    "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]";
+                  const inactiveCardClasses =
+                    "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface)]";
+                  const scoreStyle = row.isMatched
+                    ? undefined
+                    : {
+                        color:
+                          row.score >= 15
+                            ? "var(--al-green-fg)"
+                            : row.score <= -15
+                              ? "var(--al-red-fg)"
+                              : "var(--al-amber-fg)",
+                      };
+
+                  const cardBody = (
+                    <>
+                      <div className="flex min-w-0 items-center justify-between gap-1.5">
+                        <span className="truncate text-xs font-bold">
+                          {row.label}
+                        </span>
+                        {row.isMatched ? (
+                          <span className="shrink-0 font-mono text-[9px] font-bold uppercase tracking-wider opacity-85">
+                            {row.id === "active" ? "Custom" : "Selected"}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex min-w-0 items-center justify-between gap-2">
+                        <span
+                          data-testid={`agents-regime-score-${row.id}`}
+                          className="font-mono text-base font-extrabold tabular-nums"
+                          style={scoreStyle}
+                        >
+                          {formatSignedScore(row.score)}
+                        </span>
+                        <Pill
+                          data-testid={`agents-regime-posture-${row.id}`}
+                          variant={stancePillVariant(row.posture)}
+                          className="shrink-0 uppercase tracking-wider"
+                        >
+                          {row.posture}
+                        </Pill>
+                      </div>
+                      <span className="truncate font-mono text-[10px] tabular-nums opacity-80">
+                        {sharesText}
+                      </span>
+                    </>
+                  );
+
+                  if (row.presetId !== null) {
+                    const targetPreset = row.presetId;
+                    return (
+                      <button
+                        key={row.id}
+                        type="button"
+                        data-testid={`agents-regime-row-${row.id}`}
+                        data-active={row.isMatched ? "true" : "false"}
+                        aria-pressed={row.isMatched}
+                        title={`Apply ${row.label} preset (${sharesText})`}
+                        onClick={() => handlePresetSelect(targetPreset)}
+                        className={cn(
+                          "flex min-w-0 max-w-full cursor-pointer flex-col justify-between gap-2 rounded-lg border p-2.5 text-left transition-colors duration-150",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/60",
+                          row.isMatched
+                            ? activeHighlightClasses
+                            : cn(
+                                inactiveCardClasses,
+                                "hover:border-[var(--al-gold)]/55",
+                              ),
+                        )}
+                      >
+                        {cardBody}
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={row.id}
+                      data-testid={`agents-regime-row-${row.id}`}
+                      data-active={row.isMatched ? "true" : "false"}
+                      title={`Current active weights (${sharesText})`}
+                      className={cn(
+                        "flex min-w-0 max-w-full flex-col justify-between gap-2 rounded-lg border p-2.5 text-left transition-colors duration-150",
+                        row.isMatched
+                          ? activeHighlightClasses
+                          : inactiveCardClasses,
+                      )}
+                    >
+                      {cardBody}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
         </section>
       ) : null}
 

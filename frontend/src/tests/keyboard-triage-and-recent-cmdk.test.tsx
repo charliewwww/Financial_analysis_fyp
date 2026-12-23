@@ -25,6 +25,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as deskAudio from "@/lib/desk-audio";
+import {
+  clearAllLevelAlerts,
+  upsertSingleLevelAlert,
+} from "@/lib/level-alerts-store";
 import { MarketProvider, useMarket } from "@/lib/market-context";
 import {
   clearPortfolioState,
@@ -184,6 +188,7 @@ beforeEach(() => {
   deskAudio.setDeskSoundEnabled(false);
   clearPortfolioState();
   clearTickerNotes();
+  clearAllLevelAlerts();
   clearListCatalystCache();
   mockPush.mockReset();
   mockFetchAgents.mockResolvedValue(MOCK_AGENTS);
@@ -218,6 +223,7 @@ afterEach(() => {
   deskAudio.setDeskSoundEnabled(false);
   clearPortfolioState();
   clearTickerNotes();
+  clearAllLevelAlerts();
   clearListCatalystCache();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -934,5 +940,469 @@ describe("Cycle 92C: Live unified KeyboardShortcuts host Cmd+K bridge & upgraded
     });
     expect(paletteDialog).toBeInTheDocument();
     expect(paletteDialog.className).not.toContain("al-glass");
+  });
+});
+
+// ── 6. Cycle 107 Track 107C: CommandPalette YOUR ARMED ALERTS Bilingual Search ──
+
+describe("CommandPalette YOUR ARMED ALERTS bilingual search section", () => {
+  it("keeps cmdk-alerts-section hidden when 0 alerts exist and on empty query even when alerts are armed, with zero bogus Analyze rows", () => {
+    renderWithProviders(<CommandPalette />);
+
+    const openTrigger = screen.getByRole("button", { name: /open command palette/i });
+    fireEvent.click(openTrigger);
+    let dialog = screen.getByRole("dialog", { name: /command palette/i });
+    let input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // 0 alerts -> hidden on empty query
+    expect(within(dialog).queryByTestId("cmdk-alerts-section")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("YOUR ARMED ALERTS")).not.toBeInTheDocument();
+
+    // 0 alerts -> hidden on all bilingual alert intent queries AND never spawns bogus Analyze rows
+    const intentQueries = [
+      "alert",
+      "alerts",
+      "ALERT",
+      "stop",
+      "stops",
+      "STOP",
+      "target",
+      "pullback",
+      "trigger",
+      "entry",
+      "止損",
+      "止损",
+      "提醒",
+      "價位",
+      "价位",
+      "目標價",
+      "目标价",
+      "預警",
+      "预警",
+    ];
+    for (const term of intentQueries) {
+      fireEvent.change(input, { target: { value: term } });
+      expect(within(dialog).queryByTestId("cmdk-alerts-section")).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${term.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // Arm alerts -> empty query MUST remain 100% clean (no cmdk-alerts-section on "")
+    act(() => {
+      upsertSingleLevelAlert({
+        id: "0700.HK:stop",
+        ticker: "0700.HK",
+        kind: "stop",
+        label: "Hard Stop",
+        price: 318.0,
+        direction: "below",
+        currencyPrefix: "HK$",
+      });
+      upsertSingleLevelAlert({
+        id: "NVDA:target",
+        ticker: "NVDA",
+        kind: "target",
+        label: "1R",
+        price: 210.0,
+        direction: "above",
+        currencyPrefix: "$",
+      });
+    });
+
+    fireEvent.click(openTrigger);
+    dialog = screen.getByRole("dialog", { name: /command palette/i });
+    input = within(dialog).getByLabelText(/search commands and tickers/i);
+    expect(input).toHaveValue("");
+    expect(within(dialog).queryByTestId("cmdk-alerts-section")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("YOUR ARMED ALERTS")).not.toBeInTheDocument();
+  });
+
+  it("matches English and Traditional/Simplified Chinese alert queries, caps at 6 rows, formats kind pills + tabular direction/price + labels, and suppresses bogus Analyze rows", () => {
+    // Seed 7 alerts across US & HKEX (upsertSingleLevelAlert prepends newest first)
+    upsertSingleLevelAlert({
+      id: "AMD:stop",
+      ticker: "AMD",
+      kind: "stop",
+      label: "Oldest Stop",
+      price: 112.5,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+    upsertSingleLevelAlert({
+      id: "AAPL:entry",
+      ticker: "AAPL",
+      kind: "entry",
+      label: "Support Bid",
+      price: 218.0,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+    upsertSingleLevelAlert({
+      id: "MSFT:target",
+      ticker: "MSFT",
+      kind: "target",
+      label: "Base Target",
+      price: 495.0,
+      direction: "above",
+      currencyPrefix: "$",
+    });
+    upsertSingleLevelAlert({
+      id: "9988.HK:stop",
+      ticker: "9988.HK",
+      kind: "stop",
+      label: "Range Stop",
+      price: 82.0,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+    upsertSingleLevelAlert({
+      id: "LLY:entry",
+      ticker: "LLY",
+      kind: "entry",
+      label: "Pullback",
+      price: 740.0,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+    upsertSingleLevelAlert({
+      id: "NVDA:target",
+      ticker: "NVDA",
+      kind: "target",
+      label: "1R",
+      price: 210.0,
+      direction: "above",
+      currencyPrefix: "$",
+    });
+    upsertSingleLevelAlert({
+      id: "0700.HK:stop",
+      ticker: "0700.HK",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 318.0,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // General bilingual queries ("alert", "提醒", "預警", "價位") list up to 6 alerts (7th oldest excluded)
+    for (const term of ["alert", "alerts", "trigger", "提醒", "預警", "预警", "價位", "价位"]) {
+      fireEvent.change(input, { target: { value: term } });
+      const section = within(dialog).getByTestId("cmdk-alerts-section");
+      expect(section).toHaveTextContent("YOUR ARMED ALERTS");
+      const rows = within(section).getAllByRole("option");
+      expect(rows).toHaveLength(6);
+      expect(within(section).queryByTestId("cmdk-alert-row-AMD:stop")).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${term.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+
+    // "止損" and "stop" highlight STOP rows with crimson pill + tabular HK$ price + Hard Stop label
+    for (const stopTerm of ["stop", "stops", "止損", "止损"]) {
+      fireEvent.change(input, { target: { value: stopTerm } });
+      const section = within(dialog).getByTestId("cmdk-alerts-section");
+      const hkStopRow = within(section).getByTestId("cmdk-alert-row-0700.HK:stop");
+      expect(hkStopRow).toHaveAttribute(
+        "href",
+        "/tickers?ticker=0700.HK#trade-discipline-planner",
+      );
+      expect(hkStopRow).toHaveTextContent("0700.HK");
+      expect(hkStopRow).toHaveTextContent("STOP");
+      expect(hkStopRow).toHaveTextContent("≤ HK$318.00");
+      expect(hkStopRow).toHaveTextContent("Hard Stop");
+
+      const priceEl = within(hkStopRow).getByText("≤ HK$318.00");
+      expect(priceEl).toHaveClass("font-mono", "tabular-nums");
+
+      const stopPill = within(hkStopRow).getByText("STOP");
+      expect(stopPill.style.color).toBe("var(--al-red-fg)");
+      expect(stopPill.style.backgroundColor).toBe("var(--al-red-bg)");
+      expect(
+        within(dialog).queryByText(new RegExp(`Analyze ${stopTerm.toUpperCase()}`, "i")),
+      ).not.toBeInTheDocument();
+    }
+
+    // "目標價" and "target" highlight TARGET rows with emerald pill + ≥ $210.00
+    for (const targetTerm of ["target", "目標價", "目标价"]) {
+      fireEvent.change(input, { target: { value: targetTerm } });
+      const section = within(dialog).getByTestId("cmdk-alerts-section");
+      const nvdaTargetRow = within(section).getByTestId("cmdk-alert-row-NVDA:target");
+      expect(nvdaTargetRow).toHaveAttribute(
+        "href",
+        "/tickers?ticker=NVDA#trade-discipline-planner",
+      );
+      expect(nvdaTargetRow).toHaveTextContent("NVDA");
+      expect(nvdaTargetRow).toHaveTextContent("TARGET");
+      expect(nvdaTargetRow).toHaveTextContent("≥ $210.00");
+      expect(nvdaTargetRow).toHaveTextContent("1R");
+
+      const targetPill = within(nvdaTargetRow).getByText("TARGET");
+      expect(targetPill.style.color).toBe("var(--al-green-fg)");
+      expect(targetPill.style.backgroundColor).toBe("var(--al-green-bg)");
+      expect(within(dialog).queryByText(/Analyze TARGET/i)).not.toBeInTheDocument();
+    }
+
+    // "pullback" and "entry" show ENTRY rows with brushed-gold pill
+    fireEvent.change(input, { target: { value: "entry" } });
+    const entrySection = within(dialog).getByTestId("cmdk-alerts-section");
+    const llyEntryRow = within(entrySection).getByTestId("cmdk-alert-row-LLY:entry");
+    expect(llyEntryRow).toHaveTextContent("LLY");
+    expect(llyEntryRow).toHaveTextContent("ENTRY");
+    expect(llyEntryRow).toHaveTextContent("≤ $740.00");
+    expect(llyEntryRow).toHaveTextContent("Pullback");
+    const entryPill = within(llyEntryRow).getByText("ENTRY");
+    expect(entryPill.style.color).toBe("var(--al-amber-fg)");
+    expect(entryPill.style.backgroundColor).toBe("var(--al-gold-container)");
+    expect(within(dialog).queryByText(/Analyze ENTRY/i)).not.toBeInTheDocument();
+  });
+
+  it("matches armed alerts by ticker with HK numeric normalization (700 -> 0700.HK, 5 -> 0005.HK), NVDA, and alert labels (Hard Stop, Pullback, 1R)", () => {
+    upsertSingleLevelAlert({
+      id: "0005.HK:stop",
+      ticker: "0005.HK",
+      kind: "stop",
+      label: "Bank Floor Stop",
+      price: 68.5,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+    upsertSingleLevelAlert({
+      id: "0700.HK:stop",
+      ticker: "0700.HK",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 318.0,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+    upsertSingleLevelAlert({
+      id: "NVDA:entry",
+      ticker: "NVDA",
+      kind: "entry",
+      label: "Pullback",
+      price: 178.5,
+      direction: "below",
+      currencyPrefix: "$",
+    });
+    upsertSingleLevelAlert({
+      id: "NVDA:target",
+      ticker: "NVDA",
+      kind: "target",
+      label: "1R",
+      price: 210.0,
+      direction: "above",
+      currencyPrefix: "$",
+    });
+
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // HK numeric normalization: "700", "0700", "00700", "700.hk" all resolve to 0700.HK
+    for (const hkQuery of ["700", "0700", "00700", "700.hk"]) {
+      fireEvent.change(input, { target: { value: hkQuery } });
+      const section = within(dialog).getByTestId("cmdk-alerts-section");
+      expect(within(section).getByTestId("cmdk-alert-row-0700.HK:stop")).toBeInTheDocument();
+      expect(within(section).queryByTestId("cmdk-alert-row-0005.HK:stop")).not.toBeInTheDocument();
+    }
+
+    // Bare single-digit HK code "5" resolves to 0005.HK cleanly
+    fireEvent.change(input, { target: { value: "5" } });
+    const hsbcSection = within(dialog).getByTestId("cmdk-alerts-section");
+    expect(within(hsbcSection).getByTestId("cmdk-alert-row-0005.HK:stop")).toBeInTheDocument();
+    expect(within(hsbcSection).queryByTestId("cmdk-alert-row-0700.HK:stop")).not.toBeInTheDocument();
+
+    // US ticker "NVDA" shows both NVDA armed alerts
+    fireEvent.change(input, { target: { value: "NVDA" } });
+    const nvdaSection = within(dialog).getByTestId("cmdk-alerts-section");
+    expect(within(nvdaSection).getByTestId("cmdk-alert-row-NVDA:target")).toBeInTheDocument();
+    expect(within(nvdaSection).getByTestId("cmdk-alert-row-NVDA:entry")).toBeInTheDocument();
+
+    // Label queries: "Hard Stop", "Pullback", "1R" match cleanly without bogus Analyze 1R
+    fireEvent.change(input, { target: { value: "Hard Stop" } });
+    expect(
+      within(within(dialog).getByTestId("cmdk-alerts-section")).getByTestId(
+        "cmdk-alert-row-0700.HK:stop",
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "1R" } });
+    const oneRSection = within(dialog).getByTestId("cmdk-alerts-section");
+    expect(within(oneRSection).getByTestId("cmdk-alert-row-NVDA:target")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Analyze 1R/i)).not.toBeInTheDocument();
+  });
+
+  it("syncs active market, plays tick sound, closes palette, and navigates to /tickers?ticker=...#trade-discipline-planner on click and keyboard Enter", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound").mockReturnValue(true);
+
+    upsertSingleLevelAlert({
+      id: "NVDA:target",
+      ticker: "NVDA",
+      kind: "target",
+      label: "1R",
+      price: 210.0,
+      direction: "above",
+      currencyPrefix: "$",
+    });
+    upsertSingleLevelAlert({
+      id: "0700.HK:stop",
+      ticker: "0700.HK",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 318.0,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+
+    renderWithProviders(<CommandPalette />);
+    const openTrigger = screen.getByRole("button", { name: /open command palette/i });
+
+    // 1. Click HKEX alert row on "止損" -> switches market us -> hk, plays tick, closes palette
+    fireEvent.click(openTrigger);
+    let dialog = screen.getByRole("dialog", { name: /command palette/i });
+    let input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    fireEvent.change(input, { target: { value: "止損" } });
+    const hkRow = within(dialog).getByTestId("cmdk-alert-row-0700.HK:stop");
+    expect(hkRow).toHaveAttribute(
+      "href",
+      "/tickers?ticker=0700.HK#trade-discipline-planner",
+    );
+    expect(screen.getByTestId("active-market")).toHaveTextContent("us");
+
+    soundSpy.mockClear();
+    fireEvent.click(hkRow);
+    expect(screen.getByTestId("active-market")).toHaveTextContent("hk");
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.queryByRole("dialog", { name: /command palette/i })).not.toBeInTheDocument();
+
+    // 2. Reopen, type "提醒", ArrowDown to 2nd row (NVDA:target), press Enter -> switches market hk -> us, plays tick, closes palette
+    fireEvent.click(openTrigger);
+    dialog = screen.getByRole("dialog", { name: /command palette/i });
+    input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    fireEvent.change(input, { target: { value: "提醒" } });
+    const alertsSection = within(dialog).getByTestId("cmdk-alerts-section");
+    const rows = within(alertsSection).getAllByRole("option");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveAttribute("aria-selected", "true");
+    expect(rows[1]).toHaveAttribute("data-testid", "cmdk-alert-row-NVDA:target");
+    expect(rows[1]).toHaveAttribute(
+      "href",
+      "/tickers?ticker=NVDA#trade-discipline-planner",
+    );
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(rows[1]).toHaveAttribute("aria-selected", "true");
+
+    soundSpy.mockClear();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByTestId("active-market")).toHaveTextContent("us");
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(screen.queryByRole("dialog", { name: /command palette/i })).not.toBeInTheDocument();
+  });
+
+  it("updates reactively via useLevelAlerts, preserves zero .al-glass, and uses high-contrast solid surfaces", () => {
+    const { container } = renderWithProviders(<CommandPalette />);
+
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    fireEvent.change(input, { target: { value: "提醒" } });
+    expect(within(dialog).queryByTestId("cmdk-alerts-section")).not.toBeInTheDocument();
+
+    // Arm a single alert reactively while Cmd+K is open -> section appears live
+    act(() => {
+      upsertSingleLevelAlert({
+        id: "NVDA:target",
+        ticker: "NVDA",
+        kind: "target",
+        label: "Breakout Target",
+        price: 215.5,
+        direction: "above",
+        currencyPrefix: "$",
+      });
+    });
+
+    const section = within(dialog).getByTestId("cmdk-alerts-section");
+    expect(within(section).getByTestId("cmdk-alert-row-NVDA:target")).toHaveTextContent(
+      "≥ $215.50",
+    );
+
+    // Permanent zero .al-glass guard across dialog, section, and container
+    expect(dialog.className).not.toContain("al-glass");
+    expect(dialog.querySelector(".al-glass")).toBeNull();
+    expect(section.className).not.toContain("al-glass");
+    expect(section.querySelector(".al-glass")).toBeNull();
+    expect(container.querySelector(".al-glass")).toBeNull();
+
+    // Clearing all alerts hides section reactively
+    act(() => {
+      clearAllLevelAlerts();
+    });
+    expect(within(dialog).queryByTestId("cmdk-alerts-section")).not.toBeInTheDocument();
+  });
+
+  it("narrows multi-token bilingual queries (0700 止損, NVDA 提醒) without polluting Recent history", () => {
+    upsertSingleLevelAlert({
+      id: "0700.HK:entry",
+      ticker: "0700.HK",
+      kind: "entry",
+      label: "Pullback Limit",
+      price: 345.0,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+    upsertSingleLevelAlert({
+      id: "0700.HK:stop",
+      ticker: "0700.HK",
+      kind: "stop",
+      label: "Hard Stop",
+      price: 318.0,
+      direction: "below",
+      currencyPrefix: "HK$",
+    });
+    upsertSingleLevelAlert({
+      id: "NVDA:target",
+      ticker: "NVDA",
+      kind: "target",
+      label: "1R Target",
+      price: 210.0,
+      direction: "above",
+      currencyPrefix: "$",
+    });
+
+    renderWithProviders(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: /open command palette/i }));
+    const dialog = screen.getByRole("dialog", { name: /command palette/i });
+    const input = within(dialog).getByLabelText(/search commands and tickers/i);
+
+    // "0700 止損" narrows specifically to 0700.HK:stop (excludes 0700.HK:entry and NVDA:target)
+    fireEvent.change(input, { target: { value: "0700 止損" } });
+    const hkStopSection = within(dialog).getByTestId("cmdk-alerts-section");
+    expect(within(hkStopSection).getAllByRole("option")).toHaveLength(1);
+    expect(
+      within(hkStopSection).getByTestId("cmdk-alert-row-0700.HK:stop"),
+    ).toBeInTheDocument();
+
+    // "NVDA 提醒" narrows specifically to NVDA alerts
+    fireEvent.change(input, { target: { value: "NVDA 提醒" } });
+    const nvdaSection = within(dialog).getByTestId("cmdk-alerts-section");
+    expect(within(nvdaSection).getAllByRole("option")).toHaveLength(1);
+    const nvdaRow = within(nvdaSection).getByTestId("cmdk-alert-row-NVDA:target");
+    expect(nvdaRow).toBeInTheDocument();
+
+    // Clicking an armed alert does not pollute Recent history with hash-fragment entries
+    fireEvent.click(nvdaRow);
+    expect(window.localStorage.getItem(RECENT_CMDK_STORAGE_KEY)).toBeNull();
   });
 });

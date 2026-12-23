@@ -8,6 +8,7 @@ import {
   Archive,
   ArrowLeftRight,
   ArrowUpRight,
+  Bell,
   BookOpen,
   Briefcase,
   Calculator,
@@ -48,6 +49,11 @@ import {
   useGuidedDemoActive,
 } from "@/lib/demo-workspace-seed";
 import { playDeskSound } from "@/lib/desk-audio";
+import {
+  useLevelAlerts,
+  type LevelAlertKind,
+  type LevelAlertRule,
+} from "@/lib/level-alerts-store";
 import { marketForTicker, useMarket, type MarketId } from "@/lib/market-context";
 import {
   clearPinnedTickers,
@@ -76,6 +82,7 @@ type CommandGroupId =
   | "pinned"
   | "compare"
   | "notes"
+  | "alerts"
   | "workflows"
   | "workspaces"
   | "tickers"
@@ -94,6 +101,7 @@ const PORTFOLIO_HOLDINGS_CHANGE_EVENT = "mp-portfolio-change";
 const MAX_PORTFOLIO_CMDK_ITEMS = 4;
 const MAX_PINNED_CMDK_ITEMS = 6;
 const MAX_NOTES_CMDK_ITEMS = 6;
+const MAX_ALERTS_CMDK_ITEMS = 6;
 
 const NOTE_QUERY_TRIGGERS = [
   "note",
@@ -102,6 +110,44 @@ const NOTE_QUERY_TRIGGERS = [
   "notebook",
   "筆記",
   "備忘",
+] as const;
+
+const ALERT_GENERAL_TRIGGERS = [
+  "alert",
+  "alerts",
+  "trigger",
+  "triggers",
+  "提醒",
+  "價位",
+  "价位",
+  "預警",
+  "预警",
+] as const;
+
+const ALERT_STOP_TRIGGERS = [
+  "stop",
+  "stops",
+  "止損",
+  "止损",
+] as const;
+
+const ALERT_TARGET_TRIGGERS = [
+  "target",
+  "targets",
+  "目標價",
+  "目标价",
+] as const;
+
+const ALERT_PULLBACK_TRIGGERS = [
+  "pullback",
+] as const;
+
+const ALERT_INTENT_TRIGGERS = [
+  ...ALERT_GENERAL_TRIGGERS,
+  ...ALERT_STOP_TRIGGERS,
+  ...ALERT_TARGET_TRIGGERS,
+  ...ALERT_PULLBACK_TRIGGERS,
+  "entry",
 ] as const;
 
 const PINNED_QUERY_TRIGGERS = [
@@ -271,6 +317,7 @@ interface BaseCommandItem {
   testId?: string;
   tickerSymbol?: string;
   comparePair?: readonly [string, string];
+  alertRule?: LevelAlertRule;
   keywords: string[];
   icon: LucideIcon;
   highlight?: boolean;
@@ -935,6 +982,7 @@ const GROUP_LABELS: Record<CommandGroupId, string> = {
   pinned: "Pinned Ideas",
   compare: "Head-to-Head Compare",
   notes: "YOUR NOTES",
+  alerts: "YOUR ARMED ALERTS",
   workflows: "Workflows",
   workspaces: "Workspaces",
   tickers: "Quick Tickers (US & HKEX)",
@@ -947,6 +995,7 @@ const GROUP_ORDER: CommandGroupId[] = [
   "pinned",
   "compare",
   "notes",
+  "alerts",
   "workflows",
   "workspaces",
   "tickers",
@@ -1205,6 +1254,7 @@ function parseRecentTickerMetadata(href: string): {
 }
 
 function toRecentEntry(item: LinkCommandItem): RecentCommandEntry | null {
+  if (item.group === "alerts") return null;
   if (item.group === "recent") {
     const cleanId = item.id.replace(/^recent-\d+-/, "") || item.href;
     return {
@@ -1333,6 +1383,233 @@ function matchesNoteTriggerQuery(normalizedQuery: string): boolean {
   });
 }
 
+function matchesTriggerToken(token: string, triggers: readonly string[]): boolean {
+  if (!token) return false;
+  const isNonAscii = /[^\x00-\x7F]/.test(token);
+  return triggers.some((trigger) => {
+    if (trigger === token) return true;
+    if (isNonAscii) {
+      return token.length >= 2 && trigger.startsWith(token);
+    }
+    return token.length >= 4 && trigger.startsWith(token);
+  });
+}
+
+function matchesAlertIntentQuery(normalizedQuery: string): boolean {
+  if (!normalizedQuery) return false;
+  return matchesTriggerToken(normalizedQuery, ALERT_INTENT_TRIGGERS);
+}
+
+function normalizeHkAlertTickerToken(token: string): string | null {
+  const cleaned = token.trim().toUpperCase().replace(/\s+/g, "");
+  if (!cleaned) return null;
+  const withoutSuffix = cleaned.endsWith(".HK") ? cleaned.slice(0, -3) : cleaned;
+  if (!/^\d{1,5}$/.test(withoutSuffix)) return null;
+  const num = Number.parseInt(withoutSuffix, 10);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return `${String(num).padStart(4, "0")}.HK`;
+}
+
+function alertKindBadgeMeta(kind: LevelAlertKind): {
+  label: "STOP" | "ENTRY" | "TARGET";
+  bg: string;
+  fg: string;
+  border: string;
+  iconColor: string;
+} {
+  if (kind === "stop") {
+    return {
+      label: "STOP",
+      bg: "var(--al-red-bg)",
+      fg: "var(--al-red-fg)",
+      border: "color-mix(in srgb, var(--al-bearish) 34%, transparent)",
+      iconColor: "var(--al-red-fg)",
+    };
+  }
+  if (kind === "target") {
+    return {
+      label: "TARGET",
+      bg: "var(--al-green-bg)",
+      fg: "var(--al-green-fg)",
+      border: "color-mix(in srgb, var(--al-bullish) 34%, transparent)",
+      iconColor: "var(--al-green-fg)",
+    };
+  }
+  return {
+    label: "ENTRY",
+    bg: "var(--al-gold-container)",
+    fg: "var(--al-amber-fg)",
+    border: "color-mix(in srgb, var(--al-gold) 42%, transparent)",
+    iconColor: "var(--al-gold)",
+  };
+}
+
+function formatAlertDirectionPrice(alert: LevelAlertRule): string {
+  const dirSymbol = alert.direction === "above" ? "≥" : "≤";
+  const formattedPrice = Number.isFinite(alert.price)
+    ? alert.price.toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })
+    : "0.00";
+  return `${dirSymbol} ${alert.currencyPrefix}${formattedPrice}`;
+}
+
+function alertMatchesToken(alert: LevelAlertRule, token: string): boolean {
+  const lowerTicker = alert.ticker.toLowerCase();
+  if (lowerTicker.includes(token)) return true;
+
+  const normalizedHk = normalizeHkAlertTickerToken(token);
+  if (normalizedHk && normalizedHk.toLowerCase() === lowerTicker) return true;
+
+  if (alert.label.toLowerCase().includes(token)) return true;
+
+  if (
+    alert.kind === token ||
+    (token.length >= 4 && alert.kind.startsWith(token))
+  ) {
+    return true;
+  }
+
+  if (matchesTriggerToken(token, ALERT_GENERAL_TRIGGERS)) return true;
+  if (matchesTriggerToken(token, ALERT_STOP_TRIGGERS)) {
+    return (
+      alert.kind === "stop" ||
+      alert.label.toLowerCase().includes("stop") ||
+      alert.label.includes("止損") ||
+      alert.label.includes("止损")
+    );
+  }
+  if (matchesTriggerToken(token, ALERT_TARGET_TRIGGERS)) {
+    return (
+      alert.kind === "target" ||
+      alert.label.toLowerCase().includes("target") ||
+      alert.label.includes("目標") ||
+      alert.label.includes("目标")
+    );
+  }
+  if (matchesTriggerToken(token, ALERT_PULLBACK_TRIGGERS)) {
+    return (
+      alert.kind === "entry" ||
+      alert.label.toLowerCase().includes("pullback")
+    );
+  }
+
+  if (token.length >= 2) {
+    const aliasDef = TICKER_ALIAS_BY_SYMBOL.get(alert.ticker.toUpperCase());
+    if (aliasDef) {
+      if (aliasDef.name.toLowerCase().includes(token)) return true;
+      if (aliasDef.aliases.some((alias) => alias.toLowerCase().includes(token))) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function matchArmedAlerts(
+  alerts: readonly LevelAlertRule[],
+  normalizedQuery: string,
+): LevelAlertRule[] {
+  if (!normalizedQuery || alerts.length === 0) return [];
+
+  if (matchesTriggerToken(normalizedQuery, ALERT_GENERAL_TRIGGERS)) {
+    return alerts.slice(0, MAX_ALERTS_CMDK_ITEMS);
+  }
+
+  if (matchesTriggerToken(normalizedQuery, ALERT_STOP_TRIGGERS)) {
+    const stopMatches = alerts.filter(
+      (a) =>
+        a.kind === "stop" ||
+        a.label.toLowerCase().includes("stop") ||
+        a.label.includes("止損") ||
+        a.label.includes("止损"),
+    );
+    return (stopMatches.length > 0 ? stopMatches : alerts).slice(
+      0,
+      MAX_ALERTS_CMDK_ITEMS,
+    );
+  }
+
+  if (matchesTriggerToken(normalizedQuery, ALERT_TARGET_TRIGGERS)) {
+    const targetMatches = alerts.filter(
+      (a) =>
+        a.kind === "target" ||
+        a.label.toLowerCase().includes("target") ||
+        a.label.includes("目標") ||
+        a.label.includes("目标"),
+    );
+    return (targetMatches.length > 0 ? targetMatches : alerts).slice(
+      0,
+      MAX_ALERTS_CMDK_ITEMS,
+    );
+  }
+
+  if (matchesTriggerToken(normalizedQuery, ALERT_PULLBACK_TRIGGERS)) {
+    const entryMatches = alerts.filter(
+      (a) =>
+        a.kind === "entry" ||
+        a.label.toLowerCase().includes("pullback"),
+    );
+    return (entryMatches.length > 0 ? entryMatches : alerts).slice(
+      0,
+      MAX_ALERTS_CMDK_ITEMS,
+    );
+  }
+
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+
+  const normalizedHkFull = normalizeHkAlertTickerToken(normalizedQuery);
+  const matched = alerts.filter((alert) =>
+    tokens.every((token) => alertMatchesToken(alert, token)),
+  );
+
+  if (matched.length <= 1) return matched;
+
+  return [...matched]
+    .sort((a, b) => {
+      const aExact =
+        a.ticker.toLowerCase() === normalizedQuery ||
+        (normalizedHkFull !== null &&
+          a.ticker.toUpperCase() === normalizedHkFull);
+      const bExact =
+        b.ticker.toLowerCase() === normalizedQuery ||
+        (normalizedHkFull !== null &&
+          b.ticker.toUpperCase() === normalizedHkFull);
+      if (aExact === bExact) return 0;
+      return aExact ? -1 : 1;
+    })
+    .slice(0, MAX_ALERTS_CMDK_ITEMS);
+}
+
+function alertRuleToCommandItem(alert: LevelAlertRule): LinkCommandItem {
+  const targetMarket = marketForTicker(alert.ticker);
+  const kindMeta = alertKindBadgeMeta(alert.kind);
+  const labelTokens = alert.label
+    .split(/\s+/)
+    .map((tok) => tok.trim())
+    .filter(
+      (tok) => tok.length > 0 && tok.toLowerCase() !== alert.ticker.toLowerCase(),
+    );
+
+  return {
+    id: `alert-${alert.id}`,
+    kind: "link",
+    group: "alerts",
+    label: alert.ticker,
+    subtitle: `${formatAlertDirectionPrice(alert)} · ${alert.label}`,
+    badge: kindMeta.label,
+    testId: `cmdk-alert-row-${alert.id}`,
+    alertRule: alert,
+    href: `/tickers?ticker=${encodeURIComponent(alert.ticker)}#trade-discipline-planner`,
+    keywords: [alert.label, alert.kind, ...labelTokens],
+    icon: Bell,
+    targetMarket,
+  };
+}
+
 function noteEntryToCommandItem(entry: TickerNoteEntry): LinkCommandItem {
   const targetMarket = marketForTicker(entry.ticker);
   const exchangeLabel = targetMarket === "hk" ? "HKEX" : "US";
@@ -1424,6 +1701,9 @@ function hasExactNonTickerKeywordMatch(
 ): boolean {
   return items.some((item) => {
     if (item.group === "tickers") return false;
+    if (item.group === "alerts") {
+      return item.keywords.some((kw) => kw.toLowerCase() === normalizedQuery);
+    }
     if (item.label.toLowerCase() === normalizedQuery) return true;
     return item.keywords.some((kw) => kw.toLowerCase() === normalizedQuery);
   });
@@ -1449,6 +1729,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
   const portfolioHoldings = usePortfolioHoldings();
   const pinnedTickers = usePinnedTickers();
   const tickerNotes = useTickerNotes();
+  const levelAlerts = useLevelAlerts();
   const guidedDemoActive = useGuidedDemoActive();
   const theme = React.useSyncExternalStore(
     subscribeTheme,
@@ -1893,6 +2174,12 @@ export function CommandPalette({ className }: CommandPaletteProps) {
           })()
         : [];
 
+    const isAlertIntentQuery = matchesAlertIntentQuery(normalized);
+    const alertQueryMatches: LinkCommandItem[] =
+      levelAlerts.length > 0
+        ? matchArmedAlerts(levelAlerts, normalized).map(alertRuleToCommandItem)
+        : [];
+
     const rawWorkflowMatches: LinkCommandItem[] = WORKFLOW_SHORTCUT_ITEMS.map((item) => ({
       ...item,
       kind: "link" as const,
@@ -1970,13 +2257,20 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     const matched = [
       ...pinnedQueryMatches,
       ...noteQueryMatches,
+      ...alertQueryMatches,
       ...workflowMatches,
       ...demoActionMatches,
       ...dedupedBaseMatched,
       ...extendedTickerMatches,
     ].sort(
       (a, b) => {
-        if (a.group !== b.group || a.group === "notes") return 0;
+        if (
+          a.group !== b.group ||
+          a.group === "notes" ||
+          a.group === "alerts"
+        ) {
+          return 0;
+        }
         return matchPriorityScore(a, normalized) - matchPriorityScore(b, normalized);
       },
     );
@@ -2053,7 +2347,8 @@ export function CommandPalette({ className }: CommandPaletteProps) {
       customTicker &&
       !hasExactNonTickerKeywordMatch(matched, normalized) &&
       !isPinnedQuery &&
-      !isNoteTriggerQuery
+      !isNoteTriggerQuery &&
+      !isAlertIntentQuery
     ) {
       const inferredMarket = marketForTicker(customTicker);
       const peer = defaultComparePeer(customTicker);
@@ -2122,6 +2417,7 @@ export function CommandPalette({ className }: CommandPaletteProps) {
     portfolioCommandItems,
     pinnedTickers,
     tickerNotes,
+    levelAlerts,
     guidedDemoActive,
   ]);
 
@@ -2360,7 +2656,9 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                               ? "cmdk-pinned-group"
                               : section.id === "notes"
                                 ? "cmdk-notes-group"
-                                : undefined
+                                : section.id === "alerts"
+                                  ? "cmdk-alerts-section"
+                                  : undefined
                         }
                       >
                         <div className="flex items-center justify-between gap-2 px-2.5 pb-1 pt-1">
@@ -2392,11 +2690,17 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                             const Icon = item.icon;
                             const isPinnedItem = item.group === "pinned";
                             const isNoteItem = item.group === "notes";
+                            const isAlertItem =
+                              item.group === "alerts" && Boolean(item.alertRule);
+                            const alertMeta = item.alertRule
+                              ? alertKindBadgeMeta(item.alertRule.kind)
+                              : null;
                             const isTicker =
                               (item.group === "tickers" && !item.highlight) ||
                               (item.group === "recent" && Boolean(item.tickerSymbol)) ||
                               (item.group === "portfolio" && Boolean(item.tickerSymbol)) ||
-                              (item.group === "pinned" && Boolean(item.tickerSymbol));
+                              (item.group === "pinned" && Boolean(item.tickerSymbol)) ||
+                              isAlertItem;
                             const liveSnapshot = item.tickerSymbol
                               ? signalSnapshots.get(item.tickerSymbol)
                               : undefined;
@@ -2435,13 +2739,24 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                   <span
                                     className={cn(
                                       "flex size-8 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150",
-                                      selected ||
-                                        item.highlight ||
-                                        isPinnedItem ||
-                                        isNoteItem
-                                        ? "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
-                                        : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] group-hover:border-[var(--al-gold)]/40 group-hover:text-[var(--al-gold)]",
+                                      isAlertItem
+                                        ? ""
+                                        : selected ||
+                                            item.highlight ||
+                                            isPinnedItem ||
+                                            isNoteItem
+                                          ? "border-[var(--al-gold)]/45 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
+                                          : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)] group-hover:border-[var(--al-gold)]/40 group-hover:text-[var(--al-gold)]",
                                     )}
+                                    style={
+                                      isAlertItem && alertMeta
+                                        ? {
+                                            backgroundColor: alertMeta.bg,
+                                            color: alertMeta.iconColor,
+                                            borderColor: alertMeta.border,
+                                          }
+                                        : undefined
+                                    }
                                   >
                                     <Icon
                                       className={cn(
@@ -2468,22 +2783,35 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                       >
                                         {item.label}
                                       </span>
-                                      {item.badge && (
+                                      {isAlertItem && alertMeta ? (
                                         <span
-                                          className={cn(
-                                            "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider",
-                                            item.badge === "HKEX" ||
-                                              item.badge === "Compare" ||
-                                              item.badge === "PORTFOLIO" ||
-                                              item.badge === "HELD" ||
-                                              item.badge === "Demo" ||
-                                              item.badge === "Reset"
-                                              ? "border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
-                                              : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
-                                          )}
+                                          className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase leading-none tracking-wider"
+                                          style={{
+                                            backgroundColor: alertMeta.bg,
+                                            color: alertMeta.fg,
+                                            borderColor: alertMeta.border,
+                                          }}
                                         >
-                                          {item.badge}
+                                          {alertMeta.label}
                                         </span>
+                                      ) : (
+                                        item.badge && (
+                                          <span
+                                            className={cn(
+                                              "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider",
+                                              item.badge === "HKEX" ||
+                                                item.badge === "Compare" ||
+                                                item.badge === "PORTFOLIO" ||
+                                                item.badge === "HELD" ||
+                                                item.badge === "Demo" ||
+                                                item.badge === "Reset"
+                                                ? "border-[var(--al-gold)]/35 bg-[var(--al-gold-container)] text-[var(--al-gold)]"
+                                                : "border-[var(--al-outline)] bg-[var(--al-surface-card)] text-[var(--al-on-surface-muted)]",
+                                            )}
+                                          >
+                                            {item.badge}
+                                          </span>
+                                        )
                                       )}
                                       {liveSnapshot && liveBadgeMeta && LiveSignalIcon && (
                                         <span
@@ -2545,10 +2873,22 @@ export function CommandPalette({ className }: CommandPaletteProps) {
                                         );
                                       })}
                                     </div>
-                                    {item.subtitle && (
-                                      <p className="truncate text-xs text-[var(--al-on-surface-muted)]">
-                                        {item.subtitle}
+                                    {isAlertItem && item.alertRule ? (
+                                      <p className="flex items-center gap-1.5 truncate text-xs text-[var(--al-on-surface-muted)]">
+                                        <span className="shrink-0 font-mono font-semibold tabular-nums text-[var(--al-on-surface)]">
+                                          {formatAlertDirectionPrice(item.alertRule)}
+                                        </span>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="truncate">
+                                          {item.alertRule.label}
+                                        </span>
                                       </p>
+                                    ) : (
+                                      item.subtitle && (
+                                        <p className="truncate text-xs text-[var(--al-on-surface-muted)]">
+                                          {item.subtitle}
+                                        </p>
+                                      )
                                     )}
                                   </div>
                                 </div>
