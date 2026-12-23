@@ -30,11 +30,13 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buildBrokerBracketTicket,
   buildBrokerOrderPlanText,
   buildSingleTradeTicketMarkdown,
   clearPlannerCatalystCache,
   clearPlannerRegimeCache,
   clearTradePlannerFxCache,
+  computeLadderRungNetProfit,
   computeProfitLadder,
   computeSingleTradeGapStress,
   computeTradePlan,
@@ -45,11 +47,17 @@ import {
   type TradeDisciplinePlannerProps,
 } from "@/components/TradeDisciplinePlanner";
 import type { MarketCatalystItem, MarketRegimeResponse } from "@/lib/api";
+import * as deskAudio from "@/lib/desk-audio";
+import { isValidHkexTick } from "@/lib/hkex-ticks";
 import {
   LEVEL_ALERTS_STORAGE_KEY,
   clearAllLevelAlerts,
   type LevelAlertRule,
 } from "@/lib/level-alerts-store";
+import {
+  resetPersonalRiskProfile,
+  savePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import { MarketProvider } from "@/lib/market-context";
 import { OvernightProvider } from "@/components/overnight/OvernightContext";
 import type { AgentSummary, SignalCard } from "@/types/api";
@@ -2626,6 +2634,404 @@ describe("TradeDisciplinePlanner", () => {
       "- **Broker Bracket (GTC):** LIMIT BUY 300 sh (3 lots) @ HK$341.00 · STOP HK$334.40 · Scale-Out 1R/2R/3R",
     );
     hkView.unmount();
+  });
+
+  it("builds compact 3-line broker bracket tickets via buildBrokerBracketTicket for US (NVDA), HKEX (0700.HK with board lots + Rule 501 tick rounding), SHORT direction, and net-after-fee suffix", () => {
+    // 1. US LONG (NVDA): exact 3-line Futu/IBKR bracket format
+    const usLadder = computeProfitLadder({
+      entry: 196.4,
+      stop: 186.34,
+      shares: 20,
+      direction: "LONG",
+    });
+    const usTicket = buildBrokerBracketTicket({
+      ticker: "NVDA",
+      direction: "LONG",
+      currencyPrefix: "$",
+      isHk: false,
+      shares: 20,
+      entryPrice: 196.4,
+      anchorLabel: "Spot",
+      stopPrice: 186.34,
+      ladderRungs: usLadder,
+    });
+    const usLines = usTicket.split("\n");
+    expect(usLines).toHaveLength(3);
+    expect(usLines[0]).toBe("BUY NVDA · 20 sh @ $196.40 (Spot)");
+    expect(usLines[1]).toBe("STOP LOSS: $186.34 (-5.1% · Max Risk -$201)");
+    expect(usLines[2]).toBe(
+      "TAKE PROFIT: 1R $206.46 (+$201) · 2R $216.52 (+$402) · 3R $226.58 (+$604)",
+    );
+
+    // US LONG with includeEstFees + explicit rungNetProfits appends clean [Net after fees: ...] suffix
+    const usTicketWithNet = buildBrokerBracketTicket({
+      ticker: "NVDA",
+      direction: "LONG",
+      currencyPrefix: "$",
+      isHk: false,
+      shares: 20,
+      entryPrice: 196.4,
+      anchorLabel: "Spot",
+      stopPrice: 186.34,
+      ladderRungs: usLadder,
+      includeEstFees: true,
+      rungNetProfits: [
+        { grossProfit: 201.2, roundTripFees: 6.2, netProfit: 195 },
+        { grossProfit: 402.4, roundTripFees: 6.4, netProfit: 396 },
+        { grossProfit: 603.6, roundTripFees: 5.6, netProfit: 598 },
+      ],
+    });
+    expect(usTicketWithNet.split("\n")).toHaveLength(3);
+    expect(usTicketWithNet.split("\n")[2]).toBe(
+      "TAKE PROFIT: 1R $206.46 (+$201) · 2R $216.52 (+$402) · 3R $226.58 (+$604) [Net after fees: 1R +$195 · 2R +$396 · 3R +$598]",
+    );
+
+    // 2. HKEX LONG (0700.HK): board lot + HKEX Rule 501 tick precision & off-tick stop/target snapping
+    const hkLadder = computeProfitLadder({
+      entry: 508,
+      stop: 488.13, // off-tick in [200, 500) band (tick HK$0.20) -> snaps down to HK$488.00
+      shares: 100,
+      direction: "LONG",
+    });
+    const hkTicket = buildBrokerBracketTicket({
+      ticker: "0700.HK",
+      direction: "LONG",
+      currencyPrefix: "HK$",
+      isHk: true,
+      shares: 100,
+      boardLots: 1,
+      entryPrice: 508,
+      anchorLabel: "Spot",
+      stopPrice: 488.13,
+      ladderRungs: hkLadder,
+      includeEstFees: true,
+      brokerProfile: "futu",
+    });
+    const hkLines = hkTicket.split("\n");
+    expect(hkLines).toHaveLength(3);
+    expect(hkLines[0]).toBe(
+      "BUY 0700.HK · 100 sh (1 lot) @ HK$508.00 (Spot · HKEX tick HK$0.50)",
+    );
+    expect(hkLines[1]).toBe("STOP LOSS: HK$488.00 (-3.9% · Max Risk -HK$2,000)");
+    expect(hkLines[2]).toContain(
+      "TAKE PROFIT: 1R HK$528.00 (+HK$2,000) · 2R HK$547.50 (+HK$3,950) · 3R HK$567.50 (+HK$5,950)",
+    );
+    expect(hkLines[2]).toContain("[Net after fees:");
+
+    // Every single snapped HKEX price in the ticket sits strictly on a valid Rule 501 tick
+    expect(isValidHkexTick(508)).toBe(true);
+    expect(isValidHkexTick(488)).toBe(true);
+    expect(isValidHkexTick(528)).toBe(true);
+    expect(isValidHkexTick(547.5)).toBe(true);
+    expect(isValidHkexTick(567.5)).toBe(true);
+
+    // 3. SHORT direction emits SHORT verb & snaps HKEX stop UP (never tightens off-tick)
+    const hkShortLadder = computeProfitLadder({
+      entry: 88.15,
+      stop: 91.24, // off-tick in [20, 100) band (tick HK$0.05) -> snaps UP to HK$91.25
+      shares: 200,
+      direction: "SHORT",
+    });
+    const hkShortTicket = buildBrokerBracketTicket({
+      ticker: "9988.HK",
+      direction: "SHORT",
+      currencyPrefix: "HK$",
+      isHk: true,
+      shares: 200,
+      boardLots: 2,
+      entryPrice: 88.15,
+      anchorLabel: "Spot",
+      stopPrice: 91.24,
+      ladderRungs: hkShortLadder,
+    });
+    const hkShortLines = hkShortTicket.split("\n");
+    expect(hkShortLines).toHaveLength(3);
+    expect(hkShortLines[0]).toBe(
+      "SHORT 9988.HK · 200 sh (2 lots) @ HK$88.15 (Spot · HKEX tick HK$0.05)",
+    );
+    expect(hkShortLines[1]).toContain("STOP LOSS: HK$91.25 (+3.5%");
+  });
+
+  it("computes exact round-trip execution fees & net rung profit via computeLadderRungNetProfit for US, HKEX, SHORT, fee-wiped, and invalid inputs", () => {
+    // 1. US NVDA LONG (Futu): 25 sh @ $200 -> $210 ($1.99 buy + $1.99 sell = $3.98)
+    expect(
+      computeLadderRungNetProfit({
+        entryPrice: 200,
+        targetPrice: 210,
+        shares: 25,
+        brokerProfile: "futu",
+        isHk: false,
+      }),
+    ).toEqual({
+      grossProfit: 250,
+      roundTripFees: 3.98,
+      netProfit: 246.02,
+    });
+
+    // 2. HKEX 0700.HK LONG (Futu): 100 sh @ HK$520 -> HK$545 (entry fee HK$73.42 + exit fee HK$76.63 = HK$150.05)
+    expect(
+      computeLadderRungNetProfit({
+        entryPrice: 520,
+        targetPrice: 545,
+        shares: 100,
+        brokerProfile: "futu",
+        isHk: true,
+      }),
+    ).toEqual({
+      grossProfit: 2500,
+      roundTripFees: 150.05,
+      netProfit: 2349.95,
+    });
+
+    // 3. HKEX tiny profit wiped out by statutory stamp duty + Futu fees -> negative netProfit
+    const wiped = computeLadderRungNetProfit({
+      entryPrice: 50,
+      targetPrice: 50.2,
+      shares: 100,
+      brokerProfile: "futu",
+      isHk: true,
+    });
+    expect(wiped.grossProfit).toBe(20);
+    expect(wiped.roundTripFees).toBe(45.85);
+    expect(wiped.netProfit).toBe(-25.85);
+
+    // 4. US SHORT (IBKR): 25 sh @ $200 -> $190 ($1.00 + $1.00 = $2.00)
+    expect(
+      computeLadderRungNetProfit({
+        entryPrice: 200,
+        targetPrice: 190,
+        shares: 25,
+        brokerProfile: "ibkr",
+        isHk: false,
+        direction: "SHORT",
+      }),
+    ).toEqual({
+      grossProfit: 250,
+      roundTripFees: 2,
+      netProfit: 248,
+    });
+
+    // 5. Invalid / zero inputs return clean zeros (never NaN/Infinity)
+    expect(
+      computeLadderRungNetProfit({
+        entryPrice: 0,
+        targetPrice: 210,
+        shares: 25,
+        brokerProfile: "futu",
+        isHk: false,
+      }),
+    ).toEqual({ grossProfit: 0, roundTripFees: 0, netProfit: 0 });
+  });
+
+  it("copies 3-line broker bracket via planner-copy-bracket-btn, plays tick sound, shows clean single-check Bracket Copied feedback with zero duplicate checkmarks, and cleans up timer", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    try {
+      const { container, unmount } = renderPlanner();
+
+      const ladder = screen.getByTestId("planner-r-ladder");
+      const copyBracketBtn = within(ladder).getByTestId(
+        "planner-copy-bracket-btn",
+      );
+      expect(copyBracketBtn).toHaveAttribute("type", "button");
+      expect(copyBracketBtn).toHaveClass("print:hidden", "whitespace-nowrap");
+      expect(copyBracketBtn).toHaveTextContent("Copy Bracket");
+      expect(container.querySelector(".al-glass")).toBeNull();
+
+      vi.useFakeTimers();
+
+      await act(async () => {
+        fireEvent.click(copyBracketBtn);
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copied = writeText.mock.calls[0][0] as string;
+      const lines = copied.split("\n");
+      expect(lines).toHaveLength(3);
+      expect(lines[0]).toBe("BUY NVDA · 25 sh @ $200.00 (Spot)");
+      expect(lines[1]).toBe("STOP LOSS: $190.00 (-5.0% · Max Risk -$250)");
+      expect(lines[2]).toBe(
+        "TAKE PROFIT: 1R $210.00 (+$250) · 2R $220.00 (+$500) · 3R $230.00 (+$750)",
+      );
+      expect(soundSpy).toHaveBeenCalledWith("tick");
+
+      // Single SVG <Check /> + "Bracket Copied" text — strictly ZERO literal "✓"
+      expect(copyBracketBtn).toHaveTextContent("Bracket Copied");
+      expect(copyBracketBtn.textContent).not.toContain("✓");
+      expect(copyBracketBtn.querySelector("svg")).not.toBeNull();
+
+      // Holds for 2s then reverts cleanly to Copy Bracket
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(copyBracketBtn).toHaveTextContent("Bracket Copied");
+
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(copyBracketBtn).toHaveTextContent("Copy Bracket");
+
+      // Click again and unmount mid-timer -> cleans up timer without throwing
+      await act(async () => {
+        fireEvent.click(copyBracketBtn);
+      });
+      expect(copyBracketBtn).toHaveTextContent("Bracket Copied");
+      unmount();
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+    } finally {
+      soundSpy.mockRestore();
+      resetPersonalRiskProfile();
+    }
+  });
+
+  it("displays net after-fee profit (planner-r-ladder-net-1r/2r/3r) strictly below gross profit when Est. Fees is toggled ON for US & HKEX, highlights fee-wiped rungs, and hardens dark-mode contrast on planner-fee-toggle", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    try {
+      resetPersonalRiskProfile();
+
+      // 1. US NVDA ($25k @ 1% = 25 sh, Entry $200, Stop $190 -> gross 1R +$250 / 2R +$500 / 3R +$750)
+      const usView = renderPlanner();
+      const feeToggle = screen.getByTestId("planner-fee-toggle");
+
+      // Dark-mode contrast hardening: NO al-chip-btn, NO inline style, explicit solid neutral inactive classes
+      expect(feeToggle).not.toHaveClass("al-chip-btn");
+      expect(feeToggle.getAttribute("style")).toBeNull();
+      expect(feeToggle).toHaveAttribute("aria-pressed", "false");
+      expect(feeToggle).toHaveAttribute("data-active", "false");
+      expect(feeToggle.className).toContain("bg-[var(--al-surface-elevated)]");
+      expect(feeToggle.className).toContain("text-[var(--al-on-surface-muted)]");
+
+      // Net ladder lines hidden while Est. Fees is OFF
+      expect(
+        screen.queryByTestId("planner-r-ladder-net-1r"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("planner-r-ladder-net-2r"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("planner-r-ladder-net-3r"),
+      ).not.toBeInTheDocument();
+
+      // Toggle Est. Fees ON -> solid editorial brushed-gold high-contrast classes (light & dark) + net rung readouts
+      fireEvent.click(feeToggle);
+      expect(feeToggle).toHaveAttribute("aria-pressed", "true");
+      expect(feeToggle).toHaveAttribute("data-active", "true");
+      expect(feeToggle.getAttribute("style")).toBeNull();
+      expect(feeToggle.className).toContain("border-[var(--al-gold)]");
+      expect(feeToggle.className).toContain("bg-[#fef9eb]");
+      expect(feeToggle.className).toContain("text-[#7c5a00]");
+      expect(feeToggle.className).toContain("dark:bg-[#241d0c]");
+      expect(feeToggle.className).toContain("dark:text-[#f5d57a]");
+
+      // Futu US fees = $3.98 round-trip -> net strictly below gross (+$246.02 / +$496.02 / +$746.02)
+      expect(screen.getByTestId("planner-r-ladder-net-1r")).toHaveTextContent(
+        "Net +$246.02 (fees -$3.98)",
+      );
+      expect(screen.getByTestId("planner-r-ladder-net-2r")).toHaveTextContent(
+        "Net +$496.02 (fees -$3.98)",
+      );
+      expect(screen.getByTestId("planner-r-ladder-net-3r")).toHaveTextContent(
+        "Net +$746.02 (fees -$3.98)",
+      );
+
+      // Live broker change to IBKR ($2.00 round-trip) updates all 3 rungs cleanly
+      act(() => {
+        savePersonalRiskProfile({ preferredBroker: "IBKR" });
+      });
+      expect(screen.getByTestId("planner-r-ladder-net-1r")).toHaveTextContent(
+        "Net +$248 (fees -$2)",
+      );
+      expect(screen.getByTestId("planner-r-ladder-net-2r")).toHaveTextContent(
+        "Net +$498 (fees -$2)",
+      );
+      expect(screen.getByTestId("planner-r-ladder-net-3r")).toHaveTextContent(
+        "Net +$748 (fees -$2)",
+      );
+      expect(usView.container.querySelector(".al-glass")).toBeNull();
+      usView.unmount();
+
+      // 2. HKEX 0700.HK (Futu, HK$250k @ 1% = 100 sh / 1 lot, Entry HK$520, Stop HK$495)
+      resetPersonalRiskProfile();
+      const hkView = renderPlanner({
+        ticker: "0700.HK",
+        currencyPrefix: "HK$",
+        spot: 520,
+        sma20: 510,
+        sma50: 495,
+        support: 495,
+        resistance: 570,
+        rsi14: 56,
+        consensusSignal: "BULLISH",
+        evidenceScorePct: 90,
+      });
+
+      // Persisted Est. Fees ON renders exact HKEX stamp-duty + levies + Futu fees per rung
+      expect(screen.getByTestId("planner-r-ladder-net-1r")).toHaveTextContent(
+        "Net +HK$2,349.95 (fees -HK$150.05)",
+      );
+      expect(screen.getByTestId("planner-r-ladder-net-2r")).toHaveTextContent(
+        "Net +HK$4,847.73 (fees -HK$152.27)",
+      );
+      expect(screen.getByTestId("planner-r-ladder-net-3r")).toHaveTextContent(
+        "Net +HK$7,344.52 (fees -HK$155.48)",
+      );
+
+      // Copy Bracket while Est. Fees is ON includes HKEX board lots, tick, and [Net after fees: ...]
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("planner-copy-bracket-btn"));
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const hkCopied = writeText.mock.calls[0][0] as string;
+      expect(hkCopied).toContain(
+        "BUY 0700.HK · 100 sh (1 lot) @ HK$520.00 (Spot · HKEX tick HK$0.50)",
+      );
+      expect(hkCopied).toContain(
+        "STOP LOSS: HK$495.00 (-4.8% · Max Risk -HK$2,500)",
+      );
+      expect(hkCopied).toContain(
+        "[Net after fees: 1R +HK$2,350 · 2R +HK$4,848 · 3R +HK$7,345]",
+      );
+      expect(hkView.container.querySelector(".al-glass")).toBeNull();
+      hkView.unmount();
+
+      // 3. Fee-wiped HKEX rung (tiny HK$20 gross profit on 100 sh @ HK$50, Stop HK$49.80, Futu HK$45.85 fees -> -HK$25.85 net)
+      const wipedView = renderPlanner({
+        ticker: "0001.HK",
+        currencyPrefix: "HK$",
+        spot: 50,
+        sma20: 49.9,
+        sma50: 49.8,
+        support: 49.8,
+        resistance: 52,
+        rsi14: 50,
+        consensusSignal: "BULLISH",
+        evidenceScorePct: 85,
+      });
+      // Switch account to HK$5,000 so capital cap limits position to 1 lot (100 sh), 1R gross = +HK$20, fees = HK$45.85
+      const input = screen.getByLabelText("Custom account size");
+      fireEvent.change(input, { target: { value: "5000" } });
+      fireEvent.blur(input);
+
+      const wiped1r = screen.getByTestId("planner-r-ladder-net-1r");
+      expect(wiped1r).toHaveTextContent("Net -HK$25.85 (fees -HK$45.85)");
+      expect(wiped1r).toHaveAttribute("data-net-status", "wiped");
+      expect(wiped1r).toHaveStyle({ color: "var(--al-red-fg)" });
+      wipedView.unmount();
+    } finally {
+      resetPersonalRiskProfile();
+    }
   });
 });
 

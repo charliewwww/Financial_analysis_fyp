@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -20,6 +22,7 @@ import {
 } from "@/components/DailyActionQueuePanel";
 import {
   MarketSessionPulseBar,
+  computeDualMarketDeskSchedule,
   computeLiveMarketSessionPulse,
 } from "@/components/MarketSessionPulseBar";
 import { MobileNav } from "@/components/MobileNav";
@@ -990,5 +993,275 @@ describe("Cycle 72 Track 72B — 1440px AppNav Width-Budget Guard & Core Surface
     } finally {
       audio.restore();
     }
+  });
+});
+
+describe("Cycle 98 Track 98A — computeDualMarketDeskSchedule & Interactive Desk Session Clock Popover", () => {
+  it("computes deterministic HKT + US ET (EDT/EST) dual-market sessions and office-worker rituals across live, lunch, US cash, and weekend windows", () => {
+    // 1. HKEX Morning Live: Mon 2026-06-15 10:15 HKT (02:15 UTC = Sun 22:15 EDT)
+    const hkexMorning = computeDualMarketDeskSchedule(
+      new Date("2026-06-15T02:15:00Z"),
+    );
+    expect(hkexMorning.hktClock).toBe("10:15 HKT");
+    expect(hkexMorning.usEtClock).toBe("22:15 EDT");
+    expect(hkexMorning.hkexSession).toMatchObject({
+      status: "live",
+      badge: "LIVE",
+      windows: "09:30–12:00 · 13:00–16:00 HKT",
+    });
+    expect(hkexMorning.hkexSession.detail).toContain("1h 45m");
+    expect(hkexMorning.usSession).toMatchObject({
+      status: "weekend",
+      badge: "CLOSED",
+      windows: "09:30–16:00 ET",
+    });
+    expect(hkexMorning.nextRitual).toMatchObject({
+      id: "lunch",
+      windowHkt: "12:15 HKT",
+      href: "/portfolio",
+    });
+
+    // 2. HKEX Midday Lunch Recess: Mon 2026-06-15 12:30 HKT (04:30 UTC = Mon 00:30 EDT)
+    const hkexLunch = computeDualMarketDeskSchedule(
+      new Date("2026-06-15T04:30:00Z"),
+    );
+    expect(hkexLunch.hktClock).toBe("12:30 HKT");
+    expect(hkexLunch.usEtClock).toBe("00:30 EDT");
+    expect(hkexLunch.hkexSession).toMatchObject({
+      status: "lunch",
+      badge: "LUNCH",
+      windows: "09:30–12:00 · 13:00–16:00 HKT",
+    });
+    expect(hkexLunch.hkexSession.detail).toContain("30m");
+    expect(hkexLunch.usSession.status).toBe("closed");
+    expect(hkexLunch.nextRitual).toMatchObject({
+      id: "us-open",
+      windowHkt: "21:00 HKT",
+      href: "/",
+    });
+
+    // 3. Pre-HKEX Commute Window: Mon 2026-06-15 08:15 HKT (00:15 UTC)
+    const preHkex = computeDualMarketDeskSchedule(
+      new Date("2026-06-15T00:15:00Z"),
+    );
+    expect(preHkex.hkexSession).toMatchObject({
+      status: "pre",
+      badge: "PRE-OPEN",
+    });
+    expect(preHkex.nextRitual).toMatchObject({
+      id: "pre-open",
+      windowHkt: "08:15 HKT",
+      href: "/",
+    });
+
+    // 4. US Cash Live (Summer EDT): Mon 2026-06-15 22:15 HKT (14:15 UTC = Mon 10:15 EDT)
+    const usCashSummer = computeDualMarketDeskSchedule(
+      new Date("2026-06-15T14:15:00Z"),
+    );
+    expect(usCashSummer.hktClock).toBe("22:15 HKT");
+    expect(usCashSummer.usEtClock).toBe("10:15 EDT");
+    expect(usCashSummer.hkexSession).toMatchObject({
+      status: "closed",
+      badge: "CLOSED",
+    });
+    expect(usCashSummer.usSession).toMatchObject({
+      status: "live",
+      badge: "LIVE",
+      windows: "09:30–16:00 ET",
+    });
+    expect(usCashSummer.usSession.detail).toContain("5h 45m");
+    expect(usCashSummer.nextRitual).toMatchObject({
+      id: "pre-open",
+      windowHkt: "Tomorrow 08:15 HKT",
+      href: "/",
+    });
+
+    // 5. US Cash Live (Winter EST): Mon 2026-12-14 23:00 HKT (15:00 UTC = Mon 10:00 EST)
+    const usCashWinter = computeDualMarketDeskSchedule(
+      new Date("2026-12-14T15:00:00Z"),
+    );
+    expect(usCashWinter.hktClock).toBe("23:00 HKT");
+    expect(usCashWinter.usEtClock).toBe("10:00 EST");
+    expect(usCashWinter.usSession).toMatchObject({
+      status: "live",
+      badge: "LIVE",
+    });
+
+    // 6. US Pre-Market & After-Hours transitions
+    const usPreMarket = computeDualMarketDeskSchedule(
+      new Date("2026-06-15T12:00:00Z"), // 20:00 HKT = 08:00 EDT
+    );
+    expect(usPreMarket.usSession).toMatchObject({
+      status: "pre",
+      badge: "PRE-OPEN",
+    });
+    expect(usPreMarket.nextRitual.id).toBe("us-open");
+
+    const usAfterHours = computeDualMarketDeskSchedule(
+      new Date("2026-06-15T21:30:00Z"), // Tue 05:30 HKT = Mon 17:30 EDT
+    );
+    expect(usAfterHours.usSession).toMatchObject({
+      status: "after",
+      badge: "AFTER-HRS",
+    });
+    expect(usAfterHours.nextRitual.id).toBe("pre-open");
+
+    // 7. Weekend: Sun 2026-06-14 15:00 HKT (07:00 UTC = Sun 03:00 EDT)
+    const weekend = computeDualMarketDeskSchedule(
+      new Date("2026-06-14T07:00:00Z"),
+    );
+    expect(weekend.hktClock).toBe("15:00 HKT");
+    expect(weekend.usEtClock).toBe("03:00 EDT");
+    expect(weekend.hkexSession).toMatchObject({
+      status: "weekend",
+      badge: "CLOSED",
+    });
+    expect(weekend.usSession).toMatchObject({
+      status: "weekend",
+      badge: "CLOSED",
+    });
+    expect(weekend.nextRitual).toMatchObject({
+      id: "pre-open",
+      windowHkt: "Mon 08:15 HKT",
+      href: "/",
+    });
+  });
+
+  it("opens a portaled 100% solid opaque dual-market clock popover on click, plays tactile tick when enabled, renders dual clocks & ritual card, and closes via Escape, close button, outside click, and quick-jump links", () => {
+    const audio = installMockAudioContext();
+    try {
+      setDeskSoundEnabled(true);
+
+      render(
+        <MarketSessionPulseBar
+          compact
+          now={new Date("2026-06-15T02:15:00Z")}
+        />,
+      );
+
+      const trigger = screen.getByTestId("live-session-pulse");
+      expect(trigger.tagName).toBe("BUTTON");
+      expect(trigger).toHaveAttribute("type", "button");
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
+      expect(trigger).toHaveAttribute("aria-controls");
+      expect(trigger.className).toContain("max-w-[136px]");
+      expect(trigger.className).toContain("2xl:max-w-[215px]");
+      expect(
+        screen.queryByTestId("session-clock-popover"),
+      ).not.toBeInTheDocument();
+
+      // Open popover -> plays subtle "tick" cue & renders portaled dialog inside document.body
+      fireEvent.click(trigger);
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+      expect(audio.oscillators).toHaveLength(1);
+      expect(audio.oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(
+        880,
+        1.25,
+      );
+
+      const popover = screen.getByTestId("session-clock-popover");
+      expect(popover.parentElement).toBe(document.body);
+      expect(popover).toHaveAttribute("role", "dialog");
+      expect(popover).toHaveAttribute(
+        "aria-label",
+        "HKEX and US market desk clock",
+      );
+      expect(popover.id).toBe(trigger.getAttribute("aria-controls"));
+
+      // Solid museum-editorial surface guard: zero .al-glass & zero backdrop-blur
+      expect(popover.className).toContain("bg-white");
+      expect(popover.className).toContain("dark:bg-[#161e2e]");
+      expect(popover.className).toContain("z-[75]");
+      expect(popover.outerHTML).not.toContain("al-glass");
+      expect(popover.outerHTML).not.toContain("backdrop-blur");
+
+      // Dual clocks row
+      const dualClocks = within(popover).getByTestId(
+        "session-clock-dual-clocks",
+      );
+      expect(dualClocks).toHaveTextContent("10:15 HKT");
+      expect(dualClocks).toHaveTextContent("22:15 EDT");
+
+      // Exchange status rows
+      const hkexRow = within(popover).getByTestId("session-clock-hkex-row");
+      expect(hkexRow).toHaveAttribute("data-status", "live");
+      expect(hkexRow).toHaveTextContent("HKEX (Cash)");
+      expect(hkexRow).toHaveTextContent("LIVE");
+      expect(hkexRow).toHaveTextContent("09:30–12:00 · 13:00–16:00 HKT");
+
+      const usRow = within(popover).getByTestId("session-clock-us-row");
+      expect(usRow).toHaveAttribute("data-status", "weekend");
+      expect(usRow).toHaveTextContent("NYSE / NASDAQ");
+      expect(usRow).toHaveTextContent("CLOSED");
+      expect(usRow).toHaveTextContent("09:30–16:00 ET");
+
+      // Next office-worker ritual card with explicit high-contrast brushed-gold styling
+      const ritualCard = within(popover).getByTestId(
+        "session-clock-next-ritual",
+      );
+      expect(ritualCard).toHaveAttribute("data-ritual-id", "lunch");
+      expect(ritualCard).toHaveTextContent("12:15 HKT");
+      expect(ritualCard).toHaveTextContent("HKEX Lunch Rebalance & Stop Check");
+      expect(ritualCard.className).toContain("bg-[#fef9eb]");
+      expect(ritualCard.className).toContain("text-[#7c5a00]");
+      expect(ritualCard.className).toContain("dark:bg-[#241d0c]");
+      expect(ritualCard.className).toContain("dark:text-[#f5d57a]");
+
+      // Footer quick-jump links
+      const queueLink = within(popover).getByRole("link", {
+        name: /Daily Queue/i,
+      });
+      const portfolioLink = within(popover).getByRole("link", {
+        name: /Portfolio Co-Pilot/i,
+      });
+      expect(queueLink).toHaveAttribute("href", "/");
+      expect(portfolioLink).toHaveAttribute("href", "/portfolio");
+
+      // 1. Escape closes popover and returns focus to trigger
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(
+        screen.queryByTestId("session-clock-popover"),
+      ).not.toBeInTheDocument();
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(document.activeElement).toBe(trigger);
+
+      // 2. Close button closes popover
+      fireEvent.click(trigger);
+      expect(screen.getByTestId("session-clock-popover")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("session-clock-close-btn"));
+      expect(
+        screen.queryByTestId("session-clock-popover"),
+      ).not.toBeInTheDocument();
+
+      // 3. Outside pointerdown / mousedown closes popover
+      fireEvent.click(trigger);
+      expect(screen.getByTestId("session-clock-popover")).toBeInTheDocument();
+      fireEvent.mouseDown(document.body);
+      expect(
+        screen.queryByTestId("session-clock-popover"),
+      ).not.toBeInTheDocument();
+
+      // 4. Clicking a footer quick-jump link closes popover
+      fireEvent.click(trigger);
+      const jumpPortfolio = screen.getByRole("link", {
+        name: /Portfolio Co-Pilot/i,
+      });
+      fireEvent.click(jumpPortfolio);
+      expect(
+        screen.queryByTestId("session-clock-popover"),
+      ).not.toBeInTheDocument();
+    } finally {
+      audio.restore();
+    }
+  });
+
+  it("contains zero legacy .al-glass or backdrop-blur rules in MarketSessionPulseBar.tsx source", () => {
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../components/MarketSessionPulseBar.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bal-glass\b/);
+    expect(source).not.toContain("backdrop-blur");
   });
 });

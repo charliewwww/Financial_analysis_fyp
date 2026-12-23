@@ -1582,4 +1582,60 @@ describe("Cycle 97C: Portfolio CSV thesis_tag round-trip & 1-click CSV template"
       clickSpy.mockRestore();
     }
   });
+
+  it("Cycle 97 P2 fix: preserves both buy_thesis/thesis prose and thesis_tag across all headered CSV variants", () => {
+    // 1. buy_thesis + thesis_tag header
+    const variantA = parsePortfolioHoldingsCsv(
+      "ticker,shares,avg_cost,stop_price,buy_thesis,thesis_tag\nAAPL,10,220.00,200.00,Services moat,Compounder",
+    );
+    expect(variantA.holdings).toHaveLength(1);
+    expect(variantA.holdings[0]).toMatchObject({
+      ticker: "AAPL",
+      shares: 10,
+      avgCost: 220,
+      stopPrice: 200,
+      notes: "Services moat",
+      thesisTag: "Compounder",
+    });
+
+    // 2. thesis_tag + buy_thesis reversed header order
+    const variantB = parsePortfolioHoldingsCsv(
+      "ticker,shares,avg_cost,stop_price,thesis_tag,buy_thesis\n0700.HK,200,350.00,318.00,Dividend,Cash flow compounder",
+    );
+    expect(variantB.holdings[0]).toMatchObject({
+      ticker: "0700.HK",
+      thesisTag: "Dividend",
+      notes: "Cash flow compounder",
+    });
+
+    // 3. thesis + thesis_tag header
+    const variantC = parsePortfolioHoldingsCsv(
+      "ticker,shares,avg_cost,stop_price,thesis,thesis_tag\nLLY,5,1300.00,1180.00,GLP-1 trial readout,Swing",
+    );
+    expect(variantC.holdings[0]).toMatchObject({
+      ticker: "LLY",
+      notes: "GLP-1 trial readout",
+      thesisTag: "Swing",
+    });
+
+    // 4. Single buy_thesis column with free-form prose (no separate thesis_tag column)
+    const variantD = parsePortfolioHoldingsCsv(
+      "ticker,shares,avg_cost,stop_price,buy_thesis\nMSFT,15,430.00,400.00,Cloud margin expansion",
+    );
+    expect(variantD.holdings[0]).toMatchObject({
+      ticker: "MSFT",
+      notes: "Cloud margin expansion",
+    });
+    expect(variantD.holdings[0].thesisTag).toBeUndefined();
+
+    // 5. Swapped cell values under buy_thesis + thesis_tag still recover both fields cleanly
+    const variantE = parsePortfolioHoldingsCsv(
+      "ticker,shares,avg_cost,stop_price,buy_thesis,thesis_tag\nNVDA,20,140.00,125.00,Compounder,Datacenter GPU moat",
+    );
+    expect(variantE.holdings[0]).toMatchObject({
+      ticker: "NVDA",
+      thesisTag: "Compounder",
+      notes: "Datacenter GPU moat",
+    });
+  });
 });

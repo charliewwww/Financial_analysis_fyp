@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PortfolioCopilotPanel } from "@/components/PortfolioCopilotPanel";
 import {
+  buildPortfolioExposureBriefMarkdown,
   computePortfolioExposure,
   PortfolioExposureCard,
   type PortfolioExposureRowInput,
@@ -29,7 +30,12 @@ import {
   clearPortfolioState,
   loadSampleHkUsPortfolio,
 } from "@/lib/portfolio-store";
+import {
+  readPersonalRiskProfile,
+  resetPersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import * as shareCardExport from "@/lib/share-card-export";
+import * as tearSheet from "@/lib/tear-sheet";
 import type { Signal, SignalCard } from "@/types/api";
 
 vi.mock("next/navigation", () => ({
@@ -92,6 +98,7 @@ function makeCard(
 
 beforeEach(() => {
   window.localStorage.clear();
+  resetPersonalRiskProfile();
   clearPortfolioState();
   clearAllLevelAlerts();
 
@@ -211,6 +218,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   window.localStorage.clear();
+  resetPersonalRiskProfile();
   clearPortfolioState();
   clearAllLevelAlerts();
 });
@@ -331,6 +339,156 @@ describe("computePortfolioExposure math", () => {
     expect(result.compareTop2Href).toBeNull();
     expect(result.protectedCount).toBe(1);
     expect(result.totalHoldingsCount).toBe(1);
+  });
+});
+
+// ── 1B. Pure Markdown Brief Builder (Privacy-Respecting) ────────────────────
+
+describe("buildPortfolioExposureBriefMarkdown", () => {
+  const sampleRows: PortfolioExposureRowInput[] = [
+    {
+      ticker: "0700.HK",
+      currency: "HKD",
+      marketValueUsd: 35_000,
+      marketValueHkd: 273_000,
+      unrealizedPnlPct: 11.4,
+      stopPrice: 360,
+    },
+    {
+      ticker: "NVDA",
+      currency: "USD",
+      marketValueUsd: 25_000,
+      marketValueHkd: 195_000,
+      unrealizedPnlPct: 14.2,
+      stopPrice: 132,
+    },
+    {
+      ticker: "MSFT",
+      currency: "USD",
+      marketValueUsd: 10_000,
+      marketValueHkd: 78_000,
+      unrealizedPnlPct: 4.0,
+      stopPrice: null,
+    },
+    {
+      ticker: "1299.HK",
+      currency: "HKD",
+      marketValueUsd: 10_000,
+      marketValueHkd: 78_000,
+      unrealizedPnlPct: 2.1,
+      stopPrice: 68,
+    },
+  ];
+
+  it("omits exact $ / HK$ dollar values when maskBalances=true (and by default) while rendering full % weights, cap guard, stop coverage, and OVER CAP ledger", () => {
+    const exposure = computePortfolioExposure({
+      rows: sampleRows,
+      idleCashUsd: 10_000,
+      idleCashHkd: 78_000,
+      displayCurrency: "USD",
+      fxRate: 7.8,
+      maxSingleNameCapPct: 30,
+    });
+
+    const maskedDefault = buildPortfolioExposureBriefMarkdown({
+      exposure,
+      displayCurrency: "USD",
+      singleNameCapPct: 30,
+      fxRate: 7.8,
+    });
+    const maskedExplicit = buildPortfolioExposureBriefMarkdown({
+      exposure,
+      displayCurrency: "USD",
+      maskBalances: true,
+      singleNameCapPct: 30,
+      fxRate: 7.8,
+    });
+
+    expect(maskedDefault).toBe(maskedExplicit);
+    expect(maskedExplicit).toContain(
+      "# MarketPulse Portfolio Exposure & Concentration Brief",
+    );
+    expect(maskedExplicit).toContain("Masked (% only)");
+    expect(maskedExplicit).not.toContain("$");
+    expect(maskedExplicit).not.toContain("HK$");
+    expect(maskedExplicit).not.toContain("100,000");
+    expect(maskedExplicit).not.toContain("35,000");
+
+    // Market Split bullets
+    expect(maskedExplicit).toContain("HKEX Equity: 45.0%");
+    expect(maskedExplicit).toContain("US Equity: 35.0%");
+    expect(maskedExplicit).toContain("Idle Cash: 20.0%");
+
+    // Concentration Guard + Stop Coverage
+    expect(maskedExplicit).toContain("Max single-name cap: 30%");
+    expect(maskedExplicit).toContain("0700.HK (35.0%)");
+    expect(maskedExplicit).toContain("3/4 holdings protected (75%)");
+
+    // Single-Name Weight Ledger
+    expect(maskedExplicit).toContain(
+      "| 0700.HK | HKEX | 35.0% | 43.8% | Protected | OVER CAP |",
+    );
+    expect(maskedExplicit).toContain(
+      "| NVDA | US | 25.0% | 31.3% | Protected | Within cap |",
+    );
+    expect(maskedExplicit).toContain(
+      "| MSFT | US | 10.0% | 12.5% | Unprotected | Within cap |",
+    );
+  });
+
+  it("includes whole-number USD and HKD money amounts alongside % weights when maskBalances=false and prints Balanced summary when within cap", () => {
+    const exposureUsd = computePortfolioExposure({
+      rows: sampleRows,
+      idleCashUsd: 10_000,
+      idleCashHkd: 78_000,
+      displayCurrency: "USD",
+      fxRate: 7.8,
+      maxSingleNameCapPct: 35,
+    });
+
+    const unmaskedUsd = buildPortfolioExposureBriefMarkdown({
+      exposure: exposureUsd,
+      displayCurrency: "USD",
+      maskBalances: false,
+      singleNameCapPct: 35,
+      fxRate: 7.8,
+    });
+
+    expect(unmaskedUsd).toContain("Total Equity: $100,000");
+    expect(unmaskedUsd).toContain("HKEX Equity: $45,000 (45.0%");
+    expect(unmaskedUsd).toContain("US Equity: $35,000 (35.0%");
+    expect(unmaskedUsd).toContain("Idle Cash: $20,000 (20.0%)");
+    expect(unmaskedUsd).toContain("Max single-name cap: 35%");
+    expect(unmaskedUsd).toContain("Balanced — all holdings within cap");
+    expect(unmaskedUsd).toContain(
+      "| 0700.HK | HKEX | $35,000 | 35.0% | 43.8% | Protected | Within cap |",
+    );
+    expect(unmaskedUsd).not.toContain("OVER CAP");
+
+    const exposureHkd = computePortfolioExposure({
+      rows: sampleRows,
+      idleCashUsd: 10_000,
+      idleCashHkd: 78_000,
+      displayCurrency: "HKD",
+      fxRate: 7.8,
+      maxSingleNameCapPct: 20,
+    });
+
+    const unmaskedHkd = buildPortfolioExposureBriefMarkdown({
+      exposure: exposureHkd,
+      displayCurrency: "HKD",
+      maskBalances: false,
+      singleNameCapPct: 20,
+      fxRate: 7.8,
+    });
+
+    expect(unmaskedHkd).toContain("Total Equity: HK$780,000");
+    expect(unmaskedHkd).toContain("HKEX Equity: HK$351,000 (45.0%");
+    expect(unmaskedHkd).toContain("Max single-name cap: 20%");
+    expect(unmaskedHkd).toContain("0700.HK (35.0%), NVDA (25.0%)");
+    expect(unmaskedHkd).toContain(
+      "| NVDA | US | HK$195,000 | 25.0% | 31.3% | Protected | OVER CAP |",
+    );
   });
 });
 
@@ -554,6 +712,197 @@ describe("PortfolioExposureCard component", () => {
     expect(
       screen.queryByTestId("exposure-compare-top2-link"),
     ).not.toBeInTheDocument();
+  });
+
+  it("tunes single-name cap live (20% / 25% / 30% / 35%), persists to risk-profile-store, toggles concentration guard & over-cap holding badges, and enforces high-contrast editorial pills", () => {
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+
+    render(
+      <PortfolioExposureCard
+        rows={concentratedRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    // Quick-tuner group renders all 4 presets with 30% active by default
+    const tuner = screen.getByTestId("exposure-cap-tuner");
+    expect(tuner).toHaveAttribute("role", "group");
+    expect(tuner).toHaveAttribute(
+      "aria-label",
+      "Single-name concentration cap presets",
+    );
+
+    const preset20 = screen.getByTestId("exposure-cap-preset-20");
+    const preset25 = screen.getByTestId("exposure-cap-preset-25");
+    const preset30 = screen.getByTestId("exposure-cap-preset-30");
+    const preset35 = screen.getByTestId("exposure-cap-preset-35");
+
+    expect(preset20).toHaveAttribute("aria-pressed", "false");
+    expect(preset25).toHaveAttribute("aria-pressed", "false");
+    expect(preset30).toHaveAttribute("aria-pressed", "true");
+    expect(preset35).toHaveAttribute("aria-pressed", "false");
+
+    // Verify Dark/Light high-contrast solid editorial pills (never .al-chip-btn + data-active)
+    expect(preset30.className).not.toContain("al-chip-btn");
+    expect(preset30.className).toContain("bg-[#fef9eb]");
+    expect(preset30.className).toContain("text-[#7c5a00]");
+    expect(preset30.className).toContain("dark:bg-[#241d0c]");
+    expect(preset30.className).toContain("dark:text-[#f5d57a]");
+    expect(preset20.className).toContain("dark:bg-[#1e293b]");
+    expect(preset20.className).toContain("dark:text-slate-300");
+
+    // Verify Hide $ (% only) toggle also uses explicit high-contrast solid brushed-gold classes
+    const maskToggle = screen.getByTestId("portfolio-share-mask-toggle");
+    expect(maskToggle).toHaveAttribute("aria-pressed", "true");
+    expect(maskToggle).toHaveAttribute("data-active", "true");
+    expect(maskToggle.className).not.toContain("al-chip-btn");
+    expect(maskToggle.className).toContain("bg-[#fef9eb]");
+    expect(maskToggle.className).toContain("text-[#7c5a00]");
+    expect(maskToggle.className).toContain("dark:bg-[#241d0c]");
+    expect(maskToggle.className).toContain("dark:text-[#f5d57a]");
+
+    // At 30% cap: 0700.HK (34.2%) is OVER CAP, NVDA (25.8%) is within cap
+    expect(screen.getByTestId("exposure-weight-0700.HK")).toHaveAttribute(
+      "data-over-cap",
+      "true",
+    );
+    expect(
+      screen.getByTestId("exposure-over-cap-badge-0700.HK"),
+    ).toHaveTextContent("OVER CAP");
+    expect(screen.getByTestId("exposure-weight-NVDA")).toHaveAttribute(
+      "data-over-cap",
+      "false",
+    );
+    expect(
+      screen.queryByTestId("exposure-over-cap-badge-NVDA"),
+    ).not.toBeInTheDocument();
+
+    // Tighten cap to 20% -> persists to risk-profile-store, plays tick, flags both 0700.HK (34.2%) & NVDA (25.8%)
+    fireEvent.click(preset20);
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    expect(readPersonalRiskProfile().maxSingleNameCapPct).toBe(20);
+    expect(preset20).toHaveAttribute("aria-pressed", "true");
+    expect(preset30).toHaveAttribute("aria-pressed", "false");
+    expect(
+      screen.getByTestId("exposure-concentration-warning"),
+    ).toHaveTextContent(
+      "0700.HK 34.2% · Above 20% single-name cap (+1 more)",
+    );
+    expect(screen.getByTestId("exposure-weight-NVDA")).toHaveAttribute(
+      "data-over-cap",
+      "true",
+    );
+    expect(
+      screen.getByTestId("exposure-over-cap-badge-NVDA"),
+    ).toHaveTextContent("OVER CAP");
+
+    // Relax cap to 35% -> persists 35%, flips banner to Balanced & clears all OVER CAP badges
+    fireEvent.click(preset35);
+    expect(readPersonalRiskProfile().maxSingleNameCapPct).toBe(35);
+    expect(preset35).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.queryByTestId("exposure-concentration-warning"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("exposure-concentration-balanced"),
+    ).toHaveTextContent("Balanced · Max single-name 34.2% (≤35% cap)");
+    expect(screen.getByTestId("exposure-weight-0700.HK")).toHaveAttribute(
+      "data-over-cap",
+      "false",
+    );
+    expect(
+      screen.queryByTestId("exposure-over-cap-badge-0700.HK"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("exposure-over-cap-badge-NVDA"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("copies privacy-respecting Markdown brief via Copy Brief button with clean single-check Copied feedback (no duplicate ✓) and cleans up timer on unmount", async () => {
+    vi.useFakeTimers();
+
+    const soundSpy = vi.spyOn(deskAudio, "playDeskSound");
+    const copySpy = vi
+      .spyOn(tearSheet, "copyTextToClipboard")
+      .mockResolvedValue(true);
+
+    const { unmount } = render(
+      <PortfolioExposureCard
+        rows={concentratedRows}
+        idleCashUsd={20_000}
+        idleCashHkd={0}
+        displayCurrency="USD"
+        fxRate={7.78}
+        unrealizedPnlDisplay={8_450}
+        unrealizedPnlPct={9.2}
+      />,
+    );
+
+    const copyBtn = screen.getByTestId("exposure-copy-btn");
+    expect(copyBtn).toHaveTextContent("Copy Brief");
+    expect(copyBtn.closest(".print\\:hidden")).not.toBeNull();
+
+    // 1. Default masked mode (Hide $ (% only) ON) -> copies % only Markdown brief
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(1);
+    const maskedMarkdown = copySpy.mock.calls[0][0];
+    expect(maskedMarkdown).toContain(
+      "# MarketPulse Portfolio Exposure & Concentration Brief",
+    );
+    expect(maskedMarkdown).toContain("Masked (% only)");
+    expect(maskedMarkdown).not.toContain("$");
+    expect(maskedMarkdown).toContain("HKEX Equity: 34.2%");
+    expect(maskedMarkdown).toContain("2/3 holdings protected (67%)");
+    expect(maskedMarkdown).toContain("OVER CAP");
+
+    expect(soundSpy).toHaveBeenCalledWith("tick");
+    // Single Lucide <Check /> icon + "Copied" text — NO duplicate literal "✓ "!
+    expect(copyBtn.textContent).toBe("Copied");
+    expect(copyBtn.textContent).not.toContain("✓");
+    expect(copyBtn.querySelector("svg")).not.toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(copyBtn.textContent).toBe("Copied");
+
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(copyBtn).toHaveTextContent("Copy Brief");
+
+    // 2. Toggle Hide $ (% only) OFF -> copies unmasked Markdown brief with whole-number $ amounts
+    const maskToggle = screen.getByTestId("portfolio-share-mask-toggle");
+    fireEvent.click(maskToggle);
+    expect(maskToggle).toHaveAttribute("aria-pressed", "false");
+    expect(maskToggle).toHaveAttribute("data-active", "false");
+    expect(maskToggle.className).toContain("dark:bg-[#1e293b]");
+
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+
+    expect(copySpy).toHaveBeenCalledTimes(2);
+    const unmaskedMarkdown = copySpy.mock.calls[1][0];
+    expect(unmaskedMarkdown).toContain("Total Equity: $100,000");
+    expect(unmaskedMarkdown).toContain("HKEX Equity: $34,200 (34.2%");
+    expect(unmaskedMarkdown).toContain("US Equity: $45,800 (45.8%");
+    expect(unmaskedMarkdown).toContain("Idle Cash: $20,000 (20.0%)");
+    expect(copyBtn.textContent).toBe("Copied");
+
+    // Unmount before 2s confirmation timer expires -> cleans up cleanly
+    unmount();
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
   });
 });
 

@@ -1,7 +1,11 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
+import Link from "next/link";
+import { Clock, X } from "lucide-react";
 
+import { playDeskSound } from "@/lib/desk-audio";
 import { cn } from "@/lib/utils";
 
 export type MarketSessionTone = "live" | "upcoming" | "weekend";
@@ -14,6 +18,52 @@ export interface LiveMarketSessionPulse {
   detail: string;
 }
 
+export type HkexDeskSessionStatus =
+  | "live"
+  | "lunch"
+  | "pre"
+  | "closed"
+  | "weekend";
+
+export type UsDeskSessionStatus =
+  | "live"
+  | "pre"
+  | "after"
+  | "closed"
+  | "weekend";
+
+export type DeskRitualId = "pre-open" | "lunch" | "us-open";
+
+export interface HkexDeskSessionInfo {
+  status: HkexDeskSessionStatus;
+  badge: string;
+  detail: string;
+  windows: "09:30–12:00 · 13:00–16:00 HKT";
+}
+
+export interface UsDeskSessionInfo {
+  status: UsDeskSessionStatus;
+  badge: string;
+  detail: string;
+  windows: "09:30–16:00 ET";
+}
+
+export interface DeskRitualWindow {
+  id: DeskRitualId;
+  title: string;
+  windowHkt: string;
+  detail: string;
+  href: "/" | "/portfolio";
+}
+
+export interface DualMarketDeskSchedule {
+  hktClock: string;
+  usEtClock: string;
+  hkexSession: HkexDeskSessionInfo;
+  usSession: UsDeskSessionInfo;
+  nextRitual: DeskRitualWindow;
+}
+
 export interface MarketSessionPulseBarProps {
   /** Compact single-line header pill variant (desktop nav). */
   compact?: boolean;
@@ -24,6 +74,9 @@ export interface MarketSessionPulseBarProps {
 }
 
 const REFRESH_INTERVAL_MS = 30_000;
+
+// HKEX schedule constants in Asia/Hong_Kong (UTC+8)
+const HKEX_PRE_OPEN_START = 7 * 60; // 07:00 HKT commuter pre-open prep
 const HKEX_MORNING_OPEN = 9 * 60 + 30; // 09:30 HKT
 const HKEX_LUNCH_START = 12 * 60; // 12:00 HKT
 const HKEX_AFTERNOON_OPEN = 13 * 60; // 13:00 HKT
@@ -31,13 +84,67 @@ const HKEX_CLOSE = 16 * 60; // 16:00 HKT
 const US_OPEN_HKT = 21 * 60 + 30; // 21:30 HKT baseline (US DST; 22:30 winter standard)
 const US_CLOSE_HKT = 4 * 60; // 04:00 HKT baseline
 
+// NYSE / NASDAQ schedule constants in America/New_York (ET — auto EDT/EST)
+const US_PRE_OPEN_ET = 4 * 60; // 04:00 ET
+const US_CASH_OPEN_ET = 9 * 60 + 30; // 09:30 ET
+const US_CASH_CLOSE_ET = 16 * 60; // 16:00 ET
+const US_AFTER_CLOSE_ET = 20 * 60; // 20:00 ET
+
+// Office-worker daily ritual anchors in Asia/Hong_Kong (HKT)
+const RITUAL_PRE_OPEN_HKT = 8 * 60 + 15; // 08:15 HKT
+const RITUAL_LUNCH_HKT = 12 * 60 + 15; // 12:15 HKT
+const RITUAL_US_OPEN_HKT = 21 * 60; // 21:00 HKT
+
+const HKEX_WINDOWS = "09:30–12:00 · 13:00–16:00 HKT" as const;
+const US_WINDOWS = "09:30–16:00 ET" as const;
+
+const POPOVER_MARGIN = 12;
+const POPOVER_WIDTH = 320;
+const POPOVER_FALLBACK_POS: { top: number; left?: number; right?: number } = {
+  top: 60,
+  right: 16,
+};
+
 const SSR_FALLBACK_PULSE: LiveMarketSessionPulse = {
   label: "HKT Market Session",
   isLive: false,
   sessionTone: "upcoming",
   hktClock: "HKT",
-  detail: "Live HKEX & US cash market session status in Asia/Hong_Kong (UTC+8).",
+  detail:
+    "Live HKEX & US cash market session status in Asia/Hong_Kong (UTC+8).",
 };
+
+const SSR_FALLBACK_SCHEDULE: DualMarketDeskSchedule = {
+  hktClock: "--:-- HKT",
+  usEtClock: "--:-- ET",
+  hkexSession: {
+    status: "closed",
+    badge: "CLOSED",
+    detail: "HKEX cash market hours in Asia/Hong_Kong (UTC+8).",
+    windows: HKEX_WINDOWS,
+  },
+  usSession: {
+    status: "closed",
+    badge: "CLOSED",
+    detail: "NYSE & NASDAQ regular session in America/New_York.",
+    windows: US_WINDOWS,
+  },
+  nextRitual: {
+    id: "pre-open",
+    title: "Pre-HKEX Commute Check",
+    windowHkt: "08:15 HKT",
+    detail: "Scan overnight US close & run your Daily Action Queue.",
+    href: "/",
+  },
+};
+
+interface ZoneClockParts {
+  weekday: string;
+  hour: number;
+  minute: number;
+  totalMinutes: number;
+  timeZoneName: string | null;
+}
 
 function toSafeDate(now?: Date): Date {
   return now instanceof Date && Number.isFinite(now.getTime())
@@ -54,6 +161,34 @@ function formatCountdown(minutesRemaining: number): string {
   return `${hours}h ${mins}m`;
 }
 
+function getZoneClockParts(
+  date: Date,
+  timeZone: string,
+  includeTzName = false,
+): ZoneClockParts {
+  const options: Intl.DateTimeFormatOptions = {
+    timeZone,
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  };
+  if (includeTzName) {
+    options.timeZoneName = "short";
+  }
+
+  const parts = new Intl.DateTimeFormat("en-US", options).formatToParts(date);
+  const map = new Map(parts.map((part) => [part.type, part.value]));
+  const weekday = map.get("weekday") ?? "Mon";
+  const rawHour = Number(map.get("hour") ?? "0");
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(map.get("minute") ?? "0");
+  const totalMinutes = hour * 60 + minute;
+  const timeZoneName = map.get("timeZoneName") ?? null;
+
+  return { weekday, hour, minute, totalMinutes, timeZoneName };
+}
+
 /**
  * Computes the live HKEX / US equity cash session status cleanly in
  * `Asia/Hong_Kong` (UTC+8), covering weekdays, HKEX lunch recess,
@@ -63,20 +198,10 @@ export function computeLiveMarketSessionPulse(
   now?: Date,
 ): LiveMarketSessionPulse {
   const safeDate = toSafeDate(now);
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Hong_Kong",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(safeDate);
-
-  const map = new Map(parts.map((part) => [part.type, part.value]));
-  const weekday = map.get("weekday") ?? "Mon";
-  const rawHour = Number(map.get("hour") ?? "0");
-  const hour = rawHour === 24 ? 0 : rawHour;
-  const minute = Number(map.get("minute") ?? "0");
-  const totalMinutes = hour * 60 + minute;
+  const { weekday, hour, minute, totalMinutes } = getZoneClockParts(
+    safeDate,
+    "Asia/Hong_Kong",
+  );
 
   const hktClock = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")} HKT`;
 
@@ -173,6 +298,270 @@ export function computeLiveMarketSessionPulse(
   };
 }
 
+function computeHkexSession(hkt: ZoneClockParts): HkexDeskSessionInfo {
+  if (hkt.weekday === "Sat" || hkt.weekday === "Sun") {
+    return {
+      status: "weekend",
+      badge: "CLOSED",
+      detail: "Weekend · Reopens Mon 09:30 HKT",
+      windows: HKEX_WINDOWS,
+    };
+  }
+
+  if (hkt.totalMinutes < HKEX_PRE_OPEN_START) {
+    return {
+      status: "closed",
+      badge: "CLOSED",
+      detail: `Overnight closed · Cash opens in ${formatCountdown(HKEX_MORNING_OPEN - hkt.totalMinutes)}`,
+      windows: HKEX_WINDOWS,
+    };
+  }
+
+  if (hkt.totalMinutes < HKEX_MORNING_OPEN) {
+    return {
+      status: "pre",
+      badge: "PRE-OPEN",
+      detail: `Pre-open · Morning session in ${formatCountdown(HKEX_MORNING_OPEN - hkt.totalMinutes)}`,
+      windows: HKEX_WINDOWS,
+    };
+  }
+
+  if (hkt.totalMinutes < HKEX_LUNCH_START) {
+    return {
+      status: "live",
+      badge: "LIVE",
+      detail: `Morning cash · Lunch break in ${formatCountdown(HKEX_LUNCH_START - hkt.totalMinutes)}`,
+      windows: HKEX_WINDOWS,
+    };
+  }
+
+  if (hkt.totalMinutes < HKEX_AFTERNOON_OPEN) {
+    return {
+      status: "lunch",
+      badge: "LUNCH",
+      detail: `Midday recess · Afternoon reopens in ${formatCountdown(HKEX_AFTERNOON_OPEN - hkt.totalMinutes)}`,
+      windows: HKEX_WINDOWS,
+    };
+  }
+
+  if (hkt.totalMinutes < HKEX_CLOSE) {
+    return {
+      status: "live",
+      badge: "LIVE",
+      detail: `Afternoon cash · Closes in ${formatCountdown(HKEX_CLOSE - hkt.totalMinutes)}`,
+      windows: HKEX_WINDOWS,
+    };
+  }
+
+  return {
+    status: "closed",
+    badge: "CLOSED",
+    detail:
+      hkt.weekday === "Fri"
+        ? "Closed for weekend · Reopens Mon 09:30 HKT"
+        : "Closed · Reopens tomorrow 09:30 HKT",
+    windows: HKEX_WINDOWS,
+  };
+}
+
+function computeUsSession(et: ZoneClockParts): UsDeskSessionInfo {
+  if (et.weekday === "Sat" || et.weekday === "Sun") {
+    return {
+      status: "weekend",
+      badge: "CLOSED",
+      detail: "Weekend · Reopens Mon 09:30 ET",
+      windows: US_WINDOWS,
+    };
+  }
+
+  if (et.totalMinutes < US_PRE_OPEN_ET) {
+    return {
+      status: "closed",
+      badge: "CLOSED",
+      detail: `Overnight closed · Cash opens in ${formatCountdown(US_CASH_OPEN_ET - et.totalMinutes)}`,
+      windows: US_WINDOWS,
+    };
+  }
+
+  if (et.totalMinutes < US_CASH_OPEN_ET) {
+    return {
+      status: "pre",
+      badge: "PRE-OPEN",
+      detail: `Pre-market · Cash opens in ${formatCountdown(US_CASH_OPEN_ET - et.totalMinutes)}`,
+      windows: US_WINDOWS,
+    };
+  }
+
+  if (et.totalMinutes < US_CASH_CLOSE_ET) {
+    return {
+      status: "live",
+      badge: "LIVE",
+      detail: `Regular cash session · Closes in ${formatCountdown(US_CASH_CLOSE_ET - et.totalMinutes)}`,
+      windows: US_WINDOWS,
+    };
+  }
+
+  if (et.totalMinutes < US_AFTER_CLOSE_ET) {
+    return {
+      status: "after",
+      badge: "AFTER-HRS",
+      detail: `Extended hours · Ends in ${formatCountdown(US_AFTER_CLOSE_ET - et.totalMinutes)}`,
+      windows: US_WINDOWS,
+    };
+  }
+
+  return {
+    status: "closed",
+    badge: "CLOSED",
+    detail:
+      et.weekday === "Fri"
+        ? "Closed for weekend · Reopens Mon 09:30 ET"
+        : "Overnight closed · Reopens tomorrow 09:30 ET",
+    windows: US_WINDOWS,
+  };
+}
+
+function computeNextRitual(hkt: ZoneClockParts): DeskRitualWindow {
+  if (hkt.weekday === "Sat" || hkt.weekday === "Sun") {
+    return {
+      id: "pre-open",
+      title: "Pre-HKEX Commute Check",
+      windowHkt: "Mon 08:15 HKT",
+      detail:
+        "Review weekend thesis & prep Monday's Daily Action Queue before 09:30 open.",
+      href: "/",
+    };
+  }
+
+  if (hkt.totalMinutes <= RITUAL_PRE_OPEN_HKT) {
+    const minsUntil = RITUAL_PRE_OPEN_HKT - hkt.totalMinutes;
+    return {
+      id: "pre-open",
+      title: "Pre-HKEX Commute Check",
+      windowHkt: "08:15 HKT",
+      detail:
+        minsUntil === 0
+          ? "Window active now · Run your Daily Action Queue before HKEX opens."
+          : `In ${formatCountdown(minsUntil)} · Scan overnight US close & run your Daily Action Queue.`,
+      href: "/",
+    };
+  }
+
+  if (hkt.totalMinutes <= RITUAL_LUNCH_HKT) {
+    const minsUntil = RITUAL_LUNCH_HKT - hkt.totalMinutes;
+    return {
+      id: "lunch",
+      title: "HKEX Lunch Rebalance & Stop Check",
+      windowHkt: "12:15 HKT",
+      detail:
+        minsUntil === 0
+          ? "Window active now · Audit morning fills & stops in Portfolio Co-Pilot."
+          : `In ${formatCountdown(minsUntil)} · Audit morning stops & sizing in Portfolio Co-Pilot.`,
+      href: "/portfolio",
+    };
+  }
+
+  if (hkt.totalMinutes <= RITUAL_US_OPEN_HKT) {
+    const minsUntil = RITUAL_US_OPEN_HKT - hkt.totalMinutes;
+    return {
+      id: "us-open",
+      title: "Pre-US Cash Prep & Alerts Check",
+      windowHkt: "21:00 HKT",
+      detail:
+        minsUntil === 0
+          ? "Window active now · Confirm armed stops & plans in Daily Action Queue."
+          : `In ${formatCountdown(minsUntil)} · Confirm armed alerts & cash plans before US open.`,
+      href: "/",
+    };
+  }
+
+  if (hkt.weekday === "Fri") {
+    return {
+      id: "pre-open",
+      title: "Pre-HKEX Commute Check",
+      windowHkt: "Mon 08:15 HKT",
+      detail:
+        "After US Friday close · Prep Monday's Daily Action Queue at your own pace.",
+      href: "/",
+    };
+  }
+
+  const minsUntilTomorrow = 24 * 60 - hkt.totalMinutes + RITUAL_PRE_OPEN_HKT;
+  return {
+    id: "pre-open",
+    title: "Pre-HKEX Commute Check",
+    windowHkt: "Tomorrow 08:15 HKT",
+    detail: `In ${formatCountdown(minsUntilTomorrow)} · Wrap US check-in & prep tomorrow's Daily Action Queue.`,
+    href: "/",
+  };
+}
+
+/**
+ * Computes deterministic dual-market telemetry in `Asia/Hong_Kong` (HKT, UTC+8)
+ * and `America/New_York` (ET, automatically respecting EDT/EST via `Intl.DateTimeFormat`),
+ * plus the next upcoming office-worker daily desk ritual window.
+ */
+export function computeDualMarketDeskSchedule(
+  now?: Date,
+): DualMarketDeskSchedule {
+  const safeDate = toSafeDate(now);
+  const hkt = getZoneClockParts(safeDate, "Asia/Hong_Kong");
+  const et = getZoneClockParts(safeDate, "America/New_York", true);
+
+  const hktClock = `${String(hkt.hour).padStart(2, "0")}:${String(hkt.minute).padStart(2, "0")} HKT`;
+  const etTzLabel =
+    et.timeZoneName === "EDT" || et.timeZoneName === "EST"
+      ? et.timeZoneName
+      : "ET";
+  const usEtClock = `${String(et.hour).padStart(2, "0")}:${String(et.minute).padStart(2, "0")} ${etTzLabel}`;
+
+  return {
+    hktClock,
+    usEtClock,
+    hkexSession: computeHkexSession(hkt),
+    usSession: computeUsSession(et),
+    nextRitual: computeNextRitual(hkt),
+  };
+}
+
+function computeSessionPopoverPosition(
+  trigger: HTMLElement | null,
+): { top: number; left?: number; right?: number } {
+  if (typeof window === "undefined" || !trigger) {
+    return POPOVER_FALLBACK_POS;
+  }
+  const rect = trigger.getBoundingClientRect();
+  const hasLayoutRect =
+    rect.width > 0 || rect.height > 0 || rect.bottom > 0 || rect.right > 0;
+  if (!hasLayoutRect) {
+    return POPOVER_FALLBACK_POS;
+  }
+  const viewportWidth = window.innerWidth || 1024;
+  const popoverWidth = Math.min(
+    POPOVER_WIDTH,
+    Math.max(240, viewportWidth - POPOVER_MARGIN * 2),
+  );
+  const idealLeft = rect.right - popoverWidth;
+  const clampedLeft = Math.max(
+    POPOVER_MARGIN,
+    Math.min(idealLeft, viewportWidth - popoverWidth - POPOVER_MARGIN),
+  );
+  const top = Math.max(POPOVER_MARGIN, Math.round(rect.bottom + 8));
+  return { top, left: Math.round(clampedLeft) };
+}
+
+function sessionStatusPillClass(
+  status: HkexDeskSessionStatus | UsDeskSessionStatus,
+): string {
+  if (status === "live") {
+    return "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-[#10261f] dark:text-emerald-300";
+  }
+  if (status === "lunch" || status === "pre" || status === "after") {
+    return "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-[#2a2215] dark:text-amber-300";
+  }
+  return "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-[#0f172a] dark:text-slate-300";
+}
+
 // ── Hydration-Safe 30-Second Client Clock via useSyncExternalStore ───────────
 
 const pulseClockListeners = new Set<() => void>();
@@ -207,8 +596,9 @@ function getServerPulseClockSnapshot(): null {
 }
 
 /**
- * Quiet real-time HKT market session pulse pill for desktop header (`compact`)
- * and mobile navigation drawer (full-width solid surface).
+ * Interactive real-time HKT + US market session pulse pill for desktop header (`compact`)
+ * and mobile navigation drawer (full-width solid surface), opening a portaled solid
+ * dual-market desk clock and office-worker daily ritual popover.
  */
 export function MarketSessionPulseBar({
   compact = false,
@@ -221,15 +611,100 @@ export function MarketSessionPulseBar({
     getServerPulseClockSnapshot,
   );
 
-  const pulse = React.useMemo<LiveMarketSessionPulse>(() => {
+  const [open, setOpen] = React.useState(false);
+  const [popoverPos, setPopoverPos] = React.useState<{
+    top: number;
+    left?: number;
+    right?: number;
+  }>(POPOVER_FALLBACK_POS);
+
+  const popoverId = React.useId();
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const popoverRef = React.useRef<HTMLDivElement>(null);
+
+  const effectiveDate = React.useMemo<Date | null>(() => {
     if (now instanceof Date && Number.isFinite(now.getTime())) {
-      return computeLiveMarketSessionPulse(now);
+      return now;
     }
     if (clockMs == null) {
-      return SSR_FALLBACK_PULSE;
+      return null;
     }
-    return computeLiveMarketSessionPulse(new Date(clockMs));
+    return new Date(clockMs);
   }, [now, clockMs]);
+
+  const pulse = React.useMemo<LiveMarketSessionPulse>(() => {
+    if (!effectiveDate) return SSR_FALLBACK_PULSE;
+    return computeLiveMarketSessionPulse(effectiveDate);
+  }, [effectiveDate]);
+
+  const schedule = React.useMemo<DualMarketDeskSchedule>(() => {
+    if (!effectiveDate) return SSR_FALLBACK_SCHEDULE;
+    return computeDualMarketDeskSchedule(effectiveDate);
+  }, [effectiveDate]);
+
+  const closePopover = React.useCallback(() => {
+    setOpen(false);
+  }, []);
+
+  const handleTogglePopover = React.useCallback(() => {
+    playDeskSound("tick");
+    setOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setPopoverPos(computeSessionPopoverPosition(triggerRef.current));
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCloseButtonClick = React.useCallback(() => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  }, []);
+
+  React.useEffect(() => {
+    if (!open) return;
+
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    }
+
+    function onOutsidePointer(e: Event) {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (
+        triggerRef.current?.contains(target) ||
+        popoverRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setOpen(false);
+    }
+
+    function onViewportChange() {
+      setPopoverPos(computeSessionPopoverPosition(triggerRef.current));
+    }
+
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onOutsidePointer);
+    document.addEventListener("pointerdown", onOutsidePointer);
+    window.addEventListener("resize", onViewportChange, { passive: true });
+    window.addEventListener("scroll", onViewportChange, {
+      passive: true,
+      capture: true,
+    });
+
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onOutsidePointer);
+      document.removeEventListener("pointerdown", onOutsidePointer);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
+    };
+  }, [open]);
 
   const liveDot = pulse.isLive ? (
     <span
@@ -247,50 +722,246 @@ export function MarketSessionPulseBar({
     />
   );
 
+  const popover =
+    open && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            id={popoverId}
+            ref={popoverRef}
+            data-testid="session-clock-popover"
+            role="dialog"
+            aria-label="HKEX and US market desk clock"
+            className="fixed z-[75] w-[320px] max-w-[calc(100vw-24px)] rounded-2xl border border-[var(--al-outline)] bg-white p-4 text-[var(--al-on-surface)] shadow-xl dark:bg-[#161e2e]"
+            style={{
+              top: popoverPos.top,
+              ...(popoverPos.left != null
+                ? { left: popoverPos.left }
+                : { right: popoverPos.right ?? 16 }),
+              isolation: "isolate",
+            }}
+          >
+            {/* Header */}
+            <div className="mb-3 flex items-center justify-between gap-2 border-b border-slate-200 pb-2.5 dark:border-slate-700">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Clock
+                  className="size-3.5 shrink-0 text-[var(--al-gold)]"
+                  aria-hidden="true"
+                />
+                <span className="truncate text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--al-on-surface-muted)]">
+                  DESK SESSION CLOCK
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="session-clock-close-btn"
+                aria-label="Close desk session clock"
+                onClick={handleCloseButtonClick}
+                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--al-on-surface-muted)] transition-colors hover:bg-slate-100 hover:text-[var(--al-on-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:hover:bg-slate-800"
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {/* Dual Live Clocks Row */}
+            <div
+              data-testid="session-clock-dual-clocks"
+              className="mb-3 grid grid-cols-2 gap-2"
+            >
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-[#1e293b]">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                  Hong Kong
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-[var(--al-on-surface)]">
+                  {schedule.hktClock}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-[#1e293b]">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--al-on-surface-muted)]">
+                  New York
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-bold tabular-nums text-[var(--al-on-surface)]">
+                  {schedule.usEtClock}
+                </div>
+              </div>
+            </div>
+
+            {/* Dual Exchange Status Rows */}
+            <div className="mb-3 space-y-2">
+              <div
+                data-testid="session-clock-hkex-row"
+                data-status={schedule.hkexSession.status}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-700 dark:bg-[#1e293b]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--al-on-surface)]">
+                    HKEX (Cash)
+                  </span>
+                  <span
+                    className={cn(
+                      "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-none tracking-wide",
+                      sessionStatusPillClass(schedule.hkexSession.status),
+                    )}
+                  >
+                    {schedule.hkexSession.status === "live" ? (
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex size-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                      />
+                    ) : null}
+                    {schedule.hkexSession.badge}
+                  </span>
+                </div>
+                <div className="mt-1 font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
+                  {schedule.hkexSession.windows}
+                </div>
+                <div className="mt-1 text-[11px] leading-4 text-[var(--al-on-surface)]">
+                  {schedule.hkexSession.detail}
+                </div>
+              </div>
+
+              <div
+                data-testid="session-clock-us-row"
+                data-status={schedule.usSession.status}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-700 dark:bg-[#1e293b]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--al-on-surface)]">
+                    NYSE / NASDAQ
+                  </span>
+                  <span
+                    className={cn(
+                      "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold leading-none tracking-wide",
+                      sessionStatusPillClass(schedule.usSession.status),
+                    )}
+                  >
+                    {schedule.usSession.status === "live" ? (
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex size-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                      />
+                    ) : null}
+                    {schedule.usSession.badge}
+                  </span>
+                </div>
+                <div className="mt-1 font-mono text-[10px] tabular-nums text-[var(--al-on-surface-muted)]">
+                  {schedule.usSession.windows}
+                </div>
+                <div className="mt-1 text-[11px] leading-4 text-[var(--al-on-surface)]">
+                  {schedule.usSession.detail}
+                </div>
+              </div>
+            </div>
+
+            {/* Next Office-Worker Ritual Card */}
+            <div
+              data-testid="session-clock-next-ritual"
+              data-ritual-id={schedule.nextRitual.id}
+              className="mb-3 rounded-xl border border-[var(--al-gold)] bg-[#fef9eb] px-3 py-2.5 text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-[0.1em]">
+                  Next Desk Ritual
+                </span>
+                <span className="shrink-0 font-mono text-[10px] font-bold tabular-nums">
+                  {schedule.nextRitual.windowHkt}
+                </span>
+              </div>
+              <div className="mt-1 text-xs font-bold leading-4">
+                {schedule.nextRitual.title}
+              </div>
+              <div className="mt-0.5 text-[11px] leading-4">
+                {schedule.nextRitual.detail}
+              </div>
+            </div>
+
+            {/* Quick Jumps Footer */}
+            <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-700">
+              <Link
+                href="/"
+                data-testid="session-clock-jump-queue"
+                onClick={closePopover}
+                className="inline-flex flex-1 items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#1e293b]"
+              >
+                Daily Queue →
+              </Link>
+              <Link
+                href="/portfolio"
+                data-testid="session-clock-jump-portfolio"
+                onClick={closePopover}
+                className="inline-flex flex-1 items-center justify-center whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--al-on-surface)] transition-colors hover:border-[var(--al-gold)] hover:text-[var(--al-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55 dark:border-slate-700 dark:bg-[#1e293b]"
+              >
+                Portfolio Co-Pilot →
+              </Link>
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
+
   if (compact) {
     return (
-      <div
+      <>
+        <button
+          ref={triggerRef}
+          type="button"
+          data-testid="live-session-pulse"
+          data-session-tone={pulse.sessionTone}
+          data-live={pulse.isLive ? "true" : "false"}
+          title={pulse.detail}
+          aria-label={`${pulse.label} (${pulse.hktClock})`}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          aria-controls={popoverId}
+          onClick={handleTogglePopover}
+          className={cn(
+            "inline-flex min-w-0 max-w-[136px] 2xl:max-w-[215px] shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap tabular-nums select-none transition-colors hover:border-[var(--al-gold)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+            pulse.isLive
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-500/12 dark:text-emerald-300"
+              : "border-border/80 bg-muted/45 text-muted-foreground",
+            open && "border-[var(--al-gold)]/70",
+            className,
+          )}
+        >
+          {liveDot}
+          <span className="min-w-0 truncate">{pulse.label}</span>
+        </button>
+        {popover}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
         data-testid="live-session-pulse"
         data-session-tone={pulse.sessionTone}
         data-live={pulse.isLive ? "true" : "false"}
         title={pulse.detail}
         aria-label={`${pulse.label} (${pulse.hktClock})`}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-controls={popoverId}
+        onClick={handleTogglePopover}
         className={cn(
-          "inline-flex min-w-0 max-w-[136px] 2xl:max-w-[215px] shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap tabular-nums select-none transition-colors",
+          "flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs font-medium tabular-nums select-none transition-colors hover:border-[var(--al-gold)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
           pulse.isLive
-            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-500/12 dark:text-emerald-300"
-            : "border-border/80 bg-muted/45 text-muted-foreground",
+            ? "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-500/35 dark:bg-[#10261f] dark:text-emerald-300"
+            : "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300",
+          open && "border-[var(--al-gold)]/70",
           className,
         )}
       >
-        {liveDot}
-        <span className="min-w-0 truncate">{pulse.label}</span>
-      </div>
-    );
-  }
-
-  return (
-    <div
-      data-testid="live-session-pulse"
-      data-session-tone={pulse.sessionTone}
-      data-live={pulse.isLive ? "true" : "false"}
-      title={pulse.detail}
-      aria-label={`${pulse.label} (${pulse.hktClock})`}
-      className={cn(
-        "flex w-full min-w-0 items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium tabular-nums select-none",
-        pulse.isLive
-          ? "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-500/35 dark:bg-[#10261f] dark:text-emerald-300"
-          : "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-[#1e293b] dark:text-slate-300",
-        className,
-      )}
-    >
-      <span className="flex min-w-0 items-center gap-2">
-        {liveDot}
-        <span className="min-w-0 truncate">{pulse.label}</span>
-      </span>
-      <span className="shrink-0 font-mono text-[11px] text-[var(--al-on-surface-muted)]">
-        {pulse.hktClock}
-      </span>
-    </div>
+        <span className="flex min-w-0 items-center gap-2">
+          {liveDot}
+          <span className="min-w-0 truncate">{pulse.label}</span>
+        </span>
+        <span className="shrink-0 font-mono text-[11px] text-[var(--al-on-surface-muted)]">
+          {pulse.hktClock}
+        </span>
+      </button>
+      {popover}
+    </>
   );
 }

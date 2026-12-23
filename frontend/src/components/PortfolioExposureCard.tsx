@@ -6,6 +6,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownRight,
+  Check,
+  Copy,
   Eye,
   EyeOff,
   GitCompareArrows,
@@ -22,14 +24,19 @@ import {
   DEFAULT_USD_HKD_FX,
   type PortfolioCurrency,
 } from "@/lib/portfolio-store";
-import { usePersonalRiskProfile } from "@/lib/risk-profile-store";
+import {
+  savePersonalRiskProfile,
+  usePersonalRiskProfile,
+} from "@/lib/risk-profile-store";
 import {
   downloadPortfolioHealthShareCardPng,
   type PortfolioHealthTopHolding,
 } from "@/lib/share-card-export";
+import { copyTextToClipboard } from "@/lib/tear-sheet";
 import { cn } from "@/lib/utils";
 
 export const SINGLE_STOCK_CAP_PCT = 30;
+export const SINGLE_NAME_CAP_PRESETS = [20, 25, 30, 35] as const;
 
 export type ExposureBucketKey = "hkex" | "us" | "cash";
 
@@ -311,6 +318,144 @@ export function computePortfolioExposure({
   };
 }
 
+export interface PortfolioExposureBriefParams {
+  exposure: PortfolioExposureSummary;
+  displayCurrency: PortfolioCurrency;
+  maskBalances?: boolean;
+  singleNameCapPct: number;
+  fxRate: number;
+}
+
+/**
+ * Builds a crisp, institutional Markdown exposure & concentration brief.
+ * Privacy-respecting by default (`maskBalances = true`): omits exact `$` / `HK$`
+ * balances and prints `%` weights only (`Masked (% only)`). When `maskBalances`
+ * is `false`, includes whole-number money amounts alongside `%` weights.
+ */
+export function buildPortfolioExposureBriefMarkdown({
+  exposure,
+  displayCurrency,
+  maskBalances = true,
+  singleNameCapPct,
+  fxRate,
+}: PortfolioExposureBriefParams): string {
+  const effectiveCapPct =
+    typeof singleNameCapPct === "number" &&
+    Number.isFinite(singleNameCapPct) &&
+    singleNameCapPct > 0
+      ? Math.round(singleNameCapPct)
+      : exposure.singleStockCapPct || SINGLE_STOCK_CAP_PCT;
+  const safeFx =
+    typeof fxRate === "number" && Number.isFinite(fxRate) && fxRate > 0
+      ? fxRate
+      : DEFAULT_USD_HKD_FX;
+  const prefix: "$" | "HK$" = displayCurrency === "HKD" ? "HK$" : "$";
+
+  const overCap = exposure.rankedHoldings.filter(
+    (h) => h.weightOfTotalPct > effectiveCapPct,
+  );
+
+  const hkexCountLabel =
+    exposure.hkexCount === 1
+      ? "1 holding"
+      : `${exposure.hkexCount} holdings`;
+  const usCountLabel =
+    exposure.usCount === 1 ? "1 holding" : `${exposure.usCount} holdings`;
+
+  const lines: string[] = [
+    "# MarketPulse Portfolio Exposure & Concentration Brief",
+    "",
+  ];
+
+  if (maskBalances) {
+    lines.push(
+      `- Balances: Masked (% only) · Currency: ${displayCurrency} · FX: USD/HKD ${safeFx.toFixed(2)}`,
+    );
+  } else {
+    lines.push(
+      `- Balances: Full (${displayCurrency}) · Total Equity: ${fmtWholeMoney(exposure.totalEquityDisplay, prefix)} · Invested: ${fmtWholeMoney(exposure.investedValueDisplay, prefix)} · FX: USD/HKD ${safeFx.toFixed(2)}`,
+    );
+  }
+
+  lines.push("", "## Market Split");
+  if (maskBalances) {
+    lines.push(
+      `- HKEX Equity: ${exposure.hkexPct.toFixed(1)}% (${hkexCountLabel})`,
+      `- US Equity: ${exposure.usPct.toFixed(1)}% (${usCountLabel})`,
+      `- Idle Cash: ${exposure.cashPct.toFixed(1)}%`,
+    );
+  } else {
+    lines.push(
+      `- HKEX Equity: ${fmtWholeMoney(exposure.hkexValueDisplay, prefix)} (${exposure.hkexPct.toFixed(1)}% · ${hkexCountLabel})`,
+      `- US Equity: ${fmtWholeMoney(exposure.usValueDisplay, prefix)} (${exposure.usPct.toFixed(1)}% · ${usCountLabel})`,
+      `- Idle Cash: ${fmtWholeMoney(exposure.cashValueDisplay, prefix)} (${exposure.cashPct.toFixed(1)}%)`,
+    );
+  }
+
+  lines.push("", "## Concentration Guard");
+  lines.push(`- Max single-name cap: ${effectiveCapPct}%`);
+  if (overCap.length > 0) {
+    const overCapList = overCap
+      .map((h) => `${h.ticker} (${h.weightOfTotalPct.toFixed(1)}%)`)
+      .join(", ");
+    lines.push(`- Over-cap holdings: ${overCapList}`);
+  } else {
+    lines.push("- Status: Balanced — all holdings within cap");
+  }
+
+  lines.push("", "## Stop Protection Coverage");
+  lines.push(
+    `- ${exposure.protectedCount}/${exposure.totalHoldingsCount} holdings protected (${exposure.stopCoveragePct}%)`,
+  );
+  if (maskBalances) {
+    lines.push(
+      `- Overnight -5% Equity Shock: -${exposure.overnightShock5Pct.toFixed(1)}% of total equity`,
+    );
+  } else {
+    lines.push(
+      `- Overnight -5% Equity Shock: -${fmtWholeMoney(exposure.overnightShock5Display, prefix)} (-${exposure.overnightShock5Pct.toFixed(1)}% of total equity)`,
+    );
+  }
+
+  lines.push("", "## Single-Name Weight Ledger");
+  if (exposure.rankedHoldings.length === 0) {
+    lines.push("_No holdings recorded._");
+  } else if (maskBalances) {
+    lines.push(
+      "| Holding | Market | % of Total | % of Invested | Stop | Status |",
+      "| --- | --- | ---: | ---: | --- | --- |",
+    );
+    for (const holding of exposure.rankedHoldings) {
+      const isOverCap = holding.weightOfTotalPct > effectiveCapPct;
+      const stopLabel = holding.hasStop ? "Protected" : "Unprotected";
+      const statusLabel = isOverCap ? "OVER CAP" : "Within cap";
+      lines.push(
+        `| ${holding.ticker} | ${holding.market} | ${holding.weightOfTotalPct.toFixed(1)}% | ${holding.weightOfInvestedPct.toFixed(1)}% | ${stopLabel} | ${statusLabel} |`,
+      );
+    }
+  } else {
+    lines.push(
+      "| Holding | Market | Value | % of Total | % of Invested | Stop | Status |",
+      "| --- | --- | ---: | ---: | ---: | --- | --- |",
+    );
+    for (const holding of exposure.rankedHoldings) {
+      const isOverCap = holding.weightOfTotalPct > effectiveCapPct;
+      const stopLabel = holding.hasStop ? "Protected" : "Unprotected";
+      const statusLabel = isOverCap ? "OVER CAP" : "Within cap";
+      lines.push(
+        `| ${holding.ticker} | ${holding.market} | ${fmtWholeMoney(holding.valueDisplay, prefix)} | ${holding.weightOfTotalPct.toFixed(1)}% | ${holding.weightOfInvestedPct.toFixed(1)}% | ${stopLabel} | ${statusLabel} |`,
+      );
+    }
+  }
+
+  lines.push(
+    "",
+    "> Not financial advice. Generated by MarketPulse for research & educational use.",
+  );
+
+  return lines.join("\n");
+}
+
 export function PortfolioExposureCard({
   rows,
   idleCashUsd,
@@ -337,8 +482,10 @@ export function PortfolioExposureCard({
     null,
   );
   const [savedPng, setSavedPng] = useState<boolean>(false);
+  const [copiedBrief, setCopiedBrief] = useState<boolean>(false);
 
   const savedTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const mountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -348,6 +495,10 @@ export function PortfolioExposureCard({
       if (savedTimerRef.current !== null) {
         window.clearTimeout(savedTimerRef.current);
         savedTimerRef.current = null;
+      }
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
       }
     };
   }, []);
@@ -385,9 +536,38 @@ export function PortfolioExposureCard({
     playDeskSound("tick");
   }
 
+  function handleSelectSingleNameCap(capPct: number) {
+    savePersonalRiskProfile({ maxSingleNameCapPct: capPct });
+    playDeskSound("tick");
+  }
+
   function handleTogglePinBucket(bucket: ExposureBucketKey) {
     setPinnedBucket((prev) => (prev === bucket ? null : bucket));
     playDeskSound("tick");
+  }
+
+  async function handleCopyExposureBrief() {
+    const markdown = buildPortfolioExposureBriefMarkdown({
+      exposure,
+      displayCurrency,
+      maskBalances,
+      singleNameCapPct,
+      fxRate,
+    });
+    const ok = await copyTextToClipboard(markdown);
+    if (!mountedRef.current || !ok) return;
+
+    playDeskSound("tick");
+    setCopiedBrief(true);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedBrief(false);
+      }
+      copiedTimerRef.current = null;
+    }, 2000);
   }
 
   function handleSimulateTrimClick(ticker: string) {
@@ -535,12 +715,12 @@ export function PortfolioExposureCard({
               className="mt-0.5 text-xs"
               style={{ color: "var(--al-on-surface-muted)" }}
             >
-              HKEX / US / Cash balance, {singleNameCapPct}% single-name guard, stop coverage, and privacy-safe 1200×630 PNG export.
+              HKEX / US / Cash balance, {singleNameCapPct}% single-name guard, stop coverage, Markdown brief, and privacy-safe 1200×630 PNG export.
             </p>
           </div>
         </div>
 
-        {/* Actions: Compare Top 2 + Privacy Toggle + Share Health PNG */}
+        {/* Actions: Compare Top 2 + Privacy Toggle + Copy Brief + Share Health PNG */}
         <div className="al-print-hide print:hidden flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {exposure.compareTop2Href && exposure.top2Tickers && (
             <Link
@@ -564,19 +744,59 @@ export function PortfolioExposureCard({
             aria-pressed={maskBalances}
             data-active={maskBalances ? "true" : "false"}
             onClick={handleToggleMask}
-            title="Hide exact dollar & HKD balances in the shared PNG card (% metrics only)"
-            className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            title="Hide exact dollar & HKD balances in the copied brief and shared PNG card (% metrics only)"
+            className={cn(
+              "inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
+              maskBalances
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+            )}
           >
             {maskBalances ? (
-              <EyeOff
-                className="size-3.5 shrink-0"
-                style={{ color: "var(--al-gold)" }}
-                aria-hidden="true"
-              />
+              <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
             ) : (
               <Eye className="size-3.5 shrink-0" aria-hidden="true" />
             )}
             <span>Hide $ (% only)</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="exposure-copy-btn"
+            onClick={() => void handleCopyExposureBrief()}
+            title="Copy portfolio exposure & concentration brief as Markdown"
+            aria-label={
+              copiedBrief
+                ? "Copied exposure brief as Markdown"
+                : "Copy exposure brief as Markdown"
+            }
+            className="al-chip-btn max-w-full whitespace-nowrap px-3 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
+            style={
+              copiedBrief
+                ? {
+                    backgroundColor: "var(--al-green-bg)",
+                    color: "var(--al-green-fg)",
+                    borderColor:
+                      "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                  }
+                : undefined
+            }
+          >
+            {copiedBrief ? (
+              <>
+                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy
+                  className="size-3.5 shrink-0"
+                  style={{ color: "var(--al-gold)" }}
+                  aria-hidden="true"
+                />
+                <span>Copy Brief</span>
+              </>
+            )}
           </button>
 
           <button
@@ -808,11 +1028,46 @@ export function PortfolioExposureCard({
       </div>
 
       {/* Single-Stock Weight Breakdown (% of Total & % of Invested Equity) */}
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="al-eyebrow">
-            Single-Name Weights ({singleNameCapPct}% cap)
-          </span>
+      <div className="min-w-0 max-w-full space-y-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            <span className="al-eyebrow">
+              Single-Name Weights ({singleNameCapPct}% cap)
+            </span>
+            <div
+              data-testid="exposure-cap-tuner"
+              role="group"
+              aria-label="Single-name concentration cap presets"
+              className="al-print-hide print:hidden inline-flex max-w-full flex-wrap items-center gap-1"
+            >
+              <span
+                className="mr-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide"
+                style={{ color: "var(--al-on-surface-muted)" }}
+              >
+                Cap:
+              </span>
+              {SINGLE_NAME_CAP_PRESETS.map((pct) => {
+                const isActive = singleNameCapPct === pct;
+                return (
+                  <button
+                    key={pct}
+                    type="button"
+                    data-testid={`exposure-cap-preset-${pct}`}
+                    aria-pressed={isActive}
+                    onClick={() => handleSelectSingleNameCap(pct)}
+                    className={cn(
+                      "cursor-pointer select-none rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55",
+                      isActive
+                        ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                        : "border-[var(--al-outline)] bg-slate-50 text-slate-600 hover:border-[var(--al-gold)]/55 hover:text-slate-900 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:text-slate-100",
+                    )}
+                  >
+                    {pct}%
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <span
             className="font-mono text-[11px]"
             style={{ color: "var(--al-on-surface-muted)" }}
@@ -823,12 +1078,13 @@ export function PortfolioExposureCard({
 
         <div
           data-testid="exposure-holding-weights"
-          className="flex min-w-0 flex-wrap items-center gap-2"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
         >
           {exposure.rankedHoldings.map((holding) => (
             <div
               key={holding.ticker}
               data-testid={`exposure-weight-${holding.ticker}`}
+              data-over-cap={holding.exceedsCap ? "true" : "false"}
               className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border bg-slate-50 dark:bg-[#1e293b] px-2.5 py-1.5 font-mono text-[11px] tabular-nums"
               style={{
                 borderColor: holding.exceedsCap
@@ -862,6 +1118,18 @@ export function PortfolioExposureCard({
               <span style={{ color: "var(--al-on-surface-muted)" }}>
                 ({holding.weightOfInvestedPct.toFixed(1)}% inv)
               </span>
+              {holding.exceedsCap && (
+                <span
+                  data-testid={`exposure-over-cap-badge-${holding.ticker}`}
+                  className="rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
+                  style={{
+                    backgroundColor: "var(--al-amber-bg)",
+                    color: "var(--al-amber-fg)",
+                  }}
+                >
+                  OVER CAP
+                </span>
+              )}
             </div>
           ))}
         </div>

@@ -33,6 +33,7 @@ import {
   getBrokerFeeProfileLabel,
   PLANNER_INCLUDE_FEES_STORAGE_KEY,
   resolveBrokerFeeProfile,
+  type BrokerFeeProfileId,
   type FeeAdjustedPlanMetrics,
   type TradeFeeEstimate,
 } from "@/lib/broker-fees";
@@ -134,6 +135,39 @@ export interface ProfitLadderInput {
   stop: number;
   shares: number;
   direction: "LONG" | "SHORT";
+}
+
+export interface LadderRungNetProfitInput {
+  entryPrice: number;
+  targetPrice: number;
+  shares: number;
+  brokerProfile: BrokerFeeProfileId;
+  isHk: boolean;
+  direction?: "LONG" | "SHORT";
+}
+
+export interface LadderRungNetProfitResult {
+  grossProfit: number;
+  roundTripFees: number;
+  netProfit: number;
+}
+
+export interface BrokerBracketTicketInput {
+  ticker: string;
+  direction: "LONG" | "SHORT";
+  currencyPrefix: string;
+  isHk: boolean;
+  shares: number;
+  boardLots?: number | null;
+  entryPrice: number;
+  anchorLabel: string;
+  stopPrice: number;
+  stopPct?: number;
+  maxRiskDollars?: number;
+  ladderRungs: readonly ProfitLadderRung[];
+  includeEstFees?: boolean;
+  brokerProfile?: BrokerFeeProfileId;
+  rungNetProfits?: readonly LadderRungNetProfitResult[];
 }
 
 export interface SingleTradeGapStressInput {
@@ -1311,6 +1345,203 @@ export function computeProfitLadder(
   return rungs;
 }
 
+export function computeLadderRungNetProfit(
+  params: LadderRungNetProfitInput,
+): LadderRungNetProfitResult {
+  const {
+    entryPrice,
+    targetPrice,
+    shares,
+    brokerProfile,
+    isHk,
+    direction = "LONG",
+  } = params;
+
+  if (
+    !isPositiveFinite(entryPrice) ||
+    !isPositiveFinite(targetPrice) ||
+    !isPositiveFinite(shares)
+  ) {
+    return { grossProfit: 0, roundTripFees: 0, netProfit: 0 };
+  }
+
+  const market: "HKEX" | "US" = isHk ? "HKEX" : "US";
+  const entryFee = computeTradeFeeEstimate({
+    market,
+    notional: entryPrice * shares,
+    shares,
+    broker: brokerProfile,
+    sideCount: 1,
+  });
+  const exitFee = computeTradeFeeEstimate({
+    market,
+    notional: targetPrice * shares,
+    shares,
+    broker: brokerProfile,
+    sideCount: 1,
+  });
+
+  const grossProfit = round2(
+    (direction === "SHORT"
+      ? entryPrice - targetPrice
+      : targetPrice - entryPrice) * shares,
+  );
+  const roundTripFees = round2(entryFee.oneWayCost + exitFee.oneWayCost);
+  const netProfit = round2(grossProfit - roundTripFees);
+
+  return {
+    grossProfit,
+    roundTripFees,
+    netProfit,
+  };
+}
+
+function formatSignedWholeCash(value: number, prefix: string): string {
+  if (!Number.isFinite(value)) return `+${prefix}0`;
+  const rounded = Math.round(value);
+  if (rounded === 0) {
+    return value < 0 ? `-${prefix}0` : `+${prefix}0`;
+  }
+  return `${rounded < 0 ? "-" : "+"}${prefix}${Math.abs(rounded).toLocaleString("en-US")}`;
+}
+
+export function buildBrokerBracketTicket(
+  params: BrokerBracketTicketInput,
+): string {
+  const {
+    ticker,
+    direction,
+    currencyPrefix,
+    isHk,
+    shares,
+    boardLots,
+    entryPrice,
+    anchorLabel,
+    stopPrice,
+    stopPct,
+    maxRiskDollars,
+    ladderRungs,
+    includeEstFees = false,
+    brokerProfile,
+    rungNetProfits,
+  } = params;
+
+  const symbol = ticker.trim().toUpperCase() || "TICKER";
+  const prefix = isHk ? "HK$" : currencyPrefix || "$";
+  const verb = direction === "SHORT" ? "SHORT" : "BUY";
+  const safeShares = isPositiveFinite(shares) ? Math.round(shares) : 0;
+  const formatTicketPrice = (val: number) =>
+    isHk ? fmtHkexOrderPrice(val, prefix) : fmtPrice(val, prefix);
+
+  const safeEntryRaw = isPositiveFinite(entryPrice) ? entryPrice : 0;
+  const safeStopRaw = isPositiveFinite(stopPrice) ? stopPrice : 0;
+
+  const snappedEntry =
+    isHk && safeEntryRaw > 0
+      ? isValidHkexTick(safeEntryRaw)
+        ? safeEntryRaw
+        : roundToHkexTick(safeEntryRaw, "nearest")
+      : round2(safeEntryRaw);
+
+  const snappedStop =
+    isHk && safeStopRaw > 0
+      ? isValidHkexTick(safeStopRaw)
+        ? safeStopRaw
+        : roundToHkexTick(safeStopRaw, direction === "SHORT" ? "up" : "down")
+      : round2(safeStopRaw);
+
+  const entryWasSnapped = Math.abs(snappedEntry - safeEntryRaw) > 1e-6;
+  const stopWasSnapped = Math.abs(snappedStop - safeStopRaw) > 1e-6;
+  const pricesSnapped = entryWasSnapped || stopWasSnapped;
+
+  const qtyText =
+    boardLots != null && Number.isFinite(boardLots) && boardLots > 0
+      ? `${safeShares.toLocaleString("en-US")} sh (${formatLotsLabel(Math.round(boardLots))})`
+      : `${safeShares.toLocaleString("en-US")} sh`;
+
+  const entryContext =
+    isHk && snappedEntry > 0
+      ? `${anchorLabel} · HKEX tick ${formatHkexTickSize(getHkexTickSize(snappedEntry))}`
+      : anchorLabel;
+
+  const line1 = `${verb} ${symbol} · ${qtyText} @ ${formatTicketPrice(snappedEntry)} (${entryContext})`;
+
+  const resolvedStopPct =
+    !pricesSnapped && typeof stopPct === "number" && Number.isFinite(stopPct)
+      ? Math.abs(stopPct)
+      : snappedEntry > 0
+        ? (Math.abs(snappedEntry - snappedStop) / snappedEntry) * 100
+        : 0;
+
+  const resolvedMaxRisk =
+    !pricesSnapped &&
+    typeof maxRiskDollars === "number" &&
+    Number.isFinite(maxRiskDollars)
+      ? Math.abs(maxRiskDollars)
+      : round2(Math.abs(snappedEntry - snappedStop) * safeShares);
+
+  const stopSign = direction === "SHORT" ? "+" : "-";
+  const line2 = `STOP LOSS: ${formatTicketPrice(snappedStop)} (${stopSign}${resolvedStopPct.toFixed(1)}% · Max Risk -${prefix}${Math.round(resolvedMaxRisk).toLocaleString("en-US")})`;
+
+  const formattedRungs = ladderRungs.map((rung) => {
+    const snappedTarget =
+      isHk && isPositiveFinite(rung.targetPrice)
+        ? isValidHkexTick(rung.targetPrice)
+          ? rung.targetPrice
+          : roundToHkexTick(rung.targetPrice, "nearest")
+        : round2(rung.targetPrice);
+    const targetWasSnapped = Math.abs(snappedTarget - rung.targetPrice) > 1e-6;
+    const grossProfit =
+      entryWasSnapped || targetWasSnapped
+        ? round2(
+            (direction === "SHORT"
+              ? snappedEntry - snappedTarget
+              : snappedTarget - snappedEntry) * safeShares,
+          )
+        : rung.profitAmount;
+    return {
+      rung,
+      snappedTarget,
+      text: `${rung.label} ${formatTicketPrice(snappedTarget)} (${formatSignedWholeCash(grossProfit, prefix)})`,
+    };
+  });
+
+  const resolvedNetProfits: readonly LadderRungNetProfitResult[] | null =
+    includeEstFees && formattedRungs.length > 0
+      ? rungNetProfits && rungNetProfits.length === formattedRungs.length
+        ? rungNetProfits
+        : brokerProfile
+          ? formattedRungs.map(({ snappedTarget }) =>
+              computeLadderRungNetProfit({
+                entryPrice: snappedEntry,
+                targetPrice: snappedTarget,
+                shares: safeShares,
+                brokerProfile,
+                isHk,
+                direction,
+              }),
+            )
+          : null
+      : null;
+
+  const netSuffix =
+    resolvedNetProfits && resolvedNetProfits.length > 0
+      ? ` [Net after fees: ${formattedRungs
+          .map(
+            ({ rung }, idx) =>
+              `${rung.label} ${formatSignedWholeCash(resolvedNetProfits[idx].netProfit, prefix)}`,
+          )
+          .join(" · ")}]`
+      : "";
+
+  const line3 =
+    formattedRungs.length > 0
+      ? `TAKE PROFIT: ${formattedRungs.map((item) => item.text).join(" · ")}${netSuffix}`
+      : "TAKE PROFIT: —";
+
+  return [line1, line2, line3].join("\n");
+}
+
 export function computeSingleTradeGapStress(
   input: SingleTradeGapStressInput,
 ): SingleTradeGapStressResult | null {
@@ -1730,6 +1961,8 @@ export function TradeDisciplinePlanner({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copiedTicket, setCopiedTicket] = useState(false);
   const copyTicketTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copiedBracket, setCopiedBracket] = useState(false);
+  const copyBracketTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [savedShareCard, setSavedShareCard] = useState(false);
   const shareCardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loggedToJournal, setLoggedToJournal] = useState(false);
@@ -1773,6 +2006,7 @@ export function TradeDisciplinePlanner({
       mountedRef.current = false;
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (copyTicketTimerRef.current) clearTimeout(copyTicketTimerRef.current);
+      if (copyBracketTimerRef.current) clearTimeout(copyBracketTimerRef.current);
       if (journalTimerRef.current) clearTimeout(journalTimerRef.current);
       if (shareCardTimerRef.current) clearTimeout(shareCardTimerRef.current);
       if (saveDefaultTimerRef.current) clearTimeout(saveDefaultTimerRef.current);
@@ -2249,11 +2483,23 @@ export function TradeDisciplinePlanner({
         Math.abs(existingRule.price - round2(rung.targetPrice)) < 0.005 &&
         existingRule.direction === ladderAlertDirection,
     );
+    const netProfitInfo =
+      includeEstFees && plan.shares > 0
+        ? computeLadderRungNetProfit({
+            entryPrice: plan.entryPrice,
+            targetPrice: rung.targetPrice,
+            shares: plan.shares,
+            brokerProfile: brokerFeeProfile,
+            isHk: plan.isHk,
+            direction: effectiveDirection,
+          })
+        : null;
     return {
       rung,
       alertId,
       isArmed,
       priceText: `${plan.currencyPrefix}${rung.targetPrice.toFixed(2)}`,
+      netProfitInfo,
     };
   });
   const allLadderRungsArmed =
@@ -2455,6 +2701,41 @@ export function TradeDisciplinePlanner({
     }, 2000);
   }
 
+  async function handleCopyBracket() {
+    if (!plan || plan.isEntryInvalid || plan.shares <= 0) return;
+    const effectiveStop =
+      effectiveDirection === "SHORT"
+        ? round2(plan.entryPrice + plan.riskPerShare)
+        : plan.stopPrice;
+    const text = buildBrokerBracketTicket({
+      ticker,
+      direction: effectiveDirection,
+      currencyPrefix: plan.currencyPrefix,
+      isHk: plan.isHk,
+      shares: plan.shares,
+      boardLots: plan.boardLots,
+      entryPrice: plan.entryPrice,
+      anchorLabel: plan.anchorLabel,
+      stopPrice: effectiveStop,
+      stopPct: plan.stopPct,
+      maxRiskDollars: plan.actualMaxLoss,
+      ladderRungs,
+      includeEstFees,
+      brokerProfile: brokerFeeProfile,
+    });
+    const ok = await copyTextToClipboard(text);
+    if (!ok || !mountedRef.current) return;
+    playDeskSound("tick");
+    setCopiedBracket(true);
+    if (copyBracketTimerRef.current) clearTimeout(copyBracketTimerRef.current);
+    copyBracketTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedBracket(false);
+      }
+      copyBracketTimerRef.current = null;
+    }, 2000);
+  }
+
   async function handleShareCard() {
     if (!plan || plan.isEntryInvalid || plan.shares <= 0) return;
     const effectiveStop =
@@ -2624,17 +2905,12 @@ export function TradeDisciplinePlanner({
                 ? `Hide estimated execution fees (${brokerFeeLabel})`
                 : `Include estimated ${plan.isHk ? "HKEX stamp duty & " : ""}${brokerFeeLabel} fees`
             }
-            className="al-chip-btn al-print-hide print:hidden max-w-full whitespace-nowrap px-2.5 py-1 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50"
-            style={
+            className={cn(
+              "al-print-hide print:hidden inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/50",
               includeEstFees
-                ? {
-                    borderColor:
-                      "color-mix(in srgb, var(--al-gold) 55%, var(--al-outline))",
-                    backgroundColor: "var(--al-gold-container)",
-                    color: "var(--al-gold)",
-                  }
-                : undefined
-            }
+                ? "border-[var(--al-gold)] bg-[#fef9eb] text-[#7c5a00] dark:bg-[#241d0c] dark:text-[#f5d57a]"
+                : "border-[var(--al-outline)] bg-[var(--al-surface-elevated)] text-[var(--al-on-surface-muted)] hover:border-[var(--al-gold)]/55 hover:text-foreground",
+            )}
           >
             <Receipt className="size-3 shrink-0" aria-hidden="true" />
             <span>
@@ -3767,50 +4043,81 @@ export function TradeDisciplinePlanner({
                 <div className="al-eyebrow min-w-0">
                   Scale-out profit ladder (partial trims)
                 </div>
-                <button
-                  type="button"
-                  data-testid="planner-r-ladder-arm-all-btn"
-                  aria-pressed={allLadderRungsArmed}
-                  data-armed={allLadderRungsArmed ? "true" : "false"}
-                  title={
-                    allLadderRungsArmed
-                      ? "Remove all 1R–3R scale-out alerts"
-                      : "Arm all 1R, 2R, and 3R scale-out alerts"
-                  }
-                  onClick={handleToggleAllLadderAlerts}
-                  className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
-                  style={
-                    allLadderRungsArmed
-                      ? {
-                          borderColor: "var(--al-gold)",
-                          backgroundColor: "var(--al-gold-container)",
-                          color: "var(--al-gold)",
-                        }
-                      : undefined
-                  }
-                >
-                  {allLadderRungsArmed ? (
-                    <>
-                      <BellRing
-                        className="size-3 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>✓ 1R–3R Armed</span>
-                    </>
-                  ) : (
-                    <>
-                      <Bell
-                        className="size-3 shrink-0"
-                        style={{ color: "var(--al-gold)" }}
-                        aria-hidden="true"
-                      />
-                      <span>Arm All (1R–3R)</span>
-                    </>
-                  )}
-                </button>
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="planner-copy-bracket-btn"
+                    title="Copy compact 3-line Futu / IBKR broker bracket order"
+                    onClick={() => void handleCopyBracket()}
+                    className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    style={
+                      copiedBracket
+                        ? {
+                            backgroundColor: "var(--al-green-bg)",
+                            color: "var(--al-green-fg)",
+                            borderColor:
+                              "color-mix(in srgb, var(--al-bullish) 30%, transparent)",
+                          }
+                        : undefined
+                    }
+                  >
+                    {copiedBracket ? (
+                      <>
+                        <Check className="size-3 shrink-0" aria-hidden="true" />
+                        <span>Bracket Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="size-3 shrink-0" aria-hidden="true" />
+                        <span>Copy Bracket</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="planner-r-ladder-arm-all-btn"
+                    aria-pressed={allLadderRungsArmed}
+                    data-armed={allLadderRungsArmed ? "true" : "false"}
+                    title={
+                      allLadderRungsArmed
+                        ? "Remove all 1R–3R scale-out alerts"
+                        : "Arm all 1R, 2R, and 3R scale-out alerts"
+                    }
+                    onClick={handleToggleAllLadderAlerts}
+                    className="al-chip-btn al-print-hide print:hidden min-w-0 max-w-full shrink-0 whitespace-nowrap px-2.5 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--al-gold)]/55"
+                    style={
+                      allLadderRungsArmed
+                        ? {
+                            borderColor: "var(--al-gold)",
+                            backgroundColor: "var(--al-gold-container)",
+                            color: "var(--al-gold)",
+                          }
+                        : undefined
+                    }
+                  >
+                    {allLadderRungsArmed ? (
+                      <>
+                        <BellRing
+                          className="size-3 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>✓ 1R–3R Armed</span>
+                      </>
+                    ) : (
+                      <>
+                        <Bell
+                          className="size-3 shrink-0"
+                          style={{ color: "var(--al-gold)" }}
+                          aria-hidden="true"
+                        />
+                        <span>Arm All (1R–3R)</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 min-w-0 max-w-full">
-                {ladderRungStates.map(({ rung, alertId: rungAlertId, isArmed: isRungArmed, priceText: rungPriceText }) => {
+                {ladderRungStates.map(({ rung, alertId: rungAlertId, isArmed: isRungArmed, priceText: rungPriceText, netProfitInfo }) => {
                   return (
                     <div
                       key={rung.multiple}
@@ -3896,6 +4203,30 @@ export function TradeDisciplinePlanner({
                           {`+${plan.currencyPrefix}${Math.round(rung.profitAmount).toLocaleString("en-US")}`}
                         </span>
                       </div>
+                      {netProfitInfo != null ? (
+                        <div
+                          data-testid={`planner-r-ladder-net-${rung.multiple}r`}
+                          data-net-status={
+                            netProfitInfo.netProfit <= 0 ? "wiped" : "positive"
+                          }
+                          className={cn(
+                            "mt-1 min-w-0 break-words font-mono text-[11px] leading-4 tabular-nums",
+                            netProfitInfo.netProfit <= 0
+                              ? "font-semibold"
+                              : "font-medium",
+                          )}
+                          style={{
+                            color:
+                              netProfitInfo.netProfit < 0
+                                ? "var(--al-red-fg)"
+                                : netProfitInfo.netProfit === 0
+                                  ? "var(--al-amber-fg)"
+                                  : "var(--al-on-surface-muted)",
+                          }}
+                        >
+                          {`Net ${netProfitInfo.netProfit > 0 ? "+" : netProfitInfo.netProfit < 0 ? "-" : ""}${fmtCash(netProfitInfo.netProfit, plan.currencyPrefix)} (${netProfitInfo.roundTripFees > 0 ? `fees -${fmtCash(netProfitInfo.roundTripFees, plan.currencyPrefix)}` : `fees ${plan.currencyPrefix}0`})`}
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}

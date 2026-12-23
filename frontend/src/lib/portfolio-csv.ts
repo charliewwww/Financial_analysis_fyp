@@ -642,6 +642,9 @@ const NOTES_HEADER_PRIORITY: readonly string[] = [
   "notes",
   "note",
   "thesis note",
+  "thesis notes",
+  "rationale",
+  "reason",
   "memo",
   "remark",
   "remarks",
@@ -649,11 +652,18 @@ const NOTES_HEADER_PRIORITY: readonly string[] = [
   "备注",
 ];
 
+const NOTES_THESIS_FALLBACK_PRIORITY: readonly string[] = [
+  "buy thesis",
+  "thesis",
+  "投資邏輯",
+  "投资逻辑",
+];
+
 const THESIS_TAG_HEADER_PRIORITY: readonly string[] = [
   "thesis tag",
-  "thesis",
   "tag",
   "strategy",
+  "thesis",
   "buy thesis",
   "投資邏輯",
   "投资逻辑",
@@ -678,9 +688,12 @@ const CURRENCY_HEADER_PRIORITY: readonly string[] = [
 function findHeaderColumn(
   normalizedCells: readonly string[],
   priorityAliases: readonly string[],
+  excludeIdx = -1,
 ): number {
   for (const alias of priorityAliases) {
-    const idx = normalizedCells.indexOf(alias);
+    const idx = normalizedCells.findIndex(
+      (cell, cellIdx) => cell === alias && cellIdx !== excludeIdx,
+    );
     if (idx >= 0) return idx;
   }
   return -1;
@@ -704,8 +717,15 @@ function resolveColumns(firstRow: readonly string[]): ColumnMap {
   const shares = findHeaderColumn(normalized, SHARES_HEADER_PRIORITY);
   const avgCost = findHeaderColumn(normalized, AVG_COST_HEADER_PRIORITY);
   const stop = findHeaderColumn(normalized, STOP_HEADER_PRIORITY);
-  const notes = findHeaderColumn(normalized, NOTES_HEADER_PRIORITY);
   const thesisTag = findHeaderColumn(normalized, THESIS_TAG_HEADER_PRIORITY);
+  let notes = findHeaderColumn(normalized, NOTES_HEADER_PRIORITY, thesisTag);
+  if (notes < 0) {
+    notes = findHeaderColumn(
+      normalized,
+      NOTES_THESIS_FALLBACK_PRIORITY,
+      thesisTag,
+    );
+  }
   const market = findHeaderColumn(normalized, MARKET_HEADER_PRIORITY);
   const currency = findHeaderColumn(normalized, CURRENCY_HEADER_PRIORITY);
 
@@ -895,12 +915,31 @@ export function parsePortfolioHoldingsCsv(
     const stopPrice =
       parsedStop != null && parsedStop > 0 ? round2(parsedStop) : undefined;
 
-    const thesisTag = normalizeCsvThesisTag(rawThesisTag);
+    let thesisTag = normalizeCsvThesisTag(rawThesisTag);
 
-    const cleanedNotes =
+    let cleanedNotes =
       typeof rawNotes === "string"
         ? rawNotes.replace(/\s+/g, " ").trim().slice(0, 160)
         : "";
+
+    // Smart recovery when users put free-form thesis prose in a `buy_thesis` /
+    // `thesis` column or swap tag and note columns: never silently drop prose
+    // or canonical thesis tags.
+    if (!thesisTag && typeof rawThesisTag === "string") {
+      const cleanedRawThesisTag = rawThesisTag
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 160);
+      if (cleanedRawThesisTag) {
+        const swappedTag = normalizeCsvThesisTag(cleanedNotes);
+        if (swappedTag) {
+          thesisTag = swappedTag;
+          cleanedNotes = cleanedRawThesisTag;
+        } else if (!cleanedNotes) {
+          cleanedNotes = cleanedRawThesisTag;
+        }
+      }
+    }
 
     const entry: ParsedCsvHolding = {
       ticker: normalized.ticker,
